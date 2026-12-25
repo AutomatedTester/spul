@@ -97,22 +97,11 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                 .get(&name)
                 .ok_or_else(|| bad(format!("no service called {name} in [services]")))?;
             for db in service.databases() {
-                let Some(database) = databases.and_then(|d| d.get(db)) else {
+                if !databases.is_some_and(|d| d.contains_key(db)) {
                     return Err(bad(format!(
                         "service {name} names database {db}, which [databases] does not declare"
                     )));
-                };
-                if database.engine == DatabaseEngine::Redis {
-                    return Err(ToolError::NotImplemented("a Redis database"));
                 }
-                if database.variable.is_some() {
-                    return Err(ToolError::NotImplemented("a database's variable"));
-                }
-            }
-            if service.databases().len() > 1 {
-                return Err(ToolError::NotImplemented(
-                    "a service with several databases",
-                ));
             }
             let dir = match &service.dir {
                 Some(dir) => root.join(dir),
@@ -187,7 +176,6 @@ fn reserved(name: &str) -> bool {
 /// Checks the databases: how each is built, the variables their tables set,
 /// and that no two have one name on the server.
 fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
-    let services = || config.services.iter().flatten();
     let mut on_server: BTreeMap<String, &str> = BTreeMap::new();
     for (name, database) in config.databases.iter().flatten() {
         if database.engine != DatabaseEngine::Redis && database.built_by().is_none() {
@@ -208,19 +196,47 @@ fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
                     "database {name}: both also and migrate's env set {var}"
                 )));
             }
-            let on_it = services().filter(|(_, s)| s.databases().contains(name));
-            let sets = |s: &Service| s.env.as_ref().is_some_and(|e| e.contains_key(var));
-            if let Some((service, _)) = on_it.clone().find(|(_, s)| sets(s)) {
-                return Err(bad(format!(
-                    "service {service}: env cannot set {var}, which database {name} sets"
-                )));
-            }
+        }
+        if let Some(var) = env().find(|var| *var == database.url_variable()) {
+            return Err(bad(format!(
+                "database {name}: its URL and migrate's env both set {var}: give it another \
+                 variable"
+            )));
         }
         let others: BTreeSet<String> = also().map(|(_, other)| beside(name, other)).collect();
         for named in others.into_iter().chain([name.clone()]) {
             if let Some(other) = on_server.insert(named.clone(), name) {
                 return Err(bad(format!(
                     "databases {other} and {name} both have one called {named} on the server"
+                )));
+            }
+        }
+    }
+    let services = config.services.iter().flatten();
+    services.into_iter().try_for_each(|(name, service)| {
+        let sets = |db: &String| config.databases.as_ref()?.get(db).map(|d| (db.clone(), d));
+        check_variables(name, service, service.databases().iter().filter_map(sets))
+    })
+}
+
+/// Checks that no two of a service's databases, nor one and the service
+/// itself, set the same variable.
+fn check_variables<'a>(
+    name: &str,
+    service: &Service,
+    databases: impl Iterator<Item = (String, &'a Database)>,
+) -> ToolResult<()> {
+    let own = service.env.iter().flat_map(|env| env.keys());
+    let own = own.map(|var| (var.as_str(), "its env".to_owned()));
+    let mut set: BTreeMap<&str, String> = own.collect();
+    for (db, database) in databases {
+        let also = database.also.iter().flat_map(|also| also.keys());
+        let vars = also.map(String::as_str).chain([database.url_variable()]);
+        for var in vars {
+            if let Some(other) = set.insert(var, format!("database {db}")) {
+                return Err(bad(format!(
+                    "service {name}: both {other} and database {db} set {var}: give a database \
+                     another variable"
                 )));
             }
         }
