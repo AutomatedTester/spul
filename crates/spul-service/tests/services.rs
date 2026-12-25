@@ -397,6 +397,11 @@ fn two_places_that_set_one_variable_are_a_tool_error_that_names_both() {
             redis(""),
             vec!["STAGE", "database a", "migrate"],
         ),
+        (
+            postgres(r#""variable": "SHOP_URL", "migrations": "db", "also": { "SHOP_URL": "b" }"#),
+            redis(""),
+            vec!["SHOP_URL", "database a", "its URL and also"],
+        ),
     ] {
         let c = config(&format!(
             r#"{{ "services": {{ "x": {{ "start": ["a"], "runtime": "other", "port": 1,
@@ -804,4 +809,16 @@ async fn a_poll_until_ready_carries_the_trace_that_marks_what_it_causes() {
     let trace: Vec<&str> = output[1].split('-').collect();
     assert_eq!(trace[1], spul_service::run::READY_TRACE_ID, "{output:?}");
     assert_eq!((trace.len(), trace[1].len(), trace[2].len()), (4, 32, 16));
+}
+
+#[test]
+fn a_redis_database_may_have_the_name_of_one_beside_another() {
+    let c = config(
+        r#"{ "services": { "x": { "start": ["a"], "runtime": "other", "port": 1,
+             "database": ["shop", "shop_cache"] } },
+             "databases": { "shop_cache": { "engine": "redis" },
+                 "shop": { "engine": "postgres", "migrations": "db",
+                           "also": { "CACHE_URL": "cache" } } } }"#,
+    );
+    plan(&c, None, Path::new("/")).unwrap();
 }

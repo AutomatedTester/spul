@@ -160,6 +160,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/databases":
             named = {k: v.rsplit("/", 1)[1] for k, v in os.environ.items() if k.endswith("DATABASE_URL")}
             return self.answer(200, named)
+        if self.path == "/ping":
+            # Whether each of its databases answers: Postgres, then Redis.
+            read = subprocess.run([os.environ["PSQL"], "-XAt", "-c", "SELECT 1", os.environ["DATABASE_URL"]], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            queue = urllib.parse.urlsplit(os.environ["QUEUE_URL"])
+            with socket.create_connection((queue.hostname, queue.port)) as redis:
+                redis.sendall(b"PING\r\n")
+                return self.answer(200, {"orders": read.stdout.strip() or read.stderr, "queue": redis.recv(99).decode().strip()})
         if self.path == "/orders":
             # What a timer due in a second finds in its database.
             asyncio.run_coroutine_threadsafe(asyncio.sleep(1), loop).result()
@@ -1276,6 +1283,30 @@ async fn a_bullmq_job_runs_before_its_request_settles_or_when_the_clock_gets_the
     let other = start(dir.path()).await.unwrap();
     assert_eq!(other.post("/orders", ada).await, first);
     assert_eq!(other.end().await.outcome, RunOutcome::Pass);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_service_has_databases_on_postgres_and_redis_at_once() {
+    let bin = std::env::var_os("SPUL_POSTGRES_BIN").unwrap_or_default();
+    let psql = Path::new(&bin).join("psql");
+    let psql = psql.display();
+    let dir = repo(
+        BOTH,
+        &format!(
+            "database = [\"orders\", \"queue\"]\nenv = {{ PSQL = '{psql}' }}\n\n\
+             [databases.orders]\nengine = \"postgres\"\nmigrations = \"db\"\n\n\
+             [databases.queue]\nengine = \"redis\"\nvariable = \"QUEUE_URL\""
+        ),
+    );
+    std::fs::create_dir(dir.path().join("db")).unwrap();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) if e.message.contains("no Redis found") => return cannot_run_redis(&e),
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    let reply = api.send("pricing", "GET", "/ping").await;
+    assert_eq!(reply["body"], json!({"orders": "1", "queue": "+PONG"}));
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 

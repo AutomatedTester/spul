@@ -352,6 +352,20 @@ fn the_variable_of_a_database_reaches_the_services_on_it() {
 }
 
 #[test]
+fn the_variable_of_a_database_reaches_the_command_that_builds_it() {
+    let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\"] }";
+    let hash = |more: &str| {
+        let dir = repo();
+        let toml = TOML.replace("migrations = \"app/db\"", &format!("{built}{more}"));
+        write(dir.path(), "spul.toml", &toml);
+        let graph = graph(dir.path()).unwrap();
+        graph.node_of("database:cart").unwrap().hash.clone()
+    };
+    assert_eq!(hash(""), hash(""));
+    assert_ne!(hash(""), hash("\nvariable = \"SHOP_URL\""));
+}
+
+#[test]
 fn a_command_and_its_inputs_are_what_a_database_is_built_from() {
     let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\", \"deep.ts\"] }";
     let toml = TOML.replace("migrations = \"app/db\"", built);
