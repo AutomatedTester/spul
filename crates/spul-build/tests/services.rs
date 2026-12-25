@@ -320,6 +320,37 @@ fn the_hash_of_migrations_alone_is_what_tapes_were_recorded_from() {
     );
 }
 
+/// The hash of a service depends on the variables that carry its databases,
+/// and a Redis database, which starts empty, on nothing.
+#[test]
+fn the_variable_of_a_database_reaches_the_services_on_it() {
+    let hashes = |more: &str, databases: &str| {
+        let dir = repo();
+        let toml = TOML
+            .replace(
+                "migrations = \"app/db\"",
+                &format!("migrations = \"app/db\"{more}"),
+            )
+            .replace("database = \"cart\"", databases);
+        write(
+            dir.path(),
+            "spul.toml",
+            &format!("{toml}\n[databases.jobs]\nengine = \"redis\"\n"),
+        );
+        let graph = graph(dir.path()).unwrap();
+        ["database:cart", "database:jobs", "service:cart"]
+            .map(|id| graph.node_of(id).unwrap().hash.clone())
+    };
+    let one = "database = \"cart\"";
+    let before = hashes("", one);
+    let renamed = hashes("\nvariable = \"SHOP_URL\"", one);
+    assert_eq!(before[..2], renamed[..2]);
+    assert_ne!(before[2], renamed[2]);
+    let queued = hashes("", "database = [\"cart\", \"jobs\"]");
+    assert_eq!(before[..2], queued[..2]);
+    assert_ne!(before[2], queued[2]);
+}
+
 #[test]
 fn a_command_and_its_inputs_are_what_a_database_is_built_from() {
     let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\", \"deep.ts\"] }";

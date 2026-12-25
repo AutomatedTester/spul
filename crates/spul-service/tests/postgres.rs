@@ -306,6 +306,30 @@ fn project(also: serde_json::Value) -> (tempfile::TempDir, BTreeMap<String, Reci
     (dir, from)
 }
 
+#[tokio::test]
+async fn a_projects_command_finds_its_database_in_the_variable_it_names() {
+    let (dir, _) = project(json!({}));
+    write(
+        dir.path(),
+        "app/migrate.py",
+        &MIGRATE.replace("DATABASE_URL", "SHOP_URL"),
+    );
+    let table = json!({
+        "engine": "postgres",
+        "variable": "SHOP_URL",
+        "migrate": { "command": ["python3", "migrate.py"], "dir": "app", "env": { "STAGE": "x" }, "inputs": ["app/db"] },
+    });
+    let from = recipe(dir.path(), "shop", table);
+    let Some(pg) = serve(&Databases::default(), &from).await else {
+        return;
+    };
+    assert_eq!(pg.query("shop", "SELECT n FROM t").await.unwrap(), "1");
+    let urls = from["shop"].urls("shop", &pg);
+    assert_eq!(urls["SHOP_URL"], pg.url("shop"));
+    assert!(!urls.contains_key("DATABASE_URL"));
+    pg.stop().await.unwrap();
+}
+
 fn times_run(dir: &Path) -> usize {
     std::fs::read_to_string(dir.join("app/ran")).map_or(0, |ran| ran.len())
 }

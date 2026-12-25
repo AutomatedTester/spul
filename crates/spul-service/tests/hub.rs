@@ -50,6 +50,31 @@ async fn hub() -> (Hub, tokio::sync::mpsc::UnboundedReceiver<HubEvent>, String) 
     (hub, events, url)
 }
 
+/// The probe knows only which server a command went to.
+#[tokio::test]
+async fn a_query_to_a_redis_server_names_its_database() {
+    let (hub, mut events, url) = hub().await;
+    let names = [("127.0.0.1:7001".to_string(), "jobs".to_string())];
+    hub.name_databases("s1", names.into());
+    let (mut cart, _) = connect(&url, &hub, "cart", 41).await;
+    for database in ["127.0.0.1:7001", "shop"] {
+        let body = json!({ "kind": "query", "database": database, "statement": "GET a", "rows": 0, "duration_ms": 1.0 });
+        let origin = json!({ "process": "service:cart" });
+        send(
+            &mut cart,
+            json!({ "type": "record", "origin": origin, "body": body }),
+        )
+        .await;
+    }
+    let mut named = Vec::new();
+    while named.len() < 2 {
+        if let HubEvent::Record { body, .. } = events.recv().await.unwrap() {
+            named.push(serde_json::to_value(&body).unwrap()["database"].clone());
+        }
+    }
+    assert_eq!(named, ["jobs", "shop"]);
+}
+
 async fn send(probe: &mut Probe, message: Value) {
     probe
         .send(Message::Text(message.to_string().into()))

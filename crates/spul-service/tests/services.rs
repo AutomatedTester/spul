@@ -375,6 +375,58 @@ fn a_database_table_that_contradicts_itself_or_another_is_a_tool_error() {
     }
 }
 
+#[test]
+fn two_places_that_set_one_variable_are_a_tool_error_that_names_both() {
+    let postgres = |more: &str| format!(r#"{{ "engine": "postgres", {more} }}"#);
+    let files = postgres(r#""migrations": "db""#);
+    let redis = |more: &str| format!(r#"{{ "engine": "redis" {more} }}"#);
+    let named = |var: &str| redis(&format!(r#", "variable": "{var}""#));
+    let command = r#""migrate": { "command": ["m"], "inputs": ["db"], "env": { "STAGE": "x" } }"#;
+    for (a, b, wanted) in [
+        (redis(""), redis(""), vec!["REDIS_URL", "a", "b"]),
+        (files.clone(), files.clone(), vec!["DATABASE_URL", "a", "b"]),
+        (named("QUEUE_URL"), named("QUEUE_URL"), vec!["QUEUE_URL"]),
+        (
+            postgres(r#""migrations": "db", "also": { "CACHE_URL": "cache" }"#),
+            named("CACHE_URL"),
+            vec!["CACHE_URL", "a", "b"],
+        ),
+        (redis(""), named("LOG"), vec!["LOG", "service x", "env"]),
+        (
+            postgres(&format!(r#"{command}, "variable": "STAGE""#)),
+            redis(""),
+            vec!["STAGE", "database a", "migrate"],
+        ),
+    ] {
+        let c = config(&format!(
+            r#"{{ "services": {{ "x": {{ "start": ["a"], "runtime": "other", "port": 1,
+                 "database": ["a", "b"], "env": {{ "LOG": "1" }} }} }},
+                 "databases": {{ "a": {a}, "b": {b} }} }}"#
+        ));
+        let e = plan(&c, None, Path::new("/")).unwrap_err().to_string();
+        assert!(
+            wanted.iter().all(|word| e.contains(word)),
+            "{wanted:?}: {e}"
+        );
+        assert!(e.contains("variable"), "{e}");
+    }
+    // Each in a variable of its own, and one that the service sets for itself.
+    for (databases, own) in [
+        (r#"["a", "b", "c"]"#, "LOG"),
+        (r#""a""#, "REDIS_URL"),
+        (r#""b""#, "CACHE_URL"),
+    ] {
+        let c = config(&format!(
+            r#"{{ "services": {{ "x": {{ "start": ["a"], "runtime": "other", "port": 1,
+                 "database": {databases}, "env": {{ "{own}": "1" }} }} }},
+                 "databases": {{ "a": {files}, "b": {}, "c": {} }} }}"#,
+            redis(""),
+            named("CACHE_URL")
+        ));
+        plan(&c, None, Path::new("/")).unwrap();
+    }
+}
+
 fn migrate_env(name: &str) -> String {
     format!(
         r#""a": {{ "engine": "postgres", "migrate": {{ "command": ["m"], "inputs": ["db"], "env": {{ "{name}": "x" }} }} }}"#
