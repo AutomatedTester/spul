@@ -28,7 +28,7 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
   `setImmediate` (also in `node:timers` and `timers/promises`), and
   `Math.random`, `crypto.getRandomValues` and `crypto.randomUUID`, seeded
   with the page's generator. Timers that Node.js's bundled libraries set
-  for themselves, such as fetch's, stay on real time. A worker thread's
+  for themselves, such as fetch's, stay on real time, as do those of `pg`. A worker thread's
   clock, `AbortSignal.timeout` and `timers/promises`' `setInterval` are
   reported as `escaped`. If the daemon goes away, the clock is handed to
   real time: it runs on from where it was, and waiting timers run after
@@ -71,6 +71,30 @@ the job, when the service runs without Spul. A job can be queued in one
 process of the service and run in another, such as one of its `workers`: give
 both the same queue, kind and id. It then runs in the worker's own trace, since
 nothing carries the first one's to it.
+
+Jobs that go through [pg-boss](https://github.com/timgit/pg-boss) (12.43 is
+what it is tested with) need none of this. The probe reports each job sent
+with `send` and its kin, `insert`, `update` or `upsert`, and cancelled,
+deleted, resumed or retried:
+
+- A job is queued once it can be seen: when the transaction it was sent in
+  (`{ db }`) commits, or not at all. One that `send` answers `null` for was
+  never sent.
+- One with a `startAfter`, or tried again after a `retryDelay`, waits for the
+  session's clock, which `clock.advance` stops at that time. With the
+  database on that clock too, it then runs. (`retryBackoff` draws its delay in
+  the database, so it differs between runs.)
+- A worker's handler runs in the trace of the request that sent the job, and
+  jobs it handles together in one only if they share it. A job that has failed
+  for good is followed to its dead letter queue.
+- Workers look for jobs every 50 ms of real time, whatever `pollingInterval`
+  says. pg-boss's maintenance and heartbeats run as the clock passes them, but
+  no session waits for them, and its own statements are not recorded.
+- Job ids are seeded, except those `upsert`, `flow` and schedules make.
+
+Not yet followed: `schedule` (cron), `flow`, and pg-boss
+bundled into the application's own files. A dead letter's job that another
+process works may be recorded started before it is recorded queued.
 
 Not yet: `pg` cursors and streams,
 and `http2` servers.

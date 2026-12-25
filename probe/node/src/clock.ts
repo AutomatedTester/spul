@@ -185,15 +185,17 @@ export class VirtualClock {
     return this.#releasedAt !== undefined;
   }
 
-  setTimeout = (callback: unknown, ms?: unknown, ...args: unknown[]): VirtualTimer | NodeJS.Timeout =>
-    fromRuntime()
-      ? (this.#natives.setTimeout(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout)
-      : this.#add("setTimeout", callback, clampDelay(ms, 0), args);
+  setTimeout = (callback: unknown, ms?: unknown, ...args: unknown[]): VirtualTimer | NodeJS.Timeout => {
+    const setBy = whose();
+    if (setBy === "runtime") return this.#natives.setTimeout(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout;
+    return this.#add("setTimeout", callback, clampDelay(ms, 0), args, setBy === "background");
+  };
 
-  setInterval = (callback: unknown, ms?: unknown, ...args: unknown[]): VirtualTimer | NodeJS.Timeout =>
-    fromRuntime()
-      ? (this.#natives.setInterval(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout)
-      : this.#add("setInterval", callback, clampDelay(ms, 1), args);
+  setInterval = (callback: unknown, ms?: unknown, ...args: unknown[]): VirtualTimer | NodeJS.Timeout => {
+    const setBy = whose();
+    if (setBy === "runtime") return this.#natives.setInterval(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout;
+    return this.#add("setInterval", callback, clampDelay(ms, 1), args, setBy === "background");
+  };
 
   setImmediate = (callback: unknown, ...args: unknown[]): VirtualTimer =>
     this.#add("setImmediate", callback, 0, args);
@@ -248,6 +250,7 @@ export class VirtualClock {
       this.#remove(timer, false);
       if (timer.due > this.#now) this.#now = timer.due;
       if (!timer.quiet) fired++;
+      if (timer.quiet) this.#skip(timer, to);
       this.#run(timer);
       if (held) this.#countRef(-1);
       this.#hooks.changed();
@@ -389,6 +392,13 @@ export class VirtualClock {
     }
   }
 
+  /** A quiet interval runs at the first and the last of the times it is due by `to`: nobody counts them. */
+  #skip(timer: Timer, to: number): void {
+    if (timer.kind !== "setInterval") return;
+    const last = timer.due + Math.floor((to - timer.due) / timer.delay) * timer.delay;
+    timer.due = Math.max(timer.due, last - timer.delay);
+  }
+
   #finish(timer: Timer): void {
     if (timer.native) {
       this.#natives.clearTimeout(timer.native);
@@ -426,18 +436,35 @@ export class VirtualClock {
   }
 }
 
+// A library that waits so for a server to answer, or to close a connection.
+const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:pg|pg-pool)[\\/]/;
+// A library that does things in the background: maintenance, heartbeats.
+const IN_THE_BACKGROUND = /[\\/]node_modules[\\/]pg-boss[\\/]/;
+
 /**
- * Whether the timer being set comes from a library bundled in Node.js
- * itself, such as fetch's HTTP client (undici), which reads the global
- * `setTimeout` when it runs. Those keep the runtime's own timers: they are
- * the runtime's housekeeping, not the service's.
+ * Who sets the timer that the function calling this was called to set.
+ *
+ * - `runtime`: a library bundled in Node.js itself, such as fetch's HTTP
+ *   client (undici), which reads the global `setTimeout` when it runs, or a
+ *   database driver. What they wait for takes real time, so they keep the
+ *   runtime's own timers: moved on by an hour, a connection being made would
+ *   be given up.
+ * - `background`: a library, for what it does on its own account. The
+ *   service waits for none of it.
+ * - `service`: the service, or a library on its behalf.
  */
-function fromRuntime(): boolean {
+export function whose(): "runtime" | "background" | "service" {
   const limit = Error.stackTraceLimit;
   Error.stackTraceLimit = 4;
   const stack = new Error().stack ?? "";
   Error.stackTraceLimit = limit;
-  return stack.includes("node:internal/deps/");
+  if (stack.includes("node:internal/deps/")) return "runtime";
+  // The error's own line, this function, the one that sets the timer, and
+  // then the one that asked for it. A library further up only called the
+  // service's code.
+  const by = stack.split("\n")[3] ?? "";
+  if (DATABASE_DRIVER.test(by)) return "runtime";
+  return IN_THE_BACKGROUND.test(by) ? "background" : "service";
 }
 
 /** Node.js's delays: whole milliseconds, out-of-range ones read as `min`. */
@@ -537,6 +564,23 @@ export function installClock(clock: VirtualClock, RealDate: DateConstructor, tim
   }
 }
 
+function fill(bytes: Uint8Array, next: () => number): void {
+  for (let i = 0; i < bytes.length; i += 4) {
+    const word = next();
+    for (let j = 0; j < 4 && i + j < bytes.length; j++) bytes[i + j] = (word >>> (8 * j)) & 0xff;
+  }
+}
+
+/** A version 4 UUID drawn from `next`. */
+export function uuidFrom(next: () => number): `${string}-${string}-${string}-${string}-${string}` {
+  const b = new Uint8Array(16);
+  fill(b, next);
+  b[6] = (b[6]! & 0x0f) | 0x40;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /**
  * `crypto.getRandomValues` and `crypto.randomUUID`, in the global `crypto`
  * and in `node:crypto`, drawn from `next` as the page's are. The runtime's
@@ -544,26 +588,13 @@ export function installClock(clock: VirtualClock, RealDate: DateConstructor, tim
  * the probe's own connection uses it.
  */
 export function installRandom(next: () => number, webcrypto: Crypto, nodeCrypto: Record<string, unknown>): void {
-  const fill = (bytes: Uint8Array) => {
-    for (let i = 0; i < bytes.length; i += 4) {
-      const word = next();
-      for (let j = 0; j < 4 && i + j < bytes.length; j++) bytes[i + j] = (word >>> (8 * j)) & 0xff;
-    }
-  };
   const getRandomValues = webcrypto.getRandomValues.bind(webcrypto);
   const seededValues = <T extends ArrayBufferView | null>(array: T): T => {
     getRandomValues(array as never);
-    if (array) fill(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+    if (array) fill(new Uint8Array(array.buffer, array.byteOffset, array.byteLength), next);
     return array;
   };
-  const randomUUID = (): `${string}-${string}-${string}-${string}-${string}` => {
-    const b = new Uint8Array(16);
-    fill(b);
-    b[6] = (b[6]! & 0x0f) | 0x40;
-    b[8] = (b[8]! & 0x3f) | 0x80;
-    const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  };
+  const randomUUID = () => uuidFrom(next);
   for (const [name, value] of [
     ["getRandomValues", seededValues],
     ["randomUUID", randomUUID],

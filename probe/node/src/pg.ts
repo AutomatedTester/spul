@@ -22,6 +22,8 @@ export interface QueryProbe {
   trace: AsyncLocalStorage<Trace | undefined>;
   record(body: QueryBody, trace: Trace | undefined): void;
   now(): number;
+  /** Whether the statement about to run on `client` is a library's own, which is left out. */
+  quiet?(client: object): boolean;
 }
 
 interface Result {
@@ -64,7 +66,7 @@ export function instrumentPg(pg: { Client: { prototype: object } }, probe: Query
       return query.apply(this, args);
     }
     const text = typeof config === "string" ? config : config.text;
-    if (typeof text !== "string") return query.apply(this, args);
+    if (typeof text !== "string" || probe.quiet?.(this)) return query.apply(this, args);
     const trace = probe.trace.getStore();
     const started = probe.now();
     const database = this.database || this.connectionParameters?.database || "postgres";
