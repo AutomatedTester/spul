@@ -353,6 +353,10 @@ fn database_node(repo: &Repo, name: &str, database: &Database) -> ToolResult<Tar
             }
             let how = serde_json::to_string(migrate).map_err(|e| internal(e.to_string()))?;
             stamps.push(format!("migrate {how}"));
+            // The command finds the database in it.
+            if let Some(variable) = &database.variable {
+                stamps.push(format!("variable {variable}"));
+            }
         }
         None => return Err(internal(format!("spul.toml: {}", unbuilt(name)))),
     }

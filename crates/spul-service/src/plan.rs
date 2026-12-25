@@ -203,6 +203,15 @@ fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
                  variable"
             )));
         }
+        if let Some((var, _)) = also().find(|(var, _)| *var == database.url_variable()) {
+            return Err(bad(format!(
+                "database {name}: its URL and also both set {var}: give it another variable"
+            )));
+        }
+        // It has a server of its own.
+        if database.engine == DatabaseEngine::Redis {
+            continue;
+        }
         let others: BTreeSet<String> = also().map(|(_, other)| beside(name, other)).collect();
         for named in others.into_iter().chain([name.clone()]) {
             if let Some(other) = on_server.insert(named.clone(), name) {
@@ -374,11 +383,5 @@ mod tests {
             json!("jobs"),
         );
         assert!(own.contains("cannot be PORT"), "{own}");
-    }
-
-    #[test]
-    fn a_redis_database_is_not_run_yet() {
-        let why = refused(json!({"engine": "redis"}), json!("jobs"));
-        assert!(why.contains("a Redis database"), "{why}");
     }
 }
