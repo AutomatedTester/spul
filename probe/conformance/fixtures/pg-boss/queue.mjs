@@ -6,7 +6,7 @@ import { PgBoss } from "pg-boss";
 export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 
 export async function openQueue() {
-  const boss = new PgBoss(process.env.DATABASE_URL);
+  const boss = new PgBoss({ connectionString: process.env.DATABASE_URL, useListenNotify: true });
   boss.on("error", (error) => console.error(error));
   await boss.start();
   await boss.createQueue("undelivered");
@@ -14,6 +14,7 @@ export async function openQueue() {
   await boss.createQueue("reminder", { retryLimit: 1, retryDelay: 600 });
   await boss.createQueue("export", { retryLimit: 1, retryDelay: 60 });
   await boss.createQueue("invoice", { retryLimit: 0 });
+  await boss.createQueue("payout", { retryLimit: 0 });
   await boss.createQueue("apology");
   return boss;
 }

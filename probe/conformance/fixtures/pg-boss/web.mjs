@@ -5,6 +5,11 @@ import { openQueue, transaction } from "./queue.mjs";
 
 const boss = await openQueue();
 
+const parcels = (email) => [
+  { ref: "first", name: "receipt", data: { email, note: "it's on its way" } },
+  { ref: "second", name: "receipt", data: { email }, dependsOn: ["first"] },
+];
+
 const routes = {
   // An order and its receipt's job are saved together, or not at all.
   "POST /orders": async ({ email, declined }) =>
@@ -14,6 +19,10 @@ const routes = {
       if (declined) throw new Error("the card was declined");
       return { order: rows[0].id, job };
     }),
+  // The mail of an order that comes in two parcels, the second after the first.
+  "POST /parcels": async ({ email }) => boss.flow(parcels(email)),
+  "POST /parcels/saved": async ({ email }) => transaction((_client, db) => boss.flow(parcels(email), { db })),
+  "POST /payouts": async ({ email }) => ({ job: await boss.send("payout", { email }) }),
   "POST /reminders": async ({ email, hours }) => ({
     job: await boss.send("reminder", { email }, { startAfter: hours * 3600, singletonKey: email }),
   }),

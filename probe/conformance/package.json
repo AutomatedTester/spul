@@ -13,6 +13,7 @@
   "devDependencies": {
     "@spul/probe-node": "0.1.0",
     "@types/ws": "^8.18.2",
+    "esbuild": "0.28.2",
     "pg": "^8.23.1",
     "pg-boss": "^12.43.0",
     "tsx": "^4.23.16",

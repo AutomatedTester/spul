@@ -17,6 +17,11 @@ await boss.work("receipt", async ([job]) => {
   if (job.data.email.startsWith("bounces")) throw new Error("the mailbox does not exist");
   await pool.query("UPDATE orders SET receipt_sent = true WHERE id = $1", [job.data.order]);
 });
+// Paid and done with in one transaction, or neither.
+await boss.work("payout", { transactional: true }, async ([job], db) => {
+  await db.executeSql("INSERT INTO orders (email, receipt_sent) VALUES ($1, true)", [job.data.email]);
+  await boss.complete("payout", job.id, null, { db });
+});
 await boss.work("undelivered", async ([job]) => {
   await pool.query("INSERT INTO undelivered (email) VALUES ($1)", [job.data.email]);
 });
