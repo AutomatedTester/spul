@@ -34,7 +34,7 @@ use spul_protocol::{
 };
 
 use crate::aliases::Aliases;
-use crate::npm::{bare, imports, package_of, SOURCE_EXTENSIONS};
+use crate::npm::{bare, imports, package_of, writes, SOURCE_EXTENSIONS};
 use crate::{Target, TargetKind};
 
 /// The id prefix of a snapshot's node.
@@ -192,8 +192,8 @@ pub fn used_by(world: &World, target: &str) -> Vec<String> {
 }
 
 /// The known npm target (`npm:<name>`) whose package builds `path`: the
-/// nearest package directory above it, below the repository root, when
-/// `path` sits in its `dist/` output.
+/// nearest package directory above it whose build writes `path`, such as
+/// its `dist/`, or a file in it.
 pub(crate) fn building_package(
     root: &Path,
     path: &Path,
@@ -201,25 +201,25 @@ pub(crate) fn building_package(
 ) -> Option<String> {
     let root = normalize(root);
     let path = normalize(path);
-    let mut dir = path.parent()?;
-    while dir.starts_with(&root) && dir != root {
-        let manifest = dir.join("package.json");
-        if manifest.is_file() {
-            let text = std::fs::read_to_string(&manifest).ok()?;
-            let name = serde_json::from_str::<serde_json::Value>(&text).ok()?["name"]
-                .as_str()?
-                .to_owned();
-            let id = format!("npm:{name}");
-            let output = path
-                .strip_prefix(dir)
-                .ok()
-                .and_then(|rest| rest.components().next())
-                .is_some_and(|first| matches!(first, Component::Normal(n) if n == "dist"));
-            return (known.contains(&id) && output).then_some(id);
-        }
-        dir = dir.parent()?;
-    }
-    None
+    let above = path.ancestors().skip(1);
+    let above = above.take_while(|dir| dir.starts_with(&root));
+    // What is built can hold a manifest too, which is no package's.
+    let dir = above
+        .filter(|dir| dir.join("package.json").is_file())
+        .find(|dir| writes(&root, dir, &path))?;
+    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let name = manifest["name"].as_str().filter(|name| !name.is_empty());
+    let name = name.map(str::to_owned).or_else(|| {
+        let name = dir.file_name()?;
+        Some(name.to_string_lossy().into_owned())
+    })?;
+    // One of several of its name is called by its place as well.
+    let place = dir.strip_prefix(&root).unwrap_or(dir);
+    let place = place.to_string_lossy().replace('\\', "/");
+    let ids = [format!("npm:{name}@{place}"), format!("npm:{name}")];
+    ids.into_iter().find(|id| known.contains(id))
 }
 
 /// The fixtures of the table and of its overrides.

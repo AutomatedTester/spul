@@ -5,9 +5,11 @@
 //! project uses: npm, pnpm or Yarn. Tests run its `test` script, where
 //! `node:test`, Vitest and Jest report each test.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use spul_protocol::{
@@ -17,6 +19,7 @@ use spul_protocol::{
 
 use crate::built::{Built, Files};
 use crate::driver::Config;
+use crate::output::Written;
 use crate::projects::{self, Manager, Package};
 use crate::world::{normalize, resolve, Modules};
 use crate::{files, junit, one_by_one, runners, BuildAdapter, Commands, Target, TargetKind, Timed};
@@ -194,6 +197,12 @@ impl BuildAdapter for Npm {
 
 pub(crate) const PREFIX: &str = "npm:";
 
+/// Whether the build of the package at `dir`, in the repository at `root`,
+/// writes `path`, which need not be there yet.
+pub(crate) fn writes(root: &Path, dir: &Path, path: &Path) -> bool {
+    Written::of(root, dir).holds(path)
+}
+
 /// The packages of a repository, to say what each reads. What is found out
 /// for one is used again for the next.
 struct Tree<'p> {
@@ -202,6 +211,8 @@ struct Tree<'p> {
     /// Each package's place among them, by its directory.
     at: BTreeMap<PathBuf, usize>,
     modules: Modules,
+    /// By the package's directory.
+    written: RefCell<BTreeMap<PathBuf, Rc<Written>>>,
 }
 
 impl<'p> Tree<'p> {
@@ -212,6 +223,7 @@ impl<'p> Tree<'p> {
             packages,
             at: dirs.zip(0..).collect(),
             modules: Modules::new(&normalize(root)),
+            written: RefCell::default(),
         }
     }
 
@@ -221,11 +233,12 @@ impl<'p> Tree<'p> {
         Some(&self.packages[*at])
     }
 
-    /// Whether the build of `p` writes `path`.
-    fn writes(&self, p: &Package, path: &Path) -> bool {
-        let rest = path.strip_prefix(normalize(&p.dir)).ok();
-        let first = rest.and_then(|rest| rest.components().next());
-        first.is_some_and(|first| first.as_os_str() == "dist")
+    /// What the tools of `p` write.
+    fn written(&self, p: &Package) -> Rc<Written> {
+        let mut known = self.written.borrow_mut();
+        let known = known.entry(p.dir.clone());
+        let read = || Rc::new(Written::of(&self.root, &p.dir));
+        known.or_insert_with(read).clone()
     }
 
     /// The files of `p`, those elsewhere in the repository that it takes by
@@ -242,9 +255,11 @@ impl<'p> Tree<'p> {
         // package inside it is that package's. Any other directory with a
         // manifest, such as one that says its modules are CommonJS, is part
         // of this one.
-        let another =
-            |path: &Path, dir: bool| dir && self.at.contains_key(normalize(path).as_path());
-        let mut files = files::walk_but(&p.dir, &["pyproject.toml"], &another)?;
+        let output = self.written(p);
+        let skip = |path: &Path, dir: bool| {
+            (dir && self.at.contains_key(&normalize(path))) || output.skips(path, dir)
+        };
+        let mut files = files::walk_but(&p.dir, &["pyproject.toml"], &skip)?;
         let mut deps: BTreeSet<String> = p
             .manifest
             .declared()
@@ -291,7 +306,11 @@ impl<'p> Tree<'p> {
                 paths.retain(|path| path.starts_with(&self.root));
                 for path in &paths {
                     let of = self.holding(path);
-                    if let Some(built) = of.filter(|of| self.writes(of, path)) {
+                    let mine = of.is_some_and(|of| of.dir == p.dir);
+                    if mine && output.holds(path) {
+                        break;
+                    }
+                    if let Some(built) = of.filter(|of| !mine && self.written(of).holds(path)) {
                         deps.insert(format!("{PREFIX}{}", built.name));
                         break;
                     }

@@ -27,6 +27,7 @@ pub mod impact;
 pub mod junit;
 mod lead;
 pub mod npm;
+mod output;
 mod projects;
 pub mod python;
 pub mod rerun;
