@@ -14,7 +14,7 @@ use std::{
 };
 
 use spul_build::{
-    components::{page_dir, page_url, Components, Page, PREFIX},
+    components::{built_at, page_dir, page_url, Components, Page, PREFIX},
     driver::Driver,
 };
 use spul_daemon::engine::EngineResult;
@@ -23,6 +23,7 @@ use spul_protocol::{
     tool::ToolError,
     world::{Fixture, FixtureResponse, RequestMatch},
 };
+use spul_timeline::Hash;
 
 /// A component's built harness page.
 pub(crate) struct Built {
@@ -102,7 +103,17 @@ impl Pages {
 
     /// Component `name`'s harness page, built now unless it already was
     /// at the node's current hash. Blocks: call it off the async threads.
-    pub(crate) fn get(&self, driver: &Driver, name: &str) -> EngineResult<Built> {
+    ///
+    /// `tested` is the hash that the session's run is recorded against. While
+    /// the page that a test run built at it is there, that is the one to
+    /// mount, whatever the code is by now. Taking it also saves working out
+    /// the build graph, which takes most of a second in a large repository.
+    pub(crate) fn get(
+        &self,
+        driver: &Driver,
+        name: &str,
+        tested: Option<&str>,
+    ) -> EngineResult<Built> {
         let declared = Components::new(&self.root).config()?;
         if !declared.contains_key(name) {
             let mut e = Error::new(
@@ -116,6 +127,12 @@ impl Pages {
             e.data.choices = Some(closest(name, declared.into_keys().collect()));
             return Err(e);
         }
+        let dir = page_dir(&self.root, name);
+        if let Some(hash) = tested.filter(|h| built_at(&dir).as_deref() == Some(h)) {
+            if let Ok(page) = Page::read(&dir) {
+                return Ok(self.page(name, hash.to_string(), page, dir));
+            }
+        }
         let id = format!("{PREFIX}{name}");
         let graph = driver.graph()?;
         let hash = graph
@@ -127,7 +144,6 @@ impl Pages {
             })?
             .hash
             .clone();
-        let dir = page_dir(&self.root, name);
         let mut built = self.built.lock().unwrap_or_else(|e| e.into_inner());
         if built.get(name) != Some(&hash) || Page::read(&dir).is_err() {
             built.remove(name);
@@ -145,16 +161,21 @@ impl Pages {
             built.insert(name.to_string(), hash.clone());
         }
         let page = Page::read(&dir)?;
+        Ok(self.page(name, hash, page, dir))
+    }
+
+    /// Component `name`'s `page` in `dir`, built at `hash`.
+    fn page(&self, name: &str, hash: String, page: Page, dir: PathBuf) -> Built {
         let dir = dir
             .strip_prefix(&self.root)
             .map(Path::to_path_buf)
             .unwrap_or(dir);
-        Ok(Built {
+        Built {
             name: name.to_string(),
             hash,
             page,
             dir,
-        })
+        }
     }
 }
 
@@ -193,10 +214,13 @@ pub(crate) async fn built(
     pages: Arc<Pages>,
     driver: Arc<Driver>,
     name: String,
+    tested: Option<Hash>,
 ) -> EngineResult<Built> {
-    tokio::task::spawn_blocking(move || pages.get(&driver, &name))
-        .await
-        .unwrap_or_else(|e| Err(ToolError::Internal(format!("build driver panicked: {e}")).into()))
+    tokio::task::spawn_blocking(move || {
+        pages.get(&driver, &name, tested.as_ref().map(|hash| hash.0.as_str()))
+    })
+    .await
+    .unwrap_or_else(|e| Err(ToolError::Internal(format!("build driver panicked: {e}")).into()))
 }
 
 #[cfg(test)]
