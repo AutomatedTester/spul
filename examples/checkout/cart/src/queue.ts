@@ -3,7 +3,7 @@
 // claimed with FOR UPDATE SKIP LOCKED, so one worker runs it at a time. It
 // runs at least once: a crash after its work but before it is marked done
 // runs it again when the service restarts, so handlers are idempotent. The
-// service has one worker, and start() assumes so: it queues again every
+// service has one worker, and recover() assumes so: it queues again every
 // job left running. A failed job waits for retryFailed, which the service
 // runs on a schedule (its periodic work), up to MAX_ATTEMPTS attempts.
 //
@@ -67,13 +67,13 @@ export class Queue {
     for (const { kind, id } of jobs) this.#report(NAME, kind, id).queued();
   }
 
-  /** Queues again the jobs a crash left running, reports every queued
-   * job, then runs what is due. */
-  async start(): Promise<void> {
+  /** Queues again the jobs a crash left running, and reports every queued
+   * job: call it before anything else can queue or run one, since it takes
+   * every job it finds for an earlier run's. */
+  async recover(): Promise<void> {
     await this.#pool.query("UPDATE jobs SET status = 'queued', updated_at = $1 WHERE status = 'running'", [this.#now()]);
     const { rows } = await this.#pool.query("SELECT id, kind FROM jobs WHERE status = 'queued' ORDER BY id");
     this.queued(...rows.map(enqueued));
-    await this.kick();
   }
 
   /** Runs every due job. A kick while a drain runs makes it look again

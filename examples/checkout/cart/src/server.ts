@@ -3,8 +3,9 @@
 // Reads PORT (0 picks a free one), DATABASE_URL, SPUL_SERVICE_PRICING_URL
 // (where pricing is) and, optionally, MAIL_URL (a mail provider that takes
 // a POST of {to, subject, text}). Serves the web client from WEB_DIR
-// (../dist/web by default, where the package's build puts it). Prints "cart listening on <url>" once it
-// accepts connections. Its periodic work, order-email-retry, retries failed
+// (../dist/web by default, where the package's build puts it). Finds the jobs
+// an earlier run left, then listens, and prints "cart listening on <url>"
+// once it accepts connections. Its periodic work, order-email-retry, retries failed
 // receipts every ORDER_EMAIL_RETRY_MS (10 minutes by default).
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -26,6 +27,8 @@ const pricing = new Pricing(required("SPUL_SERVICE_PRICING_URL"));
 const web = process.env["WEB_DIR"] || join(import.meta.dirname, "../../dist/web");
 const server = createServer(handler({ web, pool, pricing, queue, now }));
 
+await queue.recover();
+
 const retryEvery = Number(process.env["ORDER_EMAIL_RETRY_MS"] ?? 600_000);
 const retry = setInterval(() => {
   queue.retryFailed().catch((error: unknown) => console.error("order-email-retry failed:", error));
@@ -35,7 +38,7 @@ server.listen(Number(process.env["PORT"] ?? 4001), "127.0.0.1", () => {
   const address = server.address();
   if (typeof address !== "object" || !address) throw new Error("the cart service has no address");
   console.log(`cart listening on http://127.0.0.1:${address.port}`);
-  queue.start().catch((error: unknown) => console.error("the queue did not start:", error));
+  queue.kick().catch((error: unknown) => console.error("the queue failed:", error));
 });
 
 function stop(): void {
