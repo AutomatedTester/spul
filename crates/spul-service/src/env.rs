@@ -2,8 +2,8 @@
 //! "What Spul sets in a service"): the service's own `env`, then `PORT`,
 //! `DATABASE_URL`, a `SPUL_SERVICE_<NAME>_URL` for each other service,
 //! and, for a service with a probe, the probe's variables and the
-//! `NODE_OPTIONS` or `PYTHONPATH` that load it. Its workers get the same,
-//! less `PORT`, each with a token of its own.
+//! `NODE_OPTIONS`, `PYTHONPATH`, or `RUBYLIB` and `RUBYOPT` that load it.
+//! Its workers get the same, less `PORT`, each with a token of its own.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -47,7 +47,12 @@ pub struct ProbeLoad {
     pub node: PathBuf,
     /// The Python probe's directory, `probe/python/src`.
     pub python: PathBuf,
+    /// The Ruby probe's directory, `probe/ruby/lib`.
+    pub ruby: PathBuf,
 }
+
+/// The variables that load a probe, and may have a value already.
+pub const INHERITED: [&str; 4] = ["NODE_OPTIONS", "PYTHONPATH", "RUBYLIB", "RUBYOPT"];
 
 /// What the variables are made from.
 #[derive(Debug, Clone, Default)]
@@ -58,8 +63,8 @@ pub struct Environment {
     pub database_urls: BTreeMap<String, String>,
     /// How probes load; `None` loads none.
     pub probe: Option<Probes>,
-    /// The values Spul's own process has for `NODE_OPTIONS` and
-    /// `PYTHONPATH`, which a probe's are added to.
+    /// The values Spul's own process has for [`INHERITED`], which a
+    /// probe's are added to.
     pub inherited: BTreeMap<String, String>,
 }
 
@@ -124,31 +129,43 @@ impl Environment {
             match service.runtime {
                 Runtime::Node => {
                     let import = format!("--import={}", file_url(&load.node));
-                    let options = match self
-                        .inherited
-                        .get("NODE_OPTIONS")
-                        .filter(|v| !v.trim().is_empty())
-                    {
-                        Some(existing) => format!("{existing} {import}"),
-                        None => import,
-                    };
-                    vars.insert("NODE_OPTIONS".into(), options);
+                    vars.insert(
+                        "NODE_OPTIONS".into(),
+                        self.with_option("NODE_OPTIONS", import),
+                    );
                 }
                 Runtime::Python => {
-                    let dir = load.python.to_string_lossy().into_owned();
-                    let path = match self.inherited.get("PYTHONPATH").filter(|v| !v.is_empty()) {
-                        Some(existing) => format!("{dir}{}{existing}", path_separator()),
-                        None => dir,
-                    };
-                    vars.insert("PYTHONPATH".into(), path);
+                    vars.insert(
+                        "PYTHONPATH".into(),
+                        self.with_directory("PYTHONPATH", &load.python),
+                    );
                 }
                 Runtime::Ruby => {
-                    return Err(ToolError::NotImplemented("the Ruby probe"));
+                    vars.insert("RUBYLIB".into(), self.with_directory("RUBYLIB", &load.ruby));
+                    let require = self.with_option("RUBYOPT", "-rspul_probe".into());
+                    vars.insert("RUBYOPT".into(), require);
                 }
                 Runtime::Other => {}
             }
         }
         Ok(vars)
+    }
+
+    /// The options a variable has, then this one.
+    fn with_option(&self, name: &str, option: String) -> String {
+        match self.inherited.get(name).filter(|v| !v.trim().is_empty()) {
+            Some(existing) => format!("{existing} {option}"),
+            None => option,
+        }
+    }
+
+    /// This directory, then those a variable lists.
+    fn with_directory(&self, name: &str, dir: &Path) -> String {
+        let dir = whole(dir).to_string_lossy().into_owned();
+        match self.inherited.get(name).filter(|v| !v.is_empty()) {
+            Some(existing) => format!("{dir}{}{existing}", path_separator()),
+            None => dir,
+        }
     }
 }
 
@@ -156,15 +173,21 @@ impl Environment {
 /// relative. Node.js imports a path that holds a `#`, or any on Windows,
 /// only so. It has no space or quote, which `NODE_OPTIONS` would split at.
 fn file_url(path: &Path) -> String {
-    let path = match std::path::absolute(path) {
-        Ok(whole) if !path.has_root() => whole,
-        _ => path.to_path_buf(),
-    };
+    let path = whole(path);
     let path = path.to_string_lossy();
     if cfg!(windows) {
         windows_url(&path)
     } else {
         format!("file://{}", percent_encoded(&path))
+    }
+}
+
+/// A path that is relative to Spul's own directory, in full: a service has
+/// another. One with a root is as it was given.
+fn whole(path: &Path) -> PathBuf {
+    match std::path::absolute(path) {
+        Ok(whole) if !path.has_root() => whole,
+        _ => path.to_path_buf(),
     }
 }
 
