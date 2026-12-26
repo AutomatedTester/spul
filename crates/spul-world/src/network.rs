@@ -191,6 +191,10 @@ pub struct Report {
     /// In record mode, requests sent to the real network whose response
     /// never completed (such as an open event stream), by method and URL.
     pub incomplete: Vec<(String, String)>,
+    /// In record mode, why each request to be taped failed, in the browser's
+    /// words (`net::ERR_CONNECTION_REFUSED`), empty where it gave none, in
+    /// the order they did.
+    pub failed: Vec<String>,
     /// Spul's own failures while gating: a request the world could not
     /// decide, a command the browser rejected, a lost connection. Any one
     /// makes the test a tool error, never a pass or a fail.
@@ -200,6 +204,8 @@ pub struct Report {
 #[derive(Debug, Default)]
 struct State {
     handled: Vec<Handled>,
+    /// Why each request to be taped failed, in the browser's words.
+    untaped: Vec<String>,
     /// The app's origin, from the session's first `app.open`: tapes write
     /// it as `{app}`.
     app_origin: Option<String>,
@@ -846,6 +852,7 @@ impl Interceptor {
         let places = std::mem::take(&mut state.places);
         tool_errors.splice(0..0, std::mem::take(&mut state.tool_errors));
         let handled = state.handled.clone();
+        let failed = std::mem::take(&mut state.untaped);
         // The services' gate asks this state for verdicts with its own
         // locked, so the two are never locked the other way round.
         drop(state);
@@ -866,6 +873,7 @@ impl Interceptor {
             handled,
             recorded: slots.into_iter().flatten().collect(),
             incomplete: incomplete.collect(),
+            failed,
             tool_errors,
         }
     }
@@ -2537,7 +2545,10 @@ impl Task {
         let to_record = self.to_record(params);
         let decided = {
             let mut state = lock(&self.state);
-            state.waiting.remove(&key);
+            if state.waiting.remove(&key).is_some() {
+                let why = params["errorText"].as_str().unwrap_or_default();
+                state.untaped.push(why.to_owned());
+            }
             state.started.remove(&key);
             // Unless the browser followed a redirect to one unannounced: that
             // hop reached the network, however it ended. While recording,
