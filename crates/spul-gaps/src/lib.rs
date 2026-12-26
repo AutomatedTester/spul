@@ -6,8 +6,8 @@
 //! first, until one fails. If none does, no test checks what the function
 //! does.
 //!
-//! Only functions are corrupted, in Python, JavaScript and TypeScript: not
-//! code outside functions, and not constructors, which come out as unknown.
+//! Only functions are corrupted, in Python, Ruby, JavaScript and TypeScript:
+//! not code outside functions, and not constructors, which come out as unknown.
 //! Rust is not corrupted yet, and a caller can say so with [`is_rust`].
 //!
 //! The copy is what makes this safe, and what can make it wrong: a test
@@ -99,6 +99,9 @@ pub fn is_test(path: &str) -> bool {
         .any(|d| matches!(d, "test" | "tests" | "__tests__"))
         || matches!(words.first(), Some(&"test" | &"tests" | &"conftest"))
         || words.last() == Some(&"test")
+        || (Language::of(path) == Some(Language::Ruby)
+            && (dirs.split('/').any(|d| d == "spec")
+                || (words.len() > 1 && words.last() == Some(&"spec"))))
         || [".test.", ".spec.", ".e2e."]
             .iter()
             .any(|m| file.contains(m))
