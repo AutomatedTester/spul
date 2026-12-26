@@ -64,6 +64,10 @@ mod outside;
 
 pub use outside::{connection_url, Outside};
 
+/// How long a service may go on with a request that the page gave up on, if
+/// it does not settle: it may be one that never ends.
+const GIVEN_UP_GRACE: Duration = Duration::from_secs(1);
+
 /// The largest request or response body the gate carries, in bytes.
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
 
@@ -167,6 +171,10 @@ pub trait Observer: Send + Sync {
     /// requests one after another, in the order it sent them.
     async fn asking(&self) {}
 
+    /// Once a page has given up on a request: the time for what its service
+    /// does at once to be done, or to wait for the clock.
+    async fn letting_go(&self) {}
+
     /// Before the step that ends a call `service` was asked: the time to
     /// hear what it did to answer. `open` counts the calls to it that are
     /// still open, this one included.
@@ -203,7 +211,15 @@ pub struct OpenCall {
     /// Whether it is a page's, and follows a redirect: the page knows it by
     /// the URL it asked for first.
     pub redirected: bool,
+    /// The browser's name for it, when it is a page's.
+    pub key: Option<PageKey>,
+    /// Whether it is a page's, which has given up on it (see
+    /// [`ServiceGate::ask`]).
+    pub given_up: bool,
 }
+
+/// The browser's id for a request, and how many redirects led to it.
+pub type PageKey = (String, u64);
 
 /// What a held answer waits for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -229,6 +245,7 @@ pub struct Outgoing {
 /// A request a page in the browser makes to a service of the slice.
 #[derive(Debug, Clone)]
 pub struct PageRequest {
+    pub key: PageKey,
     pub service: String,
     pub method: String,
     /// The path and query, from `/`.
@@ -691,9 +708,15 @@ impl ServiceGate {
 
     /// Passes a page's request to its service, and gives its answer. The
     /// call is open from when this is first polled. Its steps are not told:
-    /// the browser reports its own requests. Dropped before it ends, it
-    /// closes the service's connection, as a browser that gives up does.
-    pub async fn ask(&self, request: PageRequest) -> Result<Answer, SendError> {
+    /// the browser reports its own requests.
+    ///
+    /// Nothing comes back when the page gives up on it ([`Self::give_up`]).
+    /// Its service hears it all the same: outside Spul it would be on its way
+    /// by then, and the order in which the page's requests go is Spul's. So
+    /// the service's connection closes only once it has done what it does at
+    /// once, and not in the middle of that in one run and before it in the
+    /// next. A poll's closes there and then.
+    pub async fn ask(&self, request: PageRequest) -> Option<Result<Answer, SendError>> {
         let (method, path) = (&request.method, &request.path);
         let traced = request.headers.get("traceparent");
         let (trace_id, span_id) = traced.and_then(trace_and_span).unzip();
@@ -712,6 +735,7 @@ impl ServiceGate {
         );
         if let Some(open) = self.shared.lock().open.get_mut(&call.id) {
             open.redirected = request.redirected;
+            open.key = Some(request.key);
         }
         call.base.faults.clone_from(&request.faults.refs);
         call.faults = request.faults;
@@ -728,7 +752,8 @@ impl ServiceGate {
             body: request.body,
         };
         // A poll's place among the rest says nothing.
-        if !call.base.periodic {
+        let (id, periodic) = (call.id, call.base.periodic);
+        if !periodic {
             let _turn = self.shared.turn.lock().await;
             self.shared.sink.asking().await;
             if let Some(open) = self.shared.lock().open.get_mut(&call.id) {
@@ -736,7 +761,33 @@ impl ServiceGate {
             }
             self.shared.notify();
         }
-        self.ended(call, asked, request.taped_as).await
+        let let_go = async {
+            let mut changes = self.changes();
+            let given_up = || self.shared.lock().open.get(&id).is_some_and(|c| c.given_up);
+            while !given_up() {
+                let _ = changes.changed().await;
+            }
+            if !periodic {
+                let settled = self.shared.sink.letting_go();
+                let _ = tokio::time::timeout(GIVEN_UP_GRACE, settled).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            answer = self.ended(call, asked, request.taped_as) => Some(answer),
+            () = let_go => None,
+        }
+    }
+
+    /// The page gave up on the request it knows by `key`.
+    pub fn give_up(&self, key: &PageKey) {
+        let mut state = self.shared.lock();
+        let mut open = state.open.values_mut();
+        if let Some(call) = open.find(|c| c.key.as_ref() == Some(key)) {
+            call.given_up = true;
+        }
+        drop(state);
+        self.shared.notify();
     }
 
     /// The calls not answered yet, in the order they came, and then the
@@ -1408,6 +1459,8 @@ impl<'a> Call<'a> {
             held: None,
             queued: from == BROWSER && !base.periodic,
             redirected: false,
+            key: None,
+            given_up: false,
         };
         state.open.insert(id, open);
         drop(state);

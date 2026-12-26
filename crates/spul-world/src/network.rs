@@ -58,7 +58,7 @@ use spul_protocol::{
 };
 use tokio::{
     sync::{mpsc, oneshot, Notify},
-    task::{AbortHandle, JoinHandle, JoinSet},
+    task::{JoinHandle, JoinSet},
 };
 
 use crate::{
@@ -506,7 +506,7 @@ async fn answered(services: &ServiceGate) -> Vec<String> {
     };
     let all = async { while of_page().next().is_some() && changes.changed().await.is_ok() {} };
     let _ = tokio::time::timeout(RESPONSE_GRACE, all).await;
-    let unheard = of_page().filter(|c| c.queued);
+    let unheard = of_page().filter(|c| c.queued && !c.given_up);
     unheard
         .map(|c| {
             format!(
@@ -705,7 +705,7 @@ impl Interceptor {
             services: services.clone(),
             answers,
             asking: JoinSet::new(),
-            asked: HashMap::new(),
+            asked: HashSet::new(),
             documents: HashSet::new(),
             state,
             progress: me.progress.clone(),
@@ -1744,9 +1744,10 @@ struct Task {
     /// The slice the page is in front of.
     services: Option<Arc<ServiceGate>>,
     answers: mpsc::UnboundedSender<Answered>,
-    /// The requests at their services now, and each one's handle.
+    /// The requests at their services now, without those the
+    /// page gave up on.
     asking: JoinSet<()>,
-    asked: HashMap<(String, u64), AbortHandle>,
+    asked: HashSet<(String, u64)>,
     /// Those of them that are for a document, whose answer is not held.
     documents: HashSet<(String, u64)>,
     state: Arc<Mutex<State>>,
@@ -2259,6 +2260,7 @@ impl Task {
                     }
                 };
             let asked = PageRequest {
+                key: key.clone(),
                 service: named.0,
                 path: named.1,
                 redirected: redirect_count > 0,
@@ -2312,6 +2314,7 @@ impl Task {
         key: (String, u64),
         index: usize,
     ) {
+        self.asked.insert(key.clone());
         let kind = asked.headers.get("content-type");
         let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
         let body = self.request_body(params, &asked.method, kind);
@@ -2331,19 +2334,15 @@ impl Task {
                 return;
             }
         }
-        let (answers, of) = (self.answers.clone(), key.clone());
+        let answers = self.answers.clone();
         let mut asking = Box::pin(async move {
-            let answer = services.ask(asked).await;
-            let _ = answers.send(Answered {
-                key: of,
-                answer,
-                index,
-            });
+            if let Some(answer) = services.ask(asked).await {
+                let _ = answers.send(Answered { key, answer, index });
+            }
         });
         // Begun here, so services are asked in the order the page asked.
         if asking.as_mut().now_or_never().is_none() {
-            let handle = self.asking.spawn(asking);
-            self.asked.insert(key, handle);
+            self.asking.spawn(asking);
         }
     }
 
@@ -2403,7 +2402,10 @@ impl Task {
     /// A service has answered: the page is given the answer in its turn, a
     /// document's own at once.
     async fn answered(&mut self, Answered { key, answer, index }: Answered) {
-        self.asked.remove(&key);
+        if !self.asked.remove(&key) {
+            // The page gave up on it.
+            return;
+        }
         if let Err(SendError::Spul(e)) = &answer {
             // One the gate or this task reports is told once.
             lock(&self.state).handled[index].verdict = Verdict::ToolError(e.clone());
@@ -2423,12 +2425,12 @@ impl Task {
         self.release().await;
     }
 
-    /// The browser gave up on a request: so does its service's caller.
+    /// The browser gave up on a request: see [`ServiceGate::ask`].
     fn give_up(&mut self, key: &(String, u64)) {
         self.documents.remove(key);
         self.asked_by.remove(key);
-        if let Some(asking) = self.asked.remove(key) {
-            asking.abort();
+        if let (true, Some(services)) = (self.asked.remove(key), &self.services) {
+            services.give_up(key);
         }
     }
 

@@ -492,6 +492,12 @@ impl Observer for Steps {
         let _ = tokio::time::timeout(TURN_CEILING, live.settle_for(Next::Request)).await;
     }
 
+    async fn letting_go(&self) {
+        if let Some(live) = self.live.get().and_then(Weak::upgrade) {
+            let _ = live.settle_for(Next::LetGo).await;
+        }
+    }
+
     /// The answer can come before the probe says the request is answered,
     /// so it waits until the service handles fewer requests than there are
     /// calls to it.
@@ -539,8 +545,17 @@ enum Next {
     Nothing,
     /// A page's request that waits to go: see [`Live::under_way`].
     Request,
+    /// The end of a request the page gave up on.
+    LetGo,
     /// The answers that faults hold and are due by this time.
     Due(f64),
+}
+
+impl Next {
+    /// Whether it does not wait for the page's requests that are yet to go.
+    fn is_turn(self) -> bool {
+        matches!(self, Next::Request | Next::LetGo)
+    }
 }
 
 /// One running slice.
@@ -650,11 +665,11 @@ impl Live {
     }
 
     pub(crate) fn standing(&self) -> Standing {
-        self.standing_for(false)
+        self.standing_for(Next::Nothing)
     }
 
-    fn standing_for(&self, turn: bool) -> Standing {
-        let (busy, calls) = self.under_way(turn);
+    fn standing_for(&self, next: Next) -> Standing {
+        let (busy, calls) = self.under_way(next.is_turn());
         if busy.is_empty() && calls.is_empty() {
             return Standing::Idle;
         }
@@ -673,6 +688,8 @@ impl Live {
         };
         // An answer a fault holds is Spul's to release, now or later.
         let held = calls.iter().any(|c| c.held.is_some());
+        // One the page gave up on is about to end, whatever it waits for.
+        let ending = next != Next::LetGo && calls.iter().any(|c| c.given_up);
         // Work that real time ends, not the clock: a query, a call that
         // left the gate's sight, or one to a service that has no probe or
         // has not yet said it received it.
@@ -700,7 +717,7 @@ impl Live {
                 .filter(|(service, w)| *service == c.to && w.kind == WorkKind::Request);
             c.queued || asked.count() > handling.count()
         });
-        if (later || held) && !real {
+        if (later || held) && !real && !ending {
             Standing::Waiting
         } else {
             Standing::Busy(names())
@@ -780,7 +797,7 @@ impl Live {
     /// The same, before the caller lets `next` happen. That may lead to the
     /// calls a `reorder` lacks, so one short of its window keeps its answers.
     async fn settle_for(&self, next: Next) -> EngineResult<()> {
-        let turn = next == Next::Request;
+        let turn = next.is_turn();
         let deadline = tokio::time::Instant::now() + self.settle_within;
         let (mut work, mut calls) = (self.hub.changes(), self.gate.changes());
         // The answers a `reorder` short of its window holds, and since when.
@@ -795,7 +812,7 @@ impl Live {
                 }
             };
             let was_still = *self.still_at.lock().expect("still lock") == Some(seen);
-            let standing = self.standing_for(turn);
+            let standing = self.standing_for(next);
             if let Standing::Busy(what) = &standing {
                 let left = deadline.saturating_duration_since(tokio::time::Instant::now());
                 if self.abandoned(turn).is_some() {
@@ -835,7 +852,7 @@ impl Live {
             let more = short
                 && match next {
                     Next::Nothing => false,
-                    Next::Request => true,
+                    Next::Request | Next::LetGo => true,
                     Next::Due(now) => self.gate.next_due().is_some_and(|due| due <= now),
                 };
             let held = if short { self.reordered() } else { Vec::new() };
