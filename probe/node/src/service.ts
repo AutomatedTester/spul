@@ -247,11 +247,13 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
   instrumentFetch(globalThis as { fetch?: typeof fetch }, httpProbe);
   syncBuiltinESMExports();
   const asking = new AsyncLocalStorage<Asking | undefined>();
-  // pg-boss names the connections it opens for itself.
+  // pg-boss names the connections it opens for itself, also a version that is
+  // not followed.
   const pgBossOwn = (client: { connectionParameters?: { application_name?: unknown } }) =>
     /^pgboss(:|$)/.test(String(client.connectionParameters?.application_name));
   const quiet = (client: object) => (asking.getStore() ?? (pgBossOwn(client) ? "pg-boss" : "application")) === "pg-boss";
-  onModule("pg", (pg: { Client: { prototype: object } }) => instrumentPg(pg, { ...httpProbe, quiet }));
+  const unasked = <T>(open: () => T) => asking.run(undefined, open);
+  onModule("pg", (pg: Parameters<typeof instrumentPg>[0]) => instrumentPg(pg, { ...httpProbe, quiet, unasked }));
   const steps = jobSteps(jobProbe);
   // A generator of its own, so that a job sent does not change what the
   // application draws next.

@@ -3,8 +3,9 @@
 // The probe tells the daemon when the page is busy and when it is idle, so
 // the daemon settles on a signal instead of a sleep. The page is idle when
 // nothing is pending: no fetch or XHR, no timer due, no frame requested, no
-// finite animation running, no image loading (unless lazy), no registered
-// one-off work. Declared periodic work (setInterval, infinite animations,
+// finite animation running, no image loading (unless lazy), no message on
+// its way between two ports of the page's own, no registered one-off work.
+// Declared periodic work (setInterval, infinite animations,
 // `register(work, true)`) never keeps it busy.
 //
 // Every committing input (pointerdown, keydown, wheel) is marked at once
@@ -17,9 +18,10 @@
 // messages could not be told apart. A frame's probe tracks its own work the
 // same way but posts to the top window instead: each committing input, which
 // the top marks, and each change in what the frame has pending, which the
-// top reports as its own, as "frame <reason>". Two gaps remain: work the
+// top reports as its own, as "frame <reason>". Three gaps remain: work the
 // top starts in a frame by posting to it is not waited for (the top can go
-// idle before the frame's report arrives), and any frame can post an input
+// idle before the frame's report arrives), nor is a frame the page has just
+// added, so whether its soon timers run is up to the browser, and any frame can post an input
 // mark it never follows with a report, which holds the page busy until the
 // daemon's ceiling. Frames are matched to their iframe elements only in the
 // top document: a frame inside a frame, or inside a shadow root, that shows
@@ -31,24 +33,30 @@
 // its body is read. A wheel stays pending until the scroll it starts ends.
 //
 // Work re-armed from its own callback (a polling setTimeout, an animation
-// loop) counts as periodic, so it cannot keep the page busy forever. Timers
-// further out than TIMER_HORIZON_MS are background work too.
+// loop) counts as periodic, so it cannot keep the page busy forever. So do
+// tasks that a page goes on posting itself on a MessageChannel, after
+// TASK_HOPS of them or TASK_CHECKS looks. Timers further out than
+// TIMER_HORIZON_MS are background work too.
 //
 // Under a virtual clock (src/clock.ts) the clock probe owns timers,
 // animation frames and animations: the page is busy with "timer" only while
-// a timer due now waits or runs, or clock.advance runs what fell due.
+// a timer due now waits or runs, or clock.advance runs what fell due. When
+// the next soon timer falls due goes with each report but the marks.
 
-import { clockLink, probeGlobal, taskQueue, type ProbeGlobal } from "./probe.ts";
+import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
 
 export type IdleMessage =
-  | { type: "busy"; reasons: string[] }
-  | { type: "idle"; version: number };
+  | { type: "busy"; reasons: string[]; soon_due_ms?: number }
+  | { type: "idle"; version: number; soon_due_ms?: number };
 
 /** The busy reason the daemon waits on after an input. */
 export const INPUT = "input";
 
 /** The busy reason a fresh page starts with, until its load event. */
 export const LOAD = "load";
+
+/** What `loading` reports, as the tracker compares it. */
+const ONLY_LOADING = JSON.stringify([LOAD]);
 
 /**
  * Timers further out than this are background work (a session timeout, a
@@ -63,6 +71,7 @@ export class IdleTracker {
   readonly #defer: (cb: () => void) => void;
   readonly #work = new Map<number, string>();
   readonly #checks: Array<() => string[]> = [];
+  readonly #soon: Array<() => number | undefined> = [];
   #nextId = 1;
   #scheduled = false;
   /** Where the page has set off for, and what ends each wait. */
@@ -159,6 +168,11 @@ export class IdleTracker {
     this.#checks.push(check);
   }
 
+  /** Adds a source of when a soon timer falls due, read on every check. */
+  addSoon(due: () => number | undefined): void {
+    this.#soon.push(due);
+  }
+
   /** Re-checks soon, for sources that cannot say when they change. */
   recheck(): void {
     this.#schedule();
@@ -190,20 +204,24 @@ export class IdleTracker {
 
   #evaluate(): void {
     const reasons = this.#reasons();
-    const key = reasons.length > 0 ? JSON.stringify(reasons) : "idle";
+    const state = reasons.length > 0 ? JSON.stringify(reasons) : "idle";
+    // A page that is only loading says so once, with its mark.
+    const due = state === ONLY_LOADING ? Infinity : Math.min(...this.#soon.map((s) => s() ?? Infinity));
+    const soon = due === Infinity ? {} : { soon_due_ms: due };
+    const key = due === Infinity ? state : `${state} ${due}`;
     if (key === this.#last) return;
     this.#last = key;
     this.#send(
       reasons.length > 0
-        ? { type: "busy", reasons }
-        : { type: "idle", version: this.#version() },
+        ? { type: "busy", reasons, ...soon }
+        : { type: "idle", version: this.#version(), ...soon },
     );
   }
 }
 
 /** The parts of a window the instrumentation touches. */
 interface IdleWindow {
-  fetch?: (input: unknown, init?: { method?: string }) => Promise<unknown>;
+  fetch?: (input: unknown, init?: RequestInit) => Promise<unknown>;
   XMLHttpRequest?: { prototype: XMLHttpRequest };
   setTimeout: (cb: unknown, ms?: number, ...args: unknown[]) => number;
   clearTimeout: (id: number | undefined) => void;
@@ -313,6 +331,157 @@ function trackImages(win: IdleWindow, tracker: IdleTracker, later: (cb: () => vo
   doc.addEventListener?.("error", settled, { capture: true });
 }
 
+/** How many tasks, each posted by the one before, are background work. */
+export const TASK_HOPS = 1000;
+
+/** How often the messages on their way are looked at. */
+export const TASK_CHECK_MS = 500;
+
+/** How many looks tasks can go on for before they are background work. */
+export const TASK_CHECKS = 8;
+
+/** The messages posted on one port of a channel, for the other. */
+interface Posts {
+  onTheirWay: number;
+  /** Whether any has arrived since the last look, and the one before it. */
+  arrived: boolean;
+  overdue: boolean;
+  /** Whether what is posted arrives nowhere the probe can see. */
+  lost: boolean;
+}
+
+/**
+ * A message on its way between the two ports of a MessageChannel is how a
+ * page gives itself a task that is not a timer: React renders, and runs the
+ * effects that fetch, in tasks it posts this way. The page is busy with
+ * "task" from the first message until one has arrived and its handler has
+ * posted no other, on any channel.
+ *
+ * Tasks that go on and on are background work, as a polling timer is: the
+ * page stops waiting for them until they have all fallen quiet.
+ *
+ * A port that nothing here listens to has been sent to a worker or a frame,
+ * or is not in use, and is not waited for. One sent away after it had a
+ * listener delivers nothing either: it is let go at the second look, until
+ * something does arrive. `setTimeout` must not be tracked work.
+ */
+function trackTasks(
+  win: IdleWindow,
+  tracker: IdleTracker,
+  setTimeout: (cb: () => void, ms: number) => unknown,
+): void {
+  const Native = win.MessageChannel;
+  if (!Native) return;
+  const probe = probeGlobal(win);
+  if (probe.MessageChannel) return;
+  probe.MessageChannel = Native;
+  const task = taskQueue(win);
+
+  const waiting = new Set<Posts>();
+  let end: (() => void) | undefined;
+  let background = false;
+  let hops = 0;
+  let checks = 0;
+  let arrivedSincePost = false;
+  let looking = false;
+
+  const letGo = () => {
+    end?.();
+    end = undefined;
+  };
+  const done = (posts: Posts) => {
+    posts.onTheirWay = 0;
+    if (!waiting.delete(posts) || waiting.size > 0) return;
+    letGo();
+    background = false;
+    hops = 0;
+    checks = 0;
+  };
+  const look = () => {
+    looking = true;
+    setTimeout(() => {
+      looking = false;
+      for (const posts of [...waiting]) {
+        // Looked at twice: a page that was held up delivers in between.
+        if (posts.overdue && !posts.arrived) {
+          posts.lost = true;
+          done(posts);
+        }
+        posts.overdue = !posts.arrived;
+        posts.arrived = false;
+      }
+      if (waiting.size === 0) return;
+      if (++checks >= TASK_CHECKS) background = true;
+      if (background) letGo();
+      look();
+    }, TASK_CHECK_MS);
+  };
+  const posted = (posts: Posts) => {
+    posts.onTheirWay++;
+    if (!waiting.has(posts)) {
+      waiting.add(posts);
+      posts.arrived = posts.overdue = false;
+    }
+    if (arrivedSincePost && ++hops >= TASK_HOPS) background = true;
+    arrivedSincePost = false;
+    if (background) letGo();
+    else end ??= tracker.begin("task");
+    if (!looking) look();
+  };
+  const arrived = (posts: Posts) => {
+    posts.lost = false;
+    if (!waiting.has(posts)) return;
+    posts.arrived = arrivedSincePost = true;
+    // Never below none: what a restored page still delivers is not counted.
+    if (--posts.onTheirWay > 0) return;
+    posts.onTheirWay = 0;
+    task(() => {
+      if (posts.onTheirWay === 0) done(posts);
+    });
+  };
+
+  // Firefox drops what is on its way when it puts a page aside.
+  win.addEventListener("pageshow", (e) => {
+    if ((e as PageTransitionEvent | undefined)?.persisted) [...waiting].forEach(done);
+  });
+
+  /** Replaces a method of one port, out of sight. */
+  const replace = (port: MessagePort, name: "postMessage" | "start" | "close", then: () => void) => {
+    const native = port[name] as (...args: unknown[]) => void;
+    const value = {
+      [name](...args: unknown[]) {
+        native.apply(port, args);
+        then();
+      },
+    }[name];
+    Object.defineProperty(port, name, { value, configurable: true, writable: true });
+  };
+  win.MessageChannel = new Proxy(Native, {
+    construct(target, args, newTarget) {
+      const channel = Reflect.construct(target, args, newTarget) as MessageChannel;
+      const { port1, port2 } = channel;
+      let closed = false;
+      for (const [from, to] of [[port1, port2], [port2, port1]] as const) {
+        const posts: Posts = { onTheirWay: 0, arrived: false, overdue: false, lost: false };
+        let started = false;
+        replace(from, "postMessage", () => {
+          if (!closed && !posts.lost && (started || to.onmessage)) posted(posts);
+        });
+        replace(to, "start", () => (started = true));
+        for (const port of [from, to]) {
+          replace(port, "close", () => {
+            closed = true;
+            done(posts);
+          });
+        }
+        // Heard before the page's own handler, which runs in the same task.
+        to.addEventListener("message", () => arrived(posts));
+      }
+      return channel;
+    },
+  });
+}
+
 /** Inputs that commit something, as opposed to a bare pointer move. */
 const COMMITTING_INPUTS = ["pointerdown", "keydown", "wheel"];
 
@@ -364,13 +533,18 @@ function isForwardedInput(data: unknown): boolean {
   );
 }
 
-/** A frame's pending reasons, as it posts them to the top window. */
-function frameState(data: unknown): string[] | undefined {
+/** What a frame has pending, and when its next soon timer falls due. */
+interface FrameState {
+  reasons: string[];
+  due?: number | undefined;
+}
+
+/** A frame's state, as it posts it to the top window. */
+function frameState(data: unknown): FrameState | undefined {
   if (typeof data !== "object" || data === null) return undefined;
-  const reasons = (data as Record<string, unknown>)["spulFrame"];
-  return Array.isArray(reasons) && reasons.every((r) => typeof r === "string")
-    ? (reasons as string[])
-    : undefined;
+  const { spulFrame: reasons, soon_due_ms: due } = data as Record<string, unknown>;
+  if (!Array.isArray(reasons) || !reasons.every((r) => typeof r === "string")) return undefined;
+  return { reasons: reasons as string[], due: typeof due === "number" ? due : undefined };
 }
 
 /** The top window, as a frame sees it: only postMessage is reachable. */
@@ -382,15 +556,16 @@ export interface TopWindow {
  * The `send` for a tracker in a frame, which never uses the shared channel.
  * An input mark becomes `{spulInput: true}`, which the top marks as its
  * own input; every other report becomes `{spulFrame: reasons}`, the
- * frame's pending work, empty when it is quiet. Posting works across
+ * frame's pending work, empty when it is quiet, with its `soon_due_ms`. Posting works across
  * origins. If the top's probe is not installed (mid-navigation), the post
  * is lost.
  */
 export function frameSender(top: TopWindow): (m: IdleMessage) => void {
   return (m) => {
     const mark = m.type === "busy" && m.reasons.length === 1 && m.reasons[0] === INPUT;
+    const soon = m.soon_due_ms === undefined ? {} : { soon_due_ms: m.soon_due_ms };
     top.postMessage(
-      mark ? FORWARDED_INPUT : { spulFrame: m.type === "busy" ? m.reasons : [] },
+      mark ? FORWARDED_INPUT : { spulFrame: m.type === "busy" ? m.reasons : [], ...soon },
       "*",
     );
   };
@@ -408,16 +583,21 @@ export function frameSender(top: TopWindow): (m: IdleMessage) => void {
  * tracked work, or looking again would itself be pending.
  */
 function trackFrames(win: IdleWindow, tracker: IdleTracker, later: (cb: () => void) => void): void {
-  const frames = new Map<IdleWindow, string[]>();
+  const frames = new Map<IdleWindow, FrameState>();
   tracker.addCheck(() => {
     const reasons: string[] = [];
-    for (const [frame, pending] of frames) {
+    for (const [frame, state] of frames) {
       if (frame.closed) frames.delete(frame);
-      else reasons.push(...pending.map((r) => `frame ${r}`));
+      else reasons.push(...state.reasons.map((r) => `frame ${r}`));
     }
     // A frame says nothing when it is removed: look again next frame.
     if (reasons.length > 0) later(() => tracker.recheck());
     return reasons;
+  });
+  // The check above has just let go of the frames that were removed.
+  tracker.addSoon(() => {
+    const due = [...frames.values()].flatMap((state) => state.due ?? []);
+    return due.length > 0 ? Math.min(...due) : undefined;
   });
   win.addEventListener(
     "message",
@@ -429,7 +609,7 @@ function trackFrames(win: IdleWindow, tracker: IdleTracker, later: (cb: () => vo
       const fromFrame = typeof source === "object" && source !== null && source !== win;
       if (isForwardedInput(event?.data)) {
         event?.stopImmediatePropagation?.();
-        if (fromFrame) frames.set(source, [INPUT]);
+        if (fromFrame) frames.set(source, { reasons: [INPUT] });
         tracker.input();
         return;
       }
@@ -437,7 +617,7 @@ function trackFrames(win: IdleWindow, tracker: IdleTracker, later: (cb: () => vo
       if (state === undefined) return;
       event?.stopImmediatePropagation?.();
       if (!fromFrame) return;
-      if (state.length > 0) frames.set(source, state);
+      if (state.reasons.length > 0 || state.due !== undefined) frames.set(source, state);
       else frames.delete(source);
       tracker.recheck();
     },
@@ -449,11 +629,13 @@ function trackFrames(win: IdleWindow, tracker: IdleTracker, later: (cb: () => vo
     (e?: unknown) => {
       const frame = (e as { target?: { contentWindow?: unknown } } | undefined)?.target
         ?.contentWindow as IdleWindow | null | undefined;
-      const pending = frame ? frames.get(frame) : undefined;
-      if (!frame || !pending) return;
+      const state = frame ? frames.get(frame) : undefined;
+      if (!frame || !state) return;
       // After "navigation", everything pending was the old page's.
-      const left = pending.includes("navigation") ? [] : pending.filter((r) => r !== LOAD);
-      if (left.length > 0) frames.set(frame, left);
+      const left: FrameState = state.reasons.includes("navigation")
+        ? { reasons: [] }
+        : { ...state, reasons: state.reasons.filter((r) => r !== LOAD) };
+      if (left.reasons.length > 0 || left.due !== undefined) frames.set(frame, left);
       else frames.delete(frame);
       tracker.recheck();
     },
@@ -509,6 +691,7 @@ export function installIdle(target: Window, tracker: IdleTracker): void {
   clock.mark = isChild ? () => tracker.recheck() : (reason) => tracker.mark(reason);
   clock.settled = isChild ? () => tracker.flush() : () => {};
   tracker.addCheck(() => clock.reasons());
+  tracker.addSoon(() => clock.soonDue());
   const virtual = clock.virtual;
   const raf = clock.native?.requestAnimationFrame ?? win.requestAnimationFrame.bind(win);
 
@@ -532,14 +715,18 @@ export function installIdle(target: Window, tracker: IdleTracker): void {
     win.fetch = function (input, init) {
       const what = describeRequest(input, init);
       const end = tracker.begin(`fetch ${what}`);
+      const joinChain = clock.carry();
+      const signal = init?.signal ?? (input as { signal?: AbortSignal } | null)?.signal;
       try {
         return fetch.call(win, input, init).then(
           (r) => {
-            trackBody(r, what, tracker);
+            joinChain();
+            trackBody(r, what, signal, tracker, clock);
             end();
             return r;
           },
           (e: unknown) => {
+            if (!signal?.aborted) joinChain();
             end();
             throw e;
           },
@@ -555,14 +742,33 @@ export function installIdle(target: Window, tracker: IdleTracker): void {
   if (xhr) {
     const open = xhr.open;
     const send = xhr.send;
+    const abort = xhr.abort;
     const what = new WeakMap<XMLHttpRequest, string>();
+    /** Those on their way, and those listened to. */
+    const joins = new WeakMap<XMLHttpRequest, () => void>();
+    const heard = new WeakSet<XMLHttpRequest>();
+    // The first event of the task that brings an answer.
+    const answered = function (this: XMLHttpRequest) {
+      if (this.readyState !== 4) return;
+      joins.get(this)?.();
+      joins.delete(this);
+    };
     xhr.open = function (this: XMLHttpRequest, ...args: unknown[]) {
       what.set(this, `${String(args[0]).toUpperCase()} ${String(args[1])}`);
+      joins.delete(this);
+      // Listeners run in the order they came, so this one comes early.
+      if (!heard.has(this)) this.addEventListener("readystatechange", answered);
+      heard.add(this);
       return (open as (...a: unknown[]) => void).apply(this, args);
     } as typeof xhr.open;
+    xhr.abort = function (this: XMLHttpRequest) {
+      joins.delete(this);
+      return abort.call(this);
+    };
     xhr.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
       const end = tracker.begin(`xhr ${what.get(this) ?? "request"}`);
       this.addEventListener("loadend", end, { once: true });
+      joins.set(this, clock.carry());
       try {
         return send.call(this, body);
       } catch (e) {
@@ -582,6 +788,7 @@ export function installIdle(target: Window, tracker: IdleTracker): void {
     isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
   if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
 
+  trackTasks(win, tracker, setTimeout);
   trackImages(win, tracker, later);
 
   const getAnimations = win.document?.getAnimations;
@@ -1053,7 +1260,13 @@ function scrollableBy(win: IdleWindow, event: unknown): ScrollBox[] {
 const BODY_READERS = ["json", "text", "arrayBuffer", "blob", "formData", "bytes"];
 
 /** Keeps a response pending while the app reads its body. */
-function trackBody(response: unknown, what: string, tracker: IdleTracker): void {
+function trackBody(
+  response: unknown,
+  what: string,
+  signal: AbortSignal | null | undefined,
+  tracker: IdleTracker,
+  clock: ClockLink,
+): void {
   if (typeof response !== "object" || response === null) return;
   const r = response as Record<string, unknown>;
   for (const name of BODY_READERS) {
@@ -1061,9 +1274,14 @@ function trackBody(response: unknown, what: string, tracker: IdleTracker): void 
     if (typeof read !== "function") continue;
     r[name] = (...args: unknown[]) => {
       const end = tracker.begin(`read ${what}`);
+      const joinChain = clock.carry();
+      const isRead = () => {
+        if (!signal?.aborted) joinChain();
+        end();
+      };
       try {
         const reading = (read as (...a: unknown[]) => Promise<unknown>).apply(response, args);
-        reading.then(end, end);
+        reading.then(isRead, isRead);
         return reading;
       } catch (e) {
         end();

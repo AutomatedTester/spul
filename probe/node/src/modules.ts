@@ -7,10 +7,10 @@
 // and patches it. Earlier Node.js has no synchronous hook for imports, so
 // there only `require` is seen, through `Module._load`.
 //
-// Only the library's own name is matched, as services and the libraries
-// over them (ORMs, query builders) load it, not a path inside it. The
-// hook loads the library when its name resolves, which can be a little
-// before the service would have run it.
+// Only the library's own name is matched, or that name as Next.js links it,
+// as services and the libraries over them (ORMs, query builders) load it,
+// not a path inside it. The hook loads the library when its name resolves,
+// which can be a little before the service would have run it.
 
 import Module, { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -22,6 +22,14 @@ const patches = new Map<string, Patch>();
 const patched = new WeakSet<object>();
 let installed = false;
 let resolving = false;
+
+/**
+ * The library a name stands for. A Next.js build links each package that its
+ * bundle leaves out under its name and a hash, as `pg-85b8942e104e8888`.
+ */
+function library(name: string): string {
+  return patches.has(name) ? name : name.replace(/-[0-9a-f]{16}$/, "");
+}
 
 // A loader that a service runs under (tsx) takes over how `require` runs a
 // file, and turns an ES module into a CommonJS one: another copy than the one
@@ -66,11 +74,12 @@ function install(): void {
     registerHooks({
       resolve(specifier: string, context: { parentURL?: string }, next: (s: string, c: unknown) => unknown) {
         const resolved = next(specifier, context);
-        if (!resolving && patches.has(specifier)) {
+        const name = library(specifier);
+        if (!resolving && patches.has(name)) {
           resolving = true;
           try {
             const from = context.parentURL ?? pathToFileURL(`${process.cwd()}/`).href;
-            apply(specifier, requireFrom(from, specifier), () => (resolved as { url: string }).url);
+            apply(name, requireFrom(from, specifier), () => (resolved as { url: string }).url);
           } catch {
             // Not loadable by require (an ES module only): left as it is.
           } finally {
@@ -86,9 +95,10 @@ function install(): void {
   const load = M._load;
   M._load = function (this: unknown, request: string, ...rest: unknown[]) {
     const exports = load.call(this, request, ...rest);
-    if (patches.has(request)) {
+    const name = library(request);
+    if (patches.has(name)) {
       const resolve = (Module as unknown as { _resolveFilename: (request: string, ...rest: unknown[]) => string })._resolveFilename;
-      apply(request, exports, () => pathToFileURL(resolve(request, ...rest)).href);
+      apply(name, exports, () => pathToFileURL(resolve(request, ...rest)).href);
     }
     return exports;
   };

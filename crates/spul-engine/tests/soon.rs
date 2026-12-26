@@ -1,0 +1,388 @@
+//! Timers that fall due soon (`spec/probe.md`, "Due soon"), through the
+//! wired engine and a real browser: whatever waits for the page to settle
+//! runs them, and nothing else that waits for the clock.
+//!
+//! These need that browser (see `LaunchOptions::from_env`). Without it a
+//! test says so and passes, unless `SPUL_REQUIRE_BROWSER` is set, as in CI.
+
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use spul_browser::browser::LaunchOptions;
+use spul_build::driver::Driver;
+use spul_daemon::{Daemon, Dispatch};
+use spul_engine::Wired;
+use spul_protocol::protocol::{Error, Method};
+
+/// What every page here starts with: `say` adds a line with the time, in
+/// ms since the world's start.
+const SAY: &str = r#"<script>
+window.say = (what) => {
+  const p = document.createElement('p');
+  p.textContent = what + ' at ' + Math.floor(Date.now() - Date.parse('2026-01-01T00:00:00Z'));
+  document.body.append(p);
+};
+</script><body>"#;
+
+struct App {
+    daemon: Daemon,
+    session: String,
+    run: String,
+    _dir: tempfile::TempDir,
+}
+
+/// A session with `pages[0]` open; each page is served at its path. `None`
+/// without a browser.
+async fn app(clock: &str, pages: &[(&str, &str)]) -> Option<App> {
+    let app = unopened(clock, pages).await?;
+    app.open(pages[0].0).await.unwrap();
+    Some(app)
+}
+
+async fn unopened(clock: &str, pages: &[(&str, &str)]) -> Option<App> {
+    let Some(options) = LaunchOptions::from_env() else {
+        assert!(
+            std::env::var_os("SPUL_REQUIRE_BROWSER").is_none(),
+            "SPUL_REQUIRE_BROWSER is set but no driver was found"
+        );
+        eprintln!("skipped: no driver (set SPUL_CHROMEDRIVER)");
+        return None;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut toml = format!("[world]\nclock = {{ start = \"2026-01-01T00:00:00Z\"{clock} }}\n");
+    for (i, (path, html)) in pages.iter().enumerate() {
+        let html = format!("{SAY}{html}");
+        toml.push_str(&format!(
+            "[world.fixtures.page{i}]\nmatch = {{ url = \"http://app.test{path}\" }}\n\
+             response = {{ headers = {{ content-type = \"text/html\" }}, body = {html:?} }}\n"
+        ));
+    }
+    std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    let engine = Wired::new(Driver::new(dir.path()), dir.path().join("timelines"))
+        .unwrap()
+        .with_browser(Some(options));
+    let daemon = Daemon::new(engine);
+    let new = daemon.call(Method::SessionNew, json!({})).await.unwrap();
+    Some(App {
+        daemon,
+        session: new["session"].as_str().unwrap().into(),
+        run: new["run"].as_str().unwrap().into(),
+        _dir: dir,
+    })
+}
+
+impl App {
+    async fn call(&self, method: Method, mut params: Value) -> Result<Value, Error> {
+        params["session"] = json!(self.session);
+        tokio::time::timeout(Duration::from_secs(60), self.daemon.call(method, params))
+            .await
+            .expect("timed out")
+    }
+
+    async fn open(&self, path: &str) -> Result<Value, Error> {
+        let params = json!({"url": format!("http://app.test{path}")});
+        self.call(Method::AppOpen, params).await
+    }
+
+    async fn act(&self, intent: &str, role: &str, name: &str, text: Option<&str>) -> Value {
+        let mut params = json!({"intent": intent, "locator": {"role": role, "name": name}});
+        if let Some(text) = text {
+            params["text"] = json!(text);
+        }
+        self.call(Method::ActPerform, params).await.unwrap()
+    }
+
+    async fn tap(&self, button: &str) -> Value {
+        self.act("tap", "button", button, None).await
+    }
+
+    /// The lines the page has said, in order.
+    async fn says(&self) -> Vec<String> {
+        fn said(node: &Value, out: &mut Vec<String>) {
+            let name = node["name"].as_str().unwrap_or_default();
+            if name.contains(" at ") && !out.iter().any(|line| line == name) {
+                out.push(name.into());
+            }
+            for child in node["children"].as_array().into_iter().flatten() {
+                said(child, out);
+            }
+        }
+        let tree = self.call(Method::TreeGet, json!({})).await.unwrap();
+        let mut out = Vec::new();
+        said(&tree["root"], &mut out);
+        out
+    }
+
+    /// Where the clock stands, in ms since the world's start.
+    async fn at(&self) -> f64 {
+        let now = self.call(Method::ClockNow, json!({})).await.unwrap();
+        now["t"].as_f64().unwrap() / 1e6
+    }
+
+    async fn events(&self, stream: &str) -> Vec<Value> {
+        let params = json!({"run": self.run, "streams": [stream]});
+        let reply = self.daemon.call(Method::TimelineQuery, params).await;
+        reply.unwrap()["events"].as_array().unwrap().clone()
+    }
+
+    /// The moves of the clock: from and to in ms, and why.
+    async fn moves(&self) -> Vec<(f64, f64, String)> {
+        let events = self.events("clock").await;
+        let moves = events.iter().map(|e| &e["body"]);
+        moves
+            .filter(|b| b["kind"] == "advance")
+            .map(|b| {
+                let ms = |at: &str| b[at].as_f64().unwrap() / 1e6;
+                (ms("from"), ms("to"), b["reason"].as_str().unwrap().into())
+            })
+            .collect()
+    }
+
+    async fn end(self) {
+        self.call(Method::SessionEnd, json!({})).await.unwrap();
+    }
+}
+
+fn settle(from: f64, to: f64) -> (f64, f64, String) {
+    (from, to, "settle".into())
+}
+
+const CHAIN: &str = r#"<button onclick="
+  setTimeout(() => { say('Checked'); setTimeout(() => say('Sent'), 20); }, 5);
+  setTimeout(() => say('Reminded'), 301);
+">Pay</button>"#;
+
+#[tokio::test]
+async fn a_tap_runs_the_timers_it_set_that_fall_due_soon_and_says_so_once() {
+    let Some(app) = app("", &[("/", CHAIN)]).await else {
+        return;
+    };
+    let done = app.tap("Pay").await;
+    assert_eq!(done["outcome"], "pass", "{done}");
+    assert!(done["diff"].to_string().contains("Sent at 25"), "{done}");
+    assert_eq!(app.says().await, ["Checked at 5", "Sent at 25"]);
+    assert_eq!(app.moves().await, [settle(0.0, 25.0)]);
+    // It is the action's doing.
+    let action = app.events("action").await.pop().unwrap();
+    let moved = app.events("clock").await.pop().unwrap();
+    assert_eq!(moved["cause"], json!(action["seq"].to_string()), "{moved}");
+    // The page's two, and any the probes set to follow what those changed.
+    assert!(moved["body"]["fired"].as_u64().unwrap() >= 2, "{moved}");
+
+    // The last waits for the clock, which goes just as far as it is asked.
+    let params = json!({"ms": 275});
+    app.call(Method::ClockAdvance, params).await.unwrap();
+    assert_eq!(app.says().await.len(), 2);
+    app.call(Method::ClockAdvance, json!({"ms": 1}))
+        .await
+        .unwrap();
+    assert_eq!(app.says().await.last().unwrap(), "Reminded at 301");
+    app.end().await;
+}
+
+#[tokio::test]
+async fn soon_ms_says_how_soon_and_0_turns_it_off() {
+    for (soon, said) in [(0, vec![]), (10, vec!["Checked at 5"])] {
+        let Some(app) = app(&format!(", soon_ms = {soon}"), &[("/", CHAIN)]).await else {
+            return;
+        };
+        app.tap("Pay").await;
+        assert_eq!(app.says().await, said, "{soon}");
+        app.end().await;
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_loads_runs_its_soon_timers_also_in_a_frame() {
+    // The frame says its own time: its clock moves before the page's does.
+    let page = r#"<iframe srcdoc="<script>
+      setTimeout(() => parent.say('Framed ' + Date.now() % 1000), 20);
+      setTimeout(() => parent.say('Late'), 400);
+    </script>"></iframe><script>setTimeout(() => say('Loaded'), 30)</script>"#;
+    let Some(app) = app("", &[("/", page)]).await else {
+        return;
+    };
+    assert_eq!(app.says().await, ["Framed 20 at 0", "Loaded at 30"]);
+    assert_eq!(app.moves().await, [settle(0.0, 30.0)]);
+    app.end().await;
+}
+
+#[tokio::test]
+async fn an_animation_that_never_ends_moves_the_clock_for_no_tap_after_it_began() {
+    let page = r#"<button onclick="say('Tapped')">Tap</button>
+      <button onclick="requestAnimationFrame(() => say('Drawn'))">Draw</button><script>
+      const loop = () => requestAnimationFrame(loop); loop();
+      setInterval(() => {}, 5);
+      </script>"#;
+    let Some(app) = app("", &[("/", page)]).await else {
+        return;
+    };
+    assert_eq!(app.at().await, 300.0);
+    for _ in 0..3 {
+        app.tap("Tap").await;
+    }
+    assert_eq!(app.at().await, 300.0);
+    // A tap that asks for a frame of its own gets it.
+    app.tap("Draw").await;
+    assert_eq!(app.says().await, ["Tapped at 300", "Drawn at 316"]);
+    assert_eq!(app.moves().await.len(), 2);
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_page_a_soon_timer_opens_starts_where_the_clock_is() {
+    let first = r#"<button onclick="setTimeout(() => location.href = '/next', 30)">Go</button>"#;
+    let next = r#"<h1>Next</h1><script>say('Opened'); setTimeout(() => say('Ready'), 10);
+      setTimeout(() => say('Later'), 400);</script>"#;
+    let Some(app) = app("", &[("/", first), ("/next", next)]).await else {
+        return;
+    };
+    let done = app.tap("Go").await;
+    // The reply is the new page, whole.
+    assert_eq!(done["diff"]["ops"][0]["op"], "root", "{done}");
+    assert_eq!(app.says().await, ["Opened at 30", "Ready at 40"]);
+    assert_eq!(app.moves().await.len(), 1);
+    assert_eq!(app.at().await, 40.0);
+    app.end().await;
+}
+
+#[tokio::test]
+async fn typing_waits_out_a_short_debounce_and_leaves_a_long_one_to_the_clock() {
+    let page = r#"<label>Name <input oninput="
+        clearTimeout(window.short); clearTimeout(window.long);
+        window.short = setTimeout(() => say('Checked ' + this.value), 30);
+        window.long = setTimeout(() => say('Searched ' + this.value), 400);
+      "></label>"#;
+    let Some(app) = app("", &[("/", page)]).await else {
+        return;
+    };
+    app.act("type", "textbox", "Name", Some("Sam")).await;
+    assert_eq!(app.says().await, ["Checked Sam at 30"]);
+    app.call(Method::ClockAdvance, json!({"ms": 370}))
+        .await
+        .unwrap();
+    assert_eq!(
+        app.says().await,
+        ["Checked Sam at 30", "Searched Sam at 400"]
+    );
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_page_whose_answers_set_new_timers_cannot_keep_an_action_going() {
+    let page = r#"<button onclick="again()">Go</button><button>Other</button><script>
+      let n = 0;
+      const again = () => fetch('/').then((r) => r.text()).then(() => {
+        say('Asked ' + ++n);
+        setTimeout(again, 250);
+      });
+      </script>"#;
+    let Some(app) = app("", &[("/", page)]).await else {
+        return;
+    };
+    app.tap("Go").await;
+    assert_eq!(
+        app.says().await,
+        [
+            "Asked 1 at 0",
+            "Asked 2 at 250",
+            "Asked 3 at 500",
+            "Asked 4 at 750",
+            "Asked 5 at 1000"
+        ]
+    );
+    assert_eq!(app.at().await, 1000.0);
+    // Its second is over, so the next tap leaves it where it is.
+    app.tap("Other").await;
+    assert_eq!(app.at().await, 1000.0);
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_poll_that_the_page_cancels_does_not_keep_later_timers_from_running() {
+    for (ask, cancel) in [
+        (
+            "x = new XMLHttpRequest(); x.open('GET', '/'); x.onload = next; x.send();",
+            "x.abort();",
+        ),
+        (
+            "x = new AbortController(); fetch('/', { signal: x.signal }).then(next, () => {});",
+            "x.abort(); await 0; await 0; await 0; await 0;",
+        ),
+        (
+            "x = new AbortController(); \
+             fetch(new Request('/', { signal: x.signal })).then(next, () => {});",
+            "x.abort(); await 0; await 0; await 0; await 0;",
+        ),
+    ] {
+        let page = format!(
+            r#"<button onclick="again()">Poll</button>
+              <button onclick="setTimeout(save, 250)">Save</button><script>
+              let x;
+              const next = () => setTimeout(again, 200);
+              function again() {{ {ask} }}
+              async function save() {{ {cancel} setTimeout(() => say('Saved'), 100); }}
+              </script>"#
+        );
+        let Some(app) = app("", &[("/", &page)]).await else {
+            return;
+        };
+        app.tap("Poll").await;
+        app.tap("Save").await;
+        assert_eq!(app.says().await, ["Saved at 1350"], "{cancel}");
+        app.end().await;
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_no_soon_timer_asked_for_joins_no_other_answers_chain() {
+    // The poll's answer keeps the page busy until the other is there too: an
+    // event's time is real.
+    let page = r#"<button onclick="again()">Poll</button>
+      <button onclick="setTimeout(load, 500)">Load</button><button>Other</button><script>
+      const real = () => new Event('now').timeStamp;
+      const again = () => fetch('/').then(() => {
+        setTimeout(again, 250);
+        for (const end = real() + 100; real() < end; );
+      });
+      const load = () => fetch('/').then(() => setTimeout(() => say('Shown'), 100));
+      </script>"#;
+    let Some(app) = app("", &[("/", page)]).await else {
+        return;
+    };
+    app.tap("Poll").await;
+    app.tap("Load").await;
+    app.call(Method::ClockAdvance, json!({"ms": 500}))
+        .await
+        .unwrap();
+    app.tap("Other").await;
+    assert_eq!(app.says().await, ["Shown at 1600"]);
+    app.end().await;
+}
+
+#[tokio::test]
+async fn an_endless_poll_moves_the_clock_for_one_tap() {
+    for ask in [
+        "fetch('/').then((r) => r.json()).catch(() => {}).then(next)",
+        "fetch('/').then(next)",
+        "fetch('http://nowhere.test/').catch(next)",
+        "{ const x = new XMLHttpRequest(); x.open('GET', '/'); x.onload = next; x.send(); }",
+        "{ const x = new XMLHttpRequest(); x.open('GET', '/'); \
+           x.onreadystatechange = () => x.readyState === 4 && next(); x.send(); }",
+    ] {
+        let page = format!(
+            r#"<button onclick="again()">Go</button><button>Other</button><script>
+              const next = () => setTimeout(again, 200);
+              function again() {{ {ask} }}
+              </script>"#
+        );
+        let Some(app) = app("", &[("/", &page)]).await else {
+            return;
+        };
+        app.tap("Go").await;
+        assert_eq!(app.at().await, 1000.0, "{ask}");
+        app.tap("Other").await;
+        assert_eq!(app.at().await, 1000.0, "{ask}");
+        app.end().await;
+    }
+}

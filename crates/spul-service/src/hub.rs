@@ -500,6 +500,18 @@ impl Hub {
         busy
     }
 
+    /// How many jobs run in each process of `session` that has any.
+    pub fn running_jobs(&self, session: &str) -> BTreeMap<(String, u64), usize> {
+        let state = self.lock();
+        let processes = state.sessions.get(session).into_iter();
+        let counts = processes.flat_map(|s| &s.processes).map(|(process, p)| {
+            let work = p.work.iter().flatten();
+            let running = work.filter(|w| w.kind == WorkKind::Job && w.queued != Some(true));
+            (process.clone(), running.count())
+        });
+        counts.filter(|(_, count)| *count > 0).collect()
+    }
+
     /// Whether every process in `session` is idle.
     pub fn idle(&self, session: &str) -> bool {
         self.busy(session).is_empty()
@@ -1003,6 +1015,14 @@ impl Hub {
                 service: service.into(),
                 api,
                 detail,
+            }),
+            // No probe sends it yet: the engine will record it as a refused
+            // request, as spec/services.md says.
+            ServiceProbeMessage::Blocked { host, port } => event(HubEvent::Log {
+                session: session.into(),
+                service: service.into(),
+                level: LogLevel::Error,
+                text: format!("Spul refused a connection to {host}:{port}"),
             }),
             ServiceProbeMessage::Log { level, text } => event(HubEvent::Log {
                 session: session.into(),

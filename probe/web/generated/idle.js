@@ -28,6 +28,9 @@ var __spulIdle = (() => {
     MOVING_MS: () => MOVING_MS,
     SCROLL_QUIET_FRAMES: () => SCROLL_QUIET_FRAMES,
     SETTING_OFF_MS: () => SETTING_OFF_MS,
+    TASK_CHECKS: () => TASK_CHECKS,
+    TASK_CHECK_MS: () => TASK_CHECK_MS,
+    TASK_HOPS: () => TASK_HOPS,
     TIMER_HORIZON_MS: () => TIMER_HORIZON_MS,
     WHEEL_FRAMES: () => WHEEL_FRAMES,
     WHEEL_SCROLL_FRAMES: () => WHEEL_SCROLL_FRAMES,
@@ -51,7 +54,8 @@ var __spulIdle = (() => {
     };
   }
   function taskQueue(win) {
-    const Channel = win.MessageChannel ?? globalThis.MessageChannel;
+    const { __spulProbe: probe } = win;
+    const Channel = probe?.MessageChannel ?? win.MessageChannel ?? globalThis.MessageChannel;
     const channel = new Channel();
     const queue = [];
     channel.port1.onmessage = () => queue.shift()?.();
@@ -73,6 +77,9 @@ var __spulIdle = (() => {
     return probeGlobal(win).clock ??= {
       virtual: false,
       reasons: () => [],
+      soonDue: () => void 0,
+      carry: () => () => {
+      },
       changed: () => {
       },
       mark: () => {
@@ -85,6 +92,7 @@ var __spulIdle = (() => {
   // src/idle.ts
   var INPUT = "input";
   var LOAD = "load";
+  var ONLY_LOADING = JSON.stringify([LOAD]);
   var TIMER_HORIZON_MS = 5e3;
   var IdleTracker = class {
     #send;
@@ -92,6 +100,7 @@ var __spulIdle = (() => {
     #defer;
     #work = /* @__PURE__ */ new Map();
     #checks = [];
+    #soon = [];
     #nextId = 1;
     #scheduled = false;
     /** Where the page has set off for, and what ends each wait. */
@@ -174,6 +183,10 @@ var __spulIdle = (() => {
     addCheck(check) {
       this.#checks.push(check);
     }
+    /** Adds a source of when a soon timer falls due, read on every check. */
+    addSoon(due) {
+      this.#soon.push(due);
+    }
     /** Re-checks soon, for sources that cannot say when they change. */
     recheck() {
       this.#schedule();
@@ -200,11 +213,14 @@ var __spulIdle = (() => {
     }
     #evaluate() {
       const reasons = this.#reasons();
-      const key = reasons.length > 0 ? JSON.stringify(reasons) : "idle";
+      const state = reasons.length > 0 ? JSON.stringify(reasons) : "idle";
+      const due = state === ONLY_LOADING ? Infinity : Math.min(...this.#soon.map((s) => s() ?? Infinity));
+      const soon = due === Infinity ? {} : { soon_due_ms: due };
+      const key = due === Infinity ? state : `${state} ${due}`;
       if (key === this.#last) return;
       this.#last = key;
       this.#send(
-        reasons.length > 0 ? { type: "busy", reasons } : { type: "idle", version: this.#version() }
+        reasons.length > 0 ? { type: "busy", reasons, ...soon } : { type: "idle", version: this.#version(), ...soon }
       );
     }
   };
@@ -246,6 +262,112 @@ var __spulIdle = (() => {
     doc.addEventListener?.("load", settled, { capture: true });
     doc.addEventListener?.("error", settled, { capture: true });
   }
+  var TASK_HOPS = 1e3;
+  var TASK_CHECK_MS = 500;
+  var TASK_CHECKS = 8;
+  function trackTasks(win, tracker, setTimeout) {
+    const Native = win.MessageChannel;
+    if (!Native) return;
+    const probe = probeGlobal(win);
+    if (probe.MessageChannel) return;
+    probe.MessageChannel = Native;
+    const task = taskQueue(win);
+    const waiting = /* @__PURE__ */ new Set();
+    let end;
+    let background = false;
+    let hops = 0;
+    let checks = 0;
+    let arrivedSincePost = false;
+    let looking = false;
+    const letGo = () => {
+      end?.();
+      end = void 0;
+    };
+    const done = (posts) => {
+      posts.onTheirWay = 0;
+      if (!waiting.delete(posts) || waiting.size > 0) return;
+      letGo();
+      background = false;
+      hops = 0;
+      checks = 0;
+    };
+    const look = () => {
+      looking = true;
+      setTimeout(() => {
+        looking = false;
+        for (const posts of [...waiting]) {
+          if (posts.overdue && !posts.arrived) {
+            posts.lost = true;
+            done(posts);
+          }
+          posts.overdue = !posts.arrived;
+          posts.arrived = false;
+        }
+        if (waiting.size === 0) return;
+        if (++checks >= TASK_CHECKS) background = true;
+        if (background) letGo();
+        look();
+      }, TASK_CHECK_MS);
+    };
+    const posted = (posts) => {
+      posts.onTheirWay++;
+      if (!waiting.has(posts)) {
+        waiting.add(posts);
+        posts.arrived = posts.overdue = false;
+      }
+      if (arrivedSincePost && ++hops >= TASK_HOPS) background = true;
+      arrivedSincePost = false;
+      if (background) letGo();
+      else end ??= tracker.begin("task");
+      if (!looking) look();
+    };
+    const arrived = (posts) => {
+      posts.lost = false;
+      if (!waiting.has(posts)) return;
+      posts.arrived = arrivedSincePost = true;
+      if (--posts.onTheirWay > 0) return;
+      posts.onTheirWay = 0;
+      task(() => {
+        if (posts.onTheirWay === 0) done(posts);
+      });
+    };
+    win.addEventListener("pageshow", (e) => {
+      if (e?.persisted) [...waiting].forEach(done);
+    });
+    const replace = (port, name, then) => {
+      const native = port[name];
+      const value = {
+        [name](...args) {
+          native.apply(port, args);
+          then();
+        }
+      }[name];
+      Object.defineProperty(port, name, { value, configurable: true, writable: true });
+    };
+    win.MessageChannel = new Proxy(Native, {
+      construct(target, args, newTarget) {
+        const channel = Reflect.construct(target, args, newTarget);
+        const { port1, port2 } = channel;
+        let closed = false;
+        for (const [from, to] of [[port1, port2], [port2, port1]]) {
+          const posts = { onTheirWay: 0, arrived: false, overdue: false, lost: false };
+          let started = false;
+          replace(from, "postMessage", () => {
+            if (!closed && !posts.lost && (started || to.onmessage)) posted(posts);
+          });
+          replace(to, "start", () => started = true);
+          for (const port of [from, to]) {
+            replace(port, "close", () => {
+              closed = true;
+              done(posts);
+            });
+          }
+          to.addEventListener("message", () => arrived(posts));
+        }
+        return channel;
+      }
+    });
+  }
   var COMMITTING_INPUTS = ["pointerdown", "keydown", "wheel"];
   var SETTING_OFF_MS = 64;
   var MOVING_MS = 1e3;
@@ -262,14 +384,16 @@ var __spulIdle = (() => {
   }
   function frameState(data) {
     if (typeof data !== "object" || data === null) return void 0;
-    const reasons = data["spulFrame"];
-    return Array.isArray(reasons) && reasons.every((r) => typeof r === "string") ? reasons : void 0;
+    const { spulFrame: reasons, soon_due_ms: due } = data;
+    if (!Array.isArray(reasons) || !reasons.every((r) => typeof r === "string")) return void 0;
+    return { reasons, due: typeof due === "number" ? due : void 0 };
   }
   function frameSender(top) {
     return (m) => {
       const mark = m.type === "busy" && m.reasons.length === 1 && m.reasons[0] === INPUT;
+      const soon = m.soon_due_ms === void 0 ? {} : { soon_due_ms: m.soon_due_ms };
       top.postMessage(
-        mark ? FORWARDED_INPUT : { spulFrame: m.type === "busy" ? m.reasons : [] },
+        mark ? FORWARDED_INPUT : { spulFrame: m.type === "busy" ? m.reasons : [], ...soon },
         "*"
       );
     };
@@ -278,12 +402,16 @@ var __spulIdle = (() => {
     const frames = /* @__PURE__ */ new Map();
     tracker.addCheck(() => {
       const reasons = [];
-      for (const [frame, pending] of frames) {
+      for (const [frame, state] of frames) {
         if (frame.closed) frames.delete(frame);
-        else reasons.push(...pending.map((r) => `frame ${r}`));
+        else reasons.push(...state.reasons.map((r) => `frame ${r}`));
       }
       if (reasons.length > 0) later(() => tracker.recheck());
       return reasons;
+    });
+    tracker.addSoon(() => {
+      const due = [...frames.values()].flatMap((state) => state.due ?? []);
+      return due.length > 0 ? Math.min(...due) : void 0;
     });
     win.addEventListener(
       "message",
@@ -293,7 +421,7 @@ var __spulIdle = (() => {
         const fromFrame = typeof source === "object" && source !== null && source !== win;
         if (isForwardedInput(event?.data)) {
           event?.stopImmediatePropagation?.();
-          if (fromFrame) frames.set(source, [INPUT]);
+          if (fromFrame) frames.set(source, { reasons: [INPUT] });
           tracker.input();
           return;
         }
@@ -301,7 +429,7 @@ var __spulIdle = (() => {
         if (state === void 0) return;
         event?.stopImmediatePropagation?.();
         if (!fromFrame) return;
-        if (state.length > 0) frames.set(source, state);
+        if (state.reasons.length > 0 || state.due !== void 0) frames.set(source, state);
         else frames.delete(source);
         tracker.recheck();
       },
@@ -311,10 +439,10 @@ var __spulIdle = (() => {
       "load",
       (e) => {
         const frame = e?.target?.contentWindow;
-        const pending = frame ? frames.get(frame) : void 0;
-        if (!frame || !pending) return;
-        const left = pending.includes("navigation") ? [] : pending.filter((r) => r !== LOAD);
-        if (left.length > 0) frames.set(frame, left);
+        const state = frame ? frames.get(frame) : void 0;
+        if (!frame || !state) return;
+        const left = state.reasons.includes("navigation") ? { reasons: [] } : { ...state, reasons: state.reasons.filter((r) => r !== LOAD) };
+        if (left.reasons.length > 0 || left.due !== void 0) frames.set(frame, left);
         else frames.delete(frame);
         tracker.recheck();
       },
@@ -348,6 +476,7 @@ var __spulIdle = (() => {
     clock.settled = isChild ? () => tracker.flush() : () => {
     };
     tracker.addCheck(() => clock.reasons());
+    tracker.addSoon(() => clock.soonDue());
     const virtual = clock.virtual;
     const raf = clock.native?.requestAnimationFrame ?? win.requestAnimationFrame.bind(win);
     if (win.document?.readyState !== void 0) {
@@ -361,14 +490,18 @@ var __spulIdle = (() => {
       win.fetch = function(input, init) {
         const what = describeRequest(input, init);
         const end = tracker.begin(`fetch ${what}`);
+        const joinChain = clock.carry();
+        const signal = init?.signal ?? input?.signal;
         try {
           return fetch.call(win, input, init).then(
             (r) => {
-              trackBody(r, what, tracker);
+              joinChain();
+              trackBody(r, what, signal, tracker, clock);
               end();
               return r;
             },
             (e) => {
+              if (!signal?.aborted) joinChain();
               end();
               throw e;
             }
@@ -383,14 +516,30 @@ var __spulIdle = (() => {
     if (xhr) {
       const open = xhr.open;
       const send = xhr.send;
+      const abort = xhr.abort;
       const what = /* @__PURE__ */ new WeakMap();
+      const joins = /* @__PURE__ */ new WeakMap();
+      const heard = /* @__PURE__ */ new WeakSet();
+      const answered = function() {
+        if (this.readyState !== 4) return;
+        joins.get(this)?.();
+        joins.delete(this);
+      };
       xhr.open = function(...args) {
         what.set(this, `${String(args[0]).toUpperCase()} ${String(args[1])}`);
+        joins.delete(this);
+        if (!heard.has(this)) this.addEventListener("readystatechange", answered);
+        heard.add(this);
         return open.apply(this, args);
+      };
+      xhr.abort = function() {
+        joins.delete(this);
+        return abort.call(this);
       };
       xhr.send = function(body) {
         const end = tracker.begin(`xhr ${what.get(this) ?? "request"}`);
         this.addEventListener("loadend", end, { once: true });
+        joins.set(this, clock.carry());
         try {
           return send.call(this, body);
         } catch (e) {
@@ -404,6 +553,7 @@ var __spulIdle = (() => {
     const frame = nextFrame(win, raf, setTimeout);
     const later = (cb) => isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
     if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
+    trackTasks(win, tracker, setTimeout);
     trackImages(win, tracker, later);
     const getAnimations = win.document?.getAnimations;
     if (getAnimations) {
@@ -723,7 +873,7 @@ var __spulIdle = (() => {
     return hasRoom(page, s, dx, dy, pageScrolls) ? [page] : [];
   }
   var BODY_READERS = ["json", "text", "arrayBuffer", "blob", "formData", "bytes"];
-  function trackBody(response, what, tracker) {
+  function trackBody(response, what, signal, tracker, clock) {
     if (typeof response !== "object" || response === null) return;
     const r = response;
     for (const name of BODY_READERS) {
@@ -731,9 +881,14 @@ var __spulIdle = (() => {
       if (typeof read !== "function") continue;
       r[name] = (...args) => {
         const end = tracker.begin(`read ${what}`);
+        const joinChain = clock.carry();
+        const isRead = () => {
+          if (!signal?.aborted) joinChain();
+          end();
+        };
         try {
           const reading = read.apply(response, args);
-          reading.then(end, end);
+          reading.then(isRead, isRead);
           return reading;
         } catch (e) {
           end();

@@ -17,6 +17,8 @@
 //   with nothing but timers left does not exit before the daemon moves the
 //   clock.
 
+import { AsyncResource } from "node:async_hooks";
+
 /** The reply to `clock.advance` and `clock.now` (`ProbeClockState`). */
 export interface ClockState {
   now_ms: number;
@@ -100,9 +102,19 @@ const FIRST_ID = 2 ** 40;
 export class VirtualTimer {
   #clock: VirtualClock;
   #timer: Timer;
+  /**
+   * When a timeout or an interval was started, as Node.js's own say. Nothing
+   * here reads it, since timers due now run together. Next.js looks for it,
+   * and sets it, to be sure that they do.
+   */
+  declare _idleStart?: number;
   constructor(clock: VirtualClock, timer: Timer) {
     this.#clock = clock;
     this.#timer = timer;
+    if (timer.kind !== "setImmediate") this.#start();
+  }
+  #start(): void {
+    this._idleStart = Math.trunc(this.#clock.now - this.#clock.start);
   }
   ref(): this {
     this.#clock.setRef(this.#timer, true);
@@ -116,6 +128,7 @@ export class VirtualTimer {
     return this.#timer.ref;
   }
   refresh(): this {
+    this.#start();
     this.#clock.refresh(this.#timer);
     return this;
   }
@@ -315,7 +328,8 @@ export class VirtualClock {
       kind,
       due: 0,
       delay,
-      callback: callback as Timer["callback"],
+      // As the runtime's own timers do, it runs in the context it is set in.
+      callback: AsyncResource.bind(callback as Timer["callback"]),
       args,
       ref: true,
       quiet,
@@ -536,8 +550,13 @@ export function virtualDate(RealDate: DateConstructor, now: () => number): DateC
     return Reflect.construct(RealDate, args.length ? args : [now()], new.target);
   }
   Object.setPrototypeOf(VirtualDate, RealDate);
+  // Its own properties too, and not only by inheritance: Next.js copies them
+  // to a Date of its own.
+  const own = Object.getOwnPropertyDescriptors(RealDate) as PropertyDescriptorMap;
+  own.now = { ...own.now, value: { now: () => now() }.now };
+  delete own.prototype;
+  Object.defineProperties(VirtualDate, own);
   VirtualDate.prototype = RealDate.prototype;
-  VirtualDate.now = () => now();
   return VirtualDate as unknown as DateConstructor;
 }
 

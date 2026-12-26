@@ -66,6 +66,8 @@ globalThis.__spulProbe = {
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
   | `clock.now` | `ProbeClockState` |
   | `navigation.ended` | `null` |
+  | `import.started` | `null` |
+  | `import.ended` | `null` |
 
   `hitTest`'s `x` and `y` are viewport CSS pixels, the same space as a
   `Node`'s `bounds`. `register` declares app work: periodic work is never
@@ -77,13 +79,25 @@ globalThis.__spulProbe = {
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
 
+- `import.started` tells a document that the browser reported a request of
+  its own for `url`, code that it asked for after its HTML: a script, a
+  style sheet or a preload. `called` says that the browser reported a call to
+  `import()`. Chrome does. Firefox cannot tell one from what a module needs,
+  so there it is true only for the first module asked for since the page was
+  last idle. The probe reports the page busy with
+  `import GET <url>` before it replies. The daemon takes no `idle` for the
+  page's last word while one is unanswered.
+- `import.ended` tells it that this request is over. `loaded` says that it
+  brought the code. The page then stays busy until that code has run (see
+  "Code on demand").
+
 - A missing hook, a missing handler, a thrown error or a rejected promise
   is a tool error, never a pass or a fail.
 
 ## Busy reasons
 
 A `busy` message lists why the page is not settled. Most reasons are free
-text for people to read, such as `fetch GET /api/cart`. Five have a fixed
+text for people to read, such as `fetch GET /api/cart`. Six have a fixed
 meaning (`ProbeBusyReason`), and the daemon's settling depends on them:
 
 - `load`: the probe is fresh and its page has not fired `load`. The first
@@ -123,6 +137,74 @@ meaning (`ProbeBusyReason`), and the daemon's settling depends on them:
   the page's own handlers run. The daemon settles on the idle after it,
   as it does after an input's mark. A push runs in a service worker,
   which has no probe; platforms.md says how Spul settles after one.
+- `hydration`: the document came from a server, and the framework that will
+  take over its markup has not done so yet (see "Hydration").
+
+### Code on demand
+
+Code a page loads on demand is work too, from when it is asked for until it
+has run or failed, with the reason `import GET <url>`, so a screen is not
+taken for settled while the code that draws it is on its way. An `import()`
+is syntax that a page cannot watch, so the browser's network events say when
+each request starts and ends, and the daemon passes them on with
+`import.started` and `import.ended`: for each script, style sheet and preload
+a document asks for, but not for what its own HTML named.
+
+Then the code has to run:
+
+- A script element says so itself, with `load` or `error`.
+- For a call to `import()`, the probe imports the same URL again, which
+  resolves or rejects once the module has run, as the page's module map
+  answers it. It does so only once every such request has ended and only if
+  none failed, and never for a URL that a script or link element has had, or
+  that an import map would change. After a failure the browser would ask the server again, and
+  could run code that the page never ran. So nothing is asked for or run
+  that the page did not ask for or run itself.
+- For everything else, such as imports that overlap in Firefox, and after a failure,
+  the probe gives the page two more real frames.
+
+Code that is there and awaits something that nothing pending will bring, such
+as a timer of the virtual clock, does not hold the page for ever: once only that
+is left, the wait ends after thirty real frames, about half a second. Two
+would not do, as a large module can take longer to compile on a busy machine.
+
+An answer can wait for the clock to move (a delay in the world, a service's
+own timer), and settling does not wait for that answer. So neither
+`hydration` nor an `import` keeps the page from settling while all that is
+left are requests whose answers wait for the clock: the page may be held up
+by them, and only `clock.advance` can end it. An `import` is such a request
+itself, and its reason names it as a `fetch`'s does.
+
+## Hydration
+
+A page rendered on a server shows its controls before any script has run.
+A tap that lands before the framework has attached its handlers does
+nothing, or, worse, does what the bare HTML says, such as submitting a form.
+So the probe holds the page busy with `hydration` until what the server sent
+is live:
+
+- The probe knows a page is one a framework will hydrate from marks the
+  framework itself leaves in the document, and that it has hydrated from
+  what the framework itself sets. Neither needs a change to the app.
+- Each root in the document is waited for, and each part that streams in
+  later counts from when it arrives. Where the framework hydrates a page in
+  pieces, all the pieces it means to hydrate now are waited for.
+- A part the app puts off until something happens is not waited for once only
+  such parts are left. One put off until it is seen or touched is made live
+  by the input that reaches it, and the input's own settling covers that. One
+  put off until something an input does not bring about (a delay, a media
+  query, a condition of the app's) can lose a tap, for a person too: the
+  probe logs a warning that names it, and does not wait.
+- A page that no framework will hydrate, such as one from Rails or Django,
+  is not waited for. When a framework fails to start (its scripts have run
+  or failed, and nothing is left that could hydrate the page), the probe
+  stops waiting and logs a warning: the dead controls are the app's failure,
+  for the test to find.
+- When the probe can see that a framework will hydrate the page and cannot
+  tell when it has (a version it does not know, say), it does not guess. It
+  sends `hydration.unknown` with the framework's name and stops waiting for
+  it. The daemon logs a warning and declares `hydration: <framework>` as
+  nondeterminism.
 
 ## Leaving the page
 
@@ -150,9 +232,10 @@ Under a virtual clock (`clock.mode = "virtual"` in `[world]`, see
 the animations the page drives, `Math.random` and
 `crypto.getRandomValues`, so that time moves only when the daemon moves it.
 
-- **Starting.** The daemon writes a `ProbeClockConfig`, `{ now_ms, seed }`,
-  into the clock probe's preload function text, such as
-  `(send) => installClock(send, {"now_ms": 946684800000, "seed": 0})`.
+- **Starting.** The daemon writes a `ProbeClockConfig`,
+  `{ now_ms, seed, soon_ms }`, into the clock probe's preload function
+  text, such as
+  `(send) => installClock(send, {"now_ms": 946684800000, "seed": 0, "soon_ms": 300})`.
   `now_ms` is the clock's current position as a `Date.now` value, so a
   document loaded after the clock moved starts where the clock is. The
   daemon replaces this preload script each time the clock moves.
@@ -162,7 +245,64 @@ the animations the page drives, `Math.random` and
   `setTimeout(f, 0)`, runs as an ordinary task without waiting for the
   clock to move, and the probe reports busy with `timer` until it has
   finished. `requestIdleCallback` callbacks are timers due now. A timer due
-  later waits for `clock.advance`, and does not keep the page busy.
+  later waits for the clock to move, and does not keep the page busy.
+- **Due soon.** Libraries put off work for a moment: form validation by a few
+  milliseconds to gather it up, a search box until the typing stops, React by
+  300 ms between showing one part of a page and the next. Nobody takes the
+  page for done before that. So whatever waits for the page to settle, other
+  than `clock.advance`, also runs the page's soon timers and moves the clock
+  to them.
+  - A timer is *soon* when it was set to fall due at most `clock.soon_ms`
+    (300 by default) later. Those set by a soon timer's callback, by the
+    promise reactions that follow it, or by the answer to a request that it
+    sent, make a chain with it, as when React shows one part of a page after
+    another. A request that the page cancels joins no chain, and the answer to
+    one that no soon timer sent begins a chain of its own. A timer in a chain
+    is soon only if it also falls due within a second of when the chain's
+    first was set.
+    A chain that has ended stays ended: nothing its timers set later is
+    soon, so a page that polls for ever is not followed for ever.
+  - An animation frame is soon in the same way, but a chain of frames ends
+    `soon_ms` after its first. So most transitions finish, and an animation
+    that asks for a frame in each frame is not sought out again after that.
+    A frame that a timer asks for begins a new chain of frames, within the
+    second of the timer's own chain.
+  - `setInterval` is not soon. What its callbacks set is one chain, which
+    began when the interval was set.
+  - The probe gets `soon_ms` in its `ProbeClockConfig` and reports when the
+    earliest pending soon timer falls due as `soon_due_ms`, on `idle` and
+    on `busy`, and sends the message again when that changes. The marks
+    (`busy` with only `input`, `clock` or `lifecycle`, and a fresh probe's
+    `load`) never carry it and are never repeated. A frame posts its own
+    with its reasons; the top-level document reports the earliest of all.
+    So that a new frame's timers are not missed, a page is busy from when
+    an iframe is added until its `load` event, or until the daemon says
+    that no page is coming for it (`navigation.ended`, which the page that
+    holds the frame gets too), and for two seconds at most. The frame's
+    first report does not end that: Firefox shows a blank page in a new
+    frame first, which has nothing to wait for. Once the frame has loaded,
+    the page asks it for its reasons and waits for the answer, for at most
+    500 ms. The frame looks for three drawn frames before it answers, so that
+    what its observers and its framework begin just after `load` counts. A
+    sandboxed frame that may run no scripts is not asked.
+  - The daemon notes the clock's position when it starts to wait. Once the
+    page is idle, or waits only for its hydration or for services that
+    themselves wait on the clock, and `soon_due_ms` is at most a second after
+    that position, it moves every clock of the session to it as
+    `clock.advance` does, and waits on. Otherwise the page has settled. The limit does not move while
+    it waits, so a page whose answers set new timers cannot keep it going.
+    Typing waits twice, after the press that focuses the field and after
+    the keys, so each has a limit of its own.
+  - Moving the clock runs everything due by then, whoever set it, also in
+    the services. Services' own timers and responses a world holds are not
+    sought out: those wait for `clock.advance`, which itself moves exactly
+    as far as it was asked to.
+  - A document that loads after such a move starts at the clock's new
+    position, so the daemon replaces the clock's preload script before it
+    moves on.
+  - A wait that moved the clock writes one `advance` event with the reason
+    `settle` when it ends, also when it ends in `not_idle`: from where to
+    where, how many timers fired in all, and the action as its cause.
 - **Moving.** `clock.advance` with `to_ms` runs every timer and animation
   frame due at or before `to_ms`, in due order (ties in the order they were
   scheduled), with the clock set to each one's due time while it runs, then
@@ -304,6 +444,11 @@ without a probe.
 - `escaped`: a time source, thread or native extension the probe could not
   take over, once per kind. The daemon records it on the clock stream and
   declares it as nondeterminism.
+- `blocked`: a connection to another machine that did not go through Spul's
+  proxy, which the probe refused, each time ([`services.md`](services.md),
+  "Requests to the outside"). `host` is the name the service asked for, or
+  the address when the probe saw no name. The daemon records it as a refused
+  request.
 - `log`: as in the page.
 
 ### What the daemon asks
@@ -319,13 +464,14 @@ without a probe.
   `process.hrtime` and `hrtime.bigint`, `setTimeout`, `setInterval` and
   `setImmediate`; in Python `time.time`, `time.monotonic`,
   `time.perf_counter` and their `_ns` forms, `datetime.datetime.now`,
-  `utcnow` and `date.today`, and the asyncio loop's clock and timers; in
-  Ruby `Time.now`, `Time.new` without arguments, `Date.today`,
+  `utcnow` and `date.today`, `time.sleep`, `threading.Timer`, and the
+  asyncio loop's clock and timers; in Ruby `Time.now`, `Time.new` without arguments, `Date.today`,
   `DateTime.now`, `Process.clock_gettime` for the real and monotonic
   clocks, `sleep`, `Random`, `Kernel#rand` and `SecureRandom`. A wait with a
-  deadline inside Ruby's own library (`Queue#pop`, `ConditionVariable#wait`,
-  `Thread#join`, `IO.select`) keeps to real time, and so does
-  `Timeout.timeout`, so that a server's idle threads and its database's
+  deadline inside the language's own library (in Ruby `Queue#pop`,
+  `ConditionVariable#wait`, `Thread#join`, `IO.select` and
+  `Timeout.timeout`; in Python `queue`, `threading.Event`, `subprocess`,
+  `selectors` and `concurrent.futures`) keeps to real time, so that a server's idle threads and its database's
   timeouts still work.
   Anything else that reads time or schedules on it is reported as
   `escaped`. Under a real clock it takes nothing over and only reports.

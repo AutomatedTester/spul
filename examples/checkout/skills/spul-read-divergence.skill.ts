@@ -30,10 +30,11 @@ tapelessTest("whole: a code takes its percentage off the total", async () => {
 });
 `;
 
-/** The one test's item. */
+/** The one test's item. Running all of a package checks it as well. */
 function only(result: RunResult): RunResult["items"][number] {
-  assert.deepEqual(result.items.map((i) => i.name), [NAME]);
-  return result.items[0]!;
+  const tests = result.items.filter((i) => !i.name.startsWith("check: "));
+  assert.deepEqual(tests.map((i) => i.name), [NAME]);
+  return tests[0]!;
 }
 
 async function passes(project: Project, selection: "affected" | "all" = "affected"): Promise<void> {

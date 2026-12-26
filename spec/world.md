@@ -26,7 +26,8 @@ field has a default that controls its part of the world:
 | `tapes.varies` | none | Body fields that are not compared with the tape's. |
 | `pass_through` | none | Hosts that reach the real network. |
 | `polls` | none | Requests that are periodic work. |
-| `clock.mode` | `virtual` | Time moves only on `clock.advance`. |
+| `clock.mode` | `virtual` | Time moves only on `clock.advance`, and a little as an action settles. |
+| `clock.soon_ms` | `300` | How soon a timer the page sets must fall due for an action to run it before it settles ([`probe.md`](probe.md), "Due soon"). `0` turns it off; at most `1000`. |
 | `clock.start` | `2000-01-01T00:00:00Z` | The virtual clock's first wall time. |
 | `seed` | `0` | The seed for `Math.random` and `crypto.getRandomValues`. |
 | `device` | the browser's | Locale, time zone and viewport. |
@@ -49,7 +50,8 @@ order:
    regard to case. `url` is a glob over the whole URL, where `*` matches any
    run of characters (including `/` and `?`) and nothing else is special.
    When several fixtures fit, the one whose glob has the most characters
-   that are not `*` wins; a tie is a tool error.
+   that are not `*` wins; a tie is a tool error. A fixture that serves a
+   directory fits only what it can answer (see "Serving a built app").
 2. A `pass_through` host: the request goes to the real network, and the run
    declares it as nondeterminism. Pass-through requests are never written
    to a tape nor answered from one. In a session without the
@@ -65,6 +67,43 @@ order:
    for it is not recorded as a second, `error`, step), and the test fails
    with that name. A refused request is the app's failure, never a hang and
    never a tool error.
+
+#### Serving a built app
+
+A bundler writes an app as a directory of files whose names carry a hash of
+what is in them, so they cannot be listed one by one. A fixture whose
+response has `dir` serves the whole directory, as a static host does:
+
+```toml
+[world.fixtures.shop]
+match = { url = "http://shop.test/*" }
+response = { dir = "examples/shop-react/dist", fallback = "index.html", except = ["/api/*"] }
+```
+
+It fits a request only when it can answer it, so the app's own calls to an
+API on the same origin go on to the next fixture that fits, a service in the
+slice or the tape:
+
+- Only `GET` and `HEAD` fit.
+- The URL's path, without its query and with escapes decoded, less `base`
+  (`/` unless given), names a file in `dir`. A path that names a directory
+  answers with the `index.html` in it. A path outside `base`, or one that
+  leads out of `dir`, names nothing.
+- When it names nothing and the request loads a page (a navigation, of the
+  tab or of a frame), `fallback` answers, with status 200. That is how a
+  deep link into a single-page app opens. A path that `except` matches (a
+  list, where `*` matches any run of characters) never gets it, for pages the
+  server gives on the same origin, such as a download or a sign-in. A script, a picture or a `fetch`
+  never gets the fallback, so a missing chunk is refused by name and does
+  not come back as a page of HTML.
+
+The content type comes from the file's extension, as a static host gives it;
+`headers` adds to the answer and replaces what it names. `status` cannot be
+given. The build graph hashes every file in the directory. When the
+directory is where a package's build writes (its `dist`, or the directory its
+framework's own build uses), the test depends on the package's build instead,
+as with `file`, and the directory need not be there before it. A `dir` that is not there is a tool error
+that says so.
 
 One request is the browser's, not the app's: a browser's own request for
 `/favicon.ico`, which no element, script or navigation asked for (Firefox
@@ -154,7 +193,11 @@ Requests made before the first `app.open`, and requests to any other
 origin, are taped as they are, and an entry that names the app's URL as it
 was still answers that URL. Divergence compares URLs the same way. The
 drift job skips `{app}` entries: the app is the code under test, not a
-source that drifts.
+source that drifts. It sends only `GET` and `HEAD` requests again, and says
+which entries it left out: a `POST` to a payment or mail provider would
+charge or write to someone, whether a page or a service recorded it. The job
+has no keys, so an entry taped with a 2xx that now gets a 401 or 403 is
+named as one that needs a key and could not be checked, not as drift.
 
 A tape (`Tape`) lists its exchanges in the order they were recorded. A body
 is UTF-8 text unless `encoding` is `base64`. A header sent more than once,
@@ -234,7 +277,14 @@ overridden.
 from another service, passes through the world as a client's request does:
 a service in the slice answers it; any other is answered by a fixture or
 the test's tape, or refused. A call a service makes to the outside world
-is gated the same way.
+is gated the same way, whatever other machine it names
+([`services.md`](services.md), "Requests to the outside").
+
+One fixture comes before a service in the slice: a directory (`dir`), for
+the browser's requests that it can answer. An app opened at `http://cart/`
+gets its page, its scripts and its deep links from the directory, and its
+calls to `/api`, listed in `except`, reach the running service. Calls from
+one service to another never go to a directory.
 
 A test that replays what services answered runs without them, so its `slice`
 does not say where its tape came from. `tapes.slice` does. The *recording
@@ -269,8 +319,8 @@ by `browser` or one service):
 
 - `latency`: the response is held and released `ms` later on the world's
   clock. While it is held it counts as a timer due at that time, not as a
-  request in flight, so the app settles and a virtual clock reaches it with
-  `clock.advance`; no test waits on real time. A service without a probe
+  request in flight, so the app settles and a virtual clock reaches it when it
+  moves, with `clock.advance`; no test waits on real time. A service without a probe
   keeps its own timeouts on real time, so one may fire first, as declared
   nondeterminism.
 - `drop`: the call fails as a reset connection before it reaches the
@@ -353,16 +403,19 @@ setup=<the setup module's dependency hash>
 locale=<device.locale, or empty>
 timezone=<device.timezone, or empty>
 viewport=<width>x<height>@<device_pixel_ratio>   (no @ part without a ratio; empty without a viewport)
-clock=<clock.mode>@<clock.start>                (defaults applied: virtual@2000-01-01T00:00:00Z)
+clock=<clock.mode>@<clock.start>+<clock.soon_ms>
+                                                (defaults applied: virtual@2000-01-01T00:00:00Z+300)
 seed=<seed>                                     (0 by default)
 ```
 
 Numbers are written in their shortest form (`2`, `1.5`). With setup hash
 `sha256:abab…ab` (`ab` 32 times) and nothing else declared, `inputs` is
-`sha256:5c5a6cf47016a691d4b7656d3535bb5beb38c663f89752bade471816cb84aae5`;
+`sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115`;
 with locale `en-GB`, time zone `Europe/London`, viewport 1280 by 720 at
 ratio 1.5, clock `virtual` from `2026-01-01T09:00:00Z` and seed 1234 it is
-`sha256:0659276654013dfffe4d9abb9f7a308f54f7cf163edead4023b92f2a5cbf5b81`.
+`sha256:707ce5bedc6907ccf5bcbf2e33050c5205547b6e5a50716107111ef5c98038a2`, and
+with `clock.soon_ms` 0 besides,
+`sha256:a62e133b3164162923a61aaa0d1004eed17ef20c343ed397d7f0274533614e30`.
 `world::snapshot_inputs` in Rust and `snapshotInputs` in `client/ts`
 compute it.
 
@@ -424,9 +477,9 @@ Names are distinct. So with migrations `sha256:abab…ab` and seed
 (`sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b`
 with no seed). Folding that database as `checkout` into the first inputs
 example above gives
-`sha256:6f65b9e6f6ca65eda2e9df0a9189fd4c272db5989e598c9905e3560fac46e56e`;
+`sha256:0dcfde8d1b25ce45fda31855d775c5cd61554e414a8c6ffa712e4d01366682ba`;
 adding a seedless `audit` database as well gives
-`sha256:7d9a682a6741073744dff7381a1e82ac249d5513ae456686dd29870c08d92ecb`.
+`sha256:24e8a63e3a3e004b943893868ff08c7833068aafc8f666dc75cf2b8ce18281c2`.
 `world::database_inputs` and `world::fold_databases` in Rust, and
 `databaseInputs` and `foldDatabases` in `client/ts`, compute them. A
 snapshot with no `databases` is not folded.

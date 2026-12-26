@@ -21,7 +21,12 @@ const routes = {
     }),
   // The mail of an order that comes in two parcels, the second after the first.
   "POST /parcels": async ({ email }) => boss.flow(parcels(email)),
-  "POST /parcels/saved": async ({ email }) => transaction((_client, db) => boss.flow(parcels(email), { db })),
+  "POST /parcels/saved": async ({ email }) =>
+    transaction(async (_client, db) => {
+      const parts = await boss.flow(parcels(email), { db });
+      await boss.findJobs("receipt", { id: parts.first, db });
+      return parts;
+    }),
   "POST /payouts": async ({ email }) => ({ job: await boss.send("payout", { email }) }),
   "POST /reminders": async ({ email, hours }) => ({
     job: await boss.send("reminder", { email }, { startAfter: hours * 3600, singletonKey: email }),

@@ -1,8 +1,8 @@
 //! The build driver: adapters to each project's own compiler, joined into one
 //! hashed, acyclic dependency graph.
 //!
-//! - [`cargo::Cargo`], [`npm::Npm`] and [`python::Python`] wrap each
-//!   ecosystem's own tools; [`components::Components`] builds the harness
+//! - [`cargo::Cargo`], [`npm::Npm`], [`python::Python`] and [`ruby::Ruby`]
+//!   wrap each ecosystem's own tools; [`components::Components`] builds the harness
 //!   pages of the components `spul.toml` declares and runs their tests.
 //! - [`graph::Graph`] joins their targets into one acyclic graph, hashing
 //!   each node over its inputs and its dependencies' hashes. [`world`] and
@@ -15,6 +15,7 @@
 //! [`Unimplemented`] remains for callers that want an adapter that answers
 //! every call with a tool error.
 
+mod aliases;
 mod built;
 pub mod cargo;
 mod commands;
@@ -26,10 +27,14 @@ pub mod impact;
 pub mod junit;
 mod lead;
 pub mod npm;
+mod projects;
 pub mod python;
 pub mod rerun;
+pub mod ruby;
+mod runners;
 pub mod services;
 pub mod timing;
+mod vite;
 pub mod world;
 
 use std::path::PathBuf;
@@ -52,8 +57,8 @@ pub enum TargetKind {
 /// One node of the static dependency layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
-    /// Stable id, such as `cargo:spul-protocol`, `npm:@spul/probe-web` or
-    /// `py:spul-probe`.
+    /// Stable id, such as `cargo:spul-protocol`, `npm:@spul/probe-web`,
+    /// `py:spul-probe` or `rb:shop`.
     pub id: String,
     pub kind: TargetKind,
     /// Files whose content feeds this target's hash.
@@ -148,8 +153,14 @@ pub trait BuildAdapter: Send + Sync {
         let took = (nodes.len() == 1).then(|| start.elapsed());
         ran.into_iter().map(|r| (r, took)).collect()
     }
-    /// Runs the project's static checks (formatting, lints, type checks)
-    /// over the whole project, one item per check. None by default.
+    /// Runs the static checks of the named targets, such as a package's type
+    /// check, one item per check. None by default.
+    fn check_targets(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
+        let _ = targets;
+        Ok(Vec::new())
+    }
+    /// Runs the static checks that are of no one target, such as a
+    /// workspace's formatting and lints, one item per check. None by default.
     fn check(&self) -> ToolResult<Vec<RunItem>> {
         Ok(Vec::new())
     }

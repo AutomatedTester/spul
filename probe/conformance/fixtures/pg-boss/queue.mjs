@@ -6,11 +6,12 @@ import { PgBoss } from "pg-boss";
 export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 
 export async function openQueue() {
-  const boss = new PgBoss({ connectionString: process.env.DATABASE_URL, useListenNotify: true });
+  // Named, as the hosting's list of connections shows them.
+  const boss = new PgBoss({ connectionString: process.env.DATABASE_URL, application_name: "shop-jobs", useListenNotify: true });
   boss.on("error", (error) => console.error(error));
   await boss.start();
   await boss.createQueue("undelivered");
-  await boss.createQueue("receipt", { retryLimit: 1, retryDelay: 0, deadLetter: "undelivered" });
+  await boss.createQueue("receipt", { retryLimit: 1, retryDelay: 0, deadLetter: "undelivered", notify: true });
   await boss.createQueue("reminder", { retryLimit: 1, retryDelay: 600 });
   await boss.createQueue("export", { retryLimit: 1, retryDelay: 60 });
   await boss.createQueue("invoice", { retryLimit: 0 });

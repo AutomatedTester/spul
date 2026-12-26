@@ -16,7 +16,8 @@ probes"; `probe/conformance` checks it.
   its own (`os.register_at_fork`).
 - **Work.** Each request an `http.server` handler (and so `wsgiref`) or
   an aiohttp server is serving, each `http.client` call (`urllib.request`,
-  `urllib3`, `requests`) or aiohttp `ClientSession` call not yet answered, each asyncio timer due now and each piece
+  `urllib3`, `requests`), httpx or aiohttp `ClientSession` call not yet
+  answered, each asyncio timer due now and each piece
   of declared work, sent as `work` whenever it changes.
 - **Records.** Each request, when received and when answered. An aiohttp
   response the handler sends itself (a WebSocket, a stream) is answered,
@@ -25,7 +26,7 @@ probes"; `probe/conformance` checks it.
   answered, with its statement, database, rows and duration; a query is
   work while it runs. asyncpg is instrumented when it is imported.
 - **The trace.** A request's `traceparent` is kept in a `ContextVar` while
-  it is served and added to every `http.client` or aiohttp call made
+  it is served and added to every `http.client`, httpx or aiohttp call made
   meanwhile that has none of its own. aiohttp is instrumented when it is
   imported, before or after the probe starts.
 - **The clock.** Under a virtual clock: `time.time`, `time.monotonic`,
@@ -34,8 +35,8 @@ probes"; `probe/conformance` checks it.
   timers (`asyncio.sleep`, `call_later`, `call_at`, timeouts), and the
   `random` module and `uuid.uuid4`, seeded (a forked worker reseeds from
   the seed and which fork it is). `time.localtime`, `gmtime`, `ctime` and
-  `strftime` read it when given no time. Timers aiohttp sets for itself
-  (keep-alive, timeouts) run on the virtual clock but are not work and
+  `strftime` read it when given no time. Timers aiohttp, httpx and
+  asyncpg set for themselves (keep-alive, timeouts) run on the virtual clock but are not work and
   not counted as pending, so the service is never waiting on them. `time.sleep`, `threading.Timer`
   and uvloop keep real time and are reported as `escaped`. The standard
   library's timed waits (`queue`, `subprocess`, `selectors`,
@@ -82,7 +83,7 @@ Not yet: ASGI servers, and asyncpg's
 It is a standard Python package (`pyproject.toml`), built and tested the
 way a Python project is. The probe itself needs only the standard
 library; the `test` extra adds pytest and the libraries it instruments
-(aiohttp, asyncpg), which its tests serve with:
+(aiohttp, asyncpg, httpx), which its tests use:
 
 ```sh
 python3 -m venv .venv

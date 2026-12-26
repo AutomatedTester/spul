@@ -238,6 +238,8 @@ pub enum AdvanceReason {
     Duration,
     /// `clock.advance` to the next due timer.
     NextTimer,
+    /// An action ran the page's timers that fell due soon, as it settled.
+    Settle,
 }
 
 /// The body of an event on the clock stream.

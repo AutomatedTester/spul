@@ -1,0 +1,95 @@
+# The Ruby service probe
+
+Spul loads this probe into each Ruby service it starts with a probe
+(`runtime = "ruby"` in `[services]`, see `spec/services.md`), by putting
+`lib/` first on the service's `RUBYLIB` and `-rspul_probe` in its `RUBYOPT`,
+so `bundle exec` and binstubs load it too. It needs Ruby 3.3 or later and no
+change to the application. What it does is fixed by `spec/probe.md`, "Service
+probes".
+
+It uses core Ruby and its socket library only, and none of the libraries
+Ruby ships as default gems (`json`, `date`, `uri`, `timeout`, `securerandom`).
+Requiring one activates the version Ruby came with, and Bundler then refuses
+a `Gemfile.lock` that names another.
+
+- **Connecting.** With `SPUL_PROBE_URL`, `SPUL_PROBE_TOKEN` and
+  `SPUL_SERVICE` set, it opens a WebSocket to the daemon, says `hello` and
+  waits for `welcome` before the application runs. Without them, or if the
+  daemon cannot be reached or refuses it, the service runs unchanged. A
+  process forked after it connected (a Puma worker, say) connects on its own.
+- **Work.** Each request Puma is serving, each `Net::HTTP` call not yet
+  answered, each query while it runs and each connection to Postgres while
+  it opens, each job the application reports, and each piece of declared
+  work, sent as `work` whenever it changes.
+- **Records.** Each request, when received and when answered. A stream of
+  events (`text/event-stream`) is answered, and no longer work, once it
+  begins. A connection the application takes over (Rack's `hijack`, as Action
+  Cable does) is work only until it has. Each query pg runs, once answered,
+  with its statement, database, rows and duration; Active Record's own, about
+  the types and tables there are, are left out, since how often it asks
+  depends on how many connections its pool happened to open.
+- **The trace.** A request's `traceparent` is kept while it is served, for the
+  threads and fibers it starts and what it gives a Concurrent Ruby thread pool
+  too, and added to every `Net::HTTP` call made
+  meanwhile that has none of its own. Most Ruby clients use `Net::HTTP`
+  (Faraday, HTTParty, `open-uri`, and Stripe's and AWS's libraries).
+- **The clock.** Under a virtual clock: `Time.now`, `Time.new` without
+  arguments, `Date.today`, `DateTime.now`, `Process.clock_gettime` for the
+  real and monotonic clocks, and `sleep`. A sleep ends when the clock gets
+  there. `clock.advance` wakes one sleeper at a time, with the clock at that
+  sleeper's time, and waits until its thread sleeps again, ends, or has
+  waited 10 ms for something else, so a loop that sleeps a second at a time
+  turns once for every second. A timer is over once its thread is awake: what
+  the thread then waits for is work if it is one of the kinds above. If the daemon goes away, the clock is handed
+  to real time.
+- **What keeps real time.** Waits with a deadline (`Timeout.timeout`,
+  `Queue#pop`, `ConditionVariable#wait`, `Thread#join`, `IO.select`), so they
+  still end. So does the monotonic clock, and `sleep`, for the code of Ruby's
+  own library and of the servers, connection pools and job runners listed in
+  `lib/spul_probe/callers.rb` (Puma, Active Record, `concurrent-ruby` and
+  others): they measure those waits with it, and nap in the background.
+  `Time.now` is virtual for them too. EventMachine, and a
+  `Concurrent::ScheduledTask` or `TimerTask` the application sets, are
+  reported as `escaped`, and so is a `Ractor`, whose code reads the runtime's
+  own time and random numbers.
+- **Random numbers.** `Kernel#rand`, `Random`, what shuffles and samples,
+  `SecureRandom` and `OpenSSL::Random`, seeded from the world's seed, the
+  service, the program the process runs and which fork of its parent it is. So they repeat
+  from run to run, and a web server and its job runner do not make the same
+  ids. With several threads drawing at once, which gets which number still
+  depends on the threads.
+
+An application declares work the probe cannot see with `declare`. The
+constant is there only under Spul:
+
+```ruby
+finished = SpulProbe.declare("price-refresh") if defined?(SpulProbe)
+# ...
+finished&.call
+```
+
+With a block, the work lasts as long as the block.
+
+It reports the jobs it queues and runs with `job(queue, kind, id)`: a job is
+work from when it is queued until it starts, and while it runs, and is
+recorded queued, started, and finished or failed, in the trace it was queued
+in when the same process runs it:
+
+```ruby
+SpulProbe.job("mail", "send-receipt", order.id).queued # once it is queued
+SpulProbe.job("mail", "send-receipt", id).run { deliver(id) }
+```
+
+Not yet: Active Job, pg's `send_query`, `copy_data` and pipelines, servers other than Puma, and clients that do
+not use `Net::HTTP` (`http`, HTTPX, Excon, Typhoeus).
+
+Its tests need the gems in the `Gemfile`; the probe itself needs none:
+
+```sh
+bundle install
+bundle exec rake test
+```
+
+`npm test -w probe/conformance` runs them too, where Ruby and those gems are
+installed. `SPUL_REQUIRE_RUBY=1` makes it fail rather than skip where they
+are not.

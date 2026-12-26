@@ -497,7 +497,7 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
       // Jobs handled together belong to one trace only if all of them do.
       const trace = found.every((it) => it?.trace_id === found[0]?.trace_id) ? found[0] : undefined;
       try {
-        return await probe.asking.run("application", () => probe.trace.run(trace, () => handler(jobs, ...rest)));
+        return await probe.trace.run(trace, () => handler(jobs, ...rest));
       } catch (e) {
         for (const it of its) it.error = e;
         throw e;

@@ -202,7 +202,7 @@
       ]
     },
     "ClockBody": {
-      "description": "One change of the run clock, on the clock stream. start: the first clock event of a run, with the clock's mode, the wall time it starts at and the random seed (absent when random numbers are not seeded). advance: the virtual clock moved from one position to another (nanoseconds on the run clock, the space of Event.t), by a duration or to the next due timer, firing that many timers. escaped: a timer or time source the probe could not take over, which runs on real time and is declared as nondeterminism.",
+      "description": "One change of the run clock, on the clock stream. start: the first clock event of a run, with the clock's mode, the wall time it starts at and the random seed (absent when random numbers are not seeded). advance: the virtual clock moved from one position to another (nanoseconds on the run clock, the space of Event.t), by a duration, to the next due timer or as an action settled, firing that many timers. escaped: a timer or time source the probe could not take over, which runs on real time and is declared as nondeterminism.",
       "oneOf": [
         {
           "type": "object",
@@ -390,8 +390,8 @@
       "additionalProperties": false
     },
     "AdvanceReason": {
-      "description": "duration: clock.advance by a duration. next_timer: clock.advance to the next due timer.",
-      "enum": ["duration", "next_timer"]
+      "description": "duration: clock.advance by a duration. next_timer: clock.advance to the next due timer. settle: an action ran the page's timers that fell due soon, as it settled.",
+      "enum": ["duration", "next_timer", "settle"]
     }
   }
 }
