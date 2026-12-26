@@ -5,9 +5,11 @@
 //! project uses: npm, pnpm or Yarn. Tests run its `test` script, where
 //! `node:test`, Vitest and Jest report each test.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use spul_protocol::{
@@ -17,6 +19,7 @@ use spul_protocol::{
 
 use crate::built::{Built, Files};
 use crate::driver::Config;
+use crate::output::Written;
 use crate::projects::{self, Manager, Package};
 use crate::world::{normalize, resolve, Modules};
 use crate::{files, junit, one_by_one, runners, BuildAdapter, Commands, Target, TargetKind, Timed};
@@ -194,6 +197,12 @@ impl BuildAdapter for Npm {
 
 pub(crate) const PREFIX: &str = "npm:";
 
+/// Whether the build of the package at `dir`, in the repository at `root`,
+/// writes `path`, which need not be there yet.
+pub(crate) fn writes(root: &Path, dir: &Path, path: &Path) -> bool {
+    Written::of(root, dir).holds(path)
+}
+
 /// The packages of a repository, to say what each reads. What is found out
 /// for one is used again for the next.
 struct Tree<'p> {
@@ -202,6 +211,8 @@ struct Tree<'p> {
     /// Each package's place among them, by its directory.
     at: BTreeMap<PathBuf, usize>,
     modules: Modules,
+    /// By the package's directory.
+    written: RefCell<BTreeMap<PathBuf, Rc<Written>>>,
 }
 
 impl<'p> Tree<'p> {
@@ -212,6 +223,7 @@ impl<'p> Tree<'p> {
             packages,
             at: dirs.zip(0..).collect(),
             modules: Modules::new(&normalize(root)),
+            written: RefCell::default(),
         }
     }
 
@@ -221,11 +233,12 @@ impl<'p> Tree<'p> {
         Some(&self.packages[*at])
     }
 
-    /// Whether the build of `p` writes `path`.
-    fn writes(&self, p: &Package, path: &Path) -> bool {
-        let rest = path.strip_prefix(normalize(&p.dir)).ok();
-        let first = rest.and_then(|rest| rest.components().next());
-        first.is_some_and(|first| first.as_os_str() == "dist")
+    /// What the tools of `p` write.
+    fn written(&self, p: &Package) -> Rc<Written> {
+        let mut known = self.written.borrow_mut();
+        let known = known.entry(p.dir.clone());
+        let read = || Rc::new(Written::of(&self.root, &p.dir));
+        known.or_insert_with(read).clone()
     }
 
     /// The files of `p`, those elsewhere in the repository that it takes by
@@ -242,9 +255,11 @@ impl<'p> Tree<'p> {
         // package inside it is that package's. Any other directory with a
         // manifest, such as one that says its modules are CommonJS, is part
         // of this one.
-        let another =
-            |path: &Path, dir: bool| dir && self.at.contains_key(normalize(path).as_path());
-        let mut files = files::walk_but(&p.dir, &["pyproject.toml"], &another)?;
+        let output = self.written(p);
+        let skip = |path: &Path, dir: bool| {
+            (dir && self.at.contains_key(&normalize(path))) || output.skips(path, dir)
+        };
+        let mut files = files::walk_but(&p.dir, &["pyproject.toml"], &skip)?;
         let mut deps: BTreeSet<String> = p
             .manifest
             .declared()
@@ -291,7 +306,11 @@ impl<'p> Tree<'p> {
                 paths.retain(|path| path.starts_with(&self.root));
                 for path in &paths {
                     let of = self.holding(path);
-                    if let Some(built) = of.filter(|of| self.writes(of, path)) {
+                    let mine = of.is_some_and(|of| of.dir == p.dir);
+                    if mine && output.holds(path) {
+                        break;
+                    }
+                    if let Some(built) = of.filter(|of| !mine && self.written(of).holds(path)) {
                         deps.insert(format!("{PREFIX}{}", built.name));
                         break;
                     }
@@ -354,12 +373,9 @@ impl Npm {
         p: &Package,
         test: Option<(&Reports, Option<&str>)>,
     ) -> ToolResult<Output> {
-        let tool = p.manager.name();
-        let mut cmd = Command::new(match &self.managers {
-            Some(dir) => dir.join(p.manager.program()),
-            None => p.manager.program().into(),
-        });
-        cmd.args(["run", name]).stdin(Stdio::null());
+        self.install(p)?;
+        let mut cmd = self.manager(p);
+        cmd.args(["run", name]);
         cmd.current_dir(&p.dir);
         if p.manager == Manager::Npm && p.dir != p.project {
             // npm takes a directory for every package in it, and a name for a
@@ -390,13 +406,76 @@ impl Npm {
             options.push("\" --test-reporter-destination=stdout");
             cmd.env("NODE_OPTIONS", options);
         }
+        self.run(p, &mut cmd)
+    }
+
+    /// Installs what the lockfile of the project of `p` says, when nothing is
+    /// installed yet: a project fresh from its repository builds as it is.
+    /// Later changes to the lockfile are the person's to install.
+    fn install(&self, p: &Package) -> ToolResult<()> {
+        // There while an install runs, so still there after one that Spul did
+        // not live to see the end of.
+        let place = p.project.strip_prefix(&self.root).unwrap_or(&p.project);
+        let place = place.to_string_lossy().replace(['/', '\\'], "+");
+        let place = if place.is_empty() { "root" } else { &place };
+        let installs = self.root.join("target/spul/installs");
+        let begun = installs.join(place);
+        if !begun.exists() && p.install().is_none() {
+            return Ok(());
+        }
+        let lock = installs.join(format!("{place}.lock"));
+        let failed = |e| internal(format!("cannot write in {}: {e}", installs.display()));
+        let _held = crate::lock::hold(&lock).map_err(failed)?;
+        let packages = p.project.join("node_modules");
+        // Unless someone has installed them since.
+        if begun.exists() && !files::recorded(&packages) {
+            remove(&packages)?;
+        }
+        let Some(args) = p.install() else {
+            return remove(&begun);
+        };
+        std::fs::write(&begun, "").map_err(failed)?;
+        let mut cmd = self.manager(p);
+        cmd.args(args).current_dir(&p.project);
+        let out = self.run(p, &mut cmd);
+        let whole = out.as_ref().is_ok_and(|out| out.status.success());
+        if !whole {
+            // A cut-off install must not pass for a whole one.
+            remove(&packages)?;
+        }
+        remove(&begun)?;
+        let out = out?;
+        if whole {
+            return Ok(());
+        }
+        Err(internal(format!(
+            "cannot install the packages of {}: {} {} {}",
+            p.project.display(),
+            p.manager.name(),
+            args.join(" "),
+            failure(&out)
+        )))
+    }
+
+    /// The package manager of `p`, with nothing asked of it yet.
+    fn manager(&self, p: &Package) -> Command {
+        let mut cmd = Command::new(match &self.managers {
+            Some(dir) => dir.join(p.manager.program()),
+            None => p.manager.program().into(),
+        });
+        cmd.stdin(Stdio::null());
+        cmd
+    }
+
+    fn run(&self, p: &Package, cmd: &mut Command) -> ToolResult<Output> {
+        let tool = p.manager.name();
         // Windows starts a script by its path with a shell, whose failure to
         // find it would pass for the script's own.
         let program = Path::new(cmd.get_program());
         let ran = if program.is_absolute() && !program.is_file() {
             Err(std::io::ErrorKind::NotFound.into())
         } else {
-            crate::timing::output(&self.commands, tool, &mut cmd, None)
+            crate::timing::output(&self.commands, tool, cmd, None)
         };
         ran.map_err(|e| {
             let hint = match (p.manager, e.kind()) {
@@ -408,6 +487,21 @@ impl Npm {
             };
             internal(format!("cannot run {tool} for {}: {e}{hint}", p.name))
         })
+    }
+}
+
+/// Removes a file, or a directory and all in it, that need not be there.
+fn remove(path: &Path) -> ToolResult<()> {
+    let removed = if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(internal(format!("cannot remove {}: {e}", path.display())))
+        }
+        _ => Ok(()),
     }
 }
 

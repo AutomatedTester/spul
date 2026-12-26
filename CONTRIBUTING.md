@@ -72,12 +72,23 @@ names, or else the one whose lockfile it has: `build`, then `test` (or
 `test:unit`), and `typecheck` (or `type-check` or `check-types`). Projects
 below the root that share a name with another are called by their place too, as
 `npm:app@examples/one`.
+A project with a lockfile and nothing installed gets what the lockfile says
+first, with `npm ci` or its like; installing after a later change is yours.
 `node:test`, Vitest, Jest and Angular's `ng test` report each test by name,
 Vitest and Jest as `<package>::<file> > <suite> > <test>`: Spul has them write
 a report beside what they print, whatever the script calls them through, with
 nothing to set up. Where that would take the place of a reporter with options of
 its own, or of a report the project writes, the package passes or fails as a
 whole, as with any other test script.
+
+A package's hash covers its files, less what tools write there: the
+directories frameworks are known for (`dist`, `.next`, `.nuxt`, `.output`,
+`.angular`, `.svelte-kit`, `coverage` and the like) and the directories a
+`.gitignore` names without a pattern (`/build`, `src/generated/`). Those
+count as what its build writes, so a fixture that serves one waits for the
+build. It also covers the files its imports reach elsewhere in the repository by
+path, or by an alias from `paths` in `tsconfig.json` or `imports` in
+`package.json`. Name anything else it reads as `inputs` in `spul.toml`.
 
 `spul build` skips an npm package that is as its last build from the same
 inputs left it. Those are the inputs in the build graph: a build that also

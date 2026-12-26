@@ -311,6 +311,11 @@ async fn records_escapes_and_logs_are_passed_on_and_records_for_another_process_
     .await;
     send(
         &mut probe,
+        json!({ "type": "blocked", "host": "smtp.mail.test", "port": 587 }),
+    )
+    .await;
+    send(
+        &mut probe,
         json!({ "type": "log", "level": "info", "text": "hi" }),
     )
     .await;
@@ -327,6 +332,11 @@ async fn records_escapes_and_logs_are_passed_on_and_records_for_another_process_
     assert!(
         matches!(events.recv().await.unwrap(), HubEvent::Escaped { api, .. } if api == "worker_threads.Worker")
     );
+    assert!(matches!(
+        events.recv().await.unwrap(),
+        HubEvent::Blocked { service, host, port: 587, .. }
+            if service == "cart" && host == "smtp.mail.test"
+    ));
     assert!(matches!(events.recv().await.unwrap(), HubEvent::Log { text, .. } if text == "hi"));
 }
 
