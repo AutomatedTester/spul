@@ -47,6 +47,7 @@ impl Spul {
                 self.checkout.join("probe/node/dist/probe.js"),
             )
             .env("SPUL_PROBE_PYTHON", self.checkout.join("probe/python/src"))
+            .env("SPUL_PROBE_RUBY", self.checkout.join("probe/ruby/lib"))
             .kill_on_drop(true);
         for name in [
             "SPUL_URL",

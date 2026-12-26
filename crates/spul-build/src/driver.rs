@@ -130,9 +130,9 @@ impl Driver {
     }
 
     /// A driver with an adapter for each ecosystem found at the root: Cargo
-    /// for a `Cargo.toml`, npm for a `package.json` with workspaces, Python
-    /// for any `pyproject.toml` project under the root and Ruby for any
-    /// `Gemfile` there. The components
+    /// for a `Cargo.toml`, npm for any JavaScript project at or below the
+    /// root, Python for any `pyproject.toml` project there and Ruby for any
+    /// `Gemfile`. The components
     /// adapter is always there, as `spul.toml` may declare one later.
     pub fn for_repo(root: impl Into<PathBuf>) -> Driver {
         Driver::new(root).with_adapters_found()
@@ -186,12 +186,9 @@ impl Driver {
         if root.join("Cargo.toml").is_file() {
             driver = driver.with_adapter(Cargo::new(&root));
         }
-        let has_workspaces = std::fs::read_to_string(root.join("package.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .is_some_and(|v| v.get("workspaces").is_some());
-        if has_workspaces {
-            driver = driver.with_adapter(Npm::new(&root));
+        let npm = Npm::new(&root);
+        if npm.has_projects() {
+            driver = driver.with_adapter(npm);
         }
         let python = Python::new(&root);
         if python.has_projects() {
@@ -555,8 +552,26 @@ impl Driver {
     pub(crate) fn targets(&self) -> ToolResult<(Vec<Target>, BTreeMap<String, usize>)> {
         let mut targets = Vec::new();
         let mut owner = BTreeMap::new();
-        for (i, adapter) in self.adapters.iter().enumerate() {
-            for t in adapter.targets()? {
+        // Side by side: each asks its own tools what they are, and they do not
+        // wait on each other.
+        let found: Vec<_> = std::thread::scope(|scope| {
+            let looking: Vec<_> = self
+                .adapters
+                .iter()
+                .map(|adapter| (adapter, scope.spawn(|| adapter.targets())))
+                .collect();
+            looking
+                .into_iter()
+                .map(|(adapter, looking)| {
+                    looking.join().unwrap_or_else(|_| {
+                        let why = format!("the {} adapter panicked", adapter.name());
+                        Err(ToolError::Internal(why))
+                    })
+                })
+                .collect()
+        });
+        for (i, found) in found.into_iter().enumerate() {
+            for t in found? {
                 owner.insert(t.id.clone(), i);
                 targets.push(t);
             }
@@ -1728,6 +1743,47 @@ mod tests {
         assert_eq!(other.calls(), ["test other:web"]);
     }
 
+    /// An adapter that says whether another looked for its targets while it did.
+    struct Looks(&'static str, Arc<Meet>);
+
+    impl BuildAdapter for Looks {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn targets(&self) -> ToolResult<Vec<Target>> {
+            let met = self.1.arrive();
+            Ok(vec![Target {
+                id: format!("{}:lib", self.0),
+                kind: TargetKind::Library,
+                inputs: Vec::new(),
+                deps: Vec::new(),
+                stamps: vec![format!("met {met}")],
+            }])
+        }
+        fn build(&self, _: &[String]) -> ToolResult<Vec<RunItem>> {
+            Ok(Vec::new())
+        }
+        fn test(&self, _: &[String]) -> ToolResult<Vec<RunItem>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn each_adapter_looks_for_its_targets_alongside_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let meet = Arc::new(Meet::default());
+        let d = Driver::new(dir.path())
+            .with_adapter(Looks("one", meet.clone()))
+            .with_adapter(Looks("two", meet));
+        let (targets, owner) = d.targets().unwrap();
+        let found: Vec<_> = targets
+            .iter()
+            .map(|t| (t.id.as_str(), t.stamps[0].as_str()))
+            .collect();
+        assert_eq!(found, [("one:lib", "met true"), ("two:lib", "met true")]);
+        assert_eq!((owner["one:lib"], owner["two:lib"]), (0, 1));
+    }
+
     #[test]
     fn each_adapter_tests_alongside_the_others() {
         let mut repo = Repo::new();
@@ -2224,9 +2280,17 @@ mod tests {
         fs::write(t.path().join("package.json"), r#"{"name":"x"}"#).unwrap();
         assert_eq!(
             Driver::for_repo(t.path()).adapters(),
+            ["cargo", "npm", "components"]
+        );
+        // One with a lockfile is a project wherever it is.
+        fs::remove_file(t.path().join("package.json")).unwrap();
+        fs::create_dir_all(t.path().join("web")).unwrap();
+        fs::write(t.path().join("web/package.json"), r#"{"name":"x"}"#).unwrap();
+        assert_eq!(
+            Driver::for_repo(t.path()).adapters(),
             ["cargo", "components"]
         );
-        fs::write(t.path().join("package.json"), r#"{"workspaces":["a"]}"#).unwrap();
+        fs::write(t.path().join("web/yarn.lock"), "").unwrap();
         assert_eq!(
             Driver::for_repo(t.path()).adapters(),
             ["cargo", "npm", "components"]

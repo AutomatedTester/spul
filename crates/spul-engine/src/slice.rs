@@ -37,7 +37,7 @@ use spul_protocol::{
         HttpSendResult, Outcome, ProbeAccess, ProbeClockState, ServiceWork, SessionClient,
         WorkKind,
     },
-    services::{unbuilt, BuiltBy, ServicesConfig},
+    services::ServicesConfig,
     timeline::{
         trace_context, AdvanceReason, AnsweredBy, ClockBody, ClockMode, HttpSentBody,
         HttpSentEvent, NetworkBody, NetworkPhase, Origin, RunOutcome, SpulSource, Stream,
@@ -52,13 +52,13 @@ use spul_service::{
     plan::{plan, Member, Planned},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
-    Databases, Postgres,
+    DatabaseClock, Postgres, Recipe,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
     gate::Mode,
     services::{
-        Answer, Failure, Held, Observer, OpenCall, Options, Outgoing, SendError, Service,
+        Answer, Failure, Held, Observer, OpenCall, Options, Outgoing, Outside, SendError, Service,
         ServiceGate, Step, BROWSER, EDGE,
     },
 };
@@ -69,6 +69,7 @@ use tokio::{
 
 use crate::{
     gate,
+    shared::Shared,
     verdict::{self, Verdict},
     world::{self, Admitted, SessionClock},
 };
@@ -186,6 +187,9 @@ struct Scribe {
     closed: AtomicBool,
     /// The first event that could not be written.
     lost: Mutex<Option<String>>,
+    /// The connections that the services' probes refused, each named
+    /// `CONNECT url`.
+    blocked: Mutex<Vec<String>>,
     verdict: Verdict,
 }
 
@@ -321,8 +325,45 @@ impl Scribe {
                 let body = json!({"level": level, "text": text});
                 self.write(Stream::Log, None, &of(&service), body);
             }
+            HubEvent::Blocked {
+                service,
+                host,
+                port,
+                ..
+            } => self.blocked(&service, &host, port),
             HubEvent::Connected { .. } | HubEvent::Disconnected { .. } => {}
         }
+    }
+
+    /// A connection to another machine that did not come to the gate, and
+    /// that the service's probe refused.
+    fn blocked(&self, service: &str, host: &str, port: u16) {
+        let url = spul_world::services::connection_url(host, port);
+        let nth = {
+            let mut blocked = self.blocked.lock().expect("blocked lock");
+            blocked.push(format!("CONNECT {url}"));
+            blocked.len()
+        };
+        let base = Step {
+            phase: NetworkPhase::Request,
+            request: format!("b{nth}"),
+            origin: of(service),
+            method: "CONNECT".into(),
+            url,
+            status: None,
+            mime_type: None,
+            error: None,
+            answered_by: None,
+            differs: None,
+            periodic: false,
+            faults: Vec::new(),
+            body: None,
+        };
+        self.step(base.clone());
+        self.step(Step {
+            phase: NetworkPhase::Refused,
+            ..base
+        });
     }
 
     /// A span a service exported. One of a ready poll can come once the
@@ -521,6 +562,8 @@ pub(crate) struct Live {
     /// What each service with a probe runs, every one of which loads it.
     probes: BTreeSet<Member>,
     postgres: Option<Postgres>,
+    /// What sets the time its databases read, unless time is real.
+    database_clock: tokio::sync::Mutex<Option<DatabaseClock>>,
     /// `None` when time is real.
     clock: Option<Arc<Position>>,
     seed: u32,
@@ -867,6 +910,10 @@ impl Live {
     /// due or before it, and lets the slice settle there. Gives how many
     /// timers ran.
     pub(crate) async fn step_to(&self, stop: f64) -> EngineResult<u64> {
+        // First of all, so that a timer that runs finds its database there.
+        if let Some(databases) = self.database_clock.lock().await.as_mut() {
+            databases.set(stop).await?;
+        }
         // Before the probes: what their timers do happens at `stop`.
         if let Some(clock) = &self.clock {
             clock.set(stop);
@@ -884,6 +931,15 @@ impl Live {
             self.settle_for(Next::Due(stop)).await?;
         }
         Ok(fired)
+    }
+
+    /// Lets go of the services' databases once the clock has moved, so that
+    /// an app may drop or copy one.
+    pub(crate) fn clock_rests(&self) {
+        // One that is being set is in use, and rests after that.
+        if let Ok(mut databases) = self.database_clock.try_lock() {
+            databases.iter_mut().for_each(DatabaseClock::rest);
+        }
     }
 
     /// How many timers wait for the clock, and when the next is due.
@@ -959,6 +1015,7 @@ impl Live {
                 break;
             }
         }
+        self.clock_rests();
         // The clock moved, whether or not the slice then settled.
         let (from, to) = (clock.t(from_ms), clock.t(clock.now()));
         let body = ClockBody::Advance {
@@ -1163,7 +1220,15 @@ impl Live {
             true => self.gate.unrecorded(),
             false => Vec::new(),
         };
-        self.told.fail(assert, &self.gate.refused(), &unrecorded);
+        self.told.fail(assert, &self.refused(), &unrecorded);
+    }
+
+    /// What the services asked so far that nothing answers, each named
+    /// `METHOD url`.
+    fn refused(&self) -> Vec<String> {
+        let mut refused = self.gate.refused();
+        refused.extend(self.scribe.blocked.lock().expect("blocked lock").clone());
+        refused
     }
 
     /// The services' calls so far that the tape did not record, each named
@@ -1410,7 +1475,7 @@ impl Live {
             }
         }
         let unrecorded = self.reliance.fails() && !self.gate.unrecorded().is_empty();
-        if unrecorded || !self.gate.refused().is_empty() {
+        if unrecorded || !self.refused().is_empty() {
             self.scribe.verdict.fail();
         }
         self.scribe.closed.store(true, Ordering::SeqCst);
@@ -1541,14 +1606,14 @@ pub(crate) struct Slices {
     /// The test whose world each run was in, for the forks of it: a fork's
     /// own run names no test.
     tests: Mutex<HashMap<String, String>>,
-    databases: Databases,
+    shared: Shared,
     stopping: AtomicBool,
     /// Held while contracts are checked.
     pub(crate) checking: tokio::sync::Mutex<()>,
 }
 
 impl Slices {
-    pub(crate) fn new(root: PathBuf, led: BTreeMap<String, String>, databases: Databases) -> Self {
+    pub(crate) fn new(root: PathBuf, led: BTreeMap<String, String>, shared: Shared) -> Self {
         Slices {
             root,
             led,
@@ -1556,7 +1621,7 @@ impl Slices {
             tapes: Mode::Replay,
             live: Mutex::new(HashMap::new()),
             tests: Mutex::new(HashMap::new()),
-            databases,
+            shared,
             stopping: AtomicBool::new(false),
             checking: tokio::sync::Mutex::new(()),
         }
@@ -1606,7 +1671,7 @@ impl Slices {
         }
         let part = Part::Slice(slice, test);
         let live = begin(
-            (&self.root, &self.led, self.settle_within, &self.databases),
+            (&self.root, &self.led, self.settle_within, &self.shared),
             store,
             session,
             run,
@@ -1655,7 +1720,7 @@ impl Slices {
         let world = admitted.world.clone().unwrap_or_default();
         let part = Part::Service(service, tape, path);
         let live = begin(
-            (&self.root, &self.led, self.settle_within, &self.databases),
+            (&self.root, &self.led, self.settle_within, &self.shared),
             store,
             session,
             run,
@@ -1720,7 +1785,7 @@ impl Slices {
     /// The first of the services' own calls that nothing answered, named
     /// `METHOD url`.
     pub(crate) fn refused(&self, session: &Session) -> EngineResult<Option<String>> {
-        let refused = self.live_of(session)?.gate.refused();
+        let refused = self.live_of(session)?.refused();
         Ok(refused.into_iter().next())
     }
 
@@ -1795,7 +1860,6 @@ impl Slices {
         }
         // It starts no more services, and finishes its run.
         drop(self.checking.lock().await);
-        self.databases.forget();
     }
 
     pub(crate) async fn http_send(
@@ -1873,7 +1937,7 @@ pub(crate) const SNAPSHOTS: ToolError =
 
 /// Starts a browserless session's run, and its slice.
 async fn begin(
-    (root, led, settle_within, databases): (&Path, &BTreeMap<String, String>, Duration, &Databases),
+    (root, led, settle_within, shared): (&Path, &BTreeMap<String, String>, Duration, &Shared),
     store: &Store,
     session: &Session,
     mut run: RunOptions,
@@ -1889,10 +1953,10 @@ async fn begin(
     let recording = recording.then_some(&*started_at);
     let prepared = match part {
         Part::Slice(slice, test) => {
-            Prepared::new((root, databases), slice, test, world, recording).await?
+            Prepared::new((root, shared), slice, test, world, recording).await?
         }
         Part::Service(service, tape, path) => {
-            Prepared::alone((root, databases), service, (tape, path), world).await?
+            Prepared::alone((root, shared), service, (tape, path), world).await?
         }
     };
     let (clock, start_body) = match &admitted.clock {
@@ -1961,6 +2025,8 @@ pub(crate) async fn code_of(root: &Path, slice: &str) -> EngineResult<String> {
 /// databases built, so that what is wrong with them is said before the
 /// session has a run.
 pub(crate) struct Prepared {
+    /// Answers for other hosts.
+    outside: Arc<Outside>,
     root: PathBuf,
     world: World,
     config: ServicesConfig,
@@ -1971,6 +2037,8 @@ pub(crate) struct Prepared {
     /// The tape to record, and the hash of the code it is recorded from.
     recording: Option<(gate::Recording, String)>,
     load: ProbeLoad,
+    /// How the databases on `postgres` were built, by name.
+    recipes: BTreeMap<String, Recipe>,
     postgres: Option<Postgres>,
 }
 
@@ -1997,7 +2065,7 @@ impl Prepared {
     /// not run. With `recording`, when the session started, it is the one
     /// to record instead.
     pub(crate) async fn new(
-        (root, databases): (&Path, &Databases),
+        (root, shared): (&Path, &Shared),
         slice: &str,
         test: Option<&str>,
         world: &World,
@@ -2019,12 +2087,12 @@ impl Prepared {
         let path = tape_path.as_deref().unwrap_or_default();
         let reliance = gate::Reliance::on(root, world, tape.as_ref(), path);
         let tape = (tape, tape_path, reliance);
-        Prepared::with((root, databases), world, config, planned, tape, recording).await
+        Prepared::with((root, shared), world, config, planned, tape, recording).await
     }
 
     /// One service alone, with a tape that answers for the others.
     async fn alone(
-        (root, databases): (&Path, &Databases),
+        (root, shared): (&Path, &Shared),
         service: &str,
         (tape, path): (&Tape, &str),
         world: &World,
@@ -2034,11 +2102,11 @@ impl Prepared {
         planned.retain(|p| p.name == service);
         let reliance = gate::Reliance::on_checked(Some(tape), path);
         let tape = (Some(tape.clone()), Some(path.to_owned()), reliance);
-        Prepared::with((root, databases), world, config, planned, tape, None).await
+        Prepared::with((root, shared), world, config, planned, tape, None).await
     }
 
     async fn with(
-        (root, databases): (&Path, &Databases),
+        (root, shared): (&Path, &Shared),
         world: &World,
         config: ServicesConfig,
         planned: Vec<Planned>,
@@ -2046,8 +2114,13 @@ impl Prepared {
         recording: Option<(gate::Recording, String)>,
     ) -> EngineResult<Prepared> {
         let load = probes(root, &planned)?;
-        let postgres = postgres(root, databases, &config, &planned).await?;
+        let recipes = recipes(root, &config, &planned)?;
+        let postgres = match recipes.is_empty() {
+            true => None,
+            false => Some(shared.databases.serve(&recipes).await?),
+        };
         Ok(Prepared {
+            outside: shared.outside()?,
             root: root.to_path_buf(),
             world: world.clone(),
             config,
@@ -2057,6 +2130,7 @@ impl Prepared {
             reliance,
             recording,
             load,
+            recipes,
             postgres,
         })
     }
@@ -2065,6 +2139,7 @@ impl Prepared {
     /// settled. On an error nothing is left running.
     pub(crate) async fn raise(self, behind: Behind<'_>) -> EngineResult<Arc<Live>> {
         let Prepared {
+            outside,
             root,
             world,
             config,
@@ -2074,6 +2149,7 @@ impl Prepared {
             reliance,
             recording,
             load,
+            recipes,
             postgres,
         } = self;
         let (recording, code) = recording.unzip();
@@ -2100,6 +2176,7 @@ impl Prepared {
             ready: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             lost: Mutex::new(None),
+            blocked: Mutex::new(Vec::new()),
             verdict: Verdict::default(),
         });
         let probed: BTreeSet<String> = planned
@@ -2190,20 +2267,31 @@ impl Prepared {
                 services: services.collect(),
                 code,
                 now_ms: clock.as_ref().map(|c| c.now()),
-                outside: None,
+                outside: Some(outside),
             },
             Arc::new(steps),
         )
         .await?;
 
+        // Before the services start, which may write to them as they do.
+        let database_clock = match (&postgres, &clock) {
+            (Some(postgres), Some(clock)) => {
+                let mut databases = postgres.clock(&recipes);
+                databases.set(clock.now()).await?;
+                databases.rest();
+                Some(databases)
+            }
+            _ => None,
+        };
         let environment = Environment {
-            database_urls: match &postgres {
-                Some(postgres) => names(&planned)
-                    .map(|db| (db.clone(), postgres.url(db)))
+            databases: match &postgres {
+                Some(postgres) => recipes
+                    .iter()
+                    .map(|(name, recipe)| (name.clone(), recipe.urls(name, postgres)))
                     .collect(),
                 None => BTreeMap::new(),
             },
-            inherited: ["NODE_OPTIONS", "PYTHONPATH"]
+            inherited: spul_service::INHERITED
                 .iter()
                 .filter_map(|name| {
                     let led = led.get(*name).cloned();
@@ -2221,6 +2309,7 @@ impl Prepared {
         for (order, planned) in planned.iter().cloned().enumerate() {
             let callees = config.services.iter().flatten().map(|(name, _)| name);
             let environment = Environment {
+                outside: gate.outside(&planned.name)?.unwrap_or_default(),
                 service_urls: callees
                     .filter_map(|to| Some((to.clone(), gate.url(&planned.name, to)?)))
                     .collect(),
@@ -2263,6 +2352,7 @@ impl Prepared {
             probed,
             probes,
             postgres,
+            database_clock: tokio::sync::Mutex::new(database_clock),
             clock,
             seed,
             started,
@@ -2421,41 +2511,23 @@ fn names(planned: &[Planned]) -> impl Iterator<Item = &String> {
     names.into_iter()
 }
 
-/// Starts Postgres with the slice's databases, if it uses any.
-async fn postgres(
+/// How each of them is built.
+fn recipes(
     root: &Path,
-    databases: &Databases,
-    config: &spul_protocol::services::ServicesConfig,
+    config: &ServicesConfig,
     planned: &[Planned],
-) -> ToolResult<Option<Postgres>> {
-    if names(planned).next().is_none() {
-        return Ok(None);
-    }
+) -> ToolResult<BTreeMap<String, Recipe>> {
     // `plan` has checked that each is declared.
-    let mut declared = BTreeMap::new();
-    for name in names(planned) {
-        let Some(database) = config.databases.as_ref().and_then(|d| d.get(name)) else {
-            continue;
-        };
-        if database.also.is_some() {
-            return Err(ToolError::NotImplemented(
-                "a database with others beside it",
-            ));
-        }
-        match database.built_by() {
-            Some(BuiltBy::Files(dir)) => declared.insert(name.clone(), root.join(dir)),
-            Some(BuiltBy::Command(_)) => {
-                return Err(ToolError::NotImplemented("a database built by a command"));
-            }
-            None => return Err(internal(unbuilt(name))),
-        };
-    }
-    databases.serve(&declared).await.map(Some)
+    let declared = names(planned)
+        .filter_map(|name| Some((name, config.databases.as_ref().and_then(|d| d.get(name))?)));
+    declared
+        .map(|(name, database)| Ok((name.clone(), Recipe::new(name, database, root)?)))
+        .collect()
 }
 
-/// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE` and
-/// `SPUL_PROBE_PYTHON` give, then the repository's own copy, then the
-/// source tree this Spul was built from. One that is needed and not there
+/// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE`,
+/// `SPUL_PROBE_PYTHON` and `SPUL_PROBE_RUBY` give, then the repository's own
+/// copy, then the source tree this Spul was built from. One that is needed and not there
 /// is a tool error that says so.
 fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
     use spul_protocol::services::Runtime;
@@ -2494,6 +2566,12 @@ fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
             "SPUL_PROBE_PYTHON",
             &["probe/python/src"],
             "Python probe (the directory that holds spul_probe)",
+        )?,
+        ruby: find(
+            Runtime::Ruby,
+            "SPUL_PROBE_RUBY",
+            &["probe/ruby/lib"],
+            "Ruby probe (the directory that holds spul_probe.rb)",
         )?,
     })
 }
