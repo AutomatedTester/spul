@@ -13,7 +13,9 @@
 //! command or one of its declared inputs changes, whatever else it reads.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -23,7 +25,7 @@ use spul_protocol::services::{unbuilt, BuiltBy, Database};
 use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::sync::{watch, RwLock};
 
-use crate::postgres::{sql_files, unreadable, Postgres, Template};
+use crate::postgres::{sql_files, unreadable, DatabaseClock, Postgres, Template};
 use crate::run::{is_withheld, Process};
 
 /// How long a project's command has to build its databases.
@@ -35,10 +37,32 @@ const MIGRATE_TIMEOUT: Duration = Duration::from_secs(300);
 pub struct Databases {
     slots: Arc<Mutex<HashMap<Vec<String>, Arc<Slot>>>>,
     led: Arc<BTreeMap<String, String>>,
+    shuts: Shuts,
     /// Held to read by each call that builds or copies them.
     under_way: Arc<RwLock<()>>,
     /// Whether they are to be built no more.
     stopping: Arc<watch::Sender<bool>>,
+}
+
+/// What keeps a command that builds databases from other hosts.
+pub struct Shut {
+    /// The variables that send its requests to what refuses them.
+    pub vars: BTreeMap<String, String>,
+    /// What was refused so far, each named `METHOD url`. Refusing ends when
+    /// this is dropped.
+    pub refused: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+}
+
+type Shutting = Pin<Box<dyn Future<Output = ToolResult<Shut>> + Send>>;
+
+/// Makes one for each command, or none.
+#[derive(Clone, Default)]
+struct Shuts(Option<Arc<dyn Fn() -> Shutting + Send + Sync>>);
+
+impl std::fmt::Debug for Shuts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Shuts").field(&self.0.is_some()).finish()
+    }
 }
 
 /// How one database is built, with those beside it.
@@ -95,11 +119,18 @@ impl Recipe {
             .collect()
     }
 
+    /// The databases it makes on the server: `name`, and those beside it.
+    fn databases(&self, name: &str) -> BTreeSet<String> {
+        let others = self.also.values().map(|other| beside(name, other));
+        others.chain([name.to_owned()]).collect()
+    }
+
     async fn build(
         &self,
         name: &str,
         postgres: &Postgres,
         led: &BTreeMap<String, String>,
+        shuts: &Shuts,
     ) -> ToolResult<()> {
         let others: BTreeSet<&String> = self.also.values().collect();
         for other in others {
@@ -115,10 +146,25 @@ impl Recipe {
         let mut vars = led.clone();
         vars.retain(|var, _| !is_withheld(var));
         vars.extend(env.clone());
+        let shut = match &shuts.0 {
+            Some(shut) => Some(shut().await?),
+            None => None,
+        };
+        vars.extend(shut.iter().flat_map(|shut| shut.vars.clone()));
         vars.extend(self.urls(name, postgres));
         let what = format!("the command that builds database {name}");
         let process = Process::spawn(what, command, dir, &vars)?;
-        process.succeed(MIGRATE_TIMEOUT).await
+        let ended = process.succeed(MIGRATE_TIMEOUT).await;
+        let refused = shut.map(|shut| (shut.refused)()).unwrap_or_default();
+        match ended {
+            Err(ToolError::Internal(why)) if !refused.is_empty() => {
+                Err(ToolError::Internal(format!(
+                    "{why}\nSpul let nothing it asked of other hosts through: {}",
+                    refused.join(", ")
+                )))
+            }
+            ended => ended,
+        }
     }
 }
 
@@ -147,6 +193,15 @@ struct Built {
     template: Arc<Template>,
 }
 
+impl Postgres {
+    /// The clock of the databases that `recipes` built here. They keep real
+    /// time until it is first set.
+    pub fn clock(&self, recipes: &BTreeMap<String, Recipe>) -> DatabaseClock {
+        let databases = recipes.iter().flat_map(|(name, r)| r.databases(name));
+        DatabaseClock::new(self, databases)
+    }
+}
+
 impl Databases {
     /// Gives each project's command the variables of `led`, as its services
     /// have them (`Driver::led` in `spul-build`).
@@ -154,6 +209,14 @@ impl Databases {
         Databases {
             led: Arc::new(led),
             ..Databases::default()
+        }
+    }
+
+    /// Keeps each project's command from other hosts with what `shut` makes.
+    pub fn shut_in(self, shut: impl Fn() -> Shutting + Send + Sync + 'static) -> Databases {
+        Databases {
+            shuts: Shuts(Some(Arc::new(shut))),
+            ..self
         }
     }
 
@@ -230,7 +293,16 @@ impl Databases {
     async fn build(&self, databases: &BTreeMap<String, Recipe>) -> ToolResult<Postgres> {
         let postgres = Postgres::start().await?;
         for (name, recipe) in databases {
-            if let Err(e) = recipe.build(name, &postgres, &self.led).await {
+            let built = async {
+                recipe
+                    .build(name, &postgres, &self.led, &self.shuts)
+                    .await?;
+                for database in recipe.databases(name) {
+                    postgres.follow_the_clock(&database).await?;
+                }
+                Ok(())
+            };
+            if let Err(e) = built.await {
                 let _ = postgres.stop().await;
                 return Err(e);
             }
