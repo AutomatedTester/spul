@@ -29,10 +29,16 @@ use tokio::{
 /// time, `/cut` closes the connection, `/never` never answers and `/away`
 /// redirects.
 async fn echo() -> u16 {
+    echo_to(Arc::default()).await
+}
+
+/// The same, which adds the path of each request to `heard` as it comes.
+async fn echo_to(heard: Arc<Mutex<Vec<String>>>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((mut tcp, _)) = listener.accept().await {
+            let heard = heard.clone();
             tokio::spawn(async move {
                 let mut got = Vec::new();
                 let mut buf = [0u8; 65536];
@@ -57,6 +63,7 @@ async fn echo() -> u16 {
                 }
                 let asked = String::from_utf8_lossy(&got[..head]).into_owned();
                 let path = asked.split(' ').nth(1).unwrap_or("/").to_owned();
+                heard.lock().unwrap().push(path.clone());
                 match path.as_str() {
                     "/slow" => tokio::time::sleep(Duration::from_millis(300)).await,
                     "/cut" => return,
@@ -88,6 +95,8 @@ struct Behind {
     steps: Arc<Mutex<Vec<Step>>>,
     interceptor: Interceptor,
     port: u16,
+    /// The paths the service was asked for.
+    heard: Arc<Mutex<Vec<String>>>,
 }
 
 /// The echo service as `cart`, in the slice, behind a page of its own.
@@ -110,7 +119,8 @@ async fn behind_with(
     mode: Mode,
 ) -> Option<Behind> {
     let browser = Arc::new(launch().await?);
-    let port = echo().await;
+    let heard = Arc::default();
+    let port = echo_to(Arc::clone(&heard)).await;
     let world: World = serde_json::from_value(world).unwrap();
     let service = |port, in_slice| Service { port, in_slice };
     let gate = ServiceGate::start(
@@ -152,6 +162,7 @@ async fn behind_with(
         steps,
         interceptor,
         port,
+        heard,
     })
 }
 
@@ -347,6 +358,42 @@ async fn services_hear_the_page_s_requests_one_after_another() {
         .await;
         turns.0.add_permits(1);
     }
+    let report = within(b.interceptor.stop()).await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+}
+
+/// As a page does that has loaded something again by the time an answer comes.
+#[tokio::test]
+async fn a_service_hears_a_request_that_the_page_gave_up_on_before_its_turn() {
+    // The first is the page itself.
+    let turns = Arc::new(Turns(Semaphore::new(1), Mutex::default()));
+    let Some(b) = behind_with(json!({}), Arc::default(), turns.clone(), Mode::Replay).await else {
+        return;
+    };
+    let page = "(window.its = new AbortController(),\
+                 fetch('/never?given-up', {signal: its.signal}).catch(() => {}), '1')";
+    b.eval(page).await;
+    b.until_open("http://cart/never?given-up").await;
+    b.eval("(its.abort(), '1')").await;
+    // The gate hears of this one after it hears of that.
+    b.eval("(fetch('/next'), '1')").await;
+    b.until_open("http://cart/next").await;
+    turns.0.add_permits(1);
+    within(async {
+        while !b.heard.lock().unwrap().contains(&"/never?given-up".into()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    // Its service is let go once the rest has settled.
+    turns.0.add_permits(2);
+    within(async {
+        while !b.gate.open_calls().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(*b.heard.lock().unwrap(), ["/", "/never?given-up", "/next"]);
     let report = within(b.interceptor.stop()).await;
     assert_eq!(report.tool_errors, Vec::<String>::new());
 }
