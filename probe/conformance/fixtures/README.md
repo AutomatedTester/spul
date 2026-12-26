@@ -20,12 +20,12 @@ A fixture listens on `127.0.0.1` at `PORT` (the suite passes `0`) and prints
 | `/declare?id=X` | declares work `X` through the probe's API, 200 |
 | `/end?id=X` | ends the work declared as `X`, 200 |
 | `/job?id=X&ms=N` | queues job `X` of kind `send-receipt` on queue `jobs` through the probe's API, answers 202 `queued`, then after a timer of `N` ms runs it; with `fail=1` the job fails with `boom` |
-| `/query` | with the database at `DATABASE_URL`, runs `SELECT id, name FROM items WHERE id > $1` with 1, then `UPDATE items SET name = name WHERE id <= $1` with 2, both written over several lines, through the runtime's usual Postgres driver's pool (`pg` in Node.js, `asyncpg` on aiohttp), and answers JSON `{"selected": <rows>, "updated": <rows>}` |
+| `/query` | with the database at `DATABASE_URL`, runs `SELECT id, name FROM items WHERE id > $1` with 1, then `UPDATE items SET name = name WHERE id <= $1` with 2, both written over several lines, through the runtime's usual Postgres driver's pool (`pg` in Node.js, `asyncpg` on aiohttp, `pg` in Ruby), and answers JSON `{"selected": <rows>, "updated": <rows>}` |
 | `/sleep?s=N` | runs `SELECT pg_sleep($1)` with `N` the same way, then 200 `slept` |
 
-The `http.server` fixture has no Postgres driver (it uses the standard library
-only) and the Ruby one does not use its own yet, so they do not answer
-`/query` or `/sleep` and the suite skips the query checks for them.
+The `http.server` fixture has no Postgres driver (it uses the standard
+library only), so it does not answer `/query` or `/sleep` and the suite skips the
+query checks for it.
 
 A fixture uses the probe's API only where the probe is loaded, and runs
 unchanged without it.

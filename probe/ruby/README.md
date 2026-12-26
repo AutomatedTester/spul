@@ -18,12 +18,16 @@ a `Gemfile.lock` that names another.
   daemon cannot be reached or refuses it, the service runs unchanged. A
   process forked after it connected (a Puma worker, say) connects on its own.
 - **Work.** Each request Puma is serving, each `Net::HTTP` call not yet
-  answered, each job the application reports, and each piece of declared
+  answered, each query while it runs and each connection to Postgres while
+  it opens, each job the application reports, and each piece of declared
   work, sent as `work` whenever it changes.
 - **Records.** Each request, when received and when answered. A stream of
   events (`text/event-stream`) is answered, and no longer work, once it
   begins. A connection the application takes over (Rack's `hijack`, as Action
-  Cable does) is work only until it has.
+  Cable does) is work only until it has. Each query pg runs, once answered,
+  with its statement, database, rows and duration; Active Record's own, about
+  the types and tables there are, are left out, since how often it asks
+  depends on how many connections its pool happened to open.
 - **The trace.** A request's `traceparent` is kept while it is served, for the
   threads and fibers it starts and what it gives a Concurrent Ruby thread pool
   too, and added to every `Net::HTTP` call made
@@ -76,7 +80,7 @@ SpulProbe.job("mail", "send-receipt", order.id).queued # once it is queued
 SpulProbe.job("mail", "send-receipt", id).run { deliver(id) }
 ```
 
-Not yet: queries, Active Job, servers other than Puma, and clients that do
+Not yet: Active Job, pg's `send_query`, `copy_data` and pipelines, servers other than Puma, and clients that do
 not use `Net::HTTP` (`http`, HTTPX, Excon, Typhoeus).
 
 Its tests need the gems in the `Gemfile`; the probe itself needs none:

@@ -5,6 +5,7 @@ require_relative "connection"
 require_relative "http"
 require_relative "jobs"
 require_relative "json"
+require_relative "postgres"
 require_relative "seeded_random"
 require_relative "virtual_time"
 require_relative "work"
@@ -122,6 +123,7 @@ module SpulProbe
           SeededRandom.install(probe.seed, probe.service)
         end
         Http.install
+        Postgres.install
         Trace.install
         Process.singleton_class.prepend(Fork)
       end

@@ -104,6 +104,8 @@ class FakeDaemon
     daemon.start(script, **program)
     yield daemon, daemon.accept if block_given?
     daemon.finish
+  rescue Timeout::Error => e
+    raise e.class, "#{e.message}\nThe program printed: #{daemon.printed}"
   ensure
     daemon.stop
   end
@@ -136,6 +138,8 @@ class FakeDaemon
     @server.close
     go_on
   end
+
+  def printed = @stdout&.read_nonblock(10_000, exception: false)
 
   # Ends the program's `$stdin.gets`.
   def go_on = @stdin.puts
