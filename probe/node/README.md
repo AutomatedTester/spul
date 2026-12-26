@@ -17,23 +17,13 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
   whenever it changes.
 - **Records.** Each request, when received and when answered, and each
   query run through `pg` (`Client` and `Pool`), once answered, with its
-  statement, database, rows and duration. A query is work while it runs.
+  statement, database, rows and duration. A query is work while it runs, and
+  so is opening a connection.
   `pg` is patched when the service loads it, by `require` or by `import`
   (an `import` only from Node.js 22.15, which has `module.registerHooks`).
 - **The trace.** A request's `traceparent` is kept in an
   `AsyncLocalStorage` while it is served and added to every call made
   meanwhile that has none of its own.
-- **Other machines.** Where Spul's proxy answers for them (`HTTPS_PROXY`,
-  without `SPUL_OUTSIDE=open`), it is asked by clients that do not heed the
-  variables too: one with an agent, a dispatcher or a list of trusted
-  certificates of its own, and any on a Node.js before 22.21. A TCP connection
-  that is neither TLS nor made by an `http` agent is refused with
-  `ECONNREFUSED` and sent as `blocked`, and so is TLS to the ports of mail and
-  FTP. The name of another machine has an address of its own that is nobody's
-  (`dns.lookup`, `resolve4`), so a client that looks it up first is refused by
-  name, whatever the machine can look up. Connections to this machine are left alone. Worker threads do the
-  same, but for one made from text (`eval: true`) before Node.js 22.12. A UDP
-  message is not seen.
 - **The clock.** Under a virtual clock: `Date`, `performance.now`,
   `process.hrtime`, `process.uptime`, `setTimeout`, `setInterval`,
   `setImmediate` (also in `node:timers` and `timers/promises`), and
@@ -103,30 +93,9 @@ deleted, resumed or retried:
   no session waits for them, and its own statements are not recorded.
 - Job ids are seeded, except those `upsert`, `flow` and schedules make.
 
-pg-boss bundled into the application's own files, as the build of a Next.js
-or Nuxt server does, is followed too, with the trace in the statement that
-adds the job. Not yet followed: `schedule` (cron), and a `flow`'s jobs after
-its first. A dead letter's job that another process works may be recorded
-started before it is recorded queued.
-
-Jobs that go through [BullMQ](https://bullmq.io) (tested with 5.81 and 6.9,
-on `ioredis`) need none of it either:
-
-- A job is queued as `add`, `addBulk`, a `FlowProducer` or a job scheduler
-  adds it, and by a retry; one that was there already is not queued again.
-  Removed, drained, cleaned or replaced, it is cancelled. A job that others
-  have to be done before is queued once the last of them is.
-- BullMQ asks the application's clock for the time, so a delayed job, a
-  retry's backoff and a schedule wait for the session's clock. A worker that
-  knows of one looks every 50 ms of real time whether it is due.
-- A worker's handler runs in the trace of the request that added the job. The
-  trace is in the job's options, where BullMQ keeps OpenTelemetry's context.
-- A worker keeps its hold on a job that takes long, though the clock it asks
-  may stand still.
-
-Not yet followed: a queue that is paused (its jobs stay work), a processor in
-a worker thread (`useWorkerThreads`), and flows over a client other than
-`ioredis`.
+Not yet followed: `schedule` (cron), `flow`, and pg-boss
+bundled into the application's own files. A dead letter's job that another
+process works may be recorded started before it is recorded queued.
 
 Not yet: `pg` cursors and streams,
 and `http2` servers.

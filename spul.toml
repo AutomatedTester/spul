@@ -75,9 +75,12 @@ env = [
 ]
 
 # The service probe conformance suite runs its aiohttp service in the
-# Python probe's environment (probe/python/.venv), and the samples as built.
+# Python probe's environment (probe/python/.venv), and the Ruby probe's own
+# tests.
 [build.targets."npm:@spul/probe-conformance"]
-deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest"]
+inputs = ["probe/ruby"]
+deps = ["py:spul-probe"]
+env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
 
 # Its test measures the spul binary, with a browser too where there is one, and
 # runs the outcome badge's tests with it.
@@ -110,10 +113,11 @@ env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 [build.targets."cargo:spul-service"]
 env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 
-# Its slice tests start services with the Node.js probe, as built.
+# Its component tests mount the samples of spul-build's, and its Ruby test
+# loads the probe into a service.
 [build.targets."cargo:spul-engine"]
-deps = ["npm:@spul/probe-node"]
-env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+inputs = ["crates/spul-build/tests/samples", "probe/ruby/lib"]
+env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY", "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 
 # The [components] table names the components a test can mount alone in a
 # real browser, with props (spec/components.md). Each is a node of the build
@@ -314,73 +318,3 @@ migrations = "examples/checkout/db/cart/migrations"
 [databases.pricing]
 engine = "postgres"
 migrations = "examples/checkout/db/pricing/migrations"
-
-# The samples: one small API that takes returns, in several server frameworks
-# (probe/conformance/samples). One suite runs unchanged against each, on a
-# database that the framework's own command builds. The carrier they book
-# parcels with is another company's, so a fixture answers for it.
-[build.targets."npm:@spul/samples"]
-inputs = ["e2e/src"]
-deps = ["cargo:spul", "npm:@spul/client", "npm:@spul/probe-node", "npm:@spul/sample-express", "npm:@spul/sample-nest"]
-world = true
-env = ["SPUL_BIN", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE"]
-
-[services.returns-express]
-start = ["node", "dist/server.js"]
-dir = "probe/conformance/samples/express"
-runtime = "node"
-port = 4020
-database = "returns-express"
-ready = "/healthz"
-
-[databases.returns-express]
-engine = "postgres"
-
-[databases.returns-express.migrate]
-command = ["npm", "run", "migrate"]
-dir = "probe/conformance/samples/express"
-inputs = ["probe/conformance/samples/express/migrations"]
-
-[slices.returns-express]
-services = ["returns-express"]
-
-[services.returns-nest]
-start = ["node", "dist/main.js"]
-dir = "probe/conformance/samples/nest"
-runtime = "node"
-port = 4021
-database = "returns-nest"
-ready = "/healthz"
-
-[databases.returns-nest]
-engine = "postgres"
-
-[databases.returns-nest.migrate]
-command = ["npm", "run", "migrate"]
-dir = "probe/conformance/samples/nest"
-inputs = ["probe/conformance/samples/nest/src/migrations", "probe/conformance/samples/nest/src/data-source.ts"]
-
-[slices.returns-nest]
-services = ["returns-nest"]
-
-[[world.overrides]]
-tests = "@spul/samples::express: *"
-slice = "returns-express"
-
-[[world.overrides]]
-tests = "@spul/samples::nest: *"
-slice = "returns-nest"
-
-[[world.overrides]]
-tests = "@spul/samples::*"
-
-[world.overrides.fixtures.parcel-label]
-match = { method = "POST", url = "https://api.parcels.example/v1/labels" }
-response = { status = 201, json = { label_url = "https://labels.parcels.example/PX-1.pdf" } }
-
-[[world.overrides]]
-tests = "@spul/samples::*while the carrier is down"
-
-[world.overrides.fixtures.parcel-label]
-match = { method = "POST", url = "https://api.parcels.example/v1/labels" }
-response = { status = 503, json = { error = "maintenance" } }

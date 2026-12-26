@@ -1,0 +1,117 @@
+# The shop of examples/shop in each web framework, one job for each and each
+# browser: `spul ci` builds the shop, runs its own tests and then the shared
+# end-to-end suite on it. A shop is any examples/shop-<stack>, so a new one is
+# tested with no change here. ci.yml calls this for every pull request, on
+# Linux in both browsers and on Windows in Chrome. Firefox on Windows takes
+# far longer to start, so it runs each night.
+name: Shops
+
+on:
+  schedule:
+    - cron: "13 3 * * *" # nightly, 03:13 UTC
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      when:
+        description: Which places to test in, change's or night's
+        type: string
+        default: change
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  find:
+    name: Which shops there are
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      stacks: ${{ steps.find.outputs.stacks }}
+      places: ${{ steps.find.outputs.places }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: find
+        shell: bash
+        # The input is there only when another workflow calls this one.
+        env:
+          WHEN: ${{ inputs.when || 'night' }}
+        run: |
+          shopt -s nullglob
+          shops=(examples/shop-*/)
+          stacks=$(printf '%s\n' "${shops[@]}" | sed -E 's|^examples/shop-(.*)/$|\1|' | jq -Rnc '[inputs | select(. != "")]')
+          if [ "$WHEN" = night ]; then
+            places='[{"os":"windows","browser":"firefox"}]'
+          else
+            places='[{"os":"ubuntu","browser":"chrome"},{"os":"ubuntu","browser":"firefox"},{"os":"windows","browser":"chrome"}]'
+          fi
+          echo "stacks=$stacks" | tee -a "$GITHUB_OUTPUT"
+          echo "places=$places" | tee -a "$GITHUB_OUTPUT"
+
+  shop:
+    name: ${{ matrix.stack }}, ${{ matrix.place.browser }} on ${{ matrix.place.os }}
+    needs: find
+    if: needs.find.outputs.stacks != '[]'
+    runs-on: ${{ matrix.place.os }}-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: ${{ fromJSON(needs.find.outputs.stacks) }}
+        place: ${{ fromJSON(needs.find.outputs.places) }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.place.os == 'ubuntu'
+        uses: ./.github/actions/setup
+        with:
+          browser: ${{ matrix.place.browser }}
+      - if: matrix.place.os == 'windows'
+        uses: ./.github/actions/setup-windows
+        with:
+          browser: ${{ matrix.place.browser }}
+      - uses: ./.github/actions/setup-shop
+        with:
+          shop: examples/shop-${{ matrix.stack }}
+      # A shop that is not tested by the shared suite proves little, and a
+      # package under another name would be left out in silence.
+      - name: The shared suite runs on it
+        shell: bash
+        env:
+          STACK: ${{ matrix.stack }}
+        run: |
+          package="examples/shop/stacks/$STACK/package.json"
+          if [ ! -e "$package" ]; then
+            echo "::warning::the shared suite does not run on examples/shop-$STACK yet: there is no $package"
+          elif [ "$(jq -r .name "$package")" != "@spul/shop-$STACK" ]; then
+            echo "::error file=$package::its name has to be @spul/shop-$STACK, which CI goes by"
+            exit 1
+          elif [ -z "$(npm query ".workspace[name='@spul/shop-$STACK']" | jq -r '.[].name')" ]; then
+            echo "::error::$package is not one of the root package.json's workspaces"
+            exit 1
+          fi
+      # The shop's own project and the package that runs the suite on it both
+      # have the shop's name in theirs.
+      - name: Spul builds and tests the shop
+        shell: bash
+        run: '"$SPUL_BIN" ci --filter "shop-$STACK"'
+        env:
+          STACK: ${{ matrix.stack }}
+      - name: Keep the run's timelines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-timelines-shop-${{ matrix.stack }}-${{ matrix.place.os }}-${{ matrix.place.browser }}
+          path: target/spul/timelines
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Keep what each command printed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-logs-shop-${{ matrix.stack }}-${{ matrix.place.os }}-${{ matrix.place.browser }}
+          path: target/spul/logs
+          retention-days: 7
+          if-no-files-found: ignore

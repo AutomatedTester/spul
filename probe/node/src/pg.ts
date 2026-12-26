@@ -2,7 +2,8 @@
 // succeeds is recorded, in the trace of the request it serves, with its
 // statement as the driver sends it (each run of whitespace as one space),
 // the rows it returned or changed, and how long it took. Each query is
-// work, a message sent and not yet answered, while it runs.
+// work, a message sent and not yet answered, while it runs, and so is
+// opening a connection, which a query made through a `Pool` may wait for.
 
 import type { AsyncLocalStorage } from "node:async_hooks";
 import type { Trace } from "./http.ts";
@@ -22,7 +23,7 @@ export interface QueryProbe {
   trace: AsyncLocalStorage<Trace | undefined>;
   record(body: QueryBody, trace: Trace | undefined): void;
   now(): number;
-  /** Whether the statement about to run on `client` is a library's own, which is left out. */
+  /** Whether `client` is about to connect, or run a statement, for a library itself, which is left out. */
   quiet?(client: object): boolean;
 }
 
@@ -31,11 +32,14 @@ interface Result {
   rows?: unknown[];
 }
 
+type Connect = (this: PgClient, callback?: (this: unknown, err: unknown, ...rest: unknown[]) => unknown) => unknown;
 type Query = (this: PgClient, ...args: unknown[]) => unknown;
 
 interface PgClient {
   database?: string;
   connectionParameters?: { database?: string };
+  once?(event: "end", listener: () => void): unknown;
+  off?(event: "end", listener: () => void): unknown;
 }
 
 // A quoted literal or name, which is kept as it is, or a run of whitespace.
@@ -55,9 +59,59 @@ function rowsOf(res: unknown): number {
   return r?.rowCount ?? r?.rows?.length ?? 0;
 }
 
-/** Wraps `Client.prototype.query`, which pg's `Pool` uses too. */
+function databaseOf(client: PgClient): string {
+  return client.database || client.connectionParameters?.database || "postgres";
+}
+
+function itemOf(id: string, trace: Trace | undefined): Parameters<Work["add"]>[0] {
+  return trace ? { kind: "message", id, trace_id: trace.trace_id } : { kind: "message", id };
+}
+
+/** Wraps `Client.prototype.connect` and `query`, which pg's `Pool` uses too. */
 export function instrumentPg(pg: { Client: { prototype: object } }, probe: QueryProbe): void {
-  const proto = pg.Client.prototype as { query: Query };
+  const proto = pg.Client.prototype as { connect: Connect; query: Query };
+  const connect = proto.connect;
+  proto.connect = function (this: PgClient, callback) {
+    if (probe.quiet?.(this)) return connect.call(this, callback);
+    const ended = probe.work.add(itemOf(`connect ${databaseOf(this)}`, probe.trace.getStore()));
+    // pg says no more of a connection whose client is ended meanwhile.
+    this.once?.("end", ended);
+    const end = () => {
+      this.off?.("end", ended);
+      ended();
+    };
+    let opened: unknown;
+    try {
+      if (typeof callback === "function") {
+        return connect.call(this, function (this: unknown, ...answer) {
+          // Pool sends its query from here: end after it, so the two overlap.
+          try {
+            return callback.apply(this, answer);
+          } finally {
+            end();
+          }
+        });
+      }
+      opened = connect.call(this);
+    } catch (e) {
+      end();
+      throw e;
+    }
+    if (typeof (opened as Promise<unknown> | undefined)?.then !== "function") {
+      end();
+      return opened;
+    }
+    return (opened as Promise<unknown>).then(
+      (client) => {
+        end();
+        return client;
+      },
+      (e: unknown) => {
+        end();
+        throw e;
+      },
+    );
+  };
   const query = proto.query;
   proto.query = function (this: PgClient, ...args: unknown[]) {
     const config = args[0] as { text?: unknown; submit?: unknown } | string | null | undefined;
@@ -69,10 +123,8 @@ export function instrumentPg(pg: { Client: { prototype: object } }, probe: Query
     if (typeof text !== "string" || probe.quiet?.(this)) return query.apply(this, args);
     const trace = probe.trace.getStore();
     const started = probe.now();
-    const database = this.database || this.connectionParameters?.database || "postgres";
-    const item: Parameters<Work["add"]>[0] = { kind: "message", id: `query ${database}: ${statementOf(text)}` };
-    if (trace) item.trace_id = trace.trace_id;
-    const end = probe.work.add(item);
+    const database = databaseOf(this);
+    const end = probe.work.add(itemOf(`query ${database}: ${statementOf(text)}`, trace));
     const done = (res: unknown) => {
       end();
       try {

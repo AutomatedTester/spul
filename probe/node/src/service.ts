@@ -16,10 +16,7 @@ import { installClock, installRandom, natives, seededRandom, uuidFrom, VirtualCl
 import { instrumentClient, instrumentFetch, instrumentServer, type HttpProbe, type RequestBody, type Trace } from "./http.ts";
 import { onModule } from "./modules.ts";
 import { idleJob, jobs, jobSteps, type Job, type JobBody, type JobProbe } from "./jobs.ts";
-import { hearWorkers, installOutside, outsideOf, tellMain, type Blocked, type Outside } from "./outside.ts";
 import { instrumentPg, type QueryBody, type QueryProbe } from "./pg.ts";
-import { followSandbox, instrumentBullmq, type BullModules } from "./bullmq.ts";
-import { findPgBoss } from "./pgboss-bundled.ts";
 import { instrumentPgBoss, type Asking, type PgBossModules } from "./pgboss.ts";
 import { connect as wsConnect, type Socket } from "./ws.ts";
 import { Work, type WorkItem } from "./work.ts";
@@ -94,16 +91,8 @@ export async function start(options: StartOptions): Promise<Probe | undefined> {
   if (!url || !token || !service) return undefined;
   // A worker thread shares its process's pid, and Node.js runs --import in
   // it too; the main thread's probe is the process's, and covers its
-  // workers (their clocks are reported as escaped). What a worker asks of
-  // other machines goes the way the main thread's does.
-  const outside = outsideOf(options.env);
-  if (!workerThreads.isMainThread) {
-    if (outside) {
-      installOutside(outside, tellMain());
-      syncBuiltinESMExports();
-    }
-    return undefined;
-  }
+  // workers (their clocks are reported as escaped).
+  if (!workerThreads.isMainThread) return undefined;
   const own = options.natives ?? natives();
   // Node.js loads fetch's HTTP client on first use; load it now, so the
   // timers it keeps for itself are the runtime's, not the virtual clock's.
@@ -129,7 +118,7 @@ export async function start(options: StartOptions): Promise<Probe | undefined> {
     return undefined;
   }
   try {
-    return install(socket, welcome, service, own, outside);
+    return install(socket, welcome, service, own);
   } catch (e) {
     // The service runs on without the probe rather than fail to start.
     socket.close();
@@ -184,7 +173,7 @@ function handshake(socket: Socket, own: Natives, hello: object): Promise<Welcome
   });
 }
 
-function install(socket: Socket, welcome: Welcome, service: string, own: Natives, outside: Outside | undefined): Probe {
+function install(socket: Socket, welcome: Welcome, service: string, own: Natives): Probe {
   let open = !socket.closed;
   const send = (message: object) => {
     if (open) socket.send(JSON.stringify(message));
@@ -233,12 +222,6 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     syncBuiltinESMExports();
   }
 
-  if (outside) {
-    const blocked: Blocked = (host, port) => send({ type: "blocked", host, port });
-    installOutside(outside, blocked);
-    hearWorkers(blocked);
-  }
-
   const process_ = `service:${service}`;
   const now = clock ? () => clock.now : () => performance.now();
   const httpProbe: HttpProbe & QueryProbe & Pick<JobProbe, "record"> = {
@@ -272,20 +255,13 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
   // application draws next.
   const ids = clock && seededRandom((welcome.seed ^ PG_BOSS_SEED) >>> 0);
   const uuid = () => (ids ? uuidFrom(ids) : nodeCrypto.randomUUID());
-  const bossProbe = { ...jobProbe, steps, asking, clock, own, uuid, connected: () => open };
-  const managers = new WeakSet<object>();
-  onModule("pg-boss", (pgBoss: { systemClock?: object }, load) => {
-    const { default: Manager } = load<{ default: PgBossModules["Manager"] }>("./manager.js");
-    managers.add(Manager.prototype);
+  onModule("pg-boss", (pgBoss: { systemClock?: PgBossModules["systemClock"] }, load) => {
     if (!pgBoss.systemClock) throw new Error("this version is too old");
-    const { default: Telemetry } = load<{ default: NonNullable<PgBossModules["Telemetry"]> }>("./telemetry.js");
-    const { systemClock } = pgBoss;
-    const modules = { Manager, Telemetry, isOwnClock: (clock: object) => clock === systemClock };
-    instrumentPgBoss(modules, bossProbe);
+    const { default: Manager } = load<{ default: PgBossModules["Manager"] }>("./manager.js");
+    const { default: Telemetry } = load<{ default: PgBossModules["Telemetry"] }>("./telemetry.js");
+    const modules = { systemClock: pgBoss.systemClock, Manager, Telemetry };
+    instrumentPgBoss(modules, { ...jobProbe, steps, asking, clock, own, uuid, connected: () => open });
   });
-  findPgBoss(bossProbe, managers);
-  onModule("bullmq", (bullmq: BullModules) => instrumentBullmq(bullmq, { ...jobProbe, steps, clock, own }));
-  followSandbox(httpProbe.trace);
 
   // Commands, one at a time, in the order they came.
   let queue = Promise.resolve();

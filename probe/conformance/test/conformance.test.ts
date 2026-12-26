@@ -99,7 +99,7 @@ async function echoServer(t: TestContext, hold = false): Promise<Echo> {
 }
 
 for (const probe of probes) {
-  describe(`the ${probe.name} service probe`, () => {
+  describe(`the ${probe.name} service probe`, { skip: probe.missing ?? false }, () => {
     describe("connecting", () => {
       test("says hello first, with protocol 1, the token, the service and its process", async (t) => {
         const { conn, hello, service } = await launch(t, probe);
@@ -268,9 +268,7 @@ for (const probe of probes) {
         const res = await service.get("/query", { traceparent: TRACEPARENT });
         assert.deepEqual([res.status, JSON.parse(res.body)], [200, { selected: 2, updated: 2 }], res.body);
         await conn.waitFor((m) => m.type === "record" && (m as RecordMessage).body.phase === "answered", "the answered record");
-        // A library may ask the database about itself as the service starts.
         const records = conn.records();
-        records.splice(0, records.findIndex((r) => r.body.phase === "received"));
         assert.deepEqual(
           records.map((r) => r.body.kind === "query" ? "query" : r.body.phase),
           ["received", "query", "query", "answered"],
@@ -294,12 +292,13 @@ for (const probe of probes) {
       test("a query is work, in its trace, until it is answered", async (t) => {
         const { conn, service } = await launch(t, probe, {}, { DATABASE_URL: postgres!.url("shop") });
         const answer = service.get("/sleep?s=1", { traceparent: TRACEPARENT });
-        const busy = await conn.waitForWork(
-          (w) => w.items.some((i) => i.kind === "message" && i.trace_id === TRACE_ID),
-          "the query as work",
-        );
+        // Opening the connection for it can be work first, and a library can
+        // ask for the server's version then, in no request's trace.
+        const query = (i: { kind: string; id: string; trace_id?: string }) =>
+          i.kind === "message" && i.id.startsWith("query ") && i.trace_id === TRACE_ID;
+        const busy = await conn.waitForWork((w) => w.items.some(query), "the query as work");
         assert.deepEqual(
-          busy.items.filter((i) => i.kind === "message"),
+          busy.items.filter(query),
           [{ kind: "message", id: "query shop: SELECT pg_sleep($1)", trace_id: TRACE_ID }],
         );
         assert.deepEqual(await answer, { status: 200, body: "slept" });

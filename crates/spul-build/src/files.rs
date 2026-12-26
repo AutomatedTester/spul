@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::ruby;
 use spul_protocol::tool::{ToolError, ToolResult};
 
 /// Directories skipped at the top of a package: build output and
@@ -122,12 +123,17 @@ pub(crate) fn walk_all(dir: &Path) -> ToolResult<Vec<PathBuf>> {
 }
 
 /// The manifests of the packages Spul builds: what a package is and needs.
-pub const MANIFESTS: &[&str] = &["package.json", "pyproject.toml", "Cargo.toml"];
+pub const MANIFESTS: &[&str] = &[
+    "package.json",
+    "pyproject.toml",
+    "Cargo.toml",
+    ruby::GEMFILE,
+];
 
 /// Every file under `dir`, nested packages included, sorted: code as
 /// someone wrote it. Skips what tools write at any depth: hidden
 /// directories, dependencies and environments, Python's caches and package
-/// metadata, and the build output beside a manifest or directly under `dir`.
+/// metadata, what Rails and Bundler write, and the build output beside a manifest or directly under `dir`.
 pub fn walk_code(dir: &Path) -> ToolResult<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -141,13 +147,14 @@ pub fn walk_code(dir: &Path) -> ToolResult<Vec<PathBuf>> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if kind.is_dir() {
-                let written = name.starts_with('.')
+                let is_written = name.starts_with('.')
                     || matches!(name.as_ref(), "node_modules" | "__pycache__")
                     || name.ends_with(".egg-info")
                     || (package && SKIP_DIRS.contains(&name.as_ref()))
                     || (python && name == "build")
+                    || ruby::is_written(&path)
                     || path.join("pyvenv.cfg").is_file();
-                if !written {
+                if !is_written {
                     todo.push(path);
                 }
             } else if kind.is_file()
@@ -281,6 +288,41 @@ mod tests {
                 "tests/fixtures/dist/x.json"
             ]
         );
+    }
+
+    #[test]
+    fn code_leaves_out_what_rails_and_bundler_write() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        for f in [
+            "Gemfile",
+            "storage/kept.rs",
+            "shop/config.ru",
+            "shop/Gemfile",
+            "shop/app/models/log/entry.rb",
+            "shop/log/production.log",
+            "shop/public/assets/app-1.css",
+            "shop/public/robots.txt",
+            "shop/storage/upload",
+            "shop/tmp/pids/server.pid",
+            "shop/vendor/bundle/ruby/3.3.0/gems/x/x.rb",
+            "other/log/kept.txt",
+        ] {
+            let p = root.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "x").unwrap();
+        }
+        let got = walk_code(root).unwrap();
+        let expected = [
+            "Gemfile",
+            "other/log/kept.txt",
+            "shop/Gemfile",
+            "shop/app/models/log/entry.rb",
+            "shop/config.ru",
+            "shop/public/robots.txt",
+            "storage/kept.rs",
+        ];
+        assert_eq!(got, expected.map(|f| root.join(f)));
     }
 
     #[test]

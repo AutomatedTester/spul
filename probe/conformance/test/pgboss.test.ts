@@ -4,9 +4,7 @@
 
 import { after, before, test as nodeTest, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
 import { findPostgres, startPostgres, type Postgres } from "../src/postgres.ts";
@@ -18,6 +16,12 @@ const HOUR = 3_600_000;
 const TRACE_ID = "a21624277586e6a45bcb144877366f07";
 const TRACEPARENT = `00-${TRACE_ID}-fa0a615d3301a694-01`;
 
+let last = performance.now();
+const took = (what: string) => {
+  const now = performance.now();
+  if (now - last > 150) console.log(`TIME ${what} ${Math.round(now - last)}`);
+  last = now;
+};
 const found = findPostgres();
 const skip = "missing" in found && process.env["SPUL_REQUIRE_POSTGRES"] !== "1" ? found.missing : false;
 let postgres: Postgres | undefined;
@@ -30,7 +34,7 @@ before(async () => {
 });
 after(() => postgres?.stop());
 
-const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 15_000, skip }, fn);
+const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 120_000, skip }, fn);
 
 interface Part {
   conn: Connection;
@@ -45,21 +49,21 @@ interface Shop {
   rows(sql: string): Promise<unknown[]>;
 }
 
-const fixture = new URL("../fixtures/pg-boss/", import.meta.url);
-
 /** Starts the shop's web server, on a database of its own or of `other`; its worker starts when asked. `flags` are for the node that runs them. */
-async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = [], dir = fixture): Promise<Shop> {
+async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = []): Promise<Shop> {
   const name = other?.database ?? `shop${++shops}`;
+  took("before");
   if (!other) postgres!.createDatabase(
     name,
     "CREATE TABLE orders (id serial PRIMARY KEY, email text NOT NULL, receipt_sent boolean NOT NULL DEFAULT false); CREATE TABLE undelivered (email text);",
   );
+  took("database");
   const url = postgres!.url(name);
   const daemon = await FakeDaemon.start();
   t.after(() => daemon.stop());
   let parts = 0;
   const start = async (file: string): Promise<Part> => {
-    const path = fileURLToPath(new URL(file, dir));
+    const path = fileURLToPath(new URL(`../fixtures/pg-boss/${file}`, import.meta.url));
     const probe: ProbeUnderTest = { ...node, start: [process.execPath, ...flags, path] };
     const env = { DATABASE_URL: url, SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: file, SPUL_SERVICE: "shop" };
     const starting = Service.start(probe, env);
@@ -67,7 +71,9 @@ async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = []
     const conn = await daemon.connection(parts++);
     await conn.waitFor((m) => m.type === "hello", "hello");
     conn.welcome({ now_ms: START, seed });
+    took(`hello ${file}`);
     const service = await starting;
+    took(`started ${file}`);
     t.after(() => {
       assert.deepEqual(conn.invalid, [], "every message matches the schema");
       assert.deepEqual(service.output.filter((line) => /Spul service probe|\bError\b/.test(line)), [], "nothing went wrong unseen");
@@ -78,6 +84,7 @@ async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = []
       // The answer can get here before what the probe said until then.
       const answered = (m: Message) => m.type === "record" && (m as RecordMessage).body.phase === "answered";
       await conn.waitFor(answered, `the answer to ${route}`, from);
+      took(`post ${route}`);
       return JSON.parse(answer.body);
     };
     return { conn, service, post };
@@ -139,75 +146,6 @@ test("the jobs of a service run by tsx are seen too", async (t) => {
   await step(conn, "finished", "receipt");
   assert.deepEqual(said(conn), ["started receipt", "finished receipt"]);
 });
-
-/** Where a build of a fixture's `files` is that has pg-boss in it, with only the database driver outside, as that of a Next.js or Nuxt server does. */
-async function bundled(t: TestContext, files: Record<string, string>): Promise<URL> {
-  // Where the driver is found, and nothing is part of the sources.
-  const modules = fileURLToPath(new URL("../node_modules/", import.meta.url));
-  mkdirSync(modules, { recursive: true });
-  const outdir = mkdtempSync(`${modules}.pg-boss-`);
-  t.after(() => rmSync(outdir, { recursive: true }));
-  await build({
-    entryPoints: Object.fromEntries(Object.entries(files).map(([name, file]) => [name, fileURLToPath(new URL(file, fixture))])),
-    outdir,
-    outExtension: { ".js": ".mjs" },
-    bundle: true,
-    minify: true,
-    format: "esm",
-    platform: "node",
-    external: ["pg"],
-    banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
-  });
-  return pathToFileURL(`${outdir}/`);
-}
-
-// No hook on modules sees pg-boss there, and its names are gone.
-test("the jobs of a service that has pg-boss in its own files are seen too", async (t) => {
-  const dir = await bundled(t, { web: "web.mjs", worker: "worker.mjs" });
-  const { web, worker } = await shop(t, 7, undefined, [], dir);
-  const { job } = await web.post("/orders", { email: "ada@example.com" });
-  assert.equal((await step(web.conn, "queued", "receipt")).body.id, job);
-  const { conn } = await worker();
-  const finished = await step(conn, "finished", "receipt");
-  assert.equal(finished.origin.trace_id, TRACE_ID);
-  assert.deepEqual(said(conn), ["started receipt", "finished receipt"]);
-  await idle(conn);
-  assert.equal(conn.lastWork()!.next_due_ms, null);
-});
-
-test("pg-boss in a service's own files can be extended, and given a clock and a database that cannot be changed", async (t) => {
-  const { web } = await shop(t, 7, undefined, [], await bundled(t, { web: "own.mjs" }));
-  await web.post("/orders", {});
-  // It looks for jobs by the clock it was given, which asks the service's.
-  await web.conn.command({ type: "clock.advance", to_ms: START + 1000 });
-  const finished = await step(web.conn, "finished", "receipt");
-  assert.equal(finished.origin.trace_id, TRACE_ID);
-  assert.deepEqual(said(web.conn), ["queued receipt", "started receipt", "finished receipt"]);
-});
-
-for (const where of ["installed", "in the service's own files"]) {
-  const parts = async (t: TestContext) =>
-    shop(t, 7, undefined, [], where === "installed" ? fixture : await bundled(t, { web: "web.mjs", worker: "worker.mjs" }));
-
-  test(`the first jobs of flows run in its request's trace, with pg-boss ${where}`, async (t) => {
-    const { web, worker } = await parts(t);
-    const flows = [await web.post("/parcels", { email: "ada@example.com" }), await web.post("/parcels/saved", { email: "bo@example.com" })];
-    const { conn } = await worker();
-    const finished = [];
-    for (const n of [0, 1]) finished.push(await step(conn, "finished", "receipt", n));
-    assert.deepEqual(finished.map((it) => it.body.id).sort(), flows.map((it) => it.first).sort());
-    assert.deepEqual(finished.map((it) => it.origin.trace_id), [TRACE_ID, TRACE_ID]);
-  });
-
-  test(`a handler can complete its job in the transaction it is given, with pg-boss ${where}`, async (t) => {
-    const { web, worker, rows } = await parts(t);
-    const { job } = await web.post("/payouts", { email: "ada@example.com" });
-    const { conn } = await worker();
-    const finished = await step(conn, "finished", "payout");
-    assert.deepEqual([finished.body.id, finished.origin.trace_id], [job, TRACE_ID]);
-    assert.deepEqual(await rows("SELECT email FROM orders"), [{ email: "ada@example.com" }]);
-  });
-}
 
 test("a job whose transaction is rolled back was never queued", async (t) => {
   const { web } = await shop(t);

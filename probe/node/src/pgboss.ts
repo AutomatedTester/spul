@@ -27,7 +27,7 @@ const COMMIT_POLL_MS = 10;
 /** How long a job waits for the service's clock to be where the database's is. */
 const CATCH_UP_MS = 5000;
 /** Where a job's trace is kept, beside what OpenTelemetry keeps there. */
-export const CARRIER_KEY = "spul-traceparent";
+const CARRIER_KEY = "spul-traceparent";
 
 /** Whose statements are running: pg-boss's own, or the application's. */
 export type Asking = "pg-boss" | "application";
@@ -48,17 +48,8 @@ export interface BossProbe extends JobProbe {
 
 type Method = (this: never, ...args: never[]) => unknown;
 
-export interface Database {
-  executeSql(text: string, values?: unknown[], ...rest: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
-  withTransaction?(fn: (tx: Database) => unknown, ...rest: unknown[]): Promise<unknown>;
-}
-
-export interface PgBossClock {
-  now(): number;
-  setTimeout(fn: () => void, ms: number): unknown;
-  clearTimeout(handle: unknown): void;
-  setInterval(fn: () => void, ms: number): unknown;
-  clearInterval(handle: unknown): void;
+interface Database {
+  executeSql(text: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
 }
 
 interface PgBossJob {
@@ -74,32 +65,23 @@ interface PgBossWorker {
   notify(): void;
 }
 
-export interface Manager {
+interface Manager {
   db: Database;
-  config: { schema: string; clock?: PgBossClock; __test__enableSpies?: boolean };
+  config: { schema: string; __test__enableSpies?: boolean };
   workers: Map<string, PgBossWorker>;
 }
 
 type Options = Record<string, unknown> & { db?: Database };
-export type Carrier = Record<string, string> | null;
+type Carrier = Record<string, string> | null;
 
 /** What of pg-boss's modules is used. */
 export interface PgBossModules {
+  systemClock: object;
   Manager: { prototype: object };
-  /** Whether a worker's clock is pg-boss's own, and not one the application drives. */
-  isOwnClock(clock: object): boolean;
-  /** Where the trace is kept with a job. Without it, `carried` and `traceOf` do that. */
-  Telemetry?: { prototype: object };
-  /** The arguments of a call that adds jobs or takes some, as the manager is to have them. */
-  carried?(args: unknown[]): unknown[];
-  traceOf?(job: object): Trace | undefined;
-  /** Whether a manager can be followed at all. */
-  follows?(manager: Manager): boolean;
+  Telemetry: { prototype: object };
 }
 
 const MANAGER = ["createJob", "insert", "upsert", "update", "work", "addWorker", "fetch", "complete", "fail"] as const;
-/** The calls that a trace goes with. The rest know a handler's transaction by the very object it was given. */
-const CARRYING: ReadonlySet<string> = new Set(["createJob", "insert", "upsert", "fetch", "flow"]);
 const CHANGES = ["cancel", "deleteJob", "resume", "retry"] as const;
 const CLEARS = ["deleteQueuedJobs", "deleteAllJobs", "deleteQueue"] as const;
 
@@ -169,10 +151,10 @@ const byId = (manager: Manager, queue: string, ids: string[], db?: Database) =>
 /** Patches pg-boss's classes. Throws when this version has not got them. */
 export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void {
   const proto = modules.Manager.prototype as Record<string, Method>;
-  const telemetry = modules.Telemetry?.prototype as Record<string, Method> | undefined;
+  const telemetry = modules.Telemetry.prototype as Record<string, Method>;
   const missing = [
     ...[...MANAGER, ...CHANGES, ...CLEARS].filter((name) => typeof proto[name] !== "function"),
-    ...["send", "process"].filter((name) => telemetry && typeof telemetry[name] !== "function"),
+    ...["send", "process"].filter((name) => typeof telemetry[name] !== "function"),
   ];
   if (missing.length) throw new Error(`this version has no ${missing.join(", ")}`);
 
@@ -312,8 +294,7 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
     const original = proto[name] as (...args: unknown[]) => unknown;
     const patched = make((manager, ...args) => original.apply(manager, args));
     proto[name] = function (this: Manager, ...args: unknown[]) {
-      if (modules.follows?.(this) === false) return original.apply(this, args);
-      return patched(this, ...((CARRYING.has(name) && modules.carried?.(args)) || args));
+      return patched(this, ...args);
     } as Method;
   };
 
@@ -421,9 +402,6 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
     });
   }
 
-  // The jobs of a flow are not followed until they start.
-  if (typeof proto["flow"] === "function") patch("flow", (flow) => flow);
-
   // Running.
 
   // The latest attempt at each job, and each by the job pg-boss gave its
@@ -434,7 +412,7 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
   const traces = new Map<string, Trace | undefined>();
   const start = (queue: string, it: PgBossJob, fetched = false) => {
     const key = keyOf(queue, it.id);
-    const run = job(queue, it.id).started(traces.get(key) ?? modules.traceOf?.(it));
+    const run = job(queue, it.id).started(traces.get(key));
     traces.delete(key);
     const attempt: Attempt = { id: it.id, run, retries: it.retryCount ?? 0, fetched, over: false };
     latest.set(key, attempt);
@@ -529,9 +507,9 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
     clearInterval: (handle: NodeJS.Timeout) => own.clearInterval(handle),
   };
   patch("addWorker", (add) => (manager, worker: PgBossWorker) => {
-    if (!internal(worker.name)) {
-      // One the application drives with a clock of its own polls by that.
-      if (modules.isOwnClock(worker.clock)) worker.clock = polls;
+    // One the application drives with a clock of its own polls by that.
+    if (!internal(worker.name) && worker.clock === modules.systemClock) {
+      worker.clock = polls;
       const { fetch, onFetch, name } = worker;
       let end = () => {};
       worker.fetch = async () => {
@@ -606,7 +584,6 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
     }
   };
 
-  if (!telemetry) return;
   // The trace, kept with the job as OpenTelemetry's context is.
   type Send = (operation: string, queue: string | null, count: unknown, fn: (carrier: Carrier) => unknown, ids: unknown) => unknown;
   const send = telemetry.send as unknown as Send;

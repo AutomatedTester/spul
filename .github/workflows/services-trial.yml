@@ -20,27 +20,20 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with: { shared-key: spul-windows, save-if: false }
-      - uses: taiki-e/install-action@nextest
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - name: pg-boss, many times
+      - name: the pg-boss tests, alone and beside others
         run: |
           mkdir -p out
           export SPUL_POSTGRES_BIN="$PGBIN"
           npm run build -w client/ts -w probe/node
-          cargo test -p spul-engine --test slices --no-run
-          for k in 1 2 3 4; do (
-            end=$((SECONDS + 1300)); i=0
-            while [ $SECONDS -lt $end ]; do i=$((i+1)); cargo test -q -p spul-engine --test slices pg_boss -- --nocapture --test-threads 1 > out/$k-$i.log 2>&1 || true; done ) & done; wait
-          echo "runs: $(ls out | wc -l)"
-          cat out/*.log | grep -aE "test result" | cut -c1-60 | sort | uniq -c
-          grep -alE "STUCK|panicked" out/*.log | head -20
-          cat out/*.log | grep -aE "^TIME" | sed -E 's/^TIME ([^ ]+) ([A-Za-z]+).*/\2 \1/' | grep -vE " [0-9.]+(ms|µs)$" | sort | tail -60
-          grep -ahE "STUCK|panicked|no answer" -A2 out/*.log | cut -c1-400 | head -60
+          cd probe/conformance
+          T() { node --test --test-reporter=tap test/pgboss.test.ts > ../../out/$1.log 2>&1 || true; }
+          for i in 1 2 3; do T alone-$i; done
+          for i in 1 2 3 4; do for k in 1 2 3; do T beside$k-$i & done; wait; done
+          cd ../../out
+          for f in *.log; do echo "== $f"; grep -aE "^(not )?ok|^  duration_ms|^# TIME" $f | paste -sd' ' | sed 's/ \(not \)\?ok /\n\1ok /g'; done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: out, path: out }

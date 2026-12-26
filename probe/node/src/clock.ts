@@ -448,23 +448,9 @@ export class VirtualClock {
 }
 
 // A library that waits so for a server to answer, or to close a connection.
-// BullMQ keeps its hold on a job so too, which Redis lets go of on real time.
-const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:pg|pg-pool|ioredis|@redis[\\/]client|bullmq)[\\/]/;
+const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:pg|pg-pool)[\\/]/;
 // A library that does things in the background: maintenance, heartbeats.
 const IN_THE_BACKGROUND = /[\\/]node_modules[\\/]pg-boss[\\/]/;
-
-let background = false;
-
-/** Calls `fn`, whose timers a library sets on its own account, wherever its files are. */
-export function inBackground<T>(fn: () => T): T {
-  const was = background;
-  background = true;
-  try {
-    return fn();
-  } finally {
-    background = was;
-  }
-}
 
 /**
  * Who sets the timer that the function calling this was called to set.
@@ -489,7 +475,7 @@ export function whose(): "runtime" | "background" | "service" {
   // service's code.
   const by = stack.split("\n")[3] ?? "";
   if (DATABASE_DRIVER.test(by)) return "runtime";
-  return background || IN_THE_BACKGROUND.test(by) ? "background" : "service";
+  return IN_THE_BACKGROUND.test(by) ? "background" : "service";
 }
 
 /** Node.js's delays: whole milliseconds, out-of-range ones read as `min`. */
