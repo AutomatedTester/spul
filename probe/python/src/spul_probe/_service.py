@@ -268,6 +268,7 @@ def _install(probe):
     _http.instrument_server(delegate)
     _http.instrument_client(delegate)
     _http.instrument_aiohttp(delegate)
+    _http.instrument_httpx(delegate)
     _db.instrument_asyncpg(delegate)
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(before=_count_fork, after_in_child=_after_fork)

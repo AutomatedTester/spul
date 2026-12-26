@@ -11,6 +11,11 @@ on:
     - cron: "13 3 * * *" # nightly, 03:13 UTC
   workflow_dispatch:
   workflow_call:
+    inputs:
+      when:
+        description: Which places to test in, change's or night's
+        type: string
+        default: change
 
 permissions:
   contents: read
@@ -31,15 +36,14 @@ jobs:
       - uses: actions/checkout@v4
       - id: find
         shell: bash
-        # In a called workflow the event is the caller's, so a schedule here
-        # is this workflow's own.
+        # The input is there only when another workflow calls this one.
         env:
-          NIGHTLY: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          WHEN: ${{ inputs.when || 'night' }}
         run: |
           shopt -s nullglob
           shops=(examples/shop-*/)
           stacks=$(printf '%s\n' "${shops[@]}" | sed -E 's|^examples/shop-(.*)/$|\1|' | jq -Rnc '[inputs | select(. != "")]')
-          if [ "$NIGHTLY" = true ]; then
+          if [ "$WHEN" = night ]; then
             places='[{"os":"windows","browser":"firefox"}]'
           else
             places='[{"os":"ubuntu","browser":"chrome"},{"os":"ubuntu","browser":"firefox"},{"os":"windows","browser":"chrome"}]'

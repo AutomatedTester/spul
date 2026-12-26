@@ -16,7 +16,8 @@
 //!   the project knows nothing of. Another framework's tests are one item
 //!   together.
 //! - A Rails application whose test database is not there yet has it made,
-//!   with `bin/rails db:create`.
+//!   with `bin/rails db:create`, and on Windows its tables too, with
+//!   `bin/rails db:test:prepare`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -179,10 +180,12 @@ impl BuildAdapter for Ruby {
         })
     }
 
-    /// Every project's Ruby files parse.
-    fn check(&self) -> ToolResult<Vec<RunItem>> {
+    /// Each project's Ruby files parse.
+    fn check_targets(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
+        let projects = self.projects()?;
         let mut items = Vec::new();
-        for p in self.projects()? {
+        for target in targets {
+            let p = find(&projects, target)?;
             let name = format!("check: ruby syntax {}", p.name);
             let sources: Vec<String> = p
                 .files
@@ -194,7 +197,7 @@ impl BuildAdapter for Ruby {
                 items.push(item(&name, ItemOutcome::Pass, None));
                 continue;
             }
-            let mut cmd = self.ruby(&p);
+            let mut cmd = self.ruby(p);
             cmd.args(["-W0", "-Eutf-8", "-e", PARSE]);
             let out = match self.run(&mut cmd, Some(sources.join("\n").as_bytes())) {
                 Ok(out) => out,
@@ -494,7 +497,17 @@ impl Ruby {
         if out.status.success() {
             return Ok(None);
         }
-        let out = self.run(self.bundle(p).args(["install", "--quiet"]), None)?;
+        if no_bundler(&out) {
+            return Err(internal(format!(
+                "{} has no Bundler, which installs a project's gems: `gem install bundler` adds it",
+                self.ruby.to_string_lossy()
+            )));
+        }
+        let mut cmd = self.bundle(p);
+        // Bundler breaks its messages into lines of 80 characters, and
+        // `failure` tells one line: the rest often names the file or gem.
+        cmd.args(["install", "--quiet"]).env("THOR_COLUMNS", "1000");
+        let out = self.run(&mut cmd, None)?;
         Ok((!out.status.success()).then(|| format!("bundle install failed: {}", failure(&out))))
     }
 
@@ -533,10 +546,16 @@ impl Ruby {
     ) -> ToolResult<Vec<RunItem>> {
         let (mut out, mut reported) = self.run_tests(p, suite, dep_hash)?;
         // No test ran, so this is no second try at one.
-        if p.is_rails() && !out.status.success() && reported.items.is_empty() && no_database(&out) {
-            let made = self.run(self.ruby(p).args(["bin/rails", "db:create"]), None)?;
+        let mut done = Vec::new();
+        while p.is_rails() && !out.status.success() && reported.items.is_empty() {
+            let Some(task) = missing(&said(&out), cfg!(windows)).filter(|t| !done.contains(t))
+            else {
+                break;
+            };
+            done.push(task);
+            let made = self.run(self.ruby(p).args(["bin/rails", task]), None)?;
             if !made.status.success() {
-                let why = format!("bin/rails db:create failed: {}", failure(&made));
+                let why = format!("bin/rails {task} failed: {}", failure(&made));
                 return Ok(vec![item(&p.target(), ItemOutcome::Fail, Some(why))]);
             }
             (out, reported) = self.run_tests(p, suite, dep_hash)?;
@@ -710,11 +729,39 @@ fn first_on(name: &str, dir: &Path) -> OsString {
     std::env::join_paths(dirs).unwrap_or_else(|_| dir.into())
 }
 
-/// Whether a Rails application stopped because its database is not made.
-fn no_database(out: &Output) -> bool {
+/// Whether Ruby found no `bundle` to run.
+fn no_bundler(out: &Output) -> bool {
+    String::from_utf8_lossy(&out.stderr).contains("-- bundle (LoadError)")
+}
+
+/// All that a command said.
+fn said(out: &Output) -> String {
     [&out.stderr, &out.stdout]
-        .iter()
-        .any(|text| String::from_utf8_lossy(text).contains("ActiveRecord::NoDatabaseError"))
+        .map(|text| String::from_utf8_lossy(text))
+        .join("\n")
+}
+
+/// The task that makes what a Rails application's tests, which `said` this,
+/// miss of their database.
+///
+/// Where a migration is pending, Rails itself empties the test database and
+/// makes its tables again, but not on Windows: it runs `bin/rails` as a
+/// program, which a script is not there. Nor does it learn there that Postgres
+/// has no such database, only that the connection was closed. It says that in
+/// one of two ways, by whether the message names the application's host.
+fn missing(said: &str, windows: bool) -> Option<&'static str> {
+    let closed = [
+        "ActiveRecord::ConnectionNotEstablished",
+        "ActiveRecord::DatabaseConnectionError",
+    ];
+    let closed = windows && closed.iter().any(|error| said.contains(error));
+    if closed || said.contains("ActiveRecord::NoDatabaseError") {
+        Some("db:create")
+    } else if windows && said.contains("Migrations are pending") {
+        Some("db:test:prepare")
+    } else {
+        None
+    }
 }
 
 /// A temporary directory, removed when dropped.
@@ -1012,6 +1059,25 @@ mod tests {
         fs::write(p, c).unwrap();
     }
 
+    #[test]
+    fn what_a_database_misses_is_read_from_what_rails_said() {
+        let none = "shop_test (ActiveRecord::NoDatabaseError)";
+        let closed = "server closed the connection (ActiveRecord::ConnectionNotEstablished)";
+        let host =
+            "connecting with your hostname: localhost. (ActiveRecord::DatabaseConnectionError)";
+        let pending = "Migrations are pending. To resolve this issue, run:";
+        for (said, elsewhere, on_windows) in [
+            (none, Some("db:create"), Some("db:create")),
+            (closed, None, Some("db:create")),
+            (host, None, Some("db:create")),
+            (pending, None, Some("db:test:prepare")),
+            ("1 runs, 1 failures", None, None),
+        ] {
+            assert_eq!(missing(said, false), elsewhere, "{said}");
+            assert_eq!(missing(said, true), on_windows, "{said}");
+        }
+    }
+
     fn rel(root: &Path, p: &Path) -> String {
         let p = p.strip_prefix(root).unwrap();
         p.to_string_lossy().replace('\\', "/")
@@ -1249,9 +1315,32 @@ mod tests {
         assert_eq!(built[0].outcome, ItemOutcome::ToolError);
         let why = built[0].reason.as_deref().unwrap();
         assert!(why.contains("spul-no-such-ruby"), "{why}");
-        assert_eq!(ruby.check().unwrap()[0].outcome, ItemOutcome::ToolError);
+        let checked = ruby.check_targets(&["rb:ios".into()]).unwrap();
+        assert_eq!(checked[0].outcome, ItemOutcome::ToolError);
         // It has no tests, so it needs nothing installed to run them.
         assert_eq!(ruby.test(&["rb:ios".into()]).unwrap(), []);
+    }
+
+    /// Some systems package Ruby without it. That is the machine's fault, not
+    /// the project's.
+    #[cfg(unix)]
+    #[test]
+    fn a_ruby_without_bundler_is_a_tool_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "cart/Gemfile", "");
+        write(t.path(), "cart/x.rb", "");
+        let bare = "#!/bin/sh\n\
+                    echo 'ruby: No such file or directory -- bundle (LoadError)' >&2\nexit 1\n";
+        write(t.path(), "bare-ruby", bare);
+        let bare = t.path().join("bare-ruby");
+        std::fs::set_permissions(&bare, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut ruby = Ruby::new(t.path());
+        ruby.ruby = bare.into();
+        let built = ruby.build(&["rb:cart".into()]).unwrap();
+        assert_eq!(built[0].outcome, ItemOutcome::ToolError);
+        let why = built[0].reason.as_deref().unwrap();
+        assert!(why.contains("gem install bundler"), "{why}");
     }
 
     #[test]

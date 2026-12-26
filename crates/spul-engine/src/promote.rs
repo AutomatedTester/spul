@@ -165,12 +165,7 @@ fn beside_suites(
         .as_deref()
         .and_then(|t| t.split_once("::"))
         .map(|(package, _)| package);
-    let dir = match package {
-        Some(package) if root.join("package.json").is_file() => {
-            Npm::new(root).package_dir(package).ok().flatten()
-        }
-        _ => None,
-    };
+    let dir = package.and_then(|p| Npm::new(root).package_dir(p).ok().flatten());
     match dir {
         Some(dir) => {
             let glob = test_globs(&dir).into_iter().next().unwrap_or(Glob {
@@ -185,7 +180,7 @@ fn beside_suites(
         }
         None => Err(invalid(match &session.test {
             Some(test) => format!(
-                "the session's test {test:?} names no npm workspace package here, so the \
+                "the session's test {test:?} names no npm package here, so the \
                  promoted test has no package to go beside: give a path"
             ),
             None => "the session named no test, so the promoted test has no package to go \
@@ -241,9 +236,9 @@ fn test_globs(dir: &Path) -> Vec<Glob> {
         .collect()
 }
 
-/// The npm workspace package that holds `dir`, by its name and directory
+/// The npm package that holds `dir`, by its name and directory
 /// relative to `root`: the nearest `package.json` at or above `dir`, when
-/// the workspace lists its package.
+/// Spul builds it.
 fn workspace_package_of(root: &Path, dir: &Path) -> Option<(String, PathBuf)> {
     let npm = Npm::new(root);
     let mut at = Some(dir);
@@ -345,7 +340,7 @@ pub(crate) fn tape(
     let Some(dir) = Npm::new(root).package_dir(package)? else {
         return Err(ToolError::Internal(format!(
             "the promoted test {test:?} names the package {package:?}, which is not an npm \
-             workspace package here"
+             package here"
         ))
         .into());
     };

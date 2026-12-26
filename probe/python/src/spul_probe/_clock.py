@@ -26,6 +26,7 @@ moves only when the daemon sends ``clock.advance``. See spec/probe.md,
 import asyncio
 import asyncio.base_events
 import datetime as _datetime
+import gc
 import importlib.abc
 import sys
 import heapq
@@ -43,7 +44,11 @@ _real_loop_time = asyncio.base_events.BaseEventLoop.time
 
 #: Libraries whose own timers (keep-alive, timeouts) the service does not
 #: wait on: a timer set from their code is the library's, not the service's.
-LIBRARIES = ("aiohttp", "aiohappyeyeballs")
+LIBRARIES = ("aiohttp", "aiohappyeyeballs", "asyncpg", "httpcore", "httpx")
+
+#: What sets a timer on behalf of the code that called it: who that was
+#: decides whose timer it is.
+_BETWEEN = ("asyncio", "anyio", "contextlib", "spul_probe")
 
 #: How long ``clock.advance`` waits for a loop to run one of its timers.
 RUN_TIMEOUT_S = 10.0
@@ -339,26 +344,48 @@ class VirtualClock:
 _REAL_TIME_MODULES = ("queue", "socketserver", "subprocess", "selectors", "concurrent.futures", "multiprocessing.connection")
 
 
-class _RealInstanceCheck(type):
-    """Lets ``isinstance`` and ``issubclass`` against the virtual ``datetime``
-    and ``date`` answer as against the real ones, whose instances the
-    standard library and C code go on making."""
+def _set_class_method(cls, name, function):
+    """Sets a class method on ``cls`` in place, a type written in C
+    included, which does not let ``setattr``. The type stays the one every
+    library already holds, subclasses and looks things up by."""
+    method = classmethod(function)
+    try:
+        setattr(cls, name, method)
+    except TypeError:
+        import ctypes
 
-    def __instancecheck__(cls, obj):
-        return isinstance(obj, cls._real)
+        # The dictionary behind the read-only view that ``__dict__`` is.
+        (namespace,) = (o for o in gc.get_referents(cls.__dict__) if type(o) is dict)
+        namespace[name] = method
+        ctypes.pythonapi.PyType_Modified(ctypes.py_object(cls))
 
-    def __subclasscheck__(cls, sub):
-        return issubclass(sub, cls._real)
+
+def _install_datetime(clock, escaped):
+    def now(cls, tz=None):
+        return cls.fromtimestamp(clock.now / 1000.0, tz)
+
+    def utcnow(cls):
+        return cls.fromtimestamp(clock.now / 1000.0, _datetime.timezone.utc).replace(tzinfo=None)
+
+    def today(cls):
+        return cls.fromtimestamp(clock.now / 1000.0)
+
+    try:
+        _set_class_method(_datetime.datetime, "now", now)
+        _set_class_method(_datetime.datetime, "utcnow", utcnow)
+        _set_class_method(_datetime.date, "today", today)
+    except Exception as e:  # noqa: BLE001 - an interpreter that does not allow it
+        escaped("datetime.now", "this Python does not let it be replaced: %s" % e)
 
 
 def _set_by_library():
-    """Whether the code that set a timer, the first frame outside asyncio
-    and the probe, is one of the ``LIBRARIES``."""
+    """Whether the code that set a timer, the first frame outside asyncio,
+    anyio and the probe, is one of the ``LIBRARIES``."""
     frame = sys._getframe(2)
     while frame is not None:
-        name = frame.f_globals.get("__name__") or ""
-        if not (name == "asyncio" or name.startswith(("asyncio.", "spul_probe."))):
-            return name.split(".", 1)[0] in LIBRARIES
+        package = (frame.f_globals.get("__name__") or "").split(".", 1)[0]
+        if package not in _BETWEEN:
+            return package in LIBRARIES
         frame = frame.f_back
     return False
 
@@ -413,34 +440,7 @@ def install(clock, escaped):
     real_strftime = _time.strftime
     _time.strftime = lambda format, t=None: real_strftime(format, _time.localtime() if t is None else t)
 
-    class datetime(_datetime.datetime, metaclass=_RealInstanceCheck):
-        _real = _datetime.datetime
-
-        @classmethod
-        def now(cls, tz=None):
-            return cls.fromtimestamp(clock.now / 1000.0, tz)
-
-        @classmethod
-        def utcnow(cls):
-            return cls.fromtimestamp(clock.now / 1000.0, _datetime.timezone.utc).replace(tzinfo=None)
-
-        @classmethod
-        def today(cls):
-            return cls.fromtimestamp(clock.now / 1000.0)
-
-    class date(_datetime.date, metaclass=_RealInstanceCheck):
-        _real = _datetime.date
-
-        @classmethod
-        def today(cls):
-            return cls.fromtimestamp(clock.now / 1000.0)
-
-    for cls, real in ((datetime, _datetime.datetime), (date, _datetime.date)):
-        cls.__name__ = real.__name__
-        cls.__qualname__ = real.__qualname__
-        cls.__module__ = real.__module__
-    _datetime.datetime = datetime
-    _datetime.date = date
+    _install_datetime(clock, escaped)
 
     BaseEventLoop = asyncio.base_events.BaseEventLoop
     BaseEventLoop.time = lambda self: clock.monotonic()

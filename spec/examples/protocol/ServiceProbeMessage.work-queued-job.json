@@ -1,0 +1,12 @@
+{
+  "type": "work",
+  "items": [
+    {
+      "kind": "job",
+      "id": "default 41",
+      "detail": "SendReceiptJob",
+      "queued": true
+    }
+  ],
+  "next_due_ms": null
+}

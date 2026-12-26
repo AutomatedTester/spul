@@ -58,8 +58,12 @@ jobs:
         with:
           browser: ${{ env.BROWSER }}
           save-cache: ${{ matrix.part == 'spul ci' && inputs.browser == 'chrome' }}
-      - if: matrix.part == 'spul ci' && hashFiles('probe/ruby/Gemfile.lock') != ''
+      - if: (matrix.part == 'spul ci' || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
         uses: ./.github/actions/setup-ruby-probe
+      # The tests that build and mount an Angular component, in spul-build and
+      # spul-engine. It is a project of its own, too big for every job.
+      - if: startsWith(matrix.part, 'Rust') && matrix.part != 'Rust act and browser' && hashFiles('crates/spul-build/tests/samples/angular/package-lock.json') != ''
+        run: npm ci --prefix crates/spul-build/tests/samples/angular
       # As ci.yml does on Linux: it writes the same files here, too.
       - name: Spul's files for agents are up to date
         if: matrix.part == 'spul ci'
@@ -68,7 +72,7 @@ jobs:
           ./target/stage0/spul init --agents agents,claude
           git add --all AGENTS.md CLAUDE.md .agents .claude
           git diff --cached --exit-code -- AGENTS.md CLAUDE.md .agents .claude
-      - name: "Stage 1: spul builds everything and tests its part"
+      - name: "Stage 1: spul builds and tests its part"
         run: ./target/stage0/spul ci --filter "$FILTER"
         env:
           FILTER: ${{ matrix.filter }}
