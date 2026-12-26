@@ -2,16 +2,9 @@
 //! tests"): the daemon's methods over a slice of real services, in the
 //! world, with the Python probe in those that carry one.
 
-use std::{
-    net::TcpListener,
-    path::Path,
-    sync::{
-        atomic::{AtomicU16, Ordering},
-        Mutex,
-    },
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
+use common::free_port;
 use serde_json::{json, Value};
 use spul_browser::browser::LaunchOptions;
 use spul_build::driver::Driver;
@@ -26,6 +19,8 @@ use spul_protocol::{
     validate::{errors, Schema},
 };
 use spul_timeline::{Query, Store, TimelineReader};
+
+mod common;
 
 /// A service of the standard library alone. The shop asks pricing for each
 /// quote; pricing's `/slow` answers a second later on its own clock.
@@ -80,6 +75,7 @@ const picture = () => {
   document.body.append(Object.assign(new Image(), { src: '/slow', alt: '' }));
   document.body.style.background = 'url(/slow?background)';
 };
+const embed = () => document.body.append(Object.assign(document.createElement('iframe'), { src: '/slow' }));
 const listen = async () => {
   await fetch('/news');
   await fetch('/work');
@@ -95,7 +91,7 @@ const both = () => { order(); fetch('/remind'); };
 <button onclick="fetch('/ask')">Ask</button> <button onclick="work()">Work</button>
 <button onclick="fetch('/minute')">Minute</button>
 <button onclick="setInterval(() => {}, 16)">Tick</button>
-<button onclick="picture()">Picture</button> <button onclick="listen()">Listen</button>
+<button onclick="picture()">Picture</button> <button onclick="embed()">Embed</button> <button onclick="listen()">Listen</button>
 <button onclick="fetch('/away')">Away</button> <button onclick="hang()">Hang</button>"""
 
 NEXT = PAGE.split(b"</script>")[0] + b"""</script><body><script>
@@ -248,6 +244,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"stock": 1})
         if self.path == "/restock":
             return self.answer(200, self.pricing("/stock"))
+        if self.path == "/mail":
+            # By its own name, as a library for it does.
+            mail = urllib.request.Request("https://api.mail.test/email", b"{}")
+            try:
+                with urllib.request.urlopen(mail) as answer:
+                    return self.answer(200, json.loads(answer.read()))
+            except Exception as e:
+                return self.answer(502, {"error": type(e).__name__})
         if self.path == "/ask/quick":
             return self.answer(200, self.pricing("/quick"))
         if self.path == "/ask":
@@ -288,26 +292,6 @@ if "SAYS_GOODBYE" in os.environ:
 
 http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 "#;
-
-/// A port nothing listens on, from below the range the system hands out,
-/// so no other test's connection takes it before the service does. Nor does
-/// another test, each of which may be a process of its own: this one holds
-/// the port 20,000 above it for as long as it runs.
-fn free_port() -> u16 {
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    static HELD: Mutex<Vec<TcpListener>> = Mutex::new(Vec::new());
-    let base = (std::process::id() % 1000) as u16 * 20;
-    loop {
-        let port = 10_000 + (base + NEXT.fetch_add(1, Ordering::Relaxed)) % 20_000;
-        let Ok(held) = TcpListener::bind(("127.0.0.1", port + 20_000)) else {
-            continue;
-        };
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            HELD.lock().unwrap().push(held);
-            return port;
-        }
-    }
-}
 
 /// A repository with a shop and a pricing service, whose `[world]` table
 /// goes on with `world`. Pricing's table goes on with `pricing`.
@@ -621,6 +605,59 @@ async fn a_service_outside_the_slice_is_answered_by_the_world_or_fails_the_test(
     assert_eq!(api.end().await.outcome, RunOutcome::Fail);
 }
 
+const MAIL: &str = "slice = \"both\"\n[world.fixtures.mail]\n\
+                    match = { method = \"POST\", url = \"https://api.mail.test/email\" }\n\
+                    response = { json = { id = 7 } }";
+
+#[tokio::test]
+async fn another_host_is_answered_by_the_world_with_no_word_of_it_in_the_app() {
+    // With a probe and without.
+    let dir = repo(MAIL, "probe = false");
+    let api = start(dir.path()).await.unwrap();
+    for service in ["shop", "pricing"] {
+        let reply = api.send(service, "GET", "/mail").await;
+        assert_eq!(reply["body"], json!({"id": 7}), "{service}");
+    }
+    let run = api.end().await;
+    assert_eq!(run.outcome, RunOutcome::Pass);
+    let calls = api.events(Stream::Network).into_iter();
+    let calls = calls.filter(|e| e.body["url"] == "https://api.mail.test/email");
+    let calls: Vec<_> = calls
+        .map(|e| {
+            let origin = e.origin.unwrap();
+            let traced = origin.trace_id.is_some();
+            (origin.process, e.body["phase"].clone(), traced)
+        })
+        .collect();
+    let call =
+        |service: &str, phase: &str, traced| (format!("service:{service}"), json!(phase), traced);
+    assert_eq!(
+        calls,
+        [
+            call("shop", "request", true),
+            call("shop", "response", true),
+            call("pricing", "request", false),
+            call("pricing", "response", false)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_request_to_another_host_that_nothing_answers_fails_the_test() {
+    let dir = repo(BOTH, "");
+    let api = start(dir.path()).await.unwrap();
+    let reply = api.send("shop", "GET", "/mail").await;
+    assert_eq!(reply["status"], 502);
+    let received = json!({"stream": "service", "process": "service:shop", "phase": "received",
+                          "path": "/mail"});
+    let checked = api.once(received).await;
+    assert_eq!(checked["outcome"], "fail");
+    let detail = checked["detail"].as_str().unwrap();
+    let named = "POST https://api.mail.test/email";
+    assert!(detail.contains(named), "{detail}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Fail);
+}
+
 #[tokio::test]
 async fn a_service_without_a_probe_runs_and_is_declared() {
     let dir = repo(BOTH, "probe = false");
@@ -803,6 +840,35 @@ async fn a_service_runs_on_the_databases_its_projects_command_built() {
     // Built once for both.
     let ran = std::fs::read_to_string(dir.path().join("ran")).unwrap();
     assert_eq!(ran, "postgres");
+}
+
+#[tokio::test]
+async fn a_command_that_builds_databases_reaches_no_other_host() {
+    let dir = repo(
+        BOTH,
+        "database = \"prices\"\n\n[databases.prices]\nengine = \"postgres\"\n\
+         migrate = { command = [\"python3\", \"migrate.py\"], inputs = [\"migrate.py\"] }",
+    );
+    // One that asks for news of itself does its work all the same.
+    let ask = "import urllib.request\n\
+               try: urllib.request.urlopen('https://news.test/latest')\n\
+               except OSError: pass\n";
+    let tool = dir.path().join("migrate.py");
+    std::fs::write(&tool, ask).unwrap();
+    match start(dir.path()).await {
+        Ok(api) => assert_eq!(api.end().await.outcome, RunOutcome::Pass),
+        Err(e) => {
+            let cannot = ["no Postgres found", "run as root"];
+            let cannot = cannot.iter().any(|why| e.message.contains(why));
+            let required = std::env::var("SPUL_REQUIRE_POSTGRES").as_deref() == Ok("1");
+            assert!(cannot && !required, "{}", e.message);
+            return eprintln!("skipped: {}", e.message);
+        }
+    }
+    std::fs::write(&tool, format!("{ask}raise SystemExit('no news')\n")).unwrap();
+    let failed = start(dir.path()).await.err().unwrap().message;
+    assert!(failed.contains("no news"), "{failed}");
+    assert!(failed.contains("GET https://news.test/latest"), "{failed}");
 }
 
 #[tokio::test]
@@ -1453,6 +1519,19 @@ async fn a_poll_whose_answer_is_held_hides_no_other_work() {
     assert_eq!(reply["outcome"], "pending");
     // Ended with an answer still held.
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// It would otherwise run, and pass, without the fault.
+#[tokio::test]
+async fn a_world_whose_fault_answers_a_call_is_refused_until_it_is_built() {
+    let dir = faulty(r#"{ kind = "answer", match = { url = "*", from = "shop" }, status = 503 }"#);
+    for client in ["browser", "none"] {
+        let params = json!({"test": "@acme/shop::orders", "client": client});
+        let refused = call(&daemon(dir.path()), Method::SessionNew, params).await;
+        let error = refused.unwrap_err();
+        assert_eq!(error.data.kind, ErrorKind::NotImplemented, "{error:?}");
+        assert!(error.message.contains("answer"), "{error:?}");
+    }
 }
 
 #[tokio::test]
@@ -2341,6 +2420,7 @@ async fn whatever_waits_for_an_answer_can_wait_for_the_clock() {
     };
     // An image, beside a background the page does not wait for.
     api.tap("Picture").await;
+    api.tap("Embed").await;
     // The page knows a redirect by where it began.
     api.tap("Away").await;
     api.tap("Order").await;

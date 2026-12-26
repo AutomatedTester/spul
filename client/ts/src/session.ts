@@ -283,8 +283,9 @@ export class Session {
     return this.caller.call("component.mount", props === undefined ? { session: this.id, component } : { session: this.id, component, props });
   }
 
-  /** Sends the app a lifecycle event (backgrounding, a deep link, a push)
-   * and resolves once it has settled. See spec/platforms.md. */
+  /** Sends the app a lifecycle event (backgrounding, a deep link, a push,
+   * the browser's back button) and resolves once it has settled. See
+   * spec/platforms.md. */
   lifecycle(event: DistributiveOmit<AppLifecycleParams, "session">): Promise<Methods["app.lifecycle"]["result"]> {
     return this.caller.call("app.lifecycle", { session: this.id, ...event } as AppLifecycleParams);
   }

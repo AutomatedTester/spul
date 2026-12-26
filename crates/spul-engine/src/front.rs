@@ -169,11 +169,14 @@ impl<'a> Front<'a> {
 
 /// The method and URL of a busy reason that is a request waiting for its
 /// response (`probe/web/src/idle.ts`), in the page or in a frame. The URL
-/// is as the page wrote it, and a long one of an image is cut, with `…`.
+/// is as the page wrote it, and a long one of an image or a frame is cut,
+/// with `…`.
 fn request(reason: &str) -> Option<(&str, &str)> {
     let reason = reason.trim_start_matches("frame ");
-    if let Some(url) = reason.strip_prefix("image ") {
-        return Some(("GET", url));
+    for its in ["image ", "iframe "] {
+        if let Some(url) = reason.strip_prefix(its) {
+            return Some(("GET", url));
+        }
     }
     let asked = reason.strip_prefix("fetch ");
     asked
@@ -312,6 +315,7 @@ mod tests {
             "fetch GET ../slow?n=1",
             "frame image http://shop/a/slow?n=1",
             "image http://shop/a/sl…",
+            "iframe http://shop/a/slow?n=1",
         ] {
             assert!(is_for(reason, "GET", slow), "{reason}");
         }

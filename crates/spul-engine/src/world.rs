@@ -290,6 +290,7 @@ fn faults_a_browser(world: &World) -> bool {
     world.faults.iter().flatten().any(|fault| match fault {
         Fault::Latency { matches, .. }
         | Fault::Drop { matches, .. }
+        | Fault::Answer { matches, .. }
         | Fault::Reorder { matches, .. } => {
             matches.from.as_deref().map_or(true, |from| from == BROWSER)
         }
@@ -309,6 +310,13 @@ pub(crate) fn admit(
     let browser = session.client == spul_protocol::protocol::SessionClient::Browser;
     if browser && world.as_ref().is_some_and(faults_a_browser) {
         return Err(ToolError::NotImplemented("faults on the requests a browser makes").into());
+    }
+    if world
+        .iter()
+        .flat_map(|w| w.faults.iter().flatten())
+        .any(|f| matches!(f, Fault::Answer { .. }))
+    {
+        return Err(ToolError::NotImplemented("[world] faults: answer").into());
     }
     let granted = |c: Capability| session.capabilities.contains(&c);
     let open = world
