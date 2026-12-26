@@ -90,6 +90,7 @@ impl VirtualClock {
         ProbeClockConfig {
             now_ms: self.now_ms(),
             seed: self.seed,
+            soon_ms: None,
         }
     }
 
@@ -886,7 +887,8 @@ mod tests {
             clock.probe_config(),
             ProbeClockConfig {
                 now_ms: START,
-                seed: 1234
+                seed: 1234,
+                soon_ms: None,
             }
         );
         assert_eq!(
@@ -907,8 +909,12 @@ mod tests {
         p.state.lock().unwrap().messages.extend([
             ProbeMessage::Busy {
                 reasons: vec!["timer".into()],
+                soon_due_ms: None,
             },
-            ProbeMessage::Idle { version: 1 },
+            ProbeMessage::Idle {
+                version: 1,
+                soon_due_ms: None,
+            },
         ]);
         let t = FakeTimeline::default();
         let clock = VirtualClock::new(START, 0);

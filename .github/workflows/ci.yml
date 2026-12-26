@@ -61,6 +61,11 @@ jobs:
         with:
           browser: ${{ matrix.browser }}
           save-cache: ${{ matrix.part == 'spul ci' && matrix.browser == 'chrome' }}
+      # The Bundler adapter's tests: the machine's own Ruby has no Bundler.
+      - if: matrix.part == 'Rust rest'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
       # The skills and the block in AGENTS.md that agents working here read
       # are what this spul writes. Its --check keeps, and passes, a file
       # someone edited, as it should in a project; here those edits belong

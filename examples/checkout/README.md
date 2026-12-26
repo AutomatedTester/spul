@@ -121,16 +121,24 @@ one. They are a package of their own: `npm test -w @spul/skill-scenarios`.
 
 ```
 GET    /healthz                   200 once its database answers
-GET    /api/products              the catalogue, from pricing
+GET    /api/products?q=mug        the catalogue, from pricing: every product, or those with each word of q
+GET    /api/products/:slug        {product}: {sku, name, unit_cents, slug, description}; 404 unknown_product
 POST   /api/carts                 201 {cart}: a new, empty cart
 GET    /api/carts/:id             {cart}: {id, code, code_refused, quote}
+POST   /api/carts/:id/items       {sku, quantity}: adds to the line it has; 422 bad_quantity past 99
 PUT    /api/carts/:id/items/:sku  {quantity}: 0 removes the line
 PUT    /api/carts/:id/code        {code}: applies a discount code
 DELETE /api/carts/:id/code        removes it
 GET    /api/cards                 the customer's saved cards, and which have expired
-POST   /api/carts/:id/checkout    {card}: 201 {order}; 402 card_expired, 409 cart_empty or cart_closed
+POST   /api/carts/:id/checkout    {card, delivery?}: 201 {order}; 402 card_expired, 409 cart_empty or cart_closed, 422 bad_delivery
+GET    /api/orders                {orders}, newest first: {number, placed_at, total_cents}
 GET    /api/orders/:number        {order}, with its receipt's status: queued, sent or failed
 ```
+
+An order's `delivery` is `{name, address, town, postcode}`. A `bad_delivery`
+lists in `fields` each one that is left out, and `postcode` when it is not a
+full UK one. The client here does not ask for a
+delivery, so an order without one is placed too.
 
 It also serves the built web client (`/` and its script) from `WEB_DIR`,
 `dist/web` by default, so the client calls `/api` on its own origin.
@@ -181,7 +189,9 @@ migrations = "examples/checkout/db/cart/migrations"
 
 ```
 GET  /healthz   200 once its database answers
-GET  /products  {products: [{sku, name, unit_cents}]}, in display order
+GET  /products  {products: [{sku, name, unit_cents, slug, description}]}, in display order;
+                ?q= keeps those with each of its words in their name or description
+GET  /products/{slug}  {product}, or 404 unknown_product
 POST /quote     {lines: [{sku, quantity}], code?}
                 -> {lines, subtotal_cents, discount, tax_cents, total_cents, currency}
                 -> 422 {error, ...}: unknown_sku, unknown_code, code_needs_more, bad_lines, bad_code

@@ -758,15 +758,16 @@ def work():
                 os._exit(5)
             file.unlink()
             with job("mail", "receipt", file.name).run():
-                # Work no probe sees; beside timers it looks like waiting.
-                if "BEATS" not in os.environ:
-                    threading.Event().wait(0.3)
+                # Work no probe sees; beside a timer set for it, it would
+                # look like waiting.
+                threading.Event().wait(0.3)
                 path = os.environ.get("ASKS", "/up")
                 urllib.request.urlopen(os.environ["SPUL_SERVICE_PRICING_URL"] + path).close()
 
 if "PORT" in os.environ:
     http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web).serve_forever()
 beat()
+loop.call_soon_threadsafe(pathlib.Path("beats").touch)
 threading.Thread(target=work).start()
 "#;
 
@@ -816,6 +817,13 @@ async fn a_request_settles_once_the_job_it_queued_has_run_in_a_worker() {
 async fn timers_of_the_worker_do_not_say_that_a_job_waits_for_the_clock() {
     let dir = queueing("env = { BEATS = \"1\", EVERY = \"1.5\" }");
     let api = start(dir.path()).await.unwrap();
+    // The worker's heartbeat was set before the job came, as in one that
+    // has run for a while.
+    let beats = dir.path().join("beats");
+    while !beats.exists() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    api.send("shop", "GET", "/").await;
     api.send("shop", "GET", "/order/1").await;
     assert_eq!(job_steps(&api), ["queued", "started", "finished"]);
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);

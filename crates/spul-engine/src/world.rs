@@ -189,6 +189,11 @@ pub(crate) fn clock(world: Option<&World>) -> ToolResult<SessionClock> {
     if decl.mode == Some(ClockMode::Real) {
         return Ok(SessionClock::Real);
     }
+    // Actions run only what is due at once so far, as with 0. Better no run
+    // than one whose actions settle by another rule than it asks for.
+    if decl.soon_ms.is_some_and(|ms| ms != 0) {
+        return Err(ToolError::NotImplemented("[world] clock.soon_ms"));
+    }
     let wall = decl
         .start
         .unwrap_or_else(|| DEFAULT_CLOCK_START.to_string());
@@ -422,6 +427,17 @@ mod tests {
         assert_eq!(clock(None).unwrap(), SessionClock::Unset);
         let real = world("[world]\nclock = { mode = \"real\" }\n");
         assert_eq!(clock(Some(&real)).unwrap(), SessionClock::Real);
+    }
+
+    #[test]
+    fn a_clock_that_asks_for_soon_timers_is_refused_until_actions_run_them() {
+        let with = |soon: &str| clock(Some(&world(&format!("[world]\nclock = {{ {soon} }}\n"))));
+        assert!(matches!(
+            with("soon_ms = 300"),
+            Err(ToolError::NotImplemented(_))
+        ));
+        assert!(with("soon_ms = 0").is_ok());
+        assert!(with("mode = \"real\", soon_ms = 300").is_ok());
     }
 
     #[test]

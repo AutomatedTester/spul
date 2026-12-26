@@ -162,7 +162,7 @@
       "additionalProperties": false
     },
     "Locator": {
-      "description": "Find an element by meaning: a role, a name and optionally the element it sits inside. A test handle is the escape hatch for elements with no perceivable identity.",
+      "description": "Find an element by meaning: a role, a name and optionally the element it sits inside. A test handle is the escape hatch for elements with no perceivable identity. When several elements match and exactly one of them is not hidden, it is that one; otherwise several matches are ambiguous.",
       "type": "object",
       "properties": {
         "role": { "type": "string", "minLength": 1 },
@@ -269,7 +269,14 @@
         {
           "type": "object",
           "required": ["type", "version"],
-          "properties": { "type": { "const": "idle" }, "version": { "type": "integer", "minimum": 0 } },
+          "properties": {
+            "type": { "const": "idle" },
+            "version": { "type": "integer", "minimum": 0 },
+            "soon_due_ms": {
+              "description": "When the page's next soon timer falls due, as a Date.now value; see Due soon in spec/probe.md. Absent when there is none.",
+              "type": "number"
+            }
+          },
           "additionalProperties": false
         },
         {
@@ -277,7 +284,8 @@
           "required": ["type", "reasons"],
           "properties": {
             "type": { "const": "busy" },
-            "reasons": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+            "reasons": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "soon_due_ms": { "description": "As on idle. The message is sent again when this changes.", "type": "number" }
           },
           "additionalProperties": false
         },
@@ -307,6 +315,17 @@
             "detail": { "type": "string" }
           },
           "additionalProperties": false
+        },
+        {
+          "description": "The document came from a server with markup that framework will hydrate, but the probe cannot tell when it has. Sent at most once per framework and document; the daemon logs it as a warning and declares it as nondeterminism, and settling does not wait for that framework. See spec/probe.md.",
+          "type": "object",
+          "required": ["type", "framework"],
+          "properties": {
+            "type": { "const": "hydration.unknown" },
+            "framework": { "type": "string", "minLength": 1 },
+            "detail": { "type": "string" }
+          },
+          "additionalProperties": false
         }
       ]
     },
@@ -319,11 +338,11 @@
       "const": "__spulProbe"
     },
     "ProbeBusyReason": {
-      "description": "Busy reasons with a fixed meaning. Any other string is a free-text reason. load: a fresh probe's page has not fired its load event; a fresh probe reports it at once. input: the probe has seen an input the page has not finished handling. timer: a timer is due at or before the clock's position and has not finished running. clock: the daemon has just called clock.advance in the top-level document; each such call that does not fail produces exactly one busy whose only reason is clock, and frames never send it. lifecycle: the daemon has just sent app.lifecycle; each such event produces exactly one busy whose only reason is lifecycle, and the daemon settles on the idle after it. See spec/probe.md.",
-      "enum": ["load", "input", "timer", "clock", "lifecycle"]
+      "description": "Busy reasons with a fixed meaning. Any other string is a free-text reason. load: a fresh probe's page has not fired its load event; a fresh probe reports it at once. input: the probe has seen an input the page has not finished handling. timer: a timer is due at or before the clock's position and has not finished running. clock: the daemon has just called clock.advance in the top-level document; each such call that does not fail produces exactly one busy whose only reason is clock, and frames never send it. lifecycle: the daemon has just sent app.lifecycle; each such event produces exactly one busy whose only reason is lifecycle, and the daemon settles on the idle after it. hydration: markup the server sent is not live yet, because the framework that will take it over has not. See spec/probe.md.",
+      "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeClockState for clock.advance and clock.now, and null for register, mark and navigation.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeClockState for clock.advance and clock.now, and null for register, mark, navigation.ended, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -375,6 +394,20 @@
           "required": ["type", "url"],
           "properties": { "type": { "const": "navigation.ended" }, "url": { "type": "string" } },
           "additionalProperties": false
+        },
+        {
+          "description": "The document asked for url, a script, a style sheet or a preload that its HTML did not name. called: this is a call to import(), as far as the browser can tell. The probe reports the page busy until import.ended, and then until the code has run. See Code on demand in spec/probe.md. Replies null.",
+          "type": "object",
+          "required": ["type", "url", "called"],
+          "properties": { "type": { "const": "import.started" }, "url": { "type": "string" }, "called": { "type": "boolean" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "The request that import.started named is over. loaded: it brought the code. Replies null.",
+          "type": "object",
+          "required": ["type", "url", "loaded"],
+          "properties": { "type": { "const": "import.ended" }, "url": { "type": "string" }, "loaded": { "type": "boolean" } },
+          "additionalProperties": false
         }
       ]
     },
@@ -408,7 +441,7 @@
       "description": "What the clock probe starts from in a new document: the virtual clock's position (a Date.now value) and the random seed. The daemon writes it into the clock probe's preload function and replaces that preload script whenever the clock moves. See spec/probe.md.",
       "type": "object",
       "required": ["now_ms", "seed"],
-      "properties": { "now_ms": { "type": "number" }, "seed": { "type": "integer", "minimum": 0, "maximum": 4294967295 } },
+      "properties": { "now_ms": { "type": "number" }, "seed": { "type": "integer", "minimum": 0, "maximum": 4294967295 }, "soon_ms": { "description": "The world's clock.soon_ms. Without it the probe reports no soon timers.", "type": "integer", "minimum": 0, "maximum": 1000 } },
       "additionalProperties": false
     },
     "ServiceProbeEnv": {
@@ -452,6 +485,17 @@
             "type": { "const": "escaped" },
             "api": { "type": "string", "minLength": 1 },
             "detail": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "The probe refused a connection to another machine that did not go through Spul's proxy. The daemon records it as a refused request, which fails the test. See Requests to the outside in spec/services.md.",
+          "type": "object",
+          "required": ["type", "host", "port"],
+          "properties": {
+            "type": { "const": "blocked" },
+            "host": { "type": "string", "minLength": 1 },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
           },
           "additionalProperties": false
         },
@@ -646,7 +690,7 @@
       "additionalProperties": false
     },
     "HttpSendResult": {
-      "description": "How the request ended, once the slice has settled. answered: the service responded; status and headers are its response's, and the body is in body when its content type is JSON (application/json or any +json) and parses, in text when it is other UTF-8 text, and left out with a handle when it is binary. A body cut to fit max_bytes keeps its first part in text (JSON is then given as text) and lists a handle for the rest. A header that came more than once is joined with \", \", except set-cookie, joined with a newline. pending: the slice settled with no response yet, because the service waits on the virtual clock; the response is recorded on the network stream when it comes, after clock.advance. failed: the connection was refused or reset (failure says which); that is the service's failure, not Spul's. seq is the request's record on the action stream (timeline HttpSentBody).",
+      "description": "How the request ended, once the slice has settled. answered: the service responded; status and headers are its response's, and the body is in body when its content type is JSON (application/json or any +json) and parses, in text when it is other UTF-8 text, and left out with a handle when it is binary. A body cut to fit max_bytes keeps its first part in text (JSON is then given as text) and lists a handle for the rest. A header that came more than once is joined with \", \", except set-cookie, joined with a newline. pending: the slice settled with no response yet, because the service waits on the virtual clock; the response is recorded on the network stream when it comes, once the clock has moved. failed: the connection was refused or reset (failure says which); that is the service's failure, not Spul's. seq is the request's record on the action stream (timeline HttpSentBody).",
       "type": "object",
       "required": ["outcome", "seq", "bytes", "handles"],
       "properties": {
@@ -815,7 +859,7 @@
       "additionalProperties": false
     },
     "EventMatcher": {
-      "description": "Which events a history assertion counts: those on stream that match every field given. locator matches an action's element; method and url a network request, matched exactly; method and path a service request, where * in path matches any run of characters. process matches the event's origin (timeline Process), such as service:pricing. kind and phase match a service event's ServiceBody, job a job's kind and database a query's database. The span stream cannot be matched (spans are sampled detail): it fails with invalid_params. A daemon that cannot yet match a field it was given fails with not_implemented rather than ignore it.",
+      "description": "Which events a history assertion counts: those on stream that match every field given. locator matches an action's element; method and url a network request, matched exactly. A network request counts once, however many steps the stream has of it (request, response, error), at the first of them; each hop of a redirect is a request of its own. method and path a service request, where * in path matches any run of characters. process matches the event's origin (timeline Process), such as service:pricing. kind and phase match a service event's ServiceBody, job a job's kind and database a query's database. The span stream cannot be matched (spans are sampled detail): it fails with invalid_params. A daemon that cannot yet match a field it was given fails with not_implemented rather than ignore it.",
       "type": "object",
       "required": ["stream"],
       "properties": {
@@ -825,7 +869,7 @@
         "url": { "type": "string" },
         "process": { "$ref": "timeline.schema.json#/$defs/Process" },
         "kind": { "enum": ["request", "query", "job"] },
-        "phase": { "enum": ["received", "answered", "queued", "started", "finished", "failed"] },
+        "phase": { "enum": ["received", "answered", "queued", "started", "finished", "failed", "cancelled"] },
         "path": { "type": "string", "pattern": "^/" },
         "job": { "type": "string", "minLength": 1 },
         "database": { "type": "string", "minLength": 1 }
@@ -867,7 +911,11 @@
     },
     "BuildRunParams": {
       "type": "object",
-      "properties": { "targets": { "type": "array", "items": { "type": "string" } }, "max_bytes": { "type": "integer", "minimum": 1 } },
+      "properties": {
+        "targets": { "type": "array", "items": { "type": "string" } },
+        "filter": { "type": "string", "description": "Builds only the targets it keeps, of targets or of all, and everything they depend on. Read as test.run's: terms with commas between them, which an id contains, or must not where a term starts with !." },
+        "max_bytes": { "type": "integer", "minimum": 1 }
+      },
       "additionalProperties": false
     },
     "TestRunParams": {

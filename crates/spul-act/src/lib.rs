@@ -2,7 +2,7 @@
 //!
 //! [`Actor::perform`] runs the input pipeline from the architecture doc:
 //! resolve the locator, check the node is actionable, scroll it into view
-//! and re-resolve, pick a point a hit-test says reaches it, move there,
+//! and look again, pick a point a hit-test says reaches it, move there,
 //! press only if the tree version is unchanged, settle on the probe's idle
 //! signal, and reply with the tree diff. Nothing in it sleeps or retries on
 //! a timer: the only wait is [`settle`], which ends on the probe's signal or

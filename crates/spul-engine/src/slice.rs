@@ -572,29 +572,37 @@ impl Live {
     /// Whether each service has had as many timers set since the slice last
     /// stood idle as it has requests, jobs and pieces of declared work under
     /// way that wait for no other service: one of them each, as far as Spul
-    /// can tell.
+    /// can tell. The same goes for the jobs a process runs and the timers set
+    /// in it: one that the web server set for a request is none that the job
+    /// it queued waits for in a worker.
     fn timers_set(&self, states: &[(String, u64, ProbeClockState)], turn: bool) -> bool {
         let (busy, calls) = self.under_way(turn);
         let before = self.idle_timers.lock().expect("timers lock");
+        let sets = states.iter().map(|(service, pid, state)| {
+            let process = (service.clone(), *pid);
+            let had = before.get(&process).copied().unwrap_or(0);
+            (process, state.pending.saturating_sub(had) as usize)
+        });
+        let sets: BTreeMap<_, _> = sets.collect();
         let set = |service: &str| {
-            let its = states.iter().filter(|(name, _, _)| name == service);
-            let set = its.map(|(name, pid, state)| {
-                let had = before.get(&(name.clone(), *pid)).copied().unwrap_or(0);
-                state.pending.saturating_sub(had)
-            });
-            set.sum::<u64>() as usize
+            let its = sets.iter().filter(|((name, _), _)| name == service);
+            its.map(|(_, set)| set).sum::<usize>()
         };
+        let asking = |service: &str| calls.iter().filter(|c| c.from == service).count();
         let mut work: BTreeMap<&str, usize> = BTreeMap::new();
         for (service, w) in &busy {
             if matches!(w.kind, WorkKind::Request | WorkKind::Job | WorkKind::Other) {
                 *work.entry(service).or_default() += 1;
             }
         }
-        let all = work.into_iter().all(|(service, work)| {
-            let asking = calls.iter().filter(|c| c.from == service).count();
-            set(service) >= work.saturating_sub(asking)
-        });
-        all
+        let all = work
+            .into_iter()
+            .all(|(service, work)| set(service) >= work.saturating_sub(asking(service)));
+        let mut jobs = self.hub.running_jobs(&self.session).into_iter();
+        all && jobs.all(|(process, running)| {
+            let set = sets.get(&process).copied().unwrap_or(0);
+            set >= running.saturating_sub(asking(&process.0))
+        })
     }
 
     pub(crate) fn standing(&self) -> Standing {
@@ -826,8 +834,10 @@ impl Live {
     fn combined(&self, states: &[(String, u64, ProbeClockState)]) -> (u64, u64, Option<f64>) {
         let fired = states.iter().map(|(_, _, s)| s.fired).sum();
         let pending: u64 = states.iter().map(|(_, _, s)| s.pending).sum();
-        // An answer a fault holds is a timer of the world's own.
-        (fired, pending + self.gate.held() as u64, self.next_due())
+        // An answer a fault holds is a timer of the world's own, and a job
+        // queued for later one of its service's.
+        let ours = self.gate.held() + self.hub.jobs_for_later(&self.session);
+        (fired, pending + ours as u64, self.next_due())
     }
 
     async fn clock_now(&self) -> EngineResult<ClockState> {

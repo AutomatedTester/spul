@@ -904,3 +904,14 @@ fn make_link(target: impl AsRef<Path>, at: impl AsRef<Path>) -> std::io::Result<
         }
     }
 }
+
+/// The schema refuses it too, but nothing checks spul.toml against that
+/// here: a wrapper no harness would use must not be dropped unseen.
+#[test]
+fn a_wrapper_beside_a_harness_of_the_projects_is_refused() {
+    let t = repo();
+    let toml = format!("{TOML}wrapper = \"web/test/providers.ts\"\n");
+    write(t.path(), "spul.toml", &toml);
+    let e = Components::new(t.path()).targets().unwrap_err().to_string();
+    assert!(e.contains("cannot have a wrapper"), "{e}");
+}

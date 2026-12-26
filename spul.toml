@@ -54,6 +54,11 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
+# The end-to-end suite that each framework's shop runs. It uses e2e's
+# helpers and its lint.
+[build.targets."npm:@spul/shop"]
+inputs = ["e2e/src"]
+
 # The scenarios that play each skill in skills/ on a copy of the checkout, its
 # suite, client and probes included, with e2e's helpers.
 # SPUL_SKILL_REPLAYS=0 leaves out the plays with a step cut out, and `only`

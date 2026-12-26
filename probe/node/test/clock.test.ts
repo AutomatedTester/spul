@@ -184,6 +184,34 @@ test("the virtual Date reads the clock, and keeps Date's behaviour otherwise", (
   assert.equal(new D().getTime(), START + 5);
 });
 
+test("a copy of the virtual Date, as Next.js makes one, has all that Date has", () => {
+  const D = virtualDate(Date, () => START);
+  // Next.js puts a function in Date's place, with the properties Date itself has.
+  const copy = Object.defineProperties(function () {}, Object.getOwnPropertyDescriptors(D)) as unknown as DateConstructor;
+  assert.equal(copy.UTC(2000, 0, 1), START);
+  assert.equal(copy.parse("2000-01-01T00:00:00Z"), START);
+  assert.equal(copy.now(), START);
+  assert.equal(copy.now.name, "now");
+  assert.equal(copy.name, "Date");
+  assert.equal(copy.length, 7);
+});
+
+test("a timer says when it was started, as Node.js's own do", async () => {
+  const { c } = clock();
+  const first = c.setTimeout(() => {}, 0) as VirtualTimer;
+  assert.equal(typeof first._idleStart, "number");
+  // Next.js gives timers that have to run together the same start.
+  const second = c.setTimeout(() => {}, 0) as VirtualTimer;
+  second._idleStart = first._idleStart!;
+  assert.equal(second._idleStart, first._idleStart);
+  c.clear(first);
+  c.clear(second);
+  const later = c.setTimeout(() => {}, 1000) as VirtualTimer;
+  await c.advance(START + 500);
+  assert.equal(later.refresh()._idleStart, 500);
+  assert.ok(!("_idleStart" in c.setImmediate(() => {})));
+});
+
 test("random numbers are the page's for the same seed", () => {
   // probe/web's seededRandom(1234), drawn as its Math.random draws.
   assert.equal(seededFloat(1234)(), 0.44881061946429535);

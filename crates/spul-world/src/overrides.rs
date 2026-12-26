@@ -32,6 +32,7 @@ pub fn for_test(world: &World, test: &str) -> World {
             let mine = out.clock.get_or_insert_with(Default::default);
             replace(&mut mine.mode, &clock.mode);
             replace(&mut mine.start, &clock.start);
+            replace(&mut mine.soon_ms, &clock.soon_ms);
         }
         replace(&mut out.seed, &o.seed);
         if let Some(device) = &o.device {
@@ -113,7 +114,7 @@ mod tests {
                     seed: Some(7),
                     clock: Some(ClockDecl {
                         mode: Some(ClockMode::Real),
-                        start: None,
+                        ..Default::default()
                     }),
                     ..Default::default()
                 },
@@ -199,17 +200,20 @@ mod tests {
         table.clock = Some(ClockDecl {
             mode: Some(ClockMode::Virtual),
             start: Some("2026-01-01T00:00:00Z".into()),
+            soon_ms: Some(20),
         });
         table.overrides = Some(vec![WorldOverride {
             tests: "*".into(),
             clock: Some(ClockDecl {
                 mode: None,
                 start: Some("2027-01-01T00:00:00Z".into()),
+                soon_ms: Some(0),
             }),
             ..Default::default()
         }]);
         let clock = for_test(&table, "t").clock.unwrap();
         assert_eq!(clock.mode, Some(ClockMode::Virtual));
         assert_eq!(clock.start.as_deref(), Some("2027-01-01T00:00:00Z"));
+        assert_eq!(clock.soon_ms, Some(0));
     }
 }

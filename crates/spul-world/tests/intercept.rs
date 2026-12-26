@@ -92,6 +92,21 @@ fn chrome_skipped_hop(browser: &Browser, tool_errors: &[String], hop: &str) -> b
     true
 }
 
+/// Waits until the page and everything it names has loaded.
+async fn loaded(browser: &Browser) {
+    within(browser.bidi().command(
+        "script.evaluate",
+        json!({
+            "expression": "new Promise(done => document.readyState === 'complete' \
+                           ? done() : addEventListener('load', () => done()))",
+            "target": {"context": browser.context()},
+            "awaitPromise": true,
+        }),
+    ))
+    .await
+    .unwrap();
+}
+
 /// The page's body text.
 async fn page_text(browser: &Browser) -> String {
     let result = within(browser.bidi().command(
@@ -1609,4 +1624,77 @@ async fn a_tape_never_holds_the_trace() {
     let api = &report.recorded[1];
     let headers = serde_json::to_string(&api.request).unwrap();
     assert!(!headers.contains("traceparent"), "{headers}");
+}
+
+#[tokio::test]
+async fn each_page_asks_once_for_a_file_that_may_be_kept() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let page = || {
+        html(
+            "<link rel=preload as=style href=/site.css><link rel=stylesheet href=/site.css>\
+             <link rel=modulepreload href=/site.js><script type=module src=/site.js></script>",
+        )
+    };
+    let script = FixtureResponse {
+        body: Some("document.body.textContent = 'ran'".into()),
+        headers: Some(BTreeMap::from([(
+            "content-type".into(),
+            "text/javascript".into(),
+        )])),
+        ..Default::default()
+    };
+    let style = FixtureResponse {
+        body: Some("p { color: rgb(0, 0, 255) }".into()),
+        headers: Some(BTreeMap::from([
+            ("content-type".into(), "text/css".into()),
+            (
+                "cache-control".into(),
+                "public, max-age=31536000, immutable".into(),
+            ),
+        ])),
+        ..Default::default()
+    };
+    let world = World {
+        fixtures: Some(BTreeMap::from([
+            ("one".into(), fixture("http://app.test/one", page())),
+            ("two".into(), fixture("http://app.test/two", page())),
+            ("three".into(), fixture("http://app.test/three", page())),
+            ("style".into(), fixture("http://app.test/site.css", style)),
+            ("script".into(), fixture("http://app.test/site.js", script)),
+        ])),
+        ..Default::default()
+    };
+    let gate = within(Interceptor::start(
+        browser.clone(),
+        options(world, Mode::Replay, None),
+    ))
+    .await
+    .unwrap();
+    for page in ["one", "two", "three"] {
+        within(browser.navigate(&format!("http://app.test/{page}")))
+            .await
+            .unwrap();
+        loaded(&browser).await;
+    }
+
+    let report = within(gate.stop()).await;
+    assert!(report.tool_errors.is_empty(), "{:?}", report.tool_errors);
+    let urls: Vec<_> = app(&report.handled)
+        .into_iter()
+        .map(|h| h.url.as_str())
+        .collect();
+    // Firefox asks for a stylesheet again after it preloaded it, whether it may
+    // keep files or not. Each page still asks for as much as the last.
+    let mut files = vec!["site.css", "site.js"];
+    if browser.kind() == BrowserKind::Firefox {
+        files.push("site.css");
+    }
+    let expected: Vec<_> = ["one", "two", "three"]
+        .iter()
+        .flat_map(|page| std::iter::once(page).chain(&files))
+        .map(|path| format!("http://app.test/{path}"))
+        .collect();
+    assert_eq!(urls, expected);
 }

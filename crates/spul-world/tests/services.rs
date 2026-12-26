@@ -350,6 +350,39 @@ async fn what_a_fixture_answers_in_replay_is_not_taped() {
 }
 
 #[tokio::test]
+async fn a_service_is_never_answered_from_a_built_app() {
+    let dist = tempfile::tempdir().unwrap();
+    std::fs::write(dist.path().join("index.html"), "the app").unwrap();
+    // One directory there and one not: neither is a service's to ask.
+    for dir in [dist.path().to_owned(), dist.path().join("gone")] {
+        let fixture = serde_json::json!({"fixtures": {"app": {
+            "match": {"url": "http://pricing/*"}, "response": {"dir": dir}}}});
+        let world: World = serde_json::from_value(fixture).unwrap();
+        let away = Service {
+            port: 1,
+            in_slice: false,
+        };
+        let (gate, steps) = gate(world.clone(), Mode::Replay, None, away).await;
+        let url = gate.url(CART, PRICING).unwrap();
+        assert_eq!(call(&url, "GET", "/", "", "").await, "");
+        let refused = steps.lock().unwrap()[1].phase == NetworkPhase::Refused;
+        assert!(refused, "{:?}", steps.lock().unwrap());
+        assert!(gate.stop().await.tool_errors.is_empty());
+
+        let (port, _) = service("{}").await;
+        let live = Service {
+            port,
+            in_slice: true,
+        };
+        let (gate, _) = self::gate(world, Mode::Record, None, live).await;
+        let url = gate.url(CART, PRICING).unwrap();
+        assert!(call(&url, "GET", "/", "", "").await.contains("{}"));
+        let recorded = gate.stop().await.recorded;
+        assert_eq!(recorded.len(), 1, "taped, since nothing else answers it");
+    }
+}
+
+#[tokio::test]
 async fn a_service_that_cannot_be_reached_fails_the_call() {
     let gone = Service {
         port: 1,

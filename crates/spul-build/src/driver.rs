@@ -271,6 +271,9 @@ impl Driver {
     /// build from the same inputs left it is skipped, where its adapter can
     /// tell.
     pub fn build(&self, params: &BuildRunParams) -> ToolResult<Report> {
+        if params.filter.is_some() {
+            return Err(ToolError::NotImplemented("a build's filter"));
+        }
         let (graph, owner) = self.plan()?;
         let targets: Vec<String> = match &params.targets {
             Some(named) => {
@@ -288,15 +291,8 @@ impl Driver {
             .filter(|t| owner.contains_key(t))
             .collect();
         let mut items = Vec::new();
-        for (i, adapter) in self.adapters.iter().enumerate() {
-            let mine: Vec<String> = targets
-                .iter()
-                .filter(|t| owner[t.as_str()] == i)
-                .cloned()
-                .collect();
-            if mine.is_empty() {
-                continue;
-            }
+        for ((_, i), mine) in in_turns(&graph, &owner, &targets) {
+            let adapter = &self.adapters[i];
             let hashes: Vec<&str> = mine
                 .iter()
                 .map(|t| graph.node_of(t).map_or("", |n| n.hash.as_str()))
@@ -679,7 +675,7 @@ impl<'a> Watcher<'a> {
         };
         let build = self.driver.build(&BuildRunParams {
             targets: Some(change.targets.clone()),
-            max_bytes: None,
+            ..Default::default()
         })?;
         let test = self.driver.test(&TestRunParams {
             selection: Selection::Affected,
@@ -958,6 +954,35 @@ impl NodeResult {
     fn failed(&self) -> bool {
         self.items.iter().any(|i| i.outcome == ItemOutcome::Fail)
     }
+}
+
+/// The targets in the order their adapters are to build them: each adapter's
+/// all at once, in the adapters' order, but for those that need what an
+/// adapter after it builds, which wait for its next turn. What a target needs
+/// comes before it within a turn too. Keyed by the round
+/// and the adapter whose turn it is.
+fn in_turns(
+    graph: &Graph,
+    owner: &BTreeMap<String, usize>,
+    targets: &[String],
+) -> BTreeMap<(usize, usize), Vec<String>> {
+    // The first turn at which all a node needs is built.
+    let mut ready: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut turns: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
+    for node in graph.nodes() {
+        let needs = node.deps.iter().filter_map(|d| ready.get(d.as_str()));
+        let after = needs.max().copied().unwrap_or_default();
+        let mut built = after;
+        for member in node.members.iter().filter(|m| targets.contains(m)) {
+            let adapter = owner[member];
+            let round = after.0 + usize::from(adapter < after.1);
+            let turn = turns.entry((round, adapter)).or_default();
+            turn.push(member.clone());
+            built = built.max((round, adapter));
+        }
+        ready.insert(&node.id, built);
+    }
+    turns
 }
 
 fn tool_error(name: &str, e: &ToolError) -> RunItem {
@@ -1464,11 +1489,58 @@ mod tests {
         let r = d
             .build(&BuildRunParams {
                 targets: Some(vec!["fake:tool".into()]),
-                max_bytes: None,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(r.outcome, Outcome::Fail);
         assert_eq!(outcomes(&r), [("fake:tool", ItemOutcome::Fail)]);
+    }
+
+    /// `fake`'s app needs `second`'s lib, which needs `fake`'s lib.
+    #[test]
+    fn a_target_is_built_after_those_of_other_adapters_it_needs() {
+        let repo = Repo::new();
+        let file = repo.dir.path().join("second.src");
+        fs::write(&file, "second").unwrap();
+        let second = Fake {
+            name: "second",
+            targets: vec![Target {
+                id: "second:lib".into(),
+                kind: TargetKind::Library,
+                inputs: vec![file],
+                deps: vec!["fake:lib".into()],
+                stamps: Vec::new(),
+            }],
+            ..repo.fake.clone()
+        };
+        fs::write(
+            repo.dir.path().join("spul.toml"),
+            "[build.targets.\"fake:app\"]\ndeps = [\"second:lib\"]\n",
+        )
+        .unwrap();
+        let d = repo.driver().with_adapter(second);
+        let build = |targets: Option<&[&str]>| {
+            d.build(&BuildRunParams {
+                targets: targets.map(|t| t.iter().map(|t| t.to_string()).collect()),
+                ..Default::default()
+            })
+            .unwrap();
+            repo.fake.calls()
+        };
+        assert_eq!(
+            build(None),
+            [
+                "build fake:lib,fake:tool",
+                "build second:lib",
+                "build fake:app"
+            ]
+        );
+        // Nothing that was not asked for is built or waited for, and what a
+        // target needs still comes first.
+        assert_eq!(
+            build(Some(&["fake:app", "fake:lib"])),
+            ["build fake:lib,fake:app"]
+        );
     }
 
     #[test]
@@ -1478,7 +1550,7 @@ mod tests {
             .driver()
             .build(&BuildRunParams {
                 targets: Some(vec!["fake:ghost".into()]),
-                max_bytes: None,
+                ..Default::default()
             })
             .unwrap_err();
         assert!(matches!(err, ToolError::Internal(m) if m.contains("fake:ghost")));
@@ -1905,7 +1977,7 @@ mod tests {
         let r = d
             .build(&BuildRunParams {
                 targets: Some(vec!["world:snapshot:base".into(), "fake:app".into()]),
-                max_bytes: None,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(outcomes(&r), [("fake:app", ItemOutcome::Pass)]);

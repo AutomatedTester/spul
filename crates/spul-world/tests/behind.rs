@@ -243,6 +243,48 @@ async fn a_service_outside_the_slice_is_answered_as_any_host_is() {
     assert_eq!(b.interceptor.refused(), refused);
 }
 
+/// The app a bundler built, in front of the service that is its API.
+#[tokio::test]
+async fn a_built_app_stands_in_front_of_the_service_at_its_origin() {
+    let dist = tempfile::tempdir().unwrap();
+    let page = "<title>Shop</title>";
+    std::fs::write(dist.path().join("index.html"), page).unwrap();
+    let world = json!({"fixtures": {"shop": {
+        "match": {"url": "http://cart/*"},
+        "response": {"dir": dist.path(), "fallback": "index.html", "except": ["/api/*"]},
+    }}});
+    let Some(b) = behind(world).await else { return };
+    let title = "JSON.stringify(document.title)";
+    assert_eq!(b.eval(title).await, "Shop");
+    let deep = "http://cart/products/enamel-mug";
+    within(navigate(b.browser.bidi(), b.browser.context(), deep)).await;
+    assert_eq!(b.eval(title).await, "Shop");
+    let got = b.eval("fetch('/api/carts').then(r => r.text())").await;
+    let head = got["head"].as_str().unwrap();
+    assert!(head.starts_with("GET /api/carts "), "{head}");
+    let report = b.interceptor.stop().await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn recording_tapes_a_built_app_s_api_and_none_of_its_files() {
+    let dist = tempfile::tempdir().unwrap();
+    std::fs::write(dist.path().join("index.html"), "<title>Shop</title>").unwrap();
+    let world = json!({"fixtures": {"shop": {
+        "match": {"url": "http://cart/*"},
+        "response": {"dir": dist.path(), "fallback": "index.html", "except": ["/api/*"]},
+    }}});
+    let Some(b) = recorded(world).await else {
+        return;
+    };
+    b.eval("fetch('/api/carts').then(r => r.text())").await;
+    let report = b.interceptor.stop().await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+    let taped = b.gate.take_recorded().unwrap();
+    let taped: Vec<_> = taped.entries.iter().map(|e| &*e.request.url).collect();
+    assert_eq!(taped, ["http://cart/api/carts"]);
+}
+
 #[tokio::test]
 async fn answers_reach_the_page_in_the_order_it_asked() {
     let Some(b) = behind(json!({"polls": [{"url": "http://cart/never"}]})).await else {

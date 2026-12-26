@@ -32,7 +32,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde::{Deserialize, Serialize};
 use spul_protocol::{
-    components::{Component, ComponentsConfig},
+    components::{Bundler, Component, ComponentsConfig, HarnessKind},
     protocol::{ItemOutcome, RunItem},
     tool::{ToolError, ToolResult},
     world::TapesDecl,
@@ -261,6 +261,7 @@ impl Components {
     /// failure; `Ok(Err(why))` is the component's own: an import the page
     /// cannot serve, or a module node cannot compile.
     fn write_page(&self, name: &str, c: &Component) -> ToolResult<Result<(), String>> {
+        supported(c)?;
         let root = normalize(&self.root);
         let module = self.file(name, "module", &c.module)?;
         let harness = self.file(name, "harness", &c.harness)?;
@@ -541,6 +542,7 @@ impl BuildAdapter for Components {
         let tape_dirs = self.tape_dirs();
         let mut out = Vec::new();
         for (name, c) in &components {
+            supported(c)?;
             let mut inputs = BTreeSet::new();
             let mut packages = BTreeSet::new();
             let mut entries = vec![
@@ -1121,6 +1123,29 @@ fn failure(out: &Output) -> String {
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = &lines[lines.len().saturating_sub(5)..];
     format!("exit {}: {}", out.status, tail.join(" | "))
+}
+
+/// Only what this driver can build so far: a harness of the project's,
+/// compiled by the repository's esbuild or none.
+fn supported(c: &Component) -> ToolResult<()> {
+    if c.wrapper.is_some() && matches!(c.harness(), HarnessKind::Module(_)) {
+        return Err(internal(format!(
+            "spul.toml: a component mounted by {} cannot have a wrapper: its harness can wrap it",
+            c.harness
+        )));
+    }
+    if c.config.is_some() {
+        return Err(ToolError::NotImplemented("a bundler's configuration file"));
+    }
+    if matches!(c.harness(), HarnessKind::Named(_)) {
+        return Err(ToolError::NotImplemented("a framework's own harness"));
+    }
+    if matches!(c.bundler, Some(Bundler::Vite | Bundler::Angular)) {
+        return Err(ToolError::NotImplemented(
+            "a harness page built by vite or angular",
+        ));
+    }
+    Ok(())
 }
 
 fn internal(msg: impl Into<String>) -> ToolError {

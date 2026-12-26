@@ -96,6 +96,8 @@ type Reaction = Box<dyn FnOnce(&mut PageState) + Send>;
 pub struct PageState {
     pub version: u64,
     pub root: Node,
+    /// The page's document, for a session that can tell.
+    pub document: Option<String>,
     pub messages: VecDeque<ProbeMessage>,
     /// Every `input.performActions` payload, in order.
     pub inputs: Vec<Value>,
@@ -175,6 +177,7 @@ impl FakePage {
             state: Mutex::new(PageState {
                 version: 1,
                 root,
+                document: None,
                 messages: VecDeque::new(),
                 inputs: vec![],
                 reactions: VecDeque::new(),
@@ -291,13 +294,23 @@ fn clock_call(s: &mut PageState, command: &Value) -> Option<ToolResult<Value>> {
     }
     s.messages.push_back(ProbeMessage::Busy {
         reasons: vec![spul_protocol::protocol::BUSY_CLOCK.into()],
+        soon_due_ms: None,
     });
     if let Some(reasons) = after {
-        s.messages.push_back(ProbeMessage::Busy { reasons });
+        s.messages.push_back(ProbeMessage::Busy {
+            reasons,
+            soon_due_ms: None,
+        });
     }
     match stuck {
-        Some(reasons) => s.messages.push_back(ProbeMessage::Busy { reasons }),
-        None => s.messages.push_back(ProbeMessage::Idle { version }),
+        Some(reasons) => s.messages.push_back(ProbeMessage::Busy {
+            reasons,
+            soon_due_ms: None,
+        }),
+        None => s.messages.push_back(ProbeMessage::Idle {
+            version,
+            soon_due_ms: None,
+        }),
     }
     Some(Ok(reply))
 }
@@ -354,15 +367,25 @@ impl BrowserSession for FakePage {
         }
         s.messages.push_back(ProbeMessage::Busy {
             reasons: vec!["input".into()],
+            soon_due_ms: None,
         });
         if let Some(reasons) = s.after_mark.take() {
-            s.messages.push_back(ProbeMessage::Busy { reasons });
+            s.messages.push_back(ProbeMessage::Busy {
+                reasons,
+                soon_due_ms: None,
+            });
         }
         match s.stuck.clone() {
-            Some(reasons) => s.messages.push_back(ProbeMessage::Busy { reasons }),
+            Some(reasons) => s.messages.push_back(ProbeMessage::Busy {
+                reasons,
+                soon_due_ms: None,
+            }),
             None => {
                 let version = s.version;
-                s.messages.push_back(ProbeMessage::Idle { version });
+                s.messages.push_back(ProbeMessage::Idle {
+                    version,
+                    soon_due_ms: None,
+                });
             }
         }
         Ok(Value::Null)
@@ -374,6 +397,9 @@ impl BrowserSession for FakePage {
             // A quiet page: nothing more will ever arrive.
             None => std::future::pending().await,
         }
+    }
+    async fn document(&self) -> ToolResult<Option<String>> {
+        Ok(self.state.lock().unwrap().document.clone())
     }
     async fn show(&self) -> ToolResult<bool> {
         Ok(false)
@@ -404,24 +430,31 @@ impl BrowserSession for FakePage {
         for i in 0..marks {
             s.messages.push_back(ProbeMessage::Busy {
                 reasons: vec!["input".into()],
+                soon_due_ms: None,
             });
             if std::mem::take(&mut s.navigates) {
                 s.messages.extend([
                     ProbeMessage::Busy {
                         reasons: vec!["navigation".into()],
+                        soon_due_ms: None,
                     },
                     ProbeMessage::Busy {
                         reasons: vec!["load".into()],
+                        soon_due_ms: None,
                     },
                 ]);
             }
             match s.stuck.clone() {
-                Some(reasons) if i + 1 == marks => {
-                    s.messages.push_back(ProbeMessage::Busy { reasons })
-                }
+                Some(reasons) if i + 1 == marks => s.messages.push_back(ProbeMessage::Busy {
+                    reasons,
+                    soon_due_ms: None,
+                }),
                 _ => {
                     let version = s.version;
-                    s.messages.push_back(ProbeMessage::Idle { version });
+                    s.messages.push_back(ProbeMessage::Idle {
+                        version,
+                        soon_due_ms: None,
+                    });
                 }
             }
         }
@@ -441,7 +474,7 @@ impl TreeSource for FakePage {
             r(&mut s);
         }
         Ok(Look {
-            document: None,
+            document: s.document.clone(),
             version: s.version,
             root: s.root.clone(),
         })
