@@ -921,6 +921,23 @@ test("a frame reports its pending work to the top-level probe, never on the chan
   assert.ok(frame.posted.every(([, origin]) => origin === "*"));
 });
 
+test("what a frame's probe says goes on by way of the top-level probe", () => {
+  const top = installed();
+  const frame = installedFrame();
+  const said = { type: "hydration.unknown", framework: "solid", detail: "no sign" } as const;
+  const warning = { type: "log", level: "warn", text: "dead controls" } as const;
+  const before = top.sent.length;
+  for (const message of [said, warning]) {
+    frame.posted.length = 0;
+    frame.t.say(message);
+    let stopped = false;
+    top.fire("message", { data: frame.data()[0], stopImmediatePropagation: () => (stopped = true) });
+    assert.ok(stopped, "the page's own message listeners do not see it");
+  }
+  assert.deepEqual(top.sent.slice(before), [said, warning]);
+  top.fire("message", { data: { spulSays: 1 }, stopImmediatePropagation: () => assert.fail() });
+});
+
 test("an input in a frame reports the frame's state after the mark, even when quiet", async () => {
   const frame = installedFrame();
   await tick();

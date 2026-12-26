@@ -60,8 +60,10 @@ pub async fn settle(
     ceiling: Duration,
 ) -> ActResult<Settled> {
     let mut escaped = Vec::new();
-    let mut settled = settle_with(browser, from, ceiling, &mut |api, detail| {
-        escaped.push((api, detail));
+    let mut settled = settle_with(browser, from, ceiling, &mut |unsure| {
+        if let Unsure::Clock(api, detail) = unsure {
+            escaped.push((api, detail));
+        }
         Ok(())
     })
     .await?;
@@ -72,23 +74,35 @@ pub async fn settle(
 /// Like [`settle`], but records each time source the clock probe reports
 /// escaping as it arrives, so none is lost when the app never settles
 /// (the probe reports each kind only once). `Settled::escaped` is empty.
+/// Declares a framework whose hydration the probe cannot follow as well.
 pub async fn settle_recording(
     browser: &dyn BrowserSession,
     from: SettleFrom,
     ceiling: Duration,
     timeline: &dyn TimelineWriter,
 ) -> ActResult<Settled> {
-    settle_with(browser, from, ceiling, &mut |api, detail| {
-        crate::record_escapes(timeline, &[(api, detail)])
+    settle_with(browser, from, ceiling, &mut |unsure| match unsure {
+        Unsure::Clock(api, detail) => crate::record_escapes(timeline, &[(api, detail)]),
+        Unsure::Hydration(framework) => {
+            Ok(timeline.declare_nondeterminism(&format!("hydration: {framework}"))?)
+        }
     })
     .await
+}
+
+/// What the probe could not follow in the page, so that runs may differ.
+enum Unsure {
+    /// A time source it could not take over, and more on it.
+    Clock(String, Option<String>),
+    /// When this framework has hydrated the page.
+    Hydration(String),
 }
 
 async fn settle_with(
     browser: &dyn BrowserSession,
     from: SettleFrom,
     ceiling: Duration,
-    on_escape: &mut (dyn FnMut(String, Option<String>) -> ActResult<()> + Send),
+    on_unsure: &mut (dyn FnMut(Unsure) -> ActResult<()> + Send),
 ) -> ActResult<Settled> {
     let deadline = tokio::time::Instant::now() + ceiling;
     // Marks still to see before an idle counts: the inputs sent, or the
@@ -136,15 +150,14 @@ async fn settle_with(
             }
             ProbeMessage::Idle { .. } => pending.clear(),
             ProbeMessage::Log { level, text } => logs.push((level, text)),
-            ProbeMessage::ClockEscaped { api, detail } => on_escape(api, detail)?,
-            // No probe sends it yet: until one does, and the run declares
-            // it, the log says so.
+            ProbeMessage::ClockEscaped { api, detail } => on_unsure(Unsure::Clock(api, detail))?,
             ProbeMessage::HydrationUnknown { framework, detail } => {
                 let why = detail.map(|d| format!(": {d}")).unwrap_or_default();
                 logs.push((
                     LogLevel::Warn,
                     format!("cannot tell when {framework} has hydrated the page{why}"),
                 ));
+                on_unsure(Unsure::Hydration(framework))?;
             }
             ProbeMessage::TreeDiff { .. } | ProbeMessage::Version { .. } => {}
         }
@@ -416,6 +429,26 @@ mod tests {
             s.escaped,
             vec![("Worker".to_string(), Some("/w.js".to_string()))]
         );
+    }
+
+    #[tokio::test]
+    async fn hydration_it_cannot_follow_is_logged_and_declared() {
+        let p = page_saying(vec![
+            busy(&["load"]),
+            ProbeMessage::HydrationUnknown {
+                framework: "solid".into(),
+                detail: None,
+            },
+            ProbeMessage::Idle {
+                version: 2,
+                soon_due_ms: None,
+            },
+        ]);
+        let t = crate::fake::FakeTimeline::default();
+        let s = settle_recording(&p, SettleFrom::Load, SHORT, &t).await;
+        let logs = s.unwrap().logs;
+        assert!(logs[0].1.contains("solid"), "{logs:?}");
+        assert_eq!(t.declared(), ["hydration: solid"]);
     }
 
     #[tokio::test]

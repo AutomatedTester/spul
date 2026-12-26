@@ -44,6 +44,220 @@ var __spulIdle = (() => {
     startIdle: () => startIdle
   });
 
+  // src/hydration.ts
+  var HYDRATION = "hydration";
+  var STALLED_FRAMES = 60;
+  var field = (of, ...names) => names.reduce((at, name) => at?.[name], of);
+  function places(win) {
+    const doc = win.document;
+    const body = doc.body ? [doc.body, ...Array.from(doc.body.children)] : [];
+    return [doc, ...body, ...Array.from(doc.querySelectorAll("astro-island"))];
+  }
+  var BOUNDARIES = [13, 31];
+  function dehydrated(root) {
+    let count = 0;
+    const todo = [root];
+    while (todo.length > 0) {
+      const at = todo.pop();
+      if (!at) continue;
+      if (BOUNDARIES.includes(at.tag) && at.memoizedState?.dehydrated) count++;
+      todo.push(at.sibling, at.child);
+    }
+    return count;
+  }
+  function isUnstarted(win, started) {
+    const doc = win.document;
+    if (win["__next_f"]) return !started.includes(doc);
+    if (doc.getElementById("__NEXT_DATA__")) {
+      const root = doc.getElementById("__next");
+      return root !== null && !started.includes(root);
+    }
+    return Boolean(win["__reactRouterContext"] ?? win["__remixContext"]) && started.length === 0;
+  }
+  var REACT = {
+    name: "React",
+    state(win) {
+      const started = [];
+      let parts = 0;
+      let working = false;
+      for (const place of places(win)) {
+        const key = Object.keys(place).find((key2) => key2.startsWith("__reactContainer$"));
+        const old = "_reactRootContainer" in place;
+        const root = field(place, key ?? "", "stateNode");
+        if (!old && !root?.current) continue;
+        started.push(place);
+        if (old || !root?.current) continue;
+        const whole = root.current.memoizedState?.isDehydrated;
+        if (typeof whole !== "boolean") return { unknown: "a version of React it does not know" };
+        const empty = place.localName === "astro-island" && !root.current.child;
+        const left = whole || empty ? 1 : dehydrated(root.current);
+        parts += left;
+        working ||= left > 0 && Boolean(root.callbackNode);
+      }
+      if (isUnstarted(win, started)) return "marked";
+      return started.length > 0 ? { parts, working } : void 0;
+    }
+  };
+  var NUXT = {
+    name: "Nuxt",
+    state(win) {
+      const data = win.document.getElementById("__NUXT_DATA__");
+      if (data?.dataset["ssr"] !== "true") return void 0;
+      const own = win.document.getElementById("__nuxt");
+      const apps = [own, ...places(win)].map((place) => field(place, "__vue_app__"));
+      const app = apps.find((app2) => field(app2, "$nuxt"));
+      if (!app && !apps[0]) return "marked";
+      const hydrating = field(app, "$nuxt", "isHydrating");
+      if (typeof hydrating !== "boolean") return { unknown: "a version of Nuxt it does not know" };
+      return { parts: hydrating ? 1 : 0 };
+    }
+  };
+  var routing = /* @__PURE__ */ new WeakSet();
+  var SVELTEKIT = {
+    name: "SvelteKit",
+    // It sets nothing in the page once it is live. But then it starts its
+    // router, the first to listen to both of these.
+    prepare(win) {
+      const listen = win.addEventListener;
+      const needed = /* @__PURE__ */ new Set(["popstate", "hashchange"]);
+      const heard = function(...args) {
+        if (isSvelteKit(win) && needed.delete(args[0]) && needed.size === 0) {
+          routing.add(win);
+          if (win.addEventListener === heard) win.addEventListener = listen;
+        }
+        return listen.apply(this ?? win, args);
+      };
+      win.addEventListener = heard;
+      listen.call(win, "load", () => {
+        if (!isSvelteKit(win) && win.addEventListener === heard) win.addEventListener = listen;
+      });
+    },
+    state(win) {
+      if (!isSvelteKit(win)) return void 0;
+      return routing.has(win) ? { parts: 0 } : "marked";
+    }
+  };
+  var isSvelteKit = (win) => Object.keys(win).some((key) => key.startsWith("__sveltekit_"));
+  var seen = /* @__PURE__ */ new WeakMap();
+  function isSeen(win, island, options) {
+    const known = seen.get(island);
+    if (known !== void 0) return known;
+    seen.set(island, true);
+    const rootMargin = field(options, "rootMargin");
+    const observer = new win.IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) seen.set(island, true);
+        else if (entries.length === island.children.length) seen.set(island, false);
+      },
+      typeof rootMargin === "string" ? { rootMargin } : {}
+    );
+    for (const part of Array.from(island.children)) observer.observe(part);
+    return true;
+  }
+  var islands = (win) => Array.from(win.document.querySelectorAll("astro-island[ssr]")).map((island) => {
+    const when = island.getAttribute("client");
+    let value;
+    try {
+      value = field(JSON.parse(island.getAttribute("opts") ?? ""), "value");
+    } catch {
+    }
+    const why = typeof value === "string" ? `client:${when}="${value}"` : `client:${when}`;
+    if (island.parentElement?.closest("astro-island[ssr]")) return { now: false, late: false, why };
+    if (when === "visible") return { now: isSeen(win, island, value), late: false, why };
+    const now = when === "load" || when === "idle" || when === "only" || when === "media" && win.matchMedia(String(value)).matches;
+    return { now, late: !now, why };
+  });
+  var ASTRO = {
+    name: "Astro",
+    state(win) {
+      if (!win.document.querySelector("astro-island")) return void 0;
+      return { parts: islands(win).filter((island) => island.now).length };
+    },
+    // From the server, one by one, or with the next page of its own router.
+    grows: (win) => Boolean(win["Astro"]),
+    late: (win) => islands(win).flatMap((island) => island.late ? [island.why] : [])
+  };
+  var ANGULAR = {
+    name: "Angular",
+    state(win) {
+      const roots = Array.from(win.document.querySelectorAll("[ng-server-context]"));
+      if (roots.length === 0) return void 0;
+      const dead = roots.filter((root) => root.hasAttribute("ngh") || !("__ngContext__" in root));
+      return dead.length > 0 ? "marked" : { parts: 0 };
+    }
+  };
+  var SOLID = {
+    name: "Solid",
+    state: (win) => win["_$HY"] ? { unknown: "Solid leaves nothing that says so" } : void 0
+  };
+  var FRAMEWORKS = [REACT, NUXT, SVELTEKIT, ASTRO, ANGULAR, SOLID];
+  function trackHydration(target, watch) {
+    const win = target;
+    for (const framework of FRAMEWORKS) framework.prepare?.(win);
+    let waiting;
+    let over = false;
+    let last = "";
+    let still = 0;
+    const said = /* @__PURE__ */ new Set();
+    const once = (what, say) => {
+      if (!said.has(what)) say();
+      said.add(what);
+    };
+    const look = () => {
+      waiting = true;
+      const states = FRAMEWORKS.map((framework) => ({ framework, state: framework.state(win) }));
+      let working = false;
+      const open = [];
+      for (const { framework, state } of states) {
+        if (state === "marked") open.push({ framework, parts: void 0 });
+        else if (state && "unknown" in state) {
+          once(framework.name, () => watch.unknown(framework.name.toLowerCase(), state.unknown));
+        } else if (state && state.parts > 0) {
+          open.push({ framework, parts: state.parts });
+          working ||= state.working === true;
+        }
+      }
+      const now = JSON.stringify(open.map(({ framework, parts }) => [framework.name, parts]));
+      const stuck = now === last && !working && !watch.pending((reason) => reason !== HYDRATION);
+      still = stuck ? still + 1 : 0;
+      last = now;
+      if (still >= STALLED_FRAMES) {
+        for (const { framework, parts } of open) {
+          watch.warn(
+            parts === void 0 ? `${framework.name} has not started in a page its server rendered: its controls may be dead` : `${framework.name} has yet to hydrate ${parts} part${parts === 1 ? "" : "s"} of the page and nothing is left to wait for: controls there may be dead`
+          );
+        }
+        over = true;
+      }
+      waiting = open.length > 0 && !over;
+      if (waiting) {
+        watch.later(look);
+        return;
+      }
+      for (const framework of FRAMEWORKS) {
+        for (const why of framework.late?.(win) ?? []) {
+          once(
+            why,
+            () => watch.warn(
+              `${framework.name} hydrates a part of the page later (${why}): a tap there does nothing until then`
+            )
+          );
+        }
+      }
+      over ||= !FRAMEWORKS.some((framework) => framework.grows?.(win));
+      watch.recheck();
+    };
+    watch.addCheck(() => {
+      if (!waiting && !over && win.document.readyState === "complete") {
+        if (waiting === void 0 || FRAMEWORKS.some((f) => f.grows?.(win) && isOpen(f.state(win)))) {
+          look();
+        }
+      }
+      return waiting ? [HYDRATION] : [];
+    });
+  }
+  var isOpen = (state) => state === "marked" || state !== void 0 && "parts" in state && state.parts > 0;
+
   // src/probe.ts
   function probeGlobal(win) {
     const g = win;
@@ -175,6 +389,10 @@ var __spulIdle = (() => {
         leaving.end();
         this.#leaving.delete(leaving);
       }
+    }
+    /** Says something that is no state of the page's. */
+    say(message) {
+      this.#send(message);
     }
     /** App-declared work. Periodic work is ignored. */
     register(work, periodic) {
@@ -310,6 +528,7 @@ var __spulIdle = (() => {
       if (frames === 0) then();
       else later(() => after(frames - 1, then));
     };
+    const other = (reason) => !reason.startsWith(IMPORT) && reason !== HYDRATION;
     const isBehind = () => {
       const fetched = (timings?.("resource") ?? []).map((one) => ({ file: bare(one.name), at: one.startTime, by: one.initiatorType })).filter((one) => one.by === "script" || one.by === "link" && bundled.has(one.file));
       return [...asked].some((code) => {
@@ -325,8 +544,8 @@ var __spulIdle = (() => {
       let quiet = 0;
       const look = () => {
         if (!asked.has(code)) return;
-        const coming = [...asked].some((other) => !other.there);
-        quiet = coming || tracker.pending((reason) => !reason.startsWith(IMPORT)) ? 0 : quiet + 1;
+        const coming = [...asked].some((one) => !one.there);
+        quiet = coming || tracker.pending(other) ? 0 : quiet + 1;
         if (quiet >= frames) isOver(code);
         else later(look);
       };
@@ -447,7 +666,7 @@ var __spulIdle = (() => {
       ended(url, loaded) {
         const code = [...asked].find((one) => !one.there && one.url === url);
         if (!code) return;
-        if (!loaded) for (const other of asked) other.broken = true;
+        if (!loaded) for (const other2 of asked) other2.broken = true;
         code.there = true;
         const element = elements("script", bare(url));
         if (element.length > 0 && element.every((script) => ran.has(script))) isOver(code);
@@ -580,8 +799,33 @@ var __spulIdle = (() => {
     const reasons = data["spulFrame"];
     return Array.isArray(reasons) && reasons.every((r) => typeof r === "string") ? reasons : void 0;
   }
+  function frameSays(data) {
+    if (typeof data !== "object" || data === null) return void 0;
+    const said = data["spulSays"];
+    if (said?.type === "log" && typeof said.text === "string") {
+      return { type: "log", level: "warn", text: said.text };
+    }
+    return said?.type === "hydration.unknown" && typeof said.framework === "string" ? { type: said.type, framework: said.framework, detail: String(said.detail) } : void 0;
+  }
+  function hearFrames(win, tracker) {
+    win.addEventListener(
+      "message",
+      (e) => {
+        const event = e;
+        const said = frameSays(event?.data);
+        if (!said) return;
+        event?.stopImmediatePropagation?.();
+        tracker.say(said);
+      },
+      { capture: true }
+    );
+  }
   function frameSender(top) {
     return (m) => {
+      if (m.type !== "busy" && m.type !== "idle") {
+        top.postMessage({ spulSays: m }, "*");
+        return;
+      }
       const mark = m.type === "busy" && m.reasons.length === 1 && m.reasons[0] === INPUT;
       top.postMessage(
         mark ? FORWARDED_INPUT : { spulFrame: m.type === "busy" ? m.reasons : [] },
@@ -736,6 +980,17 @@ var __spulIdle = (() => {
         return running ? ["animation"] : [];
       });
     }
+    if (typeof target.document?.getElementById === "function") {
+      trackHydration(target, {
+        pending: (which) => tracker.pending(which),
+        addCheck: (check) => tracker.addCheck(check),
+        recheck: () => tracker.recheck(),
+        later,
+        warn: (text) => tracker.say({ type: "log", level: "warn", text }),
+        unknown: (framework, detail) => tracker.say({ type: "hydration.unknown", framework, detail })
+      });
+    }
+    if (!isChild) hearFrames(win, tracker);
     const code = trackCode(win, tracker, later, load);
     installInputs(win, tracker, isChild, later, setTimeout);
     return code;
@@ -947,7 +1202,9 @@ var __spulIdle = (() => {
     const watchWheel = () => {
       if (!wheel) return;
       const waits = wheel.boxes.length > 0 && !cancelled(wheel.event);
-      const moved = wheel.boxes.some(([b, top, left]) => b.scrollTop !== top || b.scrollLeft !== left);
+      const moved = wheel.boxes.some(
+        ([b, top, left]) => b.scrollTop !== top || b.scrollLeft !== left
+      );
       if (moved || ++wheel.frames >= (waits ? WHEEL_SCROLL_FRAMES : WHEEL_FRAMES)) {
         wheel.end();
         wheel = void 0;
@@ -958,7 +1215,11 @@ var __spulIdle = (() => {
     win.addEventListener(
       "wheel",
       (event) => {
-        const boxes = scrollableBy(win, event).map((b) => [b, b.scrollTop, b.scrollLeft]);
+        const boxes = scrollableBy(win, event).map((b) => [
+          b,
+          b.scrollTop,
+          b.scrollLeft
+        ]);
         if (wheel) {
           Object.assign(wheel, { frames: 0, event, boxes });
           return;

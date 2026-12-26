@@ -265,6 +265,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # Its tests render pages with React.
+      - run: npm ci
       - name: "Stage 0: build spul with cargo"
         run: cargo build --release -p spul
       - name: "Stage 1: spul tests spul-act in real Chrome"
