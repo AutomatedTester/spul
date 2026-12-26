@@ -36,6 +36,8 @@ struct Seen {
     reasons: Vec<String>,
     /// The latest version of its tree.
     version: u64,
+    /// When its next soon timer falls due.
+    soon_due_ms: Option<f64>,
 }
 
 impl<'a> Front<'a> {
@@ -57,10 +59,20 @@ impl<'a> Front<'a> {
     fn note(&self, message: &ProbeMessage) {
         let mut seen = self.seen.lock().expect("seen lock");
         match message {
-            ProbeMessage::Busy { reasons, .. } => seen.reasons.clone_from(reasons),
-            ProbeMessage::Idle { version, .. } => {
+            ProbeMessage::Busy {
+                reasons,
+                soon_due_ms,
+            } => {
+                seen.reasons.clone_from(reasons);
+                seen.soon_due_ms = *soon_due_ms;
+            }
+            ProbeMessage::Idle {
+                version,
+                soon_due_ms,
+            } => {
                 seen.reasons.clear();
                 seen.version = *version;
+                seen.soon_due_ms = *soon_due_ms;
             }
             ProbeMessage::Version { version } => seen.version = *version,
             ProbeMessage::TreeDiff { diff } => seen.version = diff.to_version,
@@ -116,9 +128,9 @@ impl<'a> Front<'a> {
     }
 
     /// Ends once all the page waits for is answers that wait for the clock
-    /// (or that a declared poll waits for), and never otherwise. Gives its
-    /// tree's version, or why Spul lost the services.
-    async fn waits(&self) -> ToolResult<u64> {
+    /// (or that a declared poll waits for), and never otherwise. Gives the
+    /// idle that stands for, or why Spul lost the services.
+    async fn waits(&self) -> ToolResult<ProbeMessage> {
         let gate = self.slice.gate();
         let mut changes = gate.changes();
         loop {
@@ -138,7 +150,11 @@ impl<'a> Front<'a> {
                 }
                 let settled = !matches!(self.slice.standing(), Standing::Busy(_));
                 if settled && self.at_services(Vec::new()) {
-                    return Ok(self.seen.lock().expect("seen lock").version);
+                    let seen = self.seen.lock().expect("seen lock");
+                    return Ok(ProbeMessage::Idle {
+                        version: seen.version,
+                        soon_due_ms: seen.soon_due_ms,
+                    });
                 }
             }
             tokio::select! {
@@ -153,11 +169,14 @@ impl<'a> Front<'a> {
 
 /// The method and URL of a busy reason that is a request waiting for its
 /// response (`probe/web/src/idle.ts`), in the page or in a frame. The URL
-/// is as the page wrote it, and a long one of an image is cut, with `…`.
+/// is as the page wrote it, and a long one of an image or a frame is cut,
+/// with `…`.
 fn request(reason: &str) -> Option<(&str, &str)> {
     let reason = reason.trim_start_matches("frame ");
-    if let Some(url) = reason.strip_prefix("image ") {
-        return Some(("GET", url));
+    for its in ["image ", "iframe "] {
+        if let Some(url) = reason.strip_prefix(its) {
+            return Some(("GET", url));
+        }
     }
     let asked = reason.strip_prefix("fetch ");
     asked
@@ -238,7 +257,7 @@ impl BrowserSession for Front<'_> {
                 self.note(&message);
                 Ok((document, message))
             }
-            version = self.waits() => Ok((None, ProbeMessage::Idle { version: version?, soon_due_ms: None })),
+            idle = self.waits() => Ok((None, idle?)),
         }
     }
     async fn show(&self) -> ToolResult<bool> {
@@ -295,6 +314,7 @@ mod tests {
             "fetch GET ../slow?n=1",
             "frame image http://shop/a/slow?n=1",
             "image http://shop/a/sl…",
+            "iframe http://shop/a/slow?n=1",
         ] {
             assert!(is_for(reason, "GET", slow), "{reason}");
         }

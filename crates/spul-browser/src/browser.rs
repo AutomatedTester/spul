@@ -1694,12 +1694,12 @@ impl Driving<'_> {
             tokio::select! {
                 biased;
                 event = probe.recv() => break event,
-                url = navigations.stayed(self.context) => {
-                    let ended = ProbeCommand::NavigationEnded { url };
+                stayed = navigations.stayed(self.context) => {
+                    let ended = ProbeCommand::NavigationEnded { url: stayed.url };
                     // A page with no probe is not waiting for it either.
                     self.bidi.send_and_forget(
                         "script.callFunction",
-                        probe_call_params(self.context, &json!(ended)),
+                        probe_call_params(&stayed.context, &json!(ended)),
                     );
                 }
                 event = realms.recv() => match event {

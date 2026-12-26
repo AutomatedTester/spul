@@ -9,6 +9,7 @@ import {
   FRAME_MS,
   installClockOn,
   seededRandom,
+  type ClockConfig,
   type ClockMessage,
   type ClockWindow,
 } from "../src/clock.ts";
@@ -63,7 +64,7 @@ function fakeWindow() {
   return { win, errors, escaped, realFrames };
 }
 
-function installed(config = { now_ms: START, seed: 0 }) {
+function installed(config: ClockConfig = { now_ms: START, seed: 0 }) {
   const w = fakeWindow();
   const sent: ClockMessage[] = [];
   const clock = installClockOn(w.win, (m) => sent.push(m), config, (cb) => void setImmediate(cb));
@@ -222,6 +223,151 @@ test("requestIdleCallback runs now, with a deadline", async () => {
   await ticks();
   assert.equal(deadline?.didTimeout, false);
   assert.ok((deadline?.timeRemaining() ?? 0) > 0);
+});
+
+const SOON = { now_ms: START, seed: 0, soon_ms: 50 };
+
+test("a timer due at most soon_ms after it was set is soon, until it runs or is cleared", async () => {
+  const { win, clock } = installed(SOON);
+  assert.equal(clock.soonDue(), undefined);
+  const id = win.setTimeout(() => {}, 5);
+  win.setTimeout(() => {}, 50);
+  win.setTimeout(() => {}, 51);
+  assert.equal(clock.soonDue(), START + 5);
+  win.clearTimeout(id);
+  assert.equal(clock.soonDue(), START + 50);
+  await clock.advance(START + 50);
+  // The one due at 51 did not become soon as the clock came near it.
+  assert.equal(clock.soonDue(), undefined);
+  assert.equal(clock.state().next_due_ms, START + 51);
+});
+
+test("a timer due now and an interval are not soon", () => {
+  const { win, clock } = installed(SOON);
+  win.setTimeout(() => {}, 0);
+  win.setInterval(() => {}, 5);
+  assert.equal(clock.soonDue(), undefined);
+});
+
+test("without soon_ms, or with 0, no timer is soon", () => {
+  for (const soon_ms of [undefined, 0]) {
+    const { win, clock } = installed(soon_ms === undefined ? undefined : { ...SOON, soon_ms });
+    win.setTimeout(() => {}, 1);
+    win.requestAnimationFrame(() => {});
+    assert.equal(clock.soonDue(), undefined);
+  }
+});
+
+test("a chain of timers ends a second after its first was set, also through promises", async () => {
+  const { win, clock } = installed(SOON);
+  const ran: number[] = [];
+  const step = async () => {
+    await new Promise<void>((resolve) => void win.setTimeout(resolve, 20));
+    ran.push(clock.now - START);
+    void step();
+  };
+  void step();
+  for (let due; (due = clock.soonDue()) !== undefined; ) await clock.advance(due);
+  assert.deepEqual([ran.length, ran[0], ran.at(-1)], [50, 20, 1000]);
+  // It goes on when the clock moves, and is still the same chain.
+  await clock.advance(START + 1020);
+  assert.equal(clock.soonDue(), undefined);
+  // One set outside any timer begins a chain of its own.
+  win.setTimeout(() => {}, 50);
+  assert.equal(clock.soonDue(), START + 1070);
+});
+
+test("each timer in a chain must itself fall due soon after it was set", async () => {
+  const { win, clock } = installed(SOON);
+  win.setTimeout(() => {
+    win.setTimeout(() => {}, 51);
+    win.setTimeout(() => {}, 50);
+  }, 40);
+  await clock.advance(START + 40);
+  assert.equal(clock.soonDue(), START + 90);
+  await clock.advance(START + 90);
+  assert.equal(clock.soonDue(), undefined);
+});
+
+test("what a timer that was not soon sets begins a chain of its own", async () => {
+  const { win, clock } = installed(SOON);
+  win.setTimeout(() => void win.setTimeout(() => {}, 5), 2000);
+  await clock.advance(START + 2000);
+  assert.equal(clock.soonDue(), START + 2005);
+});
+
+test("what an answer sets joins the chain its request was sent in, or none", async () => {
+  const { win, clock } = installed(SOON);
+  const answers: Array<() => void> = [clock.carry()];
+  win.setTimeout(() => answers.push(clock.carry()), 40);
+  await clock.advance(START + 40);
+  await clock.advance(START + 1030);
+  const [asked, chained] = answers;
+  // Two answers come one after the other, before the clock's own task.
+  chained!();
+  win.setTimeout(() => {}, 20);
+  assert.equal(clock.soonDue(), undefined);
+  asked!();
+  win.setTimeout(() => {}, 30);
+  assert.equal(clock.soonDue(), START + 1060);
+});
+
+test("frames that a timer's callback asks for end soon_ms after the first of them", async () => {
+  const { win, clock } = installed(SOON);
+  let frames = 0;
+  const loop = () => {
+    frames++;
+    win.requestAnimationFrame(loop);
+  };
+  win.setTimeout(() => void win.requestAnimationFrame(loop), 40);
+  for (let due; (due = clock.soonDue()) !== undefined; ) await clock.advance(due);
+  // Asked for at 40, and due from 50 to 83; the next is at 100.
+  assert.equal(frames, 3);
+});
+
+test("a frame that a timer asks for is no chain with frames before the timer, but ends with the timers", async () => {
+  const { win, clock } = installed(SOON);
+  const drawn: number[] = [];
+  const step = () => {
+    drawn.push(Math.round(clock.now - START));
+    win.setTimeout(() => void win.requestAnimationFrame(step), 45);
+  };
+  win.requestAnimationFrame(step);
+  for (let due; (due = clock.soonDue()) !== undefined; ) await clock.advance(due);
+  assert.deepEqual([drawn[0], drawn[1], drawn.length, drawn.at(-1)], [17, 67, 20, 967]);
+});
+
+test("an animation that never ends is soon for soon_ms, and a frame asked for later is again", async () => {
+  const { win, clock } = installed(SOON);
+  let frames = 0;
+  const loop = () => {
+    frames++;
+    win.requestAnimationFrame(loop);
+  };
+  win.requestAnimationFrame(loop);
+  for (let due; (due = clock.soonDue()) !== undefined; ) await clock.advance(due);
+  assert.equal(frames, 3);
+  // The loop waits on the same frame, but this one was asked for just now.
+  let drawn = false;
+  const id = win.requestAnimationFrame(() => (drawn = true));
+  assert.equal(clock.soonDue(), START + 4 * FRAME_MS);
+  win.cancelAnimationFrame(id);
+  assert.equal(clock.soonDue(), undefined);
+  win.requestAnimationFrame(() => (drawn = true));
+  await clock.advance(clock.soonDue()!);
+  assert.equal(drawn, true);
+  assert.equal(clock.soonDue(), undefined);
+});
+
+test("what an interval's callbacks set is one chain with the interval", async () => {
+  const { win, clock } = installed(SOON);
+  // One of its timers is always waiting: without an end each wait would
+  // follow them for as long as it may.
+  win.setInterval(() => void win.setTimeout(() => {}, 45), 40);
+  await clock.advance(START + 40);
+  assert.equal(clock.soonDue(), START + 85);
+  await clock.advance(START + 1000);
+  assert.equal(clock.soonDue(), undefined);
 });
 
 test("moving the clock backwards is a tool error", async () => {
@@ -545,6 +691,67 @@ for (const clockFirst of [true, false]) {
     assert.deepEqual(clockMarks, []);
   });
 }
+
+/** A page on a clock with soon timers, whose reports are kept. */
+function soonPage() {
+  const w = installed(SOON);
+  const sent: IdleMessage[] = [];
+  const tracker = new IdleTracker((m) => sent.push(m), () => 1, (cb) => void setImmediate(cb));
+  installIdle(w.win as never, tracker);
+  return { ...w, sent, tracker };
+}
+
+test("idle and busy say when the next soon timer is due, and say so again when it changes", async () => {
+  const p = soonPage();
+  await ticks();
+  p.sent.length = 0;
+  p.win.setTimeout(() => {}, 30);
+  await ticks();
+  const id = p.win.setTimeout(() => {}, 10);
+  await ticks();
+  // Due after the next one, and too far out: nothing new to say.
+  p.win.setTimeout(() => {}, 40);
+  p.win.setTimeout(() => {}, 300);
+  await ticks();
+  const end = p.tracker.begin("fetch GET /a");
+  await ticks();
+  p.win.clearTimeout(id);
+  await ticks();
+  end();
+  await ticks();
+  assert.deepEqual(p.sent, [
+    { type: "idle", version: 1, soon_due_ms: START + 30 },
+    { type: "idle", version: 1, soon_due_ms: START + 10 },
+    { type: "busy", reasons: ["fetch GET /a"], soon_due_ms: START + 10 },
+    { type: "busy", reasons: ["fetch GET /a"], soon_due_ms: START + 30 },
+    { type: "idle", version: 1, soon_due_ms: START + 30 },
+  ]);
+  await p.clock.advance(START + 40);
+  await ticks();
+  assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a mark never says when a soon timer is due, and is not repeated for one", async () => {
+  const p = soonPage();
+  await ticks();
+  p.sent.length = 0;
+  p.win.setTimeout(() => {}, 30);
+  p.tracker.input();
+  await p.clock.advance(START + 1);
+  const loaded = p.tracker.loading();
+  await ticks();
+  p.win.setTimeout(() => {}, 10);
+  await ticks();
+  const marks = p.sent.filter((m) => m.type === "busy");
+  assert.deepEqual(marks.filter((m) => m.reasons.join() !== "timer"), [
+    { type: "busy", reasons: ["input"] },
+    { type: "busy", reasons: ["clock"] },
+    { type: "busy", reasons: ["load"] },
+  ]);
+  loaded();
+  await ticks();
+  assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1, soon_due_ms: START + 11 });
+});
 
 test("with the clock first, the idle probe still looks again on real frames", async (t) => {
   const w = fakeWindow();
