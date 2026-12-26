@@ -64,6 +64,10 @@ mod outside;
 
 pub use outside::{connection_url, Outside};
 
+/// How long a service may go on with a request that the page gave up on, if
+/// it does not settle: it may be one that never ends.
+const GIVEN_UP_GRACE: Duration = Duration::from_secs(1);
+
 /// The largest request or response body the gate carries, in bytes.
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
 
@@ -643,9 +647,19 @@ impl ServiceGate {
 
     /// Passes a page's request to its service, and gives its answer. The
     /// call is open from when this is first polled. Its steps are not told:
-    /// the browser reports its own requests. Dropped before it ends, it
-    /// closes the service's connection, as a browser that gives up does.
-    pub async fn ask(&self, request: PageRequest) -> Result<Answer, SendError> {
+    /// the browser reports its own requests.
+    ///
+    /// Nothing comes back when the page gives up on it, as `given_up` says.
+    /// Its service hears it all the same: outside Spul it would be on its way
+    /// by then, and the order in which the page's requests go is Spul's. So
+    /// the service's connection closes only once it has done what it does at
+    /// once, and not in the middle of that in one run and before it in the
+    /// next. A poll's closes there and then.
+    pub async fn ask(
+        &self,
+        request: PageRequest,
+        given_up: oneshot::Receiver<()>,
+    ) -> Option<Result<Answer, SendError>> {
         let (method, path) = (&request.method, &request.path);
         let traced = request.headers.get("traceparent");
         let (trace_id, span_id) = traced.and_then(trace_and_span).unzip();
@@ -678,7 +692,8 @@ impl ServiceGate {
             body: request.body,
         };
         // A poll's place among the rest says nothing.
-        if !call.base.periodic {
+        let periodic = call.base.periodic;
+        if !periodic {
             let _turn = self.shared.turn.lock().await;
             self.shared.sink.asking().await;
             if let Some(open) = self.shared.lock().open.get_mut(&call.id) {
@@ -686,7 +701,18 @@ impl ServiceGate {
             }
             self.shared.notify();
         }
-        self.ended(call, asked, request.taped_as).await
+        let let_go = async {
+            let _ = given_up.await;
+            if !periodic {
+                let settled = self.shared.sink.asking();
+                let _ = tokio::time::timeout(GIVEN_UP_GRACE, settled).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            answer = self.ended(call, asked, request.taped_as) => Some(answer),
+            () = let_go => None,
+        }
     }
 
     /// The calls not answered yet, in the order they came, and then the

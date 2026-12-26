@@ -56,7 +56,7 @@ use spul_protocol::{
 };
 use tokio::{
     sync::{mpsc, oneshot, Notify},
-    task::{AbortHandle, JoinHandle, JoinSet},
+    task::{JoinHandle, JoinSet},
 };
 
 use crate::{
@@ -1481,9 +1481,10 @@ struct Task {
     /// The slice the page is in front of.
     services: Option<Arc<ServiceGate>>,
     answers: mpsc::UnboundedSender<Answered>,
-    /// The requests at their services now, and each one's handle.
+    /// The requests at their services now, and how each hears that the
+    /// page gave up on it.
     asking: JoinSet<()>,
-    asked: HashMap<(String, u64), AbortHandle>,
+    asked: HashMap<(String, u64), oneshot::Sender<()>>,
     /// Those of them that are for a document, whose answer is not held.
     documents: HashSet<(String, u64)>,
     state: Arc<Mutex<State>>,
@@ -1946,6 +1947,8 @@ impl Task {
         key: (String, u64),
         index: usize,
     ) {
+        let (give_up, given_up) = oneshot::channel();
+        self.asked.insert(key.clone(), give_up);
         let kind = asked.headers.get("content-type");
         let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
         let body = self.request_body(request, &asked.method, kind);
@@ -1965,19 +1968,15 @@ impl Task {
                 return;
             }
         }
-        let (answers, of) = (self.answers.clone(), key.clone());
+        let answers = self.answers.clone();
         let mut asking = Box::pin(async move {
-            let answer = services.ask(asked).await;
-            let _ = answers.send(Answered {
-                key: of,
-                answer,
-                index,
-            });
+            if let Some(answer) = services.ask(asked, given_up).await {
+                let _ = answers.send(Answered { key, answer, index });
+            }
         });
         // Begun here, so services are asked in the order the page asked.
         if asking.as_mut().now_or_never().is_none() {
-            let handle = self.asking.spawn(asking);
-            self.asked.insert(key, handle);
+            self.asking.spawn(asking);
         }
     }
 
@@ -2028,7 +2027,10 @@ impl Task {
     /// A service has answered: the page is given the answer in its turn, a
     /// document's own at once.
     async fn answered(&mut self, Answered { key, answer, index }: Answered) {
-        self.asked.remove(&key);
+        if self.asked.remove(&key).is_none() {
+            // The page gave up on it.
+            return;
+        }
         if let Err(SendError::Spul(e)) = &answer {
             // One the gate or this task reports is told once.
             lock(&self.state).handled[index].verdict = Verdict::ToolError(e.clone());
@@ -2048,11 +2050,11 @@ impl Task {
         self.release().await;
     }
 
-    /// The browser gave up on a request: so does its service's caller.
+    /// The browser gave up on a request: see [`ServiceGate::ask`].
     fn give_up(&mut self, key: &(String, u64)) {
         self.documents.remove(key);
-        if let Some(asking) = self.asked.remove(key) {
-            asking.abort();
+        if let Some(give_up) = self.asked.remove(key) {
+            let _ = give_up.send(());
         }
     }
 
