@@ -74,6 +74,8 @@ interface Timer {
   callback: (...args: unknown[]) => unknown;
   args: unknown[];
   ref: boolean;
+  /** Runs when the clock passes it, but is neither reported nor work. */
+  quiet: boolean;
   /** Waiting for `clock.advance` (in `pending`), queued to run now, or done. */
   state: "pending" | "queued" | "done";
   /** While queued: the runtime's immediate that runs it, and its work's end. */
@@ -98,9 +100,19 @@ const FIRST_ID = 2 ** 40;
 export class VirtualTimer {
   #clock: VirtualClock;
   #timer: Timer;
+  /**
+   * When a timeout or an interval was started, as Node.js's own say. Nothing
+   * here reads it, since timers due now run together. Next.js looks for it,
+   * and sets it, to be sure that they do.
+   */
+  declare _idleStart?: number;
   constructor(clock: VirtualClock, timer: Timer) {
     this.#clock = clock;
     this.#timer = timer;
+    if (timer.kind !== "setImmediate") this.#start();
+  }
+  #start(): void {
+    this._idleStart = Math.trunc(this.#clock.now - this.#clock.start);
   }
   ref(): this {
     this.#clock.setRef(this.#timer, true);
@@ -114,6 +126,7 @@ export class VirtualTimer {
     return this.#timer.ref;
   }
   refresh(): this {
+    this.#start();
     this.#clock.refresh(this.#timer);
     return this;
   }
@@ -196,6 +209,13 @@ export class VirtualClock {
   setImmediate = (callback: unknown, ...args: unknown[]): VirtualTimer =>
     this.#add("setImmediate", callback, 0, args);
 
+  /**
+   * A timer that runs once the clock has reached it, but that the daemon
+   * hears nothing of: it is no reason to stop the clock, and no work.
+   */
+  quiet = (kind: "setTimeout" | "setInterval", callback: () => void, ms: number): VirtualTimer =>
+    this.#add(kind, callback, clampDelay(ms, kind === "setInterval" ? 1 : 0), [], true);
+
   /** `clearTimeout` and `clearInterval`, for virtual timers or the runtime's own. */
   clear = (handle: unknown): void => {
     const timer = this.#find(handle);
@@ -210,14 +230,15 @@ export class VirtualClock {
     else if (handle != null) this.#natives.clearImmediate(handle as NodeJS.Immediate);
   };
 
-  /** When the earliest timer that is not due yet falls due, or `null`. */
+  /** When the earliest timer that is not due yet falls due, or `null`; quiet ones apart. */
   nextDue(): number | null {
-    return this.#pending[0]?.due ?? null;
+    return this.#pending.find((t) => !t.quiet)?.due ?? null;
   }
 
   /** The clock's state, counting `fired` timers. */
   state(fired = 0): ClockState {
-    return { now_ms: this.now, fired, pending: this.#pending.length + this.#queued, next_due_ms: this.nextDue() };
+    const waiting = this.#pending.reduce((n, t) => (t.quiet ? n : n + 1), 0);
+    return { now_ms: this.now, fired, pending: waiting + this.#queued, next_due_ms: this.nextDue() };
   }
 
   /**
@@ -237,7 +258,7 @@ export class VirtualClock {
       const held = timer.ref;
       this.#remove(timer, false);
       if (timer.due > this.#now) this.#now = timer.due;
-      fired++;
+      if (!timer.quiet) fired++;
       this.#run(timer);
       if (held) this.#countRef(-1);
       this.#hooks.changed();
@@ -293,7 +314,7 @@ export class VirtualClock {
     return undefined;
   }
 
-  #add(kind: Kind, callback: unknown, delay: number, args: unknown[]): VirtualTimer {
+  #add(kind: Kind, callback: unknown, delay: number, args: unknown[], quiet = false): VirtualTimer {
     if (typeof callback !== "function") {
       throw new TypeError(`The "callback" argument must be of type function. Received ${typeof callback}`);
     }
@@ -305,6 +326,7 @@ export class VirtualClock {
       callback: callback as Timer["callback"],
       args,
       ref: true,
+      quiet,
       state: "done",
     } as Timer;
     timer.handle = new VirtualTimer(this, timer);
@@ -348,11 +370,13 @@ export class VirtualClock {
   /** A timer due now runs as an ordinary task, and is work until it has. */
   #queue(timer: Timer): void {
     timer.state = "queued";
-    this.#queued++;
-    timer.end = this.#hooks.due(`${timer.kind}#${timer.id}`);
+    if (!timer.quiet) {
+      this.#queued++;
+      timer.end = this.#hooks.due(`${timer.kind}#${timer.id}`);
+    }
     timer.immediate = this.#natives.setImmediate(() => {
       if (timer.state !== "queued") return;
-      this.#queued--;
+      if (!timer.quiet) this.#queued--;
       const end = timer.end;
       timer.immediate = undefined;
       timer.end = undefined;
@@ -385,7 +409,7 @@ export class VirtualClock {
       this.#hooks.changed();
     }
     if (timer.state === "queued") {
-      this.#queued--;
+      if (!timer.quiet) this.#queued--;
       if (timer.immediate) this.#natives.clearImmediate(timer.immediate);
       timer.immediate = undefined;
       timer.end?.();
@@ -482,8 +506,13 @@ export function virtualDate(RealDate: DateConstructor, now: () => number): DateC
     return Reflect.construct(RealDate, args.length ? args : [now()], new.target);
   }
   Object.setPrototypeOf(VirtualDate, RealDate);
+  // Its own properties too, and not only by inheritance: Next.js copies them
+  // to a Date of its own.
+  const own = Object.getOwnPropertyDescriptors(RealDate) as PropertyDescriptorMap;
+  own.now = { ...own.now, value: { now: () => now() }.now };
+  delete own.prototype;
+  Object.defineProperties(VirtualDate, own);
   VirtualDate.prototype = RealDate.prototype;
-  VirtualDate.now = () => now();
   return VirtualDate as unknown as DateConstructor;
 }
 

@@ -25,7 +25,7 @@ use spul_protocol::services::{unbuilt, BuiltBy, Database};
 use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::sync::{watch, RwLock};
 
-use crate::postgres::{sql_files, unreadable, Postgres, Template};
+use crate::postgres::{sql_files, unreadable, DatabaseClock, Postgres, Template};
 use crate::run::{is_withheld, Process};
 
 /// How long a project's command has to build its databases.
@@ -119,6 +119,12 @@ impl Recipe {
             .collect()
     }
 
+    /// The databases it makes on the server: `name`, and those beside it.
+    fn databases(&self, name: &str) -> BTreeSet<String> {
+        let others = self.also.values().map(|other| beside(name, other));
+        others.chain([name.to_owned()]).collect()
+    }
+
     async fn build(
         &self,
         name: &str,
@@ -185,6 +191,15 @@ struct Built {
     /// The hash of the migrations it was built from.
     from: [u8; 32],
     template: Arc<Template>,
+}
+
+impl Postgres {
+    /// The clock of the databases that `recipes` built here. They keep real
+    /// time until it is first set.
+    pub fn clock(&self, recipes: &BTreeMap<String, Recipe>) -> DatabaseClock {
+        let databases = recipes.iter().flat_map(|(name, r)| r.databases(name));
+        DatabaseClock::new(self, databases)
+    }
 }
 
 impl Databases {
@@ -278,7 +293,16 @@ impl Databases {
     async fn build(&self, databases: &BTreeMap<String, Recipe>) -> ToolResult<Postgres> {
         let postgres = Postgres::start().await?;
         for (name, recipe) in databases {
-            if let Err(e) = recipe.build(name, &postgres, &self.led, &self.shuts).await {
+            let built = async {
+                recipe
+                    .build(name, &postgres, &self.led, &self.shuts)
+                    .await?;
+                for database in recipe.databases(name) {
+                    postgres.follow_the_clock(&database).await?;
+                }
+                Ok(())
+            };
+            if let Err(e) = built.await {
                 let _ = postgres.stop().await;
                 return Err(e);
             }

@@ -1,5 +1,6 @@
 //! Locator resolution: by role, name and the element a node sits inside.
-//! Ambiguity is an error that names every candidate, never a coin toss.
+//! Ambiguity is an error that names every candidate, never a coin toss. The
+//! one visible match among hidden ones is not ambiguous.
 
 mod common;
 
@@ -252,6 +253,103 @@ fn identical_twins_fall_back_to_a_handle() {
             Candidate {
                 node: "n2".into(),
                 locator: handle("n2"),
+            },
+        ]))
+    );
+}
+
+/// A page with a basket link in its header, and the same link in an
+/// off-page menu and in a closed drawer.
+fn shop(visible: &[&str]) -> Node {
+    let basket = |id: &str| {
+        let mut link = leaf(id, "link", "Basket");
+        if !visible.contains(&id) {
+            link.states = vec!["hidden".into(), "focusable".into()];
+        }
+        link
+    };
+    node(
+        "n0",
+        "document",
+        "",
+        vec![
+            node("n1", "navigation", "Menu", vec![basket("menu")]),
+            node("n2", "banner", "", vec![basket("header")]),
+            node("n3", "dialog", "Drawer", vec![basket("drawer")]),
+        ],
+    )
+}
+
+#[test]
+fn the_only_visible_match_is_chosen_over_hidden_ones() {
+    let basket = by("link", "Basket");
+    assert_eq!(resolve(&shop(&["menu"]), &basket), Ok(one("menu")));
+    assert_eq!(resolve(&shop(&["header"]), &basket), Ok(one("header")));
+    assert_eq!(
+        resolve(&shop(&["drawer"]), &role("link")),
+        Ok(one("drawer"))
+    );
+}
+
+#[test]
+fn a_hidden_match_is_found_when_nothing_visible_matches() {
+    let tree = shop(&["header"]);
+    let in_menu = inside(by("link", "Basket"), by("navigation", "Menu"));
+    assert_eq!(resolve(&tree, &in_menu), Ok(one("menu")));
+    assert_eq!(resolve(&tree, &handle("menu")), Ok(one("menu")));
+}
+
+#[test]
+fn several_hidden_matches_and_none_visible_are_ambiguous() {
+    let Ok(Resolution::Ambiguous(c)) = resolve(&shop(&[]), &by("link", "Basket")) else {
+        panic!("expected ambiguity");
+    };
+    assert_eq!(c.len(), 3);
+}
+
+#[test]
+fn several_visible_matches_are_ambiguous_and_every_match_is_a_candidate() {
+    let tree = shop(&["menu", "header"]);
+    let Ok(Resolution::Ambiguous(c)) = resolve(&tree, &by("link", "Basket")) else {
+        panic!("expected ambiguity");
+    };
+    let nodes: Vec<_> = c.iter().map(|c| c.node.as_str()).collect();
+    assert_eq!(nodes, ["menu", "header", "drawer"]);
+    for c in c {
+        assert_eq!(resolve(&tree, &c.locator), Ok(one(&c.node)));
+    }
+}
+
+#[test]
+fn a_hidden_candidates_locator_does_not_pick_its_visible_twin() {
+    // Role and name pick the visible "Save" alone, so they cannot stand for
+    // the hidden one.
+    let mut hidden = leaf("n1", "button", "Save");
+    hidden.states = vec!["hidden".into()];
+    let tree = node(
+        "n0",
+        "document",
+        "",
+        vec![
+            hidden,
+            leaf("n2", "button", "Save"),
+            leaf("n3", "button", "Cancel"),
+        ],
+    );
+    assert_eq!(
+        resolve(&tree, &role("button")),
+        Ok(Resolution::Ambiguous(vec![
+            Candidate {
+                node: "n1".into(),
+                locator: handle("n1"),
+            },
+            Candidate {
+                node: "n2".into(),
+                locator: by("button", "Save"),
+            },
+            Candidate {
+                node: "n3".into(),
+                locator: by("button", "Cancel"),
             },
         ]))
     );

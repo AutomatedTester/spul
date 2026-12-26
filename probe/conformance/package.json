@@ -8,7 +8,7 @@
   "scripts": {
     "build": "exit 0",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-timeout=180000 \"test/**/*.test.ts\""
+    "test": "node --test --test-timeout=400000 \"test/**/*.test.ts\""
   },
   "devDependencies": {
     "@spul/probe-node": "0.1.0",

@@ -52,7 +52,9 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
     bidi::{BidiClient, BidiError, BidiEvent},
-    browser::{internal, start_bidi_server, BidiServer, BrowserGuard, LaunchOptions},
+    browser::{
+        internal, start_bidi_server, BidiServer, BrowserGuard, LaunchOptions, SESSION_START,
+    },
     classic::{json_response, session_id, Body, Classic},
     record::{self, Recorder},
 };
@@ -71,8 +73,6 @@ const CHANGES_SCREEN: [&str; 4] = [
     "input.performActions",
 ];
 
-/// How long the browser may take to start a session.
-const SESSION_START: Duration = Duration::from_secs(60);
 /// How long a frame may take; an open dialog can stall a screenshot.
 const FRAME: Duration = Duration::from_secs(5);
 /// How long ending an abandoned session may take before the browser is killed.

@@ -160,6 +160,43 @@ server, or writes the time. A row that a migration or a command inserts may
 still take its time or random id from the real clock, and then has the same
 value in every session given that copy.
 
+#### The database's clock
+
+An app also reads the time in SQL: a column that defaults to `now()`, or a
+job queue that takes the jobs due by `now()`. In a session whose clock is
+virtual, `now()`, `transaction_timestamp()`, `statement_timestamp()` and
+`clock_timestamp()` give the session's time in every database Spul made,
+with no change to the app or its libraries:
+
+- On its own server, Spul replaces those four functions in the templates that
+  databases are made from, `template0` too. This needs Postgres 13 or later.
+  The new ones have the same names, in `pg_catalog`, and read a table there
+  with one row, `pg_catalog.spul_clock`, which every role may read, and which
+  is unlogged, so that a publication of all tables does not stop Spul setting
+  the time. While it is empty they give the real time, by calling Postgres's
+  own functions, which keep other names. A migration, a dump (the table's
+  grant is recorded as one Postgres came with) and a framework that lists an
+  app's tables see nothing new.
+- The table is empty while databases are built, and in a session with no
+  virtual clock.
+- The time is set before a session's services start, after a reset, and at
+  each stop of the clock on its way to a new time, before any timer due then
+  fires. A timer never finds the database behind it.
+- The default of a column or of a domain that is `CURRENT_TIMESTAMP` or
+  another of SQL's keywords for the time, which are no functions, is rewritten
+  to a function's call once the databases are built.
+
+These still read the real clock: the keywords in a query, in a function's
+body, in the default of a function's parameter, or in the default of a table
+made after the services started; the constants `'now'` and `'today'`; and
+`age()` of one time. Postgres itself always runs on real time, so its
+timeouts, locks and vacuum work as ever. A database that Spul did not make is
+left alone.
+
+The time a queue reads is only half of what it needs. A worker that looks for
+jobs over and over goes on doing so on real time, and the probe says which
+job is queued and which runs ([`probe.md`](probe.md)).
+
 ### What Spul sets in a service
 
 Spul starts each service in the slice with its `env` and these variables,
@@ -393,7 +430,7 @@ The call answers once the whole slice has settled (`HttpSendResult`):
   or left out behind a handle when it is binary or too large;
 - `pending`: the slice settled before the service answered, because it
   waits on the virtual clock. The response is recorded on the network
-  stream when it comes, after `clock.advance`;
+  stream when it comes, once the clock has moved;
 - `failed`: the connection was refused or reset, which is the service's
   failure.
 

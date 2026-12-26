@@ -103,20 +103,29 @@
       "additionalProperties": false
     },
     "FixtureResponse": {
-      "description": "At most one of body (text), json (any JSON value, sent as application/json unless headers say otherwise) and file (a path relative to the directory of spul.toml, which the build graph hashes as an input). None means an empty body.",
+      "description": "At most one of body (text), json (any JSON value, sent as application/json unless headers say otherwise), file (a path relative to the directory of spul.toml, which the build graph hashes as an input) and dir (a directory, so relative and hashed too, served as a static host serves it). None means an empty body. With dir, base is the path the directory is served under and fallback the file in it that answers a page load of a path that names no file, unless except matches the path; a fixture with dir does not match a request it has no file for, and status cannot be given. See spec/world.md.",
       "type": "object",
       "properties": {
         "status": { "$ref": "#/$defs/Status", "description": "Defaults to 200." },
         "headers": { "$ref": "#/$defs/Headers" },
         "body": { "type": "string" },
         "json": {},
-        "file": { "type": "string", "minLength": 1 }
+        "file": { "type": "string", "minLength": 1 },
+        "dir": { "type": "string", "minLength": 1 },
+        "base": { "description": "The path dir is served under. Defaults to /.", "type": "string", "pattern": "^/([^?#]*/)?$" },
+        "except": { "description": "Paths that never get the fallback, where * matches any run of characters.", "type": "array", "items": { "type": "string", "pattern": "^/" }, "minItems": 1 },
+        "fallback": { "description": "A file, relative to dir.", "type": "string", "pattern": "^(?!/)[^\\\\]+$" }
       },
+      "dependentRequired": { "base": ["dir"], "fallback": ["dir"], "except": ["fallback"] },
       "not": {
         "anyOf": [
           { "required": ["body", "json"] },
           { "required": ["body", "file"] },
-          { "required": ["json", "file"] }
+          { "required": ["json", "file"] },
+          { "required": ["dir", "body"] },
+          { "required": ["dir", "json"] },
+          { "required": ["dir", "file"] },
+          { "required": ["dir", "status"] }
         ]
       },
       "additionalProperties": false
@@ -153,13 +162,20 @@
       "type": "object",
       "properties": {
         "mode": {
-          "description": "virtual (the default): time moves only on clock.advance. real: time is wall time, and the run declares clock nondeterminism.",
+          "description": "virtual (the default): time moves only on clock.advance, and by up to soon_ms as an action settles. real: time is wall time, and the run declares clock nondeterminism.",
           "enum": ["virtual", "real"]
         },
         "start": {
           "description": "The wall time the virtual clock starts at, as an RFC 3339 string (in TOML, a quoted string, not a TOML datetime). Defaults to 2000-01-01T00:00:00Z.",
           "type": "string",
           "format": "date-time"
+        },
+        "soon_ms": {
+          "description": "How soon a timer the page sets must fall due for an action to run it, moving the clock to it, before the action settles. 0 runs only what is due at once. It does nothing under a real clock.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "default": 300
         }
       },
       "additionalProperties": false

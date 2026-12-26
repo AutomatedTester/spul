@@ -81,6 +81,7 @@ test("the probe types describe schema-valid messages, commands and replies", () 
     { type: "busy", reasons: ["fetch /api"] },
     { type: "log", level: "warn", text: "slow" },
     { type: "version", version: 4 },
+    { type: "hydration.unknown", framework: "astro" },
     { type: "tree.diff", diff: { from_version: 3, to_version: 4, ops: [{ op: "remove", id: "n2" }] } },
   ];
   for (const m of messages) assert.ok(validate("protocol", "ProbeMessage", m), JSON.stringify(m));
@@ -155,6 +156,7 @@ test("the network and clock body types describe schema-valid bodies", () => {
   const clock: ClockBody[] = [
     { kind: "start", mode: "virtual", wall: "2000-01-01T00:00:00Z", seed: 0 },
     { kind: "advance", from: 0, to: 5, reason: "next_timer", fired: 1 },
+    { kind: "advance", from: 5, to: 9, reason: "settle", fired: 1 },
     { kind: "escaped", api: "Worker setTimeout" },
   ];
   for (const b of clock) assert.ok(validate("timeline", "ClockBody", b), JSON.stringify(b));
@@ -241,15 +243,19 @@ test("timeline.diverge requests and replies are schema-valid", () => {
 
 test("snapshot inputs fold in the device, clock and seed, as in Rust", async () => {
   const setup = `sha256:${"ab".repeat(32)}`;
-  assert.equal(await snapshotInputs(setup, {}), "sha256:5c5a6cf47016a691d4b7656d3535bb5beb38c663f89752bade471816cb84aae5");
+  assert.equal(await snapshotInputs(setup, {}), "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115");
   assert.equal(
     await snapshotInputs(setup, {
       device: { locale: "en-GB", timezone: "Europe/London", viewport: { width: 1280, height: 720, device_pixel_ratio: 1.5 } },
       clock: { mode: "virtual", start: "2026-01-01T09:00:00Z" },
       seed: 1234,
     }),
-    "sha256:0659276654013dfffe4d9abb9f7a308f54f7cf163edead4023b92f2a5cbf5b81",
+    "sha256:707ce5bedc6907ccf5bcbf2e33050c5205547b6e5a50716107111ef5c98038a2",
   );
+  const start = "2026-01-01T09:00:00Z";
+  assert.equal(await snapshotInputs(setup, { clock: { start, soon_ms: 300 } }), await snapshotInputs(setup, { clock: { start } }));
+  const device = { locale: "en-GB", timezone: "Europe/London", viewport: { width: 1280, height: 720, device_pixel_ratio: 1.5 } };
+  assert.equal(await snapshotInputs(setup, { device, clock: { start, soon_ms: 0 }, seed: 1234 }), "sha256:a62e133b3164162923a61aaa0d1004eed17ef20c343ed397d7f0274533614e30");
 });
 
 test("trace ids derive from the seed and the cause, as in Rust", async () => {
@@ -323,9 +329,9 @@ test("database inputs fold into a snapshot's inputs, as in Rust", async () => {
   assert.equal(checkout, "sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713");
   const audit = await databaseInputs(migrations);
   assert.equal(audit, "sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b");
-  const inputs = "sha256:5c5a6cf47016a691d4b7656d3535bb5beb38c663f89752bade471816cb84aae5";
-  assert.equal(await foldDatabases(inputs, { checkout }), "sha256:6f65b9e6f6ca65eda2e9df0a9189fd4c272db5989e598c9905e3560fac46e56e");
-  assert.equal(await foldDatabases(inputs, { checkout, audit }), "sha256:7d9a682a6741073744dff7381a1e82ac249d5513ae456686dd29870c08d92ecb");
+  const inputs = "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115";
+  assert.equal(await foldDatabases(inputs, { checkout }), "sha256:0dcfde8d1b25ce45fda31855d775c5cd61554e414a8c6ffa712e4d01366682ba");
+  assert.equal(await foldDatabases(inputs, { checkout, audit }), "sha256:24e8a63e3a3e004b943893868ff08c7833068aafc8f666dc75cf2b8ce18281c2");
 });
 
 test("contract.check and the world for services are schema-valid", () => {

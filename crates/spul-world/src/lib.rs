@@ -17,6 +17,7 @@
 //! passes through ([`services`]), and the faults it injects ([`faults`]).
 
 pub mod authority;
+mod built;
 pub mod device;
 pub mod drift;
 pub mod faults;
@@ -45,6 +46,11 @@ pub enum WorldError {
         method: String,
         url: String,
     },
+    /// The directory a fixture serves is not there.
+    #[error(
+        "fixture {fixture} serves the directory {dir}, which is not there: build the app first"
+    )]
+    NoDirectory { fixture: String, dir: String },
     /// A `pass_through` entry is not a host pattern.
     #[error("pass_through entry {0:?} is not a host pattern (spec/world.md)")]
     BadHost(String),

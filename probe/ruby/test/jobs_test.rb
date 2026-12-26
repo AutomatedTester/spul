@@ -1,0 +1,94 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require_relative "fake_daemon"
+
+class JobsTest < Minitest::Test
+  def work(peer) = peer.messages.select { |m| m["type"] == "work" }.map { |m| m["items"].map { |i| [i["id"], i["queued"]] } }
+
+  def phases(peer) = peer.messages.filter_map { |m| m["body"]&.values_at("phase", "id") }
+
+  def test_a_job_is_never_idle_between_waiting_and_running
+    script = <<~RUBY
+      job = SpulProbe.job(:mail, :receipt, 7).queued
+      p job.run { 5 }
+      SpulProbe.declare("end").call
+    RUBY
+    FakeDaemon.run(script) do |daemon, peer|
+      assert_equal "5", daemon.line
+      peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal [[], [["mail 7", true]], [["mail 7", true], ["mail 7", nil]], [["mail 7", nil]], [], [["end", nil]]], work(peer).first(6)
+      assert_equal [%w[queued 7], %w[started 7], %w[finished 7]], phases(peer)
+    end
+  end
+
+  def test_a_worker_may_claim_a_job_before_it_is_said_to_be_queued
+    script = <<~RUBY
+      job = SpulProbe.job("mail", "receipt", 7)
+      job.run { job.queued }
+      SpulProbe.declare("end").call
+    RUBY
+    FakeDaemon.run(script) do |_daemon, peer|
+      ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal 1, ended["items"].size, "it does not wait"
+      assert_equal [%w[started 7], %w[queued 7], %w[finished 7]], phases(peer)
+    end
+  end
+
+  def test_a_job_that_fails_raises_its_error_and_can_be_queued_again
+    script = <<~RUBY
+      job = SpulProbe.job("mail", "receipt", 7).queued
+      begin
+        job.run { raise ArgumentError, "" }
+      rescue ArgumentError => e
+        p e.class
+      end
+      job.queued
+      job.run { throw :stopped } rescue p($!.class)
+      begin
+        SpulProbe.job("mail", "", 7)
+      rescue ArgumentError
+        puts "refused"
+      end
+      SpulProbe.declare("end").call
+    RUBY
+    FakeDaemon.run(script) do |daemon, peer|
+      assert_equal %w[ArgumentError UncaughtThrowError refused], Array.new(3) { daemon.line }
+      ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal 1, ended["items"].size
+      failed = peer.messages.filter_map { |m| m["body"] }.select { |b| b["phase"] == "failed" }
+      assert_equal ["ArgumentError", "uncaught throw :stopped"], failed.map { |b| b["error"] }
+      assert_equal %w[queued started failed queued started failed], phases(peer).map(&:first)
+    end
+  end
+
+  def test_a_job_that_is_interrupted_is_over
+    script = <<~RUBY
+      require "timeout"
+      job = SpulProbe.job("mail", "receipt", 7)
+      begin
+        Timeout.timeout(0.05) { job.run { $stdin.read } }
+      rescue Timeout::Error
+        puts "interrupted"
+      end
+      40.times do
+        Timeout.timeout(0.001) { loop { job.run { nil } } }
+      rescue Timeout::Error
+        nil
+      end
+      SpulProbe.declare("end").call
+    RUBY
+    FakeDaemon.run(script) do |daemon, peer|
+      assert_equal "interrupted", daemon.line
+      ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal 1, ended["items"].size
+      each = phases(peer).map(&:first).tally
+      assert_equal each["started"], each["finished"].to_i + each["failed"]
+    end
+  end
+
+  def test_without_a_daemon_the_job_only_runs
+    out = IO.popen({ "RUBYLIB" => FakeDaemon::LIB, "RUBYOPT" => "-rspul_probe" }, [RbConfig.ruby, "-e", 'p SpulProbe.job("q", "k", 1).queued.run { 3 }'], &:read)
+    assert_equal "3\n", out
+  end
+end

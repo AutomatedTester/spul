@@ -9,9 +9,13 @@ import {
   nextFrame,
   registerIdleHandlers,
   SETTING_OFF_MS,
+  TASK_CHECK_MS,
+  TASK_CHECKS,
+  TASK_HOPS,
   type ProbeHandlers,
   type IdleMessage,
 } from "../src/idle.ts";
+import { taskQueue } from "../src/probe.ts";
 
 /** Lets queued microtasks (the tracker's re-check) run. */
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -972,6 +976,35 @@ test("a frame that is removed while busy no longer keeps the page busy", async (
   assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
 });
 
+test("a frame posts when its next soon timer is due with its reasons, and the top reports the earliest", async () => {
+  const posted: unknown[] = [];
+  const send = frameSender({ postMessage: (d) => void posted.push(d) });
+  send({ type: "busy", reasons: ["fetch GET /a"], soon_due_ms: 120 });
+  send({ type: "idle", version: 1, soon_due_ms: 120 });
+  send({ type: "idle", version: 1 });
+  assert.deepEqual(posted, [
+    { spulFrame: ["fetch GET /a"], soon_due_ms: 120 },
+    { spulFrame: [], soon_due_ms: 120 },
+    { spulFrame: [] },
+  ]);
+
+  const top = installed();
+  const a = { closed: false };
+  const b = { closed: false };
+  top.fire("message", { data: { spulFrame: ["fetch GET /a"], soon_due_ms: 120 }, source: a });
+  top.fire("message", { data: { spulFrame: [], soon_due_ms: 110 }, source: b });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["frame fetch GET /a"], soon_due_ms: 110 });
+  top.fire("message", { data: { spulFrame: [], soon_due_ms: 120 }, source: a });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1, soon_due_ms: 110 });
+  // A frame that is removed takes its timers with it.
+  b.closed = true;
+  top.fire("message", { data: { spulFrame: [] }, source: a });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
 test("a frame's load and navigation end when its iframe element has loaded", async () => {
   // A frame whose own scripts cannot run (sandbox without allow-scripts), or
   // that navigated to a page the probe never reaches, says nothing more.
@@ -1123,4 +1156,241 @@ test("a hidden page waits for no frame or animation of its own", async () => {
   document.hidden = true;
   looks.splice(0).forEach((look) => look());
   assert.equal(t.idle, true);
+});
+
+/** A window whose MessageChannels deliver when told to. */
+function withChannels() {
+  const queue: Array<() => void> = [];
+  class Port {
+    peer!: Port;
+    onmessage: ((e: unknown) => void) | null = null;
+    #started = false;
+    readonly #listeners: Array<(e: unknown) => void> = [];
+    addEventListener(_type: string, cb: (e: unknown) => void): void {
+      this.#listeners.push(cb);
+    }
+    start(): void {
+      this.#started = true;
+    }
+    close(): void {}
+    postMessage(data: unknown): void {
+      queue.push(() => this.peer.#receive({ data }));
+    }
+    #receive(e: unknown): void {
+      if (!this.#started && !this.onmessage) return;
+      for (const cb of [...this.#listeners, ...(this.onmessage ? [this.onmessage] : [])]) cb(e);
+    }
+  }
+  class Channel {
+    port1 = new Port();
+    port2 = new Port();
+    constructor() {
+      this.port1.peer = this.port2;
+      this.port2.peer = this.port1;
+    }
+  }
+  const w = fakeWindow();
+  w.win["MessageChannel"] = Channel;
+  const looks: Array<() => void> = [];
+  const { setTimeout } = w.win;
+  w.win.setTimeout = (cb, ms) => {
+    if (ms === TASK_CHECK_MS) looks.push(cb);
+    return setTimeout(cb, ms);
+  };
+  const listening: string[] = [];
+  const { addEventListener } = w.win;
+  w.win.addEventListener = (type, cb) => {
+    listening.push(type);
+    addEventListener(type, cb);
+  };
+  const { t, sent } = tracker();
+  installIdle(w.win as never, t);
+  const settle = async (state: () => string) => {
+    await tick();
+    return state();
+  };
+  return {
+    fire: w.fire,
+    listening,
+    Channel: w.win["MessageChannel"] as typeof Channel,
+    Native: Channel,
+    /** Delivers this many messages, or all there are: the probe's own count. */
+    deliver: async (count = Infinity) => {
+      for (let i = 0; i < count && queue.length > 0; i++) queue.shift()!();
+      await tick();
+    },
+    /** Loses what is on its way, as a port that was sent away does. */
+    lose: () => queue.splice(0),
+    look: async () => {
+      looks.splice(0).forEach((cb) => cb());
+      await tick();
+    },
+    /** What the page is waiting for, as last reported. */
+    state: () =>
+      settle(() => {
+        const last = sent.at(-1);
+        return last?.type === "busy" ? last.reasons.join() : "idle";
+      }),
+    sent,
+  };
+}
+
+test("a task a page posts itself on a MessageChannel is busy until it has run and posted no other", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  let more = 2;
+  // As React's scheduler does: each task posts the next while work is left.
+  port1.onmessage = () => {
+    if (--more > 0) port2.postMessage(null);
+  };
+  port2.postMessage(null);
+  assert.equal(await p.state(), "task");
+  await p.deliver(1);
+  assert.equal(p.sent.length, 1, "the first task posted a second");
+  await p.deliver();
+  assert.deepEqual(p.sent, [
+    { type: "busy", reasons: ["task"] },
+    { type: "idle", version: 1 },
+  ]);
+});
+
+test("a port that was started is waited for as one with a handler is", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  port1.addEventListener("message", () => {});
+  port1.start();
+  port2.postMessage(null);
+  assert.equal(await p.state(), "task");
+  await p.deliver();
+  assert.equal(await p.state(), "idle");
+});
+
+test("a port that nothing here listens to, as one sent to a worker, is not waited for", async () => {
+  const p = withChannels();
+  const { port2 } = new p.Channel();
+  port2.postMessage("to a worker");
+  await p.state();
+  assert.ok(!p.sent.some((m) => m.type === "busy"));
+});
+
+test("closing either port ends the wait", async () => {
+  for (const port of ["port1", "port2"] as const) {
+    const p = withChannels();
+    const channel = new p.Channel();
+    channel.port1.onmessage = () => {};
+    channel.port2.postMessage(null);
+    assert.equal(await p.state(), "task");
+    channel[port].close();
+    assert.equal(await p.state(), "idle", port);
+  }
+});
+
+test("messages that do not arrive are let go at the second look, until one does", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  port1.onmessage = () => {};
+  port2.postMessage(null);
+  p.lose();
+  await p.look();
+  assert.equal(await p.state(), "task");
+  await p.look();
+  assert.equal(await p.state(), "idle");
+  port2.postMessage(null);
+  assert.equal(await p.state(), "idle");
+  await p.deliver();
+  port2.postMessage(null);
+  assert.equal(await p.state(), "task");
+});
+
+test("tasks that go on and on are background work until they fall quiet", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  let more = true;
+  port1.onmessage = () => {
+    if (more) port2.postMessage(null);
+  };
+  port2.postMessage(null);
+  // After each message the probe posts a task of its own, to look again.
+  await p.deliver(2 * TASK_HOPS + 1);
+  assert.equal(await p.state(), "idle");
+  await p.deliver(10);
+  assert.equal(await p.state(), "idle");
+  more = false;
+  await p.deliver();
+  port2.postMessage(null);
+  assert.equal(await p.state(), "task");
+});
+
+test("a new channel for each task makes no difference to when they are background work", async () => {
+  const p = withChannels();
+  const again = () => {
+    const { port1, port2 } = new p.Channel();
+    port1.onmessage = again;
+    port2.postMessage(null);
+  };
+  again();
+  assert.equal(await p.state(), "task");
+  await p.deliver(2 * TASK_HOPS + 1);
+  assert.equal(await p.state(), "idle");
+});
+
+test("slow tasks that go on and on are background work after a few looks", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  port1.onmessage = () => port2.postMessage(null);
+  port2.postMessage(null);
+  for (let i = 0; i < TASK_CHECKS; i++) {
+    assert.equal(await p.state(), "task");
+    await p.deliver(2);
+    await p.look();
+  }
+  assert.equal(await p.state(), "idle");
+});
+
+test("many messages posted at once are waited for to the last", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  port1.onmessage = () => {};
+  const many = 2 * TASK_HOPS;
+  for (let i = 0; i < many; i++) port2.postMessage(null);
+  await p.deliver(many - 1);
+  assert.equal(await p.state(), "task");
+  await p.deliver();
+  assert.equal(await p.state(), "idle");
+});
+
+test("a page shown again from the back-forward cache waits only for what it posts from then on", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  port1.onmessage = () => {};
+  port2.postMessage("before");
+  p.fire("pageshow", { persisted: true });
+  assert.equal(await p.state(), "idle");
+  // A browser that kept the old message delivers it after all.
+  port2.postMessage("after");
+  assert.equal(await p.state(), "task");
+  await p.deliver();
+  assert.equal(await p.state(), "idle");
+});
+
+test("a channel leaves nothing behind on the window, and looks like the page's own", () => {
+  const p = withChannels();
+  const before = p.listening.length;
+  const channel = new p.Channel();
+  assert.equal(p.listening.length, before);
+  assert.ok(channel instanceof p.Channel);
+  assert.ok(channel instanceof p.Native);
+  assert.ok(!Object.keys(channel.port1).includes("postMessage"));
+  assert.equal(channel.port1.postMessage.name, "postMessage");
+});
+
+test("the clock probe's tasks are not the page's, whichever probe came first", async () => {
+  const p = withChannels();
+  const win = { MessageChannel: p.Channel, __spulProbe: { handlers: {}, MessageChannel: p.Native } };
+  let ran = false;
+  taskQueue(win as never)(() => (ran = true));
+  await p.state();
+  assert.ok(!p.sent.some((m) => m.type === "busy"));
+  await p.deliver();
+  assert.ok(ran);
 });

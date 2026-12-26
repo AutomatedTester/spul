@@ -202,7 +202,7 @@
       ]
     },
     "ClockBody": {
-      "description": "One change of the run clock, on the clock stream. start: the first clock event of a run, with the clock's mode, the wall time it starts at and the random seed (absent when random numbers are not seeded). advance: the virtual clock moved from one position to another (nanoseconds on the run clock, the space of Event.t), by a duration or to the next due timer, firing that many timers. escaped: a timer or time source the probe could not take over, which runs on real time and is declared as nondeterminism.",
+      "description": "One change of the run clock, on the clock stream. start: the first clock event of a run, with the clock's mode, the wall time it starts at and the random seed (absent when random numbers are not seeded). advance: the virtual clock moved from one position to another (nanoseconds on the run clock, the space of Event.t), by a duration, to the next due timer or as an action settled, firing that many timers. escaped: a timer or time source the probe could not take over, which runs on real time and is declared as nondeterminism.",
       "oneOf": [
         {
           "type": "object",
@@ -272,15 +272,24 @@
           "required": ["kind", "phase", "queue", "job", "id"],
           "properties": {
             "kind": { "const": "job" },
-            "phase": { "enum": ["queued", "started", "finished", "failed"] },
+            "phase": { "description": "cancelled: taken off the queue before it started.", "enum": ["queued", "started", "finished", "failed", "cancelled"] },
             "queue": { "type": "string", "minLength": 1 },
             "job": { "description": "The job's kind, such as send-order-email.", "type": "string", "minLength": 1 },
             "id": { "description": "This job's id in its queue.", "type": "string", "minLength": 1 },
-            "error": { "description": "Why it failed, for phase failed.", "type": "string" }
+            "error": { "description": "Why it failed, for phase failed.", "type": "string" },
+            "due_ms": { "description": "When a job queued for later falls due, as a Date.now value. Only for phase queued. See spec/probe.md.", "type": "number" }
           },
-          "if": { "properties": { "phase": { "const": "failed" } } },
-          "then": { "required": ["error"] },
-          "else": { "not": { "required": ["error"] } },
+          "allOf": [
+            {
+              "if": { "properties": { "phase": { "const": "failed" } } },
+              "then": { "required": ["error"] },
+              "else": { "not": { "required": ["error"] } }
+            },
+            {
+              "if": { "properties": { "phase": { "const": "queued" } } },
+              "else": { "not": { "required": ["due_ms"] } }
+            }
+          ],
           "additionalProperties": false
         }
       ]
@@ -381,8 +390,8 @@
       "additionalProperties": false
     },
     "AdvanceReason": {
-      "description": "duration: clock.advance by a duration. next_timer: clock.advance to the next due timer.",
-      "enum": ["duration", "next_timer"]
+      "description": "duration: clock.advance by a duration. next_timer: clock.advance to the next due timer. settle: an action ran the page's timers that fell due soon, as it settled.",
+      "enum": ["duration", "next_timer", "settle"]
     }
   }
 }

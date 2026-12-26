@@ -92,8 +92,9 @@ action. Replay and `session.fork` send it again at the same point, and
 The top-level document's probe marks the event with a `lifecycle` busy
 ([probe.md](probe.md)), and Spul settles on the idle after it. A push
 runs in a service worker, which has no probe: Spul answers once the
-worker's handler has finished and the page is idle. The virtual clock
-does not move on its own while the page is hidden, as at any other time.
+worker's handler has finished and the page is idle. While
+the page is hidden the virtual clock stands still as at any other time,
+but for the page's soon timers ("Due soon" there).
 
 After `terminate` the app has no tree: `app.lifecycle` returns the last
 tree version, and `tree.get` and `act.perform` fail with `not_actionable`

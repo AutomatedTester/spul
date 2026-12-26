@@ -1,0 +1,33 @@
+{
+  "overrides": [
+    {
+      "tests": "@acme/shop::*",
+      "fixtures": {
+        "shop": {
+          "match": {
+            "url": "http://shop.test/*"
+          },
+          "response": {
+            "dir": "examples/shop-react/dist",
+            "fallback": "index.html",
+            "except": [
+              "/api/*"
+            ]
+          }
+        },
+        "docs": {
+          "match": {
+            "url": "http://shop.test/docs/*"
+          },
+          "response": {
+            "dir": "docs/dist",
+            "base": "/docs/",
+            "headers": {
+              "cache-control": "no-store"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

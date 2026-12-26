@@ -54,6 +54,11 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
+# The end-to-end suite that each framework's shop runs. It uses e2e's
+# helpers and its lint.
+[build.targets."npm:@spul/shop"]
+inputs = ["e2e/src"]
+
 # The scenarios that play each skill in skills/ on a copy of the checkout, its
 # suite, client and probes included, with e2e's helpers.
 # SPUL_SKILL_REPLAYS=0 leaves out the plays with a step cut out, and `only`
@@ -70,9 +75,12 @@ env = [
 ]
 
 # The service probe conformance suite runs its aiohttp service in the
-# Python probe's environment (probe/python/.venv).
+# Python probe's environment (probe/python/.venv), and the Ruby probe's own
+# tests.
 [build.targets."npm:@spul/probe-conformance"]
+inputs = ["probe/ruby"]
 deps = ["py:spul-probe"]
+env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
 
 # Its test measures the spul binary, with a browser too where there is one, and
 # runs the outcome badge's tests with it.
@@ -105,10 +113,13 @@ env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 [build.targets."cargo:spul-service"]
 env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 
-# Its slice tests start services with the Node.js probe, as built.
+# Its slice tests start services with the Node.js probe, as built, its
+# component tests mount the samples of spul-build's, and its Ruby test loads
+# the probe into a service.
 [build.targets."cargo:spul-engine"]
+inputs = ["crates/spul-build/tests/samples", "probe/ruby/lib"]
 deps = ["npm:@spul/probe-node"]
-env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY", "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 
 # The [components] table names the components a test can mount alone in a
 # real browser, with props (spec/components.md). Each is a node of the build
