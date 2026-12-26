@@ -35,12 +35,14 @@ class FakeDaemon
       @socket.write(head + text)
     end
 
-    # The first message the block accepts, waiting for it to arrive.
-    def wait_for(what)
+    # The first message the block accepts, after the one given if one is,
+    # waiting for it to arrive.
+    def wait_for(what, after: nil)
       Timeout.timeout(10, nil, "no #{what} in #{messages}") do
         @lock.synchronize do
+          from = after ? @messages.index { |m| m.equal?(after) } + 1 : 0
           loop do
-            found = @messages.find { |m| yield m }
+            found = @messages.drop(from).find { |m| yield m }
             return found if found
 
             @more.wait(@lock)

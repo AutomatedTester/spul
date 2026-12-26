@@ -2,10 +2,10 @@
 
 One small HTTP service per probe language (and per server library where a
 probe instruments more than one: `python` serves with `http.server`,
-`python-aiohttp` with aiohttp), each answering the same `GET`
-paths the same way, so the suite in `test/` checks every probe with the
-same steps. A fixture listens on `127.0.0.1` at `PORT` (the suite passes
-`0`) and prints `listening <port>` on its own line once it does.
+`python-aiohttp` with aiohttp, `ruby` with Puma), each answering the same `GET`
+paths the same way, so the suite in `test/` checks every probe with the same steps.
+A fixture listens on `127.0.0.1` at `PORT` (the suite passes `0`) and prints
+`listening <port>` on its own line once it does.
 
 | Path | Answer |
 | --- | --- |
@@ -15,7 +15,7 @@ same steps. A fixture listens on `127.0.0.1` at `PORT` (the suite passes
 | `/later?ms=N` | 200 `later N`, after a timer of `N` ms on the runtime's clock |
 | `/now` | JSON `{"now": <the runtime's wall clock in ms>, "monotonic": <its monotonic clock in ms>}` |
 | `/random` | JSON `{"random": <the runtime's random float>}` |
-| `/call?url=U` | 200 with the body of `GET U`, made with the runtime's usual HTTP client (`fetch` in Node.js, `urllib.request` in Python, `ClientSession` on aiohttp); `via=http` uses the lower-level one (`http.get`, `http.client`) |
+| `/call?url=U` | 200 with the body of `GET U`, made with the runtime's usual HTTP client (`fetch` in Node.js, `urllib.request` in Python, `Net::HTTP.get` in Ruby, `ClientSession` on aiohttp); `via=http` uses the lower-level one (`http.get`, `http.client`, a `Net::HTTP` session) |
 | `POST /call` | the same, with `U` as the request's body, read in full before the call |
 | `/declare?id=X` | declares work `X` through the probe's API, 200 |
 | `/end?id=X` | ends the work declared as `X`, 200 |
@@ -23,9 +23,9 @@ same steps. A fixture listens on `127.0.0.1` at `PORT` (the suite passes
 | `/query` | with the database at `DATABASE_URL`, runs `SELECT id, name FROM items WHERE id > $1` with 1, then `UPDATE items SET name = name WHERE id <= $1` with 2, both written over several lines, through the runtime's usual Postgres driver's pool (`pg` in Node.js, `asyncpg` on aiohttp), and answers JSON `{"selected": <rows>, "updated": <rows>}` |
 | `/sleep?s=N` | runs `SELECT pg_sleep($1)` with `N` the same way, then 200 `slept` |
 
-The `http.server` fixture has no Postgres driver (it uses the standard
-library only), so it does not answer `/query` or `/sleep` and the suite skips the
-query checks for it.
+The `http.server` fixture has no Postgres driver (it uses the standard library
+only) and the Ruby one does not use its own yet, so they do not answer
+`/query` or `/sleep` and the suite skips the query checks for them.
 
 A fixture uses the probe's API only where the probe is loaded, and runs
 unchanged without it.

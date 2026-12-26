@@ -17,7 +17,18 @@ a `Gemfile.lock` that names another.
   waits for `welcome` before the application runs. Without them, or if the
   daemon cannot be reached or refuses it, the service runs unchanged. A
   process forked after it connected (a Puma worker, say) connects on its own.
-- **Work.** Each piece of declared work, sent as `work` whenever it changes.
+- **Work.** Each request Puma is serving, each `Net::HTTP` call not yet
+  answered, each job the application reports, and each piece of declared
+  work, sent as `work` whenever it changes.
+- **Records.** Each request, when received and when answered. A stream of
+  events (`text/event-stream`) is answered, and no longer work, once it
+  begins. A connection the application takes over (Rack's `hijack`, as Action
+  Cable does) is work only until it has.
+- **The trace.** A request's `traceparent` is kept while it is served, for the
+  threads and fibers it starts and what it gives a Concurrent Ruby thread pool
+  too, and added to every `Net::HTTP` call made
+  meanwhile that has none of its own. Most Ruby clients use `Net::HTTP`
+  (Faraday, HTTParty, `open-uri`, and Stripe's and AWS's libraries).
 - **The clock.** Under a virtual clock: `Time.now`, `Time.new` without
   arguments, `Date.today`, `DateTime.now`, `Process.clock_gettime` for the
   real and monotonic clocks, and `sleep`. A sleep ends when the clock gets
@@ -55,7 +66,18 @@ finished&.call
 
 With a block, the work lasts as long as the block.
 
-Not yet: requests, outgoing calls, queries and jobs.
+It reports the jobs it queues and runs with `job(queue, kind, id)`: a job is
+work from when it is queued until it starts, and while it runs, and is
+recorded queued, started, and finished or failed, in the trace it was queued
+in when the same process runs it:
+
+```ruby
+SpulProbe.job("mail", "send-receipt", order.id).queued # once it is queued
+SpulProbe.job("mail", "send-receipt", id).run { deliver(id) }
+```
+
+Not yet: queries, Active Job, servers other than Puma, and clients that do
+not use `Net::HTTP` (`http`, HTTPX, Excon, Typhoeus).
 
 Its tests need the gems in the `Gemfile`; the probe itself needs none:
 

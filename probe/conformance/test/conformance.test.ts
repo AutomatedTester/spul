@@ -99,7 +99,7 @@ async function echoServer(t: TestContext, hold = false): Promise<Echo> {
 }
 
 for (const probe of probes) {
-  describe(`the ${probe.name} service probe`, () => {
+  describe(`the ${probe.name} service probe`, { skip: probe.missing ?? false }, () => {
     describe("connecting", () => {
       test("says hello first, with protocol 1, the token, the service and its process", async (t) => {
         const { conn, hello, service } = await launch(t, probe);

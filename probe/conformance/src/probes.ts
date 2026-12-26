@@ -6,6 +6,7 @@
 import { existsSync } from "node:fs";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
+import { missingRuby, ruby as interpreterOfRuby } from "./ruby.ts";
 
 export interface ProbeUnderTest {
   /** What the suite calls it: the runtime, and the library it serves with where that is not the standard one. */
@@ -16,6 +17,8 @@ export interface ProbeUnderTest {
   start: string[];
   /** Whether the fixture answers `/query`, with a Postgres driver the probe records. */
   queries: boolean;
+  /** Why this machine cannot run it, for one that may be skipped. */
+  missing?: string | false;
   /** The variables that load the probe, given the service's own. */
   load(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
 }
@@ -69,4 +72,21 @@ export const pythonAiohttp: ProbeUnderTest = {
   load: loadPython,
 };
 
-export const probes: ProbeUnderTest[] = [node, python, pythonAiohttp];
+/** The Ruby probe in a service on Puma: its directory first on `RUBYLIB`, and `-r` in `RUBYOPT`. */
+export const ruby: ProbeUnderTest = {
+  name: "ruby",
+  runtime: "ruby",
+  queries: false,
+  missing: missingRuby(),
+  start: [interpreterOfRuby, fileURLToPath(new URL("ruby/app.rb", fixtures))],
+  load(env) {
+    const probe = fileURLToPath(new URL("../../ruby/lib", import.meta.url));
+    return {
+      ...env,
+      RUBYLIB: [probe, env.RUBYLIB].filter(Boolean).join(delimiter),
+      RUBYOPT: [env.RUBYOPT, "-rspul_probe"].filter(Boolean).join(" "),
+    };
+  },
+};
+
+export const probes: ProbeUnderTest[] = [node, python, pythonAiohttp, ruby];

@@ -2,6 +2,8 @@
 
 require_relative "clock"
 require_relative "connection"
+require_relative "http"
+require_relative "jobs"
 require_relative "json"
 require_relative "seeded_random"
 require_relative "virtual_time"
@@ -119,11 +121,13 @@ module SpulProbe
           VirtualTime.install(probe.clock) { |api, detail| current&.escaped(api, detail) }
           SeededRandom.install(probe.seed, probe.service)
         end
+        Http.install
+        Trace.install
         Process.singleton_class.prepend(Fork)
       end
     end
 
-    attr_reader :connection, :service, :clock, :work, :seed, :escapes
+    attr_reader :connection, :service, :clock, :work, :jobs, :seed, :escapes
 
     def initialize(connection, welcome, service, clock: nil, escaped: {})
       @connection = connection
@@ -133,6 +137,7 @@ module SpulProbe
       @flushing = Mutex.new
       @last = nil
       @work = Work.new(welcome["periodic"].map { |p| p["name"] }) { changed }
+      @jobs = Jobs.new(self)
       return unless welcome["clock"] == "virtual"
 
       @clock = clock || Clock.new(welcome["now_ms"]) { Service.current&.flush }
@@ -166,6 +171,16 @@ module SpulProbe
         end
       end
     end
+
+    # Records something the service did, in the trace it did it in.
+    def record(body, trace)
+      origin = { process: "service:#{@service}" }
+      origin.update(trace_id: trace.trace_id, span_id: trace.span_id) if trace
+      send({ type: "record", origin:, body: })
+    end
+
+    # Milliseconds, to measure a duration with.
+    def now = @clock ? @clock.now : Clock.real_monotonic * 1000.0
 
     # Reports, once, something the clock could not take over.
     def escaped(api, detail)
