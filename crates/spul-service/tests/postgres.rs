@@ -496,3 +496,207 @@ async fn a_socket_or_a_dead_link_among_the_inputs_is_passed_over() {
     };
     pg.stop().await.unwrap();
 }
+
+/// What one statement answers, asked by its own connection.
+async fn ask(pg: &Postgres, sql: &str) -> String {
+    pg.query("shop", sql).await.unwrap()
+}
+
+/// 2000-01-01T00:00:00Z, as the session's clock counts.
+const START: f64 = 946_684_800_000.0;
+
+/// `expression` in seconds since 1970.
+fn seconds(expression: &str) -> String {
+    format!("SELECT extract(epoch FROM {expression})::float8")
+}
+
+#[tokio::test]
+async fn time_read_in_a_database_is_what_its_clock_was_set_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let sql = "CREATE TABLE orders (id int, placed timestamptz DEFAULT now()); \
+               INSERT INTO orders VALUES (0);\n\
+               CREATE ROLE app; GRANT INSERT, SELECT ON orders TO app;";
+    write(dir.path(), "001_orders.sql", sql);
+    let database = json!({"engine": "postgres", "migrations": ".", "also": {"QUEUE_URL": "queue"}});
+    let from = recipe(dir.path(), "shop", database);
+    let databases = Databases::default();
+    let Some(pg) = serve(&databases, &from).await else {
+        return;
+    };
+    // Until it is set, and while they are built, the time is the real one.
+    let recent = "SELECT now() > '2026-01-01' AND clock_timestamp() - now() < '1 minute'";
+    assert_eq!(ask(&pg, recent).await, "t");
+    let built = "SELECT placed > '2026-01-01' FROM orders";
+    assert_eq!(ask(&pg, built).await, "t");
+
+    let mut clock = pg.clock(&from);
+    for now_ms in [START, START + 1_500.0] {
+        clock.set(now_ms).await.unwrap();
+        for time in [
+            "now()",
+            "pg_catalog.now()",
+            "transaction_timestamp()",
+            "statement_timestamp()",
+            "clock_timestamp()",
+        ] {
+            let read = ask(&pg, &seconds(time)).await;
+            assert_eq!(read, (now_ms / 1000.0).to_string(), "{time}");
+        }
+    }
+    let beside = pg.query("shop_queue", &seconds("now()")).await.unwrap();
+    assert_eq!(beside, "946684801.5");
+    // For a role that was granted nothing of it, in a default too.
+    ask(&pg, "SET ROLE app; INSERT INTO orders VALUES (1)").await;
+    let placed = format!("{} FROM orders WHERE id = 1", seconds("placed"));
+    assert_eq!(ask(&pg, &placed).await, "946684801.5");
+    // What lists an app's tables and functions finds no more than the app's.
+    let schemas = "SELECT string_agg(DISTINCT table_schema || '.' || table_name, ' ') \
+                   FROM information_schema.tables WHERE table_name LIKE '%spul%' \
+                   AND table_schema NOT IN ('pg_catalog', 'information_schema')";
+    assert_eq!(ask(&pg, schemas).await, "");
+
+    // A connection that an app cut, as one that empties its databases does.
+    ask(
+        &pg,
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+         WHERE pid <> pg_backend_pid() AND datname IS NOT NULL",
+    )
+    .await;
+    clock.set(START + 2_000.0).await.unwrap();
+    assert_eq!(ask(&pg, &seconds("now()")).await, "946684802");
+
+    // Another session's copy has a time of its own.
+    let other = databases.serve(&from).await.unwrap();
+    assert_eq!(ask(&other, recent).await, "t");
+    drop(clock);
+    pg.stop().await.unwrap();
+    other.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_default_that_is_a_keyword_for_the_time_follows_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    // As Prisma, Django and people write them; in a table whose name needs
+    // quotes, and beside text that only looks like a keyword.
+    let sql = r#"
+        CREATE SCHEMA "Sales";
+        CREATE TABLE "Sales"."Order" (
+            id int,
+            "createdAt" timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            precise timestamptz DEFAULT CURRENT_TIMESTAMP(0),
+            due timestamptz DEFAULT (CURRENT_TIMESTAMP + '10 minutes'::interval),
+            day date DEFAULT CURRENT_DATE,
+            at time DEFAULT LOCALTIME,
+            wall timestamp DEFAULT LOCALTIMESTAMP(3),
+            zoned timetz DEFAULT CURRENT_TIME,
+            note text DEFAULT ('CURRENT_DATE isn''t ' || CURRENT_DATE),
+            by_whom text DEFAULT CURRENT_USER
+        );
+        CREATE TABLE parts (id int, made timestamptz DEFAULT CURRENT_TIMESTAMP) PARTITION BY LIST (id);
+        CREATE TABLE part_1 PARTITION OF parts FOR VALUES IN (1);
+    "#;
+    write(dir.path(), "001_orders.sql", sql);
+    let from = migrations("shop", dir.path());
+    let databases = Databases::default();
+    let Some(pg) = serve(&databases, &from).await else {
+        return;
+    };
+    let mut clock = pg.clock(&from);
+    clock.set(START + 1_600.0).await.unwrap();
+    ask(&pg, r#"INSERT INTO "Sales"."Order" (id) VALUES (1)"#).await;
+    let row = r#"SET timezone = 'UTC'; SELECT "createdAt", precise, due, day, at, wall, zoned, note, by_whom
+                 FROM "Sales"."Order""#;
+    let wanted = [
+        "2000-01-01 00:00:01.6",
+        "2000-01-01 00:00:02+00",
+        "2000-01-01 00:10:01.6+00",
+        "2000-01-01",
+        "00:00:01.6",
+        "2000-01-01 00:00:01.6",
+        "00:00:01.6+00",
+        "CURRENT_DATE isn't 2000-01-01",
+        "postgres",
+    ];
+    let got = ask(&pg, row).await;
+    assert_eq!(got.split('|').collect::<Vec<_>>(), wanted);
+    for into in ["parts", "part_1"] {
+        ask(
+            &pg,
+            &format!("TRUNCATE parts; INSERT INTO {into} (id) VALUES (1)"),
+        )
+        .await;
+        let made = format!("{} FROM parts", seconds("made"));
+        assert_eq!(ask(&pg, &made).await, "946684801.6", "{into}");
+    }
+    drop(clock);
+    pg.stop().await.unwrap();
+}
+
+/// A program of the Postgres that Spul runs.
+fn program(name: &str) -> std::process::Command {
+    let bin = std::env::var_os("SPUL_POSTGRES_BIN").unwrap_or_default();
+    std::process::Command::new(Path::new(&bin).join(name))
+}
+
+#[tokio::test]
+async fn the_clock_is_not_in_the_way_of_what_an_app_does_with_its_databases() {
+    let dir = tempfile::tempdir().unwrap();
+    // As logical replication, a cautious administrator and a library of
+    // types have it.
+    let sql = "CREATE PUBLICATION everything FOR ALL TABLES;
+               CREATE ROLE reader;
+               ALTER DATABASE shop SET default_transaction_read_only = on;
+               ALTER DATABASE shop SET default_transaction_isolation = 'serializable';
+               ALTER DATABASE shop SET role = 'reader';
+               CREATE DOMAIN stamp AS timestamptz DEFAULT CURRENT_TIMESTAMP;
+               CREATE TABLE orders (id int, placed stamp);";
+    write(dir.path(), "001_orders.sql", sql);
+    let database = json!({"engine": "postgres", "migrations": ".", "also": {"QUEUE_URL": "queue"}});
+    let from = recipe(dir.path(), "shop", database);
+    let databases = Databases::default();
+    let Some(pg) = serve(&databases, &from).await else {
+        return;
+    };
+    let mut clock = pg.clock(&from);
+    clock.set(START).await.unwrap();
+    clock.set(START + 1_000.0).await.unwrap();
+    assert_eq!(ask(&pg, &seconds("now()")).await, "946684801");
+    let insert = "SET ROLE NONE; SET TRANSACTION READ WRITE; \
+                  INSERT INTO orders (id) VALUES (1)";
+    ask(&pg, insert).await;
+    let placed = format!("SET ROLE NONE; {} FROM orders", seconds("placed"));
+    assert_eq!(ask(&pg, &placed).await, "946684801");
+
+    let mut dump = program("pg_dump");
+    let dump = dump.args(["--role=postgres", &pg.url("shop")]);
+    let dump = dump.output().unwrap();
+    let text = String::from_utf8_lossy(&dump.stdout);
+    assert!(text.contains("TABLE public.orders"), "{dump:?}");
+    assert!(!text.contains("spul"), "{text}");
+
+    // Between two moves of the clock nothing of Spul's holds a database.
+    clock.rest();
+    let copy = "CREATE DATABASE copied TEMPLATE shop_queue";
+    pg.query("postgres", copy).await.unwrap();
+    let drop_it = "DROP DATABASE shop_queue";
+    pg.query("postgres", drop_it).await.unwrap();
+    // One that has gone has no time to set, until it is there again.
+    clock.set(START + 2_000.0).await.unwrap();
+    assert_eq!(ask(&pg, &seconds("now()")).await, "946684802");
+    let again = "CREATE DATABASE shop_queue TEMPLATE template0";
+    pg.query("postgres", again).await.unwrap();
+    clock.set(START + 3_000.0).await.unwrap();
+    let read = pg.query("shop_queue", &seconds("now()")).await.unwrap();
+    assert_eq!(read, "946684803");
+
+    // However many set it, there is one time to read.
+    let rows = "SELECT count(*) FROM pg_catalog.spul_clock";
+    let mut others: Vec<_> = (0..8).map(|_| pg.clock(&from)).collect();
+    let all = others.iter_mut().map(|other| other.set(START));
+    for set in futures_util::future::join_all(all).await {
+        set.unwrap();
+    }
+    assert_eq!(ask(&pg, rows).await, "1");
+    drop((clock, others));
+    pg.stop().await.unwrap();
+}
