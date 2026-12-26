@@ -12,7 +12,7 @@
  * in the unverified list.
  */
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,7 +88,9 @@ if (import.meta.main) {
     process.exit(2);
   }
   const root = dirname(dirname(dirname(patches.replace(/[\\/]$/, ""))));
-  const dir = mkdtempSync(join(tmpdir(), "shop-gaps-"));
+  // On Windows the temporary directory can come by its short name, as in
+  // `RUNNER~1`, which Rails and Vite take for another place than its full one.
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "shop-gaps-")));
   try {
     copy(root, stack, dir);
     const as = ["-c", "user.name=shop", "-c", "user.email=shop@example.com", "-c", "core.autocrlf=false"];
