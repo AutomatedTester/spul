@@ -11,8 +11,8 @@ class Store:
         return await self._pool.fetchval("SELECT true")
 
     async def products(self):
-        rows = await self._pool.fetch("SELECT sku, name, unit_cents FROM products ORDER BY position")
-        return [Product(r["sku"], r["name"], r["unit_cents"]) for r in rows]
+        rows = await self._pool.fetch("SELECT sku, name, unit_cents, slug, description FROM products ORDER BY position")
+        return [Product(**r) for r in rows]
 
     async def tiers(self, code):
         rows = await self._pool.fetch(
