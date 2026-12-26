@@ -1,0 +1,12 @@
+# The TOML twin of World.built-app.json: a single-page app served from the
+# directory its bundler wrote, in front of an API that tapes answer.
+[[overrides]]
+tests = "@acme/shop::*"
+
+[overrides.fixtures.shop]
+match = { url = "http://shop.test/*" }
+response = { dir = "examples/shop-react/dist", fallback = "index.html", except = ["/api/*"] }
+
+[overrides.fixtures.docs]
+match = { url = "http://shop.test/docs/*" }
+response = { dir = "docs/dist", base = "/docs/", headers = { cache-control = "no-store" } }
