@@ -11,6 +11,8 @@ use spul_engine::Wired;
 use spul_protocol::{protocol::Method, timeline::RunOutcome};
 use spul_timeline::Store;
 
+mod common;
+
 /// Ruby's own library only. It answers with the year, and with the second its
 /// other thread woke in, five after it began.
 const APP: &str = r#"
@@ -54,10 +56,7 @@ async fn a_ruby_service_runs_on_the_world_s_clock() {
     let Some(ruby) = ruby() else { return };
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("app.rb"), APP).unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .unwrap()
-        .port();
+    let port = common::free_port();
     let config = format!(
         r#"
 [services.shop]

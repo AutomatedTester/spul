@@ -2,16 +2,9 @@
 //! tests"): the daemon's methods over a slice of real services, in the
 //! world, with the Python probe in those that carry one.
 
-use std::{
-    net::TcpListener,
-    path::Path,
-    sync::{
-        atomic::{AtomicU16, Ordering},
-        Mutex,
-    },
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
+use common::free_port;
 use serde_json::{json, Value};
 use spul_browser::browser::LaunchOptions;
 use spul_build::driver::Driver;
@@ -26,6 +19,8 @@ use spul_protocol::{
     validate::{errors, Schema},
 };
 use spul_timeline::{Query, Store, TimelineReader};
+
+mod common;
 
 /// A service of the standard library alone. The shop asks pricing for each
 /// quote; pricing's `/slow` answers a second later on its own clock.
@@ -289,26 +284,6 @@ if "SAYS_GOODBYE" in os.environ:
 
 http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 "#;
-
-/// A port nothing listens on, from below the range the system hands out,
-/// so no other test's connection takes it before the service does. Nor does
-/// another test, each of which may be a process of its own: this one holds
-/// the port 20,000 above it for as long as it runs.
-fn free_port() -> u16 {
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    static HELD: Mutex<Vec<TcpListener>> = Mutex::new(Vec::new());
-    let base = (std::process::id() % 1000) as u16 * 20;
-    loop {
-        let port = 10_000 + (base + NEXT.fetch_add(1, Ordering::Relaxed)) % 20_000;
-        let Ok(held) = TcpListener::bind(("127.0.0.1", port + 20_000)) else {
-            continue;
-        };
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            HELD.lock().unwrap().push(held);
-            return port;
-        }
-    }
-}
 
 /// A repository with a shop and a pricing service, whose `[world]` table
 /// goes on with `world`. Pricing's table goes on with `pricing`.
