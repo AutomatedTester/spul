@@ -58,6 +58,14 @@ in one matches its own event in the other. The group comes first, then the
 block's other events in `seq` order. A real clock gives no two events the
 same `t` on purpose, so there every event stands alone.
 
+A query, a job or a request that a service makes by itself, with no `cause`
+and no `trace_id`, can fall
+anywhere among the events with the same `t`: a queue that looks for lost
+jobs, or a query made while the service starts. So on a virtual clock such
+an event ends no block. All those with one `t` are a group of their own,
+compared after everything else with that `t`: what the test saw is reported
+first.
+
 Tree events compare by the tree they leave, not by how the probe split
 changes into diffs, which follows real frame timing. Where the tree is
 known after a tree event (after a full snapshot, or a diff whose first op
@@ -66,7 +74,8 @@ whole tree without node ids, and its versions do not count. A tree event
 followed at once by another tree event with the same `cause` (no `cause`
 counts as the same), both leaving a known tree, is not compared: the
 later one carries the tree they reach together. In a block, service events
-between them do not count, since their place is not the app's. Any other
+between them do not count, and nor does what a service did by itself, since
+their place is not the app's. Any other
 event between them keeps both, so a state the app shows and takes back still counts.
 Where the tree is not known (no root yet, an op that does not apply), a
 diff compares by its `ops` alone. A body stored as a blob, such as the
