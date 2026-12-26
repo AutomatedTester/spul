@@ -127,7 +127,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
@@ -197,8 +197,9 @@ export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
   | { type: "register"; work: string; periodic: boolean }
-  /** Marks an input the page may not have seen as one, such as a hover. */
-  | { type: "mark" }
+  /** Marks what the page may not have been told of: an input, such as a hover
+   * (the default), or a step in the tab's history. */
+  | { type: "mark"; reason?: "input" | "lifecycle" }
   /** Moves the page's virtual clock to to_ms (a Date.now value), running what falls due. */
   | { type: "clock.advance"; to_ms: number }
   | { type: "clock.now" }
