@@ -193,6 +193,35 @@ tapelessTest("whole: an expired card is declined, and no receipt is queued", asy
   await checkout.session.history.never({ ...receipt });
 });
 
+tapelessTest("whole: a code that is taken off no longer lowers the total", async () => {
+  const checkout = await open();
+  await checkout.add("Enamel mug").tap();
+  await checkout.add("Enamel mug").tap();
+  await checkout.code().type("welcome10");
+  await checkout.applyCode().tap();
+  await expect(checkout.total("Total £25.92")).toBeVisible();
+
+  await checkout.removeCode("WELCOME10").tap();
+  await expect(checkout.total("Total £28.80")).toBeVisible();
+  await expect(checkout.total("Discount WELCOME10 (10%) −£2.40")).toBeHidden();
+  await expect(checkout.code()).toBeVisible();
+});
+
+tapelessTest("whole: a new order starts with an empty cart and no card chosen", async () => {
+  const checkout = await open();
+  await checkout.add("Enamel mug").tap();
+  await checkout.card("Visa ending 4242, expires 12/2030").tap();
+  await checkout.pay("£14.40").tap();
+  await expect(checkout.confirmed(1001)).toBeVisible();
+
+  await checkout.newOrder().tap();
+  await expect(checkout.confirmed(1001)).toBeHidden();
+  await expect(checkout.empty()).toBeVisible();
+  // Nothing can be paid with the card of the order before.
+  await checkout.add("Enamel mug").tap();
+  await expect(checkout.pay("£14.40")).toBeDisabled();
+});
+
 tapelessTest("whole: a wrong total is traced to pricing and the query behind it", async () => {
   const total = async (checkout: Checkout): Promise<string> => {
     await checkout.add("Enamel mug").tap();

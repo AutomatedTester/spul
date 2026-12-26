@@ -1,5 +1,5 @@
 //! `spul init`: writes Spul's skills, subagents and AGENTS.md block into
-//! a repository. `spec/skills.md` says what it may touch.
+//! a repository, and the tables that run its web apps where it is asked to. `spec/skills.md` says what it may touch.
 //!
 //! Everything is worked out before anything is written, so an error leaves
 //! the repository as it was.
@@ -14,7 +14,7 @@ use clap::ValueEnum;
 use spul_protocol::skills::BLOCK_MARKERS;
 use spul_skills::{is_ours, Library, MARK};
 
-use crate::{BAD_REQUEST, FAIL, TOOL_ERROR};
+use crate::{frameworks, BAD_REQUEST, FAIL, TOOL_ERROR};
 
 /// Whose files `spul init` writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -51,7 +51,7 @@ struct Plan {
 /// only says what would change, 1 if anything would. 2 when a file cannot
 /// be changed without losing something of a person's, 3 when one cannot be
 /// read or written.
-pub fn init(root: &Path, agents: Option<Vec<Agents>>, check: bool) -> u8 {
+pub fn init(root: &Path, agents: Option<Vec<Agents>>, check: bool, config: bool) -> u8 {
     let library = Library::shipped();
     let agents = agents.unwrap_or_else(|| {
         let mut found = vec![Agents::Agents];
@@ -60,8 +60,12 @@ pub fn init(root: &Path, agents: Option<Vec<Agents>>, check: bool) -> u8 {
         }
         found
     });
-    let plan = match plan(root, &agents, library) {
-        Ok(plan) => plan,
+    let planned = plan(root, &agents, library).and_then(|mut plan| {
+        let apps = plan.apps(root, config)?;
+        Ok((plan, apps))
+    });
+    let (plan, apps) = match planned {
+        Ok(planned) => planned,
         Err((path, e)) => {
             eprintln!("spul: cannot read {path}: {e}");
             return TOOL_ERROR;
@@ -104,6 +108,9 @@ pub fn init(root: &Path, agents: Option<Vec<Agents>>, check: bool) -> u8 {
             "left out the subagents: only Claude Code can hold them to their capabilities. Add \
              them with --agents agents,claude\n",
         );
+    }
+    if !failed {
+        said.push_str(&apps);
     }
     let _ = io::stdout().write_all(said.as_bytes());
     if failed {
@@ -191,6 +198,78 @@ impl Plan {
             Err(why) => self.errors.push(format!("{path} {why}")),
         }
         Ok(())
+    }
+
+    /// Finds the web apps that `spul.toml` does not name, plans the tables
+    /// that run them with `write`, and gives what to say of them.
+    fn apps(&mut self, root: &Path, write: bool) -> Result<String, (String, io::Error)> {
+        const PATH: &str = "spul.toml";
+        let old = contents(&root.join(PATH)).map_err(|e| (PATH.to_string(), e))?;
+        let text = String::from_utf8(old.clone().unwrap_or_default());
+        let parsed = text.map_err(|e| e.to_string()).and_then(|text| {
+            let table = toml::from_str::<toml::Table>(&text).map_err(|e| e.to_string())?;
+            Ok((text, table))
+        });
+        let (old_text, table) = match parsed {
+            Ok(parsed) => parsed,
+            Err(why) => {
+                let why = format!("{PATH} cannot be read: {why}");
+                if write {
+                    self.errors.push(why);
+                    return Ok(String::new());
+                }
+                return Ok(format!("did not look for web apps: {why}\n"));
+            }
+        };
+        let apps = frameworks::find(root, &table);
+        let mut said = String::new();
+        for app in &apps {
+            said.push_str(&format!("found {} in {}", app.framework, app.place()));
+            if let Some(why) = app.unknown() {
+                said.push_str(&format!(
+                    ", but {why}. The skill spul-probe-service says how to declare it"
+                ));
+            }
+            said.push('\n');
+        }
+        let tables = frameworks::tables(&apps, &table);
+        if tables.is_empty() {
+            return Ok(said);
+        }
+        if !write {
+            said.push_str(&format!(
+                "{PATH} does not name what is found. spul init --config adds this to it:\n\n{tables}"
+            ));
+            return Ok(said);
+        }
+        let eol = if old_text.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut new = old_text;
+        if !new.is_empty() {
+            if !new.ends_with('\n') {
+                new.push_str(eol);
+            }
+            new.push_str(eol);
+        }
+        new.push_str(&tables.replace('\n', eol));
+        if let Err(e) = toml::from_str::<toml::Table>(&new) {
+            self.errors.push(format!(
+                "{PATH} would not be valid with these tables at its end: {}. Run spul init to see \
+                 them, and add them by hand",
+                e.message()
+            ));
+        } else if self.place(root, PATH).is_some() {
+            let new = new.into_bytes();
+            let change = match old {
+                None => Change::Write(new),
+                Some(_) => Change::Update(new),
+            };
+            self.changes.push((PATH.into(), change));
+        }
+        Ok(said)
     }
 
     /// The skills in `dir`, and those Spul no longer ships.

@@ -23,15 +23,18 @@
 //!
 //! [`snapshot_inputs`]: spul_protocol::world::snapshot_inputs
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use spul_protocol::{
     tool::{ToolError, ToolResult},
     world::{Fixture, World},
 };
 
-use crate::npm::{imports, package_of, SOURCE_EXTENSIONS};
+use crate::aliases::Aliases;
+use crate::npm::{bare, imports, package_of, SOURCE_EXTENSIONS};
 use crate::{Target, TargetKind};
 
 /// The id prefix of a snapshot's node.
@@ -267,40 +270,99 @@ pub fn could_match_prefix(glob: &str, prefix: &str) -> bool {
     }
 }
 
-/// Every file under `root` the `entries` reach through relative imports,
-/// themselves included, sorted, and the packages they import by name. Files
+/// Every file under `root` the `entries` reach through relative imports and
+/// the project's own aliases, themselves included, sorted, with the files that
+/// say what those aliases are, and the packages they import by name. Files
 /// outside the repository are left out, so no hash depends on where it is
 /// checked out.
 pub(crate) fn closure(
     root: &Path,
     entries: impl IntoIterator<Item = PathBuf>,
 ) -> (Vec<PathBuf>, BTreeSet<String>) {
-    let mut seen = BTreeSet::new();
-    let mut packages = BTreeSet::new();
-    let mut todo = entries
-        .into_iter()
-        .map(|e| normalize(&e))
-        .collect::<Vec<_>>();
-    while let Some(file) = todo.pop() {
-        if !seen.insert(file.clone()) {
-            continue;
-        }
-        if !is_source(&file) {
-            continue;
-        }
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
-        let dir = file.parent().unwrap_or(Path::new(""));
-        for spec in imports(&text) {
-            if let Some(name) = package_of(&spec) {
-                packages.insert(name.to_string());
-            } else if spec.starts_with('.') {
-                if let Some(found) = resolve(&dir.join(&spec)).filter(|f| f.starts_with(root)) {
-                    todo.push(found);
-                }
-            }
+    Modules::new(root).closure(entries)
+}
+
+/// The modules under a root, each read once however many closures it is in.
+pub(crate) struct Modules {
+    root: PathBuf,
+    pub(crate) aliases: Aliases,
+    known: RefCell<HashMap<PathBuf, Rc<Module>>>,
+}
+
+/// What one module imports.
+#[derive(Default)]
+struct Module {
+    /// Files, with those that say what the aliases it uses are.
+    files: BTreeSet<PathBuf>,
+    packages: BTreeSet<String>,
+}
+
+impl Modules {
+    pub(crate) fn new(root: &Path) -> Modules {
+        Modules {
+            root: root.to_path_buf(),
+            aliases: Aliases::new(root),
+            known: RefCell::default(),
         }
     }
-    (seen.into_iter().collect(), packages)
+
+    /// The same as the function of this name.
+    pub(crate) fn closure(
+        &self,
+        entries: impl IntoIterator<Item = PathBuf>,
+    ) -> (Vec<PathBuf>, BTreeSet<String>) {
+        let mut todo: Vec<PathBuf> = entries.into_iter().map(|e| normalize(&e)).collect();
+        let mut seen: HashSet<PathBuf> = todo.iter().cloned().collect();
+        let mut packages = BTreeSet::new();
+        while let Some(file) = todo.pop() {
+            let module = self.module(&file);
+            for found in &module.files {
+                if !seen.contains(found) {
+                    seen.insert(found.clone());
+                    todo.push(found.clone());
+                }
+            }
+            packages.extend(module.packages.iter().cloned());
+        }
+        let mut files: Vec<PathBuf> = seen.into_iter().collect();
+        files.sort();
+        (files, packages)
+    }
+
+    fn module(&self, file: &Path) -> Rc<Module> {
+        if let Some(module) = self.known.borrow().get(file) {
+            return module.clone();
+        }
+        let module = Rc::new(self.read(file));
+        let mut known = self.known.borrow_mut();
+        known.insert(file.to_path_buf(), module.clone());
+        module
+    }
+
+    fn read(&self, file: &Path) -> Module {
+        let mut module = Module::default();
+        if !is_source(file) {
+            return module;
+        }
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let dir = file.parent().unwrap_or(Path::new(""));
+        for spec in imports(&text) {
+            let spec = bare(&spec);
+            let named = self.aliases.paths(dir, spec);
+            if let Some(found) = named.iter().find_map(|p| resolve(p)) {
+                module.files.insert(found);
+                module.files.extend(self.aliases.said_in(dir));
+            } else if let Some(name) = package_of(spec) {
+                module.packages.insert(name.to_string());
+            } else if spec.starts_with('.') {
+                let found = resolve(&dir.join(spec));
+                module
+                    .files
+                    .extend(found.filter(|f| f.starts_with(&self.root)));
+            }
+        }
+        module
+    }
 }
 
 /// The file a relative specifier names: as written, with a source
