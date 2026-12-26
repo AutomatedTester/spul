@@ -63,8 +63,11 @@ async fn an_idle_browser_has_the_next_sessions_tab_ready() {
     assert_eq!(asked, TAB + SESSION);
 
     // Left alone for a moment, the browser opens the next one's.
+    // Counted from before the session ends: on a busy machine that takes
+    // longer than the moment.
+    let ahead = made_ahead();
     call(&daemon, Method::SessionEnd, second).await;
-    let (ended, ahead) = (round_trips(), made_ahead());
+    let ended = round_trips();
     let ready = async {
         while made_ahead() < ahead + TAB {
             tokio::time::sleep(Duration::from_millis(5)).await;

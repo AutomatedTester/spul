@@ -450,6 +450,27 @@ fn a_real_clock_start_matches_whatever_its_wall_time() {
     assert_eq!(compare(x, y).outcome, DivergeOutcome::Diverged);
 }
 
+#[test]
+fn how_many_timers_fired_on_the_way_does_not_count() {
+    let (r, b) = pair();
+    let advance = |run: &str, to: u64, fired: u64| {
+        let mut log = Log::new(run, 0);
+        log.push(
+            Stream::Clock,
+            json!({"kind": "advance", "reason": "settle", "from": 0, "to": to, "fired": fired}),
+        );
+        log
+    };
+    let a = advance("r9", 16_666_748, 3);
+    let same = advance("r7", 16_666_748, 2);
+    let (x, y) = sides(&r, &a, &b, &same);
+    assert_eq!(compare(x, y).outcome, DivergeOutcome::Same);
+    // How far the clock went does.
+    let other = advance("r7", 33_333_496, 3);
+    let (x, y) = sides(&r, &a, &b, &other);
+    assert_eq!(compare(x, y).outcome, DivergeOutcome::Diverged);
+}
+
 // ------------------------------------------------- concurrent network events
 
 /// A run on a virtual clock: its clock starts, then one action fetches
