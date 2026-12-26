@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::ruby;
 use spul_protocol::tool::{ToolError, ToolResult};
 
 /// Directories skipped at the top of a package: build output and
@@ -79,19 +80,60 @@ fn names_local_package(record: &str) -> bool {
 /// root). No markers skip no subdirectory. Packages installed further down
 /// count as the record of what is installed.
 pub fn walk(dir: &Path, markers: &[&str]) -> ToolResult<Vec<PathBuf>> {
+    walk_but(dir, markers, &|_, _| false)
+}
+
+/// [`walk`], but for the paths that `skip` names, told whether each is a
+/// directory.
+pub(crate) fn walk_but(
+    dir: &Path,
+    markers: &[&str],
+    skip: &dyn Fn(&Path, bool) -> bool,
+) -> ToolResult<Vec<PathBuf>> {
     let mut out = Vec::new();
-    visit(dir, markers, true, &mut out)?;
+    visit(dir, markers, skip, true, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// Every file under `dir`, sorted, with nothing skipped: a directory that is
+/// served whole. Follows links, but none back to a directory it is in.
+pub(crate) fn walk_all(dir: &Path) -> ToolResult<Vec<PathBuf>> {
+    fn visit(dir: &Path, inside: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) -> ToolResult<()> {
+        let real = dir.canonicalize().map_err(|e| io(dir, e))?;
+        if inside.contains(&real) {
+            return Ok(());
+        }
+        inside.push(real);
+        for entry in std::fs::read_dir(dir).map_err(|e| io(dir, e))? {
+            let path = entry.map_err(|e| io(dir, e))?.path();
+            if path.is_dir() {
+                visit(&path, inside, out)?;
+            } else if path.is_file() {
+                out.push(path);
+            }
+        }
+        inside.pop();
+        Ok(())
+    }
+    let mut out = Vec::new();
+    visit(dir, &mut Vec::new(), &mut out)?;
     out.sort();
     Ok(out)
 }
 
 /// The manifests of the packages Spul builds: what a package is and needs.
-pub const MANIFESTS: &[&str] = &["package.json", "pyproject.toml", "Cargo.toml"];
+pub const MANIFESTS: &[&str] = &[
+    "package.json",
+    "pyproject.toml",
+    "Cargo.toml",
+    ruby::GEMFILE,
+];
 
 /// Every file under `dir`, nested packages included, sorted: code as
 /// someone wrote it. Skips what tools write at any depth: hidden
 /// directories, dependencies and environments, Python's caches and package
-/// metadata, and the build output beside a manifest or directly under `dir`.
+/// metadata, what Rails and Bundler write, and the build output beside a manifest or directly under `dir`.
 pub fn walk_code(dir: &Path) -> ToolResult<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -105,13 +147,14 @@ pub fn walk_code(dir: &Path) -> ToolResult<Vec<PathBuf>> {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if kind.is_dir() {
-                let written = name.starts_with('.')
+                let is_written = name.starts_with('.')
                     || matches!(name.as_ref(), "node_modules" | "__pycache__")
                     || name.ends_with(".egg-info")
                     || (package && SKIP_DIRS.contains(&name.as_ref()))
                     || (python && name == "build")
+                    || ruby::is_written(&path)
                     || path.join("pyvenv.cfg").is_file();
-                if !written {
+                if !is_written {
                     todo.push(path);
                 }
             } else if kind.is_file()
@@ -126,7 +169,13 @@ pub fn walk_code(dir: &Path) -> ToolResult<Vec<PathBuf>> {
     Ok(out)
 }
 
-fn visit(dir: &Path, markers: &[&str], top: bool, out: &mut Vec<PathBuf>) -> ToolResult<()> {
+fn visit(
+    dir: &Path,
+    markers: &[&str],
+    skip: &dyn Fn(&Path, bool) -> bool,
+    top: bool,
+    out: &mut Vec<PathBuf>,
+) -> ToolResult<()> {
     let entries = std::fs::read_dir(dir).map_err(|e| io(dir, e))?;
     for entry in entries {
         let entry = entry.map_err(|e| io(dir, e))?;
@@ -134,16 +183,19 @@ fn visit(dir: &Path, markers: &[&str], top: bool, out: &mut Vec<PathBuf>) -> Too
         let name = name.to_string_lossy();
         let path = entry.path();
         let kind = entry.file_type().map_err(|e| io(&path, e))?;
+        if skip(&path, kind.is_dir()) {
+            continue;
+        }
         if kind.is_dir() {
-            let skip = SKIP_ALWAYS.contains(&name.as_ref())
+            let skipped = SKIP_ALWAYS.contains(&name.as_ref())
                 || (top && SKIP_DIRS.contains(&name.as_ref()))
                 || markers.iter().any(|m| path.join(m).is_file());
-            if skip {
+            if skipped {
                 continue;
             }
             let records = installed(&path);
             if records.is_empty() {
-                visit(&path, markers, false, out)?;
+                visit(&path, markers, skip, false, out)?;
             } else {
                 out.extend(records);
             }
@@ -236,6 +288,41 @@ mod tests {
                 "tests/fixtures/dist/x.json"
             ]
         );
+    }
+
+    #[test]
+    fn code_leaves_out_what_rails_and_bundler_write() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        for f in [
+            "Gemfile",
+            "storage/kept.rs",
+            "shop/config.ru",
+            "shop/Gemfile",
+            "shop/app/models/log/entry.rb",
+            "shop/log/production.log",
+            "shop/public/assets/app-1.css",
+            "shop/public/robots.txt",
+            "shop/storage/upload",
+            "shop/tmp/pids/server.pid",
+            "shop/vendor/bundle/ruby/3.3.0/gems/x/x.rb",
+            "other/log/kept.txt",
+        ] {
+            let p = root.join(f);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "x").unwrap();
+        }
+        let got = walk_code(root).unwrap();
+        let expected = [
+            "Gemfile",
+            "other/log/kept.txt",
+            "shop/Gemfile",
+            "shop/app/models/log/entry.rb",
+            "shop/config.ru",
+            "shop/public/robots.txt",
+            "storage/kept.rs",
+        ];
+        assert_eq!(got, expected.map(|f| root.join(f)));
     }
 
     #[test]
