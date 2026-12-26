@@ -608,7 +608,8 @@ impl BuildAdapter for Components {
             return Ok(Vec::new());
         }
         let root = normalize(&self.root);
-        let npm = Npm::new(&self.root);
+        // The packages the repository keeps, which are nodes of their own.
+        let own = Npm::new(&self.root).package_names()?;
         let mut node = Command::new("node");
         node.arg("--version").current_dir(&self.root);
         let node = crate::timing::noted(&self.commands, "node --version", &mut node, None)
@@ -679,7 +680,7 @@ impl BuildAdapter for Components {
             for package in packages {
                 // Only the workspace's own packages are nodes; a repo
                 // without an npm workspace has none.
-                if npm.package_dir(&package).ok().flatten().is_some() {
+                if own.contains(&package) {
                     deps.push(format!("npm:{package}"));
                 }
             }

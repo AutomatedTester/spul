@@ -1241,3 +1241,58 @@ fn with_esbuild_a_page_uses_spuls_harness_and_a_wrapper() {
     let e = Components::new(r).targets().unwrap_err().to_string();
     assert!(e.contains("esbuild reads no configuration"), "{e}");
 }
+
+/// A component that imports a package of the workspace, one of a project
+/// further down, and one from the registry.
+fn repo_with_packages() -> tempfile::TempDir {
+    let t = bundled_repo();
+    let r = t.path();
+    write(
+        r,
+        "package.json",
+        r#"{"name": "root", "private": true, "workspaces": ["packages/*"]}"#,
+    );
+    write(
+        r,
+        "packages/text/package.json",
+        r#"{"name": "@acme/text", "version": "1.0.0", "main": "index.js"}"#,
+    );
+    write(r, "packages/text/index.js", "exports.text = (s) => s;\n");
+    write(
+        r,
+        "design/package.json",
+        r#"{"name": "@acme/design", "version": "1.0.0", "main": "index.js"}"#,
+    );
+    write(
+        r,
+        "design/package-lock.json",
+        r#"{"lockfileVersion": 3, "packages": {}}"#,
+    );
+    write(r, "design/index.js", "exports.colour = \"green\";\n");
+    write(
+        r,
+        "web/src/badge.tsx",
+        "import { shout } from \"shout\";\n\
+         import { text } from \"@acme/text\";\n\
+         import { colour } from \"@acme/design\";\n\
+         const jsx = (tag: string, _props: unknown, text: string) => ({ tag, text, colour });\n\
+         export function Badge(props: { outcome: string }) {\n  return <span>{shout(text(props.outcome))}</span>;\n}\n",
+    );
+    t
+}
+
+#[test]
+fn a_component_depends_on_the_repositorys_packages_it_imports() {
+    let t = repo_with_packages();
+    let mut deps = Components::new(t.path()).targets().unwrap()[0].deps.clone();
+    deps.sort();
+    assert_eq!(deps, ["npm:@acme/design", "npm:@acme/text"]);
+}
+
+#[test]
+fn packages_that_cannot_be_listed_are_an_error_not_no_packages() {
+    let t = repo_with_packages();
+    fs::write(t.path().join("design/package.json"), [0xff, 0xfe]).unwrap();
+    let error = Components::new(t.path()).targets().unwrap_err().to_string();
+    assert!(error.contains("package.json"), "{error}");
+}

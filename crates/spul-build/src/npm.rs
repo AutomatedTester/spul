@@ -266,6 +266,12 @@ impl Npm {
         }
     }
 
+    /// The names of all packages. Finding them reads every directory, so to
+    /// look for more than one name, ask once.
+    pub(crate) fn package_names(&self) -> ToolResult<BTreeSet<String>> {
+        Ok(self.packages()?.into_iter().map(|p| p.name).collect())
+    }
+
     fn packages(&self) -> ToolResult<Vec<Package>> {
         projects::packages(&self.root)
     }
