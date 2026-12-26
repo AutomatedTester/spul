@@ -3,6 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { parseTraceparent, type Trace } from "../src/http.ts";
 import { instrumentPg, type QueryBody } from "../src/pg.ts";
 import { Work } from "../src/work.ts";
@@ -14,9 +16,19 @@ interface Result {
 
 type Callback = (err: Error | null, res?: Result | Result[]) => void;
 
-/** pg's Client, as far as the probe uses it: `query` answers a promise, or calls back when given a callback. */
-class Client {
+/** pg's Client, as far as the probe uses it: `connect` and `query` answer a promise, or call back when given a callback. */
+class Client extends EventEmitter {
   database = "shop";
+  /** A server that never takes the connection. */
+  silent = false;
+  connect(callback?: (err: Error | null, client?: Client) => void): unknown {
+    if (this.silent) return callback ? undefined : new Promise(() => {});
+    if (callback) {
+      setImmediate(() => (this.fail ? callback(this.fail) : callback(null, this)));
+      return undefined;
+    }
+    return this.fail ? Promise.reject(this.fail) : Promise.resolve(this);
+  }
   answer: Result | Result[] = { rowCount: 0, rows: [] };
   fail: Error | undefined;
   seen: unknown[][] = [];
@@ -120,6 +132,68 @@ test("a query is work, in its trace, until it is answered", async () => {
   assert.deepEqual(work.items(), [{ kind: "message", id: "query shop: SELECT 2" }]);
   await called;
   assert.deepEqual(work.items(), []);
+});
+
+test("opening a connection is work, in its trace, until the server takes it", async () => {
+  const { records, work, trace, Patched } = setup();
+  const client = new Patched();
+  const opened = trace.run(TRACE, () => client.connect() as Promise<unknown>);
+  assert.deepEqual(work.items(), [{ kind: "message", id: "connect shop", trace_id: TRACE.trace_id }]);
+  assert.equal(await opened, client);
+  assert.deepEqual(work.items(), []);
+  assert.deepEqual(records, []);
+});
+
+test("a query that waits for its connection, as pg's Pool makes, is work all the while", async () => {
+  const { work, Patched } = setup();
+  const client = new Patched();
+  const during = await new Promise<string[]>((resolve) => {
+    client.connect((err) => {
+      assert.equal(err, null);
+      client.query("SELECT 1", [], () => {});
+      // Both, so there is no moment between the two without work.
+      resolve(work.items().map((item) => item.id));
+    });
+    assert.deepEqual(work.items().map((item) => item.id), ["connect shop"]);
+  });
+  assert.deepEqual(during, ["connect shop", "query shop: SELECT 1"]);
+  assert.deepEqual(work.items().map((item) => item.id), ["query shop: SELECT 1"]);
+});
+
+test("a connection that fails is no longer work, and its error reaches the caller", async () => {
+  const { work, Patched } = setup();
+  const client = new Patched();
+  client.fail = new Error("connection refused");
+  await assert.rejects(client.connect() as Promise<unknown>, /connection refused/);
+  assert.deepEqual(work.items(), []);
+  const err = await new Promise((resolve) => client.connect(resolve));
+  assert.equal((err as Error).message, "connection refused");
+  assert.deepEqual(work.items(), []);
+});
+
+test("a client ended while it connects, of which pg says no more, is no longer work", () => {
+  for (const callback of [undefined, () => {}]) {
+    const { work, Patched } = setup();
+    const client = new Patched();
+    client.silent = true;
+    client.connect(callback);
+    assert.equal(work.items().length, 1);
+    client.emit("end");
+    assert.deepEqual(work.items(), []);
+    assert.equal(client.listenerCount("end"), 0);
+  }
+});
+
+test("a connection that nobody handles the failure of is still an unhandled rejection", async () => {
+  const code = `
+    import { AsyncLocalStorage } from "node:async_hooks";
+    import { instrumentPg } from ${JSON.stringify(new URL("../src/pg.ts", import.meta.url).href)};
+    class Client { connect() { return Promise.reject(new Error("connection refused")); } query() {} }
+    instrumentPg({ Client }, { work: { add: () => () => {} }, trace: new AsyncLocalStorage(), record() {}, now: () => 0 });
+    new Client().connect();`;
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8" });
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /connection refused/);
 });
 
 test("a query that fails is no longer work", async () => {

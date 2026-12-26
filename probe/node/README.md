@@ -17,7 +17,8 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
   whenever it changes.
 - **Records.** Each request, when received and when answered, and each
   query run through `pg` (`Client` and `Pool`), once answered, with its
-  statement, database, rows and duration. A query is work while it runs.
+  statement, database, rows and duration. A query is work while it runs, and
+  so is opening a connection.
   `pg` is patched when the service loads it, by `require` or by `import`
   (an `import` only from Node.js 22.15, which has `module.registerHooks`).
 - **The trace.** A request's `traceparent` is kept in an
