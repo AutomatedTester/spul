@@ -248,7 +248,7 @@
       "additionalProperties": false
     },
     "Fault": {
-      "description": "One declared fault. latency: each matching call is answered ms later on the world's clock. drop: the first times matching calls in a test (all of them without times) fail as a reset connection without reaching the receiver. reorder: matching responses are held until window of them are held or the world is otherwise settled, then released in an order drawn from the seed. partition: the two sides (browser, or service names) cannot reach each other, and every call between them fails as unreachable without reaching the receiver. spec/world.md gives the details.",
+      "description": "One declared fault. latency: each matching call is answered ms later on the world's clock. drop: the first times matching calls in a test (all of them without times) fail as a reset connection without reaching the receiver. answer: the first times matching calls in a test (all of them without times) are answered with status, headers and body (text) or json without reaching the receiver, as a server that refuses or fails does. reorder: matching responses are held until window of them are held or the world is otherwise settled, then released in an order drawn from the seed. partition: the two sides (browser, or service names) cannot reach each other, and every call between them fails as unreachable without reaching the receiver. spec/world.md gives the details.",
       "oneOf": [
         {
           "type": "object",
@@ -260,6 +260,21 @@
           "type": "object",
           "required": ["kind", "match"],
           "properties": { "kind": { "const": "drop" }, "match": { "$ref": "#/$defs/FaultMatch" }, "times": { "type": "integer", "minimum": 1 } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["kind", "match", "status"],
+          "properties": {
+            "kind": { "const": "answer" },
+            "match": { "$ref": "#/$defs/FaultMatch" },
+            "status": { "type": "integer", "minimum": 200, "maximum": 599 },
+            "headers": { "$ref": "#/$defs/Headers" },
+            "body": { "type": "string" },
+            "json": { "description": "Any JSON value, sent as application/json unless headers say otherwise." },
+            "times": { "type": "integer", "minimum": 1 }
+          },
+          "not": { "required": ["body", "json"] },
           "additionalProperties": false
         },
         {

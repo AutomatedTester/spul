@@ -127,8 +127,8 @@ from the list above.
 
 ### Holding responses
 
-In replay, the responses the gate gives itself (from a fixture or a tape)
-reach the page in a fixed order, so two runs of a test see the same
+In replay, the responses the gate gives itself (from a fixture, a tape or an
+`answer` fault) reach the page in a fixed order, so two runs of a test see the same
 responses at the same points:
 
 1. **In request order.** The gate holds each response it gives and
@@ -326,6 +326,12 @@ by `browser` or one service):
 - `drop`: the call fails as a reset connection before it reaches the
   receiver, so a `POST` it drops never ran. `times` counts calls in one
   test; without it every matching call is dropped.
+- `answer`: the call gets the `status` given here, with `headers` and at most
+  one of `body` and `json`, or no body, before it reaches the receiver: a
+  server that refuses, fails, or says anything else. A `POST` it answers
+  never ran. `times` counts as for `drop`, so `times = 1` is a call that
+  fails once and works when it is made again. A fixture stands in for what a
+  test does not run; this also answers in place of a service it does run.
 - `reorder`: matching responses are held until `window` of them are held
   or the world is otherwise settled, then released in an order drawn from
   the seed. A lone matching call is released when the world settles.
@@ -334,11 +340,31 @@ by `browser` or one service):
   unreachable before it reaches the receiver.
 
 Several faults can apply to one call, in list order: the first `partition`
-or `drop` that applies ends it; otherwise each `latency` adds its delay and
-a `reorder` then holds the response. A faulted call's network event lists
-every fault applied to it (`FaultRef`: its kind and its index in the test's
-list). A faulted call is never written to a tape. A fault is part of the
-world, so the same seed and faults replay the same timeline.
+or `drop` that applies ends it, wherever an `answer` is in the list.
+Otherwise the first `answer` that applies answers it, each `latency` adds its
+delay and a `reorder` then holds the response, whoever gave it. An `answer`
+counts, and is listed for, only the calls it answers.
+
+A call that a `drop`, a `partition` or an `answer` stops never gets to
+"Answering a request": no fixture answers it, it uses up no entry of the
+tape, and it is not refused when nothing else would have answered it. The
+response an `answer` gives has no `answered_by`, as its fault says what gave
+it.
+
+A call that a page makes meets a fault only when the session runs services
+behind the page. For a page's calls, a `reorder`, and a `latency` on a document
+or on a call that neither a service nor an `answer` answers, are not
+implemented yet: they are tool errors. A `latency` on something the page has to
+have before it is loaded, such as a script in its HTML, keeps `app.open` from
+settling. The question a browser asks by itself before a cross-origin request
+(a preflight) meets no fault, as not every browser reports it. The faults of a
+page's call are listed on its response or its error, and not on its request,
+which can be written before the gate has decided.
+
+A faulted call's network event lists every fault
+applied to it (`FaultRef`: its kind and its index in the test's list). A
+faulted call is never written to a tape. A fault is part of the world, so the
+same seed and faults replay the same timeline.
 
 ### Redaction
 
