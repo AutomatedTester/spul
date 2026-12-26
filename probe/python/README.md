@@ -72,9 +72,10 @@ async with job("jobs", "order-email", str(id)).run():   # or with
     await send_email(payload)
 ```
 
-Without Spul, `job` only runs the job. A job queued in one process and
-run in another stays work in the first, so that service never settles:
-call `queued()` only where the same process runs the job.
+Without Spul, `job` only runs the job. A job can be queued in one process of
+the service and run in another, such as one of its `workers`: give both the
+same queue, kind and id. It then runs in the worker's own trace, since nothing
+carries the first one's to it.
 
 Not yet: ASGI servers, and asyncpg's
 `executemany`, prepared statements, cursors and `copy_*`.
