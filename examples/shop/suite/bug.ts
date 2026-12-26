@@ -2,7 +2,7 @@
 // A copy of the repository in which one stack's shop has a bug, for tests of
 // what Spul says about it. Only the shop is copied. The rest, what was
 // installed and what was built included, is a link to the real thing.
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 
@@ -33,7 +33,9 @@ function linkAll(from: string, to: string, except: string): void {
 
 /** A repository like `repo` whose shop has `bug`. Gives its directory. */
 export function copyWith(repo: string, bug: Bug): string {
-  const dir = mkdtempSync(join(tmpdir(), "shop-bug-"));
+  // On Windows the temporary directory can come by its short name, as in
+  // `RUNNER~1`, which Rails takes for another place than its full one.
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "shop-bug-")));
   const [examples, shop] = bug.file.split("/") as [string, string];
   linkAll(repo, dir, examples);
   linkAll(join(repo, examples), join(dir, examples), shop);
