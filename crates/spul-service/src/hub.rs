@@ -11,13 +11,14 @@
 //! service's environment only. Each of a service's workers has a token of its
 //! own, and its processes are the service's. A service is idle when every
 //! one of its connected processes is idle, leaving out periodic work; its
-//! clock has moved when every process's has.
+//! clock has moved when every process's has. A job that waits to run is work
+//! until some process of its service has started it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -25,7 +26,7 @@ use spul_protocol::protocol::{
     LogLevel, ProbeClockState, ServiceProbeCommand, ServiceProbeMessage, ServiceWork, WorkKind,
 };
 use spul_protocol::services::PeriodicWork;
-use spul_protocol::timeline::{ClockMode, Origin, ServiceBody};
+use spul_protocol::timeline::{ClockMode, JobPhase, Origin, ServiceBody};
 use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch};
@@ -42,6 +43,8 @@ use crate::token::TokenKey;
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the probes have to answer a command, together.
 pub const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a job's start waits for the record that it was queued.
+const QUEUED_FIRST: Duration = Duration::from_secs(1);
 /// The largest message a probe may send.
 pub const MAX_MESSAGE: usize = 1 << 20;
 
@@ -52,6 +55,19 @@ pub struct SessionClock {
     /// The clock's position, a `Date.now` value.
     pub now_ms: f64,
     pub seed: u32,
+}
+
+impl SessionClock {
+    /// What `Date.now` gives in the session.
+    fn position(&self) -> f64 {
+        match self.clock {
+            ClockMode::Virtual => self.now_ms,
+            ClockMode::Real => {
+                let since = SystemTime::now().duration_since(UNIX_EPOCH);
+                since.unwrap_or_default().as_secs_f64() * 1000.0
+            }
+        }
+    }
 }
 
 /// What a session admits the probes of one service with.
@@ -130,6 +146,194 @@ struct Session {
     /// Each service the session runs.
     services: BTreeMap<String, Admits>,
     processes: BTreeMap<(String, u64), Process>,
+    /// The steps recorded of each job, by its service and the id it has as
+    /// work.
+    jobs: BTreeMap<(String, String), Steps>,
+    /// The waiting jobs of processes that have gone, by service: a worker
+    /// still has them to run.
+    left: Vec<(String, u64, ServiceWork)>,
+}
+
+/// What the records so far say of a job, in any process.
+#[derive(Default)]
+struct Steps {
+    /// Each queueing that no start has followed yet, the oldest first.
+    waits: Vec<Wait>,
+    /// Whether a start, or a cancelling, was heard of before its queueing.
+    /// One at most, as a job that also runs unqueued (a nightly one) would
+    /// then hide each later queueing.
+    ahead: Option<Ahead>,
+    /// Whether it has ever started or been cancelled.
+    taken: bool,
+    /// The processes that said it waits, and have yet to say it was queued.
+    announced: BTreeSet<u64>,
+}
+
+/// A step of a job that came before the record that it was queued.
+struct Ahead {
+    /// The process that started the job, or cancelled it.
+    pid: u64,
+    /// Whether the job still runs there.
+    runs: bool,
+}
+
+/// A job queued.
+struct Wait {
+    /// The process that queued it. One that queued it earlier may still list
+    /// it, but a later queueing (to try it again) is not its own.
+    pid: u64,
+    /// When it falls due, if it was queued for later: until then it is a
+    /// timer of the service's, not work.
+    due_ms: Option<f64>,
+    /// What the job is called.
+    job: String,
+}
+
+impl Wait {
+    fn is_due(&self, now_ms: f64) -> bool {
+        self.due_ms.map_or(true, |due| due <= now_ms)
+    }
+}
+
+impl Steps {
+    fn queue(&mut self, wait: Wait) {
+        // What was done with it already was done to this queueing, unless the
+        // process that did it queues the job again since.
+        let ahead = self.ahead.take();
+        let its = ahead.is_some_and(|ahead| ahead.runs || ahead.pid != wait.pid);
+        if !its || wait.due_ms.is_some() {
+            self.waits.push(wait);
+        }
+    }
+
+    /// Ends the queueing that a start most likely follows: the oldest that is
+    /// due, or the first to fall due, as the clock may be on its way there.
+    fn start(&mut self, pid: u64, now_ms: f64) {
+        let due = self.waits.iter().position(|wait| wait.is_due(now_ms));
+        let next = || {
+            let later = self.waits.iter().enumerate();
+            let later = later.min_by(|(_, a), (_, b)| {
+                let due = |wait: &Wait| wait.due_ms.unwrap_or_default();
+                due(a).total_cmp(&due(b))
+            });
+            later.map(|(at, _)| at)
+        };
+        let at = due.or_else(next);
+        self.take(at, Ahead { pid, runs: true });
+    }
+
+    /// Ends the oldest queueing, due or not: the job was taken off the queue.
+    fn cancel(&mut self, pid: u64) {
+        let at = (!self.waits.is_empty()).then_some(0);
+        self.take(at, Ahead { pid, runs: false });
+    }
+
+    fn take(&mut self, at: Option<usize>, ahead: Ahead) {
+        self.taken = true;
+        match at {
+            Some(at) => drop(self.waits.remove(at)),
+            None => self.ahead = Some(ahead),
+        }
+    }
+}
+
+/// The jobs among `items` that wait to run.
+fn waiting_jobs(items: &[ServiceWork]) -> BTreeSet<String> {
+    let jobs = items.iter();
+    let jobs = jobs.filter(|w| w.kind == WorkKind::Job && w.queued == Some(true));
+    jobs.map(|w| w.id.clone()).collect()
+}
+
+impl Session {
+    /// Whether `work`, of the process `pid`, is a job said to wait that has
+    /// started or been cancelled since, as far as the records so far
+    /// tell. The process that queued it may not know.
+    fn has_started(&self, service: &str, pid: u64, work: &ServiceWork) -> bool {
+        if work.kind != WorkKind::Job || work.queued != Some(true) {
+            return false;
+        }
+        let steps = self.jobs.get(&(service.to_owned(), work.id.clone()));
+        steps.is_some_and(|s| {
+            let now = self.clock.position();
+            let mut waits = s.waits.iter();
+            s.taken && !waits.any(|wait| wait.pid == pid && wait.is_due(now))
+        })
+    }
+
+    /// The jobs queued for later that have fallen due, for a service with
+    /// workers to run them, whether or not a process lists them.
+    fn fallen_due(&self) -> impl Iterator<Item = (&String, ServiceWork)> {
+        let now = self.clock.position();
+        let has_workers =
+            |service: &String| self.services.get(service).is_some_and(|s| s.workers > 0);
+        let jobs = self.jobs.iter();
+        let jobs = jobs.filter(move |((service, _), _)| has_workers(service));
+        jobs.filter_map(move |((service, id), steps)| {
+            let mut later = steps.waits.iter().filter(|wait| wait.due_ms.is_some());
+            let wait = later.find(|wait| wait.is_due(now))?;
+            let work = ServiceWork {
+                kind: WorkKind::Job,
+                id: id.clone(),
+                detail: Some(wait.job.clone()),
+                periodic: None,
+                queued: Some(true),
+                trace_id: None,
+            };
+            Some((service, work))
+        })
+    }
+
+    /// When each job queued for later falls due, of those that have not.
+    fn falling_due(&self) -> impl Iterator<Item = f64> + '_ {
+        let now = self.clock.position();
+        let waits = self.jobs.values().flat_map(|steps| &steps.waits);
+        waits
+            .filter_map(|wait| wait.due_ms)
+            .filter(move |due| *due > now)
+    }
+
+    /// Notes which jobs a process newly says wait, and which it no longer
+    /// does.
+    fn announce(
+        &mut self,
+        service: &str,
+        pid: u64,
+        before: &BTreeSet<String>,
+        now: &BTreeSet<String>,
+    ) {
+        for id in now.difference(before) {
+            let its = (service.to_owned(), id.clone());
+            let steps = self.jobs.entry(its).or_default();
+            // One queued for later is listed once it is due, long after it
+            // was said to be queued.
+            if !steps.waits.iter().any(|wait| wait.pid == pid) {
+                steps.announced.insert(pid);
+            }
+        }
+        for id in before.difference(now) {
+            if let Some(steps) = self.jobs.get_mut(&(service.to_owned(), id.clone())) {
+                steps.announced.remove(&pid);
+            }
+        }
+    }
+
+    /// Keeps the jobs that wait after the process that queued them went, when
+    /// `service` has workers to run them. Another queue may live in the
+    /// process and go with it.
+    fn keep_waiting(&mut self, service: &str, pid: u64, work: Option<Vec<ServiceWork>>) {
+        if self.services.get(service).map_or(true, |s| s.workers == 0) {
+            return;
+        }
+        for work in work.into_iter().flatten() {
+            let waits = work.kind == WorkKind::Job && work.queued == Some(true);
+            let known = |(of, by, w): &(String, u64, ServiceWork)| {
+                of == service && *by == pid && w.id == work.id
+            };
+            if waits && !self.has_started(service, pid, &work) && !self.left.iter().any(known) {
+                self.left.push((service.to_owned(), pid, work));
+            }
+        }
+    }
 }
 
 struct State {
@@ -209,6 +413,8 @@ impl Hub {
                 clock,
                 services,
                 processes: BTreeMap::new(),
+                jobs: BTreeMap::new(),
+                left: Vec::new(),
             },
         );
         self.notify();
@@ -251,8 +457,8 @@ impl Hub {
             .unwrap_or_default()
     }
 
-    /// The pending work, leaving out periodic work, of every process in
-    /// `session`, by service. A process that has not yet reported its work
+    /// The pending work, leaving out periodic work and jobs that wait no
+    /// more, of every process in `session`, by service. A process that has not yet reported its work
     /// shows as one item, `other` `first work report`.
     pub fn busy(&self, session: &str) -> Vec<(String, ServiceWork)> {
         let state = self.lock();
@@ -275,12 +481,35 @@ impl Hub {
                 )),
                 Some(work) => busy.extend(
                     work.iter()
-                        .filter(|w| w.periodic != Some(true))
+                        .filter(|w| w.periodic != Some(true) && !s.has_started(service, *pid, w))
                         .map(|w| (service.clone(), w.clone())),
                 ),
             }
         }
+        let left = s.left.iter();
+        let left = left.filter(|(service, pid, w)| !s.has_started(service, *pid, w));
+        busy.extend(left.map(|(service, _, w)| (service.clone(), w.clone())));
+        for (service, job) in s.fallen_due() {
+            let listed = |(of, w): &(String, ServiceWork)| {
+                of == service && w.kind == WorkKind::Job && w.id == job.id
+            };
+            if !busy.iter().any(listed) {
+                busy.push((service.clone(), job));
+            }
+        }
         busy
+    }
+
+    /// How many jobs run in each process of `session` that has any.
+    pub fn running_jobs(&self, session: &str) -> BTreeMap<(String, u64), usize> {
+        let state = self.lock();
+        let processes = state.sessions.get(session).into_iter();
+        let counts = processes.flat_map(|s| &s.processes).map(|(process, p)| {
+            let work = p.work.iter().flatten();
+            let running = work.filter(|w| w.kind == WorkKind::Job && w.queued != Some(true));
+            (process.clone(), running.count())
+        });
+        counts.filter(|(_, count)| *count > 0).collect()
     }
 
     /// Whether every process in `session` is idle.
@@ -288,14 +517,35 @@ impl Hub {
         self.busy(session).is_empty()
     }
 
-    /// When the earliest timer of any process in `session` falls due.
+    /// How many jobs of `session` are queued for later, and not yet due.
+    pub fn jobs_for_later(&self, session: &str) -> usize {
+        let state = self.lock();
+        let s = state.sessions.get(session);
+        s.map_or(0, |s| s.falling_due().count())
+    }
+
+    /// When the earliest timer of any process in `session`, or job queued for
+    /// later, falls due.
     pub fn next_due(&self, session: &str) -> Option<f64> {
         let state = self.lock();
         let s = state.sessions.get(session)?;
         s.processes
             .values()
             .filter_map(|p| p.next_due_ms)
+            .chain(s.falling_due())
             .reduce(f64::min)
+    }
+
+    /// Whether a worker of `service` has set a timer, which may be what
+    /// starts the jobs that wait, or a heartbeat that has nothing to do with
+    /// them.
+    pub fn worker_has_timer(&self, session: &str, service: &str) -> bool {
+        let state = self.lock();
+        let Some(s) = state.sessions.get(session) else {
+            return false;
+        };
+        let mut its = s.processes.iter().filter(|((of, _), _)| of == service);
+        its.any(|(_, p)| p.worker.is_some() && p.next_due_ms.is_some())
     }
 
     /// Moves the clock of every process in `session` to `to_ms`, together,
@@ -308,8 +558,13 @@ impl Hub {
                 ServiceProbeCommand::ClockAdvance { id, to_ms }
             })
             .await?;
+        let mut waits = false;
         if let Some(s) = self.lock().sessions.get_mut(session) {
+            waits = s.falling_due().any(|due| due <= to_ms);
             s.clock.now_ms = to_ms;
+        }
+        if waits {
+            self.notify();
         }
         Ok(states)
     }
@@ -493,6 +748,7 @@ impl Hub {
                     let _ = reply.send(Err(REPLACED.into()));
                 }
                 let _ = earlier.commands.send(refuse(REPLACED));
+                s.keep_waiting(&service, pid, earlier.work);
             }
             conn
         };
@@ -513,6 +769,7 @@ impl Hub {
             let _ = sink.close().await;
         });
         while let Some(text) = next_text(&mut source).await {
+            self.queued_first(&session, &service, pid, &text).await;
             if let Err(reason) = self.receive(&session, &service, pid, conn, &text) {
                 if let Some(reason) = reason {
                     let _ = tx.send(refuse(reason));
@@ -536,7 +793,11 @@ impl Hub {
             let key = (service.clone(), pid);
             match state.sessions.get_mut(&session) {
                 Some(s) if s.processes.get(&key).is_some_and(|p| p.conn == conn) => {
-                    s.processes.remove(&key);
+                    let gone = s.processes.remove(&key).expect("found above");
+                    s.jobs.values_mut().for_each(|steps| {
+                        steps.announced.remove(&pid);
+                    });
+                    s.keep_waiting(&service, pid, gone.work);
                     true
                 }
                 _ => false,
@@ -598,6 +859,94 @@ impl Hub {
         ))
     }
 
+    /// Counts a job's step, if it is one that decides whether it waits.
+    fn count(&self, session: &str, service: &str, pid: u64, body: &ServiceBody) {
+        let ServiceBody::Job {
+            phase,
+            queue,
+            job,
+            id,
+            due_ms,
+            ..
+        } = body
+        else {
+            return;
+        };
+        {
+            let mut state = self.lock();
+            let Some(s) = state.sessions.get_mut(session) else {
+                return;
+            };
+            let now = s.clock.position();
+            let its = (service.to_owned(), format!("{queue} {id}"));
+            let steps = s.jobs.entry(its).or_default();
+            match phase {
+                JobPhase::Queued => {
+                    steps.announced.remove(&pid);
+                    steps.queue(Wait {
+                        pid,
+                        due_ms: *due_ms,
+                        job: job.clone(),
+                    });
+                }
+                JobPhase::Started => steps.start(pid, now),
+                JobPhase::Cancelled => steps.cancel(pid),
+                JobPhase::Finished | JobPhase::Failed => {
+                    if let Some(ahead) = steps.ahead.as_mut().filter(|ahead| ahead.pid == pid) {
+                        ahead.runs = false;
+                    }
+                    return;
+                }
+            }
+            let mut left = std::mem::take(&mut s.left);
+            left.retain(|(service, pid, work)| !s.has_started(service, *pid, work));
+            s.left = left;
+        }
+        self.notify();
+    }
+
+    /// Holds back a message that says a job started until another process has
+    /// said that it queued it, if that one has the job as work already: a
+    /// worker can be quicker than the process that queued the job, and the
+    /// timeline would then have them in an order that differs between runs.
+    async fn queued_first(&self, session: &str, service: &str, pid: u64, text: &str) {
+        if !text.contains("\"started\"") {
+            return;
+        }
+        let Ok(ServiceProbeMessage::Record {
+            body:
+                ServiceBody::Job {
+                    phase: JobPhase::Started,
+                    queue,
+                    id,
+                    ..
+                },
+            ..
+        }) = serde_json::from_str(text)
+        else {
+            return;
+        };
+        let its = (service.to_owned(), format!("{queue} {id}"));
+        let announced = || {
+            let state = self.lock();
+            let steps = state.sessions.get(session).and_then(|s| s.jobs.get(&its));
+            steps.is_some_and(|steps| steps.announced.iter().any(|by| *by != pid))
+        };
+        let mut changes = self.changes();
+        let until = Instant::now() + QUEUED_FIRST;
+        while announced() {
+            if !matches!(timeout_at(until, changes.changed()).await, Ok(Ok(()))) {
+                // It never will, and holds up no later start.
+                let mut state = self.lock();
+                let session = state.sessions.get_mut(session);
+                if let Some(steps) = session.and_then(|s| s.jobs.get_mut(&its)) {
+                    steps.announced.clear();
+                }
+                return;
+            }
+        }
+    }
+
     /// Takes one message from a probe. `Err` ends the connection, with a
     /// reason to send when there is one.
     fn receive(
@@ -639,19 +988,20 @@ impl Hub {
             ServiceProbeMessage::Hello { .. } => return Err(Some("hello was already sent".into())),
             ServiceProbeMessage::Work { items, next_due_ms } => {
                 let mut state = self.lock();
-                if let Some(p) = state
-                    .sessions
-                    .get_mut(session)
-                    .and_then(|s| s.processes.get_mut(&(service.to_string(), pid)))
-                {
-                    p.work = Some(items);
-                    p.next_due_ms = next_due_ms;
+                if let Some(s) = state.sessions.get_mut(session) {
+                    if let Some(p) = s.processes.get_mut(&(service.to_string(), pid)) {
+                        let waiting = waiting_jobs(&items);
+                        let before = p.work.replace(items).unwrap_or_default();
+                        p.next_due_ms = next_due_ms;
+                        s.announce(service, pid, &waiting_jobs(&before), &waiting);
+                    }
                 }
                 drop(state);
                 self.notify();
             }
             ServiceProbeMessage::Record { origin, body } => {
                 if origin.process == format!("service:{service}") {
+                    self.count(session, service, pid, &body);
                     event(HubEvent::Record {
                         session: session.into(),
                         service: service.into(),

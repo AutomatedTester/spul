@@ -1,7 +1,7 @@
 //! The Postgres server a slice's databases live on (`spec/services.md`,
 //! "The tables"): a fresh cluster in a temporary directory, on a free port
-//! of the loopback, with each database built by applying its migrations in
-//! name order. It is thrown away when it stops, so it trades durability
+//! of the loopback, with each database built from its migrations or by its
+//! project's own command. It is thrown away when it stops, so it trades durability
 //! for speed. [`crate::Databases`] builds them once and copies the cluster.
 //!
 //! Postgres is found through `SPUL_POSTGRES_BIN` (its `bin` directory),
@@ -117,14 +117,7 @@ impl Postgres {
     /// transaction. A migration that fails is a tool error naming it.
     pub async fn create(&self, database: &str, migrations: &Path) -> ToolResult<()> {
         let files = sql_files(migrations).map_err(|e| unreadable(database, migrations, &e))?;
-        let name = database.replace('"', "\"\"");
-        self.query(
-            "postgres",
-            &format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"),
-        )
-        .await?;
-        self.query("postgres", &format!("CREATE DATABASE \"{name}\""))
-            .await?;
+        self.create_empty(database).await?;
         for file in files {
             let mut psql = self.psql(database);
             psql.arg("--single-transaction").arg("--file").arg(&file);
@@ -134,6 +127,20 @@ impl Postgres {
             )
             .await?;
         }
+        Ok(())
+    }
+
+    /// Creates `database` afresh, replacing one of that name, with nothing
+    /// in it.
+    pub async fn create_empty(&self, database: &str) -> ToolResult<()> {
+        let name = database.replace('"', "\"\"");
+        self.query(
+            "postgres",
+            &format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"),
+        )
+        .await?;
+        self.query("postgres", &format!("CREATE DATABASE \"{name}\""))
+            .await?;
         Ok(())
     }
 

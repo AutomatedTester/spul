@@ -15,6 +15,7 @@
 //! [`Unimplemented`] remains for callers that want an adapter that answers
 //! every call with a tool error.
 
+mod aliases;
 mod built;
 pub mod cargo;
 mod commands;
@@ -30,8 +31,10 @@ mod projects;
 pub mod python;
 pub mod rerun;
 pub mod ruby;
+mod runners;
 pub mod services;
 pub mod timing;
+mod vite;
 pub mod world;
 
 use std::path::PathBuf;
@@ -150,8 +153,14 @@ pub trait BuildAdapter: Send + Sync {
         let took = (nodes.len() == 1).then(|| start.elapsed());
         ran.into_iter().map(|r| (r, took)).collect()
     }
-    /// Runs the project's static checks (formatting, lints, type checks)
-    /// over the whole project, one item per check. None by default.
+    /// Runs the static checks of the named targets, such as a package's type
+    /// check, one item per check. None by default.
+    fn check_targets(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
+        let _ = targets;
+        Ok(Vec::new())
+    }
+    /// Runs the static checks that are of no one target, such as a
+    /// workspace's formatting and lints, one item per check. None by default.
     fn check(&self) -> ToolResult<Vec<RunItem>> {
         Ok(Vec::new())
     }

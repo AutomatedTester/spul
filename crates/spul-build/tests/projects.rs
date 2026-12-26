@@ -466,7 +466,9 @@ fn starters_other_names_for_the_test_and_type_check_scripts_count() {
     let managers = managers();
     let items = test(t.path(), managers.path());
     assert_eq!(items[0].name, "vue-app::opens");
-    let checks = Npm::new(t.path()).check().unwrap();
+    let checks = Npm::new(t.path())
+        .check_targets(&["npm:vue-app".into()])
+        .unwrap();
     assert_eq!(checks[0].name, "check: npm typecheck vue-app");
     assert_eq!(checks[0].outcome, ItemOutcome::Pass);
 }

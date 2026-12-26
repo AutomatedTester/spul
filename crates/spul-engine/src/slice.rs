@@ -37,7 +37,7 @@ use spul_protocol::{
         HttpSendResult, Outcome, ProbeAccess, ProbeClockState, ServiceWork, SessionClient,
         WorkKind,
     },
-    services::{unbuilt, BuiltBy, ServicesConfig},
+    services::ServicesConfig,
     timeline::{
         trace_context, AdvanceReason, AnsweredBy, ClockBody, ClockMode, HttpSentBody,
         HttpSentEvent, NetworkBody, NetworkPhase, Origin, RunOutcome, SpulSource, Stream,
@@ -52,7 +52,7 @@ use spul_service::{
     plan::{plan, Member, Planned},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
-    Databases, Postgres,
+    Databases, Postgres, Recipe,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
@@ -84,7 +84,9 @@ const STILL: Duration = Duration::from_millis(100);
 /// The same, when no timer was set since the request it waits on began: the
 /// request is more likely at work that no probe reports (a file, a child
 /// process, a long computation) than waiting for a timer set before it.
-/// Work of that kind that takes longer than this is taken for waiting.
+/// Work of that kind that takes longer than this is taken for waiting. So is
+/// a job no worker has taken in this time, when a worker has a timer or a job
+/// under way.
 const STILL_UNSURE: Duration = Duration::from_secs(3);
 
 /// The same, before a `reorder` that holds fewer answers than its window
@@ -570,29 +572,37 @@ impl Live {
     /// Whether each service has had as many timers set since the slice last
     /// stood idle as it has requests, jobs and pieces of declared work under
     /// way that wait for no other service: one of them each, as far as Spul
-    /// can tell.
+    /// can tell. The same goes for the jobs a process runs and the timers set
+    /// in it: one that the web server set for a request is none that the job
+    /// it queued waits for in a worker.
     fn timers_set(&self, states: &[(String, u64, ProbeClockState)], turn: bool) -> bool {
         let (busy, calls) = self.under_way(turn);
         let before = self.idle_timers.lock().expect("timers lock");
+        let sets = states.iter().map(|(service, pid, state)| {
+            let process = (service.clone(), *pid);
+            let had = before.get(&process).copied().unwrap_or(0);
+            (process, state.pending.saturating_sub(had) as usize)
+        });
+        let sets: BTreeMap<_, _> = sets.collect();
         let set = |service: &str| {
-            let its = states.iter().filter(|(name, _, _)| name == service);
-            let set = its.map(|(name, pid, state)| {
-                let had = before.get(&(name.clone(), *pid)).copied().unwrap_or(0);
-                state.pending.saturating_sub(had)
-            });
-            set.sum::<u64>() as usize
+            let its = sets.iter().filter(|((name, _), _)| name == service);
+            its.map(|(_, set)| set).sum::<usize>()
         };
+        let asking = |service: &str| calls.iter().filter(|c| c.from == service).count();
         let mut work: BTreeMap<&str, usize> = BTreeMap::new();
         for (service, w) in &busy {
             if matches!(w.kind, WorkKind::Request | WorkKind::Job | WorkKind::Other) {
                 *work.entry(service).or_default() += 1;
             }
         }
-        let all = work.into_iter().all(|(service, work)| {
-            let asking = calls.iter().filter(|c| c.from == service).count();
-            set(service) >= work.saturating_sub(asking)
-        });
-        all
+        let all = work
+            .into_iter()
+            .all(|(service, work)| set(service) >= work.saturating_sub(asking(service)));
+        let mut jobs = self.hub.running_jobs(&self.session).into_iter();
+        all && jobs.all(|(process, running)| {
+            let set = sets.get(&process).copied().unwrap_or(0);
+            set >= running.saturating_sub(asking(&process.0))
+        })
     }
 
     pub(crate) fn standing(&self) -> Standing {
@@ -623,6 +633,11 @@ impl Live {
         // left the gate's sight, or one to a service that has no probe or
         // has not yet said it received it.
         let real = busy.iter().any(|(service, w)| match w.kind {
+            // A worker takes it on real time, unless it may wait for the
+            // clock as well.
+            WorkKind::Job if w.queued == Some(true) && self.has_workers(service) => {
+                !self.job_may_wait_for_the_clock(service, &busy)
+            }
             WorkKind::Timer => true,
             WorkKind::Message => {
                 let through_the_gate = calls.iter().filter(|c| c.from == *service).count();
@@ -646,6 +661,56 @@ impl Live {
         } else {
             Standing::Busy(names())
         }
+    }
+
+    /// Whether the clock may be what a waiting job of `service` needs: its
+    /// worker looks for jobs on a timer, or is at one that waits itself.
+    /// Neither is sure, as the timer may be a heartbeat and another worker
+    /// may be free, so [`Live::settle_for`] looks for longer.
+    fn job_may_wait_for_the_clock(&self, service: &str, busy: &[(String, ServiceWork)]) -> bool {
+        let running = |(of, w): &(String, ServiceWork)| {
+            of == service && w.kind == WorkKind::Job && w.queued != Some(true)
+        };
+        busy.iter().any(running) || self.hub.worker_has_timer(&self.session, service)
+    }
+
+    /// Whether a job waits that a worker is to run.
+    fn jobs_wait(&self, turn: bool) -> bool {
+        let (busy, _) = self.under_way(turn);
+        let mut jobs = busy.iter().filter(|(_, w)| w.kind == WorkKind::Job);
+        jobs.any(|(service, w)| w.queued == Some(true) && self.has_workers(service))
+    }
+
+    /// Whether a service with a probe runs workers beside it.
+    fn has_workers(&self, service: &str) -> bool {
+        let mut members = self.probes.iter();
+        members.any(|m| m.service == service && m.worker.is_some())
+    }
+
+    /// A service with a job that waits, when all its workers have exited.
+    fn abandoned(&self, turn: bool) -> Option<String> {
+        let (busy, _) = self.under_way(turn);
+        let waiting = |w: &ServiceWork| w.kind == WorkKind::Job && w.queued == Some(true);
+        let mut waiting = busy.into_iter().filter(|(_, w)| waiting(w));
+        let mut running = self.running.lock().expect("running lock");
+        let mut gone = |service: &str| {
+            let mut its = running
+                .iter_mut()
+                .filter(|r| r.member.service == service && r.member.worker.is_some());
+            its.all(|r| r.exited().is_some())
+        };
+        let found = waiting.find(|(service, _)| self.has_workers(service) && gone(service));
+        found.map(|(service, _)| service)
+    }
+
+    /// How each of a service's workers that has exited did.
+    fn why_workers_exited(&self, service: &str) -> String {
+        let mut running = self.running.lock().expect("running lock");
+        let its = running
+            .iter_mut()
+            .filter(|r| r.member.service == service && r.member.worker.is_some());
+        let whys = its.filter_map(|r| r.how_exited().map(|e| e.to_string()));
+        whys.collect::<Vec<_>>().join("\n")
     }
 
     /// The calls whose answers a `reorder` holds.
@@ -688,7 +753,25 @@ impl Live {
             let was_still = *self.still_at.lock().expect("still lock") == Some(seen);
             let standing = self.standing_for(turn);
             if let Standing::Busy(what) = &standing {
-                if tokio::time::timeout_at(deadline, changed).await.is_err() {
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if self.abandoned(turn).is_some() {
+                    // What it did and wrote last may still be on its way.
+                    tokio::time::sleep(RUNS_EVERY).await;
+                    let Some(service) = self.abandoned(turn) else {
+                        continue;
+                    };
+                    return Err(Error::new(
+                        ErrorKind::NotIdle,
+                        format!(
+                            "nothing is left to run what waits ({}): {}",
+                            what.join(", "),
+                            self.why_workers_exited(&service)
+                        ),
+                    ));
+                }
+                let look = left.min(RUNS_EVERY);
+                let changed = tokio::time::timeout(look, changed).await;
+                if changed.is_err() && look == left {
                     return Err(Error::new(
                         ErrorKind::NotIdle,
                         format!(
@@ -717,7 +800,9 @@ impl Live {
             }
             let still = match standing {
                 Standing::Waiting if was_still => Duration::ZERO,
-                Standing::Waiting if !self.timers_set(&states, turn) => STILL_UNSURE,
+                Standing::Waiting if !self.timers_set(&states, turn) || self.jobs_wait(turn) => {
+                    STILL_UNSURE
+                }
                 // Counted from when it last held another, as a poll may
                 // change something more often than this.
                 Standing::Waiting if short && !more => {
@@ -749,8 +834,10 @@ impl Live {
     fn combined(&self, states: &[(String, u64, ProbeClockState)]) -> (u64, u64, Option<f64>) {
         let fired = states.iter().map(|(_, _, s)| s.fired).sum();
         let pending: u64 = states.iter().map(|(_, _, s)| s.pending).sum();
-        // An answer a fault holds is a timer of the world's own.
-        (fired, pending + self.gate.held() as u64, self.next_due())
+        // An answer a fault holds is a timer of the world's own, and a job
+        // queued for later one of its service's.
+        let ours = self.gate.held() + self.hub.jobs_for_later(&self.session);
+        (fired, pending + ours as u64, self.next_due())
     }
 
     async fn clock_now(&self) -> EngineResult<ClockState> {
@@ -1708,7 +1795,6 @@ impl Slices {
         }
         // It starts no more services, and finishes its run.
         drop(self.checking.lock().await);
-        self.databases.forget();
     }
 
     pub(crate) async fn http_send(
@@ -1884,6 +1970,8 @@ pub(crate) struct Prepared {
     /// The tape to record, and the hash of the code it is recorded from.
     recording: Option<(gate::Recording, String)>,
     load: ProbeLoad,
+    /// How the databases on `postgres` were built, by name.
+    recipes: BTreeMap<String, Recipe>,
     postgres: Option<Postgres>,
 }
 
@@ -1959,7 +2047,11 @@ impl Prepared {
         recording: Option<(gate::Recording, String)>,
     ) -> EngineResult<Prepared> {
         let load = probes(root, &planned)?;
-        let postgres = postgres(root, databases, &config, &planned).await?;
+        let recipes = recipes(root, &config, &planned)?;
+        let postgres = match recipes.is_empty() {
+            true => None,
+            false => Some(databases.serve(&recipes).await?),
+        };
         Ok(Prepared {
             root: root.to_path_buf(),
             world: world.clone(),
@@ -1970,6 +2062,7 @@ impl Prepared {
             reliance,
             recording,
             load,
+            recipes,
             postgres,
         })
     }
@@ -1987,6 +2080,7 @@ impl Prepared {
             reliance,
             recording,
             load,
+            recipes,
             postgres,
         } = self;
         let (recording, code) = recording.unzip();
@@ -2103,19 +2197,21 @@ impl Prepared {
                 services: services.collect(),
                 code,
                 now_ms: clock.as_ref().map(|c| c.now()),
+                outside: None,
             },
             Arc::new(steps),
         )
         .await?;
 
         let environment = Environment {
-            database_urls: match &postgres {
-                Some(postgres) => names(&planned)
-                    .map(|db| (db.clone(), postgres.url(db)))
+            databases: match &postgres {
+                Some(postgres) => recipes
+                    .iter()
+                    .map(|(name, recipe)| (name.clone(), recipe.urls(name, postgres)))
                     .collect(),
                 None => BTreeMap::new(),
             },
-            inherited: ["NODE_OPTIONS", "PYTHONPATH"]
+            inherited: spul_service::INHERITED
                 .iter()
                 .filter_map(|name| {
                     let led = led.get(*name).cloned();
@@ -2333,41 +2429,23 @@ fn names(planned: &[Planned]) -> impl Iterator<Item = &String> {
     names.into_iter()
 }
 
-/// Starts Postgres with the slice's databases, if it uses any.
-async fn postgres(
+/// How each of them is built.
+fn recipes(
     root: &Path,
-    databases: &Databases,
-    config: &spul_protocol::services::ServicesConfig,
+    config: &ServicesConfig,
     planned: &[Planned],
-) -> ToolResult<Option<Postgres>> {
-    if names(planned).next().is_none() {
-        return Ok(None);
-    }
+) -> ToolResult<BTreeMap<String, Recipe>> {
     // `plan` has checked that each is declared.
-    let mut declared = BTreeMap::new();
-    for name in names(planned) {
-        let Some(database) = config.databases.as_ref().and_then(|d| d.get(name)) else {
-            continue;
-        };
-        if database.also.is_some() {
-            return Err(ToolError::NotImplemented(
-                "a database with others beside it",
-            ));
-        }
-        match database.built_by() {
-            Some(BuiltBy::Files(dir)) => declared.insert(name.clone(), root.join(dir)),
-            Some(BuiltBy::Command(_)) => {
-                return Err(ToolError::NotImplemented("a database built by a command"));
-            }
-            None => return Err(internal(unbuilt(name))),
-        };
-    }
-    databases.serve(&declared).await.map(Some)
+    let declared = names(planned)
+        .filter_map(|name| Some((name, config.databases.as_ref().and_then(|d| d.get(name))?)));
+    declared
+        .map(|(name, database)| Ok((name.clone(), Recipe::new(name, database, root)?)))
+        .collect()
 }
 
-/// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE` and
-/// `SPUL_PROBE_PYTHON` give, then the repository's own copy, then the
-/// source tree this Spul was built from. One that is needed and not there
+/// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE`,
+/// `SPUL_PROBE_PYTHON` and `SPUL_PROBE_RUBY` give, then the repository's own
+/// copy, then the source tree this Spul was built from. One that is needed and not there
 /// is a tool error that says so.
 fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
     use spul_protocol::services::Runtime;
@@ -2406,6 +2484,12 @@ fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
             "SPUL_PROBE_PYTHON",
             &["probe/python/src"],
             "Python probe (the directory that holds spul_probe)",
+        )?,
+        ruby: find(
+            Runtime::Ruby,
+            "SPUL_PROBE_RUBY",
+            &["probe/ruby/lib"],
+            "Ruby probe (the directory that holds spul_probe.rb)",
         )?,
     })
 }

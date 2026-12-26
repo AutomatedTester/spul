@@ -306,6 +306,7 @@ async fn a_hidden_hop_to_a_service_reached_the_network() {
         services: BTreeMap::from([("shop".into(), service)]),
         code: None,
         now_ms: Some(0.0),
+        outside: None,
     };
     let services = ServiceGate::start(services, Arc::new(|_: Step| {})).await;
     let services = Arc::new(services.unwrap());

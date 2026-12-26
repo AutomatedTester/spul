@@ -8,7 +8,7 @@
 # `spul ci --filter`. On each browser one part is the rest: it names only
 # what the others test (`!cargo:`), so a target added later is tested there,
 # and the parts leave nothing out between them. The Rust parts do the same
-# with a rest of their own.
+# with a rest of their own, and shops.yml finds the shops to test by itself.
 name: CI
 
 on:
@@ -42,8 +42,8 @@ jobs:
       matrix:
         include:
           # Everything but the parts below, and the static checks.
-          - { browser: chrome, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios" }
-          - { browser: firefox, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios" }
+          - { browser: chrome, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!shop-" }
+          - { browser: firefox, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!shop-" }
           - { browser: chrome, part: skills, filter: "npm:@spul/skill-scenarios" }
           - { browser: firefox, part: skills, filter: "npm:@spul/skill-scenarios" }
           # These two take about as long as each other.
@@ -66,6 +66,12 @@ jobs:
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
+      - if: (matrix.part == 'spul ci' || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
+        uses: ./.github/actions/setup-ruby-probe
+      # The tests that build and mount an Angular component, in spul-build and
+      # spul-engine. It is a project of its own, too big for every job.
+      - if: startsWith(matrix.part, 'Rust') && matrix.part != 'Rust act and browser' && hashFiles('crates/spul-build/tests/samples/angular/package-lock.json') != ''
+        run: npm ci --prefix crates/spul-build/tests/samples/angular
       # The skills and the block in AGENTS.md that agents working here read
       # are what this spul writes. Its --check keeps, and passes, a file
       # someone edited, as it should in a project; here those edits belong
@@ -90,7 +96,7 @@ jobs:
           path: target/spul/timelines
           key: spul-timelines-${{ matrix.browser }}-${{ github.sha }}
           restore-keys: spul-timelines-${{ matrix.browser }}-
-      - name: "Stage 1: spul builds everything and tests its part"
+      - name: "Stage 1: spul builds and tests its part"
         # A failing test's line names its first divergence from its baseline.
         run: ./target/release/spul ci --filter "$FILTER"
         env:
@@ -142,6 +148,11 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           browser: ${{ matrix.browser }}
+      # For the Ruby sample: the machine's own Ruby has no Bundler.
+      - if: matrix.part == 'no app'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
       - id: commits
         uses: ./.github/actions/speed-checkouts
         with:
@@ -278,6 +289,10 @@ jobs:
           name: spul-timelines-macos-act
           path: target/spul/timelines
           retention-days: 7
+
+  shops:
+    name: Shops
+    uses: ./.github/workflows/shops.yml
 
   windows:
     name: Spul on Windows

@@ -63,6 +63,18 @@ const hang = () => {
   for (let i = 0; i < 3e8; i++) window.last = i;
 };
 const later = () => setTimeout(order, 500);
+const soon = () => {
+  wait();
+  setTimeout(() => {
+    say('Soon at ' + at());
+    order();
+  }, 5);
+};
+const leave = () => {
+  fetch('/after/10').then(() => { location.href = '/next'; });
+  fetch('/after/20');
+  setTimeout(() => {}, 30);
+};
 const work = () => fetch('/work').then(() => say('Worked at ' + at()));
 const picture = () => {
   document.body.append(Object.assign(new Image(), { src: '/slow', alt: '' }));
@@ -77,6 +89,7 @@ const asks = () => { fetch('/ask'); fetch('/ask/quick'); };
 const both = () => { order(); fetch('/remind'); };
 </script><body>
 <button onclick="order()">Order</button> <button onclick="wait()">Wait</button>
+<button onclick="soon()">Soon</button> <button onclick="leave()">Leave</button>
 <button onclick="later()">Later</button> <button onclick="both()">Both</button>
 <button onclick="asks()">Ask twice</button>
 <button onclick="fetch('/ask')">Ask</button> <button onclick="work()">Work</button>
@@ -84,6 +97,11 @@ const both = () => { order(); fetch('/remind'); };
 <button onclick="setInterval(() => {}, 16)">Tick</button>
 <button onclick="picture()">Picture</button> <button onclick="listen()">Listen</button>
 <button onclick="fetch('/away')">Away</button> <button onclick="hang()">Hang</button>"""
+
+NEXT = PAGE.split(b"</script>")[0] + b"""</script><body><script>
+say('Next at ' + at());
+setTimeout(() => say('Next ran at ' + at()), 15);
+</script>"""
 
 def on_loop(call, *args):
     """Calls this on the loop. It is done once this returns, so before the answer."""
@@ -138,11 +156,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {})
         if self.path in ("/up", "/count", "/recount"):
             return self.answer(200, {})
+        if self.path == "/databases":
+            named = {k: v.rsplit("/", 1)[1] for k, v in os.environ.items() if k.endswith("DATABASE_URL")}
+            return self.answer(200, named)
         if self.path == "/minute":
             asyncio.run_coroutine_threadsafe(asyncio.sleep(60), loop).result()
             return self.answer(200, {})
         if self.path == "/news":
             asyncio.run_coroutine_threadsafe(asyncio.wait_for(news.wait(), 60), loop).result()
+            return self.answer(200, {})
+        if self.path == "/next":
+            return self.answer(200, NEXT, "text/html")
+        if self.path.startswith("/after/"):
+            ms = int(self.path.split("/")[-1])
+            asyncio.run_coroutine_threadsafe(asyncio.sleep(ms / 1000), loop).result()
             return self.answer(200, {})
         if self.path == "/away":
             self.send_response(302)
@@ -331,10 +358,16 @@ fn daemon(dir: &Path) -> Daemon {
     Daemon::new(Wired::new(Driver::new(dir), dir.join(".spul/timelines")).unwrap())
 }
 
+const LIMIT: Duration = Duration::from_secs(180);
+
+/// Asks the daemon. The limit only keeps a call that hangs from holding up the
+/// suite: GitHub's Windows machines can stand nearly still for most of a
+/// minute, while a session starts a whole Postgres server.
 async fn call(daemon: &Daemon, method: Method, params: Value) -> Result<Value, Error> {
-    tokio::time::timeout(Duration::from_secs(60), daemon.call(method, params))
+    let what = format!("{method:?} {params}");
+    tokio::time::timeout(LIMIT, daemon.call(method, params))
         .await
-        .expect("timed out")
+        .unwrap_or_else(|_| panic!("no answer in {LIMIT:?}: {what}"))
 }
 
 #[tokio::test]
@@ -722,6 +755,192 @@ async fn a_service_that_dies_between_requests_fails_the_test_and_the_run_says_ho
         let text = said.body["text"].as_str().unwrap();
         assert!(text.contains("exited") && text.contains('3'), "{text}");
     }
+}
+
+#[tokio::test]
+async fn a_service_runs_on_the_databases_its_projects_command_built() {
+    let dir = repo(
+        BOTH,
+        "database = \"prices\"\n\n[databases.prices]\nengine = \"postgres\"\n\
+         also = { QUEUE_DATABASE_URL = \"queue\" }\n\
+         migrate = { command = [\"python3\", \"migrate.py\"], inputs = [\"migrate.py\"] }",
+    );
+    let tool = "import os\nassert os.environ['QUEUE_DATABASE_URL']\n\
+                open('ran', 'a').write(os.environ['DATABASE_URL'][:8])\n";
+    std::fs::write(dir.path().join("migrate.py"), tool).unwrap();
+    let daemon = daemon(dir.path());
+    let test = json!({"client": "none", "test": "@acme/shop::orders"});
+    for _ in 0..2 {
+        let new = match call(&daemon, Method::SessionNew, test.clone()).await {
+            Ok(new) => new,
+            Err(e) => {
+                let cannot = ["no Postgres found", "run as root"];
+                let cannot = cannot.iter().any(|why| e.message.contains(why));
+                let required = std::env::var("SPUL_REQUIRE_POSTGRES").as_deref() == Ok("1");
+                assert!(cannot && !required, "{}", e.message);
+                return eprintln!("skipped: {}", e.message);
+            }
+        };
+        let session = json!({"session": new["session"]});
+        let mut ask = json!({"service": "pricing", "method": "GET", "path": "/databases"});
+        ask["session"] = new["session"].clone();
+        let reply = call(&daemon, Method::HttpSend, ask).await.unwrap();
+        let wanted = json!({"DATABASE_URL": "prices", "QUEUE_DATABASE_URL": "prices_queue"});
+        assert_eq!(reply["body"], wanted);
+        call(&daemon, Method::SessionEnd, session).await.unwrap();
+    }
+    // Built once for both.
+    let ran = std::fs::read_to_string(dir.path().join("ran")).unwrap();
+    assert_eq!(ran, "postgres");
+}
+
+/// The shop queues a job in a file for each `/order/<id>`, and its worker
+/// looks for one over and over on real time, as a queue's library does. The
+/// job asks pricing something. `BEATS` gives the shop's processes timers of
+/// their own: a heartbeat in the worker, a reminder for each order.
+const QUEUE: &str = r#"
+import asyncio, http.server, os, pathlib, sys, threading, urllib.request
+from spul_probe import job
+
+QUEUE = pathlib.Path("queue")
+QUEUE.mkdir(exist_ok=True)
+loop = asyncio.new_event_loop()
+threading.Thread(target=loop.run_forever, daemon=True).start()
+
+def beat():
+    if "BEATS" in os.environ:
+        loop.call_soon_threadsafe(loop.call_later, 30, print, "beat")
+
+class Web(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        if self.path.startswith("/order/"):
+            id = self.path.split("/")[2]
+            beat()
+            (QUEUE / (id + ".new")).touch()
+            (QUEUE / (id + ".new")).rename(QUEUE / id)
+            job("mail", "receipt", id).queued()
+        self.send_response(200)
+        self.send_header("content-length", "0")
+        self.end_headers()
+
+def work():
+    while True:
+        threading.Event().wait(float(os.environ.get("EVERY", "0.4")))
+        for file in sorted(QUEUE.glob("[0-9]")):
+            if "LOSES" in os.environ:
+                print("lost the queue", flush=True)
+                os._exit(5)
+            file.unlink()
+            with job("mail", "receipt", file.name).run():
+                # Work no probe sees; beside a timer set for it, it would
+                # look like waiting.
+                threading.Event().wait(0.3)
+                path = os.environ.get("ASKS", "/up")
+                urllib.request.urlopen(os.environ["SPUL_SERVICE_PRICING_URL"] + path).close()
+
+if "PORT" in os.environ:
+    http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web).serve_forever()
+beat()
+loop.call_soon_threadsafe(pathlib.Path("beats").touch)
+threading.Thread(target=work).start()
+"#;
+
+/// A repository whose shop queues jobs, and whose shop's table goes on with
+/// `shop`.
+fn queueing(shop: &str) -> tempfile::TempDir {
+    let dir = repo(BOTH, "");
+    let start = "start = [\"python3\", \"app.py\"]\nruntime = \"python\"";
+    let queue = format!(
+        "start = [\"python3\", \"queue_app.py\"]\nruntime = \"python\"\n\
+         workers = [[\"python3\", \"queue_app.py\"]]\n{shop}"
+    );
+    std::fs::write(dir.path().join("queue_app.py"), QUEUE).unwrap();
+    let toml = std::fs::read_to_string(dir.path().join("spul.toml")).unwrap();
+    std::fs::write(
+        dir.path().join("spul.toml"),
+        toml.replacen(start, &queue, 1),
+    )
+    .unwrap();
+    dir
+}
+
+/// The phases recorded of the shop's jobs.
+fn job_steps(api: &Api) -> Vec<String> {
+    let events = api.events(Stream::Service).into_iter();
+    let steps = events.filter(|e| e.body["kind"] == "job");
+    steps
+        .map(|e| e.body["phase"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_request_settles_once_the_job_it_queued_has_run_in_a_worker() {
+    let dir = queueing("");
+    let api = start(dir.path()).await.unwrap();
+    // A timer somewhere in the slice does not make the job look as if it
+    // waits for the clock.
+    api.send("pricing", "GET", "/remind").await;
+    api.send("shop", "GET", "/order/1").await;
+    assert_eq!(job_steps(&api), ["queued", "started", "finished"]);
+    let asked = json!({"stream": "service", "process": "service:pricing", "path": "/up", "phase": "answered"});
+    assert_eq!(api.once(asked).await["outcome"], "pass");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn timers_of_the_worker_do_not_say_that_a_job_waits_for_the_clock() {
+    let dir = queueing("env = { BEATS = \"1\", EVERY = \"1.5\" }");
+    let api = start(dir.path()).await.unwrap();
+    // The worker's heartbeat was set before the job came, as in one that
+    // has run for a while.
+    let beats = dir.path().join("beats");
+    while !beats.exists() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    api.send("shop", "GET", "/").await;
+    api.send("shop", "GET", "/order/1").await;
+    assert_eq!(job_steps(&api), ["queued", "started", "finished"]);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_job_behind_one_that_waits_for_the_clock_waits_for_it_too() {
+    let dir = queueing("env = { ASKS = \"/slow\" }");
+    let api = start(dir.path()).await.unwrap();
+    api.send("shop", "GET", "/order/1").await;
+    api.send("shop", "GET", "/order/2").await;
+    assert_eq!(job_steps(&api), ["queued", "started", "queued"]);
+    // The second job then asks for a second of its own.
+    for _ in 0..2 {
+        api.call(Method::ClockAdvance, json!({"ms": 1000}))
+            .await
+            .unwrap();
+    }
+    let all = [
+        "queued", "started", "queued", "finished", "started", "finished",
+    ];
+    assert_eq!(job_steps(&api), all);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_job_whose_worker_has_gone_is_not_waited_for() {
+    let dir = queueing("env = { LOSES = \"1\" }");
+    let api = start(dir.path()).await.unwrap();
+    let asked = std::time::Instant::now();
+    let params = json!({"service": "shop", "method": "GET", "path": "/order/1"});
+    let error = api.call(Method::HttpSend, params).await.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::NotIdle);
+    for part in [
+        "worker 1 of service shop exited",
+        "lost the queue",
+        "receipt",
+    ] {
+        assert!(error.message.contains(part), "{}", error.message);
+    }
+    assert!(asked.elapsed() < Duration::from_secs(20), "waited in vain");
+    assert_eq!(api.end().await.outcome, RunOutcome::Fail);
 }
 
 /// What pricing's worker does: tells the shop that it is up, then asks it
@@ -1857,6 +2076,45 @@ fn said(node: &Value, out: &mut Vec<String>) {
 }
 
 const TIMED: &str = "slice = \"both\"\nclock = { start = \"2026-01-01T00:00:00Z\" }";
+
+#[tokio::test]
+async fn a_page_that_waits_for_a_service_that_waits_for_the_clock_still_runs_its_soon_timers() {
+    let dir = repo(TIMED, "");
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    let done = api.tap("Soon").await;
+    assert_eq!(done["outcome"], "pass", "{done:#}");
+    assert_eq!(
+        api.says().await,
+        ["Quick at 0", "Soon at 5", "Total 40 at 5"]
+    );
+    // The service's own timer is left to the clock: it is due where it was.
+    let moved = api.advance(995).await;
+    assert_eq!(moved["to"], 1_000_000_000u64, "{moved:#}");
+    assert_eq!(api.says().await.last().unwrap(), "Waited until 1000");
+    // The services moved with the page.
+    let answered = api.events(Stream::Service).pop().unwrap();
+    assert_eq!(answered.body["path"], "/slow", "{answered:?}");
+    assert_eq!(answered.t, 1_000_000_000);
+    api.end().await;
+}
+
+#[tokio::test]
+async fn a_page_opened_on_the_way_to_a_soon_timer_starts_where_the_clock_is() {
+    let dir = repo(TIMED, "");
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    // The page leaves when a service answers, before its own timer is due.
+    let done = api.tap("Leave").await;
+    assert_eq!(done["outcome"], "pass", "{done:#}");
+    assert_eq!(api.says().await, ["Next at 10", "Next ran at 25"]);
+    // The move went on to where it was going, and the new page with it.
+    let moved = api.advance(1).await;
+    assert_eq!(moved["to"], 31_000_000, "{moved:#}");
+    api.end().await;
+}
 
 #[tokio::test]
 async fn a_tap_reaches_every_service_behind_the_page_in_one_trace() {

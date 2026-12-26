@@ -11,6 +11,10 @@
 //! Calls are named `http://<service>/<path>`, in events, tapes and the
 //! globs of `[world]` alike: ports are the machine's business.
 //!
+//! A request a service makes to any other host comes through a proxy that
+//! the gate runs for it ([`outside`]), and is answered in the same way,
+//! by its own URL.
+//!
 //! The gate tells its [`Observer`] each step of each call, in order; writing
 //! them to the timeline is the engine's job. Bodies are read whole before
 //! they go on, so a streamed response reaches its caller only once it is
@@ -52,7 +56,13 @@ use tokio::{
 use crate::{
     faults::{self, Applied, Faults},
     gate::{Decision, Gate, Mode},
+    internet::{Host, Io},
+    proxy::{self, Closed},
 };
+
+mod outside;
+
+pub use outside::{connection_url, Outside};
 
 /// The largest request or response body the gate carries, in bytes.
 pub const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -64,9 +74,10 @@ pub const EDGE: &str = "spul";
 pub const BROWSER: &str = "browser";
 
 /// Headers that belong to one connection, or that the gate writes itself.
-const HOP_HEADERS: [&str; 9] = [
+const HOP_HEADERS: [&str; 10] = [
     "connection",
     "keep-alive",
+    "proxy-authorization",
     "proxy-connection",
     "te",
     "trailer",
@@ -106,6 +117,10 @@ pub struct Options {
     /// time. A `latency` holds an answer until [`ServiceGate::set_now`] and
     /// [`ServiceGate::release_due`] reach its time.
     pub now_ms: Option<f64>,
+    /// What answers for other hosts, and reaches them. With `None` the
+    /// services have no proxy, and what they ask of other hosts is not
+    /// seen.
+    pub outside: Option<Arc<Outside>>,
 }
 
 /// One step of one call.
@@ -173,6 +188,7 @@ pub struct OpenCall {
     pub request: String,
     /// The calling service, [`BROWSER`] or [`EDGE`].
     pub from: String,
+    /// The service asked, or another host with its port.
     pub to: String,
     pub method: String,
     pub url: String,
@@ -280,6 +296,8 @@ pub enum SendError {
 /// Why a call that went on to its service came back without an answer.
 enum Trouble {
     Service(Failure),
+    /// Another host's, or that of the way to it.
+    Outside(String),
     Spul(String),
 }
 
@@ -320,6 +338,10 @@ struct State {
     gate: Gate,
     calls: u64,
     open: BTreeMap<u64, OpenCall>,
+    /// The tunnels to other hosts with no request in them yet, and how many
+    /// there have been.
+    tunnels: BTreeMap<u64, OpenCall>,
+    tunnelled: u64,
     report: Report,
     /// Record mode: each taped request by its call's number, with its entry
     /// once it is answered. One that failed is taken out.
@@ -424,6 +446,8 @@ impl Shared {
 pub struct ServiceGate {
     shared: Arc<Shared>,
     urls: HashMap<(String, String), String>,
+    /// The proxy each service of the slice has for other hosts.
+    proxies: HashMap<String, String>,
     listeners: Vec<JoinHandle<()>>,
     /// Set to stop the listeners, each with its calls under way.
     stopping: watch::Sender<bool>,
@@ -450,6 +474,8 @@ impl ServiceGate {
                 gate,
                 calls: 0,
                 open: BTreeMap::new(),
+                tunnels: BTreeMap::new(),
+                tunnelled: 0,
                 report: Report::default(),
                 slots: BTreeMap::new(),
                 taken: false,
@@ -468,6 +494,7 @@ impl ServiceGate {
         let mut me = ServiceGate {
             shared: shared.clone(),
             urls: HashMap::new(),
+            proxies: HashMap::new(),
             listeners: Vec::new(),
             stopping: watch::channel(false).0,
         };
@@ -476,26 +503,42 @@ impl ServiceGate {
         let callers = shared.options.services.iter().filter(|(_, s)| s.in_slice);
         for (from, _) in callers {
             for to in names.iter().filter(|to| **to != from) {
-                let unlistened =
-                    |e: std::io::Error| ToolError::Internal(format!("the service gate: {e}"));
-                let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-                    .await
-                    .map_err(unlistened)?;
-                let port = listener.local_addr().map_err(unlistened)?.port();
-                me.urls.insert(
-                    (from.clone(), (*to).clone()),
-                    format!("http://127.0.0.1:{port}"),
-                );
-                me.listeners.push(tokio::spawn(accept(
-                    shared.clone(),
-                    listener,
-                    from.clone(),
-                    (*to).clone(),
-                    me.stopping.subscribe(),
-                )));
+                let pair = (from.clone(), (*to).clone());
+                let shared = shared.clone();
+                let url = me.listen(move |stream| called(shared.clone(), stream, pair.clone()));
+                let url = url.await?;
+                me.urls.insert((from.clone(), (*to).clone()), url);
+            }
+            if shared.options.outside.is_some() {
+                let answers = Arc::new(outside::Proxy {
+                    shared: shared.clone(),
+                    from: from.clone(),
+                });
+                let serve = move |stream| proxy::serve(answers.clone(), stream);
+                let url = me.listen(serve).await?;
+                me.proxies.insert(from.clone(), url);
             }
         }
         Ok(me)
+    }
+
+    /// Serves each connection to a new address with `serve`, until the gate
+    /// stops. The URL is that of the address.
+    async fn listen<S>(
+        &mut self,
+        serve: impl Fn(TcpStream) -> S + Send + 'static,
+    ) -> ToolResult<String>
+    where
+        S: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let unlistened = |e: std::io::Error| ToolError::Internal(format!("the service gate: {e}"));
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await;
+        let listener = listener.map_err(unlistened)?;
+        let port = listener.local_addr().map_err(unlistened)?.port();
+        let stopping = self.stopping.subscribe();
+        self.listeners
+            .push(tokio::spawn(accept(listener, serve, stopping)));
+        Ok(format!("http://127.0.0.1:{port}"))
     }
 
     /// The URL `from` reaches `to` at, for its `SPUL_SERVICE_<TO>_URL`.
@@ -525,10 +568,11 @@ impl ServiceGate {
             EDGE,
             &out.service,
             &out.method,
-            &out.path,
+            Target::service(&out.service).url(&out.path),
             origin,
         );
         let asked = Asked {
+            outside: None,
             host: None,
             to: out.service,
             method: out.method,
@@ -566,6 +610,10 @@ impl ServiceGate {
             Err(Trouble::Service(failure)) => {
                 call.failed(&failure.to_string());
                 Err(SendError::Service(failure))
+            }
+            Err(Trouble::Outside(why)) => {
+                call.failed(&why);
+                Err(SendError::Spul(why))
             }
             Err(Trouble::Spul(why)) => {
                 call.tool_error(&why);
@@ -611,7 +659,7 @@ impl ServiceGate {
             BROWSER,
             &request.service,
             method,
-            path,
+            Target::service(&request.service).url(path),
             origin,
         );
         if let Some(open) = self.shared.lock().open.get_mut(&call.id) {
@@ -621,6 +669,7 @@ impl ServiceGate {
         // So that answers come as text.
         headers.remove("accept-encoding");
         let asked = Asked {
+            outside: None,
             host: headers.get("host").cloned(),
             to: request.service,
             method: request.method,
@@ -640,9 +689,12 @@ impl ServiceGate {
         self.ended(call, asked, request.taped_as).await
     }
 
-    /// The calls not answered yet, in the order they came.
+    /// The calls not answered yet, in the order they came, and then the
+    /// tunnels to other hosts whose first request is yet to come.
     pub fn open_calls(&self) -> Vec<OpenCall> {
-        self.shared.lock().open.values().cloned().collect()
+        let state = self.shared.lock();
+        let all = state.open.values().chain(state.tunnels.values());
+        all.cloned().collect()
     }
 
     /// Injects the world's faults from here on: call it once the slice is
@@ -878,15 +930,15 @@ pub fn check_request(
     Ok(out)
 }
 
-/// Accepts `from`'s calls to `to` until told to stop, and then ends the
-/// calls under way.
-async fn accept(
-    shared: Arc<Shared>,
+/// Serves each connection with `serve` until told to stop, and then ends
+/// those under way.
+async fn accept<S>(
     listener: TcpListener,
-    from: String,
-    to: String,
+    serve: impl Fn(TcpStream) -> S,
     mut stopping: watch::Receiver<bool>,
-) {
+) where
+    S: std::future::Future<Output = ()> + Send + 'static,
+{
     let mut calls = tokio::task::JoinSet::new();
     loop {
         let stream = tokio::select! {
@@ -902,27 +954,60 @@ async fn accept(
             // The guard it gives must not live across an await.
             () = async { drop(stopping.wait_for(|stop| *stop).await) } => break,
         };
-        let (shared, from, to) = (shared.clone(), from.clone(), to.clone());
-        calls.spawn(async move {
-            let service = service_fn(|request: Request<Incoming>| {
-                let (shared, from, to) = (shared.clone(), from.clone(), to.clone());
-                async move { shared.serve(request, from, to).await }
-            });
-            // One call per connection: a client that keeps connections
-            // takes a dropped one for a stale one, and tries again by
-            // itself, so a test would not see the failure.
-            let _ = hyper::server::conn::http1::Builder::new()
-                .keep_alive(false)
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
-        });
+        calls.spawn(serve(stream));
     }
     // Waits until each has ended, so its last step is told by then.
     calls.shutdown().await;
 }
 
+/// Serves one connection of a service to another.
+async fn called(shared: Arc<Shared>, stream: TcpStream, (from, to): (String, String)) {
+    let service = service_fn(|request: Request<Incoming>| {
+        let (shared, from, to) = (shared.clone(), from.clone(), Target::service(&to));
+        async move { shared.serve(request, from, to, None).await }
+    });
+    // One call per connection: a client that keeps connections takes a
+    // dropped one for a stale one, and tries again by itself, so a test
+    // would not see the failure.
+    let _ = hyper::server::conn::http1::Builder::new()
+        .keep_alive(false)
+        .serve_connection(TokioIo::new(stream), service)
+        .await;
+}
+
+/// The body of each answer.
+type Body = Full<Bytes>;
+
+/// What a call is to.
+struct Target {
+    /// The service, or another host with its port.
+    to: String,
+    /// The start of the URLs its calls are named by.
+    base: String,
+    /// Set for another host.
+    outside: Option<Host>,
+}
+
+impl Target {
+    fn service(name: &str) -> Target {
+        Target {
+            to: name.to_owned(),
+            base: format!("http://{name}"),
+            outside: None,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        // `OPTIONS *` asks of no path.
+        let slash = if path.starts_with('/') { "" } else { "/" };
+        format!("{}{slash}{path}", self.base)
+    }
+}
+
 /// One request, as the gate passes it on.
 struct Asked {
+    /// The host it is for, when that is no service.
+    outside: Option<Host>,
     /// The `Host` its service hears; its own address when `None`.
     host: Option<HttpValue>,
     to: String,
@@ -931,11 +1016,6 @@ struct Asked {
     headers: HeaderMap,
     body: Bytes,
 }
-
-/// Ends a connection without an answer: to its caller, a reset.
-#[derive(Debug, thiserror::Error)]
-#[error("the gate closed the connection")]
-struct Closed;
 
 impl Shared {
     fn in_slice(&self, service: &str) -> bool {
@@ -949,8 +1029,9 @@ impl Shared {
         &self,
         request: Request<Incoming>,
         from: String,
-        to: String,
-    ) -> Result<Response<Full<Bytes>>, Closed> {
+        target: Target,
+        opening: Option<outside::Opening>,
+    ) -> Result<Response<Body>, Closed> {
         let (parts, body) = request.into_parts();
         let path = parts
             .uri
@@ -958,18 +1039,16 @@ impl Shared {
             .map_or("/", |p| p.as_str())
             .to_owned();
         let method = parts.method.as_str().to_owned();
-        let (trace_id, span_id) = parts
-            .headers
-            .get("traceparent")
-            .and_then(trace_and_span)
-            .unzip();
-        let origin = Origin {
-            trace_id,
-            span_id,
-            ..Origin::process(format!("service:{from}"))
-        };
+        let origin = called_by(&from, &parts.headers);
+        let socket = target.outside.is_some() && wants_websocket(&parts.headers);
+        let mut url = target.url(&path);
+        if socket {
+            // As a browser names one.
+            url = url.replacen("http", "ws", 1);
+        }
         // Open from its first byte, so settling waits for a slow upload.
-        let mut call = Call::open(self, &from, &to, &method, &path, origin);
+        let mut call = Call::open(self, &from, &target.to, &method, url, origin);
+        drop(opening);
         let (body, too_long) = match Limited::new(body, MAX_BODY).collect().await {
             Ok(body) => (body.to_bytes(), false),
             Err(e) if e.is::<http_body_util::LengthLimitError>() => (Bytes::new(), true),
@@ -979,9 +1058,11 @@ impl Shared {
         let mut headers = parts.headers;
         // So that answers are recorded, and taped, as text.
         headers.remove("accept-encoding");
+        let outside = target.outside.is_some();
         let asked = Asked {
-            host: None,
-            to,
+            host: headers.get("host").cloned().filter(|_| outside),
+            outside: target.outside,
+            to: target.to,
             method,
             path,
             headers,
@@ -997,6 +1078,9 @@ impl Shared {
         let recording = self.options.mode == Mode::Record;
         let url = call.base.url.clone();
         let decision = call.asked(&asked, None, |gate| {
+            if socket && !gate.is_open() {
+                return Ok(Decision::Refused);
+            }
             if !in_slice {
                 let sent = taped_request(&asked, &url);
                 return gate.decide_sent(&asked.method, &url, false, Some(&sent));
@@ -1050,7 +1134,7 @@ impl Shared {
                 self.forward(&asked).await,
                 Some(AnsweredBy::PassThrough { host }),
             ),
-            Decision::Record if !in_slice => {
+            Decision::Record if !in_slice && !outside => {
                 call.tool_error(&format!(
                     "the slice does not run {}, so nothing says which code answers: record the \
                      tape in a slice that runs it",
@@ -1073,6 +1157,10 @@ impl Shared {
                 call.failed(&failure.to_string());
                 Err(Closed)
             }
+            Err(Trouble::Outside(why)) => {
+                call.failed(&why);
+                Err(Closed)
+            }
             Err(Trouble::Spul(why)) => {
                 call.tool_error(&why);
                 Err(Closed)
@@ -1093,55 +1181,95 @@ impl Shared {
         self.sink.answering(service, open).await;
     }
 
-    /// Asks the real service, on its declared port.
+    /// Asks the real service, on its declared port, or the real host.
     async fn forward(&self, asked: &Asked) -> Result<Answer, Trouble> {
+        if let Some(host) = &asked.outside {
+            return self.outside().forward(asked, host).await;
+        }
         const REFUSED: Trouble = Trouble::Service(Failure::Refused);
         let port = match self.options.services.get(&asked.to) {
             Some(service) => service.port,
             None => return Err(REFUSED),
         };
         let stream = connect(port).await.ok_or(REFUSED)?;
-        let reset = |_| Trouble::Service(Failure::Reset);
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
-            .await
-            .map_err(reset)?;
-        // Ends with the call: dropped, it closes the connection.
-        let _connection = AbortOnDrop(tokio::spawn(async move {
-            let _ = connection.await;
-        }));
-        let mut request = Request::builder()
-            .method(asked.method.as_str())
-            .uri(asked.path.as_str())
-            .body(Full::new(asked.body.clone()))
-            .map_err(|e| Trouble::Spul(format!("cannot pass the request on: {e}")))?;
-        let headers = request.headers_mut();
-        for (name, value) in &asked.headers {
-            if !HOP_HEADERS.contains(&name.as_str()) {
-                headers.append(name.clone(), value.clone());
-            }
-        }
+        let mut headers = HeaderMap::new();
         let own = || HttpValue::from_str(&format!("localhost:{port}")).ok();
         if let Some(host) = asked.host.clone().or_else(own) {
             headers.insert("host", host);
         }
-        headers.insert("connection", HttpValue::from_static("close"));
-        let response = sender.send_request(request).await.map_err(reset)?;
-        let (parts, body) = response.into_parts();
-        let body = match Limited::new(body, MAX_BODY).collect().await {
-            Ok(body) => body.to_bytes(),
-            Err(e) if e.is::<http_body_util::LengthLimitError>() => {
-                return Err(Trouble::Spul(format!(
-                    "the response's body is over {MAX_BODY} bytes"
-                )))
-            }
-            Err(_) => return Err(Trouble::Service(Failure::Reset)),
-        };
-        Ok(Answer {
-            status: parts.status.as_u16(),
-            headers: parts.headers,
-            body,
-        })
+        let reset = |_| Trouble::Service(Failure::Reset);
+        exchange(stream, asked, &asked.path, headers, reset).await
     }
+}
+
+/// Sends a request over `stream` and reads its whole answer. `headers` go
+/// with the request's own, and `failed` says what an error of the
+/// connection is.
+async fn exchange(
+    stream: impl Io + 'static,
+    asked: &Asked,
+    uri: &str,
+    headers: HeaderMap,
+    failed: impl Fn(hyper::Error) -> Trouble,
+) -> Result<Answer, Trouble> {
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        .await
+        .map_err(&failed)?;
+    // Ends with the call: dropped, it closes the connection.
+    let _connection = AbortOnDrop(tokio::spawn(async move {
+        let _ = connection.await;
+    }));
+    let mut request = Request::builder()
+        .method(asked.method.as_str())
+        .uri(uri)
+        .body(Full::new(asked.body.clone()))
+        .map_err(|e| Trouble::Spul(format!("cannot pass the request on: {e}")))?;
+    let sent = request.headers_mut();
+    for (name, value) in &asked.headers {
+        if !HOP_HEADERS.contains(&name.as_str()) {
+            sent.append(name.clone(), value.clone());
+        }
+    }
+    sent.extend(headers);
+    sent.insert("connection", HttpValue::from_static("close"));
+    let response = sender.send_request(request).await.map_err(&failed)?;
+    let (parts, body) = response.into_parts();
+    let body = match Limited::new(body, MAX_BODY).collect().await {
+        Ok(body) => body.to_bytes(),
+        Err(e) if e.is::<http_body_util::LengthLimitError>() => {
+            return Err(Trouble::Spul(format!(
+                "the response's body is over {MAX_BODY} bytes"
+            )))
+        }
+        Err(e) => {
+            return Err(match e.downcast::<hyper::Error>() {
+                Ok(e) => failed(*e),
+                Err(e) => Trouble::Spul(format!("cannot read the response: {e}")),
+            })
+        }
+    };
+    Ok(Answer {
+        status: parts.status.as_u16(),
+        headers: parts.headers,
+        body,
+    })
+}
+
+/// Who makes a call: the service `from`, in the trace its headers name.
+fn called_by(from: &str, headers: &HeaderMap) -> Origin {
+    let traced = headers.get("traceparent").and_then(trace_and_span);
+    let (trace_id, span_id) = traced.unzip();
+    Origin {
+        trace_id,
+        span_id,
+        ..Origin::process(format!("service:{from}"))
+    }
+}
+
+/// Whether a request asks to go on as a WebSocket.
+fn wants_websocket(headers: &HeaderMap) -> bool {
+    let upgrade = headers.get("upgrade").and_then(|v| v.to_str().ok());
+    upgrade.is_some_and(|to| to.eq_ignore_ascii_case("websocket"))
 }
 
 struct AbortOnDrop(JoinHandle<()>);
@@ -1189,10 +1317,9 @@ impl<'a> Call<'a> {
         from: &str,
         to: &str,
         method: &str,
-        path: &str,
+        url: String,
         origin: Origin,
     ) -> Call<'a> {
-        let url = format!("http://{to}{path}");
         let mut state = shared.lock();
         state.calls += 1;
         let id = state.calls;
@@ -1365,6 +1492,23 @@ impl<'a> Call<'a> {
         });
     }
 
+    /// Tells the request step of one that is only a connection, which
+    /// nothing answers, delays or tapes.
+    fn told_request(&mut self) {
+        self.asked = true;
+        self.shared.tell(self.base.clone());
+    }
+
+    /// Ends such a one that was let through, once its answer begins.
+    fn opened(mut self, status: u16) {
+        let step = Step {
+            phase: NetworkPhase::Response,
+            status: Some(status),
+            ..self.base.clone()
+        };
+        self.end(step, |_| {});
+    }
+
     fn failed(mut self, why: &str) {
         let step = Step {
             phase: NetworkPhase::Error,
@@ -1443,7 +1587,7 @@ fn trace_and_span(header: &HttpValue) -> Option<(String, String)> {
 }
 
 /// `answer` as the gate gives it to the caller.
-fn respond(method: &str, answer: Answer) -> Response<Full<Bytes>> {
+fn respond(method: &str, answer: Answer) -> Response<Body> {
     let status = StatusCode::from_u16(answer.status).unwrap_or(StatusCode::BAD_GATEWAY);
     // These say how long a body would be that is not sent.
     let bodiless = method == "HEAD" || answer.status == 304;

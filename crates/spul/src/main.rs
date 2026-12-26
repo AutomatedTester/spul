@@ -90,9 +90,9 @@ enum Command {
     },
     /// Build everything, then test everything. Stops if the build fails.
     Ci {
-        /// Test only a part, so that several machines can share the work.
+        /// Build and test only a part, so that several machines can share the work.
         /// Read as `spul test --filter`. A part that only leaves targets
-        /// out, such as `!cargo:`, also runs the static checks.
+        /// out, such as `!cargo:`, also runs the checks of no one target.
         #[arg(long)]
         filter: Option<String>,
         #[command(flatten)]
@@ -212,8 +212,9 @@ enum Command {
 
 #[derive(Subcommand)]
 enum TapesCommand {
-    /// Replay each tape's requests against the real source, in the browser
-    /// SPUL_BROWSER names, and report responses whose shape drifted.
+    /// Send each tape's GET and HEAD requests to the real source again, in
+    /// the browser SPUL_BROWSER names, and report responses whose shape
+    /// drifted. The other requests are named and not sent.
     /// Exits 1 on drift.
     Check {
         /// Tape files, or directories to search for tapes/ directories.
@@ -759,12 +760,14 @@ async fn main() -> ExitCode {
             .await
         }
         Command::Ci { filter, daemon } => {
+            let mut build = json!({});
             let mut params = json!({"selection": "all"});
             if let Some(f) = filter {
+                build["filter"] = json!(f);
                 params["filter"] = json!(f);
             }
             client_run(daemon, |mut c| async move {
-                let built = run(&mut c, "build", Method::BuildRun, json!({})).await?;
+                let built = run(&mut c, "build", Method::BuildRun, build).await?;
                 if built != 0 {
                     return Ok(built);
                 }

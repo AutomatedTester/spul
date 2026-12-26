@@ -222,3 +222,17 @@ test("random numbers are the page's for the same seed", () => {
   for (const x of xs) assert.ok(x >= 0 && x < 1);
   assert.notEqual(seededFloat(1235)(), xs[0]);
 });
+
+test("a quiet timer runs as the clock passes it, and nothing else tells of it", async () => {
+  const { c, work } = clock();
+  const ran: string[] = [];
+  c.quiet("setInterval", () => ran.push(`quiet@${c.now - START}`), 100);
+  c.quiet("setTimeout", () => ran.push("now"), 0);
+  assert.deepEqual(work, []);
+  await tick();
+  c.setTimeout(() => ran.push(`timer@${c.now - START}`), 150);
+  assert.deepEqual(c.state(), { now_ms: START, fired: 0, pending: 1, next_due_ms: START + 150 });
+  const state = await c.advance(START + 200);
+  assert.deepEqual(ran, ["now", "quiet@100", "timer@150", "quiet@200"]);
+  assert.deepEqual(state, { now_ms: START + 200, fired: 1, pending: 0, next_due_ms: null });
+});
