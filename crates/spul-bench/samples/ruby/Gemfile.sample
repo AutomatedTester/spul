@@ -1,0 +1,7 @@
+source "https://rubygems.org"
+
+gemspec
+
+# Every Ruby comes with both.
+gem "minitest"
+gem "rake"

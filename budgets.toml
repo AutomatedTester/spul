@@ -34,6 +34,14 @@ limit = 2000
 margin = 0.1
 blocks = false
 
+[budgets.edit-to-ruby-result]
+measures = "Save a file to its project's test results, Ruby, warm daemon"
+sample = "ruby"
+unit = "ms"
+gate = "compared"
+limit = 2000
+blocks = false
+
 [budgets.edit-to-api-result]
 measures = "Save a service to its API test's result, no browser, warm daemon"
 sample = "api"
