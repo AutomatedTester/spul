@@ -81,13 +81,18 @@ const listen = async () => {
   await fetch('/work');
   say('News at ' + at());
 };
+const refresh = () => {
+  const old = new AbortController();
+  order().then(() => old.abort());
+  fetch('/slow', { signal: old.signal }).catch(() => say('Given up at ' + at()));
+};
 const asks = () => { fetch('/ask'); fetch('/ask/quick'); };
 const both = () => { order(); fetch('/remind'); };
 </script><body>
 <button onclick="order()">Order</button> <button onclick="wait()">Wait</button>
 <button onclick="soon()">Soon</button> <button onclick="leave()">Leave</button>
 <button onclick="later()">Later</button> <button onclick="both()">Both</button>
-<button onclick="asks()">Ask twice</button>
+<button onclick="asks()">Ask twice</button> <button onclick="refresh()">Refresh</button>
 <button onclick="fetch('/ask')">Ask</button> <button onclick="work()">Work</button>
 <button onclick="fetch('/minute')">Minute</button>
 <button onclick="setInterval(() => {}, 16)">Tick</button>
@@ -2218,6 +2223,30 @@ async fn a_page_that_waits_for_a_service_that_waits_for_the_clock_still_runs_its
     assert_eq!(answered.body["path"], "/slow", "{answered:?}");
     assert_eq!(answered.t, 1_000_000_000);
     api.end().await;
+}
+
+/// The second request waits for the first at the gate, and the page gives up
+/// on it at the first one's answer.
+#[tokio::test]
+async fn a_request_the_page_gives_up_on_reaches_its_service_and_ends_within_the_action() {
+    let dir = repo(TIMED, "");
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    let done = api.tap("Refresh").await;
+    assert_eq!(done["outcome"], "pass", "{done:#}");
+    assert_eq!(api.says().await, ["Total 40 at 0", "Given up at 0"]);
+    let heard = service_events(&api);
+    let heard: Vec<_> = heard.iter().skip(2).map(|e| &**e).collect();
+    let [.., answered, last] = heard[..] else {
+        panic!("{heard:?}");
+    };
+    assert_eq!(answered, "service:shop answered /orders");
+    assert_eq!(last, "service:shop received /slow");
+    // Nothing waits for the service, which waits for the clock.
+    let moved = api.advance(1000).await;
+    assert_eq!(moved["to"], 1_000_000_000u64, "{moved:#}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
 #[tokio::test]
