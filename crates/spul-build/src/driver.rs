@@ -555,8 +555,26 @@ impl Driver {
     pub(crate) fn targets(&self) -> ToolResult<(Vec<Target>, BTreeMap<String, usize>)> {
         let mut targets = Vec::new();
         let mut owner = BTreeMap::new();
-        for (i, adapter) in self.adapters.iter().enumerate() {
-            for t in adapter.targets()? {
+        // Side by side: each asks its own tools what they are, and they do not
+        // wait on each other.
+        let found: Vec<_> = std::thread::scope(|scope| {
+            let looking: Vec<_> = self
+                .adapters
+                .iter()
+                .map(|adapter| (adapter, scope.spawn(|| adapter.targets())))
+                .collect();
+            looking
+                .into_iter()
+                .map(|(adapter, looking)| {
+                    looking.join().unwrap_or_else(|_| {
+                        let why = format!("the {} adapter panicked", adapter.name());
+                        Err(ToolError::Internal(why))
+                    })
+                })
+                .collect()
+        });
+        for (i, found) in found.into_iter().enumerate() {
+            for t in found? {
                 owner.insert(t.id.clone(), i);
                 targets.push(t);
             }
@@ -1726,6 +1744,47 @@ mod tests {
         assert_eq!(g.node("other:web").unwrap().deps, ["fake:lib"]);
         d.test(&affected()).unwrap();
         assert_eq!(other.calls(), ["test other:web"]);
+    }
+
+    /// An adapter that says whether another looked for its targets while it did.
+    struct Looks(&'static str, Arc<Meet>);
+
+    impl BuildAdapter for Looks {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn targets(&self) -> ToolResult<Vec<Target>> {
+            let met = self.1.arrive();
+            Ok(vec![Target {
+                id: format!("{}:lib", self.0),
+                kind: TargetKind::Library,
+                inputs: Vec::new(),
+                deps: Vec::new(),
+                stamps: vec![format!("met {met}")],
+            }])
+        }
+        fn build(&self, _: &[String]) -> ToolResult<Vec<RunItem>> {
+            Ok(Vec::new())
+        }
+        fn test(&self, _: &[String]) -> ToolResult<Vec<RunItem>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn each_adapter_looks_for_its_targets_alongside_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let meet = Arc::new(Meet::default());
+        let d = Driver::new(dir.path())
+            .with_adapter(Looks("one", meet.clone()))
+            .with_adapter(Looks("two", meet));
+        let (targets, owner) = d.targets().unwrap();
+        let found: Vec<_> = targets
+            .iter()
+            .map(|t| (t.id.as_str(), t.stamps[0].as_str()))
+            .collect();
+        assert_eq!(found, [("one:lib", "met true"), ("two:lib", "met true")]);
+        assert_eq!((owner["one:lib"], owner["two:lib"]), (0, 1));
     }
 
     #[test]
