@@ -126,6 +126,7 @@ async fn behind_with(
             ]),
             code: (mode == Mode::Record).then(|| "sha256:c0de".into()),
             now_ms: Some(0.0),
+            outside: None,
         },
         observer,
     )

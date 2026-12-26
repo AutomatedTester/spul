@@ -18,3 +18,8 @@ npm run build -w probe/node
 spul build py:spul-probe
 npm test -w probe/conformance
 ```
+
+The Ruby service, and the Ruby probe's own tests, which the suite runs too,
+need Ruby 3.3 or later (`SPUL_RUBY` picks which) and `bundle install` in
+`probe/ruby`. Without them they are skipped, or fail with
+`SPUL_REQUIRE_RUBY=1`.
