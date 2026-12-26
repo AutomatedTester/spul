@@ -18,10 +18,10 @@ mod program;
 pub mod run;
 pub mod token;
 
-pub use databases::Databases;
+pub use databases::{Databases, Recipe};
 pub use env::{env_name, Environment, ProbeLoad, Probes};
 pub use hub::{Admits, Hub, HubEvent, SessionClock};
 pub use plan::{plan, Member, Planned};
-pub use postgres::Postgres;
+pub use postgres::{DatabaseClock, Postgres};
 pub use run::{is_withheld, start, start_worker, Running, READY_TIMEOUT};
 pub use token::TokenKey;

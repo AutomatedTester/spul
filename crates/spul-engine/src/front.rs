@@ -278,6 +278,7 @@ impl Drop for Front<'_> {
     /// Whatever became of the advance, the page hears its answers again.
     fn drop(&mut self) {
         self.holder.resume_responses();
+        self.slice.clock_rests();
     }
 }
 

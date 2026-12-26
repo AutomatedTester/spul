@@ -1,7 +1,7 @@
 //! The Postgres server a slice's databases live on (`spec/services.md`,
 //! "The tables"): a fresh cluster in a temporary directory, on a free port
-//! of the loopback, with each database built by applying its migrations in
-//! name order. It is thrown away when it stops, so it trades durability
+//! of the loopback, with each database built from its migrations or by its
+//! project's own command. It is thrown away when it stops, so it trades durability
 //! for speed. [`crate::Databases`] builds them once and copies the cluster.
 //!
 //! Postgres is found through `SPUL_POSTGRES_BIN` (its `bin` directory),
@@ -19,9 +19,11 @@ use spul_protocol::tool::{ToolError, ToolResult};
 use tempfile::TempDir;
 use tokio::process::Command;
 
+mod clock;
 #[cfg_attr(windows, path = "postgres/server_windows.rs")]
 mod server;
 
+pub use clock::DatabaseClock;
 use server::{serve, Server};
 
 /// How often a start is tried again on another port, when something else
@@ -64,7 +66,18 @@ impl Postgres {
             "--locale=C",
         ]);
         run(initdb, "initdb").await?;
-        Postgres::on(bin, dir).await
+        let postgres = Postgres::on(bin, dir).await?;
+        // Every database is made from one of these two. The second takes no
+        // connections unless told to.
+        let connects = |yes: bool| format!("ALTER DATABASE template0 ALLOW_CONNECTIONS {yes}");
+        postgres.query("postgres", &connects(true)).await?;
+        for database in ["template1", "template0"] {
+            let what = format!("database {database}: giving it Spul's functions for the time");
+            let psql = postgres.psql(database);
+            postgres.statement(psql, clock::INSTALL, &what).await?;
+        }
+        postgres.query("postgres", &connects(false)).await?;
+        Ok(postgres)
     }
 
     /// Starts a server on the cluster in `dir`.
@@ -117,14 +130,7 @@ impl Postgres {
     /// transaction. A migration that fails is a tool error naming it.
     pub async fn create(&self, database: &str, migrations: &Path) -> ToolResult<()> {
         let files = sql_files(migrations).map_err(|e| unreadable(database, migrations, &e))?;
-        let name = database.replace('"', "\"\"");
-        self.query(
-            "postgres",
-            &format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"),
-        )
-        .await?;
-        self.query("postgres", &format!("CREATE DATABASE \"{name}\""))
-            .await?;
+        self.create_empty(database).await?;
         for file in files {
             let mut psql = self.psql(database);
             psql.arg("--single-transaction").arg("--file").arg(&file);
@@ -137,12 +143,31 @@ impl Postgres {
         Ok(())
     }
 
+    /// Creates `database` afresh, replacing one of that name, with nothing
+    /// in it.
+    pub async fn create_empty(&self, database: &str) -> ToolResult<()> {
+        let name = database.replace('"', "\"\"");
+        self.query(
+            "postgres",
+            &format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"),
+        )
+        .await?;
+        self.query("postgres", &format!("CREATE DATABASE \"{name}\""))
+            .await?;
+        Ok(())
+    }
+
     /// Runs one statement in `database` and returns what it answered,
     /// unaligned and without headers, one row to a line.
     pub async fn query(&self, database: &str, sql: &str) -> ToolResult<String> {
-        let mut psql = self.psql(database);
+        let what = format!("database {database}: {sql}");
+        self.statement(self.psql(database), sql, &what).await
+    }
+
+    /// The same through `psql`, saying `what` failed in an error.
+    async fn statement(&self, mut psql: Command, sql: &str, what: &str) -> ToolResult<String> {
         psql.args(["--tuples-only", "--no-align", "--command", sql]);
-        let out = run(psql, &format!("database {database}: {sql}")).await?;
+        let out = run(psql, what).await?;
         let out = out.trim_end();
         // psql ends its lines so there.
         Ok(if cfg!(windows) {
