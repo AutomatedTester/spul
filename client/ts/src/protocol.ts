@@ -371,7 +371,7 @@ export type ServiceProbeCommand =
   | { type: "clock.advance"; id: number; to_ms: number }
   | { type: "clock.now"; id: number };
 
-export type FaultKind = "latency" | "drop" | "reorder" | "partition";
+export type FaultKind = "latency" | "drop" | "reorder" | "partition" | "answer";
 
 /** A declared fault, by its kind and its index in the test's faults list. */
 export interface FaultRef {

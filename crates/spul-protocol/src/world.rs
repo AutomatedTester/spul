@@ -89,7 +89,7 @@ pub struct FaultMatch {
 }
 
 /// One declared fault. See `spec/world.md`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Fault {
     /// Each matching call is answered `ms` later on the world's clock.
@@ -106,6 +106,26 @@ pub enum Fault {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         times: Option<u64>,
     },
+    /// The first `times` matching calls (all without it) get this answer
+    /// before they reach the receiver. At most one of `body` and `json`.
+    Answer {
+        #[serde(rename = "match")]
+        matches: FaultMatch,
+        status: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        headers: Option<BTreeMap<String, String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        /// Any JSON value, `null` included.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        json: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        times: Option<u64>,
+    },
     /// Up to `window` matching calls in flight together are answered in an
     /// order drawn from the seed.
     Reorder {
@@ -115,6 +135,26 @@ pub enum Fault {
     },
     /// The two sides (`browser` or service names) cannot reach each other.
     Partition { between: [String; 2] },
+}
+
+impl Fault {
+    /// What is wrong with how the fields are put together, which the schema
+    /// refuses too.
+    pub fn problem(&self) -> Option<&'static str> {
+        let Fault::Answer {
+            status, body, json, ..
+        } = self
+        else {
+            return None;
+        };
+        if !(200..=599).contains(status) {
+            return Some("an answer's status is from 200 to 599");
+        }
+        if body.is_some() && json.is_some() {
+            return Some("an answer has at most one of body and json");
+        }
+        None
+    }
 }
 
 /// Values Spul replaces with [`REDACTED`] at capture: header values by
