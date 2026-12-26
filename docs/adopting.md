@@ -18,8 +18,8 @@ they use (a database, an API, a queue) from an environment variable. None is
 written in the code.
 
 This is the rung where Spul runs code it has broken on purpose.
-`spul gaps --unverified` breaks each Python, JavaScript or TypeScript
-function you changed, in a copy of the repository, and runs the tests it
+`spul gaps --unverified` breaks each Python, Ruby, JavaScript or
+TypeScript function you changed, in a copy of the repository, and runs the tests it
 reaches to see whether one notices. What it broke may be the check that stops
 a test from deleting something. The files are a copy, but the services are the
 ones your tests always use.
