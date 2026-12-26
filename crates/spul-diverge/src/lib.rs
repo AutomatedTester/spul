@@ -107,6 +107,12 @@ pub(crate) fn key(e: &Event, origin: Option<&str>) -> Key {
                     obj.remove("id");
                 }
             }
+            // Frameworks set timers for themselves, and whether one is set
+            // before the clock moves or after is the machine's doing. What
+            // one did is among the other events.
+            Stream::Clock if obj.get("kind") == Some(&json!("advance")) => {
+                obj.remove("fired");
+            }
             // A real clock starts at whatever the wall time was; a virtual
             // one is pinned, so its start still counts.
             Stream::Clock if obj.get("mode") == Some(&json!("real")) => {
