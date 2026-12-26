@@ -22,7 +22,7 @@ use support::{eval, launch, navigate, within};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
-    sync::Semaphore,
+    sync::{Notify, Semaphore},
 };
 
 /// A service that answers with the request it was sent. `/slow` takes its
@@ -320,14 +320,18 @@ async fn answers_reach_the_page_in_the_order_it_asked() {
 }
 
 /// Lets the page's requests through one permit at a time, and hears how
-/// many calls are open to the service that answers.
-struct Turns(Semaphore, Mutex<Vec<usize>>);
+/// many calls are open to the service that answers. One the page gave up on
+/// ends once it is told to.
+struct Turns(Semaphore, Mutex<Vec<usize>>, Notify);
 
 #[async_trait::async_trait]
 impl Observer for Turns {
     fn step(&self, _: Step) {}
     async fn asking(&self) {
         self.0.acquire().await.unwrap().forget();
+    }
+    async fn letting_go(&self) {
+        self.2.notified().await;
     }
     async fn answering(&self, _: &str, open: usize) {
         self.1.lock().unwrap().push(open);
@@ -337,7 +341,7 @@ impl Observer for Turns {
 #[tokio::test]
 async fn services_hear_the_page_s_requests_one_after_another() {
     // The first is the page itself.
-    let turns = Arc::new(Turns(Semaphore::new(1), Mutex::default()));
+    let turns = Arc::new(Turns(Semaphore::new(1), Mutex::default(), Notify::new()));
     let world = json!({"polls": [{"url": "http://cart/never?poll"}]});
     let Some(b) = behind_with(world, Arc::default(), turns.clone(), Mode::Replay).await else {
         return;
@@ -366,7 +370,7 @@ async fn services_hear_the_page_s_requests_one_after_another() {
 #[tokio::test]
 async fn a_service_hears_a_request_that_the_page_gave_up_on_before_its_turn() {
     // The first is the page itself.
-    let turns = Arc::new(Turns(Semaphore::new(1), Mutex::default()));
+    let turns = Arc::new(Turns(Semaphore::new(1), Mutex::default(), Notify::new()));
     let Some(b) = behind_with(json!({}), Arc::default(), turns.clone(), Mode::Replay).await else {
         return;
     };
@@ -385,8 +389,18 @@ async fn a_service_hears_a_request_that_the_page_gave_up_on_before_its_turn() {
         }
     })
     .await;
+    if b.browser.kind() == BrowserKind::Firefox {
+        // As in `a_connection_a_service_cuts_fails_the_page_s_request...`.
+        eprintln!("known difference: Firefox does not say that a page aborted a held request");
+        turns.0.add_permits(1);
+        b.interceptor.stop().await;
+        return;
+    }
+    let mut open = b.gate.open_calls().into_iter();
+    assert!(open.next().unwrap().given_up);
     // Its service is let go once the rest has settled.
-    turns.0.add_permits(2);
+    turns.2.notify_one();
+    turns.0.add_permits(1);
     within(async {
         while !b.gate.open_calls().is_empty() {
             tokio::task::yield_now().await;
@@ -400,7 +414,7 @@ async fn a_service_hears_a_request_that_the_page_gave_up_on_before_its_turn() {
 
 #[tokio::test]
 async fn a_request_its_service_has_not_heard_does_not_count_as_open_to_it() {
-    let turns = Arc::new(Turns(Semaphore::new(2), Mutex::default()));
+    let turns = Arc::new(Turns(Semaphore::new(2), Mutex::default(), Notify::new()));
     let Some(b) = behind_with(json!({}), Arc::default(), turns.clone(), Mode::Replay).await else {
         return;
     };
