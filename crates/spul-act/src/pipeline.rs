@@ -11,7 +11,7 @@ use spul_protocol::{
 };
 use spul_semantic::{Look, Resolution};
 
-use crate::{diff::diff, settle_recording, ActResult, Actor, SettleFrom, Settled};
+use crate::{diff::diff, ActResult, Actor, Settled};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
 struct Aim {
@@ -255,7 +255,8 @@ async fn move_to(actor: &Actor<'_>, (x, y): (f64, f64)) -> ActResult<()> {
 
 /// Asks the probe to mark an input it cannot see for itself.
 async fn mark(actor: &Actor<'_>) -> ActResult<()> {
-    let mark = serde_json::to_value(ProbeCommand::Mark).expect("a probe command serialises");
+    let mark = serde_json::to_value(ProbeCommand::Mark { reason: None })
+        .expect("a probe command serialises");
     actor.browser.probe_call(mark).await?;
     Ok(())
 }
@@ -358,13 +359,7 @@ async fn settle_and_log(
     inputs: usize,
     cause: Option<&str>,
 ) -> ActResult<Settled> {
-    let mut settled = settle_recording(
-        actor.browser,
-        SettleFrom::Input { inputs },
-        actor.config.idle_ceiling,
-        actor.timeline,
-    )
-    .await?;
+    let mut settled = actor.settle(inputs, cause).await?;
     for (level, text) in std::mem::take(&mut settled.logs) {
         actor
             .timeline
@@ -538,13 +533,7 @@ async fn scroll_towards(actor: &Actor<'_>, b: &Bounds, at: (f64, f64)) -> ActRes
             }],
         }]))
         .await?;
-    settle_recording(
-        actor.browser,
-        SettleFrom::Input { inputs: 1 },
-        actor.config.idle_ceiling,
-        actor.timeline,
-    )
-    .await?;
+    actor.settle(1, None).await?;
     Ok(())
 }
 
@@ -730,6 +719,7 @@ mod tests {
                 idle_ceiling: Duration::from_millis(50),
                 max_attempts: 3,
             },
+            soon: None,
         }
     }
 
