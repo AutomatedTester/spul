@@ -334,8 +334,9 @@ class ServiceTest < Minitest::Test
       require "concurrent"
       # As if from the gem's own file.
       turns = Queue.new
-      eval("Concurrent::TimerTask.new(execution_interval: 0.01) { turns << 1 }", binding, "/gems/solid_queue-1.0.0/lib/x.rb").execute
+      eval("Concurrent::TimerTask.new(execution_interval: 0.01) { turns << 1 }.execute", binding, "/gems/solid_queue-1.0.0/lib/x.rb")
       3.times { turns.pop }
+      SpulProbe.declare("turned").call
       puts Concurrent::ScheduledTask.execute(0.01) { 5 }.value
       Concurrent::ScheduledTask.new(1) { }
     RUBY
@@ -344,6 +345,8 @@ class ServiceTest < Minitest::Test
       daemon.finish
       escaped = peer.messages.select { |m| m["type"] == "escaped" }
       assert_equal ["Concurrent::ScheduledTask"], escaped.map { |m| m["api"] }
+      turned = peer.messages.index { |m| m["items"]&.any? { |i| i["id"] == "turned" } }
+      assert_operator turned, :<, peer.messages.index(escaped.first), "the job runner's turns are its own"
     end
   end
 
@@ -353,7 +356,8 @@ class ServiceTest < Minitest::Test
   end
 
   def test_a_real_clock_is_left_alone
-    out = eval_with_probe("[Time.now.year > 2000, Time.method(:now).source_location.to_s.include?('spul'), sleep(0.001)]", clock: "real")
-    assert_equal [true, false, 0], out
+    # How long a sleep really took, which it returns, is up to the machine.
+    out = eval_with_probe("[Time.now.year > 2000, *[Time.method(:now), method(:sleep)].map { |m| m.source_location.to_s.include?('spul') }, sleep(0.001).class.name]", clock: "real")
+    assert_equal [true, false, false, "Integer"], out
   end
 end

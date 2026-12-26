@@ -30,7 +30,7 @@ pub enum SettleFrom {
 }
 
 /// What the app reported while it settled.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settled {
     /// The tree version the probe reported with its idle signal.
     pub version: u64,
@@ -46,6 +46,21 @@ pub struct Settled {
     /// `(api, detail)`, for the caller to record (see
     /// [`record_escapes`](crate::record_escapes)).
     pub escaped: Vec<(String, Option<String>)>,
+    /// When the page's next soon timer falls due, a `Date.now` value: see
+    /// [`Soon`](crate::Soon).
+    pub soon_due_ms: Option<f64>,
+}
+
+impl Settled {
+    /// Takes in how the app settled again, after the clock moved. The marks
+    /// counted stay those of the input.
+    pub(crate) fn follow(&mut self, next: Settled) {
+        self.version = next.version;
+        self.logs.extend(next.logs);
+        self.navigated |= next.navigated;
+        self.escaped.extend(next.escaped);
+        self.soon_due_ms = next.soon_due_ms;
+    }
 }
 
 /// Reads probe messages until the app is idle. If it is still busy at the
@@ -60,7 +75,7 @@ pub async fn settle(
     ceiling: Duration,
 ) -> ActResult<Settled> {
     let mut escaped = Vec::new();
-    let mut settled = settle_with(browser, from, ceiling, &mut |api, detail| {
+    let mut settled = settle_with(browser, from, ceiling, None, &mut |api, detail| {
         escaped.push((api, detail));
         Ok(())
     })
@@ -78,7 +93,21 @@ pub async fn settle_recording(
     ceiling: Duration,
     timeline: &dyn TimelineWriter,
 ) -> ActResult<Settled> {
-    settle_with(browser, from, ceiling, &mut |api, detail| {
+    settle_or_soon(browser, from, ceiling, timeline, None).await
+}
+
+/// Like [`settle_recording`], but also ends once the page waits for its
+/// hydration alone and a soon timer that falls due `within` these times,
+/// after the first and up to the second: that timer may be what the
+/// hydration waits for.
+pub(crate) async fn settle_or_soon(
+    browser: &dyn BrowserSession,
+    from: SettleFrom,
+    ceiling: Duration,
+    timeline: &dyn TimelineWriter,
+    within: Option<(f64, f64)>,
+) -> ActResult<Settled> {
+    settle_with(browser, from, ceiling, within, &mut |api, detail| {
         crate::record_escapes(timeline, &[(api, detail)])
     })
     .await
@@ -88,6 +117,7 @@ async fn settle_with(
     browser: &dyn BrowserSession,
     from: SettleFrom,
     ceiling: Duration,
+    within: Option<(f64, f64)>,
     on_escape: &mut (dyn FnMut(String, Option<String>) -> ActResult<()> + Send),
 ) -> ActResult<Settled> {
     let deadline = tokio::time::Instant::now() + ceiling;
@@ -101,6 +131,7 @@ async fn settle_with(
     let mut logs = Vec::new();
     let mut navigated = false;
     let mut marked_by = Vec::new();
+    let mut seen = 0;
     loop {
         let (document, message) =
             match tokio::time::timeout_at(deadline, browser.next_probe_message_from()).await {
@@ -108,7 +139,10 @@ async fn settle_with(
                 Err(_) => return Err(not_idle(ceiling, &pending)),
             };
         match message {
-            ProbeMessage::Busy { reasons, .. } => {
+            ProbeMessage::Busy {
+                reasons,
+                soon_due_ms,
+            } => {
                 let marks = match from {
                     SettleFrom::Input { .. } => reasons.len() == 1 && reasons[0] == INPUT,
                     SettleFrom::Load => reasons.iter().any(|r| r == LOAD),
@@ -123,15 +157,31 @@ async fn settle_with(
                 if marks_left == 0 && reasons.iter().any(|r| r == LOAD) {
                     navigated = true;
                 }
+                let soon = soon_due_ms.zip(within);
+                let soon = soon.is_some_and(|(due, (after, by))| due > after && due <= by);
+                if marks_left == 0 && soon && reasons.iter().all(|r| is_hydration(r)) {
+                    return Ok(Settled {
+                        version: seen,
+                        logs,
+                        navigated,
+                        marked_by,
+                        escaped: Vec::new(),
+                        soon_due_ms,
+                    });
+                }
                 pending = reasons;
             }
-            ProbeMessage::Idle { version, .. } if marks_left == 0 => {
+            ProbeMessage::Idle {
+                version,
+                soon_due_ms,
+            } if marks_left == 0 => {
                 return Ok(Settled {
                     version,
                     logs,
                     navigated,
                     marked_by,
                     escaped: Vec::new(),
+                    soon_due_ms,
                 });
             }
             ProbeMessage::Idle { .. } => pending.clear(),
@@ -146,7 +196,8 @@ async fn settle_with(
                     format!("cannot tell when {framework} has hydrated the page{why}"),
                 ));
             }
-            ProbeMessage::TreeDiff { .. } | ProbeMessage::Version { .. } => {}
+            ProbeMessage::TreeDiff { diff } => seen = diff.to_version,
+            ProbeMessage::Version { version } => seen = version,
         }
     }
 }
@@ -157,6 +208,12 @@ const INPUT: &str = "input";
 
 /// The busy reason a fresh probe starts with, until the page's load event.
 const LOAD: &str = "load";
+
+/// Whether a busy reason is markup, the page's or a frame's, that its
+/// framework has yet to make live.
+fn is_hydration(reason: &str) -> bool {
+    reason.trim_start_matches("frame ") == "hydration"
+}
 
 /// The error for an app that never went idle.
 fn not_idle(ceiling: Duration, pending: &[String]) -> Error {

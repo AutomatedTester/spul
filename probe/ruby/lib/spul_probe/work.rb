@@ -17,8 +17,8 @@ module SpulProbe
     end
 
     # Adds an item. The proc this returns ends it, once.
-    def add(kind, id, detail: nil, periodic: nil, trace_id: nil)
-      item = { kind:, id:, detail:, periodic:, trace_id: }.compact.freeze
+    def add(kind, id, detail: nil, periodic: nil, queued: nil, trace_id: nil)
+      item = { kind:, id:, detail:, periodic:, queued:, trace_id: }.compact.freeze
       key = Object.new
       Work.uninterrupted do
         @lock.synchronize { @items[key] = item }

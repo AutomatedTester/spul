@@ -888,6 +888,10 @@ fn check_faults(options: &Options) -> ToolResult<()> {
     for (index, fault) in options.world.faults.iter().flatten().enumerate() {
         let sides: Vec<&String> = match fault {
             Fault::Partition { between } => between.iter().collect(),
+            // Better no run than one that passes without the faults it names.
+            Fault::Answer { .. } => {
+                return Err(ToolError::NotImplemented("[world] faults: answer"));
+            }
             Fault::Latency { matches, .. }
             | Fault::Drop { matches, .. }
             | Fault::Reorder { matches, .. } => matches.from.iter().collect(),
