@@ -466,13 +466,14 @@ without a probe.
 - Under a virtual clock the probe takes over the runtime's clock and
   timers and seeds its random numbers with `seed`, as the page's clock
   probe does. In Node.js that is `Date`, `performance.now`,
-  `process.hrtime` and `hrtime.bigint`, `setTimeout`, `setInterval` and
-  `setImmediate`; in Python `time.time`, `time.monotonic`,
+  `process.hrtime` and `hrtime.bigint`, `setTimeout`, `setInterval`,
+  `setImmediate`, `Math.random`, `crypto.getRandomValues`, `randomUUID`,
+  `randomBytes`, `randomFill`, `randomFillSync` and `randomInt`; in Python `time.time`, `time.monotonic`,
   `time.perf_counter` and their `_ns` forms, `datetime.datetime.now`,
-  `utcnow` and `date.today`, `time.sleep`, `threading.Timer`, and the
-  asyncio loop's clock and timers; in Ruby `Time.now`, `Time.new` without arguments, `Date.today`,
+  `utcnow` and `date.today`, `time.sleep`, `threading.Timer`, the
+  asyncio loop's clock and timers, the `random` module and `uuid.uuid4`; in Ruby `Time.now`, `Time.new` without arguments, `Date.today`,
   `DateTime.now`, `Process.clock_gettime` for the real and monotonic
-  clocks, `sleep`, `Random`, `Kernel#rand` and `SecureRandom`. A wait with a
+  clocks, `sleep`, `Random`, `Kernel#rand`, `SecureRandom` and `OpenSSL::Random`. A wait with a
   deadline inside the language's own library (in Ruby `Queue#pop`,
   `ConditionVariable#wait`, `Thread#join`, `IO.select` and
   `Timeout.timeout`; in Python `queue`, `threading.Event`, `subprocess`,
@@ -480,9 +481,13 @@ without a probe.
   timeouts still work.
   Anything else that reads time or schedules on it is reported as
   `escaped`. Under a real clock it takes nothing over and only reports.
-  A service and each of its workers get seeds of their own, made from the
-  world's seed and the worker's place in `workers`, so that two processes never
-  make the same random id.
+  Each service and each of its workers get seeds of their own, made from the
+  world's seed, the service's name and the worker's place in `workers`, so
+  that two of them do not make the same random ids. Processes that a
+  service starts by itself are sent the same seed. Python's and Ruby's probes
+  mix in which fork a process is. Node.js's does not, so the Node.js
+  processes a service starts, such as the forks of a cluster, draw the same
+  numbers as it.
 - A `reply` with `error` instead of `result` is a tool error, never a pass
   or a fail.
 
