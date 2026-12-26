@@ -1,9 +1,13 @@
 # frozen_string_literal: true
 
+require_relative "active_job"
+require_relative "callers"
 require_relative "constants"
-require_relative "wrapping"
+require_relative "http"
+require_relative "jobs"
 require_relative "trace"
 require_relative "work"
+require_relative "wrapping"
 
 module SpulProbe
   # The queries a service runs through pg, which Active Record uses too. Each
@@ -33,12 +37,20 @@ module SpulProbe
       Thread.current[QUIET] = before
     end
 
+    # Whether this is a queue library's own query, which it runs on real time,
+    # another number of times in each run: neither a request's nor a job's, nor
+    # one that puts the application's job on the queue.
+    def bookkeeping?
+      thread = Thread.current
+      !thread[Http::Served::KEY] && !thread[Jobs::RUNNING] && !thread[ActiveJob::ENQUEUING] && Callers.queue?
+    end
+
     # Runs a query, which is what the block does, and returns its result.
     def query(connection, text)
       probe = Service.current
       text = statement(text)
       # Nothing but `;` is how Active Record asks whether a connection lives.
-      return yield if Thread.current[QUIET] || text.delete("; ").empty? || !probe&.connected?
+      return yield if Thread.current[QUIET] || text.delete("; ").empty? || !probe&.connected? || bookkeeping?
 
       trace = Trace.current
       database = connection.db
@@ -58,7 +70,7 @@ module SpulProbe
     # to call once that is open, if it goes on to do more.
     def connecting(database)
       probe = Service.current
-      return yield(-> {}) if Thread.current[QUIET] || !probe&.connected?
+      return yield(-> {}) if Thread.current[QUIET] || !probe&.connected? || bookkeeping?
 
       opened = nil
       begin

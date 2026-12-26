@@ -45,7 +45,7 @@ class Client extends EventEmitter {
   }
 }
 
-function setup() {
+function setup(quiet?: () => boolean) {
   const records: Array<{ body: QueryBody; trace: Trace | undefined }> = [];
   let clock = 0;
   const trace = new AsyncLocalStorage<Trace | undefined>();
@@ -55,6 +55,7 @@ function setup() {
     trace,
     now: () => clock,
     record: (body: QueryBody, t: Trace | undefined) => records.push({ body, trace: t }),
+    ...(quiet && { quiet }),
   };
   const Patched = class extends Client {};
   instrumentPg({ Client: Patched }, probe);
@@ -141,6 +142,18 @@ test("opening a connection is work, in its trace, until the server takes it", as
   assert.deepEqual(work.items(), [{ kind: "message", id: "connect shop", trace_id: TRACE.trace_id }]);
   assert.equal(await opened, client);
   assert.deepEqual(work.items(), []);
+  assert.deepEqual(records, []);
+});
+
+test("a connection a library opens for itself is not work, nor is its query", async () => {
+  const { records, work, Patched } = setup(() => true);
+  const client = new Patched();
+  const opened = client.connect() as Promise<unknown>;
+  assert.deepEqual(work.items(), []);
+  assert.equal(await opened, client);
+  const answered = client.query("SELECT 1");
+  assert.deepEqual(work.items(), []);
+  await answered;
   assert.deepEqual(records, []);
 });
 

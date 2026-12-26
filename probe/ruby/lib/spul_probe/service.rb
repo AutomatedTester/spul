@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative "active_job"
 require_relative "clock"
 require_relative "connection"
 require_relative "http"
@@ -122,6 +123,7 @@ module SpulProbe
           VirtualTime.install(probe.clock) { |api, detail| current&.escaped(api, detail) }
           SeededRandom.install(probe.seed, probe.service)
         end
+        ActiveJob.install
         Http.install
         Postgres.install
         Trace.install
@@ -184,6 +186,9 @@ module SpulProbe
     # Milliseconds, to measure a duration with.
     def now = @clock ? @clock.now : Clock.real_monotonic * 1000.0
 
+    # Milliseconds since 1970.
+    def wall = @clock ? @clock.now : Clock::REAL_CLOCK.bind_call(Process, Process::CLOCK_REALTIME, :float_millisecond)
+
     # Reports, once, something the clock could not take over.
     def escaped(api, detail)
       return if @escapes[api]
@@ -236,11 +241,9 @@ module SpulProbe
 
         @clock.advance(command["to_ms"])
       when "clock.now"
-        @clock ? @clock.state : { now_ms: real_now, fired: 0, pending: 0, next_due_ms: nil }
+        @clock ? @clock.state : { now_ms: wall, fired: 0, pending: 0, next_due_ms: nil }
       else raise "the Ruby probe has no command #{command["type"]}"
       end
     end
-
-    def real_now = Clock::REAL_CLOCK.bind_call(Process, Process::CLOCK_REALTIME, :float_millisecond)
   end
 end

@@ -338,7 +338,7 @@
       "const": "__spulProbe"
     },
     "ProbeBusyReason": {
-      "description": "Busy reasons with a fixed meaning. Any other string is a free-text reason. load: a fresh probe's page has not fired its load event; a fresh probe reports it at once. input: the probe has seen an input the page has not finished handling. timer: a timer is due at or before the clock's position and has not finished running. clock: the daemon has just called clock.advance in the top-level document; each such call that does not fail produces exactly one busy whose only reason is clock, and frames never send it. lifecycle: the daemon has just sent app.lifecycle; each such event produces exactly one busy whose only reason is lifecycle, and the daemon settles on the idle after it. hydration: markup the server sent is not live yet, because the framework that will take it over has not. See spec/probe.md.",
+      "description": "Busy reasons with a fixed meaning. Any other string is a free-text reason. load: a fresh probe's page has not fired its load event; a fresh probe reports it at once. input: the probe has seen an input the page has not finished handling. timer: a timer is due at or before the clock's position and has not finished running. clock: the daemon has just called clock.advance in the top-level document; each such call that does not fail produces exactly one busy whose only reason is clock, and frames never send it. lifecycle: the daemon has just sent app.lifecycle; each such event produces exactly one busy whose only reason is lifecycle, and the daemon settles on the idle after it, or on the page that is shown in place of the marked one. hydration: markup the server sent is not live yet, because the framework that will take it over has not. See spec/probe.md.",
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
@@ -358,10 +358,10 @@
           "additionalProperties": false
         },
         {
-          "description": "Marks an input the page may not have seen as one, such as a hover: the probe reports busy with the single reason \"input\" at once, then idle or busy as usual. Replies null.",
+          "description": "Marks what the page may not have been told of: an input it may not have seen as one, such as a hover (reason input, the default), or a step in the tab's history (reason lifecycle). The probe reports busy with that single reason at once, then idle or busy as usual. Replies null.",
           "type": "object",
           "required": ["type"],
-          "properties": { "type": { "const": "mark" } },
+          "properties": { "type": { "const": "mark" }, "reason": { "enum": ["input", "lifecycle"] } },
           "additionalProperties": false
         },
         {
@@ -645,11 +645,11 @@
       "additionalProperties": false
     },
     "Lifecycle": {
-      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
-      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over"]
+      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. back and forward: the person goes one step back or forward in the app's history, with the browser's own button or the platform's, not one the app shows; on web, with no step to go to, it fails as the app's failure (not_actionable). An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
+      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"]
     },
     "AppLifecycleParams": {
-      "description": "Sends the session's app a lifecycle event, then answers once the app has settled after the event's lifecycle busy mark, as act.perform does after an input's. url is required for open_link and payload for push, and neither is allowed otherwise. Spul records it on the action stream (timeline LifecycleBody).",
+      "description": "Sends the session's app a lifecycle event, then answers once the app has settled after the event's lifecycle busy mark, as act.perform does after an input's, or, when the event shows another page in place of the marked one, once that page has. url is required for open_link and payload for push, and neither is allowed otherwise. Spul records it on the action stream (timeline LifecycleBody).",
       "type": "object",
       "required": ["session", "event"],
       "properties": {
