@@ -1,64 +1,19 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
-require "fileutils"
-require "tmpdir"
 require_relative "fake_daemon"
+require_relative "postgres_server"
 require_relative "../lib/spul_probe/postgres"
-
-# A Postgres server for the tests that need one, stopped when they are done.
-module TestPostgres
-  module_function
-
-  # Its URL, or nil with why there is none in `missing`.
-  def url = @url ||= missing ? nil : start
-
-  def missing
-    return @missing if defined?(@missing)
-
-    @missing = look
-    raise @missing if @missing && ENV["SPUL_REQUIRE_POSTGRES"] == "1"
-
-    @missing
-  end
-
-  def look
-    return "Postgres will not run as root" if Process.uid.zero? && !Gem.win_platform?
-
-    @bin = [ENV["SPUL_POSTGRES_BIN"], *Dir["/usr/lib/postgresql/*/bin"].sort.reverse, *ENV["PATH"].split(File::PATH_SEPARATOR),
-            *Dir["C:/Program Files/PostgreSQL/*/bin"]].compact.find { |dir| Dir["#{dir}/initdb{,.exe}"].any? }
-    "no Postgres here" unless @bin
-  end
-
-  def start
-    dir = Dir.mktmpdir("spul-pg")
-    port = TCPServer.open("127.0.0.1", 0) { |server| server.addr[1] }
-    run("initdb", "--pgdata", "#{dir}/data", "--username", "postgres", "--auth", "trust", "--no-sync", "--encoding", "UTF8", "--locale", "C")
-    options = "-h 127.0.0.1 -p #{port} -c fsync=off"
-    options += " -k #{dir}" unless Gem.win_platform?
-    run("pg_ctl", "start", "--wait", "--pgdata", "#{dir}/data", "--log", "#{dir}/log", "-o", options)
-    Minitest.after_run do
-      run("pg_ctl", "stop", "--pgdata", "#{dir}/data", "-m", "immediate")
-      FileUtils.rm_rf(dir)
-    end
-    "postgres://postgres@127.0.0.1:#{port}/postgres"
-  end
-
-  def run(program, *args)
-    # Not a pipe, which the server would hold open.
-    system(File.join(@bin, program), *args, out: File::NULL, err: File::NULL) || raise("#{program} failed")
-  end
-end
 
 class PostgresTest < Minitest::Test
   # Runs a script with a connection in `db`, and returns what it printed, the
   # statements recorded, with their rows, and the work there was, each time it
   # changed.
   def queries(script)
-    skip TestPostgres.missing if TestPostgres.missing
+    skip PostgresServer.missing if PostgresServer.missing
     script = "require 'pg'\ndb = PG.connect(ENV['DATABASE_URL'])\n#{script}\nSpulProbe.declare('end').call"
     peer = nil
-    out = FakeDaemon.run(script, env: { "DATABASE_URL" => TestPostgres.url }) do |_, connected|
+    out = FakeDaemon.run(script, env: { "DATABASE_URL" => PostgresServer.url }) do |_, connected|
       peer = connected
       peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
     end

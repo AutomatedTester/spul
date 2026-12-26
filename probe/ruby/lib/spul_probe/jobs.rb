@@ -8,6 +8,13 @@ module SpulProbe
   # queued until it starts, and while it runs; each step is recorded in the
   # trace the job was queued in, which it also runs in.
   class Jobs
+    # Where a thread keeps the job it is running.
+    RUNNING = :spul_job
+
+    # A job running. `error` is what went wrong in it, where what runs it
+    # keeps that to itself (Active Job's retry_on does).
+    Run = Struct.new(:job, :error)
+
     def initialize(probe)
       @probe = probe
       @lock = Mutex.new
@@ -18,40 +25,53 @@ module SpulProbe
       @running = Hash.new(0)
     end
 
-    def queued(job) = Work.uninterrupted { note_queued(job) }
+    # Queued to run now, or not before `at`, in milliseconds since 1970. It
+    # is no work until then.
+    def queued(job, at: nil) = Work.uninterrupted { note_queued(job, at) }
 
-    # Runs the job, in the trace it was queued in.
-    def run(job)
-      finish = trace = error = nil
-      Work.uninterrupted { finish, trace = started(job) }
-      Trace.in(trace) { yield }
-    rescue Exception => e # rubocop:disable Lint/RescueException -- raised again
-      error = e
+    # Notes what went wrong in the job with this id, if it is the one the
+    # calling thread runs.
+    def went_wrong(id, error)
+      run = Thread.current[RUNNING]
+      run.error = error if run&.job&.id == id
+    end
+
+    # Runs the job in the trace it was queued in: `trace`, where the queue
+    # carried it, or the one kept here.
+    def run(job, trace: nil)
+      run = Run.new(job)
+      finish = nil
+      Work.uninterrupted { finish, trace = started(job, trace) }
+      Trace.in(trace) { running(run) { yield } }
+    rescue Exception => e
+      run.error = e
       raise
     ensure
-      Work.uninterrupted { ended(job, error, trace, finish) } if finish
+      Work.uninterrupted { ended(job, run.error, trace, finish) } if finish
     end
 
     private
 
-    def note_queued(job)
+    def note_queued(job, at)
       trace = Trace.current
-      # A worker may have claimed it before the application said so.
-      unless @lock.synchronize { @running.key?(job.key) }
-        finish = add(job, trace, queued: true)
-        before = @lock.synchronize { @waiting[job.key].tap { @waiting[job.key] = [finish, trace] } }
-        before&.first&.call
+      # Less than a millisecond away is now: what the queue was given as the
+      # time now comes back rounded up.
+      if at && at - @probe.wall >= 1
+        # Nobody moves a real clock on to it.
+        @probe.clock&.at(at) { wait(job, trace) }
+      elsif again?(job) || !@lock.synchronize { @running.key?(job.key) }
+        wait(job, trace)
       end
       record(job, "queued", trace)
     end
 
     # Returns what ends the job's work, and the trace it runs in.
-    def started(job)
+    def started(job, trace)
       waiting = @lock.synchronize do
         @running[job.key] += 1
         @waiting.delete(job.key)
       end
-      trace = waiting ? waiting.last : Trace.current
+      trace ||= waiting ? waiting.last : Trace.current
       # It is work before it stops waiting, so the service is never idle in
       # between.
       finish = add(job, trace)
@@ -69,6 +89,26 @@ module SpulProbe
     ensure
       @lock.synchronize { @running.delete(job.key) if (@running[job.key] -= 1) < 1 }
       finish.call
+    end
+
+    # Waiting to run. A worker may have claimed a job before the application
+    # says that it is queued: then it does not wait. But one that its own run
+    # queues is to run again.
+    def again?(job) = Thread.current[RUNNING]&.job&.key == job.key
+
+    def wait(job, trace)
+      finish = add(job, trace, queued: true)
+      before = @lock.synchronize { @waiting[job.key].tap { @waiting[job.key] = [finish, trace] } }
+      before&.first&.call
+    end
+
+    def running(run)
+      thread = Thread.current
+      before = thread[RUNNING]
+      thread[RUNNING] = run
+      yield
+    ensure
+      thread[RUNNING] = before
     end
 
     def add(job, trace, **rest)
