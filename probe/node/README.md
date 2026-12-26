@@ -59,6 +59,11 @@ job("jobs", "order-email", String(id)).queued();
 await job("jobs", "order-email", String(id)).run(() => sendEmail(payload));
 ```
 
+A job queued to run later, such as a retry in ten minutes, is
+`queued({ due })`, with a `Date` or a `Date.now()` value: it is work only once
+the session's clock is there, and `clock.advance` stops at that time. A job
+taken off its queue before it ran is `cancelled()`.
+
 `run` gives back what its function does, and throws on what it throws
 (recorded as failed, with the error's message). Without the package it is
 `globalThis.__spulService?.job`. All of these do nothing, or only run

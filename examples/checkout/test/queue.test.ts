@@ -45,6 +45,9 @@ function queue(failing: () => boolean = () => false): { queue: Queue; ran: unkno
     queued() {
       reported.push(`queued ${name} ${kind} ${id}`);
     },
+    cancelled() {
+      reported.push(`cancelled ${name} ${kind} ${id}`);
+    },
     async run<T>(fn: () => T | Promise<T>): Promise<T> {
       reported.push(`started ${name} ${kind} ${id}`);
       try {

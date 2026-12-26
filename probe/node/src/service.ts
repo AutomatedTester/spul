@@ -220,7 +220,7 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
 
   const process_ = `service:${service}`;
   const now = clock ? () => clock.now : () => performance.now();
-  const httpProbe: HttpProbe & QueryProbe & JobProbe = {
+  const httpProbe: HttpProbe & QueryProbe & Pick<JobProbe, "record"> = {
     work,
     trace: new AsyncLocalStorage<Trace | undefined>(),
     now,
@@ -232,6 +232,8 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
       send({ type: "record", origin, body });
     },
   };
+  const at = later(clock, own);
+  const jobProbe: JobProbe = { ...httpProbe, date: () => (clock ? clock.now : own.Date.now()), at };
   instrumentServer(http.Server as never, httpProbe);
   instrumentServer(https.Server as never, httpProbe);
   instrumentClient(http as never, "http", httpProbe);
@@ -292,7 +294,7 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
 
   const api: ServiceApi = {
     declare: (id, detail) => work.declare(id, detail),
-    job: jobs(httpProbe),
+    job: jobs(jobProbe),
     get connected() {
       return open;
     },
@@ -300,6 +302,29 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
   (globalThis as Record<string, unknown>)[API_KEY] = api;
   flush();
   return { api, welcome, clock, socket };
+}
+
+/** The longest a runtime's timer waits. */
+const LONGEST_MS = 2 ** 31 - 1;
+
+/**
+ * Calls something back once the service's clock reaches a time, without the
+ * daemon hearing of a timer or the process staying alive for it.
+ */
+function later(clock: VirtualClock | undefined, own: Natives): JobProbe["at"] {
+  return (due, callback) => {
+    let off = () => {};
+    const wait = () => {
+      const left = Math.max(0, due - (clock ? clock.now : own.Date.now()));
+      const next = left > LONGEST_MS ? wait : callback;
+      const ms = Math.min(left, LONGEST_MS);
+      const timer = clock ? clock.quiet("setTimeout", next, ms) : own.setTimeout(next, ms);
+      timer.unref();
+      off = () => (clock ? clock.clear(timer) : own.clearTimeout(timer as NodeJS.Timeout));
+    };
+    wait();
+    return () => off();
+  };
 }
 
 type Options = { signal?: AbortSignal; ref?: boolean };
