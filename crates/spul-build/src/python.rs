@@ -196,11 +196,13 @@ impl BuildAdapter for Python {
         })
     }
 
-    /// Every project's sources compile: `python -m compileall` over the
+    /// Each project's sources compile: `python -m compileall` over the
     /// `.py` files among its inputs.
-    fn check(&self) -> ToolResult<Vec<RunItem>> {
+    fn check_targets(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
+        let projects = self.projects()?;
         let mut items = Vec::new();
-        for p in self.projects()? {
+        for target in targets {
+            let p = find(&projects, target)?;
             let name = format!("check: python compileall {}", p.name);
             let sources: Vec<PathBuf> = inputs(&p.dir, &p.nested)?
                 .into_iter()
@@ -1859,7 +1861,9 @@ class Broken(SimpleTestCase):
         write(t.path(), "a/.venv/broken.py", "def (\n");
         write(t.path(), "b/pyproject.toml", "[project]\nname = \"b\"\n");
         write(t.path(), "b/pkg/bad.py", "def f(:\n    pass\n");
-        let items = Python::new(t.path()).check().unwrap();
+        let items = Python::new(t.path())
+            .check_targets(&["py:a".into(), "py:b".into()])
+            .unwrap();
         let got: Vec<_> = items.iter().map(|i| (i.name.as_str(), i.outcome)).collect();
         assert_eq!(
             got,
@@ -1917,7 +1921,9 @@ class Broken(SimpleTestCase):
         write(t.path(), "ok.py", "x = 1\n");
         write(t.path(), "env/pyvenv.cfg", "");
         write(t.path(), "env/lib/broken.py", "def (\n");
-        let items = Python::new(t.path()).check().unwrap();
+        let items = Python::new(t.path())
+            .check_targets(&["py:a".into()])
+            .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].outcome, ItemOutcome::Pass, "{items:?}");
     }

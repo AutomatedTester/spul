@@ -39,7 +39,7 @@ use spul_semantic::{Resolution, TreeSource};
 use spul_timeline::TimelineWriter;
 
 pub use assert::assert_history;
-pub use clock::{record_escapes, wall_ms, Beside, VirtualClock};
+pub use clock::{record_escapes, wall_ms, Beside, NewDocuments, Soon, VirtualClock};
 pub use diff::diff;
 pub use settle::{settle, settle_recording, SettleFrom, Settled};
 
@@ -78,6 +78,9 @@ pub struct Actor<'a> {
     pub timeline: &'a dyn TimelineWriter,
     pub resolve: Resolver,
     pub config: ActConfig,
+    /// The virtual clock, whose soon timers each wait runs; `None` when
+    /// time is real.
+    pub soon: Option<&'a Soon<'a>>,
 }
 
 impl<'a> Actor<'a> {
@@ -94,6 +97,25 @@ impl<'a> Actor<'a> {
             timeline,
             resolve: spul_semantic::resolve,
             config: ActConfig::default(),
+            soon: None,
+        }
+    }
+
+    /// The same actor on a virtual clock.
+    pub fn on_clock(self, soon: Option<&'a Soon<'a>>) -> Self {
+        Actor { soon, ..self }
+    }
+
+    /// Settles after `inputs` marks, which `cause` led to.
+    pub(crate) async fn settle(&self, inputs: usize, cause: Option<&str>) -> ActResult<Settled> {
+        let from = SettleFrom::Input { inputs };
+        let ceiling = self.config.idle_ceiling;
+        match self.soon {
+            Some(soon) => {
+                let settled = soon.settle(self.browser, self.timeline, from, ceiling, cause);
+                settled.await
+            }
+            None => settle_recording(self.browser, from, ceiling, self.timeline).await,
         }
     }
 

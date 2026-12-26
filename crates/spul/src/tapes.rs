@@ -1,6 +1,6 @@
-//! `spul tapes check`: replays each tape's requests against the real
-//! source and reports the responses whose shape drifted (spec/world.md,
-//! "Tapes"). The nightly drift job runs it.
+//! `spul tapes check`: sends each tape's `GET` and `HEAD` requests to the
+//! real source again, names the others, and reports the responses whose
+//! shape drifted (spec/world.md, "Tapes"). The nightly drift job runs it.
 
 use std::{
     path::{Path, PathBuf},
@@ -90,6 +90,18 @@ pub async fn check(root: &Path, paths: Vec<PathBuf>) -> u8 {
         println!("no tapes to check");
         return 0;
     }
+    let mut left_out = 0;
+    for (path, tape) in &tapes {
+        for (i, request) in drift::left_out(tape) {
+            println!(
+                "{} #{i} {} {}: not sent again, as its source may act on it",
+                shown(root, path),
+                request.method,
+                request.url
+            );
+            left_out += 1;
+        }
+    }
     let options = match LaunchOptions::try_from_env() {
         Ok(options) => options,
         Err(missing) => {
@@ -104,7 +116,7 @@ pub async fn check(root: &Path, paths: Vec<PathBuf>) -> u8 {
             return TOOL_ERROR;
         }
     };
-    let (mut entries, mut drifted) = (0, 0);
+    let (mut entries, mut drifted, mut locked) = (0, 0, 0);
     for (path, tape) in &tapes {
         entries += tape.entries.len();
         match drift::replay(browser.clone(), browser.context(), tape).await {
@@ -120,7 +132,9 @@ pub async fn check(root: &Path, paths: Vec<PathBuf>) -> u8 {
                         );
                     }
                 }
-                drifted += found.len();
+                let keys = found.iter().filter(|d| d.needs_key()).count();
+                locked += keys;
+                drifted += found.len() - keys;
             }
             Err(e) => {
                 eprintln!("spul: checking {}: {e}", shown(root, path));
@@ -131,7 +145,7 @@ pub async fn check(root: &Path, paths: Vec<PathBuf>) -> u8 {
     let plural =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     println!(
-        "{}, {}, {drifted} drifted",
+        "{}, {}, {drifted} drifted, {left_out} not sent again, {locked} needing a key",
         plural(tapes.len(), "tape", "tapes"),
         plural(entries, "request", "requests")
     );
