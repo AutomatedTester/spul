@@ -804,17 +804,53 @@ fn item(name: &str, outcome: ItemOutcome, reason: Option<String>) -> RunItem {
     }
 }
 
-/// The first error-looking line of a failed npm run.
+/// What a package manager writes around what a script says.
+const ECHOED: &[&str] = &[
+    ">",
+    "$ ",
+    "npm warn",
+    "npm notice",
+    "npm error code",
+    "npm error Lifecycle",
+    "ELIFECYCLE",
+    "error Command failed with exit code",
+    "info Visit",
+];
+
+/// How a failed script ended, and the first line that says what was wrong:
+/// one that speaks of an error, on either output, or else the first on
+/// stderr. A line that ends in a colon brings the two after it.
 fn failure(out: &Output) -> String {
     let code = out
         .status
         .code()
         .map_or("a signal".to_string(), |c| format!("code {c}"));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let line = stderr
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with("npm warn"));
+    let said = |bytes: &[u8]| -> Vec<String> {
+        let text = runners::uncoloured(&String::from_utf8_lossy(bytes));
+        let lines = text.lines().map(str::trim);
+        let lines = lines.filter(|l| !l.is_empty() && *l != "npm error");
+        lines
+            .filter(|l| !ECHOED.iter().any(|e| l.starts_with(e)))
+            .map(str::to_string)
+            .collect()
+    };
+    let (stderr, stdout) = (said(&out.stderr), said(&out.stdout));
+    let wrong = |lines: &[String]| {
+        let at = lines.iter().position(|l| {
+            let mut words = l.split(|c: char| !c.is_ascii_alphanumeric());
+            words.any(|w| w == "ERR" || w.to_ascii_lowercase().ends_with("error"))
+        })?;
+        let more = if lines[at].ends_with(':') { 3 } else { 1 };
+        let lines = lines[at..].iter().take(more);
+        let lines: Vec<&str> = lines
+            .map(String::as_str)
+            .take_while(|l| !l.starts_with("at "))
+            .collect();
+        Some(lines.join(" "))
+    };
+    let line = wrong(&stderr)
+        .or_else(|| wrong(&stdout))
+        .or_else(|| stderr.first().cloned());
     match line {
         Some(l) => format!("exited with {code}: {l}"),
         None => format!("exited with {code}"),

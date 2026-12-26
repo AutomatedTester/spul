@@ -217,7 +217,7 @@ fn reason(message: &str) -> String {
     }
 }
 
-fn uncoloured(text: &str) -> String {
+pub(crate) fn uncoloured(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find("\u{1b}[") {
