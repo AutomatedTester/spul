@@ -191,7 +191,7 @@ impl Wired {
         let root = driver.root().to_path_buf();
         let world = world::Table::new(&root)?;
         let led = driver.led();
-        let databases = spul_service::Databases::default();
+        let databases = spul_service::Databases::led(led.clone());
         Ok(Wired {
             root: root.clone(),
             driver: Arc::new(driver),
@@ -492,6 +492,8 @@ impl Engine for Wired {
             drop(turn.lock());
             drop(asking.write());
         });
+        // First, so that no session that starts waits for them.
+        self.databases.stop().await;
         self.browsers.shutdown().await;
         self.slices.shutdown().await;
         let _ = tokio::time::timeout(STOP_CEILING, stopping).await;

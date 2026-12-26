@@ -18,7 +18,7 @@ mod program;
 pub mod run;
 pub mod token;
 
-pub use databases::Databases;
+pub use databases::{Databases, Recipe};
 pub use env::{env_name, Environment, ProbeLoad, Probes};
 pub use hub::{Admits, Hub, HubEvent, SessionClock};
 pub use plan::{plan, Member, Planned};

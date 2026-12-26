@@ -95,9 +95,13 @@ fn environment() -> Environment {
             ),
         ]
         .into(),
-        database_urls: [(
+        databases: [(
             "checkout".to_string(),
-            "postgres://127.0.0.1/checkout".to_string(),
+            [(
+                "DATABASE_URL".to_string(),
+                "postgres://127.0.0.1/checkout".to_string(),
+            )]
+            .into(),
         )]
         .into(),
         probe: None,
@@ -223,7 +227,8 @@ fn a_worker_without_a_command_is_a_tool_error() {
 
 /// A service whose one worker runs `script`.
 fn python_worker(script: &str) -> (tempfile::TempDir, spul_service::Planned) {
-    let (dir, mut planned) = python_service(free_port(), None, SERVER);
+    // Only its worker is started, so nothing listens on the port.
+    let (dir, mut planned) = python_service(1, None, SERVER);
     std::fs::write(dir.path().join("worker.py"), script).unwrap();
     planned.service.workers = Some(vec![vec!["python3".into(), "worker.py".into()]]);
     (dir, planned)
@@ -276,6 +281,66 @@ async fn a_worker_whose_program_is_not_there_is_a_tool_error() {
     let e = start_worker(&planned, 0, &BTreeMap::new()).unwrap_err();
     let e = e.to_string();
     assert!(e.contains("cannot start worker 1 of service svc"), "{e}");
+}
+
+#[test]
+fn a_service_gets_the_url_of_each_database_beside_its_own() {
+    let planned = plan(&checkout(), None, Path::new("/repo")).unwrap();
+    let cart = planned.iter().find(|p| p.name == "cart").unwrap();
+    let mut env = environment();
+    let urls = env.databases.get_mut("checkout").unwrap();
+    urls.insert("QUEUE_URL".into(), "postgres://127.0.0.1/queue".into());
+    let vars = env.for_service(cart).unwrap();
+    assert_eq!(vars["QUEUE_URL"], "postgres://127.0.0.1/queue");
+    assert_eq!(vars["DATABASE_URL"], "postgres://127.0.0.1/checkout");
+}
+
+#[test]
+fn a_database_table_that_contradicts_itself_or_another_is_a_tool_error() {
+    let migrate = r#""migrate": { "command": ["m"], "inputs": ["db"], "env": { "STAGE": "x" } }"#;
+    for (databases, wanted) in [
+        (
+            r#""a": { "engine": "postgres" }"#.into(),
+            "needs migrations or migrate",
+        ),
+        (
+            format!(r#""a": {{ "engine": "postgres", "migrations": "db", {migrate} }}"#),
+            "not both",
+        ),
+        (
+            r#""a": { "engine": "postgres", "migrations": "db", "also": { "PORT": "b" } }"#.into(),
+            "PORT",
+        ),
+        (
+            format!(r#""a": {{ "engine": "postgres", {migrate}, "also": {{ "STAGE": "b" }} }}"#),
+            "STAGE",
+        ),
+        (
+            r#""a": { "engine": "postgres", "migrations": "db", "also": { "LOG": "b" } }"#.into(),
+            "service x",
+        ),
+        (
+            r#""a": { "engine": "postgres", "migrations": "db", "also": { "B": "b" } },
+               "a_b": { "engine": "postgres", "migrations": "db" }"#
+                .into(),
+            "a_b",
+        ),
+        (migrate_env("DATABASE_URL"), "DATABASE_URL"),
+        (migrate_env("SPUL_SERVICE"), "SPUL_SERVICE"),
+    ] {
+        let c = config(&format!(
+            r#"{{ "services": {{ "x": {{ "start": ["a"], "runtime": "other", "port": 1,
+                 "database": "a", "env": {{ "LOG": "1" }} }} }}, "databases": {{ {databases} }} }}"#
+        ));
+        let e = plan(&c, None, Path::new("/")).unwrap_err().to_string();
+        assert!(e.contains(wanted), "{wanted}: {e}");
+    }
+}
+
+fn migrate_env(name: &str) -> String {
+    format!(
+        r#""a": {{ "engine": "postgres", "migrate": {{ "command": ["m"], "inputs": ["db"], "env": {{ "{name}": "x" }} }} }}"#
+    )
 }
 
 #[test]
@@ -541,7 +606,7 @@ fn a_database_without_a_url_is_a_tool_error() {
     let planned = plan(&checkout(), None, Path::new("/repo")).unwrap();
     let cart = planned.iter().find(|p| p.name == "cart").unwrap();
     let mut env = environment();
-    env.database_urls.clear();
+    env.databases.clear();
     let e = env.for_service(cart).unwrap_err();
     assert!(format!("{e:?}").contains("checkout"), "{e:?}");
 }
