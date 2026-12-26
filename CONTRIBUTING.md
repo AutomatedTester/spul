@@ -146,6 +146,9 @@ selects a field's text with Command+A on a Mac.
 `.github/workflows/windows.yml` runs `spul ci` on Windows too, split in much
 the same way, in Chrome for every pull request and in Firefox each night. The
 plays with a step cut out run only on Linux.
+`.github/workflows/starters.yml` makes a project with each framework's own
+starter each night, and has Spul build and test it unchanged
+([starters](starters/README.md)).
 `.github/workflows/shops.yml` gives each `examples/shop-<stack>` jobs of its
 own, on Linux in both browsers and on Windows in Chrome, with Windows in
 Firefox each night. It finds the shops by their directories, and keeps to the
@@ -345,6 +348,7 @@ The Angular pages are built with `npm ci --prefix crates/spul-build/tests/sample
 | `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
 | `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |
 | `examples/shop` | The end-to-end suite of a small shop that is written in every web framework Spul supports, and what each one has to do |
+| `starters` | Spul on a project fresh from each web framework's own starter command, each night |
 | `examples/shop-<stack>`, `examples/shop/stacks/<stack>` | That shop in one framework, and what runs the suite on it |
 | `probe/node`, `probe/python`, `probe/ruby`, `probe/conformance` | Service probes for Node.js, Python and Ruby, and their shared conformance suite |
 | `crates/spul-service` | Services: starting them, warm reset, slices and template database clones |

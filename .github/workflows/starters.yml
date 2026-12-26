@@ -1,0 +1,115 @@
+# Each night, Spul builds and tests a project fresh from each web framework's
+# own starter command, with no file of it changed (starters/). A starter is one
+# line of starters/src/starters.ts, so a new one is run with no change here.
+# The starters have fixed versions; what they install is the newest they allow.
+# A failed build or test says whether the project works without Spul.
+name: Starters
+
+on:
+  schedule:
+    - cron: "13 5 * * *" # nightly, 05:13 UTC
+  workflow_dispatch:
+  pull_request:
+    branches: [trunk]
+    paths: ["starters/**", ".github/workflows/starters.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: starters-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  find:
+    name: Which starters there are
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      starters: ${{ steps.find.outputs.starters }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: find
+        run: echo "starters=$(node starters/src/main.ts list)" | tee -a "$GITHUB_OUTPUT"
+
+  # Once for each system, for all its starters. They run `spul` alone, as
+  # someone who has installed it does, with nothing of this repository built.
+  spul:
+    name: Build spul on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu, windows]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # First, since the Rust cache goes by it (.github/actions/setup-windows).
+      - if: matrix.os == 'windows'
+        run: echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+      - run: rustup show active-toolchain || rustup toolchain install
+      # ci.yml saves these.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.os == 'windows' && 'spul-windows' || 'spul' }}
+          save-if: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cargo build -p spul
+        if: matrix.os == 'windows'
+      - run: cargo build --release -p spul
+        if: matrix.os == 'ubuntu'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spul-${{ matrix.os }}
+          path: ${{ matrix.os == 'windows' && 'target/debug/spul.exe' || 'target/release/spul' }}
+          retention-days: 1
+          if-no-files-found: error
+
+  starter:
+    name: ${{ matrix.starter }} on ${{ matrix.os }}
+    needs: [find, spul]
+    runs-on: ${{ matrix.os }}-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu, windows]
+        starter: ${{ fromJSON(needs.find.outputs.starters) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: spul-${{ matrix.os }}
+          path: spul-bin
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: startsWith(matrix.starter, 'rails')
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+      - if: contains(fromJSON('["django", "fastapi"]'), matrix.starter)
+        run: pipx install uv==0.14.0
+      # An artifact does not keep that a file is a program.
+      - run: |
+          chmod +x spul-bin/*
+          SPUL_BIN=$(node -p 'path.resolve(process.argv[1])' spul-bin/spul*) node starters/src/main.ts run "$STARTER"
+        env:
+          STARTER: ${{ matrix.starter }}

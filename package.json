@@ -3,7 +3,7 @@
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
-  "workspaces": ["client/ts", "probe/web", "probe/node", "probe/conformance", "probe/conformance/samples/express", "probe/conformance/samples/nest", "probe/conformance/samples/suite", "liveview", "e2e", "examples/checkout", "examples/checkout/skills", "examples/shop", "examples/shop/stacks/fastapi", "examples/shop/stacks/django", "examples/shop/stacks/angular", "examples/shop/stacks/rails", "examples/shop/stacks/next", "examples/shop/stacks/react", "examples/shop/stacks/vue", "examples/shop/stacks/nuxt"],
+  "workspaces": ["client/ts", "probe/web", "probe/node", "probe/conformance", "probe/conformance/samples/express", "probe/conformance/samples/nest", "probe/conformance/samples/suite", "liveview", "e2e", "examples/checkout", "examples/checkout/skills", "examples/shop", "examples/shop/stacks/fastapi", "examples/shop/stacks/django", "examples/shop/stacks/angular", "examples/shop/stacks/rails", "examples/shop/stacks/next", "examples/shop/stacks/react", "examples/shop/stacks/vue", "examples/shop/stacks/nuxt", "starters"],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
