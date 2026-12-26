@@ -55,6 +55,9 @@ const GENERATOR: &str = "harness page 3";
 /// The file in a page's directory that lists what the page serves.
 const MANIFEST: &str = "page.json";
 
+/// The file beside it that says what a test run built the page from.
+const BUILT_AT: &str = "built-at";
+
 /// The id of the element the harness mounts into.
 pub const ROOT_ID: &str = "spul-root";
 
@@ -83,6 +86,13 @@ pub fn page_dir(root: &Path, name: &str) -> PathBuf {
         .join("spul")
         .join("components")
         .join(name)
+}
+
+/// The hash of the component's node that a test run built the page in `dir`
+/// at. A page that a build wrote says nothing: only a test run looks
+/// whether its inputs changed while it ran.
+pub fn built_at(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(BUILT_AT)).ok()
 }
 
 /// What a built harness page serves.
@@ -262,8 +272,14 @@ impl Components {
 
     /// Builds component `name`'s harness page. `Err` is the tool's
     /// failure; `Ok(Err(why))` is the component's own: an import the page
-    /// cannot serve, or a module node cannot compile.
-    fn write_page(&self, name: &str, c: &Component) -> ToolResult<Result<(), String>> {
+    /// cannot serve, or a module node cannot compile. The page keeps `hash`,
+    /// its node's in a test run, for [`built_at`].
+    fn write_page(
+        &self,
+        name: &str,
+        c: &Component,
+        hash: Option<&str>,
+    ) -> ToolResult<Result<(), String>> {
         let root = normalize(&self.root);
         let bundler = self.bundler(c)?;
         let parts = Parts {
@@ -301,6 +317,9 @@ impl Components {
         };
         match written {
             Ok(Ok(())) => {
+                if let Some(hash) = hash {
+                    write(&dir.join(BUILT_AT), hash.as_bytes())?;
+                }
                 let old = parent.join(format!(".{name}.{}.old", std::process::id()));
                 let _ = std::fs::remove_dir_all(&old);
                 let moved = std::fs::rename(&page, &old).is_ok();
@@ -579,7 +598,7 @@ impl Components {
                 continue;
             }
             // The tests mount the built page: build it first.
-            if let Err(why) = self.write_page(&name, &c)? {
+            if let Err(why) = self.write_page(&name, &c, dep_hash)? {
                 items.push(item(
                     t,
                     ItemOutcome::Fail,
@@ -608,7 +627,8 @@ impl BuildAdapter for Components {
             return Ok(Vec::new());
         }
         let root = normalize(&self.root);
-        let npm = Npm::new(&self.root);
+        // The packages the repository keeps, which are nodes of their own.
+        let own = Npm::new(&self.root).package_names()?;
         let mut node = Command::new("node");
         node.arg("--version").current_dir(&self.root);
         let node = crate::timing::noted(&self.commands, "node --version", &mut node, None)
@@ -679,7 +699,7 @@ impl BuildAdapter for Components {
             for package in packages {
                 // Only the workspace's own packages are nodes; a repo
                 // without an npm workspace has none.
-                if npm.package_dir(&package).ok().flatten().is_some() {
+                if own.contains(&package) {
                     deps.push(format!("npm:{package}"));
                 }
             }
@@ -713,7 +733,7 @@ impl BuildAdapter for Components {
             .iter()
             .map(|t| {
                 let (name, c) = self.component(t)?;
-                Ok(match self.write_page(&name, &c)? {
+                Ok(match self.write_page(&name, &c, None)? {
                     Ok(()) => item(t, ItemOutcome::Pass, None),
                     Err(why) => item(t, ItemOutcome::Fail, Some(why)),
                 })

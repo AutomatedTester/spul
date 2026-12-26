@@ -22,7 +22,8 @@ function look(): string | false {
   if (version.status !== 0) return `no Ruby here (${version.error?.message ?? version.stderr.trim()})`;
   const [major = 0, minor = 0] = version.stdout.split(".").map(Number);
   if (major < 3 || (major === 3 && minor < 3)) return `Ruby is ${version.stdout}, and the probe needs 3.3 or later`;
-  const gems = spawnSync(ruby, ["-S", "bundle", "check"], { cwd: rubyProbe, encoding: "utf8" });
+  // Frozen, since it may not write the lock file here.
+  const gems = spawnSync(ruby, ["-S", "bundle", "check"], { cwd: rubyProbe, encoding: "utf8", env: { ...process.env, BUNDLE_FROZEN: "true" } });
   if (gems.status !== 0) return `run \`bundle install\` in probe/ruby: ${(gems.stdout + gems.stderr).trim()}`;
   return false;
 }

@@ -443,6 +443,7 @@ impl Wired {
                 self.pages.clone(),
                 self.driver.clone(),
                 name.clone(),
+                None,
             )
             .await
             {
@@ -687,6 +688,7 @@ impl Engine for Wired {
             self.pages.clone(),
             self.driver.clone(),
             params.component.clone(),
+            self.dep_hash_of(session),
         )
         .await?;
         self.browsers.component_mount(session, params, built).await
