@@ -63,6 +63,18 @@ const hang = () => {
   for (let i = 0; i < 3e8; i++) window.last = i;
 };
 const later = () => setTimeout(order, 500);
+const soon = () => {
+  wait();
+  setTimeout(() => {
+    say('Soon at ' + at());
+    order();
+  }, 5);
+};
+const leave = () => {
+  fetch('/after/10').then(() => { location.href = '/next'; });
+  fetch('/after/20');
+  setTimeout(() => {}, 30);
+};
 const work = () => fetch('/work').then(() => say('Worked at ' + at()));
 const picture = () => {
   document.body.append(Object.assign(new Image(), { src: '/slow', alt: '' }));
@@ -77,6 +89,7 @@ const asks = () => { fetch('/ask'); fetch('/ask/quick'); };
 const both = () => { order(); fetch('/remind'); };
 </script><body>
 <button onclick="order()">Order</button> <button onclick="wait()">Wait</button>
+<button onclick="soon()">Soon</button> <button onclick="leave()">Leave</button>
 <button onclick="later()">Later</button> <button onclick="both()">Both</button>
 <button onclick="asks()">Ask twice</button>
 <button onclick="fetch('/ask')">Ask</button> <button onclick="work()">Work</button>
@@ -84,6 +97,11 @@ const both = () => { order(); fetch('/remind'); };
 <button onclick="setInterval(() => {}, 16)">Tick</button>
 <button onclick="picture()">Picture</button> <button onclick="listen()">Listen</button>
 <button onclick="fetch('/away')">Away</button> <button onclick="hang()">Hang</button>"""
+
+NEXT = PAGE.split(b"</script>")[0] + b"""</script><body><script>
+say('Next at ' + at());
+setTimeout(() => say('Next ran at ' + at()), 15);
+</script>"""
 
 def on_loop(call, *args):
     """Calls this on the loop. It is done once this returns, so before the answer."""
@@ -143,6 +161,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {})
         if self.path == "/news":
             asyncio.run_coroutine_threadsafe(asyncio.wait_for(news.wait(), 60), loop).result()
+            return self.answer(200, {})
+        if self.path == "/next":
+            return self.answer(200, NEXT, "text/html")
+        if self.path.startswith("/after/"):
+            ms = int(self.path.split("/")[-1])
+            asyncio.run_coroutine_threadsafe(asyncio.sleep(ms / 1000), loop).result()
             return self.answer(200, {})
         if self.path == "/away":
             self.send_response(302)
@@ -2006,6 +2030,45 @@ fn said(node: &Value, out: &mut Vec<String>) {
 }
 
 const TIMED: &str = "slice = \"both\"\nclock = { start = \"2026-01-01T00:00:00Z\" }";
+
+#[tokio::test]
+async fn a_page_that_waits_for_a_service_that_waits_for_the_clock_still_runs_its_soon_timers() {
+    let dir = repo(TIMED, "");
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    let done = api.tap("Soon").await;
+    assert_eq!(done["outcome"], "pass", "{done:#}");
+    assert_eq!(
+        api.says().await,
+        ["Quick at 0", "Soon at 5", "Total 40 at 5"]
+    );
+    // The service's own timer is left to the clock: it is due where it was.
+    let moved = api.advance(995).await;
+    assert_eq!(moved["to"], 1_000_000_000u64, "{moved:#}");
+    assert_eq!(api.says().await.last().unwrap(), "Waited until 1000");
+    // The services moved with the page.
+    let answered = api.events(Stream::Service).pop().unwrap();
+    assert_eq!(answered.body["path"], "/slow", "{answered:?}");
+    assert_eq!(answered.t, 1_000_000_000);
+    api.end().await;
+}
+
+#[tokio::test]
+async fn a_page_opened_on_the_way_to_a_soon_timer_starts_where_the_clock_is() {
+    let dir = repo(TIMED, "");
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    // The page leaves when a service answers, before its own timer is due.
+    let done = api.tap("Leave").await;
+    assert_eq!(done["outcome"], "pass", "{done:#}");
+    assert_eq!(api.says().await, ["Next at 10", "Next ran at 25"]);
+    // The move went on to where it was going, and the new page with it.
+    let moved = api.advance(1).await;
+    assert_eq!(moved["to"], 31_000_000, "{moved:#}");
+    api.end().await;
+}
 
 #[tokio::test]
 async fn a_tap_reaches_every_service_behind_the_page_in_one_trace() {

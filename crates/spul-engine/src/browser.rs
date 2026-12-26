@@ -19,7 +19,9 @@ use std::{
 };
 
 use serde_json::{json, Value};
-use spul_act::{settle_recording, Actor, Beside, SettleFrom, VirtualClock};
+use spul_act::{
+    settle_recording, ActResult, Actor, Beside, NewDocuments, SettleFrom, Soon, VirtualClock,
+};
 use spul_browser::{
     browser::Tab,
     browser::{Browser, BrowserKind, LaunchOptions},
@@ -88,7 +90,8 @@ __spulIdle.startIdle(window, send, () => spul.version ?? 1);
 pub const CLOCK_PROBE: &str = include_str!("../../../probe/web/generated/clock.js");
 
 /// The preload function that starts the clock probe in every document at
-/// `config`: the clock's position now, and the seed for random numbers.
+/// `config`: the clock's position now, the seed for random numbers, and how
+/// soon a timer falls due to be soon.
 /// It is replaced each time the clock moves, so a document loaded later
 /// starts where the clock is.
 pub fn clock_preload_script(config: &ProbeClockConfig) -> String {
@@ -310,9 +313,25 @@ struct Mounted {
 /// document at its position.
 struct LiveClock {
     clock: Arc<VirtualClock>,
-    /// The clock preload's id. Held across a whole advance, so that the
-    /// script left registered is the one for where the clock ended.
+    /// The clock preload's id. A wait for the page takes it after the
+    /// clock's own lock and an advance before: a session answers one call
+    /// at a time, so the two never meet. Held across a whole advance, so
+    /// that the script left registered is the one for where the clock ended.
     preload: tokio::sync::Mutex<String>,
+}
+
+/// The tab's new documents, which the clock's preload script starts.
+struct Preload<'a> {
+    tab: &'a Tab,
+    id: &'a tokio::sync::Mutex<String>,
+}
+
+#[async_trait::async_trait]
+impl NewDocuments for Preload<'_> {
+    async fn start_with(&self, config: &ProbeClockConfig) -> ActResult<()> {
+        let mut id = self.id.lock().await;
+        Ok(replace_preload(self.tab, &mut id, &clock_preload_script(config)).await?)
+    }
 }
 
 impl Live {
@@ -334,12 +353,38 @@ impl Live {
         Some(Front::new(self.tab.as_ref(), slice, holder, &self.recorder))
     }
 
+    /// Where the session's clock starts new documents, if it is virtual.
+    fn preload(&self) -> Option<Preload<'_>> {
+        self.clock.as_ref().map(|clock| Preload {
+            tab: &self.tab,
+            id: &clock.preload,
+        })
+    }
+
+    /// How a wait for the page runs its soon timers, on a virtual clock.
+    fn soon<'a>(
+        &'a self,
+        front: &'a Option<Front<'_>>,
+        preload: &'a Option<Preload<'_>>,
+    ) -> Option<Soon<'a>> {
+        Some(Soon {
+            clock: &self.clock.as_ref()?.clock,
+            beside: front.as_ref().map(|f| f as &dyn Beside),
+            documents: preload.as_ref()?,
+        })
+    }
+
     /// Settles the page, then the services behind it: what a request
-    /// started may go on after its answer.
-    async fn settle(&self, from: SettleFrom) -> EngineResult<()> {
+    /// started may go on after its answer. `cause` led to it.
+    async fn settle(&self, from: SettleFrom, cause: Option<&str>) -> EngineResult<()> {
         let front = self.front().await;
         let page = page_of(&front, &self.tab);
-        let settled = settle_recording(page, from, LOAD_CEILING, self.writer.as_ref()).await;
+        let preload = self.preload();
+        let writer = self.writer.as_ref();
+        let settled = match self.soon(&front, &preload) {
+            Some(soon) => soon.settle(page, writer, from, LOAD_CEILING, cause).await,
+            None => settle_recording(page, from, LOAD_CEILING, writer).await,
+        };
         settled.map_err(|e| explain(&front, e))?;
         self.settle_slice().await
     }
@@ -348,14 +393,16 @@ impl Live {
     /// action nor the clock set them going. On real time nothing marks when
     /// the page has heard, so it is not waited for.
     async fn settle_here(&self) -> EngineResult<()> {
-        let (true, Some(clock)) = (self.opened.load(Ordering::SeqCst), &self.clock) else {
+        let front = self.front().await;
+        let preload = self.preload();
+        let (true, Some(soon)) = (
+            self.opened.load(Ordering::SeqCst),
+            self.soon(&front, &preload),
+        ) else {
             return Ok(());
         };
-        let front = self.front().await;
         let page = page_of(&front, &self.tab);
-        let settled = clock
-            .clock
-            .settle_page(page, self.writer.as_ref(), LOAD_CEILING);
+        let settled = soon.settle_page(page, self.writer.as_ref(), LOAD_CEILING);
         settled.await.map_err(|e| explain(&front, e))?;
         self.settle_slice().await
     }
@@ -892,7 +939,9 @@ impl Browsers {
         run.commit = commit.await.ok().flatten();
         let clock = match &session_clock {
             SessionClock::Virtual(config) => {
-                let clock = Arc::new(VirtualClock::new(config.start_ms, config.seed));
+                let clock = Arc::new(
+                    VirtualClock::new(config.start_ms, config.seed).with_soon_ms(config.soon_ms),
+                );
                 run.clock = Some(Box::new(RunClock {
                     clock: clock.clone(),
                     start_ms: config.start_ms,
@@ -1212,7 +1261,7 @@ impl Browsers {
         live.writer.trace(|t| t.calling("open"));
         let result = async {
             live.tab.navigate(&params.url).await?;
-            live.settle(SettleFrom::Load).await?;
+            live.settle(SettleFrom::Load, None).await?;
             let (version, root) = live.tree.snapshot().await?;
             live.writer.append(
                 Stream::Tree,
@@ -1244,7 +1293,10 @@ impl Browsers {
                 browser: page_of(&front, &live.tab),
                 gate: holder.as_ref().map(|h| h as &dyn gate::Holds),
             };
+            let preload = live.preload();
+            let soon = live.soon(&front, &preload);
             let done = Actor::new(&held, &live.tree, live.writer.as_ref())
+                .on_clock(soon.as_ref())
                 .perform(&params)
                 .await;
             match done {
@@ -1681,7 +1733,7 @@ async fn mount(
         if !same_page {
             *mounted = None;
             live.tab.navigate(&url).await?;
-            live.settle(SettleFrom::Load).await?;
+            live.settle(SettleFrom::Load, Some(&cause)).await?;
         }
         // The page holds it whether or not the harness takes the props,
         // so a later mount remounts in place.
@@ -1718,7 +1770,7 @@ async fn mount(
             )?;
             return Err(Error::new(ErrorKind::NotActionable, text));
         }
-        live.settle(SettleFrom::Input { inputs: 1 }).await?;
+        live.settle(SettleFrom::Input { inputs: 1 }, Some(&cause)).await?;
         let (version, root) = live.tree.snapshot().await?;
         live.writer.append(
             Stream::Tree,

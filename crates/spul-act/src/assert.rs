@@ -400,6 +400,7 @@ mod tests {
                 idle_ceiling: Duration::from_millis(50),
                 max_attempts: 3,
             },
+            soon: None,
         }
     }
 

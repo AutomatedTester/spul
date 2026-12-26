@@ -23,7 +23,7 @@ use spul_protocol::{
     services::{Service, ServicesConfig},
     timeline::ClockMode,
     tool::{ToolError, ToolResult},
-    world::{Fault, NetworkMode, World, DEFAULT_CLOCK_START},
+    world::{Fault, NetworkMode, World, DEFAULT_CLOCK_START, SOON_MS},
 };
 use spul_world::gate::Mode;
 
@@ -174,6 +174,8 @@ pub(crate) struct ClockConfig {
     /// `clock.start` as a `Date.now` value.
     pub start_ms: f64,
     pub seed: u32,
+    /// `clock.soon_ms`.
+    pub soon_ms: u32,
 }
 
 /// The clock `world` runs sessions on: virtual unless there is no
@@ -189,11 +191,6 @@ pub(crate) fn clock(world: Option<&World>) -> ToolResult<SessionClock> {
     if decl.mode == Some(ClockMode::Real) {
         return Ok(SessionClock::Real);
     }
-    // Actions run only what is due at once so far, as with 0. Better no run
-    // than one whose actions settle by another rule than it asks for.
-    if decl.soon_ms.is_some_and(|ms| ms != 0) {
-        return Err(ToolError::NotImplemented("[world] clock.soon_ms"));
-    }
     let wall = decl
         .start
         .unwrap_or_else(|| DEFAULT_CLOCK_START.to_string());
@@ -202,6 +199,7 @@ pub(crate) fn clock(world: Option<&World>) -> ToolResult<SessionClock> {
         wall,
         start_ms,
         seed: world.seed.unwrap_or(0),
+        soon_ms: decl.soon_ms.unwrap_or(SOON_MS),
     }))
 }
 
@@ -215,23 +213,21 @@ fn start_ms(wall: &str) -> ToolResult<f64> {
 }
 
 /// Checks what of `world` would otherwise fail only when a session starts:
-/// its clock, its clock start even under a real clock, and each override's
-/// clock start.
+/// its clock and each override's. A real clock's too: an override that
+/// turns the clock virtual for some tests uses the rest of it.
 pub(crate) fn check(world: Option<&World>) -> ToolResult<()> {
-    clock(world)?;
-    // A real clock's start is unused, but an override that turns the clock
-    // virtual for some tests starts it there.
-    if let Some(start) = world.and_then(|w| w.clock.as_ref()?.start.as_deref()) {
-        start_ms(start)?;
-    }
-    let overrides = world
-        .and_then(|w| w.overrides.as_deref())
-        .unwrap_or_default();
-    for start in overrides
-        .iter()
-        .filter_map(|o| o.clock.as_ref()?.start.as_deref())
-    {
-        start_ms(start)?;
+    let Some(world) = world else { return Ok(()) };
+    let overrides = world.overrides.iter().flatten();
+    let clocks = overrides.map(|o| &o.clock).chain([&world.clock]);
+    for clock in clocks.flatten() {
+        if let Some(start) = &clock.start {
+            start_ms(start)?;
+        }
+        if let Some(soon @ 1001..) = clock.soon_ms {
+            return Err(ToolError::Internal(format!(
+                "spul.toml: [world] clock.soon_ms {soon} is more than a second (1000)"
+            )));
+        }
     }
     Ok(())
 }
@@ -430,14 +426,28 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_that_asks_for_soon_timers_is_refused_until_actions_run_them() {
-        let with = |soon: &str| clock(Some(&world(&format!("[world]\nclock = {{ {soon} }}\n"))));
-        assert!(matches!(
-            with("soon_ms = 300"),
-            Err(ToolError::NotImplemented(_))
-        ));
-        assert!(with("soon_ms = 0").is_ok());
-        assert!(with("mode = \"real\", soon_ms = 300").is_ok());
+    fn a_clock_says_how_soon_a_timer_must_fall_due_for_an_action_to_run_it() {
+        let with = |soon: &str| {
+            let world = world(&format!("[world]\nclock = {{ {soon} }}\n"));
+            match clock(Some(&world)).unwrap() {
+                SessionClock::Virtual(config) => config.soon_ms,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(with(""), 300);
+        assert_eq!(with("soon_ms = 0"), 0);
+        assert_eq!(with("soon_ms = 1000"), 1000);
+    }
+
+    #[test]
+    fn a_soon_ms_past_a_second_stops_the_engine_also_in_an_override() {
+        for toml in [
+            "[world]\nclock = { soon_ms = 1001 }\n",
+            "[world]\n[[world.overrides]]\ntests = \"*\"\nclock = { soon_ms = 1001 }\n",
+        ] {
+            let error = check(Some(&world(toml))).unwrap_err().to_string();
+            assert!(error.contains("clock.soon_ms 1001"), "{error}");
+        }
     }
 
     #[test]
