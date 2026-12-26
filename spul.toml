@@ -113,13 +113,13 @@ env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 [build.targets."cargo:spul-service"]
 env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 
-# Its slice tests start services with the Node.js probe, as built, its
-# component tests mount the samples of spul-build's, and its Ruby test loads
-# the probe into a service.
+# Its slice tests start services with the Node.js probe, as built, one of
+# them the conformance suite's shop on pg-boss. Its component tests mount the
+# samples of spul-build's, and its Ruby test loads the probe into a service.
 [build.targets."cargo:spul-engine"]
-inputs = ["crates/spul-build/tests/samples", "probe/ruby/lib"]
+inputs = ["crates/spul-build/tests/samples", "probe/conformance/fixtures/pg-boss", "probe/ruby/lib"]
 deps = ["npm:@spul/probe-node"]
-env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY", "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_RUBY", "SPUL_REQUIRE_RUBY", "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 
 # The [components] table names the components a test can mount alone in a
 # real browser, with props (spec/components.md). Each is a node of the build
