@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use spul_protocol::{
-    services::{unbuilt, BuiltBy, Database, Service, ServicesConfig, Slice},
+    services::{unbuilt, BuiltBy, Database, DatabaseEngine, Service, ServicesConfig, Slice},
     tool::{ToolError, ToolResult},
     world::{TapesDecl, World},
 };
@@ -84,7 +84,7 @@ pub fn targets(
         out.push(database_node(repo, name, database)?);
     }
     for (name, service) in config.services.iter().flatten() {
-        if let Some(wanted) = &service.database {
+        for wanted in service.databases() {
             if !declares(&config.databases, wanted) {
                 return Err(internal(format!(
                     "spul.toml: service {name} uses database {wanted}, which [databases] does \
@@ -301,7 +301,7 @@ fn service_node(repo: &Repo, name: &str, service: &Service) -> ToolResult<Target
     inputs.retain(|file| !repo.is_tape(file));
     // What matters of it is below, and in the database's node.
     inputs.remove(&repo.root.join("spul.toml"));
-    let deps = service.database.iter().map(|d| format!("{DATABASE}{d}"));
+    let deps = service.databases().iter().map(|d| format!("{DATABASE}{d}"));
     let deps = deps.collect();
     let how = serde_json::to_string(&answering(service)).map_err(|e| internal(e.to_string()))?;
     Ok(node(
@@ -313,6 +313,12 @@ fn service_node(repo: &Repo, name: &str, service: &Service) -> ToolResult<Target
 }
 
 fn database_node(repo: &Repo, name: &str, database: &Database) -> ToolResult<Target> {
+    if database.engine == DatabaseEngine::Redis {
+        // It starts empty, so nothing else decides what is in it.
+        let stamps = vec![format!("engine {:?}", database.engine)];
+        let id = format!("{DATABASE}{name}");
+        return Ok(node(id, BTreeSet::new(), BTreeSet::new(), stamps));
+    }
     let migrations = match database.built_by() {
         Some(BuiltBy::Files(dir)) => dir,
         Some(BuiltBy::Command(_)) => {

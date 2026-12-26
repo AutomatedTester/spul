@@ -206,6 +206,11 @@ export function databaseInputs(migrationsHash: string, seedHash?: string): Promi
   return sha256(["spul.database-inputs.v1", `migrations=${migrationsHash}`, `seed=${seedHash ?? ""}`].join("\n"));
 }
 
+/** The inputs of a Redis database, which starts empty. The same as Rust's redis_inputs; see spec/world.md. */
+export function redisInputs(): Promise<string> {
+  return sha256("spul.database-inputs.v1\nengine=redis");
+}
+
 /** A snapshot's inputs with its databases' inputs folded in, by name. The same as Rust's fold_databases. */
 export function foldDatabases(inputs: string, databases: Record<string, string>): Promise<string> {
   const lines = Object.keys(databases)

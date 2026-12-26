@@ -2414,10 +2414,7 @@ async fn with_workers(
 
 /// The databases the slice's services use, each once.
 fn names(planned: &[Planned]) -> impl Iterator<Item = &String> {
-    let names: BTreeSet<&String> = planned
-        .iter()
-        .filter_map(|p| p.service.database.as_ref())
-        .collect();
+    let names: BTreeSet<&String> = planned.iter().flat_map(|p| p.service.databases()).collect();
     names.into_iter()
 }
 

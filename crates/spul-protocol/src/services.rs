@@ -39,9 +39,9 @@ pub struct Service {
     pub ready: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
-    /// A key of `[databases]`; Spul sets `DATABASE_URL`.
+    /// The databases it uses; see [`Service::databases`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub database: Option<String>,
+    pub database: Option<DatabaseNames>,
     /// Whether Spul loads its service probe; see [`Service::has_probe`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe: Option<bool>,
@@ -55,6 +55,23 @@ impl Service {
     pub fn has_probe(&self) -> bool {
         self.runtime.has_probe() && self.probe.unwrap_or(true)
     }
+
+    /// The keys of `[databases]` it names. Spul sets the variable of each.
+    pub fn databases(&self) -> &[String] {
+        match &self.database {
+            None => &[],
+            Some(DatabaseNames::One(name)) => std::slice::from_ref(name),
+            Some(DatabaseNames::Several(names)) => names,
+        }
+    }
+}
+
+/// One database a service uses, or a list of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DatabaseNames {
+    One(String),
+    Several(Vec<String>),
 }
 
 /// What a service runs on, which says which probe Spul loads.
@@ -95,12 +112,16 @@ pub struct Slice {
     pub services: Vec<String>,
 }
 
-/// A database Spul runs for the services that name it, built by one of
-/// `migrations` and `migrate`.
+/// A database Spul runs for the services that name it. A Postgres one is
+/// built by one of `migrations` and `migrate`; a Redis one starts empty and
+/// has no field but `engine` and `variable`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Database {
     pub engine: DatabaseEngine,
+    /// The variable that carries its URL; see [`Database::url_variable`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variable: Option<String>,
     /// A directory of files applied in name order, relative to `spul.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrations: Option<String>,
@@ -118,8 +139,16 @@ pub struct Database {
 }
 
 impl Database {
+    /// The variable that carries its URL to the services that name it.
+    pub fn url_variable(&self) -> &str {
+        self.variable.as_deref().unwrap_or(match self.engine {
+            DatabaseEngine::Postgres => "DATABASE_URL",
+            DatabaseEngine::Redis => "REDIS_URL",
+        })
+    }
+
     /// What builds it, or `None` when it names neither way or both, which
-    /// the schema rejects.
+    /// the schema rejects for Postgres. Nothing builds a Redis database.
     pub fn built_by(&self) -> Option<BuiltBy<'_>> {
         match (&self.migrations, &self.migrate) {
             (Some(dir), None) => Some(BuiltBy::Files(dir)),
@@ -163,6 +192,7 @@ pub struct Migrate {
 #[serde(rename_all = "snake_case")]
 pub enum DatabaseEngine {
     Postgres,
+    Redis,
 }
 
 #[cfg(test)]
@@ -196,6 +226,34 @@ mod tests {
     }
 
     #[test]
+    fn a_service_names_one_database_or_several() {
+        let named = |database: serde_json::Value| {
+            let service = serde_json::json!({
+                "start": ["s"], "runtime": "other", "port": 1, "database": database
+            });
+            let service: Service = serde_json::from_value(service).unwrap();
+            service.databases().to_vec()
+        };
+        assert_eq!(named(serde_json::json!("shop")), ["shop"]);
+        assert_eq!(named(serde_json::json!(["shop", "jobs"])), ["shop", "jobs"]);
+        assert!(named(serde_json::Value::Null).is_empty());
+    }
+
+    #[test]
+    fn a_databases_url_goes_in_its_engines_variable_unless_it_names_one() {
+        let variable = |fields: &str| {
+            let database: Database = serde_json::from_str(fields).unwrap();
+            database.url_variable().to_owned()
+        };
+        assert_eq!(variable(r#"{"engine":"postgres"}"#), "DATABASE_URL");
+        assert_eq!(variable(r#"{"engine":"redis"}"#), "REDIS_URL");
+        assert_eq!(
+            variable(r#"{"engine":"redis","variable":"CACHE_URL"}"#),
+            "CACHE_URL"
+        );
+    }
+
+    #[test]
     fn a_database_is_built_by_files_or_by_a_command_and_never_both() {
         let migrate = Migrate {
             command: vec!["bin/rails".into(), "db:prepare".into()],
@@ -205,6 +263,7 @@ mod tests {
         };
         let mut database = Database {
             engine: DatabaseEngine::Postgres,
+            variable: None,
             migrations: Some("db".into()),
             migrate: None,
             also: None,

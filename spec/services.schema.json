@@ -50,7 +50,13 @@
           "pattern": "^/"
         },
         "env": { "$ref": "#/$defs/Env" },
-        "database": { "description": "The database the service uses: a key of [databases]. Spul passes its URL as DATABASE_URL.", "$ref": "#/$defs/Name" },
+        "database": {
+          "description": "The databases the service uses: a key of [databases], or several. Spul passes the URL of each in that database's variable. Two that set the same variable are a tool error.",
+          "oneOf": [
+            { "$ref": "#/$defs/Name" },
+            { "type": "array", "items": { "$ref": "#/$defs/Name" }, "minItems": 1, "uniqueItems": true }
+          ]
+        },
         "probe": {
           "description": "Whether Spul loads its service probe into the service. Defaults to true for a runtime with a probe (node, python, ruby) and false for other, which has none.",
           "type": "boolean"
@@ -111,7 +117,7 @@
       "additionalProperties": { "$ref": "#/$defs/Database" }
     },
     "Migrate": {
-      "description": "The command that builds a database, as the project itself runs it. Spul runs it once against an empty database, with DATABASE_URL set to it, and gives each session a copy until an input, the command, dir or env changes. inputs are the files and directories, relative to spul.toml, that decide what it writes. A command that exits with anything but 0 is a tool error.",
+      "description": "The command that builds a database, as the project itself runs it. Spul runs it once against an empty database, with DATABASE_URL (or the database's variable) set to it, and gives each session a copy until an input, the command, dir or env changes. inputs are the files and directories, relative to spul.toml, that decide what it writes. A command that exits with anything but 0 is a tool error.",
       "type": "object",
       "required": ["command", "inputs"],
       "properties": {
@@ -128,12 +134,15 @@
       "additionalProperties": false
     },
     "Database": {
-      "description": "A database Spul runs for the services that name it. Exactly one of migrations and migrate builds it: migrations is a directory, relative to spul.toml, of files applied in name order; migrate is the project's own command. seed names the function that fills it after the migrations, as a module path relative to spul.toml and optionally # and a function name, in the language of the module. The build graph hashes what builds it and the seed: they are the database's inputs (spec/world.md).",
+      "description": "A database Spul runs for the services that name it. For postgres, exactly one of migrations and migrate builds it: migrations is a directory, relative to spul.toml, of files applied in name order; migrate is the project's own command. seed names the function that fills it after the migrations, as a module path relative to spul.toml and optionally # and a function name, in the language of the module. The build graph hashes what builds it and the seed: they are the database's inputs (spec/world.md). A redis database starts empty, so it has none of these.",
       "type": "object",
       "required": ["engine"],
-      "oneOf": [{ "required": ["migrations"] }, { "required": ["migrate"] }],
       "properties": {
-        "engine": { "const": "postgres" },
+        "engine": { "enum": ["postgres", "redis"] },
+        "variable": {
+          "description": "The variable that carries its URL to the services that name it and to migrate. Defaults to DATABASE_URL for postgres and REDIS_URL for redis.",
+          "$ref": "#/$defs/EnvName"
+        },
         "migrations": { "type": "string", "minLength": 1 },
         "migrate": { "$ref": "#/$defs/Migrate" },
         "also": {
@@ -144,6 +153,9 @@
         },
         "seed": { "type": "string", "pattern": "^[^#\\n]+(#[A-Za-z_$][A-Za-z0-9_$]*)?$" }
       },
+      "if": { "properties": { "engine": { "const": "redis" } } },
+      "then": { "properties": { "migrations": false, "migrate": false, "also": false, "seed": false } },
+      "else": { "oneOf": [{ "required": ["migrations"] }, { "required": ["migrate"] }] },
       "additionalProperties": false
     }
   }

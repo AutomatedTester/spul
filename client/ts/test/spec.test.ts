@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
-import { BLOCK_MARKERS, BOUNDED_METHODS, BUDGET_UNITS, BUDGET_GATES, BUSY_REASONS, CAPABILITIES, FORMS, LIFECYCLE_EVENTS, OWNERS, PLATFORM_NAMES, METHODS, cliCommand, mcpToolName, methodOfMcpTool, databaseInputs, foldDatabases, PROBE_CHANNEL, PROBE_GLOBAL, SERVICE_PROBE_ENV, request, snapshotId, snapshotInputs, traceContext } from "../src/index.ts";
+import { BLOCK_MARKERS, BOUNDED_METHODS, BUDGET_UNITS, BUDGET_GATES, BUSY_REASONS, CAPABILITIES, FORMS, LIFECYCLE_EVENTS, OWNERS, PLATFORM_NAMES, METHODS, cliCommand, mcpToolName, methodOfMcpTool, databaseInputs, foldDatabases, redisInputs, PROBE_CHANNEL, PROBE_GLOBAL, SERVICE_PROBE_ENV, request, snapshotId, snapshotInputs, traceContext } from "../src/index.ts";
 import type { Subagent } from "../src/index.ts";
 import type { BudgetResult, BudgetsConfig } from "../src/index.ts";
 import type { DivergeResult, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
@@ -274,12 +274,14 @@ test("the services types describe schema-valid tables, probe messages and events
     services: {
       cart: { start: ["node", "src/server.js"], runtime: "node", port: 4001, database: "checkout", periodic: [{ name: "retry", every_ms: 1000 }] },
       inventory: { start: ["./bin/inventory"], runtime: "other", port: 4003, ready: "/status" },
-      shop: { start: ["bin/rails", "server"], runtime: "ruby", port: 3000, database: "shop", workers: [["bin/jobs"]] },
+      shop: { start: ["bin/rails", "server"], runtime: "ruby", port: 3000, database: ["shop", "jobs", "cache"], workers: [["bin/jobs"]] },
     },
     slices: { checkout: { services: ["cart", "inventory"] } },
     databases: {
       checkout: { engine: "postgres", migrations: "db/migrations" },
       shop: { engine: "postgres", migrate: { command: ["bin/rails", "db:prepare"], inputs: ["db"] } },
+      jobs: { engine: "redis" },
+      cache: { engine: "redis", variable: "CACHE_URL" },
     },
   };
   assert.ok(validate("services", "ServicesConfig", config));
@@ -327,6 +329,7 @@ test("database inputs fold into a snapshot's inputs, as in Rust", async () => {
   const migrations = `sha256:${"ab".repeat(32)}`;
   const checkout = await databaseInputs(migrations, `sha256:${"cd".repeat(32)}`);
   assert.equal(checkout, "sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713");
+  assert.equal(await redisInputs(), "sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956");
   const audit = await databaseInputs(migrations);
   assert.equal(audit, "sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b");
   const inputs = "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115";

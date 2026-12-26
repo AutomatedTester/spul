@@ -467,6 +467,13 @@ pub fn database_inputs(migrations_hash: &str, seed_hash: Option<&str>) -> String
     ))
 }
 
+/// The inputs of a Redis database, which starts empty: `sha256:<hex>` of
+/// `spul.database-inputs.v1` and `engine=redis`, joined by a newline. See
+/// `spec/world.md`.
+pub fn redis_inputs() -> String {
+    sha256_of("spul.database-inputs.v1\nengine=redis")
+}
+
 /// A snapshot's inputs with the databases it captures folded in:
 /// `sha256:<hex>` of `spul.snapshot-databases.v1`, `inputs=<inputs>`, then
 /// `<name>=<database inputs>` for each database by name, joined by

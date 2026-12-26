@@ -177,12 +177,13 @@ fn lines(output: &Output) -> Vec<String> {
 pub fn is_withheld(name: &str) -> bool {
     name == "PORT"
         || name == "DATABASE_URL"
+        || name == "REDIS_URL"
         || name.starts_with("SPUL_")
         || otlp::OVERRIDES.contains(&name)
 }
 
 /// Starts `planned` with `vars` added to Spul's own environment, less
-/// `PORT`, `DATABASE_URL`, every `SPUL_` variable Spul itself has and
+/// `PORT`, `DATABASE_URL`, `REDIS_URL`, every `SPUL_` variable Spul itself has and
 /// those that would keep its spans from Spul ([`otlp::OVERRIDES`]), and
 /// waits up to `limit` for it to be ready. A port already taken, a service
 /// that exits first or one not ready in time (which is stopped) is a tool

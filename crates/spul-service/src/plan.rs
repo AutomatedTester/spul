@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use spul_protocol::services::{Service, ServicesConfig};
+use spul_protocol::services::{Database, DatabaseEngine, Service, ServicesConfig};
 use spul_protocol::tool::{ToolError, ToolResult};
 
 use crate::env::env_name;
@@ -95,12 +95,23 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
             let service = services
                 .get(&name)
                 .ok_or_else(|| bad(format!("no service called {name} in [services]")))?;
-            if let Some(db) = &service.database {
-                if !databases.is_some_and(|d| d.contains_key(db)) {
+            for db in service.databases() {
+                let Some(database) = databases.and_then(|d| d.get(db)) else {
                     return Err(bad(format!(
                         "service {name} names database {db}, which [databases] does not declare"
                     )));
+                };
+                if database.engine == DatabaseEngine::Redis {
+                    return Err(ToolError::NotImplemented("a Redis database"));
                 }
+                if database.variable.is_some() {
+                    return Err(ToolError::NotImplemented("a database's variable"));
+                }
+            }
+            if service.databases().len() > 1 {
+                return Err(ToolError::NotImplemented(
+                    "a service with several databases",
+                ));
             }
             let dir = match &service.dir {
                 Some(dir) => root.join(dir),
@@ -182,7 +193,37 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
     for name in names {
         check_name(name)?;
     }
+    for (name, database) in config.databases.iter().flatten() {
+        let Database {
+            engine,
+            variable,
+            migrations,
+            migrate,
+            also,
+            seed,
+        } = database;
+        let built = migrations.is_some() || migrate.is_some() || also.is_some() || seed.is_some();
+        if *engine == DatabaseEngine::Redis && built {
+            return Err(bad(format!(
+                "database {name}: a Redis database starts empty, so it has no migrations, \
+                 migrate, also or seed"
+            )));
+        }
+        let own = |var: &String| RESERVED.contains(&var.as_str()) || var.starts_with("SPUL_");
+        if let Some(var) = variable.as_ref().filter(|var| own(var)) {
+            return Err(bad(format!(
+                "database {name}: variable cannot be {var}, which is Spul's to set"
+            )));
+        }
+    }
     for (name, service) in services {
+        let names = service.databases();
+        let twice = (1..names.len()).any(|i| names[..i].contains(&names[i]));
+        if twice || (service.database.is_some() && names.is_empty()) {
+            return Err(bad(format!(
+                "service {name}: database names one database or more, each once"
+            )));
+        }
         for var in service.env.iter().flat_map(|e| e.keys()) {
             if RESERVED.contains(&var.as_str()) || var.starts_with("SPUL_") {
                 return Err(bad(format!(
@@ -228,4 +269,49 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    /// Why this database, and a service that names `names`, are refused.
+    fn refused(database: Value, names: Value) -> String {
+        let config = json!({
+            "services": {"shop": {
+                "start": ["s"], "runtime": "other", "port": 1, "database": names
+            }},
+            "databases": {"jobs": database},
+        });
+        let config: ServicesConfig = serde_json::from_value(config).unwrap();
+        plan(&config, None, Path::new("/repo"))
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn a_table_the_schema_would_refuse_is_refused_here_too() {
+        let redis = json!({"engine": "redis"});
+        let twice = refused(redis.clone(), json!(["jobs", "jobs"]));
+        assert!(twice.contains("each once"), "{twice}");
+        let none = refused(redis, json!([]));
+        assert!(none.contains("one database or more"), "{none}");
+        let built = refused(
+            json!({"engine": "redis", "migrations": "db"}),
+            json!("jobs"),
+        );
+        assert!(built.contains("starts empty"), "{built}");
+        let own = refused(
+            json!({"engine": "redis", "variable": "PORT"}),
+            json!("jobs"),
+        );
+        assert!(own.contains("cannot be PORT"), "{own}");
+    }
+
+    #[test]
+    fn a_redis_database_is_not_run_yet() {
+        let why = refused(json!({"engine": "redis"}), json!("jobs"));
+        assert!(why.contains("a Redis database"), "{why}");
+    }
 }

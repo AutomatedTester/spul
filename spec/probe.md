@@ -440,7 +440,8 @@ without a probe.
   every HTTP call the service makes while serving it.
   A query's `statement` is the text the driver sends, with its parameters
   as the driver's placeholders and each run of whitespace as one space;
-  literals written into the text stay as they are.
+  literals written into the text stay as they are. A command to Redis is a
+  query as well (see "Redis" below).
 - `escaped`: a time source, thread or native extension the probe could not
   take over, once per kind. The daemon records it on the clock stream and
   declares it as nondeterminism.
@@ -450,6 +451,35 @@ without a probe.
   the address when the probe saw no name. The daemon records it as a refused
   request.
 - `log`: as in the page.
+
+### Redis
+
+A probe that knows the service's Redis client does this for each command:
+
+- **What it records.** A `query` once the command is answered. `statement` is
+  the command and its keys, never a value or another argument, as a value may
+  be a secret and often holds a time or a random id. For a script it is the
+  command, the name the library gives the script if it gives one, and the
+  keys. `rows` is how many values the answer holds: the length of a list, 0
+  for nothing, else 1. Each command of a pipeline or a transaction is
+  recorded by itself. One that Redis answers with an error is not recorded,
+  as a query that fails is not.
+- **Which database.** The probe gives the server's `host:port` as `database`,
+  and the daemon puts the name from `[databases]` in its place.
+- **What is work.** A command is work until it is answered, as a query is. A
+  read that blocks until there is something to read (`BLPOP`, `BZPOPMIN`,
+  `XREAD` with `BLOCK`) is not, nor is a subscription.
+- **Time.** The timeout of a blocking read is a timer of the session's clock:
+  the probe has Redis wait without one, and ends the read (`CLIENT UNBLOCK`)
+  when the clock reaches it. A queue library's worker that waits for its
+  next delayed job has to wake when `clock.advance` makes it due; where the
+  library has a better way to wake it, the probe uses that.
+- **Queue libraries.** What a library such as BullMQ asks Redis for itself is
+  neither recorded nor work. Its jobs are, as `job` records: a delayed one
+  has `due_ms`, and from when the clock reaches it until it has run, the
+  session is busy with it. To follow a job from one process to another, the
+  probe may keep marks of its own in the app's Redis, in the job's options or
+  under keys that expire.
 
 ### What the daemon asks
 

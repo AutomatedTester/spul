@@ -1,0 +1,43 @@
+{
+  "services": {
+    "shop": {
+      "start": [
+        "node",
+        "dist/server.js"
+      ],
+      "runtime": "node",
+      "port": 3000,
+      "database": [
+        "shop",
+        "jobs",
+        "cache"
+      ],
+      "workers": [
+        [
+          "node",
+          "dist/worker.js"
+        ]
+      ]
+    }
+  },
+  "slices": {
+    "shop": {
+      "services": [
+        "shop"
+      ]
+    }
+  },
+  "databases": {
+    "shop": {
+      "engine": "postgres",
+      "migrations": "db/migrations"
+    },
+    "jobs": {
+      "engine": "redis"
+    },
+    "cache": {
+      "engine": "redis",
+      "variable": "CACHE_URL"
+    }
+  }
+}
