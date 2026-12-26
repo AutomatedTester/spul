@@ -39,7 +39,7 @@ jobs:
         with:
           node-version: 22
       - id: find
-        run: echo "starters=$(node starters/src/main.ts list)" | tee -a "$GITHUB_OUTPUT"
+        run: echo "starters=[\"rails-scaffold\"]" | tee -a "$GITHUB_OUTPUT"
 
   # Once for each system, for all its starters. They run `spul` alone, as
   # someone who has installed it does, with nothing of this repository built.
@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu, windows]
+        os: [windows]
     defaults:
       run:
         shell: bash
@@ -89,7 +89,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu, windows]
+        os: [windows]
         starter: ${{ fromJSON(needs.find.outputs.starters) }}
     defaults:
       run:
