@@ -10,7 +10,9 @@
 //!
 //! Building the node writes the component's harness page under
 //! `target/spul/components/<name>`: a page that loads the css, imports
-//! the harness and the component, and waits for Spul to mount. With
+//! the harness and the component, and waits for Spul to mount. A package
+//! that Vite builds has its page built by its own Vite, with its own
+//! configuration ([`crate::vite`]). Any other is compiled here: with
 //! esbuild in the repository's `node_modules`, the harness and the
 //! component are bundled by it, so packages, JSX, imported stylesheets
 //! and the files they name (pictures, fonts) all load; the node then also
@@ -32,7 +34,7 @@ use std::process::{Command, Output, Stdio};
 
 use serde::{Deserialize, Serialize};
 use spul_protocol::{
-    components::{Component, ComponentsConfig},
+    components::{Bundler, Component, ComponentsConfig, Framework, HarnessKind},
     protocol::{ItemOutcome, RunItem},
     tool::{ToolError, ToolResult},
     world::TapesDecl,
@@ -41,17 +43,20 @@ use spul_protocol::{
 use crate::driver::Config;
 use crate::npm::{Npm, Reports};
 use crate::world::{closure, normalize};
-use crate::{junit, one_by_one, BuildAdapter, Commands, Target, TargetKind, Timed};
+use crate::{files, junit, one_by_one, vite, BuildAdapter, Commands, Target, TargetKind, Timed};
 
 /// The id prefix of a component's node.
 pub const PREFIX: &str = "component:";
 
 /// What the harness page is, as a stamp: a change to how pages are
 /// written rebuilds them all.
-const GENERATOR: &str = "harness page 2";
+const GENERATOR: &str = "harness page 3";
 
 /// The file in a page's directory that lists what the page serves.
 const MANIFEST: &str = "page.json";
+
+/// The file beside it that says what a test run built the page from.
+const BUILT_AT: &str = "built-at";
 
 /// The id of the element the harness mounts into.
 pub const ROOT_ID: &str = "spul-root";
@@ -83,11 +88,19 @@ pub fn page_dir(root: &Path, name: &str) -> PathBuf {
         .join(name)
 }
 
+/// The hash of the component's node that a test run built the page in `dir`
+/// at. A page that a build wrote says nothing: only a test run looks
+/// whether its inputs changed while it ran.
+pub fn built_at(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(BUILT_AT)).ok()
+}
+
 /// What a built harness page serves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Page {
-    /// Each URL path the page serves (the page itself at [`page_url`],
-    /// everything else below it), with the file that answers it.
+    /// Each URL path the page serves, with the file that answers it: the
+    /// page itself at [`page_url`], and the rest below it, but for the files
+    /// that a project built by Vite keeps for the root of its app.
     pub files: BTreeMap<String, Served>,
 }
 
@@ -259,11 +272,28 @@ impl Components {
 
     /// Builds component `name`'s harness page. `Err` is the tool's
     /// failure; `Ok(Err(why))` is the component's own: an import the page
-    /// cannot serve, or a module node cannot compile.
-    fn write_page(&self, name: &str, c: &Component) -> ToolResult<Result<(), String>> {
+    /// cannot serve, or a module node cannot compile. The page keeps `hash`,
+    /// its node's in a test run, for [`built_at`].
+    fn write_page(
+        &self,
+        name: &str,
+        c: &Component,
+        hash: Option<&str>,
+    ) -> ToolResult<Result<(), String>> {
         let root = normalize(&self.root);
-        let module = self.file(name, "module", &c.module)?;
-        let harness = self.file(name, "harness", &c.harness)?;
+        let bundler = self.bundler(c)?;
+        let parts = Parts {
+            module: self.file(name, "module", &c.module)?,
+            harness: match c.harness() {
+                HarnessKind::Named(framework) => Harness::Spul(framework),
+                HarnessKind::Module(path) => Harness::Project(self.file(name, "harness", path)?),
+            },
+            wrapper: c
+                .wrapper
+                .as_ref()
+                .map(|w| self.file(name, "wrapper", w))
+                .transpose()?,
+        };
         let css: Vec<PathBuf> = c
             .css
             .iter()
@@ -281,9 +311,15 @@ impl Components {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)
             .map_err(|e| internal(format!("cannot create {}: {e}", dir.display())))?;
-        let written = self.write_page_into(&root, name, c, &module, &harness, &css, &dir);
+        let written = match bundler {
+            Bundler::Vite => self.write_vite_page(&root, name, c, &parts, &css, &dir),
+            _ => self.write_page_into(&root, name, c, &parts, &css, &dir),
+        };
         match written {
             Ok(Ok(())) => {
+                if let Some(hash) = hash {
+                    write(&dir.join(BUILT_AT), hash.as_bytes())?;
+                }
                 let old = parent.join(format!(".{name}.{}.old", std::process::id()));
                 let _ = std::fs::remove_dir_all(&old);
                 let moved = std::fs::rename(&page, &old).is_ok();
@@ -302,35 +338,45 @@ impl Components {
     }
 
     /// Writes component `name`'s harness page into `dir`.
-    #[allow(clippy::too_many_arguments)]
     fn write_page_into(
         &self,
         root: &Path,
         name: &str,
         c: &Component,
-        module: &Path,
-        harness: &Path,
+        parts: &Parts,
         css: &[PathBuf],
         dir: &Path,
     ) -> ToolResult<Result<(), String>> {
         let base = page_url(name);
         let url_of = |file: &Path| format!("{base}/{}", encode(&rel(root, file)));
         let mut files = BTreeMap::new();
-        let compiled = match compile(&self.commands, root, dir, &base, module, harness)? {
+        let compiled = match compile(&self.commands, root, dir, &base, &self.package_of(c), parts)?
+        {
             Ok(compiled) => compiled,
             Err(why) => return Ok(Err(why)),
         };
         // The modules the entry imports, and the stylesheets the bundle
         // made from what they import.
-        let (harness_url, module_url, bundled_css) = match &compiled {
-            Compiled::Bundle { css, .. } => (
-                format!("{base}/{BUNDLE}/harness.js"),
-                format!("{base}/{BUNDLE}/component.js"),
-                css.iter()
-                    .map(|r| format!("{base}/{}", encode(r)))
-                    .collect(),
-            ),
-            Compiled::Modules(_) => (url_of(harness), url_of(module), Vec::new()),
+        let (specifiers, bundled_css) = match &compiled {
+            Compiled::Bundle { css, .. } => {
+                let at = |entry: &str| format!("{base}/{BUNDLE}/{entry}.js");
+                let specifiers = Specifiers {
+                    harness: at("harness"),
+                    module: at("component"),
+                    wrapper: parts.wrapper.as_ref().map(|_| at("wrapper")),
+                };
+                let css = css.iter().map(|r| format!("{base}/{}", encode(r)));
+                (specifiers, css.collect())
+            }
+            // Only a harness of the project's, with no wrapper, gets here.
+            Compiled::Modules(_) => {
+                let specifiers = Specifiers {
+                    harness: parts.harness.file().map(url_of).unwrap_or_default(),
+                    module: url_of(&parts.module),
+                    wrapper: None,
+                };
+                (specifiers, Vec::new())
+            }
         };
         let (Compiled::Bundle { files: written, .. } | Compiled::Modules(written)) = &compiled;
         for r in written {
@@ -362,43 +408,7 @@ impl Components {
             );
         }
 
-        let quote = |s: &str| serde_json::to_string(s).expect("a string serializes");
-        // The modules load lazily, so one that throws as it loads fails
-        // the mount, naming its error, rather than leaving a page with no
-        // way to mount.
-        let entry = format!(
-            "// Written by Spul: mounts component {name} when Spul asks.\n\
-             const ready = Promise.all([import({harness}), import({module})]);\n\
-             ready.catch(() => {{}});\n\
-             const root = document.getElementById({root_id});\n\
-             let mounted = false;\n\
-             async function mount(props) {{\n\
-             \x20 let harness, exports;\n\
-             \x20 try {{\n\
-             \x20   [harness, exports] = await ready;\n\
-             \x20 }} catch (e) {{\n\
-             \x20   throw new Error(`the component's modules did not load: ${{e instanceof Error ? e.message : String(e)}}`);\n\
-             \x20 }}\n\
-             \x20 const component = exports[{export}];\n\
-             \x20 if (component === undefined) throw new Error({no_export});\n\
-             \x20 if (mounted) {{\n\
-             \x20   if (typeof harness.unmount === \"function\") await harness.unmount(root);\n\
-             \x20   else root.replaceChildren();\n\
-             \x20 }}\n\
-             \x20 mounted = true;\n\
-             \x20 await harness.mount(root, component, props);\n\
-             }}\n\
-             Object.defineProperty(globalThis, \"__spulMount\", {{ value: mount }});\n",
-            harness = quote(&harness_url),
-            module = quote(&module_url),
-            root_id = quote(ROOT_ID),
-            export = quote(c.export_name()),
-            no_export = quote(&format!(
-                "{} has no export {}",
-                rel(root, module),
-                c.export_name()
-            )),
-        );
+        let entry = entry(root, name, c, &parts.module, &specifiers);
         let entry_file = PathBuf::from("__spul").join("mount.js");
         write(&dir.join(&entry_file), entry.as_bytes())?;
         files.insert(
@@ -409,39 +419,125 @@ impl Components {
             },
         );
 
-        let attr = |s: &str| {
-            s.replace('&', "&amp;")
-                .replace('"', "&quot;")
-                .replace('<', "&lt;")
-        };
         // The declared stylesheets first, then what the modules import.
-        let links: String = css
-            .iter()
-            .map(|f| url_of(f))
-            .chain(bundled_css)
-            .map(|url| format!("<link rel=\"stylesheet\" href=\"{}\">\n", attr(&url)))
-            .collect();
-        let html = format!(
-            "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-             <title>{title}</title>\n{links}\
-             <script type=\"module\" src=\"{base}/__spul/mount.js\"></script>\n\
-             </head>\n<body>\n<div id=\"{ROOT_ID}\"></div>\n</body>\n</html>\n",
-            title = attr(name),
-            base = attr(&base),
-        );
-        write(&dir.join("index.html"), html.as_bytes())?;
-        files.insert(
-            base.clone(),
-            Served {
-                file: PathBuf::from("index.html"),
-                content_type: HTML.into(),
-            },
-        );
-
-        let manifest = serde_json::to_vec_pretty(&Page { files })
-            .map_err(|e| internal(format!("cannot write the page manifest: {e}")))?;
-        write(&dir.join(MANIFEST), &manifest)?;
+        let links: Vec<String> = css.iter().map(|f| url_of(f)).chain(bundled_css).collect();
+        let mount = format!("{base}/__spul/mount.js");
+        write_html(name, &links, &mount, dir, &mut files)?;
+        write_manifest(files, dir)?;
         Ok(Ok(()))
+    }
+
+    /// Writes component `name`'s harness page into `dir`, built by its
+    /// package's own Vite.
+    fn write_vite_page(
+        &self,
+        root: &Path,
+        name: &str,
+        c: &Component,
+        parts: &Parts,
+        css: &[PathBuf],
+        dir: &Path,
+    ) -> ToolResult<Result<(), String>> {
+        let package = self.package_of(c);
+        let config = c.config.as_ref().map(|f| self.file(name, "config", f));
+        let config = config.transpose()?;
+        let mut modules = BTreeMap::from([("spul:component".to_owned(), parts.module.clone())]);
+        let mut sources = BTreeMap::new();
+        let harness = "spul:harness.js".to_owned();
+        match &parts.harness {
+            Harness::Project(file) => {
+                modules.insert(harness.clone(), file.clone());
+            }
+            Harness::Spul(framework) => sources.extend(harness_sources(*framework)?),
+        }
+        let wrapper = parts.wrapper.as_ref().map(|file| {
+            let specifier = "spul:wrapper".to_owned();
+            modules.insert(specifier.clone(), file.clone());
+            specifier
+        });
+        // The declared stylesheets come before all that the modules import.
+        let mut code = String::new();
+        for (n, file) in css.iter().enumerate() {
+            let specifier = format!("spul:css{n}");
+            code.push_str(&format!("import \"{specifier}\";\n"));
+            modules.insert(specifier, file.clone());
+        }
+        let specifiers = Specifiers {
+            harness,
+            module: "spul:component".into(),
+            wrapper,
+        };
+        code.push_str(&entry(root, name, c, &parts.module, &specifiers));
+
+        // Apart from what Spul writes: the project names files here too.
+        let site = dir.join("site");
+        std::fs::create_dir_all(&site)
+            .map_err(|e| internal(format!("cannot create {}: {e}", site.display())))?;
+        let assets = page_url(name);
+        let order = vite::Order {
+            scratch: dir,
+            root,
+            package: &package,
+            config: config.as_deref(),
+            out: &site,
+            assets: assets.trim_start_matches('/'),
+            entry: &code,
+            modules,
+            sources,
+        };
+        let built = match vite::build(&self.commands, &order)? {
+            Ok(built) => built,
+            Err(why) => return Ok(Err(why)),
+        };
+        // Code finds what it loads under the project's own base, or, where
+        // that is relative, beside itself.
+        let base = Some(&*built.base)
+            .filter(|b| b.starts_with('/'))
+            .unwrap_or("/");
+        let url_of = |file: &str| format!("{}/{}", base.trim_end_matches('/'), encode(file));
+        let mut files = BTreeMap::new();
+        for file in files::walk_all(&site)? {
+            let served = rel(&site, &file);
+            files.insert(
+                url_of(&served),
+                Served {
+                    file: Path::new("site").join(&served),
+                    content_type: content_type(&served).into(),
+                },
+            );
+        }
+        let links: Vec<String> = built.css.iter().map(|f| url_of(f)).collect();
+        write_html(name, &links, &url_of(&built.entry), dir, &mut files)?;
+        write_manifest(files, dir)?;
+        Ok(Ok(()))
+    }
+
+    /// What builds component `c`'s page.
+    fn bundler(&self, c: &Component) -> ToolResult<Bundler> {
+        let package = self.package_of(c);
+        let bundler = c.bundler.unwrap_or_else(|| {
+            if package.join("angular.json").is_file() {
+                Bundler::Angular
+            } else if vite::builds(&package) {
+                Bundler::Vite
+            } else {
+                Bundler::Esbuild
+            }
+        });
+        if c.wrapper.is_some() && matches!(c.harness(), HarnessKind::Module(_)) {
+            return Err(internal(format!(
+                "spul.toml: a component mounted by {} cannot have a wrapper: its harness can wrap it",
+                c.harness
+            )));
+        }
+        match bundler {
+            Bundler::Angular => Err(ToolError::NotImplemented("a harness page built by angular")),
+            Bundler::Esbuild if c.config.is_some() => Err(internal(format!(
+                "spul.toml: esbuild reads no configuration, so the component in {} cannot have a config",
+                c.module
+            ))),
+            _ => Ok(bundler),
+        }
     }
 
     /// Runs component `name`'s test files, if it has any.
@@ -502,7 +598,7 @@ impl Components {
                 continue;
             }
             // The tests mount the built page: build it first.
-            if let Err(why) = self.write_page(&name, &c)? {
+            if let Err(why) = self.write_page(&name, &c, dep_hash)? {
                 items.push(item(
                     t,
                     ItemOutcome::Fail,
@@ -531,34 +627,59 @@ impl BuildAdapter for Components {
             return Ok(Vec::new());
         }
         let root = normalize(&self.root);
-        let npm = Npm::new(&self.root);
+        // The packages the repository keeps, which are nodes of their own.
+        let own = Npm::new(&self.root).package_names()?;
         let mut node = Command::new("node");
         node.arg("--version").current_dir(&self.root);
         let node = crate::timing::noted(&self.commands, "node --version", &mut node, None)
             .map_err(|e| internal(format!("cannot run node: {e}")))?;
         let node = format!("node {}", String::from_utf8_lossy(&node.stdout).trim());
-        let bundler = bundler(&root);
+        let esbuild = bundler(&root);
         let tape_dirs = self.tape_dirs();
         let mut out = Vec::new();
         for (name, c) in &components {
+            let by_vite = self.bundler(c)? == Bundler::Vite;
+            let package = self.package_of(c);
             let mut inputs = BTreeSet::new();
             let mut packages = BTreeSet::new();
-            let mut entries = vec![
-                self.file(name, "module", &c.module)?,
-                self.file(name, "harness", &c.harness)?,
-            ];
-            for t in c.tests.iter().flatten() {
-                entries.push(self.file(name, "test", t)?);
+            let mut built = vec![self.file(name, "module", &c.module)?];
+            match c.harness() {
+                HarnessKind::Named(framework) => {
+                    // So that a framework with no harness says so here.
+                    harness_sources(framework)?;
+                }
+                HarnessKind::Module(path) => built.push(self.file(name, "harness", path)?),
             }
-            for entry in &entries {
-                let (files, imported) = closure(&root, [entry.clone()]);
+            if let Some(wrapper) = &c.wrapper {
+                built.push(self.file(name, "wrapper", wrapper)?);
+            }
+            let mut css = Vec::new();
+            for file in c.css.iter().flatten() {
+                css.push(self.file(name, "css", file)?);
+            }
+            // The tests run in node, whatever builds the page.
+            let mut in_node = Vec::new();
+            for t in c.tests.iter().flatten() {
+                in_node.push(self.file(name, "test", t)?);
+            }
+            if by_vite {
+                let config = c.config.as_ref().map(|f| self.file(name, "config", f));
+                built.extend(css);
+                let read = vite::reads(&root, &package, config.transpose()?.as_deref(), &built)?;
+                packages.extend(read.packages);
+                let (over, _) = read_by_esbuild(&root, &read.files);
+                inputs.extend(read.files);
+                inputs.extend(over);
+            } else {
+                in_node.extend(built);
+                inputs.extend(css);
+            }
+            for entry in in_node {
+                let (files, imported) = closure(&root, [entry]);
                 inputs.extend(files);
                 packages.extend(imported);
             }
-            for css in c.css.iter().flatten() {
-                inputs.insert(self.file(name, "css", css)?);
-            }
-            if bundler.is_some() {
+            if esbuild.is_some() && !by_vite {
                 // What the bundle depends on beyond the modules it reaches:
                 // what stylesheets name, how JSX compiles, and which
                 // versions of packages it takes.
@@ -578,7 +699,7 @@ impl BuildAdapter for Components {
             for package in packages {
                 // Only the workspace's own packages are nodes; a repo
                 // without an npm workspace has none.
-                if npm.package_dir(&package).ok().flatten().is_some() {
+                if own.contains(&package) {
                     deps.push(format!("npm:{package}"));
                 }
             }
@@ -596,7 +717,11 @@ impl BuildAdapter for Components {
                     format!("component {decl}"),
                     GENERATOR.to_string(),
                     node.clone(),
-                    bundler.clone().unwrap_or_else(|| "no bundler".into()),
+                    match &esbuild {
+                        _ if by_vite => vite::version(&root, &package),
+                        Some(esbuild) => esbuild.clone(),
+                        None => "no bundler".into(),
+                    },
                 ],
             });
         }
@@ -608,7 +733,7 @@ impl BuildAdapter for Components {
             .iter()
             .map(|t| {
                 let (name, c) = self.component(t)?;
-                Ok(match self.write_page(&name, &c)? {
+                Ok(match self.write_page(&name, &c, None)? {
                     Ok(()) => item(t, ItemOutcome::Pass, None),
                     Err(why) => item(t, ItemOutcome::Fail, Some(why)),
                 })
@@ -636,6 +761,153 @@ impl BuildAdapter for Components {
             self.test_at(targets, Some(hash))
         })
     }
+}
+
+/// A component's own files.
+struct Parts {
+    module: PathBuf,
+    harness: Harness,
+    wrapper: Option<PathBuf>,
+}
+
+/// What mounts a component.
+enum Harness {
+    /// One Spul has.
+    Spul(Framework),
+    /// A module of the project's.
+    Project(PathBuf),
+}
+
+impl Harness {
+    fn file(&self) -> Option<&Path> {
+        match self {
+            Harness::Project(file) => Some(file),
+            Harness::Spul(_) => None,
+        }
+    }
+}
+
+/// The modules of the harness Spul has for `framework`, by the names they are
+/// imported under: the first is the harness.
+fn harness_sources(framework: Framework) -> ToolResult<Vec<(&'static str, &'static str)>> {
+    const HARNESS: &str = "spul:harness.js";
+    Ok(match framework {
+        Framework::React => vec![(HARNESS, include_str!("harness/react.js"))],
+        Framework::Vue => vec![(HARNESS, include_str!("harness/vue.js"))],
+        Framework::Svelte => vec![
+            (HARNESS, include_str!("harness/svelte.js")),
+            (
+                "spul:harness.svelte",
+                include_str!("harness/harness.svelte"),
+            ),
+        ],
+        Framework::Angular => {
+            return Err(ToolError::NotImplemented("a harness for angular"));
+        }
+    })
+}
+
+/// How the page's own module names the modules it loads.
+struct Specifiers {
+    harness: String,
+    module: String,
+    wrapper: Option<String>,
+}
+
+/// The page's own module, which mounts component `name` when Spul asks.
+fn entry(root: &Path, name: &str, c: &Component, module: &Path, specifiers: &Specifiers) -> String {
+    let quote = |s: &str| serde_json::to_string(s).expect("a string serializes");
+    let import = |s: &String| format!("import({})", quote(s));
+    let mut imports = vec![import(&specifiers.harness), import(&specifiers.module)];
+    imports.extend(specifiers.wrapper.as_ref().map(import));
+    let no_wrapper = quote(&format!(
+        "{} has no default export",
+        c.wrapper.as_deref().unwrap_or_default()
+    ));
+    let wrapped = match specifiers.wrapper {
+        Some(_) => format!(
+            "  if (wrapper.default === undefined) throw new Error({no_wrapper});\n\
+             \x20 await harness.mount(root, component, props, wrapper.default);\n"
+        ),
+        None => "  await harness.mount(root, component, props);\n".to_owned(),
+    };
+    // The modules load lazily, so one that throws as it loads fails
+    // the mount, naming its error, rather than leaving a page with no
+    // way to mount.
+    format!(
+        "// Written by Spul: mounts component {name} when Spul asks.\n\
+         const ready = Promise.all([{imports}]);\n\
+         ready.catch(() => {{}});\n\
+         const root = document.getElementById({root_id});\n\
+         let mounted = false;\n\
+         async function mount(props) {{\n\
+         \x20 let harness, exports, wrapper;\n\
+         \x20 try {{\n\
+         \x20   [harness, exports, wrapper] = await ready;\n\
+         \x20 }} catch (e) {{\n\
+         \x20   throw new Error(`the component's modules did not load: ${{e instanceof Error ? e.message : String(e)}}`);\n\
+         \x20 }}\n\
+         \x20 const component = exports[{export}];\n\
+         \x20 if (component === undefined) throw new Error({no_export});\n\
+         \x20 if (mounted) {{\n\
+         \x20   if (typeof harness.unmount === \"function\") await harness.unmount(root);\n\
+         \x20   else root.replaceChildren();\n\
+         \x20 }}\n\
+         \x20 mounted = true;\n\
+         {wrapped}\
+         }}\n\
+         Object.defineProperty(globalThis, \"__spulMount\", {{ value: mount }});\n",
+        imports = imports.join(", "),
+        root_id = quote(ROOT_ID),
+        export = quote(c.export_name()),
+        no_export = quote(&format!(
+            "{} has no export {}",
+            rel(root, module),
+            c.export_name()
+        )),
+    )
+}
+
+/// Writes the page itself, which loads `links` and then `mount`.
+fn write_html(
+    name: &str,
+    links: &[String],
+    mount: &str,
+    dir: &Path,
+    files: &mut BTreeMap<String, Served>,
+) -> ToolResult<()> {
+    let attr = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+    };
+    let links: String = links
+        .iter()
+        .map(|url| format!("<link rel=\"stylesheet\" href=\"{}\">\n", attr(url)))
+        .collect();
+    let html = format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <title>{title}</title>\n{links}\
+         <script type=\"module\" src=\"{mount}\"></script>\n\
+         </head>\n<body>\n<div id=\"{ROOT_ID}\"></div>\n</body>\n</html>\n",
+        title = attr(name),
+        mount = attr(mount),
+    );
+    write(&dir.join("index.html"), html.as_bytes())?;
+    files.insert(
+        page_url(name),
+        Served {
+            file: PathBuf::from("index.html"),
+            content_type: HTML.into(),
+        },
+    );
+    Ok(())
+}
+
+fn write_manifest(files: BTreeMap<String, Served>, dir: &Path) -> ToolResult<()> {
+    let manifest = serde_json::to_vec_pretty(&Page { files })
+        .map_err(|e| internal(format!("cannot write the page manifest: {e}")))?;
+    write(&dir.join(MANIFEST), &manifest)
 }
 
 /// Compiles the modules the page loads into `out`. Node does it.
@@ -667,7 +939,7 @@ import { SourceTextModule } from "node:vm";
 import { readFileSync, writeFileSync, mkdirSync, statSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-const { root, out, base, module, harness } = JSON.parse(readFileSync(0, "utf8"));
+const { root, out, base, package: home, module, harness, sources, wrapper } = JSON.parse(readFileSync(0, "utf8"));
 const rel = (file) => relative(root, file).split(sep).join("/");
 const fail = (why) => {
   process.stderr.write(why);
@@ -715,11 +987,20 @@ if (esbuild) {
   const real = realpathSync(out);
   const outdir = resolve(real, "__spul", "bundle");
   const assets = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".otf"];
+  // The harness Spul has takes the framework from the component's package.
+  const ours = {
+    name: "spul:harness",
+    setup(build) {
+      build.onResolve({ filter: /^spul:/ }, ({ path }) => ({ path, namespace: "spul" }));
+      build.onLoad({ filter: /./, namespace: "spul" }, ({ path }) => ({ contents: sources[path], loader: "js", resolveDir: home }));
+    },
+  };
   let result;
   try {
     result = await esbuild.build({
       absWorkingDir: cwd,
-      entryPoints: { harness, component: module },
+      entryPoints: { harness: harness ?? "spul:harness.js", component: module, ...(wrapper && { wrapper }) },
+      plugins: [ours],
       bundle: true,
       splitting: true,
       format: "esm",
@@ -756,7 +1037,7 @@ if (esbuild) {
   const files = Object.keys(outputs).map(page).sort();
   // Each entry's stylesheet, the harness's first so the component's
   // rules win where both say something.
-  const css = ["harness", "component"]
+  const css = ["harness", "wrapper", "component"]
     .map((entry) => Object.entries(outputs).find(([o]) => page(o) === `__spul/bundle/${entry}.js`))
     .map((found) => found?.[1].cssBundle)
     .filter(Boolean)
@@ -766,6 +1047,7 @@ if (esbuild) {
 }
 
 const hint = "; add esbuild to the repository's devDependencies, and the harness page bundles it";
+if (!harness) fail(`the harness page has no bundler to build it with${hint}`);
 const seen = new Set();
 const todo = [module, harness];
 while (todo.length > 0) {
@@ -836,15 +1118,22 @@ fn compile(
     root: &Path,
     out: &Path,
     base: &str,
-    module: &Path,
-    harness: &Path,
+    package: &Path,
+    parts: &Parts,
 ) -> ToolResult<Result<Compiled, String>> {
+    let sources = match parts.harness {
+        Harness::Spul(framework) => harness_sources(framework)?.into_iter().collect(),
+        Harness::Project(_) => BTreeMap::new(),
+    };
     let input = serde_json::to_vec(&serde_json::json!({
         "root": root,
         "out": out,
         "base": base,
-        "module": module,
-        "harness": harness,
+        "package": package,
+        "module": parts.module,
+        "harness": parts.harness.file(),
+        "sources": sources,
+        "wrapper": parts.wrapper,
     }))
     .map_err(|e| internal(e.to_string()))?;
     let mut cmd = Command::new("node");
@@ -967,7 +1256,7 @@ fn read_by_esbuild(root: &Path, inputs: &BTreeSet<PathBuf>) -> (BTreeSet<PathBuf
 /// What a stylesheet refers to: each `url(...)`, and each `@import`
 /// (marked `true`), but not data, remote or fragment URLs. Comments are
 /// skipped; queries and fragments are cut off.
-fn css_references(text: &str) -> Vec<(String, bool)> {
+pub(crate) fn css_references(text: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     let mut rest = text;
     let quoted = |s: &str| -> Option<(String, usize)> {
@@ -1019,7 +1308,7 @@ fn css_references(text: &str) -> Vec<(String, bool)> {
 
 /// What a `tsconfig.json` extends: a string, or a list of them. tsconfig
 /// allows comments and trailing commas, so this reads only that one key.
-fn extends(text: &str) -> Vec<String> {
+pub(crate) fn extends(text: &str) -> Vec<String> {
     let Some(at) = text.find("\"extends\"") else {
         return Vec::new();
     };

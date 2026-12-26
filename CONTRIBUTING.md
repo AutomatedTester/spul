@@ -42,18 +42,51 @@ Or let Spul do it, as CI does: build `spul` with cargo (CI builds it with
 SPUL_BIN=$PWD/target/debug/spul ./target/debug/spul ci
 ```
 
-`spul ci` builds every Cargo, npm and Python target, runs every test (an npm
+`spul ci` builds every Cargo, npm, Python and Ruby target, runs every test (an npm
 package is built again before its own), then runs the static checks: `cargo
-fmt --check`, clippy with warnings denied, doctests (nextest skips them), each npm package's `typecheck` script and
+fmt --check`, clippy with warnings denied, doctests (nextest skips them), each npm package's `typecheck` script, a parse of each Ruby project's files and
 `python -m compileall` over each Python project. A Python project is any
 directory whose `pyproject.toml` has a `[project]` table; Spul builds it
 the way Python projects are built, with no `package.json`: a virtual
 environment at `.venv` in the project (`SPUL_PYTHON` picks the interpreter
 that creates it), `pip install -e '.[test]'` (only the requirements, for a
-project with no `[build-system]`), and its tests run with pytest, which is
-installed there when the project does not require it. `spul test`
+project with no `[build-system]`), or `uv sync --locked` for one with a
+`uv.lock` beside its `pyproject.toml` (a member of a uv workspace has none, and
+is installed with pip), and its tests run with pytest, which is
+installed there when the project does not require it. A Django project, with
+`manage.py` beside its `pyproject.toml`, that does not require pytest runs
+`manage.py test` instead, with its own test runner. A Ruby project is any
+directory with a `Gemfile`: `bundle install` builds it (`SPUL_RUBY` picks the
+interpreter), and its Minitest tests and RSpec examples run with its own
+command, such as `bin/rails test:all`, `rake test` or `rspec`. `spul test`
 runs them too, except with `--affected`, or with a `--filter` that names what
 to keep.
+
+A JavaScript project is the repository's root, when it has a `package.json`,
+and any directory below with a `package.json` and a lockfile of its own, but
+not under `fixtures`, `__fixtures__` or `testdata`. It is one package, or the
+packages its workspaces list (`workspaces` in `package.json`, or `packages`
+in `pnpm-workspace.yaml`); the root of a workspace is one of them only when
+it lists `.`. Its scripts run with the package manager that `packageManager`
+names, or else the one whose lockfile it has: `build`, then `test` (or
+`test:unit`), and `typecheck` (or `type-check` or `check-types`). Projects
+below the root that share a name with another are called by their place too, as
+`npm:app@examples/one`.
+`node:test`, Vitest, Jest and Angular's `ng test` report each test by name,
+Vitest and Jest as `<package>::<file> > <suite> > <test>`: Spul has them write
+a report beside what they print, whatever the script calls them through, with
+nothing to set up. Where that would take the place of a reporter with options of
+its own, or of a report the project writes, the package passes or fails as a
+whole, as with any other test script.
+
+A package's hash covers its files, less what tools write there: the
+directories frameworks are known for (`dist`, `.next`, `.nuxt`, `.output`,
+`.angular`, `.svelte-kit`, `coverage` and the like) and the directories a
+`.gitignore` names without a pattern (`/build`, `src/generated/`). Those
+count as what its build writes, so a fixture that serves one waits for the
+build. It also covers the files its imports reach elsewhere in the repository by
+path, or by an alias from `paths` in `tsconfig.json` or `imports` in
+`package.json`. Name anything else it reads as `inputs` in `spul.toml`.
 
 `spul build` skips an npm package that is as its last build from the same
 inputs left it. Those are the inputs in the build graph: a build that also
@@ -61,13 +94,15 @@ reads a file outside its package, or an environment variable, needs it
 declared in `spul.toml`. `spul test --filter <package>` builds it anyway.
 
 `--filter` keeps the targets whose id contains its text: several with commas
-between them, less those of a term that starts with `!`. A filter of only
-such terms, such as `!cargo:`, keeps everything else, the static checks
-included, so `spul ci --filter` can split the work between machines and
-leave nothing out.
+between them, less those of a term that starts with `!`. A target's own
+checks, such as a package's `typecheck`, go with it. A filter of only `!`
+terms, such as `!cargo:`, keeps everything else, and also runs the checks that
+are of no one target (`cargo fmt`, clippy and the doctests), so `spul ci
+--filter` can split the work between machines and leave nothing out. It builds only the targets it keeps and what they depend
+on, by the build graph. A filter that keeps no target is a tool error.
 
 A run is recorded as a timeline under `target/spul/timelines`. With
-`SPUL_TIMINGS=1` it also logs how long each cargo, npm and Python command
+`SPUL_TIMINGS=1` it also logs how long each cargo, npm, Python and Ruby command
 took, as CI does. `SPUL_TIMINGS_FILE=<file>` keeps those times, and those of
 each call a daemon answers with its browser round trips, as lines of JSON
 (`crates/spul-build/src/timing.rs`), and `spul timings <file>` says from them
@@ -93,6 +128,11 @@ browser sessions in real Chrome over WebDriver BiDi, and
 `SPUL_BIN=$PWD/target/debug/spul npm run e2e:spul -w e2e` runs the e2e
 suite through it.
 
+CI runs for a pull request against `trunk`. One on top of another waits its
+turn, since GitHub runs only so many jobs at once: it is tested when it is
+retargeted to `trunk` with `trunk` merged in, or when someone runs CI by hand
+on its branch (`gh workflow run ci.yml --ref <branch>`).
+
 CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
 skills' scenarios, and everything else. `.github/workflows/ci.yml` lists the
@@ -103,6 +143,14 @@ selects a field's text with Command+A on a Mac.
 `.github/workflows/windows.yml` runs `spul ci` on Windows too, split in much
 the same way, in Chrome for every pull request and in Firefox each night. The
 plays with a step cut out run only on Linux.
+`.github/workflows/shops.yml` gives each `examples/shop-<stack>` jobs of its
+own, on Linux in both browsers and on Windows in Chrome, with Windows in
+Firefox each night. It finds the shops by their directories, and keeps to the
+targets with `shop-<stack>` in their names, which every package of a shop needs.
+What a shop needs from the machine, such as Ruby or pnpm, it reads from the
+shop's files (`.github/actions/setup-shop`). A Postgres is running for the
+shop's own tests, with `PGHOST`, `PGUSER` and `PGPASSWORD` saying how to reach
+it.
 
 ### Speed budgets
 
@@ -142,9 +190,11 @@ is neither a pass nor a fail.
 `spul-bench nightly` judges the files that `measure --out` wrote against the
 limits. `spul-bench ci-job` adds how long a CI run's slowest Linux job took.
 
-CI runs both: `compare` on every pull request, with its table in the job's
+CI runs both: `compare` on a pull request, with its table in the job's
 summary, and `nightly` on trunk, which keeps its results in `results.jsonl`
-on the branch `performance-results`. When you add a budget for a time, run
+on the branch `performance-results`. A pull request that touches only what no
+budget runs, such as docs or skills, is not compared: `ci.yml` lists those
+paths. When you add a budget for a time, run
 the "Speed budgets' noise" workflow on your branch to find the margin it can
 bear: it compares a commit with itself 50 times.
 
@@ -290,7 +340,9 @@ The WebdriverIO check also needs `npm ci --prefix crates/spul-browser/tests/wdio
 | `crates/spul-diverge` | First divergence |
 | `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
 | `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |
-| `probe/node`, `probe/python`, `probe/conformance` | Service probes for Node.js and Python, and their shared conformance suite |
+| `examples/shop` | The end-to-end suite of a small shop that is written in every web framework Spul supports, and what each one has to do |
+| `examples/shop-<stack>`, `examples/shop/stacks/<stack>` | That shop in one framework, and what runs the suite on it |
+| `probe/node`, `probe/python`, `probe/ruby`, `probe/conformance` | Service probes for Node.js, Python and Ruby, and their shared conformance suite |
 | `crates/spul-service` | Services: starting them, warm reset, slices and template database clones |
 | `crates/spul-gaps` | Changed code no test checks: corrupting functions in a copy of the repository |
 | `crates/spul-bench`, `budgets.toml` | Speed: the budgets Spul keeps to, and what measures them |

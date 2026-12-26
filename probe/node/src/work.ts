@@ -10,6 +10,8 @@ export interface WorkItem {
   id: string;
   detail?: string;
   periodic?: boolean;
+  /** A job that waits to run, here or in another process of the service. */
+  queued?: boolean;
   trace_id?: string;
 }
 

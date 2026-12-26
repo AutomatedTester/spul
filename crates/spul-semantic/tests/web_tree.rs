@@ -93,6 +93,59 @@ paragraph ""
 "##,
     },
     Fixture {
+        name: "text split only by comments is one text, as React's server writes it",
+        html: r##"<p>Added <!-- -->2<!-- --> × <!-- -->Mug<!-- -->.</p>"##,
+        tree: r##"
+paragraph ""
+  text "Added 2 × Mug."
+"##,
+    },
+    Fixture {
+        name: "an element between two texts keeps them apart",
+        html: r##"<p>Added <b>2</b> mugs<br>to your basket</p>"##,
+        tree: r##"
+paragraph ""
+  text "Added"
+  text "2"
+  text "mugs"
+  text "to your basket"
+"##,
+    },
+    Fixture {
+        name: "lines that a page keeps apart stay apart",
+        html: "<pre>Paid\n<!-- -->Shipped <!-- -->today</pre>",
+        tree: r##"
+text "Paid"
+text "Shipped today"
+"##,
+    },
+    Fixture {
+        name: "a sentence straight under a shadow root is one text",
+        html: r##"<div id="host"></div><script>
+          host.attachShadow({ mode: "open" }).append("Paid\n", "today");
+        </script>"##,
+        tree: r##"
+text "Paid today"
+"##,
+    },
+    Fixture {
+        name: "texts shown in different slots stay apart",
+        html: r##"<div id="host">One<!-- -->Two<!-- -->Three</div><script>
+          const root = host.attachShadow({ mode: "open", slotAssignment: "manual" });
+          root.innerHTML = "<p><slot></slot></p><h2><slot></slot></h2>";
+          const [one, two, three] = [...host.childNodes].filter((n) => n.nodeType === 3);
+          const [p, h2] = root.querySelectorAll("slot");
+          p.assign(one, three);
+          h2.assign(two);
+        </script>"##,
+        tree: r##"
+paragraph ""
+  text "One"
+  text "Three"
+heading "Two"
+"##,
+    },
+    Fixture {
         name: "an anchor without href is just text",
         html: r##"<a href="/a">Home</a><a>Not a link</a>"##,
         tree: r##"
@@ -370,6 +423,68 @@ button "E" [focusable] {press}
 button "Ghost" [hidden focusable] {press}
 button "Deep ghost" [hidden focusable] {press}
 button "Tiny" [hidden focusable] {press}
+"##,
+    },
+    Fixture {
+        name: "text under a link stretched over its card is seen",
+        html: r##"<style>
+          article { position: relative; width: 200px }
+          a::after { content: ""; position: absolute; inset: 0 }
+        </style>
+        <article><h2><a href="/tee">Tee</a></h2><p>12.50</p></article>"##,
+        tree: r##"
+article ""
+  heading "Tee"
+    link "Tee" [focusable] {press}
+  paragraph ""
+    text "12.50"
+"##,
+    },
+    Fixture {
+        name: "only what paints something hides what it covers",
+        html: r##"<style>
+          div { position: relative; width: 200px; height: 20px }
+          div > i { position: absolute; inset: 0 }
+          div > .link { inset: auto 0 0 150px; background: red }
+          .link::after { content: ""; position: absolute; inset: 0 0 0 -150px }
+          .badge::before { content: ""; position: absolute; inset: 0; background: gold }
+        </style>
+        <div><b>clear</b><i></i></div>
+        <div><b>faded</b><i style="background: red; opacity: 0"></i></div>
+        <div><b>dimmed</b><i style="background: rgb(0 0 0 / 50%)"></i></div>
+        <div><b>badged</b><i class="badge"></i></div>
+        <div><b>pictured</b><i style="background-image: linear-gradient(red, blue)"></i></div>
+        <div><b>both</b><i style="background: red"></i><i></i></div>
+        <div><b>shaded</b><i style="box-shadow: inset 0 0 0 50px red"></i></div>
+        <div><b>framed</b><i style="border: 10px solid red"></i></div>
+        <div><b>measured</b><progress aria-hidden="true" style="position: absolute; inset: 0; width: 100%"></progress></div>
+        <div><b>linked</b><i class="link"></i></div>"##,
+        tree: r##"
+text "clear"
+text "faded"
+text "dimmed" [hidden]
+text "badged" [hidden]
+text "pictured" [hidden]
+text "both" [hidden]
+text "shaded" [hidden]
+text "framed" [hidden]
+text "measured" [hidden]
+text "linked"
+"##,
+    },
+    Fixture {
+        name: "what is slotted and what is in the shadow root cover each other",
+        html: r##"<style>x-card { display: block; position: relative; width: 200px; height: 20px }</style>
+        <x-card id="over"><i style="position: absolute; inset: 0; z-index: 1; background: red"></i></x-card>
+        <x-card id="under"><b style="position: absolute; z-index: 1">slotted</b></x-card>
+        <script>
+          const layer = (z, bg) => `<i style="position: absolute; inset: 0; z-index: ${z}; background: ${bg}"></i>`;
+          over.attachShadow({ mode: "open" }).innerHTML = `<b>shadow</b><slot></slot>${layer(2, "none")}`;
+          under.attachShadow({ mode: "open" }).innerHTML = `${layer(0, "white")}<slot></slot>${layer(2, "none")}`;
+        </script>"##,
+        tree: r##"
+text "shadow" [hidden]
+text "slotted"
 "##,
     },
     Fixture {
@@ -831,6 +946,40 @@ async fn a_changed_attribute_sends_a_change_op() {
         _ => None,
     });
     assert_eq!(states, Some(vec!["disabled".to_string()]), "{d:?}");
+    page.close().await;
+}
+
+/// React and Vue keep a text node for each value in a sentence, so that they
+/// can change one without the rest.
+#[tokio::test]
+async fn a_sentence_in_several_text_nodes_is_one_text_that_changes() {
+    let Some(page) = Page::launch().await else {
+        return;
+    };
+    page.load("<p></p>").await;
+    page.eval(r#"document.querySelector("p").append("Added ", "2", " ", "mugs", ".")"#)
+        .await;
+    let (v, root) = within(page.tree.snapshot()).await.unwrap();
+    assert_eq!(
+        outline_children(&root),
+        "paragraph \"\"\n  text \"Added 2 mugs.\""
+    );
+    let text = find(&root, "text", "Added 2 mugs.").unwrap();
+    let paragraph = find(&root, "paragraph", "").unwrap();
+    assert!(
+        text.bounds.width > 50.0 && text.bounds.width <= paragraph.bounds.width,
+        "the box covers the whole sentence: {:?}",
+        text.bounds
+    );
+    let id = text.id.clone();
+    page.eval(r#"document.querySelector("p").childNodes[1].data = "3""#)
+        .await;
+    let d = diffs_after(&page, v).await.remove(0);
+    let name = d.ops.iter().find_map(|o| match o {
+        TreeOp::Change { id: at, fields } if *at == id => fields.name.clone(),
+        _ => None,
+    });
+    assert_eq!(name.as_deref(), Some("Added 3 mugs."), "{d:?}");
     page.close().await;
 }
 
