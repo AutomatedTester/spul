@@ -1358,6 +1358,14 @@ pub(crate) async fn start_bidi_server(options: &LaunchOptions) -> ToolResult<Bid
     }
 }
 
+/// What Spul sets in the profiles of the Firefoxes it starts.
+///
+/// Firefox asks for a page's icon to show it on the tab, at a time of its own
+/// after the page has loaded, so one run would have the request and the next
+/// not. BiDi tells it apart from the page's requests only by its path, and
+/// only when that is `/favicon.ico`. No one sees the tab, so there is no icon.
+const FIREFOX_PREFS: &str = "user_pref(\"browser.chrome.site_icons\", false);\n";
+
 /// Starts headless Firefox in a fresh profile with its BiDi server on a
 /// port it picks, and waits until it says where it is listening.
 async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
@@ -1367,6 +1375,8 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
         .ok_or_else(|| internal("no Firefox: set SPUL_FIREFOX to a Firefox binary"))?;
     let mut profile = Profile::new("spul-firefox-")
         .map_err(|e| internal(format!("cannot make a Firefox profile: {e}")))?;
+    std::fs::write(profile.path().join("user.js"), FIREFOX_PREFS)
+        .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
     let mut process = Command::new(binary)
         .arg("-headless")
         .arg("--no-remote")
