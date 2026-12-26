@@ -1431,19 +1431,6 @@ async fn a_poll_whose_answer_is_held_hides_no_other_work() {
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
-/// It would otherwise run, and pass, without the fault.
-#[tokio::test]
-async fn a_world_whose_fault_answers_a_call_is_refused_until_it_is_built() {
-    let dir = faulty(r#"{ kind = "answer", match = { url = "*", from = "shop" }, status = 503 }"#);
-    for client in ["browser", "none"] {
-        let params = json!({"test": "@acme/shop::orders", "client": client});
-        let refused = call(&daemon(dir.path()), Method::SessionNew, params).await;
-        let error = refused.unwrap_err();
-        assert_eq!(error.data.kind, ErrorKind::NotImplemented, "{error:?}");
-        assert!(error.message.contains("answer"), "{error:?}");
-    }
-}
-
 #[tokio::test]
 async fn a_fault_answers_a_call_in_place_of_the_service() {
     let dir = faulty(

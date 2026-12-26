@@ -319,13 +319,6 @@ pub(crate) fn admit(
         let what = "faults on the requests of a browser with no slice behind its page";
         return Err(ToolError::NotImplemented(what).into());
     }
-    if world
-        .iter()
-        .flat_map(|w| w.faults.iter().flatten())
-        .any(|f| matches!(f, Fault::Answer { .. }))
-    {
-        return Err(ToolError::NotImplemented("[world] faults: answer").into());
-    }
     let granted = |c: Capability| session.capabilities.contains(&c);
     let open = world
         .as_ref()
