@@ -58,6 +58,32 @@ class TestInstall:
         )
         assert out.split("\n") == ["True", "True True", "True True", "True", "True"]
 
+    def test_datetime_and_date_are_still_the_runtime_s_own_types(self):
+        # Libraries subclass them with metaclasses of their own (pydantic.v1
+        # does), look them up by type, and hold ones they imported earlier.
+        out = run(
+            """
+            import datetime
+            before = datetime.datetime, datetime.date
+            install()
+            print((datetime.datetime, datetime.date) == before, type(datetime.datetime.now()) is before[0])
+            print(before[0].now(datetime.timezone.utc).timestamp() * 1000 == START)
+            print(before[0].utcnow().isoformat(), before[1].today() == before[0].fromtimestamp(START / 1000).date())
+
+            class Meta(type):
+                pass
+
+            class Stamp(datetime.datetime, metaclass=Meta):
+                pass
+
+            class Day(datetime.date, metaclass=Meta):
+                pass
+
+            print(type(Stamp.now()) is Stamp, type(Day.today()) is Day, Stamp.now().timestamp() * 1000 == START)
+            """
+        )
+        assert out.split("\n") == ["True True", "True", "2000-01-01T00:00:00 True", "True True True"]
+
     def test_time_struct_functions_read_the_clock(self):
         out = run(
             """

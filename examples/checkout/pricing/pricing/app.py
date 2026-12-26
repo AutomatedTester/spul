@@ -1,15 +1,20 @@
 """The pricing service's HTTP API.
 
     GET  /healthz   200 once the database answers
-    GET  /products  the catalogue, in display order
+    GET  /products  the catalogue, in display order; ?q= keeps the products
+                    with every word of it in their name or description
+    GET  /products/{slug}  one product, or 404 unknown_product
     POST /quote     {lines: [{sku, quantity}], code?} -> the priced quote,
                     or 422 with {error, ...} saying why it was refused;
                     400 bad_json for a body that is not a JSON object
 """
 
+from dataclasses import asdict
+
 from aiohttp import web
 
 from .quote import QuoteError, quote
+from .search import matching
 
 STORE = web.AppKey("store", object)
 
@@ -20,10 +25,16 @@ async def healthz(request):
 
 
 async def products(request):
-    listed = await request.app[STORE].products()
-    return web.json_response(
-        {"products": [{"sku": p.sku, "name": p.name, "unit_cents": p.unit_cents} for p in listed]}
-    )
+    listed = matching(await request.app[STORE].products(), request.query.get("q", ""))
+    return web.json_response({"products": [asdict(p) for p in listed]})
+
+
+async def product(request):
+    slug = request.match_info["slug"]
+    for p in await request.app[STORE].products():
+        if p.slug == slug:
+            return web.json_response({"product": asdict(p)})
+    return web.json_response({"error": "unknown_product", "slug": slug}, status=404)
 
 
 async def quote_handler(request):
@@ -50,5 +61,6 @@ def make_app(store):
     app[STORE] = store
     app.router.add_get("/healthz", healthz)
     app.router.add_get("/products", products)
+    app.router.add_get("/products/{slug}", product)
     app.router.add_post("/quote", quote_handler)
     return app

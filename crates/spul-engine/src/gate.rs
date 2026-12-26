@@ -373,6 +373,13 @@ impl SessionGate {
             .collect()
     }
 
+    /// The first request that reached the network without passing the gate,
+    /// as the tool error it is.
+    pub(crate) fn escaped(&self) -> Option<ToolError> {
+        let first = self.interceptor.escaped().into_iter().next();
+        first.map(ToolError::Internal)
+    }
+
     /// The requests so far that fail the test because its tape did not
     /// record them, each named with how it differs.
     pub(crate) async fn unrecorded(&self) -> Vec<String> {
@@ -432,18 +439,15 @@ pub(crate) fn replayed(
 
 /// The tape of `test`, a `<package>::<title>` name; `None` when the name
 /// names no package. A component's test, `component:<name>::<title>`, has
-/// its tape in the package of the component's module. When replaying in a repository with no npm package
-/// of that name, the test has no tape, so its requests go unanswered;
-/// when recording, the tape has nowhere to go, which is Spul's failure.
+/// its tape in the package of the component's module. When replaying in a
+/// repository with no npm package of that name, the test has no tape, so its
+/// requests go unanswered; when recording, the tape has nowhere to go, which is
+/// Spul's failure.
 fn tape_file(root: &Path, world: &World, test: &str, mode: Mode) -> ToolResult<Option<TapeFile>> {
     let Some((package, _)) = test.split_once("::") else {
         return Ok(None);
     };
     let component = package.strip_prefix(components::PREFIX);
-    let of_npm = component.is_none();
-    if of_npm && mode == Mode::Replay && !root.join("package.json").exists() {
-        return Ok(None);
-    }
     let found = match component {
         Some(name) => Components::new(root).package_dir(name)?,
         None => Npm::new(root).package_dir(package)?,
@@ -454,7 +458,7 @@ fn tape_file(root: &Path, world: &World, test: &str, mode: Mode) -> ToolResult<O
     };
     let Some(dir) = found else {
         return Err(ToolError::Internal(format!(
-            "the test {test:?} names {package:?}, which is no npm workspace package or \
+            "the test {test:?} names {package:?}, which is no npm package or \
              component here, so its tape cannot be found"
         )));
     };
@@ -880,5 +884,28 @@ mod held_input_tests {
             _ = tokio::task::yield_now() => {}
         }
         assert_eq!(calls.log(), ["hold true", "hold false"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_below_the_root_keeps_its_own_tapes() {
+        let t = tempfile::tempdir().unwrap();
+        let world = World::default();
+        let tape = |mode| tape_file(t.path(), &world, "shop::pays", mode);
+        // With no package, and no manifest at the root either.
+        assert!(tape(Mode::Replay).unwrap().is_none());
+        assert!(tape(Mode::Record).is_err());
+        let shop = t.path().join("examples/shop");
+        std::fs::create_dir_all(&shop).unwrap();
+        std::fs::write(shop.join("package.json"), r#"{"name":"shop"}"#).unwrap();
+        std::fs::write(shop.join("pnpm-lock.yaml"), "").unwrap();
+        for mode in [Mode::Replay, Mode::Record] {
+            let file = tape(mode).unwrap().unwrap();
+            assert_eq!(file.name, "examples/shop/tapes/pays.json");
+        }
     }
 }
