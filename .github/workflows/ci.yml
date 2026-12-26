@@ -127,7 +127,9 @@ jobs:
   # `blocks = false`. The nightly run on trunk is speed-nightly.yml.
   speed:
     name: Spul keeps to its speed budgets (${{ matrix.part }})
-    if: github.event_name == 'pull_request'
+    needs: changes
+    # Not knowing what a pull request touches is a reason to measure it.
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.speed != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -170,8 +172,8 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # What a pull request touches, so the two jobs below run only for one that
-  # could change what they prove. Pushes to trunk skip this and run the
+  # What a pull request touches, so the jobs that need this run only for one
+  # that could change what they prove. Pushes to trunk skip this and run the
   # macOS one.
   changes:
     name: What the pull request touches
@@ -184,6 +186,7 @@ jobs:
     outputs:
       act: ${{ steps.act.outputs.touched }}
       skills: ${{ steps.skills.outputs.touched }}
+      speed: ${{ steps.speed.outputs.touched }}
     steps:
       # spul-act, the workspace crates it builds on (cargo tree -p
       # spul-act), the web probe its tests load, the contracts
@@ -220,6 +223,28 @@ jobs:
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')
           pattern='^(skills/|examples/checkout/(skills|harness)/|\.github/workflows/skills-replays\.yml$)'
           if grep -qE "$pattern" <<< "$files"; then
+            echo "touched=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "touched=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The other way round from the two above: this names what no budget
+      # runs, so that anything new is measured. A file that moved counts by its
+      # old name too. The example apps are not in it: Spul works out the build
+      # graph of the whole repository, and each app adds packages to that. The
+      # Ruby probe and the conformance suite are in the graph too, but add next
+      # to nothing. speed-nightly.yml measures trunk whatever changed.
+      - name: Does it touch anything that can change Spul's speed?
+        id: speed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
+          pattern='^((docs|skills|\.agents|\.claude|probe/(ruby|conformance))/|(.*\.md|LICENSE|\.gitignore)$)'
+          if grep -qvE "$pattern" <<< "$files"; then
             echo "touched=true" >> "$GITHUB_OUTPUT"
           else
             echo "touched=false" >> "$GITHUB_OUTPUT"
