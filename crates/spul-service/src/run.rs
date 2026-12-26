@@ -34,8 +34,10 @@ use crate::program::on_windows;
 /// part of what the service did.
 pub const READY_TRACE_ID: &str = "706c756d6220726561647920706f6c6c";
 
-/// How long a service has to become ready.
-pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a service has to become ready. One that exits is reported at
+/// once; this is for one that still runs, on a machine that may be busy: on
+/// GitHub's Windows machines a small service has taken more than 30 s.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a service has to exit after SIGTERM before it is killed.
 pub const STOP_GRACE: Duration = Duration::from_secs(5);
 /// How many of its last output lines a service keeps.
