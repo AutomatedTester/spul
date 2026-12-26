@@ -44,6 +44,10 @@ after leaving out the fields that differ between any two runs:
   page its first `app.open` loaded), without userinfo and in lowercase, reads as `{app}`,
   as tapes store it, so runs that serve the app on different ports
   compare. Only a whole origin is replaced.
+- on the clock stream, how many timers an `advance` event says `fired`:
+  frameworks set timers for themselves, and whether one is set before the
+  clock moves or just after is the machine's doing. What a timer did is
+  among the other events.
 - on the clock stream, a `start` event's `wall` when its `mode` is `real`:
   a real clock starts at whatever the time was. A virtual clock's start is
   pinned, so it is compared in full.
