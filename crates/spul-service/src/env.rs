@@ -1,6 +1,6 @@
 //! The environment Spul gives each service it starts (`spec/services.md`,
 //! "What Spul sets in a service"): the service's own `env`, then `PORT`,
-//! `DATABASE_URL`, a `SPUL_SERVICE_<NAME>_URL` for each other service,
+//! `DATABASE_URL` and the other variables of its database, a `SPUL_SERVICE_<NAME>_URL` for each other service,
 //! and, for a service with a probe, the probe's variables and the
 //! `NODE_OPTIONS` or `PYTHONPATH` that load it. Its workers get the same,
 //! less `PORT`, each with a token of its own.
@@ -54,8 +54,12 @@ pub struct ProbeLoad {
 pub struct Environment {
     /// For each service, the URL that reaches it through the world.
     pub service_urls: BTreeMap<String, String>,
-    /// For each database, its URL.
-    pub database_urls: BTreeMap<String, String>,
+    /// For each database, the variables that carry its URL and those of the
+    /// databases beside it.
+    pub databases: BTreeMap<String, BTreeMap<String, String>>,
+    /// The variables that send the service's requests to other hosts
+    /// through the world.
+    pub outside: BTreeMap<String, String>,
     /// How probes load; `None` loads none.
     pub probe: Option<Probes>,
     /// The values Spul's own process has for `NODE_OPTIONS` and
@@ -104,19 +108,20 @@ impl Environment {
         let service = &planned.service;
         let mut vars: BTreeMap<String, String> = service.env.clone().unwrap_or_default();
         if let Some(db) = &service.database {
-            let url = self.database_urls.get(db).ok_or_else(|| {
+            let urls = self.databases.get(db).ok_or_else(|| {
                 ToolError::Internal(format!(
                     "service {} needs database {db}, which has no URL",
                     planned.name
                 ))
             })?;
-            vars.insert("DATABASE_URL".into(), url.clone());
+            vars.extend(urls.clone());
         }
         for (name, url) in &self.service_urls {
             if name != &planned.name {
                 vars.insert(format!("SPUL_SERVICE_{}_URL", env_name(name)), url.clone());
             }
         }
+        vars.extend(self.outside.clone());
         if let (true, Some(Probes { load, key, session })) = (service.has_probe(), &self.probe) {
             vars.insert("SPUL_PROBE_URL".into(), load.url.clone());
             vars.insert("SPUL_PROBE_TOKEN".into(), key.sign(session, member));

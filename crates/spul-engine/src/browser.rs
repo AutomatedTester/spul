@@ -45,13 +45,13 @@ use spul_protocol::{
     world::World,
 };
 use spul_semantic::{web::WebTree, TreeSource};
-use spul_service::Databases;
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
 
 use crate::{
     components::Built,
     front::Front,
     gate::{self, SessionGate},
+    shared::Shared,
     slice::{self, Prepared},
     trace::Traces,
     verdict::{self, Verdict},
@@ -457,7 +457,7 @@ pub(crate) struct Browsers {
     root: std::path::PathBuf,
     /// See [`spul_build::driver::Driver::led`].
     led: BTreeMap<String, String>,
-    databases: Databases,
+    shared: Shared,
     /// Replay, or record each test's tape.
     tapes: spul_world::gate::Mode,
     live: Mutex<HashMap<String, Arc<Live>>>,
@@ -633,13 +633,13 @@ impl Browsers {
         options: Option<LaunchOptions>,
         root: std::path::PathBuf,
         led: BTreeMap<String, String>,
-        databases: Databases,
+        shared: Shared,
     ) -> Self {
         Browsers {
             options,
             root,
             led,
-            databases,
+            shared,
             tapes: spul_world::gate::Mode::Replay,
             live: Mutex::new(HashMap::new()),
             idle: Mutex::new(Vec::new()),
@@ -860,7 +860,7 @@ impl Browsers {
                 let started_at =
                     (mode == spul_world::gate::Mode::Record).then_some(&*run.started_at);
                 Some(
-                    Prepared::new((&self.root, &self.databases), name, tape, world, started_at)
+                    Prepared::new((&self.root, &self.shared), name, tape, world, started_at)
                         .await?,
                 )
             }

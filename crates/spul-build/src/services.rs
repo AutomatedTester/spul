@@ -9,7 +9,8 @@
 //!   its `dir` that it reads in another way are not seen: name them in
 //!   `[build.targets."service:<name>"]`, as `inputs`.
 //! - `database:<name>` stands for a database as each test finds it: its
-//!   migrations, and its seed module with what that imports.
+//!   migrations, or the command that builds it with that command's inputs,
+//!   and its seed module with what that imports.
 //! - `slice:<name>` stands for the services that run in it. Its hash is
 //!   what a tape's provenance names as the `code` that answered, since an
 //!   answer can depend on each of them.
@@ -313,20 +314,39 @@ fn service_node(repo: &Repo, name: &str, service: &Service) -> ToolResult<Target
 }
 
 fn database_node(repo: &Repo, name: &str, database: &Database) -> ToolResult<Target> {
-    let migrations = match database.built_by() {
-        Some(BuiltBy::Files(dir)) => dir,
-        Some(BuiltBy::Command(_)) => {
-            return Err(ToolError::NotImplemented("a database built by a command"));
+    let mut inputs: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut stamps = vec![format!("engine {:?}", database.engine)];
+    match database.built_by() {
+        Some(BuiltBy::Files(migrations)) => {
+            let what = format!("the migrations of database {name}");
+            let dir = inside(&repo.root, migrations, &what)?;
+            if !dir.is_dir() {
+                return Err(missing(&what, migrations));
+            }
+            inputs.extend(files::walk_code(&dir)?);
+        }
+        Some(BuiltBy::Command(migrate)) => {
+            for named in &migrate.inputs {
+                let what = format!("an input of database {name}");
+                let input = inside(&repo.root, named, &what)?;
+                if input.is_dir() {
+                    inputs.extend(files::walk_code(&input)?);
+                } else if input.is_file() {
+                    inputs.insert(input);
+                } else {
+                    return Err(missing(&what, named));
+                }
+            }
+            let how = serde_json::to_string(migrate).map_err(|e| internal(e.to_string()))?;
+            stamps.push(format!("migrate {how}"));
         }
         None => return Err(internal(format!("spul.toml: {}", unbuilt(name)))),
-    };
-    let what = format!("the migrations of database {name}");
-    let dir = inside(&repo.root, migrations, &what)?;
-    if !dir.is_dir() {
-        return Err(missing(&what, migrations));
     }
-    let mut inputs: BTreeSet<PathBuf> = files::walk_code(&dir)?.into_iter().collect();
-    let mut stamps = vec![format!("engine {:?}", database.engine)];
+    // Only where there are some, so that the hash of a database without any,
+    // which tapes hold, stays as it was.
+    if let Some(also) = &database.also {
+        stamps.push(format!("also {also:?}"));
+    }
     if let Some(seed) = &database.seed {
         let what = format!("the seed module of database {name}");
         let module = inside(&repo.root, setup_module(seed), &what)?;

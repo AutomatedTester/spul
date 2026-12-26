@@ -27,6 +27,7 @@ mod gate;
 mod git;
 mod kept;
 mod promote;
+mod shared;
 mod slice;
 mod snapshots;
 pub mod timed;
@@ -90,8 +91,8 @@ pub struct Wired {
     browsers: browser::Browsers,
     /// The slices of browserless sessions.
     slices: Arc<slice::Slices>,
-    /// The databases of the slices, which `browsers` start too.
-    databases: spul_service::Databases,
+    /// What the slices share, which `browsers` start too.
+    shared: shared::Shared,
     /// The repository: its git history gives each run's commit and the
     /// accepted baseline.
     root: PathBuf,
@@ -191,16 +192,16 @@ impl Wired {
         let root = driver.root().to_path_buf();
         let world = world::Table::new(&root)?;
         let led = driver.led();
-        let databases = spul_service::Databases::default();
+        let shared = shared::Shared::new(&root, led.clone());
         Ok(Wired {
             root: root.clone(),
             driver: Arc::new(driver),
             turn: Arc::new(Mutex::new(())),
             asking: Arc::default(),
             store: Store::open(timelines.into())?,
-            browsers: browser::Browsers::new(None, root.clone(), led.clone(), databases.clone()),
-            slices: Arc::new(slice::Slices::new(root.clone(), led, databases.clone())),
-            databases,
+            browsers: browser::Browsers::new(None, root.clone(), led.clone(), shared.clone()),
+            slices: Arc::new(slice::Slices::new(root.clone(), led, shared.clone())),
+            shared,
             world,
             dep_hash: None,
             pages: Arc::new(components::Pages::new(&root)),
@@ -266,7 +267,7 @@ impl Wired {
     /// none leaves those of an engine still recording alone.
     pub fn recording_tapes(self) -> Wired {
         let mut slices =
-            slice::Slices::new(self.root.clone(), self.driver.led(), self.databases.clone());
+            slice::Slices::new(self.root.clone(), self.driver.led(), self.shared.clone());
         slices.settle_within = self.slices.settle_within;
         Wired {
             browsers: self.browsers.recording_tapes(),
@@ -492,6 +493,8 @@ impl Engine for Wired {
             drop(turn.lock());
             drop(asking.write());
         });
+        // First, so that no session that starts waits for them.
+        self.shared.databases.stop().await;
         self.browsers.shutdown().await;
         self.slices.shutdown().await;
         let _ = tokio::time::timeout(STOP_CEILING, stopping).await;
