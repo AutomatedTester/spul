@@ -976,6 +976,35 @@ test("a frame that is removed while busy no longer keeps the page busy", async (
   assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
 });
 
+test("a frame posts when its next soon timer is due with its reasons, and the top reports the earliest", async () => {
+  const posted: unknown[] = [];
+  const send = frameSender({ postMessage: (d) => void posted.push(d) });
+  send({ type: "busy", reasons: ["fetch GET /a"], soon_due_ms: 120 });
+  send({ type: "idle", version: 1, soon_due_ms: 120 });
+  send({ type: "idle", version: 1 });
+  assert.deepEqual(posted, [
+    { spulFrame: ["fetch GET /a"], soon_due_ms: 120 },
+    { spulFrame: [], soon_due_ms: 120 },
+    { spulFrame: [] },
+  ]);
+
+  const top = installed();
+  const a = { closed: false };
+  const b = { closed: false };
+  top.fire("message", { data: { spulFrame: ["fetch GET /a"], soon_due_ms: 120 }, source: a });
+  top.fire("message", { data: { spulFrame: [], soon_due_ms: 110 }, source: b });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["frame fetch GET /a"], soon_due_ms: 110 });
+  top.fire("message", { data: { spulFrame: [], soon_due_ms: 120 }, source: a });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1, soon_due_ms: 110 });
+  // A frame that is removed takes its timers with it.
+  b.closed = true;
+  top.fire("message", { data: { spulFrame: [] }, source: a });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
 test("a frame's load and navigation end when its iframe element has loaded", async () => {
   // A frame whose own scripts cannot run (sandbox without allow-scripts), or
   // that navigated to a page the probe never reaches, says nothing more.

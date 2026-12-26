@@ -25,15 +25,24 @@ export interface NativeTimers {
  * How the clock probe and the idle probe reach each other, whichever is
  * installed first: the daemon replaces the clock's preload script each
  * time the clock moves, so on a later page it runs after the idle probe's.
- * The clock fills in `virtual`, `reasons` and `native`; the idle probe
- * fills in `changed` and `mark`.
+ * The clock fills in `virtual`, `reasons`, `soonDue`, `carry` and `native`; the
+ * idle probe fills in `changed` and `mark`.
  */
 export interface ClockLink {
   /** Whether a virtual clock runs in this document. */
   virtual: boolean;
   /** The clock's busy reasons: `timer` while a timer due now waits or runs. */
   reasons(): string[];
-  /** Tells the idle probe the clock's reasons may have changed. */
+  /** When the document's next soon timer falls due, if one waits. */
+  soonDue(): number | undefined;
+  /**
+   * For a request sent now. Call what it returns in the task that brings the
+   * answer, before the page hears of it: the timers set there are then in the
+   * chain of the timer that sent the request, if one did. Do not call it
+   * when the page cancels the request: that is no task of its own.
+   */
+  carry(): () => void;
+  /** Tells the idle probe the clock's reasons, or that, may have changed. */
   changed(): void;
   /** Reports a busy with this single reason at once. */
   mark(reason: string): void;
@@ -100,6 +109,8 @@ export function clockLink(win: object): ClockLink {
   return (probeGlobal(win).clock ??= {
     virtual: false,
     reasons: () => [],
+    soonDue: () => undefined,
+    carry: () => () => {},
     changed: () => {},
     mark: () => {},
     settled: () => {},

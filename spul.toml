@@ -113,10 +113,11 @@ env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 [build.targets."cargo:spul-service"]
 env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 
-# Its component tests mount the samples of spul-build's.
+# Its component tests mount the samples of spul-build's, and its Ruby test
+# loads the probe into a service.
 [build.targets."cargo:spul-engine"]
-inputs = ["crates/spul-build/tests/samples"]
-env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+inputs = ["crates/spul-build/tests/samples", "probe/ruby/lib"]
+env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY", "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 
 # The [components] table names the components a test can mount alone in a
 # real browser, with props (spec/components.md). Each is a node of the build

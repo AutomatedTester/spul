@@ -263,6 +263,47 @@ fn a_rails_application_without_its_test_database_gets_one() {
     assert_eq!(ran, [all, "db:create test", all, all]);
 }
 
+/// As Rails answers on Windows, where it cannot tell that the database is not
+/// there, nor make its tables.
+#[cfg(windows)]
+#[test]
+fn a_rails_application_on_windows_gets_its_tables_as_well() {
+    let t = tempfile::tempdir().unwrap();
+    project(t.path(), "shop", "gem \"minitest\"\n");
+    write(t.path(), "shop/config/application.rb", "");
+    let rails = r##"
+require "bundler/setup"
+File.write("ran.txt", "#{ARGV.join(" ")} #{ENV["RAILS_ENV"]}\n", mode: "a")
+case ARGV
+when ["db:create"] then File.write("tmp-database", "")
+when ["db:test:prepare"] then File.write("tmp-tables", "")
+when ["test:all"]
+  closed = "server closed the connection unexpectedly (ActiveRecord::ConnectionNotEstablished)"
+  abort closed unless File.exist?("tmp-database")
+  unless File.exist?("tmp-tables")
+    puts "Migrations are pending. To resolve this issue, run:"
+    exit false
+  end
+  require "minitest/autorun"
+  Dir["test/**/*_test.rb"].each { |f| require File.expand_path(f) }
+end
+"##;
+    write(t.path(), "shop/bin/rails", rails);
+    write(
+        t.path(),
+        "shop/test/cart_test.rb",
+        "class CartTest < Minitest::Test\n  def test_adds = assert_equal(2, 1 + 1)\nend\n",
+    );
+    let items = installed(t.path()).test(&["rb:shop".into()]).unwrap();
+    let expected = [("shop::CartTest#test_adds", ItemOutcome::Pass, "")];
+    assert_eq!(read(&items), expected);
+    let ran = fs::read_to_string(t.path().join("shop/ran.txt")).unwrap();
+    let ran: Vec<&str> = ran.lines().collect();
+    let all = "test:all test";
+    let (create, tables) = ("db:create test", "db:test:prepare test");
+    assert_eq!(ran, [all, create, all, tables, all]);
+}
+
 #[test]
 fn rspec_without_its_test_database_gets_one_too() {
     let t = tempfile::tempdir().unwrap();

@@ -17,7 +17,8 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
   whenever it changes.
 - **Records.** Each request, when received and when answered, and each
   query run through `pg` (`Client` and `Pool`), once answered, with its
-  statement, database, rows and duration. A query is work while it runs.
+  statement, database, rows and duration. A query is work while it runs, and
+  so is opening a connection.
   `pg` is patched when the service loads it, by `require` or by `import`
   (an `import` only from Node.js 22.15, which has `module.registerHooks`).
 - **The trace.** A request's `traceparent` is kept in an
@@ -58,6 +59,11 @@ job("jobs", "order-email", String(id)).queued();
 // In the worker:
 await job("jobs", "order-email", String(id)).run(() => sendEmail(payload));
 ```
+
+A job queued to run later, such as a retry in ten minutes, is
+`queued({ due })`, with a `Date` or a `Date.now()` value: it is work only once
+the session's clock is there, and `clock.advance` stops at that time. A job
+taken off its queue before it ran is `cancelled()`.
 
 `run` gives back what its function does, and throws on what it throws
 (recorded as failed, with the error's message). Without the package it is

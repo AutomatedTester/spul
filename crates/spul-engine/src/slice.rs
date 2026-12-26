@@ -37,7 +37,7 @@ use spul_protocol::{
         HttpSendResult, Outcome, ProbeAccess, ProbeClockState, ServiceWork, SessionClient,
         WorkKind,
     },
-    services::{unbuilt, BuiltBy, ServicesConfig},
+    services::ServicesConfig,
     timeline::{
         trace_context, AdvanceReason, AnsweredBy, ClockBody, ClockMode, HttpSentBody,
         HttpSentEvent, NetworkBody, NetworkPhase, Origin, RunOutcome, SpulSource, Stream,
@@ -52,7 +52,7 @@ use spul_service::{
     plan::{plan, Member, Planned},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
-    Databases, Postgres,
+    Databases, Postgres, Recipe,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
@@ -1795,7 +1795,6 @@ impl Slices {
         }
         // It starts no more services, and finishes its run.
         drop(self.checking.lock().await);
-        self.databases.forget();
     }
 
     pub(crate) async fn http_send(
@@ -1971,6 +1970,8 @@ pub(crate) struct Prepared {
     /// The tape to record, and the hash of the code it is recorded from.
     recording: Option<(gate::Recording, String)>,
     load: ProbeLoad,
+    /// How the databases on `postgres` were built, by name.
+    recipes: BTreeMap<String, Recipe>,
     postgres: Option<Postgres>,
 }
 
@@ -2046,7 +2047,11 @@ impl Prepared {
         recording: Option<(gate::Recording, String)>,
     ) -> EngineResult<Prepared> {
         let load = probes(root, &planned)?;
-        let postgres = postgres(root, databases, &config, &planned).await?;
+        let recipes = recipes(root, &config, &planned)?;
+        let postgres = match recipes.is_empty() {
+            true => None,
+            false => Some(databases.serve(&recipes).await?),
+        };
         Ok(Prepared {
             root: root.to_path_buf(),
             world: world.clone(),
@@ -2057,6 +2062,7 @@ impl Prepared {
             reliance,
             recording,
             load,
+            recipes,
             postgres,
         })
     }
@@ -2074,6 +2080,7 @@ impl Prepared {
             reliance,
             recording,
             load,
+            recipes,
             postgres,
         } = self;
         let (recording, code) = recording.unzip();
@@ -2197,13 +2204,14 @@ impl Prepared {
         .await?;
 
         let environment = Environment {
-            database_urls: match &postgres {
-                Some(postgres) => names(&planned)
-                    .map(|db| (db.clone(), postgres.url(db)))
+            databases: match &postgres {
+                Some(postgres) => recipes
+                    .iter()
+                    .map(|(name, recipe)| (name.clone(), recipe.urls(name, postgres)))
                     .collect(),
                 None => BTreeMap::new(),
             },
-            inherited: ["NODE_OPTIONS", "PYTHONPATH"]
+            inherited: spul_service::INHERITED
                 .iter()
                 .filter_map(|name| {
                     let led = led.get(*name).cloned();
@@ -2421,41 +2429,23 @@ fn names(planned: &[Planned]) -> impl Iterator<Item = &String> {
     names.into_iter()
 }
 
-/// Starts Postgres with the slice's databases, if it uses any.
-async fn postgres(
+/// How each of them is built.
+fn recipes(
     root: &Path,
-    databases: &Databases,
-    config: &spul_protocol::services::ServicesConfig,
+    config: &ServicesConfig,
     planned: &[Planned],
-) -> ToolResult<Option<Postgres>> {
-    if names(planned).next().is_none() {
-        return Ok(None);
-    }
+) -> ToolResult<BTreeMap<String, Recipe>> {
     // `plan` has checked that each is declared.
-    let mut declared = BTreeMap::new();
-    for name in names(planned) {
-        let Some(database) = config.databases.as_ref().and_then(|d| d.get(name)) else {
-            continue;
-        };
-        if database.also.is_some() {
-            return Err(ToolError::NotImplemented(
-                "a database with others beside it",
-            ));
-        }
-        match database.built_by() {
-            Some(BuiltBy::Files(dir)) => declared.insert(name.clone(), root.join(dir)),
-            Some(BuiltBy::Command(_)) => {
-                return Err(ToolError::NotImplemented("a database built by a command"));
-            }
-            None => return Err(internal(unbuilt(name))),
-        };
-    }
-    databases.serve(&declared).await.map(Some)
+    let declared = names(planned)
+        .filter_map(|name| Some((name, config.databases.as_ref().and_then(|d| d.get(name))?)));
+    declared
+        .map(|(name, database)| Ok((name.clone(), Recipe::new(name, database, root)?)))
+        .collect()
 }
 
-/// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE` and
-/// `SPUL_PROBE_PYTHON` give, then the repository's own copy, then the
-/// source tree this Spul was built from. One that is needed and not there
+/// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE`,
+/// `SPUL_PROBE_PYTHON` and `SPUL_PROBE_RUBY` give, then the repository's own
+/// copy, then the source tree this Spul was built from. One that is needed and not there
 /// is a tool error that says so.
 fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
     use spul_protocol::services::Runtime;
@@ -2494,6 +2484,12 @@ fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
             "SPUL_PROBE_PYTHON",
             &["probe/python/src"],
             "Python probe (the directory that holds spul_probe)",
+        )?,
+        ruby: find(
+            Runtime::Ruby,
+            "SPUL_PROBE_RUBY",
+            &["probe/ruby/lib"],
+            "Ruby probe (the directory that holds spul_probe.rb)",
         )?,
     })
 }
