@@ -124,6 +124,12 @@ turn, since GitHub runs only so many jobs at once: it is tested when it is
 retargeted to `trunk` with `trunk` merged in, or when someone runs CI by hand
 on its branch (`gh workflow run ci.yml --ref <branch>`).
 
+A pull request that changes only files in `spec/` skips nearly all of it. If
+it changes a schema or an example, one job runs the tests that read them; if
+it changes only the Markdown, no tests run. Types that go with a schema change
+are outside `spec/`, so a pull request that has them runs everything, and so
+does every push to `trunk`.
+
 CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
 skills' scenarios, and everything else. `.github/workflows/ci.yml` lists the
