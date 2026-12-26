@@ -181,7 +181,7 @@
       "additionalProperties": false
     },
     "Seed": {
-      "description": "The seed for Math.random and crypto.getRandomValues. Defaults to 0. Every run records the seed it used.",
+      "description": "The seed for the page's Math.random and crypto.getRandomValues, and for what the services draw at random. Defaults to 0. Every run records the seed it used.",
       "type": "integer",
       "minimum": 0,
       "maximum": 4294967295

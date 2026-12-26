@@ -79,6 +79,15 @@ nothing to set up. Where that would take the place of a reporter with options of
 its own, or of a report the project writes, the package passes or fails as a
 whole, as with any other test script.
 
+A package's hash covers its files, less what tools write there: the
+directories frameworks are known for (`dist`, `.next`, `.nuxt`, `.output`,
+`.angular`, `.svelte-kit`, `coverage` and the like) and the directories a
+`.gitignore` names without a pattern (`/build`, `src/generated/`). Those
+count as what its build writes, so a fixture that serves one waits for the
+build. It also covers the files its imports reach elsewhere in the repository by
+path, or by an alias from `paths` in `tsconfig.json` or `imports` in
+`package.json`. Name anything else it reads as `inputs` in `spul.toml`.
+
 `spul build` skips an npm package that is as its last build from the same
 inputs left it. Those are the inputs in the build graph: a build that also
 reads a file outside its package, or an environment variable, needs it
@@ -181,9 +190,11 @@ is neither a pass nor a fail.
 `spul-bench nightly` judges the files that `measure --out` wrote against the
 limits. `spul-bench ci-job` adds how long a CI run's slowest Linux job took.
 
-CI runs both: `compare` on every pull request, with its table in the job's
+CI runs both: `compare` on a pull request, with its table in the job's
 summary, and `nightly` on trunk, which keeps its results in `results.jsonl`
-on the branch `performance-results`. When you add a budget for a time, run
+on the branch `performance-results`. A pull request that touches only what no
+budget runs, such as docs or skills, is not compared: `ci.yml` lists those
+paths. When you add a budget for a time, run
 the "Speed budgets' noise" workflow on your branch to find the margin it can
 bear: it compares a commit with itself 50 times.
 

@@ -29,7 +29,7 @@ field has a default that controls its part of the world:
 | `clock.mode` | `virtual` | Time moves only on `clock.advance`, and a little as an action settles. |
 | `clock.soon_ms` | `300` | How soon a timer the page sets must fall due for an action to run it before it settles ([`probe.md`](probe.md), "Due soon"). `0` turns it off; at most `1000`. |
 | `clock.start` | `2000-01-01T00:00:00Z` | The virtual clock's first wall time. |
-| `seed` | `0` | The seed for `Math.random` and `crypto.getRandomValues`. |
+| `seed` | `0` | The seed for the page's `Math.random` and `crypto.getRandomValues`, and for what the services draw at random ([`probe.md`](probe.md)). |
 | `device` | the browser's | Locale, time zone and viewport. |
 | `snapshots` | none | Named snapshots and the setup functions that build them. |
 | `snapshot` | none | The snapshot each test starts from. |

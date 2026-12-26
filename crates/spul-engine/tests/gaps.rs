@@ -21,6 +21,9 @@ use spul_protocol::{
 };
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
 
+#[cfg(unix)]
+mod common;
+
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .args(args)
@@ -1149,10 +1152,7 @@ async fn services_behind_a_promoted_test_run_in_the_copy_and_go_with_a_test_that
         r#"{"name": "shop", "type": "module", "scripts": {"test": "node --test"}}"#,
     );
     write(".gitignore", "/target\n/calls\n");
-    let port = {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        free.local_addr().unwrap().port()
-    };
+    let port = common::free_port();
     write(
         "spul.toml",
         &format!(

@@ -52,7 +52,7 @@ use spul_service::{
     plan::{plan, Member, Planned},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
-    Databases, Postgres, Recipe,
+    DatabaseClock, Databases, Postgres, Recipe,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
@@ -521,6 +521,8 @@ pub(crate) struct Live {
     /// What each service with a probe runs, every one of which loads it.
     probes: BTreeSet<Member>,
     postgres: Option<Postgres>,
+    /// What sets the time its databases read, unless time is real.
+    database_clock: tokio::sync::Mutex<Option<DatabaseClock>>,
     /// `None` when time is real.
     clock: Option<Arc<Position>>,
     seed: u32,
@@ -867,6 +869,10 @@ impl Live {
     /// due or before it, and lets the slice settle there. Gives how many
     /// timers ran.
     pub(crate) async fn step_to(&self, stop: f64) -> EngineResult<u64> {
+        // First of all, so that a timer that runs finds its database there.
+        if let Some(databases) = self.database_clock.lock().await.as_mut() {
+            databases.set(stop).await?;
+        }
         // Before the probes: what their timers do happens at `stop`.
         if let Some(clock) = &self.clock {
             clock.set(stop);
@@ -884,6 +890,15 @@ impl Live {
             self.settle_for(Next::Due(stop)).await?;
         }
         Ok(fired)
+    }
+
+    /// Lets go of the services' databases once the clock has moved, so that
+    /// an app may drop or copy one.
+    pub(crate) fn clock_rests(&self) {
+        // One that is being set is in use, and rests after that.
+        if let Ok(mut databases) = self.database_clock.try_lock() {
+            databases.iter_mut().for_each(DatabaseClock::rest);
+        }
     }
 
     /// How many timers wait for the clock, and when the next is due.
@@ -959,6 +974,7 @@ impl Live {
                 break;
             }
         }
+        self.clock_rests();
         // The clock moved, whether or not the slice then settled.
         let (from, to) = (clock.t(from_ms), clock.t(clock.now()));
         let body = ClockBody::Advance {
@@ -2203,6 +2219,16 @@ impl Prepared {
         )
         .await?;
 
+        // Before the services start, which may write to them as they do.
+        let database_clock = match (&postgres, &clock) {
+            (Some(postgres), Some(clock)) => {
+                let mut databases = postgres.clock(&recipes);
+                databases.set(clock.now()).await?;
+                databases.rest();
+                Some(databases)
+            }
+            _ => None,
+        };
         let environment = Environment {
             databases: match &postgres {
                 Some(postgres) => recipes
@@ -2211,7 +2237,7 @@ impl Prepared {
                     .collect(),
                 None => BTreeMap::new(),
             },
-            inherited: ["NODE_OPTIONS", "PYTHONPATH"]
+            inherited: spul_service::INHERITED
                 .iter()
                 .filter_map(|name| {
                     let led = led.get(*name).cloned();
@@ -2271,6 +2297,7 @@ impl Prepared {
             probed,
             probes,
             postgres,
+            database_clock: tokio::sync::Mutex::new(database_clock),
             clock,
             seed,
             started,
@@ -2443,9 +2470,9 @@ fn recipes(
         .collect()
 }
 
-/// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE` and
-/// `SPUL_PROBE_PYTHON` give, then the repository's own copy, then the
-/// source tree this Spul was built from. One that is needed and not there
+/// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE`,
+/// `SPUL_PROBE_PYTHON` and `SPUL_PROBE_RUBY` give, then the repository's own
+/// copy, then the source tree this Spul was built from. One that is needed and not there
 /// is a tool error that says so.
 fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
     use spul_protocol::services::Runtime;
@@ -2484,6 +2511,12 @@ fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
             "SPUL_PROBE_PYTHON",
             &["probe/python/src"],
             "Python probe (the directory that holds spul_probe)",
+        )?,
+        ruby: find(
+            Runtime::Ruby,
+            "SPUL_PROBE_RUBY",
+            &["probe/ruby/lib"],
+            "Ruby probe (the directory that holds spul_probe.rb)",
         )?,
     })
 }
