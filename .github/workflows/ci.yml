@@ -130,8 +130,11 @@ jobs:
           if-no-files-found: ignore
 
   # All that a pull request with nothing but spec/ in it runs: the tests that
-  # read the schemas and examples, less the crates that start a browser or
-  # take longest. A new crate is tested here unless it is left out by name.
+  # read the schemas and examples. It leaves out the crates whose tests take
+  # longest, which read neither, and the suites that drive a whole app. The
+  # daemon checks requests against the schemas, so those can still notice a
+  # change; they run once it is on trunk. A new crate is tested here unless it
+  # is left out by name.
   spec:
     name: The spec's schemas and examples
     needs: changes
@@ -148,6 +151,9 @@ jobs:
         run: ./target/release/spul ci --filter "$FILTER"
         env:
           FILTER: "cargo:,!cargo:spul-engine,!cargo:spul-act,!cargo:spul-browser,!cargo:spul-build,!cargo:spul-gaps,!cargo:spul-bench,npm:@spul/client,npm:@spul/liveview,npm:@spul/probe-conformance"
+      # The rest of the e2e suite drives the live view in a browser.
+      - name: The e2e suite's simulated daemon answers as the schemas say
+        run: node --test e2e/test/sim.test.ts
       - name: Keep what each command printed
         if: always()
         uses: actions/upload-artifact@v4
