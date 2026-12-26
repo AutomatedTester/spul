@@ -241,11 +241,12 @@ async fn a_changed_shape_or_a_dead_source_is_drift() {
         )
     );
     assert_eq!(changes[2].0, 2);
-    assert!(
-        matches!(changes[2].1.as_slice(), [Change::Unreachable(_)]),
-        "{:?}",
-        changes[2]
-    );
+    // In the browser's words: a page is only told "Failed to fetch".
+    let why = match changes[2].1.as_slice() {
+        [Change::Unreachable(why)] => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(why.contains("CONNECTION_REFUSED"), "{why}");
 }
 
 #[tokio::test]

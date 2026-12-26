@@ -7,11 +7,15 @@ mod support;
 use std::time::Duration;
 
 use serde_json::json;
+#[cfg(unix)]
+use spul_browser::browser::{Browser, BrowserKind};
 use spul_browser::BrowserSession;
 use spul_protocol::{
     protocol::{LogLevel, ProbeMessage},
     tool::ToolError,
 };
+#[cfg(unix)]
+use support::options;
 use support::{launch, serve, within};
 use tokio::net::TcpListener;
 
@@ -30,6 +34,23 @@ async fn navigate_loads_the_page_in_the_sessions_context() {
     .unwrap();
     assert_eq!(tree["contexts"][0]["url"], url.as_str());
     within(browser.close()).await.unwrap();
+}
+
+/// As one that lacks a library does. On Windows this takes a minute.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chrome_that_ends_as_it_starts_is_said_to_at_once() {
+    let Some(mut options) = options() else {
+        return;
+    };
+    if options.browser != BrowserKind::Chrome {
+        return;
+    }
+    options.binary = Some("/usr/bin/false".into());
+    let started = std::time::Instant::now();
+    let err = within(Browser::launch(&options)).await.unwrap_err();
+    assert!(err.to_string().contains("exited"), "{err}");
+    assert!(started.elapsed() < Duration::from_secs(20), "{err}");
 }
 
 #[tokio::test]
