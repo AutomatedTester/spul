@@ -2,16 +2,9 @@
 //! tests"): the daemon's methods over a slice of real services, in the
 //! world, with the Python probe in those that carry one.
 
-use std::{
-    net::TcpListener,
-    path::Path,
-    sync::{
-        atomic::{AtomicU16, Ordering},
-        Mutex,
-    },
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
+use common::free_port;
 use serde_json::{json, Value};
 use spul_browser::browser::LaunchOptions;
 use spul_build::driver::Driver;
@@ -26,6 +19,8 @@ use spul_protocol::{
     validate::{errors, Schema},
 };
 use spul_timeline::{Query, Store, TimelineReader};
+
+mod common;
 
 /// A service of the standard library alone. The shop asks pricing for each
 /// quote; pricing's `/slow` answers a second later on its own clock.
@@ -80,6 +75,7 @@ const picture = () => {
   document.body.append(Object.assign(new Image(), { src: '/slow', alt: '' }));
   document.body.style.background = 'url(/slow?background)';
 };
+const embed = () => document.body.append(Object.assign(document.createElement('iframe'), { src: '/slow' }));
 const listen = async () => {
   await fetch('/news');
   await fetch('/work');
@@ -95,7 +91,7 @@ const both = () => { order(); fetch('/remind'); };
 <button onclick="fetch('/ask')">Ask</button> <button onclick="work()">Work</button>
 <button onclick="fetch('/minute')">Minute</button>
 <button onclick="setInterval(() => {}, 16)">Tick</button>
-<button onclick="picture()">Picture</button> <button onclick="listen()">Listen</button>
+<button onclick="picture()">Picture</button> <button onclick="embed()">Embed</button> <button onclick="listen()">Listen</button>
 <button onclick="fetch('/away')">Away</button> <button onclick="hang()">Hang</button>"""
 
 NEXT = PAGE.split(b"</script>")[0] + b"""</script><body><script>
@@ -296,26 +292,6 @@ if "SAYS_GOODBYE" in os.environ:
 
 http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 "#;
-
-/// A port nothing listens on, from below the range the system hands out,
-/// so no other test's connection takes it before the service does. Nor does
-/// another test, each of which may be a process of its own: this one holds
-/// the port 20,000 above it for as long as it runs.
-fn free_port() -> u16 {
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    static HELD: Mutex<Vec<TcpListener>> = Mutex::new(Vec::new());
-    let base = (std::process::id() % 1000) as u16 * 20;
-    loop {
-        let port = 10_000 + (base + NEXT.fetch_add(1, Ordering::Relaxed)) % 20_000;
-        let Ok(held) = TcpListener::bind(("127.0.0.1", port + 20_000)) else {
-            continue;
-        };
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            HELD.lock().unwrap().push(held);
-            return port;
-        }
-    }
-}
 
 /// A repository with a shop and a pricing service, whose `[world]` table
 /// goes on with `world`. Pricing's table goes on with `pricing`.
@@ -1605,6 +1581,19 @@ async fn a_poll_whose_answer_is_held_hides_no_other_work() {
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
+/// It would otherwise run, and pass, without the fault.
+#[tokio::test]
+async fn a_world_whose_fault_answers_a_call_is_refused_until_it_is_built() {
+    let dir = faulty(r#"{ kind = "answer", match = { url = "*", from = "shop" }, status = 503 }"#);
+    for client in ["browser", "none"] {
+        let params = json!({"test": "@acme/shop::orders", "client": client});
+        let refused = call(&daemon(dir.path()), Method::SessionNew, params).await;
+        let error = refused.unwrap_err();
+        assert_eq!(error.data.kind, ErrorKind::NotImplemented, "{error:?}");
+        assert!(error.message.contains("answer"), "{error:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_browser_session_whose_world_could_break_its_requests_is_refused() {
     let dir = faulty(r#"{ kind = "drop", match = { url = "*" } }"#);
@@ -2491,6 +2480,7 @@ async fn whatever_waits_for_an_answer_can_wait_for_the_clock() {
     };
     // An image, beside a background the page does not wait for.
     api.tap("Picture").await;
+    api.tap("Embed").await;
     // The page knows a redirect by where it began.
     api.tap("Away").await;
     api.tap("Order").await;
