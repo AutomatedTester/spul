@@ -6,6 +6,7 @@
 //! a session denied a capability exits 3 too, spec/agents.md).
 
 mod client;
+mod frameworks;
 mod gaps;
 mod init;
 mod mcp;
@@ -192,6 +193,10 @@ enum Command {
         /// would.
         #[arg(long)]
         check: bool,
+        /// Add the tables that run the web apps found here to spul.toml,
+        /// which is made if there is none. Without it they are printed.
+        #[arg(long)]
+        config: bool,
     },
     /// Serve MCP on stdin and stdout: one tool per protocol method, each
     /// call forwarded to the daemon (spec/agents.md). For agents. The
@@ -692,7 +697,11 @@ async fn main() -> ExitCode {
         Command::Tapes {
             action: TapesCommand::Check { paths },
         } => tapes::check(&here_root(), paths).await,
-        Command::Init { agents, check } => init::init(&here_root(), agents, check),
+        Command::Init {
+            agents,
+            check,
+            config,
+        } => init::init(&here_root(), agents, check, config),
         Command::Mcp { daemon, limits } => {
             let (url, ours) = match daemon.daemon {
                 Some(url) => {

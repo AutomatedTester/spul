@@ -93,6 +93,23 @@ misspelt on the command, the tests would use that address without a word. A
 `.env` file is such a fallback too, so name only services there that broken
 code may reach.
 
+## Setting up an app in a web framework
+
+`spul init` looks for the web apps in your repository and prints what each one
+needs in `spul.toml`: how its server and workers start, its Postgres database
+and the command that migrates it, or the directory its build is served from. It
+knows Next.js, Nuxt, React, Vue and Svelte with Vite, Angular, NestJS, Express,
+Django, FastAPI, Flask and Rails.
+
+```sh
+spul init --config
+```
+
+adds that to `spul.toml`, at its end, and makes the file if there is none.
+Read the comments in it: they name what your files do not settle, such as a
+variable the app cannot start without. An app that `spul.toml` names already is
+left alone, so run it again when you add one.
+
 ## Agents that work on your project
 
 `spul init` writes what a coding agent needs to use Spul well: skills in
