@@ -15,6 +15,7 @@
 //! [`Unimplemented`] remains for callers that want an adapter that answers
 //! every call with a tool error.
 
+mod aliases;
 mod built;
 pub mod cargo;
 mod commands;
@@ -26,6 +27,7 @@ pub mod impact;
 pub mod junit;
 mod lead;
 pub mod npm;
+mod output;
 mod projects;
 pub mod python;
 pub mod rerun;
