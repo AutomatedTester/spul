@@ -19,8 +19,8 @@ a `Gemfile.lock` that names another.
   process forked after it connected (a Puma worker, say) connects on its own.
 - **Work.** Each request Puma is serving, each `Net::HTTP` call not yet
   answered, each query while it runs and each connection to Postgres while
-  it opens, each job the application reports, and each piece of declared
-  work, sent as `work` whenever it changes.
+  it opens, each job on a queue and each that runs, and each piece of
+  declared work, sent as `work` whenever it changes.
 - **Records.** Each request, when received and when answered. A stream of
   events (`text/event-stream`) is answered, and no longer work, once it
   begins. A connection the application takes over (Rack's `hijack`, as Action
@@ -80,7 +80,25 @@ SpulProbe.job("mail", "send-receipt", order.id).queued # once it is queued
 SpulProbe.job("mail", "send-receipt", id).run { deliver(id) }
 ```
 
-Not yet: Active Job, pg's `send_query`, `copy_data` and pipelines, servers other than Puma, and clients that do
+Active Job's jobs need none of this. Each is recorded, whichever queue it is
+on, once the queue has it, and when it starts and ends. On a queue that is a
+table (Solid Queue, GoodJob, Delayed Job, Que) that is once the transaction
+it was queued in is committed. So are the jobs Solid Queue queues itself: its
+recurring tasks, and what a batch ends with. It carries its trace along with its arguments, so
+it runs in that trace in another process too. A job queued for later is work
+once the clock gets to its time. One that `retry_on` or `discard_on` handled,
+or that goes on later from the step that failed, is recorded as failed, with
+its error. What Solid Queue and other queues
+look up for themselves, over and over on real time, is not recorded.
+
+Three things to know with Solid Queue: after a jump of the clock, its
+dispatcher finds a job that is due at its next look (every second unless
+configured otherwise). Its recurring tasks run on real time. And a worker
+says it is alive once a real minute, so for up to a minute after a jump of
+more than five minutes its supervisor could take it for dead, if the
+supervisor happens to check (every five real minutes) just then.
+
+Not yet: jobs that Sidekiq and other queues run without Active Job, pg's `send_query`, `copy_data` and pipelines, servers other than Puma, and clients that do
 not use `Net::HTTP` (`http`, HTTPX, Excon, Typhoeus).
 
 Its tests need the gems in the `Gemfile`; the probe itself needs none:

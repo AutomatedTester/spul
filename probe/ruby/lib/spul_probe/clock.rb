@@ -22,6 +22,11 @@ module SpulProbe
     # How long a woken thread may keep running before that is an error.
     RUNNING_S = 10.0
 
+    # Something to do once the clock gets there. It waits among the sleepers.
+    Alarm = Struct.new(:due, :order, :ring) do
+      def thread = nil
+    end
+
     class Sleeper
       attr_reader :due, :order, :thread, :wake
       attr_accessor :state, :roused
@@ -37,7 +42,6 @@ module SpulProbe
 
       def waiting? = state == :asleep && !roused
 
-      def before?(other) = ([due, order] <=> [other.due, other.order]).negative?
     end
 
     def self.real_monotonic = REAL_CLOCK.bind_call(Process, Process::CLOCK_MONOTONIC)
@@ -117,6 +121,13 @@ module SpulProbe
       Thread.new { rouse(thread) }
     end
 
+    # Runs the block when the clock gets to `due`, on the thread that moves
+    # it. Released, the clock runs it no more.
+    def at(due, &ring)
+      @lock.synchronize { @sleepers << Alarm.new(due, @order += 1, ring) }
+      @changed.call
+    end
+
     # Moves the clock to `to`, waking every sleeper due by then.
     def advance(to)
       raise ArgumentError, "clock.advance needs a finite to_ms" unless to.is_a?(Numeric) && to.to_f.finite?
@@ -125,8 +136,12 @@ module SpulProbe
       @lock.synchronize { check(to) }
       while (sleeper = @lock.synchronize { wake_next(to) })
         fired += 1
-        @changed.call
-        @lock.synchronize { let_run(sleeper) }
+        if sleeper.is_a?(Alarm)
+          sleeper.ring.call
+        else
+          @changed.call
+          @lock.synchronize { let_run(sleeper) }
+        end
       end
       @lock.synchronize { @now = to unless released? }
       @changed.call
@@ -146,6 +161,7 @@ module SpulProbe
         return if released?
 
         @released_at = Clock.real_monotonic
+        @sleepers.reject! { |sleeper| sleeper.is_a?(Alarm) }
         @sleepers.each { |sleeper| sleeper.wake.signal }
       end
       @changed.call
@@ -167,7 +183,7 @@ module SpulProbe
 
     private
 
-    def earliest = @sleepers.reduce { |a, b| b.before?(a) ? b : a }
+    def earliest = @sleepers.min_by { |sleeper| [sleeper.due, sleeper.order] }
 
     def begin_sleep(sleeper)
       @sleepers << sleeper
@@ -191,6 +207,8 @@ module SpulProbe
 
       @sleepers.delete(sleeper)
       @now = sleeper.due if sleeper.due > @now
+      return sleeper if sleeper.is_a?(Alarm)
+
       sleeper.state = :due
       @running = sleeper.thread
       @progress = 0

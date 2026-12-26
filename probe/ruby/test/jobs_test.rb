@@ -25,13 +25,25 @@ class JobsTest < Minitest::Test
   def test_a_worker_may_claim_a_job_before_it_is_said_to_be_queued
     script = <<~RUBY
       job = SpulProbe.job("mail", "receipt", 7)
-      job.run { job.queued }
+      job.run { Thread.new { job.queued }.join }
       SpulProbe.declare("end").call
     RUBY
     FakeDaemon.run(script) do |_daemon, peer|
       ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
       assert_equal 1, ended["items"].size, "it does not wait"
       assert_equal [%w[started 7], %w[queued 7], %w[finished 7]], phases(peer)
+    end
+  end
+
+  def test_a_job_that_queues_itself_again_waits_again
+    script = <<~RUBY
+      job = SpulProbe.job("mail", "receipt", 7)
+      job.run { job.queued }
+      SpulProbe.declare("end").call
+    RUBY
+    FakeDaemon.run(script) do |_daemon, peer|
+      ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal [["mail 7", true], ["end", nil]], ended["items"].map { |i| i.values_at("id", "queued") }
     end
   end
 

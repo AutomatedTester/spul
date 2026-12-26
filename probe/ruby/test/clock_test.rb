@@ -68,6 +68,17 @@ class ClockTest < Minitest::Test
     assert_equal [1000], seen
   end
 
+  def test_an_alarm_rings_in_its_turn
+    asleep { @clock.sleep(2); @seen << [:sleeper, @clock.now - START] }
+    @clock.at(START + 1000) { @seen << [:alarm, @clock.now - START] }
+    @clock.at(START + 3000) { @seen << [:late, @clock.now - START] }
+    assert_equal START + 1000, @clock.next_due
+    assert_equal({ now_ms: START + 2500, fired: 2, pending: 1, next_due_ms: START + 3000 }, @clock.advance(START + 2500))
+    assert_equal [[:alarm, 1000], [:sleeper, 2000]], seen
+    @clock.release
+    assert_equal 0, @clock.state[:pending]
+  end
+
   def test_the_shortest_sleep_moves_the_clock
     asleep { loop { @clock.sleep(1e-9) } }
     assert_equal 2, @clock.advance(START + 0.11)[:fired]
