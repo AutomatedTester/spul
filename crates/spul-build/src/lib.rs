@@ -15,6 +15,7 @@
 //! [`Unimplemented`] remains for callers that want an adapter that answers
 //! every call with a tool error.
 
+mod aliases;
 mod built;
 pub mod cargo;
 mod commands;
