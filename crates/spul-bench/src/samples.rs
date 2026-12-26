@@ -8,7 +8,8 @@ use tempfile::TempDir;
 
 /// Copies the sample project `name` out of `repo` to a directory of its own. A
 /// file kept as `<name>.sample` becomes `<name>`: under its own name, a
-/// `pyproject.toml` would make the sample one of this repository's projects.
+/// `pyproject.toml` or a `Gemfile` would make the sample one of this
+/// repository's projects.
 pub fn copy(repo: &Path, name: &str) -> Result<TempDir, String> {
     let from = repo.join("crates/spul-bench/samples").join(name);
     let to = temp()?;

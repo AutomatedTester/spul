@@ -37,7 +37,7 @@ use spul_protocol::{
         HttpSendResult, Outcome, ProbeAccess, ProbeClockState, ServiceWork, SessionClient,
         WorkKind,
     },
-    services::{unbuilt, BuiltBy, ServicesConfig},
+    services::ServicesConfig,
     timeline::{
         trace_context, AdvanceReason, AnsweredBy, ClockBody, ClockMode, HttpSentBody,
         HttpSentEvent, NetworkBody, NetworkPhase, Origin, RunOutcome, SpulSource, Stream,
@@ -52,7 +52,7 @@ use spul_service::{
     plan::{plan, Member, Planned},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
-    Databases, Postgres,
+    DatabaseClock, Databases, Postgres, Recipe,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
@@ -521,6 +521,8 @@ pub(crate) struct Live {
     /// What each service with a probe runs, every one of which loads it.
     probes: BTreeSet<Member>,
     postgres: Option<Postgres>,
+    /// What sets the time its databases read, unless time is real.
+    database_clock: tokio::sync::Mutex<Option<DatabaseClock>>,
     /// `None` when time is real.
     clock: Option<Arc<Position>>,
     seed: u32,
@@ -572,29 +574,37 @@ impl Live {
     /// Whether each service has had as many timers set since the slice last
     /// stood idle as it has requests, jobs and pieces of declared work under
     /// way that wait for no other service: one of them each, as far as Spul
-    /// can tell.
+    /// can tell. The same goes for the jobs a process runs and the timers set
+    /// in it: one that the web server set for a request is none that the job
+    /// it queued waits for in a worker.
     fn timers_set(&self, states: &[(String, u64, ProbeClockState)], turn: bool) -> bool {
         let (busy, calls) = self.under_way(turn);
         let before = self.idle_timers.lock().expect("timers lock");
+        let sets = states.iter().map(|(service, pid, state)| {
+            let process = (service.clone(), *pid);
+            let had = before.get(&process).copied().unwrap_or(0);
+            (process, state.pending.saturating_sub(had) as usize)
+        });
+        let sets: BTreeMap<_, _> = sets.collect();
         let set = |service: &str| {
-            let its = states.iter().filter(|(name, _, _)| name == service);
-            let set = its.map(|(name, pid, state)| {
-                let had = before.get(&(name.clone(), *pid)).copied().unwrap_or(0);
-                state.pending.saturating_sub(had)
-            });
-            set.sum::<u64>() as usize
+            let its = sets.iter().filter(|((name, _), _)| name == service);
+            its.map(|(_, set)| set).sum::<usize>()
         };
+        let asking = |service: &str| calls.iter().filter(|c| c.from == service).count();
         let mut work: BTreeMap<&str, usize> = BTreeMap::new();
         for (service, w) in &busy {
             if matches!(w.kind, WorkKind::Request | WorkKind::Job | WorkKind::Other) {
                 *work.entry(service).or_default() += 1;
             }
         }
-        let all = work.into_iter().all(|(service, work)| {
-            let asking = calls.iter().filter(|c| c.from == service).count();
-            set(service) >= work.saturating_sub(asking)
-        });
-        all
+        let all = work
+            .into_iter()
+            .all(|(service, work)| set(service) >= work.saturating_sub(asking(service)));
+        let mut jobs = self.hub.running_jobs(&self.session).into_iter();
+        all && jobs.all(|(process, running)| {
+            let set = sets.get(&process).copied().unwrap_or(0);
+            set >= running.saturating_sub(asking(&process.0))
+        })
     }
 
     pub(crate) fn standing(&self) -> Standing {
@@ -826,8 +836,10 @@ impl Live {
     fn combined(&self, states: &[(String, u64, ProbeClockState)]) -> (u64, u64, Option<f64>) {
         let fired = states.iter().map(|(_, _, s)| s.fired).sum();
         let pending: u64 = states.iter().map(|(_, _, s)| s.pending).sum();
-        // An answer a fault holds is a timer of the world's own.
-        (fired, pending + self.gate.held() as u64, self.next_due())
+        // An answer a fault holds is a timer of the world's own, and a job
+        // queued for later one of its service's.
+        let ours = self.gate.held() + self.hub.jobs_for_later(&self.session);
+        (fired, pending + ours as u64, self.next_due())
     }
 
     async fn clock_now(&self) -> EngineResult<ClockState> {
@@ -857,6 +869,10 @@ impl Live {
     /// due or before it, and lets the slice settle there. Gives how many
     /// timers ran.
     pub(crate) async fn step_to(&self, stop: f64) -> EngineResult<u64> {
+        // First of all, so that a timer that runs finds its database there.
+        if let Some(databases) = self.database_clock.lock().await.as_mut() {
+            databases.set(stop).await?;
+        }
         // Before the probes: what their timers do happens at `stop`.
         if let Some(clock) = &self.clock {
             clock.set(stop);
@@ -874,6 +890,15 @@ impl Live {
             self.settle_for(Next::Due(stop)).await?;
         }
         Ok(fired)
+    }
+
+    /// Lets go of the services' databases once the clock has moved, so that
+    /// an app may drop or copy one.
+    pub(crate) fn clock_rests(&self) {
+        // One that is being set is in use, and rests after that.
+        if let Ok(mut databases) = self.database_clock.try_lock() {
+            databases.iter_mut().for_each(DatabaseClock::rest);
+        }
     }
 
     /// How many timers wait for the clock, and when the next is due.
@@ -949,6 +974,7 @@ impl Live {
                 break;
             }
         }
+        self.clock_rests();
         // The clock moved, whether or not the slice then settled.
         let (from, to) = (clock.t(from_ms), clock.t(clock.now()));
         let body = ClockBody::Advance {
@@ -1785,7 +1811,6 @@ impl Slices {
         }
         // It starts no more services, and finishes its run.
         drop(self.checking.lock().await);
-        self.databases.forget();
     }
 
     pub(crate) async fn http_send(
@@ -1961,6 +1986,8 @@ pub(crate) struct Prepared {
     /// The tape to record, and the hash of the code it is recorded from.
     recording: Option<(gate::Recording, String)>,
     load: ProbeLoad,
+    /// How the databases on `postgres` were built, by name.
+    recipes: BTreeMap<String, Recipe>,
     postgres: Option<Postgres>,
 }
 
@@ -2036,7 +2063,11 @@ impl Prepared {
         recording: Option<(gate::Recording, String)>,
     ) -> EngineResult<Prepared> {
         let load = probes(root, &planned)?;
-        let postgres = postgres(root, databases, &config, &planned).await?;
+        let recipes = recipes(root, &config, &planned)?;
+        let postgres = match recipes.is_empty() {
+            true => None,
+            false => Some(databases.serve(&recipes).await?),
+        };
         Ok(Prepared {
             root: root.to_path_buf(),
             world: world.clone(),
@@ -2047,6 +2078,7 @@ impl Prepared {
             reliance,
             recording,
             load,
+            recipes,
             postgres,
         })
     }
@@ -2064,6 +2096,7 @@ impl Prepared {
             reliance,
             recording,
             load,
+            recipes,
             postgres,
         } = self;
         let (recording, code) = recording.unzip();
@@ -2180,19 +2213,31 @@ impl Prepared {
                 services: services.collect(),
                 code,
                 now_ms: clock.as_ref().map(|c| c.now()),
+                outside: None,
             },
             Arc::new(steps),
         )
         .await?;
 
+        // Before the services start, which may write to them as they do.
+        let database_clock = match (&postgres, &clock) {
+            (Some(postgres), Some(clock)) => {
+                let mut databases = postgres.clock(&recipes);
+                databases.set(clock.now()).await?;
+                databases.rest();
+                Some(databases)
+            }
+            _ => None,
+        };
         let environment = Environment {
-            database_urls: match &postgres {
-                Some(postgres) => names(&planned)
-                    .map(|db| (db.clone(), postgres.url(db)))
+            databases: match &postgres {
+                Some(postgres) => recipes
+                    .iter()
+                    .map(|(name, recipe)| (name.clone(), recipe.urls(name, postgres)))
                     .collect(),
                 None => BTreeMap::new(),
             },
-            inherited: ["NODE_OPTIONS", "PYTHONPATH"]
+            inherited: spul_service::INHERITED
                 .iter()
                 .filter_map(|name| {
                     let led = led.get(*name).cloned();
@@ -2252,6 +2297,7 @@ impl Prepared {
             probed,
             probes,
             postgres,
+            database_clock: tokio::sync::Mutex::new(database_clock),
             clock,
             seed,
             started,
@@ -2410,41 +2456,23 @@ fn names(planned: &[Planned]) -> impl Iterator<Item = &String> {
     names.into_iter()
 }
 
-/// Starts Postgres with the slice's databases, if it uses any.
-async fn postgres(
+/// How each of them is built.
+fn recipes(
     root: &Path,
-    databases: &Databases,
-    config: &spul_protocol::services::ServicesConfig,
+    config: &ServicesConfig,
     planned: &[Planned],
-) -> ToolResult<Option<Postgres>> {
-    if names(planned).next().is_none() {
-        return Ok(None);
-    }
+) -> ToolResult<BTreeMap<String, Recipe>> {
     // `plan` has checked that each is declared.
-    let mut declared = BTreeMap::new();
-    for name in names(planned) {
-        let Some(database) = config.databases.as_ref().and_then(|d| d.get(name)) else {
-            continue;
-        };
-        if database.also.is_some() {
-            return Err(ToolError::NotImplemented(
-                "a database with others beside it",
-            ));
-        }
-        match database.built_by() {
-            Some(BuiltBy::Files(dir)) => declared.insert(name.clone(), root.join(dir)),
-            Some(BuiltBy::Command(_)) => {
-                return Err(ToolError::NotImplemented("a database built by a command"));
-            }
-            None => return Err(internal(unbuilt(name))),
-        };
-    }
-    databases.serve(&declared).await.map(Some)
+    let declared = names(planned)
+        .filter_map(|name| Some((name, config.databases.as_ref().and_then(|d| d.get(name))?)));
+    declared
+        .map(|(name, database)| Ok((name.clone(), Recipe::new(name, database, root)?)))
+        .collect()
 }
 
-/// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE` and
-/// `SPUL_PROBE_PYTHON` give, then the repository's own copy, then the
-/// source tree this Spul was built from. One that is needed and not there
+/// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE`,
+/// `SPUL_PROBE_PYTHON` and `SPUL_PROBE_RUBY` give, then the repository's own
+/// copy, then the source tree this Spul was built from. One that is needed and not there
 /// is a tool error that says so.
 fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
     use spul_protocol::services::Runtime;
@@ -2483,6 +2511,12 @@ fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
             "SPUL_PROBE_PYTHON",
             &["probe/python/src"],
             "Python probe (the directory that holds spul_probe)",
+        )?,
+        ruby: find(
+            Runtime::Ruby,
+            "SPUL_PROBE_RUBY",
+            &["probe/ruby/lib"],
+            "Ruby probe (the directory that holds spul_probe.rb)",
         )?,
     })
 }

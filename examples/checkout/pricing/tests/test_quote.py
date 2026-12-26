@@ -3,9 +3,9 @@ import pytest
 from pricing.quote import Product, QuoteError, Tier, quote
 
 PRODUCTS = {
-    "BEANS-250": Product("BEANS-250", "House blend beans, 250 g", 850),
-    "MUG": Product("MUG", "Enamel mug", 1200),
-    "GRINDER": Product("GRINDER", "Hand grinder", 3995),
+    "BEANS-250": Product("BEANS-250", "House blend beans, 250 g", 850, "house-blend-beans", ""),
+    "MUG": Product("MUG", "Enamel mug", 1200, "enamel-mug", ""),
+    "GRINDER": Product("GRINDER", "Hand grinder", 3995, "hand-grinder", ""),
 }
 
 
@@ -46,7 +46,7 @@ def test_amounts_round_half_up_to_the_penny():
     q = quote([{"sku": "BEANS-250", "quantity": 1}], PRODUCTS, code="WELCOME10", tiers=[Tier(0, 10)])
     assert q["discount"]["cents"] == 85
     assert q["tax_cents"] == 153
-    q = quote([{"sku": "X", "quantity": 1}], {"X": Product("X", "X", 1995)}, code="WELCOME10", tiers=[Tier(0, 10)])
+    q = quote([{"sku": "X", "quantity": 1}], {"X": Product("X", "X", 1995, "x", "")}, code="WELCOME10", tiers=[Tier(0, 10)])
     assert q["discount"]["cents"] == 200
 
 

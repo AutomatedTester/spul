@@ -68,10 +68,10 @@
     "EnvName": {
       "description": "The name of a variable that Spul does not set itself.",
       "type": "string",
-      "not": { "anyOf": [{ "enum": ["PORT", "DATABASE_URL", "NODE_OPTIONS", "PYTHONPATH", "RUBYOPT", "RUBYLIB", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_TRACES_EXPORTER", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG", "OTEL_SDK_DISABLED", "OTEL_BSP_SCHEDULE_DELAY", "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER"] }, { "pattern": "^SPUL_" }] }
+      "not": { "anyOf": [{ "enum": ["PORT", "DATABASE_URL", "NODE_OPTIONS", "PYTHONPATH", "RUBYOPT", "RUBYLIB", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_TRACES_EXPORTER", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG", "OTEL_SDK_DISABLED", "OTEL_BSP_SCHEDULE_DELAY", "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER"] }, { "pattern": "^SPUL_" }] }
     },
     "Env": {
-      "description": "Extra environment variables. Spul's own (PORT, DATABASE_URL, NODE_OPTIONS, PYTHONPATH, RUBYOPT, RUBYLIB, every SPUL_ name, and the OpenTelemetry variables Spul sets or that would turn its import off; spec/services.md) cannot be set here.",
+      "description": "Extra environment variables. Spul's own (PORT, DATABASE_URL, NODE_OPTIONS, PYTHONPATH, RUBYOPT, RUBYLIB, every SPUL_ name, the variables that name a proxy or the certificates to trust, and the OpenTelemetry variables Spul sets or that would turn its import off; spec/services.md) cannot be set here.",
       "type": "object",
       "propertyNames": { "$ref": "#/$defs/EnvName" },
       "additionalProperties": { "type": "string" }
