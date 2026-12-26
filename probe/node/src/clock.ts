@@ -667,10 +667,7 @@ export function installRandomBytes(next: () => number, nodeCrypto: Record<string
   const float = floatFrom(next);
   const draw = (length: number) => {
     const bytes = new Uint8Array(length);
-    for (let i = 0; i < length; i += 4) {
-      const word = next();
-      for (let j = 0; j < 4 && i + j < length; j++) bytes[i + j] = (word >>> (8 * j)) & 0xff;
-    }
+    fill(bytes, next);
     return bytes;
   };
   /** The bytes that `randomFill(target, offset, size)` fills: both count the target's elements. */
