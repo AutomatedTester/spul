@@ -159,12 +159,19 @@ pub(crate) fn parse(report: &str, package: &str, dir: &Path) -> ToolResult<Vec<R
     let mut items = Vec::new();
     for file in report.test_results {
         let path = Path::new(&file.name);
-        let path = [Some(dir), real.as_deref()]
-            .into_iter()
-            .flatten()
-            .find_map(|dir| path.strip_prefix(dir).ok())
-            .unwrap_or(path);
-        let path = path.to_string_lossy().replace('\\', "/");
+        // The runner may spell the directory another way, so both are also
+        // compared by their real paths. The file's own name stays, as it may
+        // be a link to a file elsewhere.
+        let real_path = path
+            .parent()
+            .and_then(|parent| Some(parent.canonicalize().ok()?.join(path.file_name()?)));
+        let within = path.strip_prefix(dir).ok().or_else(|| {
+            let real = real.as_deref()?;
+            let by_real = real_path.as_deref().and_then(|p| p.strip_prefix(real).ok());
+            by_real.or_else(|| path.strip_prefix(real).ok())
+        });
+        let path = within.unwrap_or(path).to_string_lossy();
+        let path = path.replace('\\', "/");
         let before = items.len();
         for test in file.assertion_results {
             let outcome = match test.status.as_str() {
@@ -227,4 +234,58 @@ fn uncoloured(text: &str) -> String {
         rest = end.map_or("", |end| &code[end + 1..]);
     }
     out + rest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A runner may name a file by another spelling of its directory than the
+    /// one Spul has: through a link, or on Windows without `\\?\` or with a
+    /// short name such as `RUNNER~1`.
+    #[test]
+    fn a_test_is_named_by_its_file_in_the_package_however_its_directory_is_spelled() {
+        let temp = tempfile::tempdir().unwrap();
+        let package = temp.path().join("app");
+        std::fs::create_dir_all(package.join("src")).unwrap();
+        std::fs::write(package.join("src/app.test.ts"), "").unwrap();
+        #[cfg(unix)]
+        let other = {
+            let link = temp.path().join("link");
+            std::os::unix::fs::symlink(&package, &link).unwrap();
+            link
+        };
+        #[cfg(windows)]
+        let other = package.clone();
+        let report = serde_json::json!({ "testResults": [{
+            "name": other.join("src/app.test.ts").to_string_lossy().replace('\\', "/"),
+            "status": "passed",
+            "assertionResults": [{ "ancestorTitles": [], "title": "adds", "status": "passed" }],
+        }] });
+        let dir = package.canonicalize().unwrap();
+        let items = parse(&report.to_string(), "app", &dir).unwrap();
+        assert_eq!(items[0].name, "app::src/app.test.ts > adds");
+    }
+
+    /// A test file that is itself a link keeps its own name.
+    #[cfg(unix)]
+    #[test]
+    fn a_test_file_that_is_a_link_is_named_by_the_link() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let temp = temp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(temp.join("app/src")).unwrap();
+        std::fs::write(temp.join("shared.test.ts"), "").unwrap();
+        symlink(temp.join("shared.test.ts"), temp.join("app/src/a.test.ts")).unwrap();
+        symlink(temp.join("app"), temp.join("link")).unwrap();
+        for (runner, spul) in [("app", "link"), ("link", "app")] {
+            let report = serde_json::json!({ "testResults": [{
+                "name": temp.join(runner).join("src/a.test.ts"),
+                "status": "passed",
+                "assertionResults": [{ "ancestorTitles": [], "title": "adds", "status": "passed" }],
+            }] });
+            let items = parse(&report.to_string(), "app", &temp.join(spul)).unwrap();
+            assert_eq!(items[0].name, "app::src/a.test.ts > adds");
+        }
+    }
 }

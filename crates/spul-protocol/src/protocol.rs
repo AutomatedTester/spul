@@ -638,11 +638,15 @@ pub enum ProbeCommand {
     HitTest { x: f64, y: f64 },
     #[serde(rename = "register")]
     Register { work: String, periodic: bool },
-    /// Marks an input the page may not have seen as one (a hover): the
-    /// probe reports busy with the single reason "input", then idle or
-    /// busy as usual. Replies null.
+    /// Marks what the page may not have been told of: an input (a hover) or
+    /// a step in the tab's history. The probe reports busy with the single
+    /// `reason`, "input" without one, then idle or busy as usual. Replies
+    /// null.
     #[serde(rename = "mark")]
-    Mark,
+    Mark {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<MarkReason>,
+    },
     /// Moves the page's virtual clock to `to_ms` (a `Date.now` value),
     /// running each timer and animation frame due on the way, in due order.
     #[serde(rename = "clock.advance")]
@@ -1788,17 +1792,30 @@ pub enum Lifecycle {
     OpenLink,
     Push,
     InstallOver,
+    Back,
+    Forward,
 }
 
 impl Lifecycle {
-    pub const ALL: [Lifecycle; 6] = [
+    pub const ALL: [Lifecycle; 8] = [
         Lifecycle::Background,
         Lifecycle::Foreground,
         Lifecycle::Terminate,
         Lifecycle::OpenLink,
         Lifecycle::Push,
         Lifecycle::InstallOver,
+        Lifecycle::Back,
+        Lifecycle::Forward,
     ];
+}
+
+/// What the probe's `mark` marks: a busy reason ([`BUSY_INPUT`] or
+/// [`BUSY_LIFECYCLE`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkReason {
+    Input,
+    Lifecycle,
 }
 
 /// `app.lifecycle`: `url` goes with `open_link` and `payload` with `push`.

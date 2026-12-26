@@ -9,7 +9,7 @@ use common::{run, Log};
 use serde_json::{json, Value};
 use spul_diverge::{compare, compare_with, Options, Side};
 use spul_protocol::{
-    protocol::{DivergeOutcome, DivergeResult, DivergenceKind},
+    protocol::{DivergeOutcome, DivergeResult, DivergenceKind, FrameRef},
     timeline::{Origin, RunOutcome, Stream},
 };
 
@@ -643,4 +643,130 @@ fn the_line_says_a_cause_that_happened_twice_only_once() {
         first.line
     );
     assert_eq!(first.line.matches(", because ").count(), 2);
+}
+
+/// A service's own work, such as a queue's look for lost jobs, which no
+/// action asked for.
+fn background(t: &mut Trace, statement: &str, rows: u64) {
+    t.query(statement, rows);
+    let e = t.log.events.last_mut().unwrap();
+    e.cause = None;
+    e.origin = Some(Origin::process("service:pricing"));
+}
+
+/// One tap, with a service's own query standing after as many of the four
+/// other events as `at` says.
+fn tap_with_background(run: &str, at: usize, statement: &str, total: &str) -> Trace {
+    let mut t = Trace::new(run);
+    t.tap("Apply");
+    for step in 0..=4 {
+        if step == at {
+            background(&mut t, statement, 0);
+        }
+        match step {
+            0 => t.query("SELECT 1", 1),
+            1 => t.query("SELECT 2", 1),
+            2 => t.screen("Working"),
+            3 => t.screen(total),
+            _ => &mut t,
+        };
+    }
+    t
+}
+
+const LOST_JOBS: &str = "SELECT id FROM jobs WHERE lost";
+
+#[test]
+fn a_services_own_work_can_stand_anywhere_in_a_moment() {
+    let a = tap_with_background("r9", 1, LOST_JOBS, "40");
+    for at in 0..=4 {
+        let z = tap_with_background("r7", at, LOST_JOBS, "40");
+        let result = check(&a, &z);
+        assert_eq!(result.outcome, DivergeOutcome::Same, "{at}: {result:?}");
+    }
+}
+
+#[test]
+fn what_an_action_did_is_reported_before_a_services_own_work() {
+    // Nothing but the screen and the service's own query differ, so no trace
+    // leads from the one to the other.
+    let build = |run: &str, own: &str, total: &str| {
+        let mut t = Trace::new(run);
+        t.tap("Apply");
+        background(&mut t, own, 0);
+        t.screen(total);
+        t
+    };
+    let a = build("r9", "SELECT id FROM jobs", "42");
+    let z = build("r7", LOST_JOBS, "40");
+    let first = check(&a, &z).first.expect("a divergence");
+    assert_eq!(first.process.as_deref(), Some("browser"), "{first:?}");
+}
+
+#[test]
+fn a_services_own_call_keeps_no_two_trees_apart() {
+    let build = |run: &str, early: bool| {
+        let mut t = Trace::new(run);
+        t.tap("Apply");
+        for screen in ["Working", "40"] {
+            if (screen == "Working") == early {
+                t.answer("service:pricing", "GET", "http://hook.test/", "sha256:a");
+                let e = t.log.events.last_mut().unwrap();
+                e.cause = None;
+                e.origin = Some(Origin::process("service:pricing"));
+            }
+            t.screen(screen);
+        }
+        t
+    };
+    let result = check(&build("r9", false), &build("r7", true));
+    assert_eq!(result.outcome, DivergeOutcome::Same, "{result:?}");
+}
+
+#[test]
+fn a_services_own_work_does_not_move_the_frames() {
+    let build = |run: &str, last: bool| {
+        let mut t = Trace::new(run);
+        t.tap("Apply");
+        background(&mut t, LOST_JOBS, 0);
+        t.push("spul", Stream::Frame, json!({"blob": "sha256:early"}));
+        t.query("SELECT 1", 1);
+        t.screen("40");
+        t.push("spul", Stream::Frame, json!({"blob": "sha256:late"}));
+        if last {
+            t.push("browser", Stream::Log, json!({"text": "done"}));
+        }
+        t
+    };
+    let first = check(&build("r9", false), &build("r7", true))
+        .first
+        .unwrap();
+    let blob = |f: Option<FrameRef>| f.map(|f| f.blob);
+    assert_eq!(
+        blob(first.frames.before).as_deref(),
+        Some("sha256:late"),
+        "{:?}",
+        first.line
+    );
+    assert_eq!(blob(first.frames.after), None);
+}
+
+#[test]
+fn a_services_own_work_still_counts() {
+    let a = tap_with_background("r9", 0, "SELECT id FROM jobs", "40");
+    let z = tap_with_background("r7", 3, LOST_JOBS, "40");
+    let first = check(&a, &z).first.expect("a divergence");
+    assert_eq!(first.process.as_deref(), Some("service:pricing"));
+    assert_eq!(first.event.map(|e| e.seq), Some(2));
+
+    // At another moment, it is another event.
+    let mut a = Trace::new("r9");
+    a.tap("Apply").screen("40");
+    background(&mut a, LOST_JOBS, 0);
+    a.tap("Pay").screen("Paid");
+    let mut z = Trace::new("r7");
+    z.tap("Apply").screen("40");
+    z.tap("Pay").screen("Paid");
+    background(&mut z, LOST_JOBS, 0);
+    assert_eq!(check(&a, &z).outcome, DivergeOutcome::Diverged);
 }
