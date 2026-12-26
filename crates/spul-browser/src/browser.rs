@@ -1358,7 +1358,8 @@ pub(crate) async fn start_bidi_server(options: &LaunchOptions) -> ToolResult<Bid
     }
 }
 
-/// What Spul sets in the profiles of the Firefoxes it starts.
+/// What Spul sets in Firefox's profile for a session of its own. One that a
+/// WebDriver client starts by geckodriver has the client's settings.
 ///
 /// Firefox asks for a page's icon to show it on the tab, at a time of its own
 /// after the page has loaded, so one run would have the request and the next

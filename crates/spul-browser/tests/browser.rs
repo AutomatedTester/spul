@@ -607,8 +607,9 @@ async fn firefox_asks_for_no_icon_of_a_page() {
     ))
     .await
     .unwrap();
-    // It names the poster's request as it would an icon's.
-    let url = serve("<link rel=icon href=/icon.svg><video poster=/poster.svg></video>").await;
+    // Its event for what the SVG uses has all that an icon's would have.
+    let url =
+        serve(r##"<link rel=icon href=/icon.svg><svg><use href="/shapes.svg#a"/></svg>"##).await;
     within(browser.navigate(&url)).await.unwrap();
     // Firefox would ask a moment after the page has loaded.
     let later = "new Promise((done) => setTimeout(done, 1000))";
@@ -625,7 +626,7 @@ async fn firefox_asks_for_no_icon_of_a_page() {
             asked.insert(sent.replace(&url, "/"));
         }
     }
-    assert_eq!(asked.into_iter().collect::<Vec<_>>(), ["/", "/poster.svg"]);
+    assert_eq!(asked.into_iter().collect::<Vec<_>>(), ["/", "/shapes.svg"]);
     within(browser.close()).await.unwrap();
 }
 
