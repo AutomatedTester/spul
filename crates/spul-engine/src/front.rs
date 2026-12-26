@@ -230,10 +230,11 @@ fn can_be_held_up(reason: &str) -> bool {
 
 /// The method and URL of a busy reason that is a request waiting for its
 /// response (`probe/web/src/idle.ts`), in the page or in a frame. The URL
-/// is as the page wrote it, and a long one of an image is cut, with `…`.
+/// is as the page wrote it, and a long one of an image or a frame is cut,
+/// with `…`.
 fn request(reason: &str) -> Option<(&str, &str)> {
     let reason = reason.trim_start_matches("frame ");
-    for its in ["image ", "stylesheet "] {
+    for its in ["image ", "stylesheet ", "iframe "] {
         if let Some(url) = reason.strip_prefix(its) {
             return Some(("GET", url));
         }
@@ -357,6 +358,7 @@ impl Drop for Front<'_> {
     /// Whatever became of the advance, the page hears its answers again.
     fn drop(&mut self) {
         self.holder.resume_responses();
+        self.slice.clock_rests();
     }
 }
 
@@ -376,6 +378,7 @@ mod tests {
             "image http://shop/a/sl…",
             "import GET http://shop/a/slow?n=1",
             "stylesheet http://shop/a/slow?n=1",
+            "iframe http://shop/a/slow?n=1",
         ] {
             assert!(is_for(reason, "GET", slow), "{reason}");
         }
