@@ -33,5 +33,6 @@ export class Checkout {
 
   problem(text: string): Element { return this.session.app.alert(text); }
   confirmed(order: number): Element { return this.session.app.heading(`Order ${order} confirmed`); }
+  newOrder(): Element { return this.session.app.button("Start a new order"); }
   note(text: string): Element { return this.session.app.role("text", text); }
 }

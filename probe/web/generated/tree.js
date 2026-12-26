@@ -1826,6 +1826,19 @@ var __spulTree = (() => {
   function boundsOf(r) {
     return { x: r.x, y: r.y, width: r.width, height: r.height };
   }
+  function textAfter(from, to) {
+    let said = "";
+    for (let n = from.nextSibling; n; n = n.nextSibling) {
+      if (isText(n)) {
+        if (n.assignedSlot !== from.assignedSlot) return;
+        said += n.data;
+      } else if (n.nodeType !== 8) return;
+      if (n === to) break;
+    }
+    const newline = /\n\s*$/.test(from.data) || /^\s*\n/.test(said);
+    const keepsLines = newline && /^(pre|break)/.test(getComputedStyle(flatParent(from)).whiteSpace);
+    return keepsLines ? void 0 : said;
+  }
   function deepElementFromPoint(doc, x, y) {
     let e = doc.elementFromPoint(x, y);
     while (e?.shadowRoot) {
@@ -1835,12 +1848,43 @@ var __spulTree = (() => {
     }
     return e;
   }
+  var DRAWN = /* @__PURE__ */ new Set([
+    "img",
+    "video",
+    "canvas",
+    "iframe",
+    "embed",
+    "object",
+    "input",
+    "textarea",
+    "select",
+    "progress",
+    "meter"
+  ]);
+  function paintOf(el) {
+    const t = tag(el);
+    if (DRAWN.has(t) || el instanceof el.ownerDocument.defaultView.SVGElement) return "all";
+    if (t.includes("-") && !el.shadowRoot) return "all";
+    for (const pseudo of ["::before", "::after"]) {
+      const st = getComputedStyle(el, pseudo);
+      if (st.content === "none" || st.content === "normal" || st.opacity === "0") continue;
+      if (st.content.includes("url(") || drawsBox(st)) return "all";
+    }
+    return drawsBox(getComputedStyle(el)) ? "box" : "nothing";
+  }
+  function drawsBox(st) {
+    const clear = /^rgba\(.*, 0\)$|\/ 0\)$/.test(st.backgroundColor);
+    if (!clear || st.backgroundImage !== "none" || (st.backdropFilter ?? "none") !== "none") return true;
+    if (st.boxShadow.includes("inset")) return true;
+    return [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].some((w) => parseFloat(w) > 4);
+  }
   var Builder = class {
     ids;
     next;
     doc;
     focused;
     opacity = /* @__PURE__ */ new Map();
+    paint = /* @__PURE__ */ new Map();
     /** Elements that are nodes of the snapshot; text under any other element belongs to its nearest one. */
     nodes = /* @__PURE__ */ new Set();
     emitted = /* @__PURE__ */ new Map();
@@ -1917,14 +1961,16 @@ var __spulTree = (() => {
     }
     /**
      * The tree nodes for a snapshot node's children. A plain unnamed wrapper
-     * gives way to its own children. `fallbacks` counts text leaves with no
-     * text node of their own per parent, to give them ids that do not shift
-     * when a sibling comes or goes.
+     * gives way to its own children, and texts side by side become one: a
+     * framework keeps a text node for each value in a sentence. `fallbacks`
+     * counts text leaves with no text node of their own per parent, to give
+     * them ids that do not shift when a sibling comes or goes.
      */
     children(n, el, parentId, fallbacks) {
       const candidates = this.texts(el);
       const out = [];
-      for (const c of n.children) {
+      const rest = [...n.children];
+      for (let c = rest.shift(); c; c = rest.shift()) {
         if (c.element) {
           const own = this.element(c, c.element);
           if (own) out.push(own);
@@ -1936,7 +1982,18 @@ var __spulTree = (() => {
         const key = `${parentId}.t.${c.name}`;
         const k = fallbacks.get(key) ?? 0;
         if (!text) fallbacks.set(key, k + 1);
-        out.push(this.text(c, text, el, `${key}.${k}`));
+        let said = text?.data ?? c.name;
+        let end = text;
+        while (end) {
+          const next = candidates[0];
+          const more = next && textAfter(end, next);
+          if (!more || rest[0]?.element || rest[0]?.name !== collapse(next.data)) break;
+          said += more;
+          end = next;
+          candidates.shift();
+          rest.shift();
+        }
+        out.push(this.text(collapse(said), text, end, el, `${key}.${k}`));
       }
       return out;
     }
@@ -1983,13 +2040,15 @@ var __spulTree = (() => {
       if (!leaf) node.children = this.children(n, el, node.id, /* @__PURE__ */ new Map());
       return node;
     }
-    text(n, t, holder, fallbackId) {
+    /** The tree node for the text from `t` to `end`, which are side by side. */
+    text(name, t, end, holder, fallbackId) {
       let boxes = [];
       let r;
       let hidden = false;
-      if (t) {
+      if (t && end) {
         const range = this.doc.createRange();
-        range.selectNodeContents(t);
+        range.setStart(t, 0);
+        range.setEnd(end, end.length);
         boxes = [...range.getClientRects()];
         r = range.getBoundingClientRect();
         const parent = flatParent(t);
@@ -2004,7 +2063,7 @@ var __spulTree = (() => {
       const node = {
         id: t ? this.id(t) : fallbackId,
         role: "text",
-        name: n.name,
+        name,
         states: hidden ? ["hidden"] : [],
         actions: [],
         bounds: boundsOf(r),
@@ -2026,7 +2085,7 @@ var __spulTree = (() => {
     /**
      * Rendered but not really visible: zero size, transparent, inert, placed
      * off the page, clipped away by an overflow container, or covered at every
-     * sample point. `boxes` are the element's client rects (several when
+     * sample point by something that paints. `boxes` are the element's client rects (several when
      * inline content wraps); `self` is what a hit-test must land in.
      */
     hiddenAt(el, boxes, self) {
@@ -2049,9 +2108,40 @@ var __spulTree = (() => {
           inView = true;
           const hit = deepElementFromPoint(this.doc, x, y);
           if (self.some((s) => contains(s, hit))) return false;
+          if (hit && !this.paintsAt(hit, x, y) && this.showsThrough(this.doc.elementsFromPoint(x, y), x, y, self)) return false;
         }
       }
       return inView;
+    }
+    /**
+     * Whether `self` can be seen at a point through what lies over it there,
+     * such as a link stretched over its card, or an empty layer that catches
+     * clicks. Undefined when `there`, topmost first, has nothing that settles it.
+     */
+    showsThrough(there, x, y, self, within = []) {
+      const inside = /* @__PURE__ */ new Map();
+      for (const [i, e] of there.entries()) {
+        const shadow = e.shadowRoot;
+        if (shadow && !within.includes(shadow)) {
+          let left = inside.get(shadow);
+          if (!left) inside.set(shadow, left = shadow.elementsFromPoint(x, y));
+          const more = left.every((l) => l.getRootNode() === shadow) && there.includes(e, i + 1);
+          const run = left.splice(0, more ? 1 : left.length);
+          const inner = this.showsThrough(run, x, y, self, [...within, shadow]);
+          if (inner !== void 0) return inner;
+          if (more) continue;
+        }
+        if (self.some((s) => contains(s, e))) return true;
+        if (this.paintsAt(e, x, y)) return false;
+      }
+      return void 0;
+    }
+    paintsAt(el, x, y) {
+      if (this.transparent(el)) return false;
+      let paint = this.paint.get(el);
+      if (paint === void 0) this.paint.set(el, paint = paintOf(el));
+      if (paint !== "box") return paint === "all";
+      return [...el.getClientRects()].some((b) => x >= b.left && x < b.right && y >= b.top && y < b.bottom);
     }
     /** Whether an overflow-clipping ancestor cuts the box away entirely. */
     clipped(el, r) {

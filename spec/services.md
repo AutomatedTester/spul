@@ -209,11 +209,88 @@ which `env` cannot set (the schema rejects them there):
 | `SPUL_SERVICE_<NAME>_URL` | For each other service, the URL that reaches it through the world. `<NAME>` is the service's name upper-cased, with `-` read as `_`. |
 | `SPUL_PROBE_URL`, `SPUL_PROBE_TOKEN`, `SPUL_SERVICE` | For a service with a probe: where its probe connects, the token that admits it, and the service's name (`ServiceProbeEnv`, [`probe.md`](probe.md)). |
 | `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT` and `RUBYLIB` | For a service with a probe: the existing value with the probe added, so it loads before the application. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and `NODE_USE_ENV_PROXY` | Where its requests to other hosts go (see "Requests to the outside"). The first three in lower case too, which some libraries read. |
+| `SPUL_OUTSIDE` | `open` in an open world; not set otherwise (see "Requests to the outside"). |
+| `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` | A file with the certificates the machine trusts and the one Spul made for this. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` and the other `OTEL_` variables below | The run's OTLP receiver and the settings that keep spans flowing to it (see "Spans from OpenTelemetry"). |
 
 A service reaches another through `SPUL_SERVICE_<NAME>_URL` and nothing
 else, so every call between services passes through the world, whatever
 language either is written in.
+
+### Requests to the outside
+
+An app also calls hosts that are nobody's service here: a mail provider, a
+payment provider. Its libraries know their addresses, and it needs no setting
+to be tested: a request to any other host passes through the world as every
+request does ([`world.md`](world.md), "Services in the world"). A fixture or
+the test's tape answers it by its own URL, such as
+`https://api.postmarkapp.com/email`, and any other is refused, which fails
+the test and names it. So a replayed test sends no customer an email. Only a
+`pass_through` host and record mode reach the real network, each with the
+capability it needs ([`agents.md`](agents.md)).
+
+In an open world (no `[world]`, or `network = "open"`) nothing is refused.
+The proxy records the requests and passes everything on, WebSockets too, and
+`SPUL_OUTSIDE=open`, which is set only then, tells the probes to refuse
+nothing. So a project whose service uses a remote database or mail server
+runs as it does without Spul. The proxy passes tunnels on unread there, as a
+client that trusts only its own certificates would fail otherwise, and
+records each as a request with the method `CONNECT` and the URL
+`tcp://<host>:<port>`.
+
+In a gated world:
+
+- Spul runs an HTTP proxy with an address of its own for each service, so it
+  knows who called, and tells the service of it through the variables above,
+  which the HTTP libraries of most languages read. It removes `ALL_PROXY`.
+  What Spul sends on to the real network goes as the machine's own settings
+  say.
+- For `https`, the proxy answers in the host's name with a certificate signed
+  by one that Spul makes afresh each time it starts, keeps in memory and
+  never adds to what the machine trusts: only what Spul starts is told of it.
+  The certificates are valid at any time a virtual clock can show. The file
+  the variables name also has what the machine trusts and what the
+  `NODE_EXTRA_CA_CERTS` that Spul was started with names. The real host's
+  certificate is checked as usual when the world sends the request on.
+- The proxy takes requests in tunnels, for `http` as well as `https`, and
+  requests that name the whole URL. It speaks HTTP/1.1 and offers nothing
+  else. A WebSocket to the outside is refused.
+- It always accepts a tunnel, and refuses once it has read the request, by
+  closing the connection. A library may try a tunnel that is refused again
+  without end, and the refusal could not name the request.
+- A service is not settled from when it asks for a tunnel until the first
+  request in it is answered. A tunnel kept open afterwards is no work.
+- A request joins the trace that its `traceparent` header names, which a
+  probe adds.
+- Some clients do not follow the variables: one that is given its own agent
+  in Node.js, or its own file of certificates, as some payment libraries do.
+  A probe makes its language's own HTTP library and the common clients use
+  the proxy and trust its certificate then, too.
+- The workers have the same variables. The commands that build the databases
+  have a proxy that refuses everything. As their exit code says whether they
+  worked, a refusal alone does not fail them, and the error of one that
+  failed lists what was refused.
+- A client that does not take the proxy's certificate, or that speaks
+  something else in its tunnel (gRPC, for one) or says nothing for five
+  seconds, as a mail client that waits to be greeted does, never sends a
+  request that Spul can read. That is recorded as a connection the probe refuses is
+  (below), so the test fails even when the app hides the error.
+- `npm_config_update_notifier=false` and `NO_UPDATE_NOTIFIER=1` are set where
+  they are not, so tools do not ask for news of themselves in a test.
+
+Requests to the machine itself do not go through the proxy, as they include
+those to `SPUL_SERVICE_<NAME>_URL`. One to another local port is not seen by
+the world.
+
+Any other connection to another machine, by SMTP or by a client that goes
+past the proxy, does not pass the world. A probe refuses it and sends
+`blocked` with the host and port, which the daemon records as a `refused`
+request, with the method `CONNECT` and the URL `tcp://<host>:<port>`: it
+fails the test as any refused request does. `pass_through` does not open
+these. A connection that a native library opens by itself, as libcurl or gRPC
+does, the probe may not see. In a service with no probe such a connection is made and nobody sees
+it, which is part of what the run's `service:<name> has no probe` declares.
 
 ## One causal timeline
 
@@ -353,7 +430,7 @@ The call answers once the whole slice has settled (`HttpSendResult`):
   or left out behind a handle when it is binary or too large;
 - `pending`: the slice settled before the service answered, because it
   waits on the virtual clock. The response is recorded on the network
-  stream when it comes, after `clock.advance`;
+  stream when it comes, once the clock has moved;
 - `failed`: the connection was refused or reset, which is the service's
   failure.
 
