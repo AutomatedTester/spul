@@ -51,8 +51,9 @@ use tokio::{
 };
 
 use crate::{
-    bidi::{BidiClient, BidiEvent},
+    bidi::{Awaited, BidiClient, BidiEvent},
     leaving::{self, Navigations},
+    on_demand::{self, Imports, News, Round},
     BrowserSession,
 };
 
@@ -113,10 +114,15 @@ fn probe_channel() -> Value {
 
 /// Calls the probe hook in one browsing context with a command.
 fn probe_call_params(context: &str, command: &Value) -> Value {
+    probe_call_params_to(json!({"context": context}), command)
+}
+
+/// The same in a document, or in a context, as BiDi names a script's target.
+fn probe_call_params_to(target: Value, command: &Value) -> Value {
     json!({
         "functionDeclaration": PROBE_CALL,
         "arguments": [{"type": "string", "value": command.to_string()}],
-        "target": {"context": context},
+        "target": target,
         "awaitPromise": true,
     })
 }
@@ -224,6 +230,9 @@ pub struct LaunchOptions {
     pub binary: Option<PathBuf>,
     /// Extra browser arguments, after the ones Spul always passes.
     pub args: Vec<String>,
+    /// The SOCKS 5 proxy, `host:port`, that the browser of its own session
+    /// goes through, if any.
+    pub socks_proxy: Option<String>,
 }
 
 impl LaunchOptions {
@@ -234,6 +243,7 @@ impl LaunchOptions {
             driver: Some(chromedriver.into()),
             binary: None,
             args: Vec::new(),
+            socks_proxy: None,
         }
     }
 
@@ -244,6 +254,7 @@ impl LaunchOptions {
             driver: None,
             binary: Some(binary.into()),
             args: Vec::new(),
+            socks_proxy: None,
         }
     }
 
@@ -304,6 +315,7 @@ impl LaunchOptions {
                 )?),
                 binary: var("SPUL_CHROME").map(PathBuf::from),
                 args: args("SPUL_CHROME_ARGS"),
+                socks_proxy: None,
             },
             BrowserKind::Firefox => Self {
                 browser,
@@ -313,6 +325,7 @@ impl LaunchOptions {
                         .ok_or("no Firefox: set SPUL_FIREFOX to a Firefox binary")?,
                 ),
                 args: args("SPUL_FIREFOX_ARGS"),
+                socks_proxy: None,
             },
         })
     }
@@ -344,6 +357,11 @@ impl LaunchOptions {
                     *capabilities = json!({});
                 }
             }
+        }
+        if let Some(proxy) = &self.socks_proxy {
+            capabilities["alwaysMatch"]["proxy"] = json!({
+                "proxyType": "manual", "socksProxy": proxy, "socksVersion": 5,
+            });
         }
     }
 
@@ -431,6 +449,7 @@ pub struct Browser {
     probe: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     navigations: Mutex<Navigations>,
     realms: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
+    imports: Mutex<Imports>,
     opened: Opened,
     /// Which frame input goes to.
     input: crate::input::Router,
@@ -764,6 +783,7 @@ impl Browser {
         let probe =
             Mutex::new(bidi.events_where(|e| is_probe_message_from(e, DEFAULT_USER_CONTEXT)));
         let realms = realms(&bidi, DEFAULT_USER_CONTEXT);
+        let imports = Mutex::new(Imports::of(&bidi, options.browser, DEFAULT_USER_CONTEXT));
         let opened = Opened::of(&bidi, DEFAULT_USER_CONTEXT);
         let input = crate::input::Router::of(&bidi, DEFAULT_USER_CONTEXT);
 
@@ -807,6 +827,7 @@ impl Browser {
             probe,
             navigations: Mutex::new(navigations),
             realms,
+            imports,
             opened,
             input,
             browser,
@@ -875,6 +896,7 @@ pub struct Tab {
     probe: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     navigations: Mutex<Navigations>,
     realms: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
+    imports: Mutex<Imports>,
     opened: Opened,
     input: crate::input::Router,
     left: Leftovers,
@@ -942,6 +964,7 @@ impl Browser {
             ),
             navigations: Mutex::new(Navigations::of(&self.bidi, self.kind)),
             realms: realms(&self.bidi, &user_context),
+            imports: Mutex::new(Imports::of(&self.bidi, self.kind, &user_context)),
             opened: Opened::of(&self.bidi, &user_context),
             input: crate::input::Router::of(&self.bidi, &user_context),
             user_context,
@@ -1030,6 +1053,7 @@ impl Tab {
             probe: &self.probe,
             navigations: &self.navigations,
             realms: &self.realms,
+            imports: &self.imports,
             opened: &self.opened,
             input: &self.input,
         }
@@ -1200,14 +1224,22 @@ fn wait_for(done: impl Fn() -> bool, limit: Duration) -> bool {
 const DEFAULT_USER_CONTEXT: &str = "default";
 
 /// The events a session listens to: its probe's messages, what tells that a
-/// page is staying, and [`REALM_CREATED`].
+/// page is staying or loads code, and [`REALM_CREATED`].
 fn session_events(kind: BrowserKind) -> Vec<&'static str> {
-    [&["script.message", REALM_CREATED], leaving::events(kind)].concat()
+    let mut events = [
+        &["script.message", REALM_CREATED],
+        &on_demand::events(kind)[..],
+        leaving::events(kind),
+    ]
+    .concat();
+    events.sort_unstable();
+    events.dedup();
+    events
 }
 
 /// The event that says a context shows another page. It is all both browsers
 /// say of one shown again.
-const REALM_CREATED: &str = "script.realmCreated";
+pub(crate) const REALM_CREATED: &str = "script.realmCreated";
 
 /// The realms created in a user context.
 fn realms(bidi: &BidiClient, user_context: &str) -> Mutex<mpsc::UnboundedReceiver<BidiEvent>> {
@@ -1573,6 +1605,7 @@ struct Driving<'a> {
     probe: &'a Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     navigations: &'a Mutex<Navigations>,
     realms: &'a Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
+    imports: &'a Mutex<Imports>,
     opened: &'a Opened,
     /// Which frame input goes to.
     input: &'a crate::input::Router,
@@ -1669,18 +1702,25 @@ impl Driving<'_> {
         Ok(self.next_probe_message_from().await?.1)
     }
 
+    /// Asks the page nothing, to hear what it said before its answer.
+    fn ask_page(&self) -> Awaited {
+        self.bidi.send("script.callFunction", self.noop())
+    }
+
+    /// A call that only finds out that the page answers.
+    fn noop(&self) -> Value {
+        json!({
+            "functionDeclaration": "() => null",
+            "target": {"context": self.context},
+            "awaitPromise": false,
+        })
+    }
+
     /// The realm of the document's window: BiDi gives each document its own.
     async fn document(&self) -> ToolResult<Option<String>> {
         let result = self
             .bidi
-            .command(
-                "script.callFunction",
-                json!({
-                    "functionDeclaration": "() => null",
-                    "target": {"context": self.context},
-                    "awaitPromise": false,
-                }),
-            )
+            .command("script.callFunction", self.noop())
             .await?;
         Ok(result["realm"].as_str().map(str::to_owned))
     }
@@ -1690,10 +1730,43 @@ impl Driving<'_> {
         let mut probe = self.probe.lock().await;
         let mut navigations = self.navigations.lock().await;
         let mut realms = self.realms.lock().await;
+        let mut imports = self.imports.lock().await;
         let event = loop {
+            while let Some(news) = imports.news() {
+                self.tell(&mut imports, news);
+            }
             tokio::select! {
                 biased;
-                event = probe.recv() => break event,
+                event = probe.recv() => {
+                    let kind = event.as_ref().map(|e| message_type(&e.params["data"]));
+                    match kind {
+                        // Something it asked for before may be told of later.
+                        Some(Some("idle")) if imports.load_code() => {
+                            imports.hold(event);
+                            imports.asking(self.ask_page());
+                        }
+                        Some(Some("idle" | "busy")) => {
+                            imports.hold(None);
+                            break event;
+                        }
+                        _ => break event,
+                    }
+                }
+                // Its page had nothing to add, or it would be in its queue.
+                () = std::future::ready(()), if imports.holds() && imports.told() => {
+                    let asked = match imports.next_round() {
+                        None => break imports.take_held(),
+                        Some(Round::Page) => self.ask_page(),
+                        Some(Round::Store) => self.bidi.send("storage.getCookies", json!({
+                            "filter": {"name": "spul"},
+                            "partition": {"type": "context", "context": self.context},
+                        })),
+                    };
+                    imports.asking(asked);
+                }
+                news = imports.progress() => if let Some(news) = news {
+                    self.tell(&mut imports, news);
+                },
                 url = navigations.stayed(self.context) => {
                     let ended = ProbeCommand::NavigationEnded { url };
                     // A page with no probe is not waiting for it either.
@@ -1717,6 +1790,12 @@ impl Driving<'_> {
             .map_err(|e| internal(format!("bad probe message {data}: {e}")))?;
         let realm = event.params["source"]["realm"].as_str();
         Ok((realm.map(str::to_owned), message))
+    }
+
+    /// Tells a document of code it asked for.
+    fn tell(&self, imports: &mut Imports, News { realm, command }: News) {
+        let call = probe_call_params_to(json!({"realm": realm}), &command);
+        imports.telling(self.bidi.send("script.callFunction", call));
     }
 
     /// Reconnects the page if an event says that the context shows another.
@@ -1876,10 +1955,17 @@ impl Browser {
             probe: &self.probe,
             navigations: &self.navigations,
             realms: &self.realms,
+            imports: &self.imports,
             opened: &self.opened,
             input: &self.input,
         }
     }
+}
+
+/// The `type` of a probe message, as a BiDi `RemoteValue`.
+pub(crate) fn message_type(data: &Value) -> Option<&str> {
+    let mut entries = data["value"].as_array()?.iter();
+    entries.find(|e| e[0] == "type")?[1]["value"].as_str()
 }
 
 /// Turns a BiDi `RemoteValue` back into plain JSON. Values JSON cannot hold

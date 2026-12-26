@@ -89,6 +89,9 @@ impl From<BidiError> for ToolError {
 
 type Reply = Result<Value, BidiError>;
 
+/// What waits for the answer to a command: see [`BidiClient::send`].
+pub(crate) type Awaited = oneshot::Receiver<Reply>;
+
 /// Commands sent and not yet answered. Once the connection closes, `open`
 /// is false and every new command fails at once.
 #[derive(Debug)]
@@ -291,6 +294,23 @@ impl BidiClient {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let text = json!({"id": id, "method": method, "params": params}).to_string();
         let _ = self.outgoing.send(Message::Text(text.into()));
+    }
+
+    /// Sends a command at once, and gives what waits for its answer. It is
+    /// not among [`counts`](crate::counts).
+    pub(crate) fn send(&self, method: &str, params: Value) -> Awaited {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = lock(&self.pending);
+            // A closed connection answers by dropping `tx`.
+            if pending.open {
+                pending.waiting.insert(id, (method.to_owned(), tx));
+            }
+        }
+        let text = json!({"id": id, "method": method, "params": params}).to_string();
+        let _ = self.outgoing.send(Message::Text(text.into()));
+        rx
     }
 
     /// Resolves once the connection has closed, for whatever reason.

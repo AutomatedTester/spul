@@ -73,6 +73,7 @@ const listen = async () => {
   await fetch('/work');
   say('News at ' + at());
 };
+const load = (url) => import(url).then(() => say('Loaded at ' + at()));
 const asks = () => { fetch('/ask'); fetch('/ask/quick'); };
 const both = () => { order(); fetch('/remind'); };
 </script><body>
@@ -83,7 +84,15 @@ const both = () => { order(); fetch('/remind'); };
 <button onclick="fetch('/minute')">Minute</button>
 <button onclick="setInterval(() => {}, 16)">Tick</button>
 <button onclick="picture()">Picture</button> <button onclick="listen()">Listen</button>
-<button onclick="fetch('/away')">Away</button> <button onclick="hang()">Hang</button>"""
+<button onclick="fetch('/away')">Away</button> <button onclick="hang()">Hang</button>
+<button onclick="load('/chunk.js')">Chunk</button> <button onclick="load('/page.js')">Page</button>
+<button onclick="load('/asks.js')">Data</button>"""
+
+SCRIPTS = {
+    "/chunk.js": b"say('Has chunk at ' + at())",
+    "/page.js": b"import '/chunk.js'; say('Has page at ' + at())",
+    "/asks.js": b"say('Asking at ' + at()); await fetch('/slow'); say('Has data at ' + at())",
+}
 
 def on_loop(call, *args):
     """Calls this on the loop. It is done once this returns, so before the answer."""
@@ -149,6 +158,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("location", "/slow")
             self.send_header("content-length", "0")
             return self.end_headers()
+        if self.path in SCRIPTS:
+            if self.path == "/chunk.js":
+                asyncio.run_coroutine_threadsafe(asyncio.sleep(1), loop).result()
+            return self.answer(200, SCRIPTS[self.path], "text/javascript")
         if self.path.startswith("/slow"):
             asyncio.run_coroutine_threadsafe(asyncio.sleep(1), loop).result()
             return self.answer(200, {"now": time.time()})
@@ -2197,6 +2210,38 @@ async fn whatever_waits_for_an_answer_can_wait_for_the_clock() {
     assert_eq!(api.says().await, ["Total 40 at 0"]);
     api.advance(1000).await;
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// The code itself, what it needs, or what it awaits before it is done.
+#[tokio::test]
+async fn code_on_demand_can_wait_for_the_clock() {
+    let dir = repo(TIMED, "");
+    for (button, before, after) in [
+        (
+            "Chunk",
+            &[][..],
+            &["Has chunk at 1000", "Loaded at 1000"][..],
+        ),
+        (
+            "Page",
+            &[],
+            &["Has chunk at 1000", "Has page at 1000", "Loaded at 1000"],
+        ),
+        (
+            "Data",
+            &["Asking at 0"],
+            &["Asking at 0", "Has data at 1000", "Loaded at 1000"],
+        ),
+    ] {
+        let Some(api) = behind(dir.path()).await else {
+            return;
+        };
+        api.tap(button).await;
+        assert_eq!(api.says().await, before, "{button}");
+        api.advance(1000).await;
+        assert_eq!(api.says().await, after, "{button}");
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
 }
 
 #[tokio::test]

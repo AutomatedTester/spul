@@ -22,10 +22,13 @@ var __spulIdle = (() => {
   // src/idle.ts
   var idle_exports = {};
   __export(idle_exports, {
+    AWAIT_FRAMES: () => AWAIT_FRAMES,
     INPUT: () => INPUT,
     IdleTracker: () => IdleTracker,
     LOAD: () => LOAD,
     MOVING_MS: () => MOVING_MS,
+    PRELOAD_FRAMES: () => PRELOAD_FRAMES,
+    RUN_FRAMES: () => RUN_FRAMES,
     SCROLL_QUIET_FRAMES: () => SCROLL_QUIET_FRAMES,
     SETTING_OFF_MS: () => SETTING_OFF_MS,
     TASK_CHECKS: () => TASK_CHECKS,
@@ -116,6 +119,10 @@ var __spulIdle = (() => {
     /** Whether nothing is pending right now. */
     get idle() {
       return this.#reasons().length === 0;
+    }
+    /** Whether any pending work's reason is one of these. */
+    pending(which) {
+      return this.#reasons().some(which);
     }
     /** Marks work as pending. Call the returned function when it ends. */
     begin(reason) {
@@ -249,6 +256,204 @@ var __spulIdle = (() => {
     const settled = () => tracker.recheck();
     doc.addEventListener?.("load", settled, { capture: true });
     doc.addEventListener?.("error", settled, { capture: true });
+  }
+  var RUN_FRAMES = 2;
+  var AWAIT_FRAMES = 30;
+  var PRELOAD_FRAMES = 300;
+  var IMPORT = "import ";
+  function addedByVite(e) {
+    if (e.localName !== "link" || e.crossOrigin !== "anonymous") return void 0;
+    if (e.rel === "stylesheet") return "style";
+    return e.rel === "modulepreload" && e.as === "script" ? "code" : void 0;
+  }
+  function trackCode(win, tracker, later, load) {
+    const doc = win.document;
+    const asked = /* @__PURE__ */ new Set();
+    const again = /* @__PURE__ */ new Set();
+    const told = /* @__PURE__ */ new Map();
+    const timings = win.performance?.getEntriesByType?.bind(win.performance);
+    const named = /* @__PURE__ */ new Set();
+    const bundled = /* @__PURE__ */ new Set();
+    const sheets = /* @__PURE__ */ new Map();
+    let inline = false;
+    const ran = /* @__PURE__ */ new WeakSet();
+    const bare = (url) => typeof url === "string" ? url.split("#", 1)[0] : void 0;
+    const elements = (names, url) => {
+      const all = doc?.querySelectorAll?.(names) ?? [];
+      return Array.from(all).filter((e) => bare(e.src ?? e.href) === url);
+    };
+    const isNaming = (e) => e.localName === "script" || e.localName === "link";
+    const name = (element) => {
+      const url = bare(element.src ?? element.href);
+      if (url) named.add(url);
+    };
+    const isCalled = ({ url, called }) => bundled.has(bare(url)) || called && !named.has(bare(url));
+    const isOver = (code) => {
+      if (asked.delete(code)) code.end();
+      if (asked.size === 0) inline = false;
+    };
+    const isMapped = (url) => Array.from(doc?.querySelectorAll?.("script[type=importmap]") ?? []).some((map) => {
+      try {
+        const { imports, scopes } = JSON.parse(map.textContent ?? "");
+        const maps = [imports, ...Object.values(scopes ?? {})];
+        const names = maps.flatMap((names2) => Object.keys(names2 ?? {}));
+        return names.some((name2) => {
+          if (!/^(\.{0,2}\/|[a-z][a-z\d+.-]*:)/i.test(name2)) return false;
+          const from = new URL(name2, doc?.baseURI).href;
+          return from === url || from.endsWith("/") && url.startsWith(from);
+        });
+      } catch {
+        return false;
+      }
+    });
+    const after = (frames, then) => {
+      if (frames === 0) then();
+      else later(() => after(frames - 1, then));
+    };
+    const isBehind = () => {
+      const fetched = (timings?.("resource") ?? []).map((one) => ({ file: bare(one.name), at: one.startTime, by: one.initiatorType })).filter((one) => one.by === "script" || one.by === "link" && bundled.has(one.file));
+      return [...asked].some((code) => {
+        const own = isCalled(code) && fetched.find((one) => one.file === bare(code.url));
+        if (!own) return false;
+        const since = new Set(fetched.filter((one) => one.at >= own.at).map((one) => one.file));
+        return [...since].some(
+          (file) => fetched.filter((one) => one.file === file).length > (told.get(file) ?? 0) && (bundled.has(file) || !named.has(file) && elements("script, link", file).length === 0)
+        );
+      });
+    };
+    const letGo = (code, frames) => {
+      let quiet = 0;
+      const look = () => {
+        if (!asked.has(code)) return;
+        const coming = [...asked].some((other) => !other.there);
+        quiet = coming || tracker.pending((reason) => !reason.startsWith(IMPORT)) ? 0 : quiet + 1;
+        if (quiet >= frames) isOver(code);
+        else later(look);
+      };
+      later(look);
+    };
+    const finish = (code) => {
+      if (code.finishing) return;
+      code.finishing = true;
+      const { url } = code;
+      const file = bare(url);
+      if (elements("script", file).some((script) => !ran.has(script))) {
+        letGo(code, AWAIT_FRAMES);
+        return;
+      }
+      elements("script, link", file).forEach(name);
+      const mayRun = isCalled(code) && !isMapped(url);
+      if (!mayRun || code.broken || again.has(url)) {
+        letGo(code, RUN_FRAMES);
+        return;
+      }
+      again.add(url);
+      const over = () => isOver(code);
+      load(url).then(over, over);
+      letGo(code, AWAIT_FRAMES);
+    };
+    let settling = false;
+    const settle = () => {
+      if (settling) return;
+      settling = true;
+      let frames = AWAIT_FRAMES;
+      const look = () => {
+        const all = [...asked];
+        const there = sheets.size === 0 && all.every((code) => code.there);
+        if (there && frames-- > 0 && isBehind()) {
+          later(look);
+          return;
+        }
+        settling = false;
+        if (there) for (const code of all) finish(code);
+      };
+      after(RUN_FRAMES, look);
+    };
+    const heardOf = /* @__PURE__ */ new WeakSet();
+    const preloads = /* @__PURE__ */ new Map();
+    const isPreloaded = (link) => {
+      heardOf.add(link);
+      preloads.get(link)?.();
+      preloads.delete(link);
+    };
+    const awaitPreloads = () => {
+      const links = doc?.querySelectorAll?.(
+        ":is(link[rel=modulepreload], link[rel=preload][as=script]):not([href=''])"
+      );
+      for (const link of Array.from(links ?? [])) {
+        const applies = (!link.media || win.matchMedia?.(link.media).matches !== false) && (!link.type || /(java|ecma)script/i.test(link.type));
+        if (heardOf.has(link) || !bare(link.href) || !applies) continue;
+        preloads.set(link, tracker.begin(`preload GET ${bare(link.href)}`));
+        after(PRELOAD_FRAMES, () => isPreloaded(link));
+      }
+    };
+    win.addEventListener(
+      "load",
+      (e) => {
+        if (doc && e?.target === doc) awaitPreloads();
+      },
+      { capture: true }
+    );
+    const isStyled = (link, loaded) => {
+      const end = sheets.get(link);
+      if (!end) return;
+      sheets.delete(link);
+      if (!loaded) bundled.clear();
+      settle();
+      after(RUN_FRAMES, end);
+    };
+    const heard = (e) => {
+      const { target: script, type } = e ?? {};
+      if (!script || !isNaming(script)) return;
+      name(script);
+      isPreloaded(script);
+      isStyled(script, type === "load");
+      if (script.localName !== "script") return;
+      ran.add(script);
+      for (const code of asked) if (code.there && bare(code.url) === bare(script.src)) isOver(code);
+    };
+    doc?.addEventListener?.("load", heard, { capture: true });
+    doc?.addEventListener?.("error", heard, { capture: true });
+    if (doc && win.MutationObserver) {
+      const observer = new win.MutationObserver((changes) => {
+        for (const { addedNodes, removedNodes } of changes) {
+          for (const node of Array.from(removedNodes)) {
+            isPreloaded(node);
+            isStyled(node, false);
+          }
+          for (const node of Array.from(addedNodes)) {
+            if (!isNaming(node)) continue;
+            name(node);
+            const added = doc.readyState !== "loading" ? addedByVite(node) : void 0;
+            if (added === "code") bundled.add(bare(node.href));
+            if (added === "style") {
+              sheets.set(node, tracker.begin(`style sheet ${bare(node.href)}`));
+            }
+            if (node.type === "module" && !node.src && doc.readyState !== "loading") inline = true;
+          }
+        }
+      });
+      observer.observe(doc, { childList: true, subtree: true });
+    }
+    return {
+      started(url, called) {
+        const file = bare(url);
+        told.set(file, (told.get(file) ?? 0) + 1);
+        called &&= !(inline && isGecko(win));
+        const end = tracker.begin(`${IMPORT}GET ${bare(url)}`);
+        asked.add({ url, called, there: false, broken: false, finishing: false, end });
+        tracker.flush();
+      },
+      ended(url, loaded) {
+        const code = [...asked].find((one) => !one.there && one.url === url);
+        if (!code) return;
+        if (!loaded) for (const other of asked) other.broken = true;
+        code.there = true;
+        const element = elements("script", bare(url));
+        if (element.length > 0 && element.every((script) => ran.has(script))) isOver(code);
+        settle();
+      }
+    };
   }
   var TASK_HOPS = 1e3;
   var TASK_CHECK_MS = 500;
@@ -411,9 +616,13 @@ var __spulIdle = (() => {
         if (state === void 0) return;
         event?.stopImmediatePropagation?.();
         if (!fromFrame) return;
-        if (state.length > 0) frames.set(source, state);
-        else frames.delete(source);
-        tracker.recheck();
+        if (state.length === 0) {
+          frames.delete(source);
+          tracker.recheck();
+          return;
+        }
+        frames.set(source, state);
+        tracker.flush();
       },
       { capture: true }
     );
@@ -449,7 +658,7 @@ var __spulIdle = (() => {
       setTimeout(look, HIDDEN_CHECK_MS);
     };
   }
-  function installIdle(target, tracker) {
+  function installIdle(target, tracker, load = (url) => import(url)) {
     const win = target;
     const isChild = win.top !== void 0 && win.top !== target;
     const clock = clockLink(target);
@@ -527,7 +736,9 @@ var __spulIdle = (() => {
         return running ? ["animation"] : [];
       });
     }
+    const code = trackCode(win, tracker, later, load);
     installInputs(win, tracker, isChild, later, setTimeout);
+    return code;
   }
   function trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame) {
     const timers = /* @__PURE__ */ new Map();
@@ -880,10 +1091,19 @@ var __spulIdle = (() => {
       setTimer(go, 50);
     };
     const tracker = new IdleTracker(inFrame ? frameSender(top) : send, version, afterFrame);
-    installIdle(target, tracker);
-    if (!inFrame) {
-      registerIdleHandlers(probeGlobal(target), tracker);
-    }
+    const code = installIdle(target, tracker);
+    const probe = probeGlobal(target);
+    probe.handlers["import.started"] = (command) => {
+      const { url, called } = command;
+      code.started(url, called);
+      return null;
+    };
+    probe.handlers["import.ended"] = (command) => {
+      const { url, loaded } = command;
+      code.ended(url, loaded);
+      return null;
+    };
+    if (!inFrame) registerIdleHandlers(probe, tracker);
     return tracker;
   }
   function registerIdleHandlers(probe, tracker) {

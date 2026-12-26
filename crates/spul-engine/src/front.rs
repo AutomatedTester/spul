@@ -7,7 +7,10 @@
 //! the settle it is idle then. The probe goes on saying what it waits for,
 //! so the next settle finds out the same way.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use serde_json::Value;
 use spul_act::{ActResult, Beside};
@@ -19,6 +22,23 @@ use spul_protocol::{
 use spul_world::{network::Holder, services::OpenCall};
 
 use crate::slice::{self, Standing};
+
+/// How long a page may say nothing new before the answers it waits for are
+/// taken to hold up the rest it is busy with (see [`At::HeldUp`]).
+const QUIET: Duration = Duration::from_millis(500);
+
+/// What a page is busy with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum At {
+    /// Nothing, or something of its own.
+    Itself,
+    /// Only requests its services have yet to answer.
+    Services,
+    /// The same, and code or markup that one of those answers may hold up: a
+    /// module that needs another, or awaits what it asked for, and a page
+    /// that cannot be live before it has run.
+    HeldUp,
+}
 
 /// A session's page, with the slice it is in front of.
 pub(crate) struct Front<'a> {
@@ -70,29 +90,13 @@ impl<'a> Front<'a> {
         }
     }
 
-    /// Whether the page is busy, and only with requests its services have
-    /// yet to answer, or whose answers are `ready` (each `METHOD url`).
-    /// There may be more of those than it waits for: the settle has no part
-    /// in a background image, say.
-    fn at_services(&self, mut ready: Vec<String>) -> bool {
+    /// What the page is busy with. The requests it waits for are those its
+    /// services have yet to answer, and those whose answers are `ready` (each
+    /// `METHOD url`). There may be more of them than it waits for: the settle
+    /// has no part in a background image, say.
+    fn at(&self, ready: Vec<String>) -> At {
         let seen = self.seen.lock().expect("seen lock");
-        let mut open = self.slice.asked_by_page();
-        !seen.reasons.is_empty()
-            && seen.reasons.iter().all(|reason| {
-                // Its own if it is there, else one a redirect led to.
-                let its = |c: &OpenCall| is_for(reason, &c.method, &c.url);
-                let at = open.iter().position(its).or_else(|| {
-                    let led = open.iter().position(|c| c.redirected);
-                    led.filter(|_| is_request(reason))
-                });
-                if let Some(at) = at {
-                    open.swap_remove(at);
-                    return true;
-                }
-                let its = |r: &String| r.split_once(' ').is_some_and(|(m, u)| is_for(reason, m, u));
-                let at = ready.iter().position(its);
-                at.map(|at| ready.swap_remove(at)).is_some()
-            })
+        busy_with(&seen.reasons, self.slice.asked_by_page(), ready)
     }
 
     /// Whether the services settle. That they do not is for the page's own
@@ -115,6 +119,10 @@ impl<'a> Front<'a> {
         error
     }
 
+    fn version(&self) -> u64 {
+        self.seen.lock().expect("seen lock").version
+    }
+
     /// Ends once all the page waits for is answers that wait for the clock
     /// (or that a declared poll waits for), and never otherwise. Gives its
     /// tree's version, or why Spul lost the services.
@@ -129,7 +137,7 @@ impl<'a> Front<'a> {
             // One the slice has no part in is the page's own to wait for.
             // The page may say what it waits for after some of it has been
             // answered: those answers wait for the ones before them.
-            if self.at_services(self.holder.ready()) && self.settled().await? {
+            if self.at(self.holder.ready()) != At::Itself && self.settled().await? {
                 // What was asked after them has its answer: the page may go
                 // on with that, and say so.
                 self.holder.let_by().await;
@@ -137,8 +145,17 @@ impl<'a> Front<'a> {
                     continue;
                 }
                 let settled = !matches!(self.slice.standing(), Standing::Busy(_));
-                if settled && self.at_services(Vec::new()) {
-                    return Ok(self.seen.lock().expect("seen lock").version);
+                match self.at(Vec::new()) {
+                    At::Services if settled => return Ok(self.version()),
+                    // Whatever the page says starts this wait again. Letting
+                    // answers by was progress itself, so only what comes
+                    // after it counts.
+                    At::HeldUp if settled => tokio::select! {
+                        () = tokio::time::sleep(QUIET) => return Ok(self.version()),
+                        Ok(()) = changes.changed() => continue,
+                        () = self.holder.progress().notified() => continue,
+                    },
+                    _ => {}
                 }
             }
             tokio::select! {
@@ -151,17 +168,62 @@ impl<'a> Front<'a> {
     }
 }
 
+/// What a page with these busy reasons is at: see [`Front::at`].
+fn busy_with(reasons: &[String], mut open: Vec<OpenCall>, mut ready: Vec<String>) -> At {
+    let (mut requests, mut held_up) = (0, 0);
+    for reason in reasons {
+        // Its own if it is there, else one a redirect led to.
+        let its = |c: &OpenCall| is_for(reason, &c.method, &c.url);
+        let at = open.iter().position(its).or_else(|| {
+            let led = open.iter().position(|c| c.redirected);
+            led.filter(|_| is_request(reason) && !can_be_held_up(reason))
+        });
+        if let Some(at) = at {
+            open.swap_remove(at);
+            requests += 1;
+            continue;
+        }
+        let its = |r: &String| r.split_once(' ').is_some_and(|(m, u)| is_for(reason, m, u));
+        if let Some(at) = ready.iter().position(its) {
+            ready.swap_remove(at);
+            requests += 1;
+        } else if can_be_held_up(reason) {
+            held_up += 1;
+        } else {
+            return At::Itself;
+        }
+    }
+    // A module says nothing of the ones it needs, whose answers may be what
+    // holds it up.
+    let others = !open.is_empty() || !ready.is_empty();
+    match (requests, held_up) {
+        (0, 0) => At::Itself,
+        (_, 0) => At::Services,
+        (0, _) if !others => At::Itself,
+        _ => At::HeldUp,
+    }
+}
+
+/// Whether a busy reason that is no request of its own may be waiting for
+/// one: code that has yet to run, or markup that has yet to be live.
+fn can_be_held_up(reason: &str) -> bool {
+    let reason = reason.trim_start_matches("frame ");
+    reason == "hydration" || reason.starts_with("import ")
+}
+
 /// The method and URL of a busy reason that is a request waiting for its
 /// response (`probe/web/src/idle.ts`), in the page or in a frame. The URL
 /// is as the page wrote it, and a long one of an image is cut, with `…`.
 fn request(reason: &str) -> Option<(&str, &str)> {
     let reason = reason.trim_start_matches("frame ");
-    if let Some(url) = reason.strip_prefix("image ") {
-        return Some(("GET", url));
+    for its in ["image ", "stylesheet "] {
+        if let Some(url) = reason.strip_prefix(its) {
+            return Some(("GET", url));
+        }
     }
-    let asked = reason.strip_prefix("fetch ");
-    asked
-        .or_else(|| reason.strip_prefix("xhr "))?
+    ["fetch ", "xhr ", "import "]
+        .iter()
+        .find_map(|of| reason.strip_prefix(of))?
         .split_once(' ')
 }
 
@@ -295,6 +357,8 @@ mod tests {
             "fetch GET ../slow?n=1",
             "frame image http://shop/a/slow?n=1",
             "image http://shop/a/sl…",
+            "import GET http://shop/a/slow?n=1",
+            "stylesheet http://shop/a/slow?n=1",
         ] {
             assert!(is_for(reason, "GET", slow), "{reason}");
         }
@@ -307,5 +371,25 @@ mod tests {
         ] {
             assert!(!is_for(reason, "GET", slow), "{reason}");
         }
+    }
+
+    #[test]
+    fn code_and_markup_can_wait_for_a_request_but_nothing_else_can() {
+        let at = |reasons: &[&str], ready: &[&str]| {
+            let texts = |list: &[&str]| list.iter().map(|r| r.to_string()).collect::<Vec<_>>();
+            busy_with(&texts(reasons), Vec::new(), texts(ready))
+        };
+        let (page, part) = ("import GET http://shop/page.js", "GET http://shop/part.js");
+        let needs = "import GET http://shop/part.js";
+        assert_eq!(at(&[], &[]), At::Itself);
+        assert_eq!(at(&[needs], &[part]), At::Services);
+        assert_eq!(at(&[page, needs], &[part]), At::HeldUp);
+        assert_eq!(at(&["frame hydration", needs], &[part]), At::HeldUp);
+        // Chrome does not say that the page needs the part.
+        assert_eq!(at(&[page], &[part]), At::HeldUp);
+        // Nothing it asked for holds it up.
+        assert_eq!(at(&[page], &[]), At::Itself);
+        assert_eq!(at(&["hydration"], &[]), At::Itself);
+        assert_eq!(at(&["timer", needs], &[part]), At::Itself);
     }
 }
