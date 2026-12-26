@@ -1,0 +1,13 @@
+{
+  "fixtures": {
+    "shop": {
+      "match": {
+        "url": "http://shop.test/*"
+      },
+      "response": {
+        "dir": "dist",
+        "status": 404
+      }
+    }
+  }
+}

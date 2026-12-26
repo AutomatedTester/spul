@@ -2,9 +2,13 @@
 //! "Answering a request"): a fixture, then a pass-through host, then the
 //! test's tape, and otherwise nothing, so the request is refused.
 
-use spul_protocol::world::{Fixture, NetworkMode, RequestMatch, Tape, TapeRequest, World};
+use std::path::{Path, PathBuf};
 
-use crate::{glob, host::HostPattern, requests::Rules, WorldError};
+use spul_protocol::world::{
+    Fixture, FixtureResponse, NetworkMode, RequestMatch, Tape, TapeRequest, World,
+};
+
+use crate::{built, glob, host::HostPattern, requests::Rules, WorldError};
 
 /// Whether the test replays its tape or records a new one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,8 +23,10 @@ pub enum Mode {
 /// What answers one request.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
-    /// The fixture of this name.
-    Fixture { name: String, fixture: Fixture },
+    /// The fixture of this name. One that serves a directory is given as a
+    /// fixture that answers with the file, and the content type, it has for
+    /// this request.
+    Fixture { name: String, fixture: Box<Fixture> },
     /// The real network, because the pattern `host` names its host. Never
     /// taped.
     PassThrough { host: String },
@@ -53,7 +59,12 @@ pub struct Gate {
     rules: Rules,
     /// The app's origin, once the session has opened it.
     app: Option<String>,
+    /// The directory of `spul.toml`, which a fixture's `dir` is relative to.
+    root: PathBuf,
 }
+
+/// Whether what a fixture answers with is a file of the directory it serves.
+type FromDirectory = bool;
 
 impl Gate {
     /// The gate for a test whose world (after overrides) is `world`. In
@@ -84,7 +95,14 @@ impl Gate {
             tape,
             rules: Rules::of(world),
             app: None,
+            root: PathBuf::new(),
         })
+    }
+
+    /// The same gate, for the world of the `spul.toml` in `root`.
+    pub fn in_repository(mut self, root: &Path) -> Self {
+        self.root = root.to_owned();
+        self
     }
 
     /// Sets the app's origin, from the URL the session opens the app at:
@@ -114,21 +132,24 @@ impl Gate {
     }
 
     /// Decides what answers a request, and in replay marks the tape entry
-    /// it uses as used. The request is not compared with the taped one.
+    /// it uses as used. The request loads no page, and is not compared with
+    /// the taped one.
     pub fn decide(&mut self, method: &str, url: &str) -> Result<Decision, WorldError> {
-        self.decide_sent(method, url, None)
+        self.decide_sent(method, url, false, None)
     }
 
-    /// The same for a request whose body is known: `sent` is what a tape
-    /// would keep of it. The first unused entry with the same body answers
-    /// it, before one that only has its method and URL.
+    /// The same for a request of which more is known. `loads_page` says
+    /// whether it is a navigation, of the tab or of a frame. `sent` is what
+    /// a tape would keep of it: the first unused entry with the same body
+    /// answers it, before one that only has its method and URL.
     pub fn decide_sent(
         &mut self,
         method: &str,
         url: &str,
+        loads_page: bool,
         sent: Option<&TapeRequest>,
     ) -> Result<Decision, WorldError> {
-        if let Some(decision) = self.before_tape(method, url)? {
+        if let Some(decision) = self.before_tape(method, url, loads_page)? {
             return Ok(decision);
         }
         // 3. The tape.
@@ -154,8 +175,32 @@ impl Gate {
     }
 
     /// Whether the tape answers a request, so that its body matters.
-    pub fn asks_tape(&self, method: &str, url: &str) -> bool {
-        matches!(self.before_tape(method, url), Ok(None)) && self.like(method, url).next().is_some()
+    pub fn asks_tape(&self, method: &str, url: &str, loads_page: bool) -> bool {
+        matches!(self.before_tape(method, url, loads_page), Ok(None))
+            && self.like(method, url).next().is_some()
+    }
+
+    /// The same gate for the calls services make to one another, which a
+    /// directory never answers.
+    pub fn between_services(mut self) -> Self {
+        self.fixtures.retain(|(_, f)| f.response.dir.is_none());
+        self
+    }
+
+    /// Whether a request is for a fixture that serves a directory, which
+    /// stands in front of everything else on its origin, the services of a
+    /// slice included. It is too when the fixture cannot answer it, its
+    /// directory being gone or another fixture fitting as well.
+    pub fn serves_file(&self, method: &str, url: &str, loads_page: bool) -> bool {
+        !self.open
+            && match self.fixture(method, url, loads_page) {
+                Ok(found) => found.is_some_and(|(_, _, from_directory)| from_directory),
+                Err(WorldError::FixtureTie { fixtures, .. }) => {
+                    let mut all = self.fixtures.iter();
+                    all.any(|(n, f)| f.response.dir.is_some() && fixtures.contains(n))
+                }
+                Err(e) => matches!(e, WorldError::NoDirectory { .. }),
+            }
     }
 
     /// The unused tape entries with this method and URL, in order. An entry
@@ -174,41 +219,19 @@ impl Gate {
     }
 
     /// What answers a request before the tape is asked, if anything does.
-    fn before_tape(&self, method: &str, url: &str) -> Result<Option<Decision>, WorldError> {
+    fn before_tape(
+        &self,
+        method: &str,
+        url: &str,
+        loads_page: bool,
+    ) -> Result<Option<Decision>, WorldError> {
         if self.open {
             return Ok(Some(Decision::Open));
         }
-        // 1. The most specific fixture that fits; a tie is the author's to fix.
-        let mut best: Vec<&(String, Fixture)> = Vec::new();
-        let mut best_score = 0;
-        for f in self
-            .fixtures
-            .iter()
-            .filter(|(_, f)| fits(&f.matches, method, url))
-        {
-            let score = glob::specificity(&f.1.matches.url);
-            if best.is_empty() || score > best_score {
-                best = vec![f];
-                best_score = score;
-            } else if score == best_score {
-                best.push(f);
-            }
-        }
-        match best.as_slice() {
-            [] => {}
-            [(name, fixture)] => {
-                return Ok(Some(Decision::Fixture {
-                    name: name.clone(),
-                    fixture: fixture.clone(),
-                }))
-            }
-            tied => {
-                return Err(WorldError::FixtureTie {
-                    fixtures: tied.iter().map(|(n, _)| n.clone()).collect(),
-                    method: method.to_owned(),
-                    url: url.to_owned(),
-                })
-            }
+        // 1. A fixture.
+        if let Some((name, fixture, _)) = self.fixture(method, url, loads_page)? {
+            let fixture = Box::new(fixture);
+            return Ok(Some(Decision::Fixture { name, fixture }));
         }
         // 2. A pass-through host.
         if let Some(h) = self.pass_through.iter().find(|h| h.matches(url)) {
@@ -217,6 +240,82 @@ impl Gate {
             }));
         }
         Ok((self.mode == Mode::Record).then_some(Decision::Record))
+    }
+
+    /// The most specific fixture that fits and can answer; a tie is the
+    /// author's to fix.
+    fn fixture(
+        &self,
+        method: &str,
+        url: &str,
+        loads_page: bool,
+    ) -> Result<Option<(String, Fixture, FromDirectory)>, WorldError> {
+        let fitting = self.fixtures.iter();
+        let mut fitting: Vec<_> = fitting
+            .filter(|(_, f)| fits(&f.matches, method, url))
+            .map(|(name, f)| (glob::specificity(&f.matches.url), name, f))
+            .collect();
+        fitting.sort_by_key(|(score, ..)| std::cmp::Reverse(*score));
+        for equals in fitting.chunk_by(|a, b| a.0 == b.0) {
+            let mut answers = Vec::new();
+            for (_, name, fixture) in equals {
+                answers.extend(self.answer(name, fixture, (method, url), loads_page)?);
+            }
+            if answers.len() > 1 {
+                return Err(WorldError::FixtureTie {
+                    fixtures: answers.into_iter().map(|(name, ..)| name).collect(),
+                    method: method.to_owned(),
+                    url: url.to_owned(),
+                });
+            }
+            if let Some(answer) = answers.pop() {
+                return Ok(Some(answer));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What a fixture whose `match` fits answers with. `None` when it serves
+    /// a directory that has nothing for the request.
+    fn answer(
+        &self,
+        name: &str,
+        fixture: &Fixture,
+        asked: (&str, &str),
+        loads_page: bool,
+    ) -> Result<Option<(String, Fixture, FromDirectory)>, WorldError> {
+        let mut fixture = fixture.clone();
+        let response = &mut fixture.response;
+        // One whose fields do not go together says so when it answers.
+        let dir = response
+            .dir
+            .clone()
+            .filter(|_| response.problem().is_none());
+        let Some(dir) = dir else {
+            return Ok(Some((name.to_owned(), fixture, false)));
+        };
+        let file = built::file(&self.root, &dir, response, asked, loads_page);
+        let missing = |_| WorldError::NoDirectory {
+            fixture: name.to_owned(),
+            dir: dir.clone(),
+        };
+        let Some(file) = file.map_err(missing)? else {
+            return Ok(None);
+        };
+        let headers = response.headers.get_or_insert_with(Default::default);
+        if !headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("content-type"))
+        {
+            let kind = built::content_type(&file).to_owned();
+            headers.insert("content-type".into(), kind);
+        }
+        fixture.response = FixtureResponse {
+            headers: response.headers.take(),
+            file: Some(file),
+            ..Default::default()
+        };
+        Ok(Some((name.to_owned(), fixture, true)))
     }
 
     /// Whether a request is a declared poll: periodic work that settling
@@ -238,7 +337,7 @@ pub fn fits(m: &RequestMatch, method: &str, url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spul_protocol::world::{FixtureResponse, TapeEntry, TapeRequest, TapeResponse};
+    use spul_protocol::world::{TapeEntry, TapeRequest, TapeResponse};
     use std::collections::BTreeMap;
 
     fn fixture(method: Option<&str>, url: &str) -> Fixture {
@@ -343,16 +442,17 @@ mod tests {
         let tape = tape(taped.into());
         let mut gate = Gate::new(&World::default(), Mode::Replay, Some(&tape)).unwrap();
         let url = "https://a.test/item";
-        assert!(!gate.asks_tape("GET", url));
+        assert!(!gate.asks_tape("GET", url, false));
         let mut next = |body: &str| {
-            assert!(gate.asks_tape("PUT", url));
-            gate.decide_sent("PUT", url, Some(&sent(body))).unwrap()
+            assert!(gate.asks_tape("PUT", url, false));
+            gate.decide_sent("PUT", url, false, Some(&sent(body)))
+                .unwrap()
         };
         let differs = Some("$.n is 3, was 1".to_owned());
         assert_eq!(next("{\"n\":2}"), self::taped(1));
         assert_eq!(next("{\"n\":3}"), Decision::Tape { entry: 0, differs });
         assert_eq!(next("{\"n\":2}"), self::taped(2));
-        assert!(!gate.asks_tape("PUT", url));
+        assert!(!gate.asks_tape("PUT", url, false));
     }
 
     #[test]
@@ -526,5 +626,67 @@ mod tests {
         };
         assert_eq!(name, "badge");
         assert_eq!(f.matches.method.as_deref(), Some("GET"), "replaced");
+    }
+    #[test]
+    fn a_directory_leaves_what_it_cannot_answer_to_the_next_that_fits() {
+        let root = tempfile::tempdir().unwrap();
+        for file in ["app/index.html", "docs/index.html", "docs/a.css"] {
+            let at = root.path().join(file);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, "x").unwrap();
+        }
+        let serving = |response: serde_json::Value, url: &str| Fixture {
+            response: serde_json::from_value(response).unwrap(),
+            ..fixture(None, url)
+        };
+        use serde_json::json;
+        let app = json!({"dir": "app", "fallback": "index.html"});
+        let docs = json!({"dir": "docs", "base": "/docs/"});
+        let w = World {
+            fixtures: Some(BTreeMap::from([
+                ("app".into(), serving(app, "http://a.test/*")),
+                ("docs".into(), serving(docs, "http://a.test/docs/*")),
+                (
+                    "gone".into(),
+                    serving(json!({"dir": "gone"}), "http://b.test/*"),
+                ),
+                ("rest".into(), fixture(None, "http://*")),
+            ])),
+            ..Default::default()
+        };
+        let mut gate = Gate::new(&w, Mode::Replay, None)
+            .unwrap()
+            .in_repository(root.path());
+        let mut answer = |url: &str, loads_page: bool| match gate
+            .decide_sent("GET", url, loads_page, None)
+            .unwrap()
+        {
+            Decision::Fixture { name, fixture } => (name, fixture.response.file),
+            other => panic!("{other:?}"),
+        };
+        let file = |name: &str, file: &str| (name.to_owned(), Some(file.to_owned()));
+        assert_eq!(
+            answer("http://a.test/docs/a.css", false),
+            file("docs", "docs/a.css")
+        );
+        assert_eq!(
+            answer("http://a.test/docs/b", true),
+            file("app", "app/index.html")
+        );
+        assert_eq!(answer("http://a.test/docs/b", false), ("rest".into(), None));
+        assert!(gate.serves_file("GET", "http://a.test/", false));
+        assert!(!gate.serves_file("GET", "http://a.test/api", false));
+        let missing = WorldError::NoDirectory {
+            fixture: "gone".into(),
+            dir: "gone".into(),
+        };
+        assert_eq!(gate.decide("GET", "http://b.test/x"), Err(missing));
+        // Two that both have the file are the author's to tell apart, and no
+        // service answers in their place.
+        let twin = json!({"dir": "app"});
+        gate.add_fixture("twin".into(), serving(twin, "http://a.test/*"));
+        assert!(gate.decide("GET", "http://a.test/").is_err());
+        assert!(gate.serves_file("GET", "http://a.test/", false));
+        assert!(gate.serves_file("GET", "http://b.test/x", false));
     }
 }

@@ -156,7 +156,8 @@ run's world and against the code as it is now, then hands the session
 over. Forking a live run fails with `invalid_params`.
 A `component.mount` that failed with `not_actionable` had already opened
 its harness page, so it is replayed too, and the replay goes on whether
-it fails again or mounts against the fixed code.
+it fails again or mounts against the fixed code. So is an `app.lifecycle`
+`back` or `forward` that had no step to go to.
 If the replay cannot find an element it acted on, the fork fails with
 `not_found`, whose next call is `timeline.diverge` on the forked run. A
 forked session never has more capabilities than the session that made

@@ -11,12 +11,15 @@ use std::{
 
 /// Lists of directories, each led only where it was copied: the original's
 /// `target` is not, and may hold a tool that is needed.
-const LISTS: [&str; 8] = [
+const LISTS: [&str; 11] = [
     "PATH",
     "VIRTUAL_ENV",
     "PYTHONPATH",
     "NODE_PATH",
     "CLASSPATH",
+    "RUBYLIB",
+    "GEM_HOME",
+    "GEM_PATH",
     "LD_LIBRARY_PATH",
     "DYLD_LIBRARY_PATH",
     "PKG_CONFIG_PATH",

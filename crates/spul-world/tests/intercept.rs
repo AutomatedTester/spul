@@ -92,6 +92,21 @@ fn chrome_skipped_hop(browser: &Browser, tool_errors: &[String], hop: &str) -> b
     true
 }
 
+/// Waits until the page and everything it names has loaded.
+async fn loaded(browser: &Browser) {
+    within(browser.bidi().command(
+        "script.evaluate",
+        json!({
+            "expression": "new Promise(done => document.readyState === 'complete' \
+                           ? done() : addEventListener('load', () => done()))",
+            "target": {"context": browser.context()},
+            "awaitPromise": true,
+        }),
+    ))
+    .await
+    .unwrap();
+}
+
 /// The page's body text.
 async fn page_text(browser: &Browser) -> String {
     let result = within(browser.bidi().command(
@@ -1108,6 +1123,54 @@ async fn a_dropped_interceptor_stops_gating() {
 }
 
 #[tokio::test]
+async fn an_image_the_page_has_already_is_not_asked_of_the_gate() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let logo = FixtureResponse {
+        headers: Some(BTreeMap::from([(
+            "content-type".into(),
+            "image/svg+xml".into(),
+        )])),
+        body: Some("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>".into()),
+        ..Default::default()
+    };
+    let world = World {
+        fixtures: Some(BTreeMap::from([
+            (
+                "page".into(),
+                fixture("http://app.test/", html("<img src=/logo.svg alt=logo>")),
+            ),
+            ("logo".into(), fixture("http://app.test/logo.svg", logo)),
+        ])),
+        ..Default::default()
+    };
+    let gate = within(Interceptor::start(
+        browser.clone(),
+        options(world, Mode::Replay, None),
+    ))
+    .await
+    .unwrap();
+    within(browser.navigate("http://app.test/")).await.unwrap();
+    // Firefox reports the second as a request, which nothing holds.
+    for n in 0..2 {
+        let show = format!(
+            "new Promise((done) => {{\
+                   const i = document.images[{n}] ?? document.body.appendChild(new Image());\
+                   i.onload = () => done('shown'); i.onerror = () => done('broken');\
+                   if (!i.src) i.src = '/logo.svg'; else if (i.complete) done('shown');\
+                 }})"
+        );
+        assert_eq!(eval(&browser, &show).await["value"], "shown");
+    }
+    let report = within(gate.stop()).await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+    let asked = app(&report.handled);
+    let logos = asked.iter().filter(|h| h.url.ends_with("logo.svg"));
+    assert_eq!(logos.count(), 1, "{asked:?}");
+}
+
+#[tokio::test]
 async fn a_favicon_the_page_asks_for_is_the_apps() {
     let Some(browser) = launch().await else {
         return;
@@ -1609,4 +1672,77 @@ async fn a_tape_never_holds_the_trace() {
     let api = &report.recorded[1];
     let headers = serde_json::to_string(&api.request).unwrap();
     assert!(!headers.contains("traceparent"), "{headers}");
+}
+
+#[tokio::test]
+async fn each_page_asks_once_for_a_file_that_may_be_kept() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let page = || {
+        html(
+            "<link rel=preload as=style href=/site.css><link rel=stylesheet href=/site.css>\
+             <link rel=modulepreload href=/site.js><script type=module src=/site.js></script>",
+        )
+    };
+    let script = FixtureResponse {
+        body: Some("document.body.textContent = 'ran'".into()),
+        headers: Some(BTreeMap::from([(
+            "content-type".into(),
+            "text/javascript".into(),
+        )])),
+        ..Default::default()
+    };
+    let style = FixtureResponse {
+        body: Some("p { color: rgb(0, 0, 255) }".into()),
+        headers: Some(BTreeMap::from([
+            ("content-type".into(), "text/css".into()),
+            (
+                "cache-control".into(),
+                "public, max-age=31536000, immutable".into(),
+            ),
+        ])),
+        ..Default::default()
+    };
+    let world = World {
+        fixtures: Some(BTreeMap::from([
+            ("one".into(), fixture("http://app.test/one", page())),
+            ("two".into(), fixture("http://app.test/two", page())),
+            ("three".into(), fixture("http://app.test/three", page())),
+            ("style".into(), fixture("http://app.test/site.css", style)),
+            ("script".into(), fixture("http://app.test/site.js", script)),
+        ])),
+        ..Default::default()
+    };
+    let gate = within(Interceptor::start(
+        browser.clone(),
+        options(world, Mode::Replay, None),
+    ))
+    .await
+    .unwrap();
+    for page in ["one", "two", "three"] {
+        within(browser.navigate(&format!("http://app.test/{page}")))
+            .await
+            .unwrap();
+        loaded(&browser).await;
+    }
+
+    let report = within(gate.stop()).await;
+    assert!(report.tool_errors.is_empty(), "{:?}", report.tool_errors);
+    let urls: Vec<_> = app(&report.handled)
+        .into_iter()
+        .map(|h| h.url.as_str())
+        .collect();
+    // Firefox asks for a stylesheet again after it preloaded it, whether it may
+    // keep files or not. Each page still asks for as much as the last.
+    let mut files = vec!["site.css", "site.js"];
+    if browser.kind() == BrowserKind::Firefox {
+        files.push("site.css");
+    }
+    let expected: Vec<_> = ["one", "two", "three"]
+        .iter()
+        .flat_map(|page| std::iter::once(page).chain(&files))
+        .map(|path| format!("http://app.test/{path}"))
+        .collect();
+    assert_eq!(urls, expected);
 }

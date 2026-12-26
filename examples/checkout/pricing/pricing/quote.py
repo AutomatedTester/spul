@@ -16,6 +16,8 @@ class Product:
     sku: str
     name: str
     unit_cents: int
+    slug: str
+    description: str
 
 
 @dataclass(frozen=True)
