@@ -97,6 +97,34 @@ pub(crate) struct Package {
     pub(crate) manager: Manager,
 }
 
+impl Package {
+    /// The command that installs its project, when the project has a lockfile
+    /// to install from and has nothing installed that it needs.
+    pub(crate) fn install(&self) -> Option<&'static [&'static str]> {
+        let has = |file: &str| self.project.join(file).exists();
+        let needs = self.dir != self.project || self.manifest.declared().next().is_some();
+        if !needs || has("node_modules") || has(".pnp.cjs") {
+            return None;
+        }
+        match self.manager {
+            Manager::Npm => {
+                let locked = has("package-lock.json") || has("npm-shrinkwrap.json");
+                locked.then_some(&["ci"])
+            }
+            Manager::Pnpm => has("pnpm-lock.yaml").then_some(&["install", "--frozen-lockfile"]),
+            Manager::Yarn => {
+                let lock = std::fs::read_to_string(self.project.join("yarn.lock")).ok()?;
+                // Yarn 1 and those since call it by different names.
+                Some(if lock.contains("__metadata:") {
+                    &["install", "--immutable"]
+                } else {
+                    &["install", "--frozen-lockfile"]
+                })
+            }
+        }
+    }
+}
+
 /// What Spul reads of a `package.json`. What else is in it, or is not as npm
 /// would have it, is not Spul's to judge.
 #[derive(Debug, Default)]

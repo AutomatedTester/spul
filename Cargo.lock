@@ -1527,6 +1527,7 @@ name = "spul-build"
 version = "0.1.0"
 dependencies = [
  "roxmltree",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",

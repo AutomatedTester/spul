@@ -26,6 +26,7 @@ pub mod graph;
 pub mod impact;
 pub mod junit;
 mod lead;
+mod lock;
 pub mod npm;
 mod output;
 mod projects;

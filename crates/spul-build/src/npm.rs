@@ -367,12 +367,9 @@ impl Npm {
         p: &Package,
         test: Option<(&Reports, Option<&str>)>,
     ) -> ToolResult<Output> {
-        let tool = p.manager.name();
-        let mut cmd = Command::new(match &self.managers {
-            Some(dir) => dir.join(p.manager.program()),
-            None => p.manager.program().into(),
-        });
-        cmd.args(["run", name]).stdin(Stdio::null());
+        self.install(p)?;
+        let mut cmd = self.manager(p);
+        cmd.args(["run", name]);
         cmd.current_dir(&p.dir);
         if p.manager == Manager::Npm && p.dir != p.project {
             // npm takes a directory for every package in it, and a name for a
@@ -403,13 +400,76 @@ impl Npm {
             options.push("\" --test-reporter-destination=stdout");
             cmd.env("NODE_OPTIONS", options);
         }
+        self.run(p, &mut cmd)
+    }
+
+    /// Installs what the lockfile of the project of `p` says, when nothing is
+    /// installed yet: a project fresh from its repository builds as it is.
+    /// Later changes to the lockfile are the person's to install.
+    fn install(&self, p: &Package) -> ToolResult<()> {
+        // There while an install runs, so still there after one that Spul did
+        // not live to see the end of.
+        let place = p.project.strip_prefix(&self.root).unwrap_or(&p.project);
+        let place = place.to_string_lossy().replace(['/', '\\'], "+");
+        let place = if place.is_empty() { "root" } else { &place };
+        let installs = self.root.join("target/spul/installs");
+        let begun = installs.join(place);
+        if !begun.exists() && p.install().is_none() {
+            return Ok(());
+        }
+        let lock = installs.join(format!("{place}.lock"));
+        let failed = |e| internal(format!("cannot write in {}: {e}", installs.display()));
+        let _held = crate::lock::hold(&lock).map_err(failed)?;
+        let packages = p.project.join("node_modules");
+        // Unless someone has installed them since.
+        if begun.exists() && !files::recorded(&packages) {
+            remove(&packages)?;
+        }
+        let Some(args) = p.install() else {
+            return remove(&begun);
+        };
+        std::fs::write(&begun, "").map_err(failed)?;
+        let mut cmd = self.manager(p);
+        cmd.args(args).current_dir(&p.project);
+        let out = self.run(p, &mut cmd);
+        let whole = out.as_ref().is_ok_and(|out| out.status.success());
+        if !whole {
+            // A cut-off install must not pass for a whole one.
+            remove(&packages)?;
+        }
+        remove(&begun)?;
+        let out = out?;
+        if whole {
+            return Ok(());
+        }
+        Err(internal(format!(
+            "cannot install the packages of {}: {} {} {}",
+            p.project.display(),
+            p.manager.name(),
+            args.join(" "),
+            failure(&out)
+        )))
+    }
+
+    /// The package manager of `p`, with nothing asked of it yet.
+    fn manager(&self, p: &Package) -> Command {
+        let mut cmd = Command::new(match &self.managers {
+            Some(dir) => dir.join(p.manager.program()),
+            None => p.manager.program().into(),
+        });
+        cmd.stdin(Stdio::null());
+        cmd
+    }
+
+    fn run(&self, p: &Package, cmd: &mut Command) -> ToolResult<Output> {
+        let tool = p.manager.name();
         // Windows starts a script by its path with a shell, whose failure to
         // find it would pass for the script's own.
         let program = Path::new(cmd.get_program());
         let ran = if program.is_absolute() && !program.is_file() {
             Err(std::io::ErrorKind::NotFound.into())
         } else {
-            crate::timing::output(&self.commands, tool, &mut cmd, None)
+            crate::timing::output(&self.commands, tool, cmd, None)
         };
         ran.map_err(|e| {
             let hint = match (p.manager, e.kind()) {
@@ -421,6 +481,21 @@ impl Npm {
             };
             internal(format!("cannot run {tool} for {}: {e}{hint}", p.name))
         })
+    }
+}
+
+/// Removes a file, or a directory and all in it, that need not be there.
+fn remove(path: &Path) -> ToolResult<()> {
+    let removed = if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(internal(format!("cannot remove {}: {e}", path.display())))
+        }
+        _ => Ok(()),
     }
 }
 
