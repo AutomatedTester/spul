@@ -1050,6 +1050,158 @@ async fn a_job_whose_worker_has_gone_is_not_waited_for() {
     assert_eq!(api.end().await.outcome, RunOutcome::Fail);
 }
 
+/// The shop of the probe conformance suite, whose web server and worker share
+/// pg-boss queues, on the Node.js probe.
+fn shop_on_pg_boss() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let shop =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../probe/conformance/fixtures/pg-boss");
+    std::fs::create_dir(dir.path().join("db")).unwrap();
+    let tables = "CREATE TABLE orders (id serial PRIMARY KEY, email text NOT NULL,\n  \
+                  receipt_sent boolean NOT NULL DEFAULT false);\n\
+                  CREATE TABLE undelivered (email text);\n";
+    std::fs::write(dir.path().join("db/001_orders.sql"), tables).unwrap();
+    let toml = format!(
+        r#"
+[services.shop]
+start = ["node", '{}']
+workers = [["node", '{}']]
+runtime = "node"
+port = {}
+database = "shop"
+
+[databases.shop]
+engine = "postgres"
+migrations = "db"
+
+[slices.shop]
+services = ["shop"]
+
+[world]
+slice = "shop"
+"#,
+        shop.join("web.mjs").display(),
+        shop.join("worker.mjs").display(),
+        free_port(),
+    );
+    std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    dir
+}
+
+/// What the shop's queues did, such as `queued receipt`, and the time of each
+/// in seconds since the first.
+fn on_queues(api: &Api) -> Vec<(String, u64)> {
+    let events = api.events(Stream::Service).into_iter();
+    let steps: Vec<_> = events.filter(|e| e.body["kind"] == "job").collect();
+    let began = steps.first().map_or(0, |e| e.t);
+    let said = |e: &Event| {
+        let word = |key: &str| e.body[key].as_str().unwrap().to_owned();
+        format!("{} {}", word("phase"), word("queue"))
+    };
+    let steps = steps
+        .iter()
+        .map(|e| (said(e), (e.t - began) / 1_000_000_000));
+    steps.collect()
+}
+
+impl Api {
+    async fn post(&self, path: &str, body: Value) -> Value {
+        let params = json!({"service": "shop", "method": "POST", "path": path, "body": body});
+        self.call(Method::HttpSend, params).await.unwrap()["body"].clone()
+    }
+}
+
+#[tokio::test]
+async fn a_request_settles_once_its_pg_boss_job_has_run_in_a_worker() {
+    let dir = shop_on_pg_boss();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    api.post("/orders", json!({"email": "ada@example.com"}))
+        .await;
+    let done = ["queued receipt", "started receipt", "finished receipt"];
+    let steps = |api: &Api| on_queues(api).into_iter().map(|(step, _)| step);
+    assert_eq!(steps(&api).collect::<Vec<_>>(), done);
+    // Tried again at once, and given up.
+    api.post("/orders", json!({"email": "bounces@example.com"}))
+        .await;
+    let last = steps(&api).next_back().unwrap();
+    assert_eq!(last, "finished undelivered");
+    // One that was never sent is not waited for.
+    let before = steps(&api).count();
+    let declined = json!({"email": "ada@example.com", "declined": true});
+    api.post("/orders", declined).await;
+    assert_eq!(steps(&api).count(), before);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn two_runs_with_pg_boss_jobs_record_the_same_timeline() {
+    let dir = shop_on_pg_boss();
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => return cannot_run_postgres(&e),
+        };
+        for email in ["ada@example.com", "bounces@example.com"] {
+            api.post("/orders", json!({ "email": email })).await;
+        }
+        let ada = json!({"email": "ada@example.com", "hours": 1});
+        api.post("/reminders", ada).await;
+        let params = json!({"ms": 7_200_000});
+        api.call(Method::ClockAdvance, params).await.unwrap();
+        api.end().await;
+        let run = api.store.run_info(&api.run).unwrap();
+        let events = api.store.events(&api.run, &Query::default()).unwrap();
+        runs.push((run, events));
+    }
+    let side = |i: usize| spul_diverge::Side {
+        run: &runs[i].0,
+        events: &runs[i].1,
+    };
+    let result = spul_diverge::compare(side(0), side(1));
+    assert!(result.first.is_none(), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_pg_boss_job_for_later_runs_when_the_clock_gets_there() {
+    let dir = shop_on_pg_boss();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    let hour = 3_600_000;
+    let ada = |hours: u32| json!({"email": "ada@example.com", "hours": hours});
+    let sent = api.post("/reminders", ada(2)).await;
+    let clock = api.call(Method::ClockNow, json!({})).await.unwrap();
+    let due = clock["next_due"].as_u64().unwrap() - clock["t"].as_u64().unwrap();
+    assert_eq!(due / 1_000_000_000, 7200, "{clock:#}");
+    let advance = |ms: u64| api.call(Method::ClockAdvance, json!({"ms": ms}));
+    advance(hour).await.unwrap();
+    assert_eq!(on_queues(&api).len(), 1);
+    // The worker's mail server is down: it tries again ten minutes later.
+    advance(2 * hour).await.unwrap();
+    let step = |step: &str, at: u64| (format!("{step} reminder"), at);
+    let twice = [
+        step("queued", 0),
+        step("started", 7200),
+        step("failed", 7200),
+        step("queued", 7200),
+        step("started", 7800),
+        step("failed", 7800),
+    ];
+    assert_eq!(on_queues(&api), twice);
+    // Cancelled, one is no reason to stop the clock.
+    assert!(sent["job"].is_string());
+    let sent = api.post("/reminders", ada(2)).await;
+    api.post("/reminders/cancel", sent).await;
+    let clock = api.call(Method::ClockNow, json!({})).await.unwrap();
+    assert!(clock["next_due"].is_null(), "{clock:#}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
 /// What pricing's worker does: tells the shop that it is up, then asks it
 /// something a second later on its own clock, or ends if it is told to.
 const WORKER: &str = r#"
