@@ -1131,7 +1131,11 @@ async fn a_request_settles_once_its_pg_boss_job_has_run_in_a_worker() {
     // One that was never sent is not waited for.
     let before = steps(&api).count();
     let declined = json!({"email": "ada@example.com", "declined": true});
-    api.post("/orders", declined).await;
+    let refused = api.post("/orders", declined).await;
+    assert!(
+        refused.to_string().contains("the card was declined"),
+        "{refused}"
+    );
     assert_eq!(steps(&api).count(), before);
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }

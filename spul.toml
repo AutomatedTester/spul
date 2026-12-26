@@ -119,7 +119,7 @@ env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 [build.targets."cargo:spul-engine"]
 inputs = ["crates/spul-build/tests/samples", "probe/conformance/fixtures/pg-boss", "probe/ruby/lib"]
 deps = ["npm:@spul/probe-node"]
-env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY", "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_RUBY", "SPUL_REQUIRE_RUBY", "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 
 # The [components] table names the components a test can mount alone in a
 # real browser, with props (spec/components.md). Each is a node of the build
