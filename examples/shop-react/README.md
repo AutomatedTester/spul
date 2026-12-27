@@ -25,6 +25,8 @@ npm run build      # dist, for any static host that answers unknown addresses wi
 The basket is the API's. The browser remembers only its number, in
 `localStorage`, so every tab has the same basket and it outlives them all.
 Changes to it are sent one at a time, and the answer to each is the whole
-basket. A basket that another tab has paid for leads to its order.
+basket. A new quantity is shown before that answer, and undone if it is
+refused. After any failure the basket is asked for again, as the API may have
+saved the change. A basket that another tab has paid for leads to its order.
 
 Forms are React Hook Form with Zod, and the styles are Tailwind CSS.

@@ -855,7 +855,7 @@ impl Hub {
             session: session.clone(),
             clock: s.clock.clock,
             now_ms: s.clock.now_ms,
-            seed: seed_for(s.clock.seed, member.worker),
+            seed: seed_for(s.clock.seed, &member),
             periodic: s.services[&service].periodic.clone(),
         };
         Ok((
@@ -1057,14 +1057,21 @@ impl Hub {
     }
 }
 
-/// The seed one process of a service draws its random numbers from. Its
-/// workers each have their own: with the same one, a worker would make the
-/// ids that the service's start makes.
-fn seed_for(world: u32, worker: Option<usize>) -> u32 {
-    // An odd number, so that no two workers share a seed.
+/// The seed `member` draws its random numbers from. Each service and each of
+/// its workers has its own: with the same one, two of them would make the
+/// same ids. Tapes hold ids made from it, so it has to be the same in every
+/// build of Spul and on every machine.
+fn seed_for(world: u32, member: &Member) -> u32 {
+    // The 32-bit FNV-1a hash.
+    let service = member.service.bytes().fold(0x811C_9DC5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    // An odd number, so that no two workers of a service share a seed.
     const APART: u32 = 0x9E37_79B9;
-    let nth = worker.map_or(0, |worker| worker as u32 + 1);
-    world.wrapping_add(nth.wrapping_mul(APART))
+    let nth = member.worker.map_or(0, |worker| worker as u32 + 1);
+    world
+        .wrapping_add(service)
+        .wrapping_add(nth.wrapping_mul(APART))
 }
 
 async fn next_text<S>(source: &mut S) -> Option<String>

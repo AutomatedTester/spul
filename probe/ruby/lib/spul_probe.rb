@@ -28,6 +28,14 @@ module SpulProbe
     block_given? ? yield : -> {}
   end
 
+  # A job on a queue the service runs, such as a row in a jobs table. Call
+  # `queued` once it is queued, and run it inside `run`, which may be in
+  # another process of the service:
+  #
+  #   SpulProbe.job("mail", "send-receipt", order.id).queued
+  #   SpulProbe.job("mail", "send-receipt", id).run { deliver(id) }
+  def self.job(queue, kind, id) = Job.new(queue, kind, id)
+
   # Whether the service runs under Spul with its probe connected.
   def self.connected? = Service.current&.connected? || false
 end

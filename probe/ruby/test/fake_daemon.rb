@@ -35,12 +35,14 @@ class FakeDaemon
       @socket.write(head + text)
     end
 
-    # The first message the block accepts, waiting for it to arrive.
-    def wait_for(what)
+    # The first message the block accepts, after the one given if one is,
+    # waiting for it to arrive.
+    def wait_for(what, after: nil)
       Timeout.timeout(10, nil, "no #{what} in #{messages}") do
         @lock.synchronize do
+          from = after ? @messages.index { |m| m.equal?(after) } + 1 : 0
           loop do
-            found = @messages.find { |m| yield m }
+            found = @messages.drop(from).find { |m| yield m }
             return found if found
 
             @more.wait(@lock)
@@ -102,6 +104,8 @@ class FakeDaemon
     daemon.start(script, **program)
     yield daemon, daemon.accept if block_given?
     daemon.finish
+  rescue Timeout::Error => e
+    raise e.class, "#{e.message}\nThe program printed: #{daemon.printed}"
   ensure
     daemon.stop
   end
@@ -135,10 +139,12 @@ class FakeDaemon
     go_on
   end
 
-  # Ends the program's `$stdin.gets`.
-  def go_on = @stdin.puts
+  def printed = @stdout&.read_nonblock(10_000, exception: false)
 
-  def line = Timeout.timeout(10) { @stdout.gets&.chomp }
+  # Ends the program's `$stdin.gets`, which returns `line`.
+  def go_on(line = "") = @stdin.puts(line)
+
+  def line(seconds = 10) = Timeout.timeout(seconds) { @stdout.gets&.chomp }
 
   # The rest of what the program printed, once it has ended and all that its
   # probes sent has arrived. A program that has to outlive its last sleep, so
@@ -146,6 +152,17 @@ class FakeDaemon
   def finish
     @stdin.close
     Timeout.timeout(10) { @stdout.read }.tap { @peers.each(&:wait_for_end) }
+  end
+
+  # Asks the program, and so the processes it started, to end. Windows cannot
+  # ask, and a program starts no others there: `stop` ends it.
+  def end_politely
+    return if Gem.win_platform?
+
+    Process.kill(:TERM, @process.pid)
+    @process.join(10)
+  rescue Errno::ESRCH
+    nil
   end
 
   def stop

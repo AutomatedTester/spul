@@ -86,12 +86,21 @@ export interface FaultMatch {
   from?: string;
 }
 
+interface AnswerFault {
+  kind: "answer";
+  match: FaultMatch;
+  status: number;
+  headers?: Record<string, string>;
+  times?: number;
+}
+
 /** One declared fault. See spec/world.md. */
 export type Fault =
   | { kind: "latency"; match: FaultMatch; ms: number }
   | { kind: "drop"; match: FaultMatch; times?: number }
   | { kind: "reorder"; match: FaultMatch; window: number }
-  | { kind: "partition"; between: [string, string] };
+  | { kind: "partition"; between: [string, string] }
+  | (AnswerFault & ({ body?: string; json?: never } | { json: unknown; body?: never }));
 
 /**
  * Values replaced with REDACTED at capture: header values and URL query
@@ -204,6 +213,11 @@ async function sha256(text: string): Promise<string> {
 /** A database's inputs: its migrations' and seed's dependency hashes. The same as Rust's database_inputs; see spec/world.md. */
 export function databaseInputs(migrationsHash: string, seedHash?: string): Promise<string> {
   return sha256(["spul.database-inputs.v1", `migrations=${migrationsHash}`, `seed=${seedHash ?? ""}`].join("\n"));
+}
+
+/** The inputs of a Redis database, which starts empty. The same as Rust's redis_inputs; see spec/world.md. */
+export function redisInputs(): Promise<string> {
+  return sha256("spul.database-inputs.v1\nengine=redis");
 }
 
 /** A snapshot's inputs with its databases' inputs folded in, by name. The same as Rust's fold_databases. */

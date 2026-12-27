@@ -1,0 +1,49 @@
+@if (isUnknown()) {
+  <app-not-found />
+} @else if (order.error()) {
+  <app-problem canRetry [retrying]="order.isLoading()" (retry)="order.reload()" />
+} @else if (order.value(); as order) {
+  <h1>Order {{ order.number }}</h1>
+  @if (isNew()) {
+    <p class="thanks" role="status">Thank you. Your order is confirmed.</p>
+  }
+  <div class="beside">
+    <div>
+      <p>Placed on {{ order.placed_at | date }}.</p>
+      <ul role="list" aria-label="Items">
+        @for (line of order.lines; track line.sku) {
+          <li>
+            <span>{{ line.name }}</span>
+            <span class="each">{{ line.quantity }} × {{ line.unit_cents | pounds }}</span>
+            <span>{{ line.line_cents | pounds }}</span>
+          </li>
+        }
+      </ul>
+      @if (order.delivery; as delivery) {
+        <h2>Delivery</h2>
+        <address>
+          {{ delivery.name }}<br />
+          {{ delivery.address }}<br />
+          {{ delivery.town }}<br />
+          {{ delivery.postcode }}
+        </address>
+      }
+    </div>
+    <mat-card appearance="filled">
+      <mat-card-content>
+        <app-order-summary [quote]="order" />
+        <p>
+          Paid {{ order.total_cents | pounds }} with {{ order.card.brand }} ending
+          {{ order.card.last4 }}.
+        </p>
+        @if (order.email.status === 'sent') {
+          <p>A receipt was sent to {{ order.email.to }}.</p>
+        } @else {
+          <p>A receipt is on its way to {{ order.email.to }}.</p>
+        }
+      </mat-card-content>
+    </mat-card>
+  </div>
+} @else {
+  <app-loading />
+}
