@@ -17,6 +17,8 @@
 //   with nothing but timers left does not exit before the daemon moves the
 //   clock.
 
+import { AsyncResource } from "node:async_hooks";
+
 /** The reply to `clock.advance` and `clock.now` (`ProbeClockState`). */
 export interface ClockState {
   now_ms: number;
@@ -326,7 +328,8 @@ export class VirtualClock {
       kind,
       due: 0,
       delay,
-      callback: callback as Timer["callback"],
+      // As the runtime's own timers do, it runs in the context it is set in.
+      callback: AsyncResource.bind(callback as Timer["callback"]),
       args,
       ref: true,
       quiet,
@@ -452,6 +455,19 @@ const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:pg|pg-pool)[\\/]/;
 // A library that does things in the background: maintenance, heartbeats.
 const IN_THE_BACKGROUND = /[\\/]node_modules[\\/]pg-boss[\\/]/;
 
+let background = false;
+
+/** Calls `fn`, whose timers a library sets on its own account, wherever its files are. */
+export function inBackground<T>(fn: () => T): T {
+  const was = background;
+  background = true;
+  try {
+    return fn();
+  } finally {
+    background = was;
+  }
+}
+
 /**
  * Who sets the timer that the function calling this was called to set.
  *
@@ -475,7 +491,7 @@ export function whose(): "runtime" | "background" | "service" {
   // service's code.
   const by = stack.split("\n")[3] ?? "";
   if (DATABASE_DRIVER.test(by)) return "runtime";
-  return IN_THE_BACKGROUND.test(by) ? "background" : "service";
+  return background || IN_THE_BACKGROUND.test(by) ? "background" : "service";
 }
 
 /** Node.js's delays: whole milliseconds, out-of-range ones read as `min`. */
