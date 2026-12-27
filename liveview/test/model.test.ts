@@ -177,6 +177,18 @@ test("startingSnapshot finds the snapshot a run was restored from before the app
   assert.equal(startingSnapshot(fixture("checkout-pass").events), undefined);
 });
 
+test("an answer that a fault gave is not told as the network's", () => {
+  const net = (seq: number, body: Record<string, unknown>) =>
+    ({ seq, t: seq, stream: "network" as const, run: "r", body: { request: "1", method: "PUT", url: "/a", status: 502, ...body } });
+  const faults = (kind: string) => [{ kind, index: 0 }];
+  const given = net(1, { phase: "response", faults: faults("answer") });
+  assert.equal(summary(given), "PUT /a 502 from a fault");
+  assert.equal(exchangesAt([given], 1)[0]!.byFault, true);
+  const late = net(1, { phase: "response", faults: faults("latency") });
+  assert.equal(summary(late), "PUT /a 502");
+  assert.equal(exchangesAt([late], 1)[0]!.byFault, undefined);
+});
+
 test("summary describes Spul's own records on the action stream", () => {
   const { events } = fixture("runs-from-snapshot");
   assert.equal(summary(events[1]!), "restored snapshot two-runs-one-failed (151 bytes)");

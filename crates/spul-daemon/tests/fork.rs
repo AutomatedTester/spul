@@ -15,10 +15,11 @@ use spul_daemon::{
 };
 use spul_protocol::{
     protocol::{
-        ActPerformParams, ActPerformResult, AppOpenParams, AppOpenResult, AssertResult,
-        AssertStateParams, ComponentMountParams, ComponentMountResult, Error, ErrorKind,
-        HttpOutcome, HttpSendParams, HttpSendResult, Method, Outcome, SessionPromoteParams,
-        SessionSnapshot, SnapshotInfo, SnapshotRestoreParams, TimelineQueryParams, TreeDiff,
+        ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
+        AppOpenResult, AssertResult, AssertStateParams, ComponentMountParams, ComponentMountResult,
+        Error, ErrorKind, HttpOutcome, HttpSendParams, HttpSendResult, Lifecycle, Method, Outcome,
+        SessionPromoteParams, SessionSnapshot, SnapshotInfo, SnapshotRestoreParams,
+        TimelineQueryParams, TreeDiff,
     },
     timeline::{Event, Stream},
     validate::{errors, Schema},
@@ -135,6 +136,21 @@ impl Engine for App {
             url: format!("http://shop.test/__spul/components/{}", p.component),
             seq: 0,
         })
+    }
+
+    async fn app_lifecycle(
+        &self,
+        s: &Session,
+        p: AppLifecycleParams,
+    ) -> EngineResult<AppLifecycleResult> {
+        self.log(s, format!("{:?}", p.event));
+        if p.event == Lifecycle::Back {
+            return Err(Error::new(
+                ErrorKind::NotActionable,
+                "there is no page to go back to in the app's history",
+            ));
+        }
+        Ok(AppLifecycleResult { version: 1, seq: 0 })
     }
 
     async fn act(&self, s: &Session, p: ActPerformParams) -> EngineResult<ActPerformResult> {
@@ -1030,6 +1046,41 @@ async fn another_daemon_grants_a_fork_no_more_than_the_run_s_session_had() {
     .await
     .unwrap_err();
     assert_eq!(e.data.kind, ErrorKind::CapabilityDenied, "{e:?}");
+}
+
+#[tokio::test]
+async fn a_step_back_that_was_not_there_is_replayed_but_not_promoted() {
+    let engine = App::default();
+    let daemon = Daemon::new(engine.clone());
+    let new = json!({"capabilities": ["fork", "promote"]});
+    let r = call(&daemon, Method::SessionNew, new).await.unwrap();
+    let s = r["session"].as_str().unwrap();
+    let open = json!({"session": s, "url": "http://shop.test/"});
+    call(&daemon, Method::AppOpen, open).await.unwrap();
+    let back = json!({"session": s, "event": "back"});
+    let e = call(&daemon, Method::AppLifecycle, back).await.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::NotActionable, "{e:?}");
+    let forward = json!({"session": s, "event": "forward"});
+    call(&daemon, Method::AppLifecycle, forward).await.unwrap();
+
+    let promote = json!({"session": s, "name": "goes on", "language": "typescript"});
+    let promoted = call(&daemon, Method::SessionPromote, promote)
+        .await
+        .unwrap();
+    let code = promoted["code"].as_str().unwrap();
+    assert!(
+        code.contains(r#"lifecycle({ event: "forward" })"#),
+        "{code}"
+    );
+    assert!(!code.contains("back"), "{code}");
+
+    let end = json!({"session": s});
+    call(&daemon, Method::SessionEnd, end).await.unwrap();
+    let fork = json!({"run": r["run"], "seq": 2});
+    let f = call(&daemon, Method::SessionFork, fork).await.unwrap();
+    assert_eq!(f["replayed"], 3, "{f}");
+    let log = engine.events.lock().unwrap()[f["run"].as_str().unwrap()].clone();
+    assert_eq!(log, ["open http://shop.test/", "Back", "Forward"]);
 }
 
 #[tokio::test]
