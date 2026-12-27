@@ -703,6 +703,12 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.browser.show().await
     }
+    async fn traverse_history(
+        &self,
+        step: spul_browser::HistoryStep,
+    ) -> ToolResult<spul_browser::Traversed> {
+        self.browser.traverse_history(step).await
+    }
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
         let Some(gate) = self.gate else {
             return self.browser.perform_input(actions).await;
