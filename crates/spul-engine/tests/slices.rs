@@ -1285,6 +1285,20 @@ async fn a_worker_runs_beside_its_service_on_the_worlds_clock() {
 }
 
 #[tokio::test]
+async fn a_worker_finds_the_other_services_ready_too() {
+    let dir = with_worker("");
+    // The shop, which pricing's worker asks at once, is ready a second later.
+    let slow = "import runpy, threading\nthreading.Event().wait(1)\n\
+                runpy.run_path('app.py', run_name='__main__')\n";
+    std::fs::write(dir.path().join("slow.py"), slow).unwrap();
+    let shop = |program: &str| format!("[services.shop]\nstart = [\"python3\", \"{program}\"]");
+    rewrite(dir.path(), "spul.toml", &shop("app.py"), &shop("slow.py"));
+    let api = start(dir.path()).await.unwrap();
+    answered(&api, 1).await;
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
 async fn a_worker_that_does_not_start_is_a_tool_error_with_its_output() {
     let dir = with_worker("env = { FAILS = \"1\" }");
     // Python loads no probe with -S, so nothing connects before it exits.
