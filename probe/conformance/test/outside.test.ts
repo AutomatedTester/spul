@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { FakeDaemon, type Connection } from "../src/daemon.ts";
 import { LARGE, otherCertificate, Proxy } from "../src/outside.ts";
 import { node, probes, type ProbeUnderTest } from "../src/probes.ts";
-import { Service } from "../src/service.ts";
+import { Service, unlessFailed } from "../src/service.ts";
 
 const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 20_000 }, fn);
 
@@ -23,7 +23,7 @@ async function launch(t: TestContext, probe: ProbeUnderTest, env: Record<string,
   t.after(() => proxy.stop());
   const daemon = await FakeDaemon.start();
   t.after(() => daemon.stop());
-  const starting = Service.start(probe, {
+  const starting = Service.start(t, probe, {
     ...proxy.variables(),
     OTHER_CA: otherCertificate,
     SPUL_PROBE_URL: daemon.url,
@@ -31,9 +31,8 @@ async function launch(t: TestContext, probe: ProbeUnderTest, env: Record<string,
     SPUL_SERVICE: "cart",
     ...env,
   });
-  starting.then((s) => t.after(() => s.stop())).catch(() => {});
-  const conn = await daemon.connection();
-  await conn.waitFor((m) => m.type === "hello", "hello");
+  const conn = await unlessFailed(starting, daemon.connection());
+  await unlessFailed(starting, conn.waitFor((m) => m.type === "hello", "hello"));
   conn.welcome({ clock });
   const service = await starting;
   t.after(() => assert.deepEqual(conn.invalid, [], "every message matches the schema"));
@@ -43,7 +42,7 @@ async function launch(t: TestContext, probe: ProbeUnderTest, env: Record<string,
 const blocked = (conn: Connection) => conn.messages.filter((m) => m.type === "blocked").map((m) => `${m.host as string}:${m.port as number}`);
 
 for (const probe of probes.filter((p) => p.outside)) {
-  describe(`other machines and the ${probe.name} service probe`, () => {
+  describe(`other machines and the ${probe.name} service probe`, { skip: probe.missing ?? false }, () => {
     test("each usual client asks the proxy, and is answered", async (t) => {
       const { conn, proxy, service } = await launch(t, probe);
       for (const url of ["https://api.mail.test/email", "http://api.mail.test:8025/email"]) {

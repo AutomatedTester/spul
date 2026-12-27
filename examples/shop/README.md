@@ -160,8 +160,10 @@ shopSuite({ package: "@spul/shop-rails", url: "http://shop-rails/" });
 ```
 
 `url` is where the shop is in Spul's world: its service in `spul.toml`, whose
-`[world]` gives that package's tests the slice they run on. Tests of what is
-special to a stack go in a second file beside it.
+`[world]` gives that package's tests the slice they run on. A single-page shop
+is files with no service of its own: its `url` is the cart's, `http://cart/`,
+and a fixture answers with the build for every address but `/api/*`. Tests of
+what is special to a stack go in a second file beside it.
 
 The rules are the e2e suite's (`AGENTS.md`). No test here asks which stack it
 is on, and none may be skipped for one.
