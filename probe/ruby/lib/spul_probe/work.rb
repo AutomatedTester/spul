@@ -44,6 +44,20 @@ module SpulProbe
     # put off until after it.
     def self.uninterrupted(&) = Thread.handle_interrupt(NEVER, &)
 
+    # Runs the block with `value` under `key` in the calling thread, and puts
+    # back what was there. That is read before anything is to be put back, or
+    # an interrupt in between would have nothing put back in its place.
+    def self.holding(key, value)
+      thread = Thread.current
+      before = thread[key]
+      begin
+        thread[key] = value
+        yield
+      ensure
+        thread[key] = before
+      end
+    end
+
     # Work the application declares, periodic when it has the name of the
     # service's periodic work.
     def declare(id, detail, &)
