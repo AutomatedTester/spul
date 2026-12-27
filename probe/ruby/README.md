@@ -108,11 +108,12 @@ or that goes on later from the step that failed, is recorded as failed, with
 its error. What Solid Queue and other queues
 look up for themselves, over and over on real time, is not recorded.
 
-Three things to know with Solid Queue: after a jump of the clock, its
-dispatcher finds a job that is due at its next look (every second unless
-configured otherwise). Its recurring tasks run on real time. And a worker
-says it is alive once a real minute, so for up to a minute after a jump of
-more than five minutes its supervisor could take it for dead, if the
+Once the clock has moved, Solid Queue's dispatcher and workers look for jobs
+at once, and then every 50 ms for five seconds of real time, whatever their
+`polling_interval`. So a job that has come due starts as soon as a worker has
+room for it. Two things to know: its recurring tasks run on real time, and a
+worker says it is alive once a real minute, so for up to a minute after a jump
+of more than five minutes its supervisor could take it for dead, if the
 supervisor happens to check (every five real minutes) just then.
 
 Not yet: a job that failed for good and is put back on Solid Queue by hand
