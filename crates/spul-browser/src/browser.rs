@@ -757,6 +757,16 @@ impl Drop for Profile {
     }
 }
 
+/// The id of the tab a browser that just started has open.
+async fn first_tab(bidi: &BidiClient, browser: BrowserKind) -> ToolResult<String> {
+    let tree = bidi
+        .command("browsingContext.getTree", json!({"maxDepth": 0}))
+        .await?;
+    let id = tree["contexts"][0]["context"].as_str();
+    id.map(str::to_owned)
+        .ok_or_else(|| internal(format!("{browser} reported no browsing context: {tree}")))
+}
+
 impl Browser {
     /// Starts the browser (and, for Chrome, chromedriver) and opens a BiDi
     /// session.
@@ -782,18 +792,7 @@ impl Browser {
         // From here on, a failure or a cancelled launch stops the browser.
         let pid = session_pid(&session);
         let browser = BrowserGuard::for_session_on(&server, &session);
-        let tree = bidi
-            .command("browsingContext.getTree", json!({"maxDepth": 0}))
-            .await?;
-        let context = tree["contexts"][0]["context"]
-            .as_str()
-            .ok_or_else(|| {
-                internal(format!(
-                    "{} reported no browsing context: {tree}",
-                    options.browser
-                ))
-            })?
-            .to_owned();
+        let context = first_tab(&bidi, options.browser).await?;
         let navigations = Navigations::of_context(&bidi, options.browser, &context);
         bidi.command(
             "session.subscribe",
@@ -2005,6 +2004,41 @@ pub fn remote_value_to_json(value: &Value) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A browser's BiDi server that gives its first tab each of these ids in
+    /// turn, one for each time it is asked, and the last from then on.
+    async fn with_first_tab(ids: &[Option<&str>]) -> BidiClient {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let mut ids: Vec<Value> = ids.iter().rev().map(|id| json!(id)).collect();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/session", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut client = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(asked))) = client.next().await {
+                let asked: Value = serde_json::from_str(&asked).unwrap();
+                assert_eq!(asked["method"], "browsingContext.getTree");
+                let id = if ids.len() > 1 {
+                    ids.pop().unwrap()
+                } else {
+                    ids[0].clone()
+                };
+                let tree = json!({"contexts": [{"context": id, "url": "about:blank"}]});
+                let reply = json!({"type": "success", "id": asked["id"], "result": tree});
+                let reply = Message::Text(reply.to_string().into());
+                client.send(reply).await.unwrap();
+            }
+        });
+        BidiClient::connect(&url).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_first_tab_that_has_no_id_yet_is_waited_for() {
+        let bidi = with_first_tab(&[None, None, Some("tab")]).await;
+        let tab = first_tab(&bidi, BrowserKind::Firefox).await.unwrap();
+        assert_eq!(tab, "tab");
+    }
 
     /// A browser's helper processes can outlive it and keep writing into
     /// its profile, putting back what a removal took away. Removing the
