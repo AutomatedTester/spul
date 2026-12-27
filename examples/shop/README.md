@@ -165,5 +165,10 @@ is files with no service of its own: its `url` is the cart's, `http://cart/`,
 and a fixture answers with the build for every address but `/api/*`. Tests of
 what is special to a stack go in a second file beside it.
 
+`components/order-summary.ts` tests one component of a shop alone: what an
+order comes to, mounted in a real browser as the shop's own bundler builds it.
+Each of the React, Vue, Angular and Next.js shops says in
+`stacks/<stack>/order-summary.component.ts` how its component takes the totals.
+
 The rules are the e2e suite's (`AGENTS.md`). No test here asks which stack it
 is on, and none may be skipped for one.
