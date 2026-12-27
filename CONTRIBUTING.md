@@ -72,6 +72,8 @@ names, or else the one whose lockfile it has: `build`, then `test` (or
 `test:unit`), and `typecheck` (or `type-check` or `check-types`). Projects
 below the root that share a name with another are called by their place too, as
 `npm:app@examples/one`.
+A project with a lockfile and nothing installed gets what the lockfile says
+first, with `npm ci` or its like; installing after a later change is yours.
 `node:test`, Vitest, Jest and Angular's `ng test` report each test by name,
 Vitest and Jest as `<package>::<file> > <suite> > <test>`: Spul has them write
 a report beside what they print, whatever the script calls them through, with
@@ -132,6 +134,13 @@ CI runs for a pull request against `trunk`. One on top of another waits its
 turn, since GitHub runs only so many jobs at once: it is tested when it is
 retargeted to `trunk` with `trunk` merged in, or when someone runs CI by hand
 on its branch (`gh workflow run ci.yml --ref <branch>`).
+
+A pull request that changes only files in `spec/` skips nearly all of it. If
+it changes a schema or an example, one job runs the tests that read them; if
+it changes only the Markdown, no tests run. The suites that drive a whole
+app run once it is on `trunk`. Types that go with a schema change are
+outside `spec/`, so a pull request that has them runs everything, and so
+does every push to `trunk`.
 
 CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
