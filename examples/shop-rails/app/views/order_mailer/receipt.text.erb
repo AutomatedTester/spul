@@ -1,0 +1,16 @@
+Thank you for your order, <%= @order.customer.name %>.
+
+Order <%= @order.number %>, <%= l @order.placed_at.to_date, format: :long %>
+
+<% @order.items.each do |item| -%>
+<%= item.quantity %> × <%= item.name %>: <%= pounds item.total_cents %>
+<% end -%>
+
+Subtotal: <%= pounds @order.subtotal_cents %>
+<% if @order.discount_code -%>
+Discount <%= @order.discount_code %> (<%= @order.discount_percent %>%): −<%= pounds @order.discount_cents %>
+<% end -%>
+VAT: <%= pounds @order.vat_cents %>
+Total: <%= pounds @order.total_cents %>, paid with <%= @order.card_brand %> ending <%= @order.card_last4 %>
+
+It goes to <%= [ @order.delivery_name, @order.delivery_address, @order.delivery_town, @order.delivery_postcode ].join(", ") %>.

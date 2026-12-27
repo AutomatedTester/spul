@@ -85,7 +85,7 @@ impl Postgres {
         let data = dir.path().join(DATA);
         let mut last = None;
         for _ in 0..PORT_TRIES {
-            let port = free_port()?;
+            let port = free_port("Postgres")?;
             match serve(&bin, dir.path(), &data, port).await {
                 Ok(server) => {
                     return Ok(Postgres {
@@ -189,14 +189,7 @@ impl Postgres {
     /// data.
     pub async fn stop(mut self) -> ToolResult<()> {
         self.server.halt().await;
-        let dir = self.dir;
-        let deleted = tokio::task::spawn_blocking(move || {
-            dir.delete()
-                .map_err(|e| internal(format!("cannot delete {}: {e}", dir.path().display())))
-        });
-        deleted
-            .await
-            .unwrap_or_else(|e| Err(internal(format!("deleting Postgres's data: {e}"))))
+        self.dir.remove("Postgres").await
     }
 }
 
@@ -205,11 +198,31 @@ const DATA: &str = "data";
 
 /// A server's temporary directory, deleted when dropped.
 #[derive(Debug)]
-struct Directory(TempDir);
+pub(crate) struct Directory(TempDir);
 
 impl Directory {
-    fn path(&self) -> &Path {
+    /// A new one, whose name starts with `prefix`.
+    pub(crate) fn new(prefix: &str) -> ToolResult<Directory> {
+        tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir()
+            .map(Directory)
+            .map_err(|e| internal(format!("no directory for a database's server: {e}")))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
         self.0.path()
+    }
+
+    /// Deletes what `server` kept there, without blocking the thread.
+    pub(crate) async fn remove(self, server: &str) -> ToolResult<()> {
+        let deleted = tokio::task::spawn_blocking(move || {
+            self.delete()
+                .map_err(|e| internal(format!("cannot delete {}: {e}", self.path().display())))
+        });
+        deleted
+            .await
+            .unwrap_or_else(|e| Err(internal(format!("deleting {server}'s data: {e}"))))
     }
 
     /// Deletes it, blocking the thread until that works or its time is up.
@@ -232,11 +245,7 @@ impl Drop for Directory {
 }
 
 fn directory() -> ToolResult<Directory> {
-    tempfile::Builder::new()
-        .prefix("spul-pg-")
-        .tempdir()
-        .map(Directory)
-        .map_err(|e| internal(format!("no directory for Postgres: {e}")))
+    Directory::new("spul-pg-")
 }
 
 /// The cluster of a server that has shut down, deleted when dropped.
@@ -328,11 +337,11 @@ async fn find() -> ToolResult<PathBuf> {
 }
 
 /// A port of the loopback nothing listens on right now.
-fn free_port() -> ToolResult<u16> {
+pub(crate) fn free_port(server: &str) -> ToolResult<u16> {
     std::net::TcpListener::bind(("127.0.0.1", 0))
         .and_then(|l| l.local_addr())
         .map(|a| a.port())
-        .map_err(|e| internal(format!("no free port for Postgres: {e}")))
+        .map_err(|e| internal(format!("no free port for {server}: {e}")))
 }
 
 pub(crate) fn unreadable(database: &str, migrations: &Path, e: &std::io::Error) -> ToolError {
@@ -388,7 +397,7 @@ mod tests {
         let (dir, data) = (cluster.dir.path(), cluster.dir.path().join(DATA));
         let mut ports = Vec::new();
         for ms in [1, 30, 60, 100, 200] {
-            let port = free_port().unwrap();
+            let port = free_port("Postgres").unwrap();
             let start = serve(&cluster.bin, dir, &data, port);
             drop(tokio::time::timeout(Duration::from_millis(ms), start).await);
             ports.push(port);

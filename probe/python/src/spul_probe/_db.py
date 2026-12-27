@@ -1,9 +1,9 @@
-"""The queries a service runs through asyncpg.
+"""The queries a service runs through asyncpg and psycopg.
 
 Each query that succeeds is recorded, in the trace of the request it
 serves, with its statement as the driver sends it (each run of whitespace
 as one space), the rows it returned or changed, and how long it took.
-asyncpg is instrumented when it is imported (it need not be installed).
+Each driver is instrumented when it is imported (it need not be installed).
 
 ``Connection.__execute`` runs ``fetch``, ``fetchrow``, ``fetchval`` and
 every ``execute`` with arguments, so it is wrapped to also ask the server for the statement's
@@ -12,20 +12,24 @@ status (``UPDATE 2``), which counts the rows a statement changed. An
 status.
 
 Each query is work, a message sent and not yet answered, while it runs.
-Not yet seen: ``executemany``, prepared statements, cursors and
-``copy_*``, which take other paths. The queries asyncpg makes for itself (resetting a connection its pool
-takes back, reading a type's codec) are neither work nor recorded.
+Not yet seen, of asyncpg: ``executemany``, cursors and ``copy_*``, which take
+other paths, and of psycopg: server-side cursors, pipelines the application
+opens, ``stream`` and ``copy``.
+The queries asyncpg makes for itself (resetting a connection its pool takes
+back, reading a type's codec), and those Django and psycopg's pools make to
+set a connection up or check that it works, are neither work nor recorded.
 """
 
 import contextvars
 import functools
 import re
+import sys
 
 from . import _http
 from ._imports import after_import
 
-#: Whether asyncpg is running a query of its own.
-_internal = contextvars.ContextVar("spul_asyncpg_internal", default=False)
+#: Whether a library is running a query of its own.
+_internal = contextvars.ContextVar("spul_internal_query", default=False)
 
 #: The ``Connection`` methods that run asyncpg's own queries.
 _INTERNAL = ("reset", "_reset", "_introspect_types", "_introspect_type")
@@ -54,27 +58,34 @@ def _database(conn):
     return getattr(params, "database", None) or "postgres"
 
 
-def _start(probe, conn, query, t):
-    item = {"kind": "message", "id": "query %s: %s" % (_database(conn), statement_of(query))}
-    if t is not None:
-        item["trace_id"] = t.trace_id
-    return probe.work.add(item)
+class _Query:
+    """A query sent: work until it is answered, and then recorded."""
 
+    def __init__(self, probe, database, statement):
+        self.probe = probe
+        self.database = database
+        self.statement = statement
+        self.trace = _http.trace.get()
+        self.started = probe.now()
+        item = {"kind": "message", "id": "query %s: %s" % (database, statement)}
+        if self.trace is not None:
+            item["trace_id"] = self.trace.trace_id
+        self.end = probe.work.add(item)
 
-def _record(probe, conn, query, started, t, rows):
-    try:
-        probe.record(
-            {
-                "kind": "query",
-                "database": _database(conn),
-                "statement": statement_of(query),
-                "rows": rows,
-                "duration_ms": max(0.0, probe.now() - started),
-            },
-            t,
-        )
-    except Exception:  # noqa: BLE001 - recording never breaks the service
-        pass
+    def answered(self, rows):
+        try:
+            self.probe.record(
+                {
+                    "kind": "query",
+                    "database": self.database,
+                    "statement": self.statement,
+                    "rows": rows,
+                    "duration_ms": max(0.0, self.probe.now() - self.started),
+                },
+                self.trace,
+            )
+        except Exception:  # noqa: BLE001 - recording never breaks the service
+            pass
 
 
 def instrument_asyncpg_connection(probe, connection):
@@ -87,28 +98,24 @@ def instrument_asyncpg_connection(probe, connection):
     async def __execute(self, query, args, limit, timeout, *, return_status=False, **kwargs):
         if _internal.get() or not isinstance(query, str):
             return await execute_(self, query, args, limit, timeout, return_status=return_status, **kwargs)
-        t = _http.trace.get()
-        started = probe.now()
-        end = _start(probe, self, query, t)
+        sent = _Query(probe, _database(self), statement_of(query))
         try:
             result, stmt = await execute_(self, query, args, limit, timeout, return_status=True, **kwargs)
         finally:
-            end()
+            sent.end()
         rows, status, _ = result
-        _record(probe, self, query, started, t, _rows_of(status, rows))
+        sent.answered(_rows_of(status, rows))
         return (result if return_status else rows), stmt
 
     async def execute_simple(self, query, *args, **kwargs):
         if args or _internal.get() or not isinstance(query, str):
             return await execute(self, query, *args, **kwargs)
-        t = _http.trace.get()
-        started = probe.now()
-        end = _start(probe, self, query, t)
+        sent = _Query(probe, _database(self), statement_of(query))
         try:
             status = await execute(self, query, **kwargs)
         finally:
-            end()
-        _record(probe, self, query, started, t, _rows_of(status))
+            sent.end()
+        sent.answered(_rows_of(status))
         return status
 
     execute_simple.__doc__ = execute.__doc__
@@ -118,6 +125,26 @@ def instrument_asyncpg_connection(probe, connection):
         method = getattr(Connection, name, None)
         if method is not None:
             setattr(Connection, name, _its_own(method))
+
+
+def instrument_asyncpg_prepared(probe, prepared_stmt):
+    """Wraps what runs a prepared statement, which is how SQLAlchemy runs
+    every statement."""
+    Statement = prepared_stmt.PreparedStatement
+    bind_execute = Statement._PreparedStatement__bind_execute
+
+    async def __bind_execute(self, args, limit, timeout):
+        if _internal.get():
+            return await bind_execute(self, args, limit, timeout)
+        sent = _Query(probe, _database(self._connection), statement_of(self._query))
+        try:
+            rows = await bind_execute(self, args, limit, timeout)
+        finally:
+            sent.end()
+        sent.answered(_rows_of(self._last_status, rows))
+        return rows
+
+    Statement._PreparedStatement__bind_execute = __bind_execute
 
 
 def _its_own(method):
@@ -135,5 +162,164 @@ def _its_own(method):
 
 
 def instrument_asyncpg(probe):
-    """Instruments asyncpg once ``asyncpg.connection`` is imported."""
+    """Instruments asyncpg once it is imported."""
     after_import("asyncpg.connection", lambda module: instrument_asyncpg_connection(probe, module))
+    after_import("asyncpg.prepared_stmt", lambda module: instrument_asyncpg_prepared(probe, module))
+
+
+# -- psycopg -------------------------------------------------------------------
+
+
+def instrument_psycopg(probe):
+    """Instruments psycopg (version 3) once it is imported."""
+    after_import("psycopg.cursor", lambda module: _instrument_psycopg_cursors(probe, module))
+    after_import("psycopg.cursor_async", lambda module: _instrument_psycopg_many_async(probe, module.AsyncCursor))
+    # What its pools check a connection with.
+    after_import("psycopg_pool.pool", lambda module: _own_check(module.ConnectionPool, _its_own_sync))
+    after_import("psycopg_pool.pool_async", lambda module: _own_check(module.AsyncConnectionPool, _its_own))
+    after_import("django.db.backends.base.base", lambda module: _own_methods(module.BaseDatabaseWrapper, "connect"))
+    after_import(
+        "django.db.backends.postgresql.base",
+        lambda module: _own_methods(module.DatabaseWrapper, "_configure_connection", "is_usable"),
+    )
+
+
+def _own_methods(Wrapper, *names):
+    """Marks the queries Django makes to set a connection up, or to see
+    whether it still works, as its own: which request finds no connection
+    open is up to its server's threads."""
+    for name in names:
+        method = getattr(Wrapper, name, None)
+        if method is not None:
+            setattr(Wrapper, name, _its_own_sync(method))
+
+
+def _own_check(Pool, its_own):
+    check = getattr(Pool, "check_connection", None)
+    if check is not None:
+        Pool.check_connection = staticmethod(its_own(check))
+
+
+def _its_own_sync(method):
+    @functools.wraps(method)
+    def run(*args, **kwargs):
+        token = _internal.set(True)
+        try:
+            return method(*args, **kwargs)
+        finally:
+            _internal.reset(token)
+
+    return run
+
+
+def _unseen(cursor):
+    """Whether a cursor's query is not recorded: a library's own, or one in
+    the application's pipeline, which is answered some time after the call
+    that sends it returns."""
+    return _internal.get() or getattr(cursor._conn, "_pipeline", None) is not None
+
+
+def _sent(probe, cursor, query, bound):
+    return _Query(probe, cursor._conn.info.dbname or "postgres", _psycopg_statement(cursor, query, bound))
+
+
+def _instrument_psycopg_cursors(probe, module):
+    BaseCursor = module.BaseCursor
+    Cursor = module.Cursor
+    execute_gen = BaseCursor._execute_gen
+    executemany = Cursor.executemany
+
+    # Runs a query for sync and async cursors alike: each step of it waits
+    # for the server.
+    @functools.wraps(execute_gen)
+    def _execute_gen(self, query, params=None, **kwargs):
+        if _unseen(self):
+            return (yield from execute_gen(self, query, params, **kwargs))
+        sent = _sent(probe, self, query, params is not None)
+        try:
+            result = yield from execute_gen(self, query, params, **kwargs)
+        finally:
+            sent.end()
+        sent.answered(max(0, self._rowcount))
+        return result
+
+    @functools.wraps(executemany)
+    def executemany_(self, query, *args, **kwargs):
+        if _unseen(self):
+            return executemany(self, query, *args, **kwargs)
+        sent = _sent(probe, self, query, True)
+        try:
+            result = executemany(self, query, *args, **kwargs)
+        finally:
+            sent.end()
+        sent.answered(_rows_of_many(self))
+        return result
+
+    BaseCursor._execute_gen = _execute_gen
+    Cursor.executemany = executemany_
+
+
+def _instrument_psycopg_many_async(probe, AsyncCursor):
+    executemany = AsyncCursor.executemany
+
+    @functools.wraps(executemany)
+    async def executemany_(self, query, *args, **kwargs):
+        if _unseen(self):
+            return await executemany(self, query, *args, **kwargs)
+        sent = _sent(probe, self, query, True)
+        try:
+            result = await executemany(self, query, *args, **kwargs)
+        finally:
+            sent.end()
+        sent.answered(_rows_of_many(self))
+        return result
+
+    AsyncCursor.executemany = executemany_
+
+
+def _rows_of_many(cursor):
+    """The rows of every execution: a cursor that returns them keeps one
+    result for each, and counts those of the first."""
+    try:
+        if len(cursor._results) > 1:
+            return sum(result.command_tuples or 0 for result in cursor._results)
+        return max(0, cursor._rowcount)
+    except Exception:  # noqa: BLE001 - recording never breaks the service
+        return 0
+
+
+#: Django's own savepoints, named after the thread and how many the
+#: connection has made: neither is the same from run to run.
+_SAVEPOINT = re.compile(r'^((?:RELEASE |ROLLBACK TO )?SAVEPOINT) "s\d+_x\d+"$')
+
+
+def _psycopg_statement(cursor, query, bound):
+    """A query's statement with the server's placeholders (``$1``) for its
+    parameters, when it is ``bound`` to some, though a client-side cursor,
+    which Django uses, writes their values into the text it sends."""
+    try:
+        text = _psycopg_text(cursor, query, bound)
+    except Exception:  # noqa: BLE001 - psycopg itself reports a query it cannot read
+        text = query.decode("utf-8", "replace") if isinstance(query, bytes) else str(query)
+    return _SAVEPOINT.sub(r'\1 "s_x"', statement_of(text))
+
+
+def _psycopg_text(cursor, query, bound):
+    from psycopg import _queries
+
+    encoding = cursor._conn.info.encoding
+    if hasattr(query, "as_string"):
+        query = query.as_string(cursor)
+    elif not isinstance(query, (str, bytes)):
+        # A template string: its values are its parameters, or parts of it.
+        from psycopg.adapt import Transformer
+
+        template = _queries.PostgresQuery(Transformer(cursor))
+        template.convert(query, None)
+        return template.query.decode(encoding, "replace")
+    if isinstance(query, str):
+        query = query.encode(encoding)
+    raw = getattr(sys.modules.get("psycopg.raw_cursor"), "PostgresRawQuery", None)
+    if bound and not (raw is not None and issubclass(cursor._query_cls, raw)):
+        query = _queries._query2pg_nocache(query, encoding)[0]
+    return query.decode(encoding, "replace")

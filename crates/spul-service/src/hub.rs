@@ -159,6 +159,8 @@ struct Session {
     /// The waiting jobs of processes that have gone, by service: a worker
     /// still has them to run.
     left: Vec<(String, u64, ServiceWork)>,
+    /// The names of its databases, by the address of the server of each.
+    databases: BTreeMap<String, String>,
 }
 
 /// What the records so far say of a job, in any process.
@@ -422,9 +424,18 @@ impl Hub {
                 processes: BTreeMap::new(),
                 jobs: BTreeMap::new(),
                 left: Vec::new(),
+                databases: BTreeMap::new(),
             },
         );
         self.notify();
+    }
+
+    /// Gives the databases of `session` that a probe knows only by their
+    /// server's address, `host:port`, the names they have in `spul.toml`.
+    pub fn name_databases(&self, session: &str, names: BTreeMap<String, String>) {
+        if let Some(session) = self.lock().sessions.get_mut(session) {
+            session.databases = names;
+        }
     }
 
     /// Closes `session`: its probes are disconnected.
@@ -1006,7 +1017,14 @@ impl Hub {
                 drop(state);
                 self.notify();
             }
-            ServiceProbeMessage::Record { origin, body } => {
+            ServiceProbeMessage::Record { origin, mut body } => {
+                if let ServiceBody::Query { database, .. } = &mut body {
+                    let state = self.lock();
+                    let names = state.sessions.get(session).map(|s| &s.databases);
+                    if let Some(name) = names.and_then(|names| names.get(database)) {
+                        *database = name.clone();
+                    }
+                }
                 if origin.process == format!("service:{service}") {
                     self.count(session, service, pid, &body);
                     event(HubEvent::Record {

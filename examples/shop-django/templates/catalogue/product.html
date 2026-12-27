@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% load money %}
+{% block title %}{{ product.name }}{% endblock %}
+{% block content %}
+  <article class="product">
+    <div class="plate">{% include product.picture %}</div>
+    <div>
+      <h1>{{ product.name }}</h1>
+      <p class="price">{{ product.price|pounds }}</p>
+      <p class="description">{{ product.description }}</p>
+      <form method="post" novalidate class="add">
+        {% csrf_token %}
+        {{ form.quantity.as_field_group }}
+        <button data-busy="Adding…" autocomplete="off">Add to basket</button>
+      </form>
+    </div>
+  </article>
+{% endblock %}
