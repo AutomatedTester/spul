@@ -54,9 +54,12 @@ export class Service {
 
   /**
    * Starts the fixture. `env` holds the probe's variables; with
-   * `probe: false` the probe is not loaded at all.
+   * `probe: false` the probe is not loaded at all. One that does not listen
+   * within `within_ms`, which is less than a test may take, is ended: no
+   * test has it yet, so none would stop it, and the suite waits for it.
    */
-  static start(probe: ProbeUnderTest, env: Record<string, string>, options: { probe?: boolean } = {}): Promise<Service> {
+  static start(probe: ProbeUnderTest, env: Record<string, string>, options: { probe?: boolean; within_ms?: number } = {}): Promise<Service> {
+    const within = options.within_ms ?? 15_000;
     const base: NodeJS.ProcessEnv = { ...process.env, ...env, PORT: "0" };
     for (const name of ["SPUL_PROBE_URL", "SPUL_PROBE_TOKEN", "SPUL_SERVICE"]) {
       if (!(name in env)) delete base[name];
@@ -66,7 +69,12 @@ export class Service {
     const child = spawn(program, args, { env: full, stdio: ["ignore", "pipe", "pipe"], detached: !windows });
     running.add(child);
     const output: string[] = [];
-    return new Promise((resolve, reject) => {
+    let late: NodeJS.Timeout;
+    const starting = new Promise<Service>((resolve, reject) => {
+      late = setTimeout(() => {
+        reject(new Error(`the service did not listen within ${within} ms:\n${output.join("\n")}`));
+        end(child);
+      }, within);
       const lines = createInterface({ input: child.stdout! });
       createInterface({ input: child.stderr! }).on("line", (line) => output.push(line));
       lines.on("line", (line) => {
@@ -82,6 +90,7 @@ export class Service {
       });
       child.once("error", reject);
     });
+    return starting.finally(() => clearTimeout(late));
   }
 
   /** Sends `GET path`, with `headers`, and reads the whole answer. */
@@ -113,4 +122,9 @@ export class Service {
     end(this.child);
     await exited;
   }
+}
+
+/** `answer`, unless the service that is to give it does not start. */
+export function unlessFailed<T>(starting: Promise<Service>, answer: Promise<T>): Promise<T> {
+  return Promise.race([answer, starting.then(() => answer)]);
 }

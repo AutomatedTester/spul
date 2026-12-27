@@ -9,7 +9,7 @@ import { createServer, type IncomingHttpHeaders } from "node:http";
 import { Connection, FakeDaemon, type Message, type RecordMessage, type Welcome, type WorkMessage } from "../src/daemon.ts";
 import { findPostgres, startPostgres, type Postgres } from "../src/postgres.ts";
 import { probes, type ProbeUnderTest } from "../src/probes.ts";
-import { Service } from "../src/service.ts";
+import { Service, unlessFailed } from "../src/service.ts";
 
 /** Each check fails on its own when it hangs, rather than holding up the rest. */
 const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 20_000 }, fn);
@@ -55,8 +55,8 @@ async function launch(t: TestContext, probe: ProbeUnderTest, welcome: Welcome = 
     SPUL_SERVICE: "cart",
   });
   starting.then((s) => t.after(() => s.stop())).catch(() => {});
-  const conn = await daemon.connection();
-  const hello = await conn.waitFor((m) => m.type === "hello", "hello");
+  const conn = await unlessFailed(starting, daemon.connection());
+  const hello = await unlessFailed(starting, conn.waitFor((m) => m.type === "hello", "hello"));
   conn.welcome(welcome);
   const service = await starting;
   t.after(() => assert.deepEqual(conn.invalid, [], "every message matches the schema"));

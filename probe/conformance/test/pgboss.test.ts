@@ -11,7 +11,7 @@ import pg from "pg";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
 import { findPostgres, startPostgres, type Postgres } from "../src/postgres.ts";
 import { node, type ProbeUnderTest } from "../src/probes.ts";
-import { Service } from "../src/service.ts";
+import { Service, unlessFailed } from "../src/service.ts";
 
 const START = 946684800000;
 const HOUR = 3_600_000;
@@ -64,7 +64,7 @@ async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = []
     const env = { DATABASE_URL: url, SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: file, SPUL_SERVICE: "shop" };
     const starting = Service.start(probe, env);
     starting.then((s) => t.after(() => s.stop())).catch(() => {});
-    const conn = await daemon.connection(parts++);
+    const conn = await unlessFailed(starting, daemon.connection(parts++));
     await conn.waitFor((m) => m.type === "hello", "hello");
     conn.welcome({ now_ms: START, seed });
     const service = await starting;
