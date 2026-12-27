@@ -50,6 +50,7 @@ use spul_protocol::{
 };
 use spul_semantic::{web::WebTree, TreeSource};
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
+use spul_world::catcher::Catcher;
 
 use crate::{
     components::Built,
@@ -248,6 +249,10 @@ struct Live {
     /// Held by each call on the session, so the engine's own work on it
     /// waits for the call in flight.
     turn: Arc<tokio::sync::Mutex<()>>,
+    /// Kept for as long as the page may ask it: see [`Blank::catcher`].
+    _catcher: Option<Catcher>,
+    /// Whether a gate answers its requests.
+    gated: bool,
     /// How many sessions the tab's browser has served, this one included.
     served: usize,
 }
@@ -550,11 +555,28 @@ struct Blank {
     tree: WebTree,
     /// The idle preload's id.
     idle: String,
+    /// The proxy it asks, for the requests the browser does not hold for the
+    /// gate. Without a gate the browser asks the network its own way.
+    catcher: Option<Catcher>,
+}
+
+/// Whether the browser may ask for something without holding it for the gate.
+fn slips(kind: BrowserKind) -> bool {
+    match kind {
+        BrowserKind::Chrome => true,
+        BrowserKind::Firefox => false,
+    }
 }
 
 impl Blank {
-    async fn open(browser: &Arc<Browser>) -> ToolResult<Self> {
-        let tab = Arc::new(browser.isolated().await?);
+    /// `gated` says whether a gate is to answer its session's requests.
+    async fn open(browser: &Arc<Browser>, gated: bool) -> ToolResult<Self> {
+        let catcher = match gated && slips(browser.kind()) {
+            true => Some(Catcher::start().await?),
+            false => None,
+        };
+        let proxy = catcher.as_ref().map(Catcher::address);
+        let tab = Arc::new(browser.isolated_behind(proxy).await?);
         // Only once the tab is there, so that no probe runs in its blank
         // page. They run in the order they are asked for in.
         let idle = idle_preload_script();
@@ -564,6 +586,7 @@ impl Blank {
             tree: tree?,
             idle: idle?,
             tab,
+            catcher,
         })
     }
 }
@@ -576,6 +599,8 @@ struct Spare {
     /// The tab, and the round trips it took.
     opening: tokio::task::JoinSet<(ToolResult<Blank>, u64)>,
     wanted: Arc<tokio::sync::Notify>,
+    /// Whether it is for a session with a gate: see [`Blank::open`].
+    gated: bool,
 }
 
 /// How long a browser is idle before it opens a tab ahead. Sessions that
@@ -584,16 +609,20 @@ struct Spare {
 const IDLE_FOR: Duration = Duration::from_millis(500);
 
 impl Spare {
-    fn soon(browser: &Arc<Browser>) -> Self {
+    fn soon(browser: &Arc<Browser>, gated: bool) -> Self {
         let browser = browser.clone();
         let wanted = Arc::new(tokio::sync::Notify::new());
         let asked = wanted.clone();
         let mut opening = tokio::task::JoinSet::new();
         opening.spawn(async move {
             let _ = tokio::time::timeout(IDLE_FOR, asked.notified()).await;
-            counts::ahead(Blank::open(&browser)).await
+            counts::ahead(Blank::open(&browser, gated)).await
         });
-        Spare { opening, wanted }
+        Spare {
+            opening,
+            wanted,
+            gated,
+        }
     }
 
     /// The tab, opened now if it is not yet. There is one to take only once.
@@ -711,7 +740,7 @@ impl Browsers {
     /// idle and still answers, or else in a browser launched for it. Gives
     /// the tab and how many sessions its browser has served, its own
     /// included.
-    async fn tab(&self, options: &LaunchOptions) -> ToolResult<(Blank, usize)> {
+    async fn tab(&self, options: &LaunchOptions, gated: bool) -> ToolResult<(Blank, usize)> {
         loop {
             let warm = self.idle.lock().expect("idle browsers lock").pop();
             let Some(mut warm) = warm else {
@@ -719,6 +748,11 @@ impl Browsers {
             };
             if gone(&warm.browser).await {
                 continue;
+            }
+            // The tab opened ahead is of the kind the last session had.
+            if slips(warm.browser.kind()) && warm.spare.gated != gated {
+                warm.spare.opening.shutdown().await;
+                warm.spare = Spare::soon(&warm.browser, gated);
             }
             match tokio::time::timeout(REUSE_CEILING, warm.spare.take()).await {
                 Ok(Ok(tab)) => return Ok((tab, warm.served + 1)),
@@ -729,7 +763,7 @@ impl Browsers {
         }
         let browser = Arc::new(Browser::launch(options).await?);
         self.launches.add();
-        Ok((Blank::open(&browser).await?, 1))
+        Ok((Blank::open(&browser, gated).await?, 1))
     }
 
     /// Stops for good: starts no more sessions, ends each session still
@@ -912,6 +946,7 @@ impl Browsers {
             true => spul_world::gate::Mode::Replay,
             false => tapes,
         };
+        let gated = world.is_some() && (services || !open);
         let slice = match world.as_ref().and_then(|w| Some((w, w.slice.as_deref()?))) {
             Some((w, _)) if w.snapshot.is_some() => return Err(slice::SNAPSHOTS.into()),
             Some((world, name)) => {
@@ -932,7 +967,13 @@ impl Browsers {
                 "the engine is shutting down: it starts no more sessions",
             ));
         }
-        let (Blank { tab, tree, idle }, served) = self.tab(options).await?;
+        let (blank, served) = self.tab(options, gated).await?;
+        let Blank {
+            tab,
+            tree,
+            idle,
+            catcher,
+        } = blank;
         let browser = tab.browser().clone();
         if let Some(device) = world.as_ref().and_then(|w| w.device.as_ref()) {
             if let Err(e) =
@@ -1040,6 +1081,9 @@ impl Browsers {
                     services,
                 )
                 .await?;
+                if let Some(catcher) = &catcher {
+                    gate.catch(catcher);
+                }
                 let _ = writer.annotator.set(gate.annotator());
                 // Weak: the writer holds the gate's annotator.
                 let traced = Arc::downgrade(&writer);
@@ -1118,6 +1162,8 @@ impl Browsers {
             open_world,
             framing: Framing::default(),
             turn: Arc::new(tokio::sync::Mutex::new(())),
+            _catcher: catcher,
+            gated,
             served,
         });
         let late = {
@@ -1223,7 +1269,11 @@ impl Browsers {
         // session. Otherwise the user context is removed, and the browser
         // stopped, when the last handle drops.
         if let Ok(Live {
-            tab, tree, served, ..
+            tab,
+            tree,
+            served,
+            gated,
+            ..
         }) = Arc::try_unwrap(live)
         {
             drop(tree);
@@ -1241,7 +1291,7 @@ impl Browsers {
                     let keep = !self.stopping.load(Ordering::SeqCst) && idle.len() < MAX_IDLE;
                     if keep {
                         idle.push(Warm {
-                            spare: Spare::soon(&browser),
+                            spare: Spare::soon(&browser, gated),
                             browser: browser.clone(),
                             served,
                         });
