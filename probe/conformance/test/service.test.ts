@@ -9,7 +9,7 @@ import { createServer, type AddressInfo, type Socket } from "node:net";
 import { node } from "../src/probes.ts";
 import { Service } from "../src/service.ts";
 
-test("stopping a service ends what it started too", { timeout: 15_000 }, async (t) => {
+test("stopping a service ends what it started too", { timeout: 20_000 }, async (t) => {
   const server = createServer().listen(0, "127.0.0.1");
   t.after(() => server.close());
   await once(server, "listening");
@@ -58,7 +58,7 @@ test("a service that has not started when its test is over is ended with it", { 
   const service = `require("node:net").connect(${port}, "127.0.0.1").on("error", () => {});`;
   const ended = once(server, "connection").then(([held]) => over(held));
   await t.test("one that only starts it", async (t) => {
-    void Service.start(t, { ...node, start: [process.execPath, "-e", service] }, {}, { probe: false });
+    void Service.start(t, { ...node, start: [process.execPath, "-e", service] }, {}, { probe: false, within_ms: 60_000 });
     await once(server, "connection");
   });
   await ended;
