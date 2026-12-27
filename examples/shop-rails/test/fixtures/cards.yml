@@ -1,0 +1,13 @@
+visa:
+  customer: sam
+  brand: Visa
+  last4: "4242"
+  expiry_month: 12
+  expiry_year: 2030
+
+expired:
+  customer: sam
+  brand: Visa
+  last4: "0005"
+  expiry_month: 11
+  expiry_year: 2025

@@ -6,6 +6,7 @@ trace the job was queued in, which the job also runs in, so the calls it
 makes carry that trace on."""
 
 import threading
+import time
 
 from . import _http
 
@@ -45,7 +46,10 @@ def _text(name, value):
 
 
 def _why(error):
-    return str(error) or type(error).__name__
+    try:
+        return str(error) or type(error).__name__
+    except Exception:  # noqa: BLE001 - an error that cannot say what it is
+        return type(error).__name__
 
 
 class Job:
@@ -67,21 +71,25 @@ class Job:
             item["trace_id"] = t.trace_id
         return item
 
-    def queued(self):
+    def queued(self, due=None):
+        """``due``, a ``Date.now`` value, is when the queue is to run it, if
+        not at once. The daemon counts it from the record then: until it is
+        due it is not work, and another process may be the one to run it."""
         t = _http.trace.get()
         key = (self.queue, self.id)
+        later = due is not None and due > time.time() * 1000.0
         with _lock:
             running = key in _running
         if not running:
             # Added outside the lock: adding work sends it to the daemon.
             # Queued again, the latest trace is the one it runs in.
-            end = self._probe.work.add(self._item(t, queued=True))
+            end = (lambda: None) if later else self._probe.work.add(self._item(t, queued=True))
             with _lock:
                 before = _queued.get(key)
                 _queued[key] = (end, t)
             if before:
                 before[0]()
-        self._probe.record(self._body("queued"), t)
+        self._probe.record(self._body("queued", **({"due_ms": due} if later else {})), t)
 
     def run(self):
         return _Running(self)
@@ -142,7 +150,7 @@ class _Running:
 class IdleJob:
     """The job API with no daemon: it only runs the job."""
 
-    def queued(self):
+    def queued(self, due=None):
         pass
 
     def run(self):

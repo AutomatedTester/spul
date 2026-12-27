@@ -1,0 +1,11 @@
+two_mugs:
+  id: 1
+  basket: sams
+  product_id: 2
+  quantity: 2
+
+beans:
+  id: 2
+  basket: sams
+  product_id: 1
+  quantity: 1

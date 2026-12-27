@@ -1,0 +1,38 @@
+# Messages are whole sentences: they are shown as they are, beside the field.
+en:
+  date:
+    formats:
+      long: "%-d %B %Y"
+  activerecord:
+    errors:
+      models:
+        basket:
+          attributes:
+            discount_code:
+              unknown: "%{value} is not a discount code."
+              not_reached: "%{value} needs a subtotal of %{minimum} or more."
+        basket_item:
+          attributes:
+            quantity:
+              in: "Choose a quantity from 1 to 99."
+              not_a_number: "Choose a quantity from 1 to 99."
+              not_an_integer: "Choose a quantity from 1 to 99."
+  activemodel:
+    errors:
+      models:
+        checkout:
+          attributes:
+            base:
+              card_expired: "Your %{card} expired in %{expiry}. Choose another card."
+              total_changed: "Your basket has changed. Check the new total before you pay."
+            name:
+              blank: Enter your full name.
+            address:
+              blank: Enter your address.
+            town:
+              blank: Enter your town or city.
+            postcode:
+              blank: Enter your postcode.
+              invalid: Enter a full UK postcode, such as EH1 1YZ.
+            card:
+              blank: Choose a card.
