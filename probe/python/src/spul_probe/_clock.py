@@ -48,11 +48,12 @@ _real_call_at = asyncio.base_events.BaseEventLoop.call_at
 
 #: Libraries whose own timers (keep-alive, timeouts) the service does not
 #: wait on: a timer set from their code is the library's, not the service's.
-LIBRARIES = ("aiohttp", "aiohappyeyeballs", "asyncpg", "gunicorn", "httpcore", "httpx", "uvicorn", "websockets")
+LIBRARIES = ("aiohttp", "aiohappyeyeballs", "asyncpg", "gunicorn", "httpcore", "httpx", "psycopg", "psycopg_pool", "uvicorn", "websockets")
 
-#: Modules of web servers that keep the real clock, since what they time is
-#: themselves and other processes: whether a worker is still alive, and when
-#: to look again for a signal to stop.
+#: Modules that keep the real clock, since what they time is themselves and
+#: other processes: whether a web server's worker is still alive, when to look
+#: again for a signal to stop, how long a database takes
+#: to answer, how old a pooled connection is.
 SERVERS = (
     "aiohttp.worker",
     "django.utils.autoreload",
@@ -61,6 +62,16 @@ SERVERS = (
     "gunicorn.workers.gasgi",
     "gunicorn.workers.gthread",
     "gunicorn.workers.workertmp",
+    "psycopg.connection",
+    "psycopg.connection_async",
+    "psycopg.waiting",
+    "psycopg_pool._acompat",
+    "psycopg_pool.base",
+    "psycopg_pool.null_pool_async",
+    "psycopg_pool.pool",
+    "psycopg_pool.pool_async",
+    "psycopg_pool.sched",
+    "psycopg_pool.sched_async",
     "uvicorn.server",
     "waitress.channel",
     "waitress.server",
@@ -433,8 +444,14 @@ class _RealTimer(asyncio.TimerHandle):
     out in real time: the loop's own timers follow its clock, which is the
     virtual one."""
 
+    #: Those that hold it until it is due.
+    timers = None
+
     def cancel(self):
+        was = self._cancelled
         asyncio.Handle.cancel(self)
+        if not was and self.timers is not None:
+            self.timers._cancelled(self)
 
 
 class _RealTimers:
@@ -443,11 +460,27 @@ class _RealTimers:
     def __init__(self):
         self._changed = threading.Condition()
         self._heap = []
+        #: How many of the heap's are cancelled.
+        self._dead = 0
         self._seq = itertools.count()
         self._thread = None
 
+    def _cancelled(self, timer):
+        """Lets go of the cancelled once they are most of the heap: a database
+        driver sets a timer of minutes for each query, and cancels it."""
+        with self._changed:
+            if timer.timers is None:
+                return  # It fell due just now.
+            timer.timers = None
+            self._dead += 1
+            if self._dead > 64 and self._dead * 2 > len(self._heap):
+                self._heap = [entry for entry in self._heap if entry[2].timers is not None]
+                heapq.heapify(self._heap)
+                self._dead = 0
+
     def call_later(self, loop, delay, callback, args, context):
         timer = _RealTimer(loop.time() + delay, callback, args, loop, context)
+        timer.timers = self
         with self._changed:
             heapq.heappush(self._heap, (_real_monotonic() + delay, next(self._seq), timer))
             if self._thread is None:
@@ -462,6 +495,10 @@ class _RealTimers:
                 while not self._heap or self._heap[0][0] > _real_monotonic():
                     self._changed.wait(self._heap[0][0] - _real_monotonic() if self._heap else None)
                 timer = heapq.heappop(self._heap)[2]
+                if timer.timers is None:
+                    self._dead -= 1
+                    continue
+                timer.timers = None
             try:
                 timer._loop.call_soon_threadsafe(self._fire, timer)
             except RuntimeError:
@@ -511,6 +548,8 @@ def _keep_real_time(module):
     """Gives a server's module the runtime's own ``time``."""
     if getattr(module, "time", None) is _time:
         module.time = _real_module
+    if getattr(module, "monotonic", None) is _time.monotonic:
+        module.monotonic = _real_monotonic
 
 
 def _keep_dates(server, clock):
@@ -566,7 +605,8 @@ def install(clock, escaped):
 
     threading.Timer.start = timer_start
 
-    for name in SERVERS:
+    # psycopg waits for its server in ``psycopg.waiting``, or in C.
+    for name in SERVERS + ("psycopg_binary._psycopg", "psycopg_c._psycopg"):
         after_import(name, _keep_real_time)
     # The time uvicorn answers with is the service's, not the server's own.
     after_import("uvicorn.server", lambda server: _keep_dates(server, clock))
