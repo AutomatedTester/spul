@@ -37,6 +37,11 @@ const DIRS: &[&str] = &[
 /// again, not the same, each time it goes from building to serving.
 const FILES: &[&str] = &[".eslintcache", "next-env.d.ts"];
 
+/// Whether tools write a file of this name, wherever it is.
+pub(crate) fn is_by_tools(name: &str) -> bool {
+    FILES.contains(&name) || name.ends_with(".tsbuildinfo")
+}
+
 /// What tools write in a package that is not its build's result, from its
 /// top: they change without a build, and are no loss when they go.
 const KEPT_BY_TOOLS: &[&str] = &[
@@ -128,8 +133,7 @@ impl Written {
     /// Whether `path`, in a directory that is not written, is.
     pub(crate) fn skips(&self, path: &Path, is_dir: bool) -> bool {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let by_tools = FILES.contains(&name.as_ref()) || name.ends_with(".tsbuildinfo");
-        (!is_dir && by_tools) || self.is(&normalize(path), is_dir)
+        (!is_dir && is_by_tools(&name)) || self.is(&normalize(path), is_dir)
     }
 
     /// Whether `path` is in a directory of the package that is written, or
