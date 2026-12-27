@@ -54,7 +54,9 @@ jobs:
   shop:
     name: ${{ matrix.stack }}, ${{ matrix.place.browser }} on ${{ matrix.place.os }}
     needs: find
-    if: needs.find.outputs.stacks != '[]'
+    # A job skipped before this one, as ci.yml's `changes` is on trunk, must
+    # not skip the shops.
+    if: ${{ !cancelled() && needs.find.result == 'success' && needs.find.outputs.stacks != '[]' }}
     runs-on: ${{ matrix.place.os }}-latest
     timeout-minutes: 30
     strategy:

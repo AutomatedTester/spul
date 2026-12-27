@@ -29,6 +29,15 @@ module SpulProbe
     # is no work until then.
     def queued(job, at: nil) = Work.uninterrupted { note_queued(job, at) }
 
+    # Taken off its queue before it started.
+    def cancelled(job)
+      Work.uninterrupted do
+        waiting = @lock.synchronize { @waiting.delete(job.key) }
+        record(job, "cancelled", Trace.current || waiting&.last)
+        waiting&.first&.call
+      end
+    end
+
     # Notes what went wrong in the job with this id, if it is the one the
     # calling thread runs.
     def went_wrong(id, error)
@@ -56,13 +65,22 @@ module SpulProbe
       trace = Trace.current
       # Less than a millisecond away is now: what the queue was given as the
       # time now comes back rounded up.
-      if at && at - @probe.wall >= 1
-        # Nobody moves a real clock on to it.
-        @probe.clock&.at(at) { wait(job, trace) }
+      later = at && at - @probe.wall >= 1
+      if later
+        wait_until(at, job, trace)
       elsif again?(job) || !@lock.synchronize { @running.key?(job.key) }
         wait(job, trace)
       end
-      record(job, "queued", trace)
+      record(job, "queued", trace, **(later ? { due_ms: at } : {}))
+    end
+
+    # The daemon takes the job for waiting from then on, where workers may
+    # run it. This process says so too, since it may be the one that does.
+    def wait_until(due, job, trace)
+      # On real time nothing tells this process that it is due.
+      clock = @probe.clock or return
+      alarm = clock.at(due) { wait(job, trace) }
+      waits(job, -> { clock.forget(alarm) }, trace)
     end
 
     # Returns what ends the job's work, and the trace it runs in.
@@ -97,7 +115,10 @@ module SpulProbe
     def again?(job) = Thread.current[RUNNING]&.job&.key == job.key
 
     def wait(job, trace)
-      finish = add(job, trace, queued: true)
+      waits(job, add(job, trace, queued: true), trace)
+    end
+
+    def waits(job, finish, trace)
       before = @lock.synchronize { @waiting[job.key].tap { @waiting[job.key] = [finish, trace] } }
       before&.first&.call
     end
@@ -131,10 +152,24 @@ module SpulProbe
 
     def key = [queue, id]
 
-    # Call this once it is queued.
-    def queued
-      jobs&.queued(self)
+    # Call this once it is queued: to run now, or not before the Time `at`.
+    def queued(at: nil)
+      jobs&.queued(self, at: at && Job.due(at))
       self
+    end
+
+    # Call this once it is taken off its queue before it has started.
+    def cancelled
+      jobs&.cancelled(self)
+      self
+    end
+
+    # The first whole millisecond in which a queue finds a job due at `time`.
+    # It compares microseconds, which is as much as a database keeps.
+    def self.due(time)
+      # A DateTime has no to_r.
+      time = time.to_time if time.respond_to?(:to_time)
+      (time.to_r.round(6) * 1000).ceil
     end
 
     # Runs the job, which is what the block does.

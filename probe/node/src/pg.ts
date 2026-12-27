@@ -5,7 +5,7 @@
 // work, a message sent and not yet answered, while it runs, and so is
 // opening a connection, which a query made through a `Pool` may wait for.
 
-import type { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncResource, type AsyncLocalStorage } from "node:async_hooks";
 import type { Trace } from "./http.ts";
 import type { Work } from "./work.ts";
 
@@ -23,8 +23,10 @@ export interface QueryProbe {
   trace: AsyncLocalStorage<Trace | undefined>;
   record(body: QueryBody, trace: Trace | undefined): void;
   now(): number;
-  /** Whether `client` is about to connect, or run a statement, for a library itself, which is left out. */
+  /** Whether what `client` is about to do, connect or run a statement, is a library's own, which is left out. */
   quiet?(client: object): boolean;
+  /** Runs `open` as if nobody asked for it. */
+  unasked?<T>(open: () => T): T;
 }
 
 interface Result {
@@ -59,6 +61,22 @@ function rowsOf(res: unknown): number {
   return r?.rowCount ?? r?.rows?.length ?? 0;
 }
 
+/**
+ * Has whoever waits for one of a pool's connections go on where it asked for
+ * it, and not where another gave one back. `Pool.query` waits so too. The
+ * method is that of pg-pool, which pg's own `Pool` extends.
+ */
+function instrumentPool(pool: { prototype: object }): void {
+  let proto: object | null = pool.prototype;
+  while (proto && !Object.hasOwn(proto, "connect")) proto = Object.getPrototypeOf(proto) as object | null;
+  if (!proto) return;
+  const its = proto as { connect: (...args: unknown[]) => unknown };
+  const connect = its.connect;
+  its.connect = function (callback, ...rest) {
+    return connect.call(this, typeof callback === "function" ? AsyncResource.bind(callback as () => void) : callback, ...rest);
+  };
+}
+
 function databaseOf(client: PgClient): string {
   return client.database || client.connectionParameters?.database || "postgres";
 }
@@ -68,11 +86,18 @@ function itemOf(id: string, trace: Trace | undefined): Parameters<Work["add"]>[0
 }
 
 /** Wraps `Client.prototype.connect` and `query`, which pg's `Pool` uses too. */
-export function instrumentPg(pg: { Client: { prototype: object } }, probe: QueryProbe): void {
+export function instrumentPg(pg: { Client: { prototype: object }; Pool?: { prototype: object } }, probe: QueryProbe): void {
+  if (pg.Pool) instrumentPool(pg.Pool);
   const proto = pg.Client.prototype as { connect: Connect; query: Query };
   const connect = proto.connect;
   proto.connect = function (this: PgClient, callback) {
-    if (probe.quiet?.(this)) return connect.call(this, callback);
+    if (probe.quiet?.(this)) {
+      // What a connection tells later comes where it was opened, and another
+      // may use it by then: only whoever waits for it goes on as the library.
+      const waiting = typeof callback === "function" ? AsyncResource.bind(callback) : callback;
+      const open = () => connect.call(this, waiting);
+      return probe.unasked ? probe.unasked(open) : open();
+    }
     const ended = probe.work.add(itemOf(`connect ${databaseOf(this)}`, probe.trace.getStore()));
     // pg says no more of a connection whose client is ended meanwhile.
     this.once?.("end", ended);
@@ -136,7 +161,7 @@ export function instrumentPg(pg: { Client: { prototype: object } }, probe: Query
     };
     if (typeof config === "object" && typeof (config as { callback?: unknown }).callback === "function") {
       // The callback in the config: pg answers through it, and returns nothing.
-      const callback = (config as { callback: (this: unknown, err: unknown, res?: unknown) => unknown }).callback;
+      const callback = AsyncResource.bind((config as { callback: (this: unknown, err: unknown, res?: unknown) => unknown }).callback);
       args[0] = {
         ...config,
         callback(this: unknown, err: unknown, res?: unknown) {
@@ -148,7 +173,8 @@ export function instrumentPg(pg: { Client: { prototype: object } }, probe: Query
     }
     const at = typeof args[1] === "function" ? 1 : typeof args[2] === "function" ? 2 : -1;
     if (at >= 0) {
-      const callback = args[at] as (this: unknown, err: unknown, res?: unknown) => unknown;
+      // The answer comes where the connection was opened.
+      const callback = AsyncResource.bind(args[at] as (this: unknown, err: unknown, res?: unknown) => unknown);
       args[at] = function (this: unknown, err: unknown, res?: unknown) {
         if (err) end();
         else done(res);
