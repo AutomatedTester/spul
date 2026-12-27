@@ -262,7 +262,7 @@ export function config(text: string): string {
   let skipping = false;
   const kept = tables.filter((table) => {
     if (table.startsWith("[world.overrides.")) return !skipping;
-    skipping = table.startsWith("[[world.overrides]]") && table.includes('"@spul/e2e::');
+    skipping = table.startsWith("[[world.overrides]]") && !table.includes('"@spul/checkout::');
     return !skipping && !LEFT_OUT.test(table);
   });
   return kept.join("").replace('"cargo:spul", ', "");
