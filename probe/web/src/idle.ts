@@ -1643,6 +1643,7 @@ export function startIdle(
   // renders by then). The timer is the page's own, not a tracked one.
   const setTimer = native?.setTimeout ?? target.setTimeout.bind(target);
   const frame = nextFrame(target as unknown as IdleWindow, raf, setTimer);
+  let runsTasks = false;
   const observed = viewReports(target as unknown as IdleWindow, setTimer, () => tracker.observes());
   const afterFrame = (cb: () => void, begins: () => void) => {
     if (target.document.hidden) return task(cb);
@@ -1651,6 +1652,7 @@ export function startIdle(
     const go = () => {
       if (done) return;
       done = true;
+      runsTasks = true;
       task(cb);
     };
     raf(() => observed(go, begins));
@@ -1658,7 +1660,8 @@ export function startIdle(
   };
   const tracker: IdleTracker = new IdleTracker(inFrame ? frameSender(top) : send, version, afterFrame);
   installIdle(target, tracker);
-  registerIdleHandlers(probeGlobal(target), tracker);
+  // A frame that may not run scripts would never take a mark back.
+  registerIdleHandlers(probeGlobal(target), tracker, () => !inFrame || runsTasks);
   return tracker;
 }
 
@@ -1667,13 +1670,20 @@ export type ProbeHandlers = ProbeGlobal;
 
 /**
  * Adds the idle probe's commands to the shared probe object: `mark` marks
- * an input the page may not have seen as one, such as a hover, and
+ * an input the page may not have seen as one, such as a hover, or an event
+ * it may have been told nothing of (`lifecycle`), and
  * `navigation.ended` says that no page is coming from a URL, for the page or
- * for a frame in it. Both reply null.
+ * for a frame in it. Both reply null. A frame's mark holds the page around it
+ * until the frame has looked at what it has pending. `marks` says whether
+ * this document can.
  */
-export function registerIdleHandlers(probe: ProbeHandlers, tracker: IdleTracker): void {
-  probe.handlers["mark"] = () => {
-    tracker.input();
+export function registerIdleHandlers(
+  probe: ProbeHandlers,
+  tracker: IdleTracker,
+  marks: () => boolean = () => true,
+): void {
+  probe.handlers["mark"] = (command) => {
+    if (marks()) tracker.mark((command as { reason?: string }).reason ?? INPUT);
     return null;
   };
   probe.handlers["navigation.ended"] = (command) => {
