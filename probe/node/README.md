@@ -24,11 +24,24 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
 - **The trace.** A request's `traceparent` is kept in an
   `AsyncLocalStorage` while it is served and added to every call made
   meanwhile that has none of its own.
+- **Other machines.** Where Spul's proxy answers for them (`HTTPS_PROXY`,
+  without `SPUL_OUTSIDE=open`), it is asked by clients that do not heed the
+  variables too: one with an agent, a dispatcher or a list of trusted
+  certificates of its own, and any on a Node.js before 22.21. A TCP connection
+  that is neither TLS nor made by an `http` agent is refused with
+  `ECONNREFUSED` and sent as `blocked`, and so is TLS to the ports of mail and
+  FTP. The name of another machine has an address of its own that is nobody's
+  (`dns.lookup`, `resolve4`), so a client that looks it up first is refused by
+  name, whatever the machine can look up. Connections to this machine are left alone. Worker threads do the
+  same, but for one made from text (`eval: true`) before Node.js 22.12. A UDP
+  message is not seen.
 - **The clock.** Under a virtual clock: `Date`, `performance.now`,
   `process.hrtime`, `process.uptime`, `setTimeout`, `setInterval`,
   `setImmediate` (also in `node:timers` and `timers/promises`), and
   `Math.random`, `crypto.getRandomValues` and `crypto.randomUUID`, seeded
-  with the page's generator. Timers that Node.js's bundled libraries set
+  with the page's generator. `randomBytes`, `randomFill`, `randomFillSync`
+  and `randomInt` of `node:crypto` are seeded too, from a generator of
+  their own. Timers that Node.js's bundled libraries set
   for themselves, such as fetch's, stay on real time, as do those of `pg`. A worker thread's
   clock, `AbortSignal.timeout` and `timers/promises`' `setInterval` are
   reported as `escaped`. If the daemon goes away, the clock is handed to
