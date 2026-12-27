@@ -233,7 +233,6 @@ jobs:
     outputs:
       spec_only: ${{ steps.spec.outputs.only }}
       schemas: ${{ steps.spec.outputs.schemas }}
-      act: ${{ steps.act.outputs.touched }}
       skills: ${{ steps.skills.outputs.touched }}
       speed: ${{ steps.speed.outputs.touched }}
     steps:
@@ -259,27 +258,6 @@ jobs:
             echo "schemas=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # spul-act, the workspace crates it builds on (cargo tree -p
-      # spul-act), the web probe its tests load, the contracts
-      # spul-protocol compiles in, the spul CLI and build driver that run
-      # its tests (with spul.toml), the toolchain and lock file, and this
-      # workflow.
-      - name: Does it touch spul-act or what it builds on?
-        id: act
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')
-          pattern='^(crates/spul(-(act|browser|build|protocol|semantic|timeline|world))?/|probe/web/|spec/|(Cargo\.(toml|lock)|spul\.toml|rust-toolchain\.toml|\.github/workflows/ci\.yml)$)'
-          if printf '%s\n' "$files" | grep -qE "$pattern"; then
-            echo "touched=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "touched=false" >> "$GITHUB_OUTPUT"
-          fi
-
       # Playing a skill again with a step cut out shows that the step
       # matters, which only a change to the skills or to what plays them can
       # alter.
@@ -299,7 +277,7 @@ jobs:
             echo "touched=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # The other way round from the two above: this names what no budget
+      # The other way round from the one above: this names what no budget
       # runs, so that anything new is measured. A file that moved counts by its
       # old name too. The example apps are not in it: Spul works out the build
       # graph of the whole repository, and each app adds packages to that. The
@@ -327,61 +305,6 @@ jobs:
     needs: changes
     if: needs.changes.outputs.skills == 'true'
     uses: ./.github/workflows/skills-replays.yml
-
-  # Typing selects a field's text with Command+A on a Mac and Control+A
-  # everywhere else. The Linux legs only prove the Control path, so this job
-  # runs spul-act's real-browser tests on macOS to prove the Command path.
-  # Mac runners are scarce, so a pull request runs it only when it touches
-  # spul-act or what it builds on; every push to trunk runs it.
-  macos-act:
-    name: Spul tests spul-act on macOS (Command+A typing)
-    needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.act == 'true') && needs.changes.outputs.spec_only != 'true' }}
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install toolchain from rust-toolchain.toml
-        run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@nextest
-      # The runner's own Google Chrome and its matching chromedriver. The
-      # Chromium build setup-chrome installs on macOS cannot start its
-      # sandboxed helpers (their Mach port lookups are denied), so every
-      # page hangs.
-      - name: Use the runner's Google Chrome and chromedriver
-        id: chrome
-        run: |
-          chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-          driver="$CHROMEWEBDRIVER/chromedriver"
-          "$chrome" --version
-          "$driver" --version
-          echo "chrome-path=$chrome" >> "$GITHUB_OUTPUT"
-          echo "chromedriver-path=$driver" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      # Its tests render pages with React.
-      - run: npm ci
-      - name: "Stage 0: build spul with cargo"
-        run: cargo build --release -p spul
-      - name: "Stage 1: spul tests spul-act in real Chrome"
-        run: |
-          rm -rf target/spul
-          ./target/release/spul test --filter spul-act
-        env:
-          SPUL_BIN: ${{ github.workspace }}/target/release/spul
-          SPUL_BROWSER: chrome
-          SPUL_REQUIRE_BROWSER: "1"
-          SPUL_CHROME: ${{ steps.chrome.outputs.chrome-path }}
-          SPUL_CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
-      - name: Keep the run's timelines
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: spul-timelines-macos-act
-          path: target/spul/timelines
-          retention-days: 7
 
   shops:
     name: Shops

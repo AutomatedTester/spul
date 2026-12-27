@@ -1404,9 +1404,7 @@ var __spulIdle = (() => {
     const watchWheel = () => {
       if (!wheel) return;
       const waits = wheel.boxes.length > 0 && !cancelled(wheel.event);
-      const moved = wheel.boxes.some(
-        ([b, top, left]) => b.scrollTop !== top || b.scrollLeft !== left
-      );
+      const moved = wheel.boxes.some(([b, top, left]) => b.scrollTop !== top || b.scrollLeft !== left);
       if (moved || ++wheel.frames >= (waits ? WHEEL_SCROLL_FRAMES : WHEEL_FRAMES)) {
         wheel.end();
         wheel = void 0;
@@ -1417,11 +1415,7 @@ var __spulIdle = (() => {
     win.addEventListener(
       "wheel",
       (event) => {
-        const boxes = scrollableBy(win, event).map((b) => [
-          b,
-          b.scrollTop,
-          b.scrollLeft
-        ]);
+        const boxes = scrollableBy(win, event).map((b) => [b, b.scrollTop, b.scrollLeft]);
         if (wheel) {
           Object.assign(wheel, { frames: 0, event, boxes });
           return;

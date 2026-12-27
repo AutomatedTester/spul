@@ -271,6 +271,7 @@ def _install(probe):
     _http.instrument_httpx(delegate)
     _servers.instrument(delegate)
     _db.instrument_asyncpg(delegate)
+    _db.instrument_psycopg(delegate)
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(before=_count_fork, after_in_child=_after_fork)
 

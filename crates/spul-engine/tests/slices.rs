@@ -169,6 +169,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/databases":
             named = {k: v.rsplit("/", 1)[1] for k, v in os.environ.items() if k.endswith("DATABASE_URL")}
             return self.answer(200, named)
+        if self.path == "/ping":
+            # Whether each of its databases answers: Postgres, then Redis.
+            read = subprocess.run([os.environ["PSQL"], "-XAt", "-c", "SELECT 1", os.environ["DATABASE_URL"]], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            queue = urllib.parse.urlsplit(os.environ["QUEUE_URL"])
+            with socket.create_connection((queue.hostname, queue.port)) as redis:
+                redis.sendall(b"PING\r\n")
+                return self.answer(200, {"orders": read.stdout.strip() or read.stderr, "queue": redis.recv(99).decode().strip()})
         if self.path == "/orders":
             # What a timer due in a second finds in its database.
             asyncio.run_coroutine_threadsafe(asyncio.sleep(1), loop).result()
@@ -1222,6 +1229,129 @@ async fn a_pg_boss_job_for_later_runs_when_the_clock_gets_there() {
     let clock = api.call(Method::ClockNow, json!({})).await.unwrap();
     assert!(clock["next_due"].is_null(), "{clock:#}");
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// A shop whose jobs are in Redis, through BullMQ, and whose orders are in
+/// Postgres. It and its worker know nothing of Spul.
+fn shop_on_bullmq() -> tempfile::TempDir {
+    let dir = shop_on_pg_boss();
+    let shop =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../probe/conformance/fixtures/bullmq");
+    let toml = std::fs::read_to_string(dir.path().join("spul.toml")).unwrap();
+    let toml = toml
+        .replace("database = \"shop\"", "database = \"jobs\"")
+        .replace(
+            "[databases.shop]\nengine = \"postgres\"\nmigrations = \"db\"",
+            "[databases.jobs]\nengine = \"redis\"",
+        )
+        .replace("fixtures/pg-boss", "fixtures/bullmq");
+    assert!(
+        toml.contains(&*shop.join("web.mjs").to_string_lossy()),
+        "{toml}"
+    );
+    std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    dir
+}
+
+/// Passes over a test, once it is clear that this machine has no Redis.
+fn cannot_run_redis(e: &Error) {
+    let required = std::env::var("SPUL_REQUIRE_REDIS").as_deref() == Ok("1");
+    let cannot = e.message.contains("no Redis found");
+    assert!(cannot && !required, "{}", e.message);
+    eprintln!("skipped: {}", e.message);
+}
+
+#[tokio::test]
+async fn a_bullmq_job_runs_before_its_request_settles_or_when_the_clock_gets_there() {
+    let dir = shop_on_bullmq();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_redis(&e),
+    };
+    let done = |step: &str| (format!("{step} mail"), 0);
+    let now = [done("queued"), done("started"), done("finished")];
+    let ada = json!({"email": "ada@example.com"});
+    let first = api.post("/orders", ada.clone()).await;
+    assert_eq!(on_queues(&api), now);
+
+    let later = json!({"email": "ada@example.com", "hours": 2});
+    api.post("/reminders", later).await;
+    assert_eq!(on_queues(&api).len(), 4);
+    let clock = api.call(Method::ClockNow, json!({})).await.unwrap();
+    let due = clock["next_due"].as_u64().unwrap() - clock["t"].as_u64().unwrap();
+    assert_eq!(due / 1_000_000_000, 7200, "{clock:#}");
+    let params = json!({"ms": 3 * 3_600_000});
+    api.call(Method::ClockAdvance, params).await.unwrap();
+    let step = |step: &str, at: u64| (format!("{step} mail"), at);
+    let then = [
+        step("queued", 0),
+        step("started", 7200),
+        step("finished", 7200),
+    ];
+    assert_eq!(on_queues(&api)[3..], then);
+
+    // Another session has a server of its own, which is empty: its first job
+    // is the first there is.
+    let dir = shop_on_bullmq();
+    let other = start(dir.path()).await.unwrap();
+    assert_eq!(other.post("/orders", ada).await, first);
+    assert_eq!(other.end().await.outcome, RunOutcome::Pass);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_service_has_databases_on_postgres_and_redis_at_once() {
+    let bin = std::env::var_os("SPUL_POSTGRES_BIN").unwrap_or_default();
+    let psql = Path::new(&bin).join("psql");
+    let psql = psql.display();
+    let dir = repo(
+        BOTH,
+        &format!(
+            "database = [\"orders\", \"queue\"]\nenv = {{ PSQL = '{psql}' }}\n\n\
+             [databases.orders]\nengine = \"postgres\"\nmigrations = \"db\"\n\n\
+             [databases.queue]\nengine = \"redis\"\nvariable = \"QUEUE_URL\""
+        ),
+    );
+    std::fs::create_dir(dir.path().join("db")).unwrap();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) if e.message.contains("no Redis found") => return cannot_run_redis(&e),
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    let reply = api.send("pricing", "GET", "/ping").await;
+    assert_eq!(reply["body"], json!({"orders": "1", "queue": "+PONG"}));
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn two_runs_with_bullmq_jobs_record_the_same_timeline() {
+    let dir = shop_on_bullmq();
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => return cannot_run_redis(&e),
+        };
+        for email in ["ada@example.com", "bounces@example.com"] {
+            api.post("/orders", json!({ "email": email })).await;
+        }
+        api.post("/packages", json!({"parts": ["cup", "saucer"]}))
+            .await;
+        let ada = json!({"email": "ada@example.com", "hours": 1});
+        api.post("/reminders", ada).await;
+        let params = json!({"ms": 7_200_000});
+        api.call(Method::ClockAdvance, params).await.unwrap();
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+        let run = api.store.run_info(&api.run).unwrap();
+        let events = api.store.events(&api.run, &Query::default()).unwrap();
+        runs.push((run, events));
+    }
+    let side = |i: usize| spul_diverge::Side {
+        run: &runs[i].0,
+        events: &runs[i].1,
+    };
+    let result = spul_diverge::compare(side(0), side(1));
+    assert!(result.first.is_none(), "{result:?}");
 }
 
 /// What pricing's worker does: tells the shop that it is up, then asks it

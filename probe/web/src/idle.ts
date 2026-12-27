@@ -348,9 +348,7 @@ function hasPage(navigation: NavigationLike, move: string, to: unknown): boolean
       // `go`. By no steps, it loads the page again.
       const steps = Math.trunc(Number(to ?? 0)) || 0;
       const index = navigation.currentEntry?.index;
-      return (
-        steps === 0 || (index !== undefined && navigation.entries?.()[index + steps] !== undefined)
-      );
+      return steps === 0 || (index !== undefined && navigation.entries?.()[index + steps] !== undefined);
     }
   }
 }
@@ -1261,7 +1259,8 @@ function trackFrames(
     "message",
     (e?: unknown) => {
       const event = e as
-        { data?: unknown; source?: unknown; stopImmediatePropagation?: () => void } | undefined;
+        | { data?: unknown; source?: unknown; stopImmediatePropagation?: () => void }
+        | undefined;
       const source = event?.source as IdleWindow | null | undefined;
       const fromFrame = typeof source === "object" && source !== null && source !== win;
       if (isForwardedInput(event?.data)) {
@@ -1688,11 +1687,7 @@ function trackLeaving(
 
 /** Whether a node of a click's path is a link that opens in this window. */
 function isLinkHere(n: unknown): boolean {
-  const link = n as {
-    localName?: string;
-    target?: unknown;
-    hasAttribute?: (name: string) => boolean;
-  };
+  const link = n as { localName?: string; target?: unknown; hasAttribute?: (name: string) => boolean };
   if (link.localName !== "a" && link.localName !== "area") return false;
   if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
   return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
@@ -1808,9 +1803,7 @@ function installInputs(
   const watchWheel = () => {
     if (!wheel) return;
     const waits = wheel.boxes.length > 0 && !cancelled(wheel.event);
-    const moved = wheel.boxes.some(
-      ([b, top, left]) => b.scrollTop !== top || b.scrollLeft !== left,
-    );
+    const moved = wheel.boxes.some(([b, top, left]) => b.scrollTop !== top || b.scrollLeft !== left);
     if (moved || ++wheel.frames >= (waits ? WHEEL_SCROLL_FRAMES : WHEEL_FRAMES)) {
       wheel.end();
       wheel = undefined;
@@ -1821,11 +1814,7 @@ function installInputs(
   win.addEventListener(
     "wheel",
     (event) => {
-      const boxes = scrollableBy(win, event).map((b): [ScrollBox, number, number] => [
-        b,
-        b.scrollTop,
-        b.scrollLeft,
-      ]);
+      const boxes = scrollableBy(win, event).map((b): [ScrollBox, number, number] => [b, b.scrollTop, b.scrollLeft]);
       if (wheel) {
         Object.assign(wheel, { frames: 0, event, boxes });
         return;
@@ -1922,16 +1911,9 @@ function room(position: number, shown: number, content: number, delta: number): 
 }
 
 /** Whether a box can move on either axis by the wheel's deltas. */
-function hasRoom(
-  box: ScrollBox,
-  s: BoxStyle,
-  dx: number,
-  dy: number,
-  scrolls: (o: string) => boolean,
-): boolean {
+function hasRoom(box: ScrollBox, s: BoxStyle, dx: number, dy: number, scrolls: (o: string) => boolean): boolean {
   // Right to left, scrollLeft runs from 0 at the start down to negative.
-  const left =
-    s.direction === "rtl" ? box.scrollLeft + box.scrollWidth - box.clientWidth : box.scrollLeft;
+  const left = s.direction === "rtl" ? box.scrollLeft + box.scrollWidth - box.clientWidth : box.scrollLeft;
   return (
     (scrolls(s.overflowX) && room(left, box.clientWidth, box.scrollWidth, dx)) ||
     (scrolls(s.overflowY) && room(box.scrollTop, box.clientHeight, box.scrollHeight, dy))
@@ -2016,10 +1998,7 @@ function trackBody(
 }
 
 function describeRequest(input: unknown, init?: { method?: string }): string {
-  const req =
-    typeof input === "object" && input !== null
-      ? (input as { method?: unknown; url?: unknown })
-      : {};
+  const req = typeof input === "object" && input !== null ? (input as { method?: unknown; url?: unknown }) : {};
   const method = String(init?.method ?? req.method ?? "GET").toUpperCase();
   const url = typeof input === "string" ? input : String(req.url ?? input);
   return `${method} ${url}`;

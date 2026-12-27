@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% load money %}
+{% block title %}{{ order }}{% endblock %}
+{% block content %}
+  <h1>{{ order }}</h1>
+  <div class="columns">
+    <div>
+      <p>Placed on {{ order.placed_at|date:"j F Y" }}.</p>
+      <p>Paid {{ order.total|pounds }} with {{ order.paid_with }}.</p>
+      {% if order.receipt_sent_at %}
+        <p>A receipt was sent to {{ order.customer.email }}.</p>
+      {% else %}
+        <p>A receipt is on its way to {{ order.customer.email }}.</p>
+      {% endif %}
+      <h2>Delivered to</h2>
+      <address>{{ order.name }}<br>{{ order.address }}<br>{{ order.town }}<br>{{ order.postcode }}</address>
+    </div>
+    <aside class="till">
+      <ul class="bought">
+        {% for item in items %}<li>{{ item }}</li>{% endfor %}
+      </ul>
+      {% include "basket/summary.html" with quote=order %}
+    </aside>
+  </div>
+{% endblock %}

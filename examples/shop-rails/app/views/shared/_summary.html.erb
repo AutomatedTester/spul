@@ -1,0 +1,11 @@
+<%# What a quote, or an order that was one, comes to. %>
+<table aria-label="Order summary" class="summary">
+  <tbody>
+    <tr><th scope="row">Subtotal</th><td><%= pounds quote.subtotal_cents %></td></tr>
+    <% if quote.discount_code %>
+      <tr><th scope="row">Discount <%= quote.discount_code %> (<%= quote.discount_percent %>%)</th><td>−<%= pounds quote.discount_cents %></td></tr>
+    <% end %>
+    <tr><th scope="row">VAT</th><td><%= pounds quote.vat_cents %></td></tr>
+    <tr class="summary__total"><th scope="row">Total</th><td><%= pounds quote.total_cents %></td></tr>
+  </tbody>
+</table>
