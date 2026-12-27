@@ -1,0 +1,15 @@
+/* As the Angular CLI writes it. */
+{
+  "compilerOptions": {
+    "strict": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "experimentalDecorators": true,
+    "importHelpers": true,
+    "target": "ES2022",
+    "module": "preserve",
+    "paths": { "@shop/*": ["./src/app/*"] },
+  },
+  "files": [],
+  "references": [{ "path": "./tsconfig.app.json" }]
+}

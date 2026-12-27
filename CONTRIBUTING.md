@@ -334,6 +334,7 @@ Chrome by default, or Firefox with `SPUL_BROWSER=firefox`.
 Without the browser they skip, except in CI, where `SPUL_REQUIRE_BROWSER=1`
 makes them fail instead.
 The WebdriverIO check also needs `npm ci --prefix crates/spul-browser/tests/wdio`.
+The Angular pages are built with `npm ci --prefix crates/spul-build/tests/samples/angular`.
 
 ## Who owns what
 

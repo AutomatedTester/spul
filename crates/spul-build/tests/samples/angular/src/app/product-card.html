@@ -1,0 +1,6 @@
+<article [attr.aria-label]="name()">
+  <img src="logo.svg" [alt]="shop">
+  <p class="price">{{ price() }}</p>
+  <p role="status">{{ cart.count() }} in your basket</p>
+  <button type="button" (click)="cart.add()">Add to basket</button>
+</article>
