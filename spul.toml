@@ -209,9 +209,10 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
 ]
 
-# The shops' order summaries, each mounted alone, as its own bundler builds it.
-# They don't depend on their shop's package, so that a change elsewhere in the
-# shop doesn't run their tests.
+# The shops' order summaries, each mounted alone. They don't depend on their
+# shop's package, so that a change elsewhere in the shop doesn't run their
+# tests, but for React's and Next.js's, which use Tailwind: it looks for class
+# names in all their files.
 [components.shop-react-order-summary]
 module = "examples/shop-react/src/components/Totals.tsx"
 export = "Totals"
@@ -236,7 +237,6 @@ export = "OrderSummary"
 harness = "react"
 bundler = "vite"
 config = "examples/shop-next/vitest.config.ts"
-css = ["examples/shop-next/src/app/globals.css"]
 tests = ["examples/shop/stacks/next/order-summary.component.ts"]
 
 [build.targets."component:shop-react-order-summary"]

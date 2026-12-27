@@ -166,7 +166,8 @@ and a fixture answers with the build for every address but `/api/*`. Tests of
 what is special to a stack go in a second file beside it.
 
 `components/order-summary.ts` tests one component of a shop alone: what an
-order comes to, mounted in a real browser as the shop's own bundler builds it.
+order comes to, mounted in a real browser. The shop's own bundler builds it, or
+Vite for Next.js, as for that shop's own component tests.
 Each of the React, Vue, Angular and Next.js shops says in
 `stacks/<stack>/order-summary.component.ts` how its component takes the totals.
 
