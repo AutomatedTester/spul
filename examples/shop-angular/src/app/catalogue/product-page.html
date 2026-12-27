@@ -1,0 +1,42 @@
+@if (isUnknown()) {
+  <app-not-found />
+} @else if (product.error()) {
+  <app-problem canRetry [retrying]="product.isLoading()" (retry)="product.reload()" />
+} @else if (product.value(); as product) {
+  <article>
+    <app-product-art [sku]="product.sku" />
+    <div>
+      <h1>{{ product.name }}</h1>
+      <p class="price">{{ product.unit_cents | pounds }}</p>
+      <p>{{ product.description }}</p>
+
+      <form [formRoot]="order">
+        <mat-form-field>
+          <mat-label>Quantity</mat-label>
+          <input matInput type="number" inputmode="numeric" [formField]="order.quantity" />
+          @for (error of order.quantity().errors().slice(0, 1); track error.kind) {
+            <mat-error>{{ error.message }}</mat-error>
+          }
+        </mat-form-field>
+        <button
+          matButton="filled"
+          type="submit"
+          [disabled]="order().submitting()"
+          disabledInteractive
+        >
+          Add to basket
+        </button>
+      </form>
+
+      <p class="added" role="status">{{ added() }}</p>
+      @if (full()) {
+        <p class="full" role="alert">A basket holds at most {{ max }} of one product.</p>
+      }
+      @if (failed()) {
+        <app-problem />
+      }
+    </div>
+  </article>
+} @else {
+  <app-loading />
+}

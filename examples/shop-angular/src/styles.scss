@@ -1,0 +1,61 @@
+@use '@angular/material' as mat;
+@use 'theme-colors';
+
+html {
+  // Follows the person's own setting.
+  color-scheme: light dark;
+
+  @include mat.theme(
+    (
+      color: (
+        primary: theme-colors.$primary-palette,
+        tertiary: theme-colors.$tertiary-palette,
+      ),
+      typography: (
+        plain-family: 'Figtree Variable',
+        brand-family: 'Fraunces Variable',
+      ),
+      density: 0,
+    )
+  );
+}
+
+body {
+  margin: 0;
+  background: var(--mat-sys-surface);
+  color: var(--mat-sys-on-surface);
+  font: var(--mat-sys-body-large);
+}
+
+h1 {
+  outline: none;
+  margin: 0 0 1.5rem;
+  font: var(--mat-sys-display-small);
+}
+
+h2 {
+  margin: 0 0 0.5rem;
+  font: var(--mat-sys-title-large);
+}
+
+a:not([mat-button], [mat-flat-button], [matButton]) {
+  color: var(--mat-sys-primary);
+  text-underline-offset: 0.2em;
+}
+
+:focus-visible {
+  outline: 3px solid var(--mat-sys-tertiary);
+  outline-offset: 3px;
+}
+
+// What was bought beside what it comes to.
+.beside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2rem;
+  align-items: start;
+
+  @media (min-width: 52rem) {
+    grid-template-columns: minmax(0, 1fr) 22rem;
+  }
+}
