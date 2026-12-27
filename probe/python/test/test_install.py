@@ -195,9 +195,9 @@ class TestInstall:
             % first
         )
         assert out.split("\n") == [
-            "True 0.0",
+            "True 1000.0",
             "[] 2 True",
-            "['ten', 'twenty'] 3 0 30.0",
+            "['ten', 'twenty'] 3 0 1030.0",
             "timed out",
             "released",
             "[]",
