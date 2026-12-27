@@ -13,7 +13,7 @@ static void report(NSDictionary *what) {
   NSMutableData *line = [[NSJSONSerialization dataWithJSONObject:all options:0 error:nil] mutableCopy];
   [line appendBytes:"\n" length:1];
 
-  struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(env[@"SPUL_PORT"].intValue)};
+  struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons((uint16_t)[env[@"SPUL_PORT"] intValue])};
   to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   int s = socket(AF_INET, SOCK_STREAM, 0);
   if (connect(s, (struct sockaddr *)&to, sizeof to) == 0) {
