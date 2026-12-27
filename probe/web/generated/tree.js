@@ -1809,6 +1809,7 @@ var __spulTree = (() => {
     const root = doc.scrollingElement ?? (doc.compatMode === "CSS1Compat" ? doc.documentElement : null);
     return { width: root?.clientWidth || win.innerWidth, height: root?.clientHeight || win.innerHeight };
   }
+  var EVERYWHERE = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
   var SAMPLES = [
     [0.5, 0.5],
     [0.25, 0.25],
@@ -2106,12 +2107,27 @@ var __spulTree = (() => {
           const y = b.y + b.height * fy;
           if (x < 0 || y < 0 || x >= width || y >= height) continue;
           inView = true;
-          const hit = deepElementFromPoint(this.doc, x, y);
-          if (self.some((s) => contains(s, hit))) return false;
-          if (hit && !this.paintsAt(hit, x, y) && this.showsThrough(this.doc.elementsFromPoint(x, y), x, y, self)) return false;
+          if (this.seenAt(x, y, self)) return false;
         }
       }
-      return inView;
+      if (!inView) return false;
+      const seen = this.uncut(el, { left: 0, top: 0, right: width, bottom: height });
+      for (const b of sized) {
+        const left = Math.max(b.left, seen.left);
+        const top = Math.max(b.top, seen.top);
+        const w = Math.min(b.right, seen.right) - left;
+        const h = Math.min(b.bottom, seen.bottom) - top;
+        if (w < 1 || h < 1 || w === b.width && h === b.height) continue;
+        if (SAMPLES.some(([fx, fy]) => this.seenAt(left + w * fx, top + h * fy, self))) return false;
+      }
+      return true;
+    }
+    /** Whether `self` is what can be seen at a point of the viewport. */
+    seenAt(x, y, self) {
+      const hit = deepElementFromPoint(this.doc, x, y);
+      if (self.some((s) => contains(s, hit))) return true;
+      if (!hit || this.paintsAt(hit, x, y)) return false;
+      return this.showsThrough(this.doc.elementsFromPoint(x, y), x, y, self) === true;
     }
     /**
      * Whether `self` can be seen at a point through what lies over it there,
@@ -2145,17 +2161,28 @@ var __spulTree = (() => {
     }
     /** Whether an overflow-clipping ancestor cuts the box away entirely. */
     clipped(el, r) {
+      const { left, top, right, bottom } = this.uncut(el, EVERYWHERE);
+      return r.right <= left || r.left >= right || r.bottom <= top || r.top >= bottom;
+    }
+    /** What of `area` the overflow-clipping ancestors of an element leave. */
+    uncut(el, area) {
+      let { left, top, right, bottom } = area;
       const scroller = this.doc.scrollingElement;
       for (let p = flatParent(el); p && isElement2(p); p = flatParent(p)) {
         if (p === scroller || p === this.doc.body) continue;
         const st = getComputedStyle(p);
         if (st.overflowX === "visible" && st.overflowY === "visible") continue;
         const c = p.getBoundingClientRect();
-        const outX = st.overflowX !== "visible" && (r.right <= c.left || r.left >= c.right);
-        const outY = st.overflowY !== "visible" && (r.bottom <= c.top || r.top >= c.bottom);
-        if (outX || outY) return true;
+        if (st.overflowX !== "visible") {
+          left = Math.max(left, c.left);
+          right = Math.min(right, c.right);
+        }
+        if (st.overflowY !== "visible") {
+          top = Math.max(top, c.top);
+          bottom = Math.min(bottom, c.bottom);
+        }
       }
-      return false;
+      return { left, top, right, bottom };
     }
   };
   function createTreeProbe(doc, send) {
