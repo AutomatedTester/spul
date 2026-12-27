@@ -21,6 +21,7 @@ moves only when the daemon sends ``clock.advance``. See spec/probe.md,
   the service is not waiting on the library's keep-alive.
 - ``time.sleep`` and ``threading.Timer`` keep real time, and are reported
   as escaped.
+- What a web server times for itself (``SERVERS``) keeps real time.
 """
 
 import asyncio
@@ -34,9 +35,14 @@ import itertools
 import random as _random
 import threading
 import time as _time
+import types
 import uuid as _uuid
 
+from ._imports import after_import
+
 # The runtime's own, before the probe replaces them.
+_real_module = types.ModuleType("time", _time.__doc__)
+_real_module.__dict__.update(vars(_time))
 _real_time = _time.time
 _real_monotonic = _time.monotonic
 _real_call_at = asyncio.base_events.BaseEventLoop.call_at
@@ -44,7 +50,23 @@ _real_loop_time = asyncio.base_events.BaseEventLoop.time
 
 #: Libraries whose own timers (keep-alive, timeouts) the service does not
 #: wait on: a timer set from their code is the library's, not the service's.
-LIBRARIES = ("aiohttp", "aiohappyeyeballs", "asyncpg", "httpcore", "httpx")
+LIBRARIES = ("aiohttp", "aiohappyeyeballs", "asyncpg", "gunicorn", "httpcore", "httpx", "uvicorn", "websockets")
+
+#: Modules of web servers that keep the real clock, since what they time is
+#: themselves and other processes: whether a worker is still alive, and when
+#: to look again for a signal to stop.
+SERVERS = (
+    "aiohttp.worker",
+    "django.utils.autoreload",
+    "gunicorn.arbiter",
+    "gunicorn.workers.base",
+    "gunicorn.workers.gasgi",
+    "gunicorn.workers.gthread",
+    "gunicorn.workers.workertmp",
+    "uvicorn.server",
+    "waitress.channel",
+    "waitress.server",
+)
 
 #: What sets a timer on behalf of the code that called it: who that was
 #: decides whose timer it is.
@@ -91,6 +113,8 @@ class VirtualClock:
         self.seed = seed
         #: For ``uuid.uuid4``, apart from the ``random`` module's own stream.
         self.random = _random.Random(seed)
+        #: For the timers of ``SERVERS``.
+        self.real_timers = _RealTimers()
 
     # -- reading ------------------------------------------------------------
 
@@ -336,6 +360,7 @@ class VirtualClock:
         self._pending = []
         self._library = []
         self._queued = 0
+        self.real_timers = _RealTimers()
 
 
 #: Standard library modules that bind ``time.monotonic`` when imported, to
@@ -378,16 +403,69 @@ def _install_datetime(clock, escaped):
         escaped("datetime.now", "this Python does not let it be replaced: %s" % e)
 
 
-def _set_by_library():
-    """Whether the code that set a timer, the first frame outside asyncio,
-    anyio and the probe, is one of the ``LIBRARIES``."""
+def _setter(loop):
+    """The module whose code set a timer: the first frame outside asyncio,
+    anyio and the probe. It is ``""``, for the service, when there is none in
+    the task that set it: ``asyncio.gather(asyncio.sleep(1), ...)`` runs each
+    sleep in a task of its own, below which is only what runs the loop."""
+    task = asyncio.current_task(loop) if asyncio._get_running_loop() is loop else None
+    root = getattr(task.get_coro(), "cr_frame", None) if task is not None else None
     frame = sys._getframe(2)
     while frame is not None:
-        package = (frame.f_globals.get("__name__") or "").split(".", 1)[0]
-        if package not in _BETWEEN:
-            return package in LIBRARIES
+        name = frame.f_globals.get("__name__") or ""
+        if name in ("asyncio.events", "asyncio.runners"):
+            break
+        if name.split(".", 1)[0] not in _BETWEEN:
+            return name
+        if frame is root:
+            break
         frame = frame.f_back
-    return False
+    return ""
+
+
+class _RealTimer(asyncio.TimerHandle):
+    """A timer of a server's own, which a ``threading`` lock's timeout waits
+    out in real time: the loop's own timers follow its clock, which is the
+    virtual one."""
+
+    def cancel(self):
+        asyncio.Handle.cancel(self)
+
+
+class _RealTimers:
+    """One thread that runs ``_RealTimer``s on their loops as they fall due."""
+
+    def __init__(self):
+        self._changed = threading.Condition()
+        self._heap = []
+        self._seq = itertools.count()
+        self._thread = None
+
+    def call_later(self, loop, delay, callback, args, context):
+        timer = _RealTimer(loop.time() + delay, callback, args, loop, context)
+        with self._changed:
+            heapq.heappush(self._heap, (_real_monotonic() + delay, next(self._seq), timer))
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, name="spul-real-timers", daemon=True)
+                self._thread.start()
+            self._changed.notify()
+        return timer
+
+    def _run(self):
+        while True:
+            with self._changed:
+                while not self._heap or self._heap[0][0] > _real_monotonic():
+                    self._changed.wait(self._heap[0][0] - _real_monotonic() if self._heap else None)
+                timer = heapq.heappop(self._heap)[2]
+            try:
+                timer._loop.call_soon_threadsafe(self._fire, timer)
+            except RuntimeError:
+                pass  # The loop has closed.
+
+    @staticmethod
+    def _fire(timer):
+        if not timer.cancelled():
+            timer._run()
 
 
 class _ReportImport(importlib.abc.MetaPathFinder):
@@ -400,6 +478,17 @@ class _ReportImport(importlib.abc.MetaPathFinder):
         if name == "uvloop":
             self._escaped("uvloop", "its event loop keeps its own, real, clock")
         return None
+
+
+def _keep_real_time(module):
+    """Gives a server's module the runtime's own ``time``."""
+    if getattr(module, "time", None) is _time:
+        module.time = _real_module
+
+
+def _keep_dates(server, clock):
+    real_formatdate = server.formatdate
+    server.formatdate = lambda timeval=None, **kwargs: real_formatdate(clock.now / 1000.0, **kwargs)
 
 
 def install(clock, escaped):
@@ -449,7 +538,10 @@ def install(clock, escaped):
         if when is None:
             raise TypeError("when cannot be None")
         self._check_closed()
-        return clock.call_at(self, when, callback, args, context, _set_by_library())
+        setter = _setter(self)
+        if setter in SERVERS and not clock.released:
+            return clock.real_timers.call_later(self, when - clock.monotonic(), callback, args, context)
+        return clock.call_at(self, when, callback, args, context, setter.split(".", 1)[0] in LIBRARIES)
 
     BaseEventLoop.call_at = call_at
 
@@ -460,6 +552,14 @@ def install(clock, escaped):
         return real_timer_start(self)
 
     threading.Timer.start = timer_start
+
+    for name in SERVERS:
+        after_import(name, _keep_real_time)
+    # The time uvicorn answers with is the service's, not the server's own.
+    after_import("uvicorn.server", lambda server: _keep_dates(server, clock))
+    # A gunicorn worker seeds the random module from the system once it has
+    # forked, where the probe has seeded it from the world's seed.
+    after_import("gunicorn.util", lambda util: setattr(util, "seed", lambda: None))
 
     # The random module's functions are bound methods of one hidden
     # instance: seed it, and draw uuid4 from the clock's own generator.

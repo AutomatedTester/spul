@@ -20,40 +20,42 @@ use std::{
 
 use serde_json::{json, Value};
 use spul_act::{
-    settle_recording, ActResult, Actor, Beside, NewDocuments, SettleFrom, Soon, VirtualClock,
+    settle_recording, ActResult, Actor, Beside, NewDocuments, SettleFrom, Settled, Soon,
+    VirtualClock,
 };
 use spul_browser::{
     browser::Tab,
     browser::{Browser, BrowserKind, LaunchOptions},
     counts,
     record::Recorder,
-    BrowserSession,
+    BrowserSession, HistoryStep, Traversed,
 };
 use spul_build::components::page_url;
 use spul_daemon::engine::{EngineResult, Session};
 use spul_protocol::{
     protocol::{
-        ActPerformParams, ActPerformResult, AppOpenParams, AppOpenResult, AssertHistoryParams,
-        AssertResult, AssertStateParams, ClockAdvanceParams, ClockAdvanceResult, ClockState,
-        ComponentMountParams, ComponentMountResult, Error, ErrorKind, HttpSendParams,
-        HttpSendResult, Node, Outcome, ProbeClockConfig, SnapshotInfo, SnapshotRestoreParams,
-        SnapshotSaveParams, SnapshotState,
+        ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
+        AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, Choice,
+        ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
+        ComponentMountResult, Error, ErrorKind, HttpSendParams, HttpSendResult, Lifecycle, Node,
+        Outcome, ProbeClockConfig, SnapshotInfo, SnapshotRestoreParams, SnapshotSaveParams,
+        SnapshotState,
     },
     timeline::{
-        ClockBody, ClockMode, ComponentMountedBody, ComponentMountedEvent, Origin, RunOutcome,
-        SnapshotRestoredBody, SpulSource, Stream,
+        ClockBody, ClockMode, ComponentMountedBody, ComponentMountedEvent, LifecycleBody,
+        LifecycleEvent, Origin, RunOutcome, SnapshotRestoredBody, SpulSource, Stream,
     },
     tool::{ToolError, ToolResult},
     world::World,
 };
 use spul_semantic::{web::WebTree, TreeSource};
-use spul_service::Databases;
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
 
 use crate::{
     components::Built,
     front::Front,
     gate::{self, SessionGate},
+    shared::Shared,
     slice::{self, Prepared},
     trace::Traces,
     verdict::{self, Verdict},
@@ -376,7 +378,7 @@ impl Live {
 
     /// Settles the page, then the services behind it: what a request
     /// started may go on after its answer. `cause` led to it.
-    async fn settle(&self, from: SettleFrom, cause: Option<&str>) -> EngineResult<()> {
+    async fn settle(&self, from: SettleFrom, cause: Option<&str>) -> EngineResult<Settled> {
         let front = self.front().await;
         let page = page_of(&front, &self.tab);
         let preload = self.preload();
@@ -385,8 +387,9 @@ impl Live {
             Some(soon) => soon.settle(page, writer, from, LOAD_CEILING, cause).await,
             None => settle_recording(page, from, LOAD_CEILING, writer).await,
         };
-        settled.map_err(|e| explain(&front, e))?;
-        self.settle_slice().await
+        let settled = settled.map_err(|e| explain(&front, e))?;
+        self.settle_slice().await?;
+        Ok(settled)
     }
 
     /// Settles the page, then the services behind it, when neither an
@@ -504,7 +507,7 @@ pub(crate) struct Browsers {
     root: std::path::PathBuf,
     /// See [`spul_build::driver::Driver::led`].
     led: BTreeMap<String, String>,
-    databases: Databases,
+    shared: Shared,
     /// Replay, or record each test's tape.
     tapes: spul_world::gate::Mode,
     live: Mutex<HashMap<String, Arc<Live>>>,
@@ -680,13 +683,13 @@ impl Browsers {
         options: Option<LaunchOptions>,
         root: std::path::PathBuf,
         led: BTreeMap<String, String>,
-        databases: Databases,
+        shared: Shared,
     ) -> Self {
         Browsers {
             options,
             root,
             led,
-            databases,
+            shared,
             tapes: spul_world::gate::Mode::Replay,
             live: Mutex::new(HashMap::new()),
             idle: Mutex::new(Vec::new()),
@@ -907,7 +910,7 @@ impl Browsers {
                 let started_at =
                     (mode == spul_world::gate::Mode::Record).then_some(&*run.started_at);
                 Some(
-                    Prepared::new((&self.root, &self.databases), name, tape, world, started_at)
+                    Prepared::new((&self.root, &self.shared), name, tape, world, started_at)
                         .await?,
                 )
             }
@@ -1323,6 +1326,49 @@ impl Browsers {
         result
     }
 
+    /// `app.lifecycle`: what a person does to the app from outside it. Only
+    /// the browser's back and forward so far.
+    pub(crate) async fn lifecycle(
+        &self,
+        session: &Session,
+        params: AppLifecycleParams,
+    ) -> EngineResult<AppLifecycleResult> {
+        let live = self.get(session).await?;
+        let (step, name) = match params.event {
+            Lifecycle::Back => (HistoryStep::Back, "back"),
+            Lifecycle::Forward => (HistoryStep::Forward, "forward"),
+            Lifecycle::InstallOver => return Err(not_on_web()),
+            Lifecycle::Background
+            | Lifecycle::Foreground
+            | Lifecycle::Terminate
+            | Lifecycle::OpenLink
+            | Lifecycle::Push => {
+                let missing = ToolError::NotImplemented("app.lifecycle, but for back and forward,");
+                let result = Err(missing.into());
+                live.note(&result, |_: &AppLifecycleResult| Outcome::Pass);
+                return result;
+            }
+        };
+        let result = go(&live, params.event, step, name).await;
+        let result = live.unless_escaped(result).await;
+        live.end_trace().await;
+        live.note(&result, |_| Outcome::Pass);
+        let cause = live
+            .writer
+            .last_action
+            .lock()
+            .expect("last action lock")
+            .take()
+            .map(|seq| seq.to_string());
+        // Evidence is best effort: the event's own result stands either way.
+        if Live::fails(&result, |_| Outcome::Pass) {
+            let _ = live.evidence(cause.as_deref()).await;
+        } else if result.is_ok() {
+            live.frame_later(cause).await;
+        }
+        result
+    }
+
     pub(crate) async fn tree(&self, session: &Session) -> EngineResult<(u64, Node)> {
         let live = self.get(session).await?;
         let result = live.tree.snapshot().await.map_err(Error::from);
@@ -1482,6 +1528,10 @@ impl Browsers {
                 .await
             })
             .await;
+            let restored = match restored {
+                Ok(()) => live.tab.app_comes_next().await,
+                failed => failed,
+            };
             // Every event the restore caused is in before the run hears
             // again: the recorder handles this after them.
             let body = SnapshotRestoredBody::new(&info.name, &info.id, &info.blob, info.bytes);
@@ -1801,6 +1851,80 @@ async fn mount(
         live.frame_later(cause).await;
     }
     result
+}
+
+/// Goes one step in the browser's history, and settles where that leads.
+async fn go(
+    live: &Live,
+    kind: Lifecycle,
+    step: HistoryStep,
+    name: &str,
+) -> EngineResult<AppLifecycleResult> {
+    let body = LifecycleBody {
+        source: SpulSource::Spul,
+        event: LifecycleEvent::Lifecycle,
+        kind,
+        url: None,
+        payload: None,
+    };
+    live.writer.trace(Traces::acting);
+    let seq = live.writer.append(Stream::Action, None, to_body(&body)?)?;
+    let cause = seq.to_string();
+    let nowhere = || {
+        Error::new(
+            ErrorKind::NotActionable,
+            format!("there is no page to go {name} to in the app's history"),
+        )
+    };
+    // What a restored snapshot left in the tab is not the app's.
+    if !live.opened.load(Ordering::SeqCst) {
+        return Err(nowhere());
+    }
+    let traversed = live.tab.traverse_history(step).await?;
+    if traversed == Traversed::NoStep {
+        return Err(nowhere());
+    }
+    let mut settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
+    if traversed == Traversed::BeforeTheApp {
+        live.tab.traverse_history(HistoryStep::Forward).await?;
+        settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
+    }
+    if settled.navigated {
+        // Of a harness page that comes back, Spul no longer knows what is
+        // mounted in it.
+        *live.mounted.lock().await = None;
+    }
+    for (level, text) in settled.logs {
+        let log = json!({"level": level, "text": text});
+        live.writer.append(Stream::Log, Some(&cause), log)?;
+    }
+    let (version, root) = live.tree.snapshot().await?;
+    live.writer.append(
+        Stream::Tree,
+        Some(&cause),
+        json!({"root": root, "version": version}),
+    )?;
+    if traversed == Traversed::BeforeTheApp {
+        return Err(nowhere());
+    }
+    Ok(AppLifecycleResult { version, seq })
+}
+
+/// The error for an event that the web has none of.
+fn not_on_web() -> Error {
+    let mut error = Error::new(
+        ErrorKind::InvalidParams,
+        "a page is not installed, so there is no install_over on the web",
+    );
+    let has = Lifecycle::ALL.into_iter();
+    let has = has.filter(|event| *event != Lifecycle::InstallOver);
+    let name = |event| json!(event).as_str().map(str::to_owned);
+    let choices = has.filter_map(name).map(|value| Choice {
+        value,
+        detail: None,
+    });
+    error.data.choices = Some(choices.collect());
+    error
 }
 
 /// The origin of `url` (`scheme://host[:port]`), when it has a network one.

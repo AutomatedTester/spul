@@ -43,6 +43,12 @@ class NoteJob < ActiveJob::Base
   end
 end
 
+class OnceJob < ActiveJob::Base
+  limits_concurrency key: ->(name) { name }, on_conflict: :discard
+
+  def perform(_name) = nil
+end
+
 # Its second step fails, and it goes on from there five seconds later.
 class StepsJob < ActiveJob::Base
   include ActiveJob::Continuable
