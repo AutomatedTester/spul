@@ -33,6 +33,18 @@ a `Gemfile.lock` that names another.
   too, and added to every `Net::HTTP` call made
   meanwhile that has none of its own. Most Ruby clients use `Net::HTTP`
   (Faraday, HTTParty, `open-uri`, and Stripe's and AWS's libraries).
+- **Requests to other machines.** They go through the proxy Spul names in
+  `HTTPS_PROXY` and `HTTP_PROXY`, also from `Net::HTTP` when it is given
+  another proxy or told to use none, and from the `http` gem, which reads no
+  such variable. A client with certificates of its own, as Stripe's library
+  has, trusts the proxy's too, for connections to the proxy only (all that share
+  one `OpenSSL::X509::Store` trust it from the first of those on). Any other
+  TCP connection from Ruby code to another machine, such as mail by SMTP, fails as
+  one that nobody answers (`Errno::ECONNREFUSED`), and is reported as
+  `blocked`, by the name the service looked up where there was one. This
+  machine is open: loopback, its own addresses, and a name
+  that has only those. In an open world (`SPUL_OUTSIDE=open`), or where Spul
+  names no proxy, none of this happens.
 - **The clock.** Under a virtual clock: `Time.now`, `Time.new` without
   arguments, `Date.today`, `DateTime.now`, `Process.clock_gettime` for the
   real and monotonic clocks, and `sleep`. A sleep ends when the clock gets
@@ -104,8 +116,11 @@ more than five minutes its supervisor could take it for dead, if the
 supervisor happens to check (every five real minutes) just then.
 
 Not yet: a job that failed for good and is put back on Solid Queue by hand
-(`retry`), jobs that Sidekiq and other queues run without Active Job, pg's `send_query`, `copy_data` and pipelines, servers other than Puma, and clients that do
-not use `Net::HTTP` (`http`, HTTPX, Excon, Typhoeus).
+(`retry`), jobs that Sidekiq and other queues run without Active Job, pg's `send_query`, `copy_data` and pipelines, servers other than Puma, and the work
+and the trace of clients that do not use `Net::HTTP` (`http`, HTTPX, Excon,
+Typhoeus). A connection that a C library makes itself, as pg, curl and gRPC
+do, is not refused, and one of theirs with certificates of its own does not
+trust the proxy.
 
 Its tests need the gems in the `Gemfile`; the probe itself needs none:
 
