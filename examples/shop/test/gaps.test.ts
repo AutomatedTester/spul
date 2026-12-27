@@ -8,8 +8,8 @@ import { buildTables, patches, withUntested, wrong } from "../scripts/gaps.ts";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 
-// As with the previous versions' patches: a change to a shop that its patch
-// no longer fits fails here, on the pull request that makes it.
+// A change to a shop that its patch no longer fits fails here, on the pull
+// request that makes it. spul.toml names the files as inputs of this package.
 for (const stack of withUntested()) {
   test(`the untested change to ${stack} still fits the shop`, (t) => {
     if (!existsSync(join(root, `examples/shop-${stack}`))) return t.skip(`there is no examples/shop-${stack} yet`);

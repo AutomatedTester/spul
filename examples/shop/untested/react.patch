@@ -20,7 +20,7 @@ diff --git a/examples/shop-react/src/pages/BasketPage.tsx b/examples/shop-react/
          <p className="text-pine-700">
            {quantity} × {formatMoney(line.unit_cents)}
          </p>
-+        {left(quantity) < 5 && <p>Only {left(quantity)} more to a basket</p>}
++        {left(quantity) < 5 && <p>Room for {left(quantity)} more</p>}
        </div>
        <div className="flex gap-2">
 -        <Button look="quiet" aria-label="One fewer" isBusy={isBusy} onClick={() => onChange(quantity - 1)}>

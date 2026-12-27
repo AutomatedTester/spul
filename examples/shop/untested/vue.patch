@@ -25,7 +25,7 @@ diff --git a/examples/shop-vue/src/components/BasketLine.vue b/examples/shop-vue
      <p class="price">{{ formatMoney(line.line_cents) }}</p>
 -    <p class="each">{{ line.quantity }} × {{ formatMoney(line.unit_cents) }}</p>
 +    <p class="each">{{ line.quantity }} × {{ each() }}</p>
-+    <p v-if="left() < 5">Only {{ left() }} more to a basket</p>
++    <p v-if="left() < 5">Room for {{ left() }} more</p>
      <div class="actions">
        <button type="button" class="step" aria-label="One fewer" @click="emit('change', -1)">
          <span aria-hidden="true">−</span>

@@ -1,17 +1,17 @@
 diff --git a/examples/shop-rails/app/models/basket.rb b/examples/shop-rails/app/models/basket.rb
 --- a/examples/shop-rails/app/models/basket.rb
 +++ b/examples/shop-rails/app/models/basket.rb
-@@ -29,7 +29,12 @@ class Basket < ApplicationRecord
-   # below what the code needs.
-   def discount = Discount.for(discount_code_in_database, subtotal_cents)
+@@ -23,7 +23,12 @@ class Basket < ApplicationRecord
+   end
  
--  def quantity = items.sum(:quantity)
+   def quote = Quote.new(subtotal_cents:, discount:)
+-  def subtotal_cents = items.includes(:product).sum(&:total_cents)
++  def subtotal_cents = items.includes(:product).map(&:total_cents).sum
++
 +  # How many more of a product the basket takes.
 +  def left(product)
 +    99 - items.where(product:).sum(:quantity)
 +  end
-+
-+  def quantity = items.pluck(:quantity).sum
  
-   private
-     def discount_code_applies
+   # What the code that was applied takes off. Nothing, while the subtotal is
+   # below what the code needs.

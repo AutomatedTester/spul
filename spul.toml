@@ -55,9 +55,16 @@ env = [
 ]
 
 # The end-to-end suite that each framework's shop runs. It uses e2e's
-# helpers and its lint.
+# helpers and its lint, and checks that the changes in its untested directory
+# still fit the shops' files.
 [build.targets."npm:@spul/shop"]
-inputs = ["e2e/src"]
+inputs = [
+  "e2e/src",
+  "examples/shop-django/basket/models.py",
+  "examples/shop-rails/app/models/basket.rb",
+  "examples/shop-react/src/pages/BasketPage.tsx",
+  "examples/shop-vue/src/components/BasketLine.vue",
+]
 
 # The scenarios that play each skill in skills/ on a copy of the checkout, its
 # suite, client and probes included, with e2e's helpers.
