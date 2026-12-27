@@ -42,7 +42,7 @@ async function launch(t: TestContext, probe: ProbeUnderTest, env: Record<string,
 const blocked = (conn: Connection) => conn.messages.filter((m) => m.type === "blocked").map((m) => `${m.host as string}:${m.port as number}`);
 
 for (const probe of probes.filter((p) => p.outside)) {
-  describe(`other machines and the ${probe.name} service probe`, () => {
+  describe(`other machines and the ${probe.name} service probe`, { skip: probe.missing ?? false }, () => {
     test("each usual client asks the proxy, and is answered", async (t) => {
       const { conn, proxy, service } = await launch(t, probe);
       for (const url of ["https://api.mail.test/email", "http://api.mail.test:8025/email"]) {
