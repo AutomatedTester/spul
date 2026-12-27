@@ -82,6 +82,7 @@ export const pythonFastapi: ProbeUnderTest = {
   name: "python (FastAPI)",
   runtime: "python",
   queries: true,
+  outside: false,
   start: [venvPython, fileURLToPath(new URL("python-fastapi/app.py", fixtures))],
   load: loadPython,
 };
@@ -91,7 +92,7 @@ export const ruby: ProbeUnderTest = {
   name: "ruby",
   runtime: "ruby",
   queries: true,
-  outside: false,
+  outside: true,
   missing: missingRuby(),
   start: [interpreterOfRuby, fileURLToPath(new URL("ruby/app.rb", fixtures))],
   load(env) {
