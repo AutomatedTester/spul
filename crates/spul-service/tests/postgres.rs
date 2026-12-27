@@ -265,10 +265,11 @@ def run(url, sql):
     server.sendall(struct.pack("!i", len(start) + 4) + start)
     query = sql.encode() + b"\0"
     server.sendall(b"Q" + struct.pack("!i", len(query) + 4) + query)
-    server.sendall(b"X" + struct.pack("!i", 4))
-    answer = b""
-    while more := server.recv(65536):
+    # Until it is ready once more: Windows resets the connection as it ends.
+    ready, answer = b"Z" + struct.pack("!i", 5), b""
+    while answer.count(ready) < 2 and (more := server.recv(65536)):
         answer += more
+    server.sendall(b"X" + struct.pack("!i", 4))
     if b"ERROR" in answer:
         sys.exit("migration failed: " + answer.decode(errors="replace"))
 
@@ -303,6 +304,30 @@ fn project(also: serde_json::Value) -> (tempfile::TempDir, BTreeMap<String, Reci
     });
     let from = recipe(dir.path(), "shop", table);
     (dir, from)
+}
+
+#[tokio::test]
+async fn a_projects_command_finds_its_database_in_the_variable_it_names() {
+    let (dir, _) = project(json!({}));
+    write(
+        dir.path(),
+        "app/migrate.py",
+        &MIGRATE.replace("DATABASE_URL", "SHOP_URL"),
+    );
+    let table = json!({
+        "engine": "postgres",
+        "variable": "SHOP_URL",
+        "migrate": { "command": ["python3", "migrate.py"], "dir": "app", "env": { "STAGE": "x" }, "inputs": ["app/db"] },
+    });
+    let from = recipe(dir.path(), "shop", table);
+    let Some(pg) = serve(&Databases::default(), &from).await else {
+        return;
+    };
+    assert_eq!(pg.query("shop", "SELECT n FROM t").await.unwrap(), "1");
+    let urls = from["shop"].urls("shop", &pg);
+    assert_eq!(urls["SHOP_URL"], pg.url("shop"));
+    assert!(!urls.contains_key("DATABASE_URL"));
+    pg.stop().await.unwrap();
 }
 
 fn times_run(dir: &Path) -> usize {
@@ -385,7 +410,6 @@ async fn a_command_or_an_input_that_is_not_there_is_a_tool_error() {
 }
 
 /// Whether anything still says that it runs, by adding to `beats`.
-#[cfg(unix)]
 async fn beats(dir: &Path) -> bool {
     let read = || std::fs::read(dir.join("beats")).unwrap_or_default().len();
     let before = read();
@@ -393,24 +417,27 @@ async fn beats(dir: &Path) -> bool {
     read() != before
 }
 
-/// A command whose child adds to `beats` until it is ended.
-#[cfg(unix)]
-fn beating(dir: &Path, then: &str) -> BTreeMap<String, Recipe> {
-    let script = format!("(while :; do echo x >> beats; sleep 0.02; done) & {then}");
-    let migrate = json!({"command": ["sh", "-c", script], "inputs": ["input"]});
-    write(dir, "input", "1");
-    recipe(
-        dir,
-        "shop",
-        json!({"engine": "postgres", "migrate": migrate}),
-    )
+/// A command that starts a process which adds to `beats` until it is ended,
+/// and that itself runs on for `seconds` after the first.
+fn beating(dir: &Path, seconds: u32) -> BTreeMap<String, Recipe> {
+    let beat =
+        "import time\nwhile True:\n    open('beats', 'a').write('x')\n    time.sleep(0.02)\n";
+    write(dir, "beat.py", beat);
+    let start = "import os, subprocess, sys, time\n\
+        subprocess.Popen([sys.executable, 'beat.py'])\n\
+        while not os.path.exists('beats'): time.sleep(0.02)\n\
+        time.sleep(int(sys.argv[1]))\n";
+    write(dir, "start.py", start);
+    let command = json!(["python3", "start.py", seconds.to_string()]);
+    let migrate = json!({"command": command, "inputs": ["start.py", "beat.py"]});
+    let table = json!({"engine": "postgres", "migrate": migrate});
+    recipe(dir, "shop", table)
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn what_a_command_leaves_running_is_ended() {
     let dir = tempfile::tempdir().unwrap();
-    let from = beating(dir.path(), "sleep 0.2");
+    let from = beating(dir.path(), 0);
     let Some(pg) = serve(&Databases::default(), &from).await else {
         return;
     };
@@ -419,14 +446,13 @@ async fn what_a_command_leaves_running_is_ended() {
     pg.stop().await.unwrap();
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn stopping_ends_a_build_and_what_its_command_started() {
     let Some(pg) = server().await else { return };
     pg.stop().await.unwrap();
     let databases = Databases::default();
     let dir = tempfile::tempdir().unwrap();
-    let from = beating(dir.path(), "sleep 60");
+    let from = beating(dir.path(), 60);
     let building = tokio::spawn({
         let databases = databases.clone();
         async move { databases.serve(&from).await.map(drop) }
@@ -466,12 +492,29 @@ async fn calls_that_wait_for_a_build_that_fails_fail_with_it() {
     assert_eq!(times_run(dir.path()), 2);
 }
 
-#[cfg(unix)]
+/// A link to a directory that is not there. On Windows a junction, which,
+/// unlike a symbolic link, anyone may make.
+fn dead_link(dir: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("nowhere", dir.join("link")).unwrap();
+    #[cfg(windows)]
+    {
+        // By name, from there: mklink takes the `/` in a path for an option.
+        let mut make = std::process::Command::new("cmd");
+        make.args(["/c", "mklink", "/J", "link", "nowhere"]);
+        let made = make.current_dir(dir).output();
+        assert!(made.as_ref().unwrap().status.success(), "{made:?}");
+    }
+    assert!(std::fs::symlink_metadata(dir.join("link")).is_ok());
+}
+
 #[tokio::test]
 async fn a_socket_or_a_dead_link_among_the_inputs_is_passed_over() {
     let (dir, from) = project(json!({}));
+    dead_link(&dir.path().join("app/db"));
+    // Rust has no such sockets on Windows.
+    #[cfg(unix)]
     let _socket = std::os::unix::net::UnixListener::bind(dir.path().join("app/db/s")).unwrap();
-    std::os::unix::fs::symlink("nowhere", dir.path().join("app/db/link")).unwrap();
     let Some(pg) = serve(&Databases::default(), &from).await else {
         return;
     };

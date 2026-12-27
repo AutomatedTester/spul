@@ -131,9 +131,13 @@ impl<'a> Front<'a> {
         error
     }
 
+    /// The idle that stands for what the page last said.
     fn idle(&self) -> ProbeMessage {
         let seen = self.seen.lock().expect("seen lock");
-        ProbeMessage::Idle { version: seen.version, soon_due_ms: seen.soon_due_ms }
+        ProbeMessage::Idle {
+            version: seen.version,
+            soon_due_ms: seen.soon_due_ms,
+        }
     }
 
     /// Ends once all the page waits for is answers that wait for the clock
@@ -226,10 +230,11 @@ fn can_be_held_up(reason: &str) -> bool {
 
 /// The method and URL of a busy reason that is a request waiting for its
 /// response (`probe/web/src/idle.ts`), in the page or in a frame. The URL
-/// is as the page wrote it, and a long one of an image is cut, with `…`.
+/// is as the page wrote it, and a long one of an image or a frame is cut,
+/// with `…`.
 fn request(reason: &str) -> Option<(&str, &str)> {
     let reason = reason.trim_start_matches("frame ");
-    for its in ["image ", "stylesheet "] {
+    for its in ["image ", "stylesheet ", "iframe "] {
         if let Some(url) = reason.strip_prefix(its) {
             return Some(("GET", url));
         }
@@ -319,6 +324,12 @@ impl BrowserSession for Front<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.page.show().await
     }
+    async fn traverse_history(
+        &self,
+        step: spul_browser::HistoryStep,
+    ) -> ToolResult<spul_browser::Traversed> {
+        self.page.traverse_history(step).await
+    }
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
         self.page.perform_input(actions).await
     }
@@ -373,6 +384,7 @@ mod tests {
             "image http://shop/a/sl…",
             "import GET http://shop/a/slow?n=1",
             "stylesheet http://shop/a/slow?n=1",
+            "iframe http://shop/a/slow?n=1",
         ] {
             assert!(is_for(reason, "GET", slow), "{reason}");
         }

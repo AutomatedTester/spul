@@ -7,8 +7,8 @@
 // ancestor's name already holds is not repeated. On top of that this module
 // adds what the snapshot does not have: stable ids, bounds, real visibility
 // (a node that is rendered but cannot really be seen, being zero-size,
-// transparent, clipped, off the page or covered, is "hidden"), focusability
-// and the actions a user can take, in the vocabulary documented in
+// transparent with nothing drawn in its place, clipped, off the page or
+// covered, is "hidden"), focusability and the actions a user can take, in the vocabulary documented in
 // crates/spul-semantic, plus change notifications as versioned diffs.
 //
 // Deliberate departures from the snapshot: an editable root (contenteditable)
@@ -318,6 +318,28 @@ function flatChildren(n: Node): Node[] {
   return [...n.childNodes];
 }
 
+/**
+ * Whether a page may draw this control itself. A checkbox or radio cannot be
+ * styled much, so a page draws its own and lays the real one over it, fully
+ * transparent, to take the clicks.
+ */
+function mayBeDrawnByPage(el: Element): el is HTMLInputElement {
+  return tag(el) === "input" && /^(checkbox|radio)$/.test((el as HTMLInputElement).type);
+}
+
+/** How much larger than the real control, either way, the one a page draws can be. */
+const DRAWN_SCALE = 2;
+
+const CLEAR = /^transparent$|^rgba\(.*, 0\)$|\/ 0\)$/;
+
+/** Whether a style paints any of its box, if only a thin outline. */
+function drawsAnything(st: CSSStyleDeclaration): boolean {
+  if (!CLEAR.test(st.backgroundColor) || st.backgroundImage !== "none" || st.boxShadow !== "none") return true;
+  return (["Top", "Right", "Bottom", "Left"] as const).some(
+    (side) => parseFloat(st[`border${side}Width`]) > 0 && !CLEAR.test(st[`border${side}Color`]),
+  );
+}
+
 /** The parent in the flat tree. */
 function flatParent(n: Node): Node | null {
   const slot = (n as Element | Text).assignedSlot;
@@ -416,6 +438,10 @@ function viewportSize(doc: Document): { width: number; height: number } {
   const root = doc.scrollingElement ?? (doc.compatMode === "CSS1Compat" ? doc.documentElement : null);
   return { width: root?.clientWidth || win.innerWidth, height: root?.clientHeight || win.innerHeight };
 }
+
+type Edges = { left: number; top: number; right: number; bottom: number };
+
+const EVERYWHERE: Edges = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
 
 /** Where in a box the visibility check hit-tests: centre first, then inset corners. */
 const SAMPLES: [number, number][] = [
@@ -729,16 +755,47 @@ class Builder {
     return node;
   }
 
+  /** Whether a flat-tree ancestor of the element is fully transparent. */
+  private inTransparent(el: Element): boolean {
+    const parent = flatParent(el);
+    return parent !== null && isElement(parent) && this.transparent(parent);
+  }
+
   /** Whether the element or a flat-tree ancestor is fully transparent. */
   private transparent(el: Element | null): boolean {
     if (!el) return false;
     const cached = this.opacity.get(el);
     if (cached !== undefined) return cached;
-    const parent = flatParent(el);
-    const t =
-      parseFloat(getComputedStyle(el).opacity) === 0 || (parent !== null && isElement(parent) && this.transparent(parent));
+    const t = parseFloat(getComputedStyle(el).opacity) === 0 || this.inTransparent(el);
     this.opacity.set(el, t);
     return t;
+  }
+
+  /**
+   * What a page draws in place of a transparent control at `r`: something
+   * beside it of about its size and in the same place, or an element beside
+   * or around it that draws such a thing in its `::before` or `::after`.
+   */
+  private drawnFor(el: HTMLInputElement, r: DOMRect): Element | undefined {
+    const parent = el.parentElement;
+    if (!parent) return undefined;
+    const fits = (width: number, height: number) =>
+      width > 0 && height > 0 && width <= r.width * DRAWN_SCALE && height <= r.height * DRAWN_SCALE;
+    return [parent, ...parent.querySelectorAll("*")].find((e) => {
+      if (e === el || this.transparent(e)) return false;
+      const st = getComputedStyle(e);
+      if (st.visibility !== "visible") return false;
+      const box = e.getBoundingClientRect();
+      const there = box.left < r.right && box.right > r.left && box.top < r.bottom && box.bottom > r.top;
+      if (e !== parent && there && fits(box.width, box.height) && (/^(svg|img)$/.test(tag(e)) || drawsAnything(st))) {
+        return true;
+      }
+      return ["::before", "::after"].some((pseudo) => {
+        const drawn = getComputedStyle(e, pseudo);
+        if (drawn.content === "none" || drawn.content === "normal" || drawn.opacity === "0") return false;
+        return fits(parseFloat(drawn.width), parseFloat(drawn.height)) && drawsAnything(drawn);
+      });
+    });
   }
 
   /**
@@ -750,7 +807,11 @@ class Builder {
   private hiddenAt(el: Element, boxes: DOMRect[], self: Node[]): boolean {
     const sized = boxes.filter((b) => b.width > 0 && b.height > 0);
     if (sized.length === 0) return true;
-    if (this.transparent(el)) return true;
+    if (this.transparent(el)) {
+      // What a person sees of such a control is the one drawn in its place.
+      const drawn = mayBeDrawnByPage(el) && !this.inTransparent(el) && this.drawnFor(el, union(sized));
+      return !drawn || this.hiddenAt(drawn, [...drawn.getClientRects()], [drawn, el]);
+    }
     if (el.closest("[inert]")) return true;
     const win = this.doc.defaultView!;
     const r = union(sized);
@@ -767,35 +828,62 @@ class Builder {
         const y = b.y + b.height * fy;
         if (x < 0 || y < 0 || x >= width || y >= height) continue;
         inView = true;
-        const hit = deepElementFromPoint(this.doc, x, y);
-        if (self.some((s) => contains(s, hit))) return false;
-        // Most often the top layer paints, and looking no further is cheap.
-        if (hit && !this.paintsAt(hit, x, y) && this.showsThrough(this.doc, x, y, self)) return false;
+        if (this.seenAt(x, y, self)) return false;
       }
     }
     // Out of the viewport entirely: scrolling can bring it into view.
-    return inView;
+    if (!inView) return false;
+    // Where an edge cuts the box, the points above can all be past it, or so
+    // close that the browser rounds them to past it: look at the part that
+    // shows. Less than a pixel, such as the next slide's where widths are
+    // fractions, is not seen.
+    const seen = this.uncut(el, { left: 0, top: 0, right: width, bottom: height });
+    for (const b of sized) {
+      const left = Math.max(b.left, seen.left);
+      const top = Math.max(b.top, seen.top);
+      const w = Math.min(b.right, seen.right) - left;
+      const h = Math.min(b.bottom, seen.bottom) - top;
+      if (w < 1 || h < 1 || (w === b.width && h === b.height)) continue;
+      if (SAMPLES.some(([fx, fy]) => this.seenAt(left + w * fx, top + h * fy, self))) return false;
+    }
+    return true;
+  }
+
+  /** Whether `self` is what can be seen at a point of the viewport. */
+  private seenAt(x: number, y: number, self: Node[]): boolean {
+    const hit = deepElementFromPoint(this.doc, x, y);
+    if (self.some((s) => contains(s, hit))) return true;
+    // Most often the top layer paints, and looking no further is cheap.
+    if (!hit || this.paintsAt(hit, x, y)) return false;
+    return this.showsThrough(this.doc.elementsFromPoint(x, y), x, y, self) === true;
   }
 
   /**
    * Whether `self` can be seen at a point through what lies over it there,
    * such as a link stretched over its card, or an empty layer that catches
-   * clicks. Undefined when `root` has nothing there that settles it.
+   * clicks. Undefined when `there`, topmost first, has nothing that settles it.
    */
-  private showsThrough(
-    root: Document | ShadowRoot,
-    x: number,
-    y: number,
-    self: Node[],
-    within: ShadowRoot[] = [],
-  ): boolean | undefined {
-    for (const e of root.elementsFromPoint(x, y)) {
-      // In Chrome a shadow root's list has all there is at the point, what
-      // is slotted and what is around it too, in the order it is painted.
+  private showsThrough(there: Element[], x: number, y: number, self: Node[], within: ShadowRoot[] = []): boolean | undefined {
+    // What each shadow root has at the point and has not been looked at.
+    const inside = new Map<ShadowRoot, Element[]>();
+    for (const [i, e] of there.entries()) {
       const shadow = e.shadowRoot;
       if (shadow && !within.includes(shadow)) {
-        const inner = this.showsThrough(shadow, x, y, self, [...within, shadow]);
+        let left = inside.get(shadow);
+        if (!left) inside.set(shadow, (left = shadow.elementsFromPoint(x, y)));
+        // No standard says what a shadow root's list has (w3c/csswg-drafts
+        // issue 556). In Chrome it is all there is at the point, what is
+        // slotted and what is around the host too. In Firefox it is what is in
+        // the root alone, and the host stands in the outer list for each run
+        // of that between what is slotted. How long a run is cannot be told:
+        // each is taken to be one element and the last the rest, since what a
+        // card draws most often lies under what is slotted in it.
+        const more = left.every((l) => l.getRootNode() === shadow) && there.includes(e, i + 1);
+        const run = left.splice(0, more ? 1 : left.length);
+        const inner = this.showsThrough(run, x, y, self, [...within, shadow]);
         if (inner !== undefined) return inner;
+        // The host's own box is under all of them.
+        if (more) continue;
       }
       if (self.some((s) => contains(s, e))) return true;
       if (this.paintsAt(e, x, y)) return false;
@@ -813,19 +901,30 @@ class Builder {
 
   /** Whether an overflow-clipping ancestor cuts the box away entirely. */
   private clipped(el: Element, r: DOMRect): boolean {
+    const { left, top, right, bottom } = this.uncut(el, EVERYWHERE);
+    return r.right <= left || r.left >= right || r.bottom <= top || r.top >= bottom;
+  }
+
+  /** What of `area` the overflow-clipping ancestors of an element leave. */
+  private uncut(el: Element, area: Edges): Edges {
+    let { left, top, right, bottom } = area;
     const scroller = this.doc.scrollingElement;
     for (let p = flatParent(el); p && isElement(p); p = flatParent(p)) {
       if (p === scroller || p === this.doc.body) continue;
       const st = getComputedStyle(p);
       if (st.overflowX === "visible" && st.overflowY === "visible") continue;
       const c = p.getBoundingClientRect();
-      const outX = st.overflowX !== "visible" && (r.right <= c.left || r.left >= c.right);
-      const outY = st.overflowY !== "visible" && (r.bottom <= c.top || r.top >= c.bottom);
-      if (outX || outY) return true;
+      if (st.overflowX !== "visible") {
+        left = Math.max(left, c.left);
+        right = Math.min(right, c.right);
+      }
+      if (st.overflowY !== "visible") {
+        top = Math.max(top, c.top);
+        bottom = Math.min(bottom, c.bottom);
+      }
     }
-    return false;
+    return { left, top, right, bottom };
   }
-
 }
 
 /**

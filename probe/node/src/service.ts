@@ -12,12 +12,12 @@ import timers from "node:timers";
 import timersPromises from "node:timers/promises";
 import workerThreads from "node:worker_threads";
 import nodeCrypto from "node:crypto";
-import { installClock, installRandom, natives, seededRandom, uuidFrom, VirtualClock, whose, type ClockState, type Natives } from "./clock.ts";
+import { bytesRandom, installClock, installRandom, installRandomBytes, natives, seededRandom, uuidFrom, VirtualClock, whose, type ClockState, type Natives } from "./clock.ts";
 import { instrumentClient, instrumentFetch, instrumentServer, type HttpProbe, type RequestBody, type Trace } from "./http.ts";
 import { onModule } from "./modules.ts";
 import { idleJob, jobs, jobSteps, type Job, type JobBody, type JobProbe } from "./jobs.ts";
-import { hearWorkers, installOutside, outsideOf, tellMain, type Blocked, type Outside } from "./outside.ts";
 import { instrumentPg, type QueryBody, type QueryProbe } from "./pg.ts";
+import { followSandbox, instrumentBullmq, type BullModules } from "./bullmq.ts";
 import { findPgBoss } from "./pgboss-bundled.ts";
 import { instrumentPgBoss, type Asking, type PgBossModules } from "./pgboss.ts";
 import { connect as wsConnect, type Socket } from "./ws.ts";
@@ -93,16 +93,8 @@ export async function start(options: StartOptions): Promise<Probe | undefined> {
   if (!url || !token || !service) return undefined;
   // A worker thread shares its process's pid, and Node.js runs --import in
   // it too; the main thread's probe is the process's, and covers its
-  // workers (their clocks are reported as escaped). What a worker asks of
-  // other machines goes the way the main thread's does.
-  const outside = outsideOf(options.env);
-  if (!workerThreads.isMainThread) {
-    if (outside) {
-      installOutside(outside, tellMain());
-      syncBuiltinESMExports();
-    }
-    return undefined;
-  }
+  // workers (their clocks are reported as escaped).
+  if (!workerThreads.isMainThread) return undefined;
   const own = options.natives ?? natives();
   // Node.js loads fetch's HTTP client on first use; load it now, so the
   // timers it keeps for itself are the runtime's, not the virtual clock's.
@@ -128,7 +120,7 @@ export async function start(options: StartOptions): Promise<Probe | undefined> {
     return undefined;
   }
   try {
-    return install(socket, welcome, service, own, outside);
+    return install(socket, welcome, service, own);
   } catch (e) {
     // The service runs on without the probe rather than fail to start.
     socket.close();
@@ -183,7 +175,7 @@ function handshake(socket: Socket, own: Natives, hello: object): Promise<Welcome
   });
 }
 
-function install(socket: Socket, welcome: Welcome, service: string, own: Natives, outside: Outside | undefined): Probe {
+function install(socket: Socket, welcome: Welcome, service: string, own: Natives): Probe {
   let open = !socket.closed;
   const send = (message: object) => {
     if (open) socket.send(JSON.stringify(message));
@@ -227,15 +219,10 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     });
     installClock(clock, own.Date, timers as unknown as Record<string, unknown>);
     installRandom(clock.next, globalThis.crypto, nodeCrypto as unknown as Record<string, unknown>);
+    installRandomBytes(bytesRandom(welcome.seed), nodeCrypto as unknown as Record<string, unknown>);
     installTimerPromises(clock, escaped);
     installEscapes(escaped);
     syncBuiltinESMExports();
-  }
-
-  if (outside) {
-    const blocked: Blocked = (host, port) => send({ type: "blocked", host, port });
-    installOutside(outside, blocked);
-    hearWorkers(blocked);
   }
 
   const process_ = `service:${service}`;
@@ -261,11 +248,13 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
   instrumentFetch(globalThis as { fetch?: typeof fetch }, httpProbe);
   syncBuiltinESMExports();
   const asking = new AsyncLocalStorage<Asking | undefined>();
-  // pg-boss names the connections it opens for itself.
+  // pg-boss names the connections it opens for itself, also a version that is
+  // not followed.
   const pgBossOwn = (client: { connectionParameters?: { application_name?: unknown } }) =>
     /^pgboss(:|$)/.test(String(client.connectionParameters?.application_name));
   const quiet = (client: object) => (asking.getStore() ?? (pgBossOwn(client) ? "pg-boss" : "application")) === "pg-boss";
-  onModule("pg", (pg: { Client: { prototype: object } }) => instrumentPg(pg, { ...httpProbe, quiet }));
+  const unasked = <T>(open: () => T) => asking.run(undefined, open);
+  onModule("pg", (pg: Parameters<typeof instrumentPg>[0]) => instrumentPg(pg, { ...httpProbe, quiet, unasked }));
   const steps = jobSteps(jobProbe);
   // A generator of its own, so that a job sent does not change what the
   // application draws next.
@@ -283,6 +272,8 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     instrumentPgBoss(modules, bossProbe);
   });
   findPgBoss(bossProbe, managers);
+  onModule("bullmq", (bullmq: BullModules) => instrumentBullmq(bullmq, { ...jobProbe, steps, clock, own }));
+  followSandbox(httpProbe.trace);
 
   // Commands, one at a time, in the order they came.
   let queue = Promise.resolve();

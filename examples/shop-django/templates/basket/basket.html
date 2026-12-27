@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% load money %}
+{% block title %}Basket{% endblock %}
+{% block content %}
+  <h1>Basket</h1>
+  {% partialdef contents inline %}
+    {% if request.htmx %}{% include "basket/count.html" %}{% endif %}
+    <div id="basket" class="columns" hx-target="this" hx-swap="outerHTML" hx-sync="this:drop">
+      {% if not lines %}
+        <div>
+          <p>Your basket is empty.</p>
+          <p><a class="button" href="{% url 'catalogue:catalogue' %}">See what there is</a></p>
+        </div>
+      {% else %}
+        <div class="lines">
+          {% for line in lines %}
+            {% url 'basket:line' line.pk as change %}
+            <div class="line" role="group" aria-labelledby="line-{{ line.pk }}">
+              <h2 id="line-{{ line.pk }}"><a href="{{ line.product.get_absolute_url }}">{{ line.product.name }}</a></h2>
+              <p>{{ line.quantity }} × {{ line.product.price|pounds }}</p>
+              <p class="price">{{ line.total|pounds }}</p>
+              <form method="post" action="{{ change }}" hx-post="{{ change }}">
+                {% csrf_token %}
+                <button id="fewer-{{ line.pk }}" name="change" value="fewer" class="quiet" aria-label="One fewer">−</button>
+                <button id="more-{{ line.pk }}" name="change" value="more" class="quiet" aria-label="One more"{% if line.quantity >= most %} disabled{% endif %}>+</button>
+                <button name="change" value="remove" class="quiet">Remove</button>
+              </form>
+            </div>
+          {% endfor %}
+        </div>
+        <aside class="till">
+          {% include "basket/summary.html" %}
+          {% if basket.code %}
+            <form method="post" action="{% url 'basket:remove-code' %}" hx-post="{% url 'basket:remove-code' %}" class="code">
+              {% csrf_token %}
+              <p>{% if problem %}{{ problem }}{% else %}{{ basket.code }} applied.{% endif %}</p>
+              <button id="remove-code" class="quiet">Remove {{ basket.code }}</button>
+            </form>
+          {% else %}
+            <form method="post" action="{% url 'basket:basket' %}" hx-post="{% url 'basket:basket' %}" novalidate class="code">
+              {% csrf_token %}
+              {{ form.code.as_field_group }}
+              <button id="apply-code" class="quiet">Apply</button>
+            </form>
+          {% endif %}
+          <a class="button" href="{% url 'orders:checkout' %}">Check out</a>
+        </aside>
+      {% endif %}
+    </div>
+  {% endpartialdef %}
+{% endblock %}

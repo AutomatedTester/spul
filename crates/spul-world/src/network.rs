@@ -47,7 +47,7 @@ use spul_browser::{
     browser::Browser,
 };
 use spul_protocol::{
-    timeline::AnsweredBy,
+    timeline::{AnsweredBy, FaultRef},
     tool::{ToolError, ToolResult},
     world::{
         BodyEncoding, Fixture, HeaderValue, NetworkMode, Tape, TapeEntry, TapeHeaders, TapeRequest,
@@ -56,10 +56,11 @@ use spul_protocol::{
 };
 use tokio::{
     sync::{mpsc, oneshot, Notify},
-    task::{AbortHandle, JoinHandle, JoinSet},
+    task::{JoinHandle, JoinSet},
 };
 
 use crate::{
+    faults::Applied,
     gate::{Decision, Gate, Mode},
     services::{self, Answer, PageRequest, SendError, ServiceGate, BROWSER},
     tape,
@@ -172,6 +173,8 @@ pub struct Handled {
     /// Whether a tape answered it though its body could not be read, so the
     /// two were not compared.
     pub unread: bool,
+    /// The faults it met.
+    pub faults: Vec<FaultRef>,
 }
 
 impl Handled {
@@ -191,6 +194,10 @@ pub struct Report {
     /// In record mode, requests sent to the real network whose response
     /// never completed (such as an open event stream), by method and URL.
     pub incomplete: Vec<(String, String)>,
+    /// In record mode, why each request to be taped failed, in the browser's
+    /// words (`net::ERR_CONNECTION_REFUSED`), empty where it gave none, in
+    /// the order they did.
+    pub failed: Vec<String>,
     /// Spul's own failures while gating: a request the world could not
     /// decide, a command the browser rejected, a lost connection. Any one
     /// makes the test a tool error, never a pass or a fail.
@@ -200,6 +207,8 @@ pub struct Report {
 #[derive(Debug, Default)]
 struct State {
     handled: Vec<Handled>,
+    /// Why each request to be taped failed, in the browser's words.
+    untaped: Vec<String>,
     /// The app's origin, from the session's first `app.open`: tapes write
     /// it as `{app}`.
     app_origin: Option<String>,
@@ -252,6 +261,22 @@ struct State {
     /// panicked): nothing is sent or delivered any more.
     ended: bool,
     tool_errors: Vec<String>,
+    /// Those of them that name a request the gate never held, though it
+    /// reached the network: see [`Interceptor::escaped`].
+    escaped: Vec<String>,
+}
+
+impl State {
+    /// `hop`, a request's `METHOD url`, reached the network and not the gate.
+    fn escaped(&mut self, hop: &str) {
+        let error = escape(hop);
+        self.escaped.push(error.clone());
+        self.tool_errors.push(error);
+    }
+}
+
+fn escape(hop: &str) -> String {
+    format!("{hop} reached the network without passing the gate (a browser gap)")
 }
 
 /// What the gate decided for each request, for a recorder that writes the
@@ -432,7 +457,7 @@ async fn answered(services: &ServiceGate) -> Vec<String> {
     };
     let all = async { while of_page().next().is_some() && changes.changed().await.is_ok() {} };
     let _ = tokio::time::timeout(RESPONSE_GRACE, all).await;
-    let unheard = of_page().filter(|c| c.queued);
+    let unheard = of_page().filter(|c| c.queued && !c.given_up);
     unheard
         .map(|c| {
             format!(
@@ -455,6 +480,8 @@ pub struct Interceptor {
     intercept: Option<String>,
     collector: Option<String>,
     subscription: Option<String>,
+    /// The parameters that let the browser use its cache again.
+    cache: Option<Value>,
     task: Option<JoinHandle<()>>,
     stop: Option<oneshot::Sender<()>>,
     /// The slice the page is in front of.
@@ -510,6 +537,7 @@ impl Interceptor {
             intercept: None,
             collector: None,
             subscription: None,
+            cache: None,
             task: None,
             stop: None,
             services: services.clone(),
@@ -601,13 +629,25 @@ impl Interceptor {
                 .ok_or_else(|| ToolError::Internal(format!("addIntercept answered {intercept}")))?
                 .to_owned(),
         );
+        // What the browser kept from an earlier page it gives the next one
+        // without asking the gate, and for only as long as its memory allows:
+        // the same test would ask for a stylesheet twice on some runs. Chrome
+        // then also asks for permission (OPTIONS) before each request that
+        // needs it, which it kept for a few seconds of real time before. In
+        // place before any page asked for after this, so no answer is awaited:
+        // a browser that refuses still has each such file reported.
+        bidi.send_and_forget(
+            "network.setCacheBehavior",
+            scope(json!({"cacheBehavior": "bypass"})),
+        );
+        me.cache = Some(scope(json!({"cacheBehavior": "default"})));
         let (answers, answered) = mpsc::unbounded_channel();
         let task = Task {
             owner,
             services: services.clone(),
             answers,
             asking: JoinSet::new(),
-            asked: HashMap::new(),
+            asked: HashSet::new(),
             documents: HashSet::new(),
             state,
             progress: me.progress.clone(),
@@ -625,6 +665,7 @@ impl Interceptor {
             seen: HashMap::new(),
             sizes: HashMap::new(),
             done: HashSet::new(),
+            at_hand: HashMap::new(),
             tape: options.tape,
             tape_path: options.tape_path,
         };
@@ -745,6 +786,17 @@ impl Interceptor {
             .collect()
     }
 
+    /// The requests so far that reached the network without passing the
+    /// gate, each a tool error naming it. What the page has shown since the
+    /// first of them says nothing about the app.
+    pub fn escaped(&self) -> Vec<String> {
+        let state = lock(&self.state);
+        // Record mode can still tape such a hop, once its response completes.
+        let hidden = state.next_hops.values().flatten();
+        let hidden = hidden.filter(|_| !self.recording).map(|hop| escape(hop));
+        state.escaped.iter().cloned().chain(hidden).collect()
+    }
+
     /// Every request handled so far.
     pub fn handled(&self) -> Vec<Handled> {
         lock(&self.state).handled.clone()
@@ -793,9 +845,7 @@ impl Interceptor {
         let mut skipped: Vec<_> = state.next_hops.drain().filter_map(|(_, hop)| hop).collect();
         skipped.sort();
         for hop in skipped {
-            state.tool_errors.push(format!(
-                "{hop} reached the network without passing the gate (a browser gap)"
-            ));
+            state.escaped(&hop);
         }
         let mut waiting = BTreeMap::new();
         for (slot, request) in state.waiting.values() {
@@ -805,6 +855,7 @@ impl Interceptor {
         let places = std::mem::take(&mut state.places);
         tool_errors.splice(0..0, std::mem::take(&mut state.tool_errors));
         let handled = state.handled.clone();
+        let failed = std::mem::take(&mut state.untaped);
         // The services' gate asks this state for verdicts with its own
         // locked, so the two are never locked the other way round.
         drop(state);
@@ -825,6 +876,7 @@ impl Interceptor {
             handled,
             recorded: slots.into_iter().flatten().collect(),
             incomplete: incomplete.collect(),
+            failed,
             tool_errors,
         }
     }
@@ -966,6 +1018,11 @@ impl Interceptor {
                 json!({"collector": collector}),
             ));
         }
+        if let Some(cache) = self.cache.take() {
+            self.owner
+                .bidi()
+                .send_and_forget("network.setCacheBehavior", cache);
+        }
         if let Some(subscription) = self.subscription.take() {
             commands.push((
                 "session.unsubscribe",
@@ -1068,6 +1125,15 @@ fn escaped(params: &Value) -> bool {
     on_the_network(url) && params["isBlocked"].as_bool() != Some(true)
 }
 
+/// Whether such a request may be for an image the page has already.
+///
+/// Showing one again asks nobody, as HTML has it (its "list of available
+/// images"). Firefox still reports a request, which nothing can hold, and a
+/// response that says where it came from.
+fn may_be_at_hand(params: &Value) -> bool {
+    params["request"]["destination"] == "image"
+}
+
 /// Whether `network.getData` failed because the request has no body: each
 /// browser says so in its own way.
 fn has_no_body(e: &BidiError) -> bool {
@@ -1099,6 +1165,14 @@ fn is_restore_page(params: &Value) -> bool {
     let url = params["request"]["url"].as_str().unwrap_or_default();
     let before_query = url.split(['?', '#']).next().unwrap_or_default();
     on_the_network(url) && before_query.ends_with(crate::snapshot::RESTORE_PATH)
+}
+
+/// Whether the browser asks on its own account whether the page may send a
+/// request to another origin. Only Chrome tells of it, so the world's faults
+/// are for the request itself: they would otherwise count two calls in one
+/// browser and one in the other.
+fn is_preflight(method: &str, headers: &Value) -> bool {
+    method == "OPTIONS" && header(headers, "access-control-request-method").is_some()
 }
 
 /// Whether an event's request is a navigation, of the tab or of a frame.
@@ -1400,6 +1474,56 @@ fn from_service(request: &str, answer: Result<Answer, SendError>) -> (&'static s
     ("network.provideResponse", args)
 }
 
+/// What a page's request gets because of the faults it met.
+enum ByFault {
+    /// The browser is told this, in its turn.
+    Now(&'static str, Value),
+    /// The fault's answer, once it has been held for as long as the others
+    /// say.
+    Later,
+    /// Spul cannot do it yet: a tool error, as the test would otherwise run
+    /// without a fault it names.
+    Cannot(String),
+}
+
+/// See [`ByFault`]; `None` when its service answers it, met by faults or
+/// not. `at_service` says whether one does.
+fn by_fault(
+    (id, method): (&str, &str),
+    services: &ServiceGate,
+    faults: &Applied,
+    at_service: bool,
+    navigation: bool,
+) -> Option<ByFault> {
+    if faults.ending.is_some() {
+        return Some(ByFault::Now("network.failRequest", json!({"request": id})));
+    }
+    let cannot = |what: &str| Some(ByFault::Cannot(format!("{what} is not implemented yet")));
+    if faults.reorder.is_some() {
+        return cannot("a reorder fault on a request the browser makes");
+    }
+    if faults.held() && navigation {
+        // The page would never come, and with it nothing to move its clock.
+        return cannot("a latency fault on the document of a page");
+    }
+    if faults.answer.is_some() && faults.held() {
+        return Some(ByFault::Later);
+    }
+    if let Some(answer) = services.fault_answer(method, faults) {
+        return Some(match answer {
+            Ok(answer) => {
+                let (command, args) = from_service(id, Ok(answer));
+                ByFault::Now(command, args)
+            }
+            Err(why) => ByFault::Cannot(why),
+        });
+    }
+    if faults.held() && !at_service {
+        return cannot("a latency fault on a request that no service of the slice answers");
+    }
+    None
+}
+
 /// A response the gate gave and holds until its turn.
 struct Held {
     key: (String, u64),
@@ -1418,9 +1542,10 @@ struct Task {
     /// The slice the page is in front of.
     services: Option<Arc<ServiceGate>>,
     answers: mpsc::UnboundedSender<Answered>,
-    /// The requests at their services now, and each one's handle.
+    /// The requests at their services now, without those the
+    /// page gave up on.
     asking: JoinSet<()>,
-    asked: HashMap<(String, u64), AbortHandle>,
+    asked: HashSet<(String, u64)>,
     /// Those of them that are for a document, whose answer is not held.
     documents: HashSet<(String, u64)>,
     state: Arc<Mutex<State>>,
@@ -1454,6 +1579,9 @@ struct Task {
     sizes: HashMap<String, usize>,
     /// Every request and redirect hop whose response completed.
     done: HashSet<(String, u64)>,
+    /// The method and URL of each image that nothing held, by its request's
+    /// id: an escape, unless its response says that the page had it already.
+    at_hand: HashMap<String, String>,
 }
 
 /// Marks the task ended when dropped, even by a panic, and wakes whoever
@@ -1534,6 +1662,9 @@ impl Task {
                         let _ = fail.await;
                     }
                     while self.bodies.join_next().await.is_some() {}
+                    for (_, hop) in self.at_hand.drain() {
+                        lock(&self.state).escaped(&hop);
+                    }
                     return;
                 }
             };
@@ -1546,11 +1677,13 @@ impl Task {
             let result = match event.method.as_str() {
                 "network.beforeRequestSent" => self.before_request(&event.params).await,
                 "network.responseCompleted" => {
+                    self.was_at_hand(&event.params);
                     self.delivered(&event.params).await;
                     self.completed(&event.params).await
                 }
                 "network.responseStarted" => self.started(&event.params).await,
                 "network.fetchError" => {
+                    self.was_at_hand(&event.params);
                     self.failed(&event.params);
                     self.delivered(&event.params).await;
                     Ok(())
@@ -1562,6 +1695,18 @@ impl Task {
             }
         }
         self.progress.notify_waiters();
+    }
+
+    /// Reports an image that nothing held, now that it has ended, unless the
+    /// page had it already.
+    fn was_at_hand(&mut self, params: &Value) {
+        let id = params["request"]["request"].as_str().unwrap_or_default();
+        let Some(hop) = self.at_hand.remove(id) else {
+            return;
+        };
+        if params["response"]["fromCache"] != true {
+            lock(&self.state).escaped(&hop);
+        }
     }
 
     fn ours(&self, params: &Value) -> bool {
@@ -1610,11 +1755,17 @@ impl Task {
         );
         if escaped(params) {
             let request = &params["request"];
-            lock(&self.state).tool_errors.push(format!(
-                "{} {} reached the network without passing the gate (a browser gap)",
+            let hop = format!(
+                "{} {}",
                 request["method"].as_str().unwrap_or_default(),
                 request["url"].as_str().unwrap_or_default(),
-            ));
+            );
+            if may_be_at_hand(params) {
+                let id = request["request"].as_str().unwrap_or_default();
+                self.at_hand.insert(id.to_owned(), hop);
+            } else {
+                lock(&self.state).escaped(&hop);
+            }
             return Ok(());
         }
         // Snapshot restore answers its own pages with its own intercept;
@@ -1643,19 +1794,40 @@ impl Task {
             self.gate.add_fixture(name, fixture);
         }
         let navigation = loads_page(params);
-        let service = self
+        // The browser's own favicon request is no part of the page.
+        let services = self
             .services
             .clone()
-            // The browser's own favicon request is no part of the page, and
-            // a built app's files stand in front of the service that is its
+            .filter(|_| !is_browser_favicon(params));
+        let from_file = self.gate.serves_file(&method, &url, navigation);
+        let faults = services
+            .as_ref()
+            .filter(|_| !is_preflight(&method, &request["headers"]))
+            .map(|s| s.page_meets(&method, &url, from_file))
+            .unwrap_or_default();
+        let service = services
+            .clone()
+            // A built app's files stand in front of the service that is its
             // API.
-            .filter(|_| !is_browser_favicon(params))
-            .filter(|_| !self.gate.serves_file(&method, &url, navigation))
+            .filter(|_| !from_file)
             .and_then(|s| s.names(&url).map(|named| (s, named)));
+        let by_fault = services
+            .as_ref()
+            .and_then(|s| by_fault((&id, &method), s, &faults, service.is_some(), navigation));
+        let service = match (&by_fault, services) {
+            (None, _) => service,
+            // The gate keeps the answer, and shows what waits for it.
+            (Some(ByFault::Later), Some(s)) => {
+                let named = s.place_of(&url);
+                Some((s, named))
+            }
+            (Some(_), _) => None,
+        };
         let (mut differs, mut unread) = (None, false);
         let decision = match &service {
             // Nothing else answers for it.
             Some(_) => Ok(Decision::Open),
+            None if by_fault.is_some() => Ok(Decision::Open),
             None if self.gate.asks_tape(&method, &url, navigation) => {
                 let key = (id.clone(), redirect_count);
                 lock(&self.state).reading.insert(key);
@@ -1668,7 +1840,22 @@ impl Task {
         };
         let favicon = is_browser_favicon(params)
             && matches!(decision, Ok(Decision::Refused | Decision::Record));
+        let told_by_fault = matches!(by_fault, Some(ByFault::Now(..)));
         let (verdict, command, args) = match decision {
+            _ if by_fault.is_some() => match by_fault {
+                Some(ByFault::Now(command, args)) => (Verdict::Answered(None), command, args),
+                Some(ByFault::Cannot(why)) => (
+                    Verdict::ToolError(why),
+                    "network.failRequest",
+                    json!({"request": id}),
+                ),
+                // Told once the gate has let it go.
+                _ => (
+                    Verdict::Answered(None),
+                    "network.continueRequest",
+                    onwards(),
+                ),
+            },
             _ if favicon => (
                 Verdict::BrowserFavicon,
                 "network.provideResponse",
@@ -1761,6 +1948,7 @@ impl Task {
             periodic,
             differs,
             unread,
+            faults: faults.refs.clone(),
         };
         // In place before the browser hears it, so a recorder that sees the
         // request's response or error finds it (see `Verdicts::of`).
@@ -1774,10 +1962,11 @@ impl Task {
             state.handled.push(handled);
             state.handled.len() - 1
         };
-        let given = matches!(
-            &lock(&self.state).handled[index].verdict,
-            Verdict::Answered(Some(AnsweredBy::Fixture { .. } | AnsweredBy::Tape { .. }))
-        );
+        let given = told_by_fault
+            || matches!(
+                &lock(&self.state).handled[index].verdict,
+                Verdict::Answered(Some(AnsweredBy::Fixture { .. } | AnsweredBy::Tape { .. }))
+            );
         // A redirect's next hop: the browser is done with the hop before
         // (Firefox reports that hop's response only after the last one).
         let continues = self
@@ -1805,6 +1994,7 @@ impl Task {
                     }
                 };
             let asked = PageRequest {
+                key: key.clone(),
                 service: named.0,
                 path: named.1,
                 redirected: redirect_count > 0,
@@ -1812,6 +2002,7 @@ impl Task {
                 body: Bytes::new(),
                 taped_as: taped.then(|| tape::to_taped(&asked.1, app.as_deref())),
                 method: asked.0,
+                faults,
             };
             self.pass_on(services, asked, request, key.clone(), index)
                 .await;
@@ -1857,6 +2048,7 @@ impl Task {
         key: (String, u64),
         index: usize,
     ) {
+        self.asked.insert(key.clone());
         let kind = asked.headers.get("content-type");
         let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
         let body = self.request_body(request, &asked.method, kind);
@@ -1876,19 +2068,15 @@ impl Task {
                 return;
             }
         }
-        let (answers, of) = (self.answers.clone(), key.clone());
+        let answers = self.answers.clone();
         let mut asking = Box::pin(async move {
-            let answer = services.ask(asked).await;
-            let _ = answers.send(Answered {
-                key: of,
-                answer,
-                index,
-            });
+            if let Some(answer) = services.ask(asked).await {
+                let _ = answers.send(Answered { key, answer, index });
+            }
         });
         // Begun here, so services are asked in the order the page asked.
         if asking.as_mut().now_or_never().is_none() {
-            let handle = self.asking.spawn(asking);
-            self.asked.insert(key, handle);
+            self.asking.spawn(asking);
         }
     }
 
@@ -1939,7 +2127,10 @@ impl Task {
     /// A service has answered: the page is given the answer in its turn, a
     /// document's own at once.
     async fn answered(&mut self, Answered { key, answer, index }: Answered) {
-        self.asked.remove(&key);
+        if !self.asked.remove(&key) {
+            // The page gave up on it.
+            return;
+        }
         if let Err(SendError::Spul(e)) = &answer {
             // One the gate or this task reports is told once.
             lock(&self.state).handled[index].verdict = Verdict::ToolError(e.clone());
@@ -1959,11 +2150,11 @@ impl Task {
         self.release().await;
     }
 
-    /// The browser gave up on a request: so does its service's caller.
+    /// The browser gave up on a request: see [`ServiceGate::ask`].
     fn give_up(&mut self, key: &(String, u64)) {
         self.documents.remove(key);
-        if let Some(asking) = self.asked.remove(key) {
-            asking.abort();
+        if let (true, Some(services)) = (self.asked.remove(key), &self.services) {
+            services.give_up(key);
         }
     }
 
@@ -2145,8 +2336,8 @@ impl Task {
             if announced.is_some_and(|url| answered_elsewhere(url, &params["response"])) {
                 let mut state = lock(&self.state);
                 state.slots[*slot] = None;
-                state.tool_errors.push(format!(
-                    "{} {} reached the network without passing the gate (a browser gap)",
+                state.escaped(&format!(
+                    "{} {}",
                     request.method,
                     params["response"]["url"].as_str().unwrap_or_default(),
                 ));
@@ -2260,7 +2451,7 @@ impl Task {
     fn hidden_hop(&self, id: &str, redirect_count: u64, params: &Value) -> Option<String> {
         let (method, announced) = self.seen.get(&(id.to_owned(), redirect_count))?;
         let target = params["request"]["url"].as_str()?;
-        if target == announced || !on_the_network(target) {
+        if target == announced {
             return None;
         }
         let status = params["response"]["status"].as_u64()?;
@@ -2270,19 +2461,54 @@ impl Task {
             (303, m) if m != "GET" && m != "HEAD" => "GET",
             (_, m) => m,
         };
-        match self
-            .gate
-            .clone()
-            .decide_sent(method, target, loads_page(params), None)
-        {
-            Ok(Decision::Open | Decision::PassThrough { .. }) => None,
-            _ => Some(format!("{method} {target}")),
-        }
+        self.held_back(method, target, loads_page(params))
     }
 
-    /// The name of a redirect hop whose response started but which the
+    /// `METHOD url`, unless the gate would have let that request go to the
+    /// network too. `page` says whether it loads a page.
+    fn held_back(&self, method: &str, url: &str, page: bool) -> Option<String> {
+        if !on_the_network(url) {
+            return None;
+        }
+        let service = self.services.as_ref().and_then(|s| s.names(url));
+        // A copy, so asking uses up no tape entry.
+        let decision = self.gate.clone().decide_sent(method, url, page, None);
+        let open = matches!(decision, Ok(Decision::Open | Decision::PassThrough { .. }));
+        (service.is_some() || !open).then(|| format!("{method} {url}"))
+    }
+
+    /// Whether the gate records the request of an event, from the network.
+    fn to_record(&self, params: &Value) -> bool {
+        let request = &params["request"];
+        let (Some(method), Some(url)) = (request["method"].as_str(), request["url"].as_str())
+        else {
+            return false;
+        };
+        let service = self.services.as_ref().and_then(|s| s.names(url));
+        let mut gate = self.gate.clone();
+        let decision = gate.decide_sent(method, url, loads_page(params), None);
+        service.is_none() && matches!(decision, Ok(Decision::Record))
+    }
+
+    /// The name of a redirect's next hop that the browser never announced
+    /// and that failed, when the gate would have held it.
+    ///
+    /// Chrome names the next hop in an error too when the page did not follow
+    /// the redirect (`fetch` with `redirect: "manual"`). It is aborted then,
+    /// so an abort alone does not say that the hop was ever sent.
+    fn hidden_failure(&self, key: &(String, u64), params: &Value) -> Option<String> {
+        let aborted = params["errorText"]
+            .as_str()
+            .is_some_and(|why| why.contains("ABORT"));
+        if aborted {
+            return None;
+        }
+        self.unannounced(key, params)
+    }
+
+    /// The name of a redirect hop that an event tells of but which the
     /// browser never announced, when the gate would have held it.
-    fn hidden_started(&self, key: &(String, u64), params: &Value) -> Option<String> {
+    fn unannounced(&self, key: &(String, u64), params: &Value) -> Option<String> {
         let (id, redirect_count) = key;
         let follows_announced =
             *redirect_count > 0 && self.seen.contains_key(&(id.clone(), redirect_count - 1));
@@ -2290,19 +2516,11 @@ impl Task {
             return None;
         }
         let request = &params["request"];
-        let method = request["method"].as_str()?;
-        let url = request["url"].as_str()?;
-        if !on_the_network(url) {
-            return None;
-        }
-        match self
-            .gate
-            .clone()
-            .decide_sent(method, url, loads_page(params), None)
-        {
-            Ok(Decision::Open | Decision::PassThrough { .. }) => None,
-            _ => Some(format!("{method} {url}")),
-        }
+        self.held_back(
+            request["method"].as_str()?,
+            request["url"].as_str()?,
+            loads_page(params),
+        )
     }
 
     /// A response to a request the gate never saw. Chrome sometimes
@@ -2363,9 +2581,7 @@ impl Task {
                 ))
             }
             _ => {
-                state.tool_errors.push(format!(
-                    "{method} {url} reached the network without passing the gate (a browser gap)"
-                ));
+                state.escaped(&format!("{method} {url}"));
                 None
             }
         }
@@ -2381,7 +2597,7 @@ impl Task {
         let key = (id.to_owned(), redirect_count);
         // A redirect hop the browser never announced, held here: unless its
         // response completes, it reached the network without the gate.
-        let hidden = self.hidden_started(&key, params);
+        let hidden = self.unannounced(&key, params);
         {
             let mut state = lock(&self.state);
             if let Some(hop) = hidden {
@@ -2427,11 +2643,28 @@ impl Task {
         // A request that failed on the real network has nothing to tape,
         // and no next hop.
         let key = (id.to_owned(), redirect_count);
+        let hidden = self.hidden_failure(&key, params);
+        let to_record = self.to_record(params);
         let decided = {
             let mut state = lock(&self.state);
-            state.waiting.remove(&key);
+            if state.waiting.remove(&key).is_some() {
+                let why = params["errorText"].as_str().unwrap_or_default();
+                state.untaped.push(why.to_owned());
+            }
             state.started.remove(&key);
-            state.next_hops.retain(|(request, _), _| request != id);
+            // Unless the browser followed a redirect to one unannounced: that
+            // hop reached the network, however it ended. While recording,
+            // that is where the gate would have sent it.
+            let mut followed = None;
+            state.next_hops.retain(|(request, _), hop| {
+                if request == id {
+                    followed = followed.take().or(hop.take());
+                }
+                request != id
+            });
+            if let Some(hop) = followed.or(hidden).filter(|_| !to_record) {
+                state.escaped(&hop);
+            }
             if let Some(failed) = &mut state.failed {
                 failed.insert(key);
             }

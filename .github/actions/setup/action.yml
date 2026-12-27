@@ -76,6 +76,15 @@ runs:
     - name: "Stage 0: build spul with cargo"
       shell: bash
       run: cargo build --release -p spul
+    # The program alone: Spul starts a server for each session. The package
+    # starts one of its own, which nothing uses.
+    - name: Install Redis
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends redis-server
+        sudo systemctl stop redis-server
+        redis-server --version
     - name: Tell Spul and its tests what they run with
       shell: bash
       env:
@@ -88,6 +97,9 @@ runs:
           # The runner has Postgres, so a test that needs it fails rather
           # than skips when it cannot find it.
           echo "SPUL_REQUIRE_POSTGRES=1"
+          # Redis was installed above. Windows has no build of it, so there
+          # these tests are skipped.
+          echo "SPUL_REQUIRE_REDIS=1"
           # Log how long each cargo and npm command takes.
           echo "SPUL_TIMINGS=1"
           # Keep what each command printed, such as a hung test's node

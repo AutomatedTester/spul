@@ -5,6 +5,7 @@
 //! owner closes it without an answer.
 
 use std::{
+    future::poll_fn,
     io::Cursor,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -23,7 +24,11 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use rustls::ServerConfig;
-use tokio::{io::AsyncReadExt, net::TcpStream, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::timeout,
+};
 use tokio_rustls::TlsAcceptor;
 
 use crate::internet::{Host, Io};
@@ -34,6 +39,9 @@ const TLS_HANDSHAKE: u8 = 0x16;
 /// How long a client says nothing in its tunnel before the proxy takes it
 /// to wait for the host to speak first, as one for mail does.
 const SILENCE: Duration = Duration::from_secs(5);
+
+/// How long a client that has its answer may take to leave.
+const LEAVING: Duration = Duration::from_secs(1);
 
 /// Closes a connection without an answer: to its client, a reset.
 #[derive(Debug, thiserror::Error)]
@@ -240,7 +248,7 @@ async fn converse<A: Answers>(
         let opening = opening.lock().unwrap_or_else(|e| e.into_inner()).take();
         answers.answer(request, host.clone(), opening)
     });
-    let serving = hyper::server::conn::http1::Builder::new()
+    let mut serving = hyper::server::conn::http1::Builder::new()
         .keep_alive(false)
         .serve_connection(TokioIo::new(client), service);
     let silent = async {
@@ -249,11 +257,23 @@ async fn converse<A: Answers>(
             std::future::pending::<()>().await;
         }
     };
-    tokio::select! {
-        _ = serving => {}
-        () = silent => {}
-    }
+    let answered = tokio::select! {
+        served = poll_fn(|cx| serving.poll_without_shutdown(cx)) => served.is_ok(),
+        () = silent => false,
+    };
     if !heard.load(Ordering::SeqCst) {
         answers.unreadable(&host);
+    } else if answered {
+        let _ = timeout(LEAVING, leave(serving.into_parts().io.into_inner())).await;
+    }
+}
+
+/// Ends a connection, and hears its client out: a client of TLS says that it
+/// leaves. A connection closed before that is reset, and on Windows what its
+/// client has yet to read is then lost.
+async fn leave(mut client: impl Io) {
+    if client.shutdown().await.is_ok() {
+        let mut rest = [0; 1024];
+        while client.read(&mut rest).await.is_ok_and(|read| read > 0) {}
     }
 }

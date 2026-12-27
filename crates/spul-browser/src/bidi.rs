@@ -242,11 +242,21 @@ impl BidiClient {
     /// client's ceiling: a command with no answer by then fails as
     /// [`BidiError::Unanswered`], and its answer, if it comes, is dropped.
     pub async fn command(&self, method: &str, params: Value) -> Result<Value, BidiError> {
-        match tokio::time::timeout(self.ceiling, self.command_unbounded(method, params)).await {
+        self.command_within(self.ceiling, method, params).await
+    }
+
+    /// [`BidiClient::command`], waiting `ceiling` for the answer.
+    pub(crate) async fn command_within(
+        &self,
+        ceiling: Duration,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, BidiError> {
+        match tokio::time::timeout(ceiling, self.command_unbounded(method, params)).await {
             Ok(reply) => reply,
             Err(_) => Err(BidiError::Unanswered {
                 method: method.to_owned(),
-                after_ms: self.ceiling.as_millis() as u64,
+                after_ms: ceiling.as_millis() as u64,
             }),
         }
     }

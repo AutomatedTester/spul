@@ -69,6 +69,8 @@ var __spulClock = (() => {
       virtual: false,
       reasons: () => [],
       soonDue: () => void 0,
+      carry: () => () => {
+      },
       changed: () => {
       },
       mark: () => {
@@ -300,13 +302,7 @@ var __spulClock = (() => {
      */
     #call(nesting, chain, run) {
       this.#nesting = nesting;
-      this.#chain = chain;
-      const runs = ++this.#runs;
-      this.#hooks.task(() => {
-        if (this.#runs !== runs) return;
-        this.#nesting = 0;
-        this.#chain = void 0;
-      });
+      this.#join(chain);
       this.#running = true;
       try {
         run();
@@ -315,6 +311,21 @@ var __spulClock = (() => {
       } finally {
         this.#running = false;
       }
+    }
+    /** What is set from here until the next task joins this chain. */
+    #join(chain) {
+      this.#chain = chain;
+      const runs = ++this.#runs;
+      this.#hooks.task(() => {
+        if (this.#runs !== runs) return;
+        this.#nesting = 0;
+        this.#chain = void 0;
+      });
+    }
+    /** The chain of what runs now, to join again when a request is answered. */
+    carry() {
+      const chain = this.#chain;
+      return () => this.#join(chain);
     }
     /** Runs what is due now, one timer per task, unless an advance is. */
     #kick() {
@@ -403,6 +414,7 @@ var __spulClock = (() => {
     }, config.soon_ms);
     link.virtual = true;
     link.soonDue = () => clock.soonDue();
+    link.carry = () => clock.carry();
     link.reasons = () => {
       animations();
       return clock.reasons();

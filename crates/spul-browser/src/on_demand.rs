@@ -9,7 +9,7 @@
 //!
 //! The browser is slower to say that a page asked for a script than the
 //! page is to say that it is idle: by a millisecond, or by ten on a busy
-//! machine. So the word of a page that has loaded any script is kept
+//! machine. So the word of a page that has asked for any code is kept
 //! ([`Imports::hold`]) until the page has answered a call that asks nothing,
 //! then the browser's cookie store, which is where requests go too, and then
 //! the page once more if any was told something in the meantime. It has said
@@ -17,6 +17,7 @@
 //! how often a page goes quiet on its way varies from run to run.
 
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
@@ -28,7 +29,7 @@ use tokio::sync::mpsc;
 
 use crate::{
     bidi::{Awaited, BidiClient, BidiEvent},
-    browser::{message_type, user_context_of, PROBE_CHANNEL, REALM_CREATED},
+    browser::{message_type, user_context_of, BrowserKind, PROBE_CHANNEL, REALM_CREATED},
 };
 
 const REQUEST: &str = "network.beforeRequestSent";
@@ -36,8 +37,58 @@ const STARTED: &str = "network.responseStarted";
 const COMPLETED: &str = "network.responseCompleted";
 const FAILED: &str = "network.fetchError";
 
+/// Chrome's own event for a request, which its BiDi passes on as it comes.
+///
+/// A way around <https://issues.chromium.org/issues/411437610>: its
+/// [`REQUEST`] waits until Chrome has connected to the server, by when the
+/// page can have said that it is idle. Once that is fixed, this and
+/// [`in_bidi_words`] can go, and [`request_event`] is [`REQUEST`] for both, if
+/// that then tells a worker's requests from the page's: while requests are
+/// intercepted it names the page for both, and a worker's code must not run
+/// in the page. An intercept makes it come at once too, but with one Chrome
+/// now and then stops answering for a frame of another origin.
+const CHROME_REQUEST: &str = "goog:cdp.Network.requestWillBeSent";
+
+/// The event that says that a page asked for something.
+fn request_event(kind: BrowserKind) -> &'static str {
+    match kind {
+        BrowserKind::Chrome => CHROME_REQUEST,
+        BrowserKind::Firefox => REQUEST,
+    }
+}
+
 /// The events that say that a page asked for something, and that it came.
-pub(crate) const EVENTS: [&str; 3] = [REQUEST, COMPLETED, FAILED];
+pub(crate) fn events(kind: BrowserKind) -> [&'static str; 3] {
+    [request_event(kind), COMPLETED, FAILED]
+}
+
+/// What [`CHROME_REQUEST`] says, as far as it is needed here, in the words of
+/// [`REQUEST`]. `None` for one of no page: a worker's.
+fn in_bidi_words(params: &Value) -> Option<Value> {
+    let said = &params["params"];
+    let (request, initiator) = (&said["request"], &said["initiator"]);
+    let destination = match said["type"].as_str() {
+        Some("Script") => "script",
+        Some("Stylesheet") => "style",
+        _ => "",
+    };
+    let headers = request["headers"].as_object().into_iter().flatten();
+    let headers: Vec<_> = headers
+        .map(|(name, value)| json!({"name": name, "value": {"type": "string", "value": value}}))
+        .collect();
+    let fragment = request["urlFragment"].as_str().unwrap_or_default();
+    Some(json!({
+        "context": said["frameId"].as_str()?,
+        "initiator": {"type": initiator["type"], "stackTrace": initiator["stack"]},
+        "request": {
+            "request": said["requestId"],
+            "url": format!("{}{fragment}", request["url"].as_str()?),
+            "destination": destination,
+            "initiatorType": null,
+            "headers": headers,
+        },
+    }))
+}
 
 /// Whether a request is for code of the page, whatever asked for it.
 ///
@@ -91,7 +142,10 @@ fn is_idle(event: &BidiEvent) -> bool {
 /// Whether a response is all there as it starts.
 ///
 /// One that Spul's gate gives is. While the gate also holds responses, as it
-/// does to record them, Chrome never says that such a one completed.
+/// does to record them, Chrome never says that such a one completed:
+/// <https://issues.chromium.org/issues/600803217>. Once the Chrome versions
+/// that Spul supports have the fix, remove this, [`STARTED`] and their use in
+/// `Pages::hear`: [`COMPLETED`] is enough then.
 fn has_ended(params: &Value) -> bool {
     let ended = params["request"]["timings"]["responseEnd"].as_f64();
     params["isBlocked"] == true && ended.is_some_and(|at| at > 0.0)
@@ -115,7 +169,10 @@ fn is_loaded(params: &Value) -> bool {
 }
 
 /// Whether another origin has not let the page have its answer. Firefox
-/// reports one as if it had come.
+/// reports one as if it had come, not as a `network.fetchError`:
+/// <https://bugzilla.mozilla.org/show_bug.cgi?id=2110234>. Once the Firefox
+/// versions that Spul supports have the fix, remove this and its use in
+/// [`is_loaded`].
 fn is_refused(params: &Value) -> bool {
     let (request, response) = (&params["request"], &params["response"]);
     let mode = header(request, "sec-fetch-mode");
@@ -162,19 +219,32 @@ pub(crate) struct Imports {
     /// Whether the cookie store has been asked for since.
     past_store: bool,
     /// Whether a page has been told something since the last time that the
-    /// one Spul drives was asked: a frame tells that one of its work.
+    /// one Spul drives was asked, or had not replied by then: a frame tells
+    /// that one of its work.
     told_more: bool,
 }
 
 impl Imports {
-    pub(crate) fn of(bidi: &BidiClient, user_context: &str) -> Self {
+    pub(crate) fn of(bidi: &BidiClient, kind: BrowserKind, user_context: &str) -> Self {
         let (tx, news) = mpsc::unbounded_channel();
         let pages = Arc::new(Mutex::new(Pages::default()));
         let hearing = pages.clone();
         let user_context = user_context.to_owned();
         let tap = bidi.events_where(move |event| {
             let mut pages = hearing.lock().expect("pages lock");
-            if let Some(heard) = pages.hear(event, &user_context) {
+            let event = match event.method.as_str() {
+                CHROME_REQUEST => match in_bidi_words(&event.params) {
+                    Some(params) => Cow::Owned(BidiEvent {
+                        method: REQUEST.to_owned(),
+                        params,
+                    }),
+                    None => return false,
+                },
+                // The network gate listens to it, and so hears it here too.
+                REQUEST if request_event(kind) != REQUEST => return false,
+                _ => Cow::Borrowed(event),
+            };
+            if let Some(heard) = pages.hear(&event, &user_context) {
                 let _ = tx.send(heard);
             }
             false
@@ -195,7 +265,7 @@ impl Imports {
         self.news.try_recv().ok()
     }
 
-    /// Whether any page so far has loaded a script. One that has not may
+    /// Whether any page so far has asked for code. One that has not may
     /// still import something, in a script of its own text: the first time,
     /// Spul can take it for idle too soon.
     pub(crate) fn load_code(&self) -> bool {
@@ -233,7 +303,9 @@ impl Imports {
     pub(crate) fn hold(&mut self, idle: Option<BidiEvent>) {
         self.held = idle;
         self.past_store = false;
-        self.told_more = false;
+        // The page is asked now, but what a frame says once it is told can
+        // come to the page after that.
+        self.told_more = !self.told();
     }
 
     /// What to ask next while it is kept, or `None` once its word counts.
@@ -270,7 +342,7 @@ pub(crate) enum Round {
 struct Pages {
     /// The window each browsing context shows.
     realms: HashMap<String, String>,
-    /// Whether any has asked for a script. Not kept for each: a browser can
+    /// Whether any has asked for code. Not kept for each: a browser can
     /// ask for a page's first ones before it says that there is a new page.
     load_code: bool,
     /// The requests under way, by their ids: the window that asked, and for
@@ -311,7 +383,7 @@ impl Pages {
             }
             let realm = self.realms.get(context)?.clone();
             let url = request["url"].as_str()?.to_owned();
-            self.load_code |= request["destination"] == "script";
+            self.load_code |= request["destination"] == "script" || is_code(params);
             if !is_code(params) {
                 return None;
             }
@@ -455,6 +527,70 @@ mod tests {
         BidiEvent {
             method: method.into(),
             params,
+        }
+    }
+
+    #[test]
+    fn chromes_own_event_says_what_bidis_does() {
+        let said = json!({"event": "Network.requestWillBeSent", "session": "S", "params": {
+            "requestId": "7.1", "frameId": "tab", "type": "Script",
+            "request": {
+                "url": "http://a.test/x.js", "urlFragment": "#y",
+                "headers": {"Origin": "http://a.test"},
+            },
+            "initiator": {"type": "script", "stack": {"callFrames": []}},
+        }});
+        let asked = in_bidi_words(&said).unwrap();
+        assert!(is_code(&asked) && is_called(&asked, false));
+        assert_eq!(asked["context"], "tab");
+        assert_eq!(asked["request"]["request"], "7.1");
+        assert_eq!(asked["request"]["url"], "http://a.test/x.js#y");
+        let mut workers = said;
+        workers["params"]["frameId"] = Value::Null;
+        assert_eq!(in_bidi_words(&workers), None);
+    }
+
+    #[tokio::test]
+    async fn the_page_is_asked_again_if_a_frame_was_being_told_as_it_went_idle() {
+        let (news, tap) = (mpsc::unbounded_channel().1, mpsc::unbounded_channel().1);
+        let mut imports = Imports {
+            news,
+            pages: Arc::default(),
+            _tap: tap,
+            telling: FuturesUnordered::new(),
+            held: None,
+            past_store: false,
+            told_more: false,
+        };
+        let idle = || Some(event("script.message", Value::Null));
+        // The frame's report can come to the page behind the first question.
+        imports.telling(tokio::sync::oneshot::channel().1);
+        imports.hold(idle());
+        imports.asking(tokio::sync::oneshot::channel().1);
+        while !imports.told() {
+            imports.progress().await;
+        }
+        assert_eq!(imports.next_round(), Some(Round::Store));
+        assert_eq!(imports.next_round(), Some(Round::Page));
+        assert_eq!(imports.next_round(), None);
+        // A frame that had replied by then had reported.
+        imports.telling(tokio::sync::oneshot::channel().1);
+        imports.progress().await;
+        imports.hold(idle());
+        assert_eq!(imports.next_round(), Some(Round::Store));
+        assert_eq!(imports.next_round(), None);
+    }
+
+    #[test]
+    fn a_page_that_loads_only_styles_or_json_loads_code() {
+        for destination in ["style", "json"] {
+            let mut pages = Pages::default();
+            let realm = json!({"context": "tab", "realm": "1", "userContext": "mine"});
+            pages.hear(&event(REALM_CREATED, realm), "mine");
+            assert!(!pages.load_code);
+            let asked = request(destination, json!("link"), "other", false);
+            assert!(pages.hear(&event(REQUEST, asked), "mine").is_some());
+            assert!(pages.load_code, "{destination}");
         }
     }
 
