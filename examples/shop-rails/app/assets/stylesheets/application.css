@@ -1,10 +1,197 @@
-/*
- * This is a manifest file that'll be compiled into application.css.
- *
- * With Propshaft, assets are served efficiently without preprocessing steps. You can still include
- * application-wide styles in this file, but keep in mind that CSS precedence will follow the standard
- * cascading order, meaning styles declared later in the document or manifest will override earlier ones,
- * depending on specificity.
- *
- * Consider organizing styles into separate files for maintainability.
- */
+/* The shop's whole stylesheet. Propshaft serves it as it is. */
+
+:root {
+  --paper: #fbf7f1;
+  --card: #fffdfa;
+  --ink: #33241b;
+  --muted: #75604f;
+  --line: #e6d9c8;
+  --roast: #6b3f26;
+  --roast-dark: #4a2a19;
+  --leaf: #2f5d50;
+  --leaf-pale: #e3eee8;
+  --cherry: #a3271f;
+  --cherry-pale: #fbe9e6;
+  --radius: 12px;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.55 system-ui, sans-serif;
+}
+
+h1, h2, .masthead__name { font-family: Georgia, "Times New Roman", serif; line-height: 1.2; }
+h1 { margin: 0 0 1.25rem; font-size: 2.25rem; }
+h2 { margin: 0; font-size: 1.2rem; }
+a { color: var(--roast); }
+:focus-visible { outline: 3px solid var(--leaf); outline-offset: 2px; }
+
+main { max-width: 64rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+
+.masthead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 2rem;
+  padding: 1rem max(1.25rem, calc((100vw - 61.5rem) / 2));
+  background: var(--roast-dark);
+  color: #fff;
+}
+.masthead__name { margin: 0; font-size: 1.35rem; }
+
+.navigation {
+  display: flex;
+  gap: 1.5rem;
+
+  a { padding: 0.25rem 0; border-bottom: 2px solid transparent; color: #f3e6d6; text-decoration: none; }
+  a:hover, a[aria-current] { border-color: currentcolor; color: #fff; }
+}
+.navigation__count {
+  padding: 0 0.5em;
+  border-radius: 999px;
+  background: #f3e6d6;
+  color: var(--roast-dark);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+/* Buttons and fields */
+
+button, .button {
+  display: inline-block;
+  padding: 0.5rem 1.1rem;
+  border: 1px solid var(--roast);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--roast);
+  font: inherit;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+button:hover, .button:hover { background: var(--line); }
+button:disabled { opacity: 0.5; cursor: default; }
+.primary { background: var(--roast); color: #fff; font-weight: 600; }
+.primary:hover { background: var(--roast-dark); }
+
+input:not([type="radio"], [type="hidden"]) {
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #a58f7c;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+input[aria-invalid] { border-color: var(--cherry); box-shadow: 0 0 0 1px var(--cherry); }
+input.short { max-width: 10rem; }
+
+.field { margin-bottom: 1rem; }
+.field label { display: block; margin-bottom: 0.25rem; font-weight: 600; }
+.field__error { margin: 0.35rem 0 0; color: var(--cherry); }
+
+fieldset { margin: 0 0 1.5rem; padding: 1.25rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+legend { padding: 0 0.5rem; font: 600 1.2rem Georgia, "Times New Roman", serif; }
+.card { display: block; padding: 0.4rem 0; }
+
+.notice, .alert { margin: 0 0 1.5rem; padding: 0.75rem 1rem; border-radius: var(--radius); }
+.notice { background: var(--leaf-pale); color: var(--leaf); }
+.alert { background: var(--cherry-pale); color: var(--cherry); }
+.empty { padding: 3rem 1rem; color: var(--muted); text-align: center; }
+.price { font-variant-numeric: tabular-nums; }
+
+/* Catalogue and product */
+
+.search { display: flex; gap: 0.5rem; max-width: 28rem; margin-bottom: 2rem; }
+
+.products {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 1.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.product-card {
+  position: relative;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+
+  img { width: 100%; height: auto; margin-bottom: 0.75rem; }
+  a { font-weight: 600; text-decoration: none; }
+  a::after { position: absolute; inset: 0; content: ""; }
+  &:hover { border-color: var(--roast); }
+  .price { margin: 0.25rem 0 0; color: var(--muted); }
+}
+
+.product {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 2.5rem;
+
+  img { width: 100%; height: auto; }
+  .price { font-size: 1.35rem; }
+}
+.add-to-basket { max-width: 12rem; }
+
+/* Basket, checkout and orders */
+
+.columns { display: grid; gap: 2rem; align-items: start; }
+@media (min-width: 50rem) {
+  .columns { grid-template-columns: 1fr 21rem; }
+}
+
+.basket-item {
+  display: grid;
+  grid-template-columns: 4.5rem 1fr auto;
+  gap: 0 1rem;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--line);
+
+  img { grid-row: span 3; }
+  h2 { grid-column: 2 / -1; }
+  p { margin: 0.15rem 0 0.6rem; }
+}
+.basket-item__price { color: var(--muted); }
+.basket-item__total { font-weight: 600; }
+.basket-item__actions {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2 / -1;
+  gap: 0.5rem;
+
+  button { padding: 0.2rem 0.8rem; font-size: 0.9rem; }
+}
+
+.summary {
+  width: 100%;
+  margin-bottom: 1.25rem;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+
+  th { padding: 0.4rem 0; font-weight: 400; text-align: left; }
+  td { text-align: right; white-space: nowrap; }
+}
+.summary__total { border-top: 2px solid var(--ink); }
+.summary__total :is(th, td) { font-weight: 700; }
+
+.discount { margin-bottom: 1.25rem; }
+.discount__form { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem; align-items: start; }
+.discount__form button { margin-top: 1.8rem; }
+
+.orders, .order-items { margin: 0 0 1.5rem; padding: 0; list-style: none; }
+.orders li, .order-items li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+}
+address { margin-top: 0.5rem; font-style: normal; }
