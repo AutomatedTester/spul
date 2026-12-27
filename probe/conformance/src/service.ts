@@ -5,6 +5,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { request } from "node:http";
 import { createInterface } from "node:readline";
+import type { TestContext } from "node:test";
 import type { ProbeUnderTest } from "./probes.ts";
 
 export interface Response {
@@ -37,6 +38,15 @@ function end(child: ChildProcess): void {
   }
 }
 
+/** Ends a service and waits until it has exited. */
+async function stop(child: ChildProcess): Promise<void> {
+  // Without an id it never started.
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  end(child);
+  await exited;
+}
+
 // A service leads a process group of its own, so Ctrl-C does not reach it.
 process.once("exit", () => running.forEach(end));
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"] as const) process.once(signal, () => process.exit(1));
@@ -53,13 +63,16 @@ export class Service {
   }
 
   /**
-   * Starts the fixture. `env` holds the probe's variables; with
-   * `probe: false` the probe is not loaded at all. One that does not listen
-   * within `within_ms`, which is less than a test may take, is ended: no
-   * test has it yet, so none would stop it, and the suite waits for it.
+   * Starts the fixture for the test `t`, and ends it with that test, whether
+   * it has started by then or not: the suite waits for what it leaves
+   * running. `env` holds the probe's variables; with `probe: false` the
+   * probe is not loaded at all. One that does not listen within `within_ms`
+   * fails, and says what it printed; each suite gives its tests longer.
    */
-  static start(probe: ProbeUnderTest, env: Record<string, string>, options: { probe?: boolean; within_ms?: number } = {}): Promise<Service> {
+  static start(t: TestContext, probe: ProbeUnderTest, env: Record<string, string>, options: { probe?: boolean; within_ms?: number } = {}): Promise<Service> {
     const within = options.within_ms ?? 15_000;
+    // One that has timed out goes on, and nothing would end what it starts.
+    if (t.signal.aborted) return Promise.reject(new Error("the test is over"));
     const base: NodeJS.ProcessEnv = { ...process.env, ...env, PORT: "0" };
     for (const name of ["SPUL_PROBE_URL", "SPUL_PROBE_TOKEN", "SPUL_SERVICE"]) {
       if (!(name in env)) delete base[name];
@@ -68,6 +81,7 @@ export class Service {
     const [program, ...args] = probe.start as [string, ...string[]];
     const child = spawn(program, args, { env: full, stdio: ["ignore", "pipe", "pipe"], detached: !windows });
     running.add(child);
+    t.after(() => stop(child));
     const output: string[] = [];
     let late: NodeJS.Timeout;
     const starting = new Promise<Service>((resolve, reject) => {
@@ -90,7 +104,10 @@ export class Service {
       });
       child.once("error", reject);
     });
-    return starting.finally(() => clearTimeout(late));
+    const started = starting.finally(() => clearTimeout(late));
+    // The test may wait for something else first, or be over by then.
+    started.catch(() => {});
+    return started;
   }
 
   /** Sends `GET path`, with `headers`, and reads the whole answer. */
@@ -116,11 +133,9 @@ export class Service {
     });
   }
 
-  async stop(): Promise<void> {
-    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
-    const exited = new Promise<void>((resolve) => this.child.once("exit", () => resolve()));
-    end(this.child);
-    await exited;
+  /** Ends the service before its test does. */
+  stop(): Promise<void> {
+    return stop(this.child);
   }
 }
 
