@@ -14,6 +14,7 @@ pub mod endpoint;
 mod history;
 mod input;
 mod leaving;
+mod on_demand;
 pub mod record;
 
 pub use history::{HistoryStep, Traversed};

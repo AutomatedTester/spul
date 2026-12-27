@@ -38,6 +38,9 @@ are changed.
   sends its receipt, trying again ten minutes later when that fails.
 - `customers`: Sam, and Sam's cards.
 - `config`: settings and addresses.
+- `templates` and `static`: the pages. They work as plain forms and links, and
+  where there is JavaScript, [htmx](https://htmx.org) changes the basket in
+  place: `basket/views.py` then answers with only a part of its template.
 
 ## Running it in production
 

@@ -2,6 +2,7 @@
 // the same paths the same way (see fixtures/README.md); this one knows
 // nothing of Spul beyond the probe's optional `__spulService` global.
 
+import { randomBytes } from "node:crypto";
 import http from "node:http";
 import pg from "pg";
 
@@ -78,7 +79,7 @@ const server = http.createServer((req, res) => {
     case "/now":
       return send(res, 200, JSON.stringify({ now: Date.now(), monotonic: performance.now() }), "application/json");
     case "/random":
-      return send(res, 200, JSON.stringify({ random: Math.random() }), "application/json");
+      return send(res, 200, JSON.stringify({ random: Math.random(), bytes: randomBytes(16).toString("hex") }), "application/json");
     case "/call":
       if (req.method === "POST") {
         // The URL comes in the body, so the call starts after the body is read.

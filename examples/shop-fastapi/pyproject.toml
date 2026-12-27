@@ -1,0 +1,50 @@
+[project]
+name = "shop-fastapi"
+version = "0.1.0"
+description = "A small coffee shop's API in FastAPI, in front of a React build."
+requires-python = ">=3.12"
+dependencies = [
+  "alembic>=1.20",
+  "fastapi[standard]>=0.168",
+  "httpx>=0.29",
+  "procrastinate>=3.12",
+  "psycopg[binary]>=3.3",
+  "pydantic-settings>=2.16",
+  "sqlmodel>=0.0.51",
+]
+
+[dependency-groups]
+dev = ["mypy>=1.18", "pytest>=9.2", "ruff>=0.17"]
+
+[tool.uv]
+required-version = ">=0.9"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--strict-markers"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+allowed-confusables = ["×", "−"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends"]
+
+[tool.alembic]
+script_location = "%(here)s/migrations"
+prepend_sys_path = ["."]
+# The job queue's tables have migrations of their own.
+version_locations = ["%(here)s/migrations/versions", "procrastinate.contrib.alembic:versions"]
+file_template = "%%(rev)s_%%(slug)s"
+
+[tool.mypy]
+strict = true
+files = ["app"]
+plugins = ["pydantic.mypy"]
+
+[tool.fastapi]
+entrypoint = "app.main:app"
