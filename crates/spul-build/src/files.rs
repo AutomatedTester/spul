@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::ruby;
+use crate::{output, ruby};
 use spul_protocol::tool::{ToolError, ToolResult};
 
 /// Directories skipped at the top of a package: build output and
@@ -139,7 +139,9 @@ pub const MANIFESTS: &[&str] = &[
 /// Every file under `dir`, nested packages included, sorted: code as
 /// someone wrote it. Skips what tools write at any depth: hidden
 /// directories, dependencies and environments, Python's caches and package
-/// metadata, what Rails and Bundler write, and the build output beside a manifest or directly under `dir`.
+/// metadata, what Rails and Bundler write, the files that TypeScript, ESLint
+/// and Next.js write among the sources, and the build output beside a
+/// manifest or directly under `dir`.
 pub fn walk_code(dir: &Path) -> ToolResult<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut todo = vec![dir.to_path_buf()];
@@ -163,6 +165,8 @@ pub fn walk_code(dir: &Path) -> ToolResult<Vec<PathBuf>> {
                 if !is_written {
                     todo.push(path);
                 }
+            } else if output::is_by_tools(&name) {
+                continue;
             } else if kind.is_file()
                 // Follow links to files; links to directories could loop.
                 || (kind.is_symlink() && std::fs::metadata(&path).is_ok_and(|m| m.is_file()))
