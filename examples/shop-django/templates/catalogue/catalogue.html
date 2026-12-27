@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% load money %}
+{% block title %}{% if words %}{{ words }} · {% endif %}Catalogue{% endblock %}
+{% block content %}
+  <div class="heading">
+    <h1>Catalogue</h1>
+    <form role="search" class="search" action="{% url 'catalogue:catalogue' %}">
+      <input type="search" name="q" value="{{ words }}" aria-label="Search products" autocomplete="off">
+      <button>Search</button>
+    </form>
+  </div>
+  {% if products %}
+    <ul class="products" role="list" aria-label="Products">
+      {% for product in products %}
+        <li class="plate">
+          {% include product.picture %}
+          <h2><a href="{{ product.get_absolute_url }}">{{ product.name }}</a></h2>
+          <p class="price">{{ product.price|pounds }}</p>
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p>No products match “{{ words }}”.</p>
+  {% endif %}
+{% endblock %}
