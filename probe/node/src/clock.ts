@@ -254,6 +254,8 @@ export class VirtualClock {
     if (!Number.isFinite(to)) throw new Error(`clock.advance needs a finite to_ms, not ${to}`);
     if (to < this.#now) throw new Error(`clock.advance to ${to} is before the clock's position, ${this.#now}`);
     let fired = 0;
+    let n = 0, worst = 0, runs = 0, at = performance.timeOrigin + this.#natives.Date.now() - performance.timeOrigin;
+    const began = at, cpu = process.cpuUsage(), names: Record<string, number> = {};
     for (;;) {
       const timer = this.#pending[0];
       if (!timer || timer.due > to) break;
@@ -264,13 +266,21 @@ export class VirtualClock {
       if (timer.due > this.#now) this.#now = timer.due;
       if (!timer.quiet) fired++;
       if (timer.quiet) this.#skip(timer, to);
+      n++;
+      const r0 = this.#natives.Date.now();
+      names[`${timer.kind}${timer.delay}`] = (names[`${timer.kind}${timer.delay}`] ?? 0) + 1;
       this.#run(timer);
+      runs += this.#natives.Date.now() - r0;
       if (held) this.#countRef(-1);
       this.#hooks.changed();
       // Let the event loop turn, so what the callback started (promises,
       // due-now timers, I/O already waiting) runs at this time too.
       await new Promise<void>((resolve) => this.#natives.setImmediate(resolve));
+      const t = this.#natives.Date.now();
+      worst = Math.max(worst, t - at);
+      at = t;
     }
+    if (to > this.#now + 1000 || n) { const c = process.cpuUsage(cpu); process.stdout.write(`ADV n=${n} took=${this.#natives.Date.now() - began} worst=${worst} runs=${runs} user=${c.user / 1000} sys=${c.system / 1000} ${JSON.stringify(names)}\n`); }
     this.#now = to;
     this.#hooks.changed();
     return this.state(fired);

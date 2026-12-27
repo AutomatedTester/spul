@@ -31,6 +31,14 @@ before(async () => {
 after(() => postgres?.stop());
 
 const conns: Connection[] = [];
+let was = "";
+let since = performance.now();
+const steps_: string[] = [];
+const mark = (name: string) => {
+  if (was) steps_.push(`${was} ${Math.round(performance.now() - since)}`);
+  was = name;
+  since = performance.now();
+};
 let doing = "";
 const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 15_000, skip }, fn);
 
@@ -69,8 +77,10 @@ async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = []
     const conn = await daemon.connection(parts++);
     conns.push(conn);
     doing = "hello";
+    mark("hello");
     await conn.waitFor((m) => m.type === "hello", "hello");
     doing = "listening";
+    mark("listening");
     conn.welcome({ now_ms: START, seed });
     const service = await starting;
     t.after(() => {
@@ -267,6 +277,7 @@ test("a failed job is queued again at once, and then goes where failed ones go",
 test("a job for later is due then, and can be moved or cancelled", async (t) => {
   conns.length = 0;
   doing = "shop";
+  mark("shop");
   const watch = setTimeout(() => {
     console.log(`STUCK in ${doing}`);
     for (const c of conns) console.log(`STUCK last ${JSON.stringify(c.lastWork())} of ${c.messages.length}: ${JSON.stringify(c.messages.slice(-6))}`);
@@ -274,8 +285,10 @@ test("a job for later is due then, and can be moved or cancelled", async (t) => 
   t.after(() => clearTimeout(watch));
   const { web } = await shop(t);
   doing = "step 1: web.post('/r";
+  mark("step 1: web.post('/r");
   const { job } = await web.post("/reminders", { email: "ada@example.com", hours: 2 });
   doing = "step 2: web.post('/r";
+  mark("step 2: web.post('/r");
   await web.post("/reminders/move", { email: "ada@example.com", hours: 5 });
   const [queued, cancelled, moved] = steps(web.conn);
   const due = (r: RecordMessage | undefined) => Math.round((Number(r?.body.due_ms) - START) / HOUR);
@@ -283,14 +296,22 @@ test("a job for later is due then, and can be moved or cancelled", async (t) => 
   assert.equal(cancelled?.body.phase, "cancelled");
   assert.equal(due(moved), 5);
   doing = "step 3: idle(web.con";
+  mark("step 3: idle(web.con");
   await idle(web.conn);
   doing = "step 4: web.post('/r";
+  mark("step 4: web.post('/r");
   await web.post("/reminders/cancel", { job });
   assert.deepEqual(said(web.conn), ["queued reminder", "cancelled reminder", "queued reminder", "cancelled reminder"]);
   doing = "step 5: web.conn.com";
+  mark("step 5: web.conn.com");
   await web.conn.command({ type: "clock.advance", to_ms: START + 6 * HOUR });
   doing = "step 6: idle(web.con";
+  mark("step 6: idle(web.con");
   await idle(web.conn);
+  mark("");
+  console.log(`STEPS ${steps_.join(", ")}`);
+  await new Promise((r) => setTimeout(r, 200));
+  console.log(web.service.output.filter((l) => l.includes("ADV")).join("\n"));
 });
 
 test("a retry waits for its delay on the service's clock", async (t) => {
