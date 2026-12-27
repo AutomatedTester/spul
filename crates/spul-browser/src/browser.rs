@@ -757,43 +757,58 @@ impl Drop for Profile {
     }
 }
 
-/// How long the tab a browser starts with may take to have an id.
-const FIRST_TAB: Duration = Duration::from_secs(30);
-/// How often it is asked for.
-const FIRST_TAB_EVERY: Duration = Duration::from_millis(20);
+/// How many times a browser is started before one whose tab has no id is an
+/// error.
+const STARTS: usize = 3;
 
-/// The id of the tab a browser that just started has open.
+/// The id of the tab a browser that just started has open, or `None` if it
+/// has a tab but no id for it.
 ///
-/// Firefox can list that tab before it can name it, with a `context` of null,
-/// which the standard does not allow. Seen on Windows with Firefox 162.0 and
-/// 162.0.2, for up to 13 seconds on a busy machine
-/// (<https://bugzilla.mozilla.org/show_bug.cgi?id=2110966>). So a tab without
-/// an id is asked for again, up to `limit`.
-async fn first_tab(bidi: &BidiClient, browser: BrowserKind, limit: Duration) -> ToolResult<String> {
-    let began = tokio::time::Instant::now();
-    loop {
-        let tree = bidi
-            .command("browsingContext.getTree", json!({"maxDepth": 0}))
-            .await?;
-        let tab = &tree["contexts"][0];
-        if let Some(id) = tab["context"].as_str() {
-            return Ok(id.to_owned());
-        }
-        let unnamed = tab.is_object() && tab["context"].is_null();
-        if !unnamed || began.elapsed() >= limit {
-            return Err(internal(format!(
-                "{browser} reported no browsing context: {tree}"
-            )));
-        }
-        tokio::time::sleep(FIRST_TAB_EVERY).await;
+/// Now and then Firefox on Windows starts in a state where no tab gets an id
+/// (<https://bugzilla.mozilla.org/show_bug.cgi?id=2110966>): it lists each with
+/// a `context` of null, which the standard does not allow. It stays that way,
+/// and a tab opened later has none either, so only another browser helps.
+async fn first_tab(bidi: &BidiClient, browser: BrowserKind) -> ToolResult<Option<String>> {
+    let tree = bidi
+        .command("browsingContext.getTree", json!({"maxDepth": 0}))
+        .await?;
+    let tab = &tree["contexts"][0];
+    match tab["context"].as_str() {
+        Some(id) => Ok(Some(id.to_owned())),
+        None if tab.is_object() && tab["context"].is_null() => Ok(None),
+        None => Err(internal(format!(
+            "{browser} reported no browsing context: {tree}"
+        ))),
     }
+}
+
+/// Starts a browser with `start`, and another in its place while it gives
+/// one whose tab has no id, which is `None`: see [`first_tab`].
+async fn with_a_named_tab<T, F>(browser: BrowserKind, mut start: impl FnMut() -> F) -> ToolResult<T>
+where
+    F: std::future::Future<Output = ToolResult<Option<T>>>,
+{
+    for _ in 0..STARTS {
+        if let Some(started) = start().await? {
+            return Ok(started);
+        }
+    }
+    Err(internal(format!(
+        "{browser} gave its first tab no id, in {STARTS} starts one after the other"
+    )))
 }
 
 impl Browser {
     /// Starts the browser (and, for Chrome, chromedriver) and opens a BiDi
     /// session.
     pub async fn launch(options: &LaunchOptions) -> ToolResult<Self> {
-        let server = start_bidi_server(options).await?;
+        with_a_named_tab(options.browser, || Self::start(options)).await
+    }
+
+    /// Starts it once. `None`, with the browser stopped again, if its tab has
+    /// no id.
+    async fn start(options: &LaunchOptions) -> ToolResult<Option<Self>> {
+        let mut server = start_bidi_server(options).await?;
         let bidi = BidiClient::connect(&server.url).await?;
         let probe =
             Mutex::new(bidi.events_where(|e| is_probe_message_from(e, DEFAULT_USER_CONTEXT)));
@@ -814,7 +829,11 @@ impl Browser {
         // From here on, a failure or a cancelled launch stops the browser.
         let pid = session_pid(&session);
         let browser = BrowserGuard::for_session_on(&server, &session);
-        let context = first_tab(&bidi, options.browser, FIRST_TAB).await?;
+        let Some(context) = first_tab(&bidi, options.browser).await? else {
+            browser.stop().await;
+            server.stop().await;
+            return Ok(None);
+        };
         let navigations = Navigations::of_context(&bidi, options.browser, &context);
         bidi.command(
             "session.subscribe",
@@ -822,7 +841,7 @@ impl Browser {
         )
         .await?;
         watch_for_tabs(&bidi, DEFAULT_USER_CONTEXT).await?;
-        Ok(Self {
+        Ok(Some(Self {
             kind: options.browser,
             pid,
             bidi,
@@ -835,7 +854,7 @@ impl Browser {
             history: History::of(options.browser),
             browser,
             server,
-        })
+        }))
     }
 
     /// Which browser this is.
@@ -2027,51 +2046,58 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// A browser's BiDi server that gives its first tab each of these ids in
-    /// turn, one for each time it is asked, and the last from then on.
-    async fn with_first_tab(ids: &[Option<&str>]) -> BidiClient {
+    /// What [`first_tab`] makes of a browser that answers with these tabs.
+    async fn first_of(tabs: Value) -> ToolResult<Option<String>> {
         use futures_util::{SinkExt, StreamExt};
         use tokio_tungstenite::tungstenite::Message;
-        let mut ids: Vec<Value> = ids.iter().rev().map(|id| json!(id)).collect();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/session", listener.local_addr().unwrap());
         tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             let mut client = tokio_tungstenite::accept_async(stream).await.unwrap();
-            while let Some(Ok(Message::Text(asked))) = client.next().await {
-                let asked: Value = serde_json::from_str(&asked).unwrap();
-                assert_eq!(asked["method"], "browsingContext.getTree");
-                let id = if ids.len() > 1 {
-                    ids.pop().unwrap()
-                } else {
-                    ids[0].clone()
-                };
-                let tree = json!({"contexts": [{"context": id, "url": "about:blank"}]});
-                let reply = json!({"type": "success", "id": asked["id"], "result": tree});
-                let reply = Message::Text(reply.to_string().into());
-                client.send(reply).await.unwrap();
-            }
+            let asked = client.next().await.unwrap().unwrap().into_text().unwrap();
+            let asked: Value = serde_json::from_str(&asked).unwrap();
+            assert_eq!(asked["method"], "browsingContext.getTree");
+            let tree = json!({"contexts": tabs});
+            let reply = json!({"type": "success", "id": asked["id"], "result": tree});
+            let reply = Message::Text(reply.to_string().into());
+            client.send(reply).await.unwrap();
+            client.next().await;
         });
-        BidiClient::connect(&url).await.unwrap()
+        let bidi = BidiClient::connect(&url).await.unwrap();
+        first_tab(&bidi, BrowserKind::Firefox).await
     }
 
     #[tokio::test]
-    async fn a_first_tab_that_has_no_id_yet_is_waited_for() {
-        let bidi = with_first_tab(&[None, None, Some("tab")]).await;
-        let tab = first_tab(&bidi, BrowserKind::Firefox, FIRST_TAB).await;
-        assert_eq!(tab.unwrap(), "tab");
+    async fn a_first_tab_without_an_id_is_told_from_no_tab() {
+        let tab = |id: Value| json!([{"context": id, "url": "about:blank"}]);
+        let named = first_of(tab(json!("tab"))).await.unwrap();
+        assert_eq!(named.as_deref(), Some("tab"));
+        assert_eq!(first_of(tab(Value::Null)).await.unwrap(), None);
+        let error = first_of(json!([])).await.unwrap_err().to_string();
+        assert!(error.contains("no browsing context"), "{error}");
     }
 
     #[tokio::test]
-    async fn a_first_tab_that_never_has_an_id_is_a_tool_error() {
-        let bidi = with_first_tab(&[None]).await;
-        let limit = Duration::from_millis(50);
-        let error = first_tab(&bidi, BrowserKind::Firefox, limit).await;
-        let error = error.unwrap_err().to_string();
+    async fn a_browser_whose_tab_has_no_id_is_started_again() {
+        let starts = std::cell::Cell::new(0);
+        let start = |good: usize| {
+            starts.set(starts.get() + 1);
+            let started = (starts.get() == good).then_some("browser");
+            async move { ToolResult::Ok(started) }
+        };
+        let firefox = BrowserKind::Firefox;
+        let second = with_a_named_tab(firefox, || start(2)).await;
+        assert_eq!((second.unwrap(), starts.get()), ("browser", 2));
+
+        starts.set(0);
+        let never = with_a_named_tab(firefox, || start(0)).await;
+        let error = never.unwrap_err().to_string();
         assert!(
-            error.contains("firefox reported no browsing context"),
+            error.contains("firefox gave its first tab no id"),
             "{error}"
         );
+        assert_eq!(starts.get(), STARTS);
     }
 
     /// A browser's helper processes can outlive it and keep writing into
