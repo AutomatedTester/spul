@@ -1,0 +1,10 @@
+<nav aria-label="Shop" class="navigation">
+  <%= navigation_link_to "Catalogue", root_path %>
+  <%= link_to basket_path, aria: ({ current: "page" } if on_page?("Basket")) do %>
+    Basket
+    <% if !on_page?("Basket") && (quantity = current_basket.quantity).positive? %>
+      <span class="navigation__count" aria-hidden="true"><%= quantity %></span>
+    <% end %>
+  <% end %>
+  <%= navigation_link_to "Orders", orders_path %>
+</nav>

@@ -1,0 +1,14 @@
+<h1><%= title "Catalogue" %></h1>
+
+<%= form_with url: root_path, method: :get, class: "search", role: "search" do |form| %>
+  <%= form.search_field :q, value: @query, aria: { label: "Search products" }, placeholder: "Beans, mugs, grinders…" %>
+  <%= form.button "Search", name: nil %>
+<% end %>
+
+<% if @products.any? %>
+  <ul aria-label="Products" class="products">
+    <%= render @products %>
+  </ul>
+<% else %>
+  <p class="empty">No products match “<%= @query %>”.</p>
+<% end %>

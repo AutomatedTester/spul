@@ -27,6 +27,7 @@ var __spulIdle = (() => {
     FRAME_LOAD_MS: () => FRAME_LOAD_MS,
     INPUT: () => INPUT,
     IdleTracker: () => IdleTracker,
+    LATE_CHECKS: () => LATE_CHECKS,
     LOAD: () => LOAD,
     MOVING_MS: () => MOVING_MS,
     PRELOAD_FRAMES: () => PRELOAD_FRAMES,
@@ -37,13 +38,15 @@ var __spulIdle = (() => {
     TASK_CHECK_MS: () => TASK_CHECK_MS,
     TASK_HOPS: () => TASK_HOPS,
     TIMER_HORIZON_MS: () => TIMER_HORIZON_MS,
+    VIEW_REPORT_MS: () => VIEW_REPORT_MS,
     WHEEL_FRAMES: () => WHEEL_FRAMES,
     WHEEL_SCROLL_FRAMES: () => WHEEL_SCROLL_FRAMES,
     frameSender: () => frameSender,
     installIdle: () => installIdle,
     nextFrame: () => nextFrame,
     registerIdleHandlers: () => registerIdleHandlers,
-    startIdle: () => startIdle
+    startIdle: () => startIdle,
+    viewReports: () => viewReports
   });
 
   // src/hydration.ts
@@ -322,6 +325,12 @@ var __spulIdle = (() => {
     #soon = [];
     #nextId = 1;
     #scheduled = false;
+    /** Whether the frame that the next check follows has begun. */
+    #begun = false;
+    /** Whether something has changed since. */
+    #late = false;
+    /** How many times in a row a check has waited for another frame. */
+    #waits = 0;
     /** Where the page has set off for, and what ends each wait. */
     #leaving = /* @__PURE__ */ new Set();
     #stayed = [];
@@ -331,7 +340,8 @@ var __spulIdle = (() => {
      * @param send posts a message on the probe channel
      * @param version the current tree version, sent with idle
      * @param defer runs the re-check once the page has had a chance to start
-     *   any work the last change caused
+     *   any work the last change caused. If it says when that chance begins,
+     *   what changes later gets one of its own before the page is idle
      */
     constructor(send, version, defer) {
       this.#send = send;
@@ -423,11 +433,17 @@ var __spulIdle = (() => {
     /** Runs `then` once a re-check could have followed another so many times. */
     after(checks, then) {
       if (checks === 0) then();
-      else this.#defer(() => this.after(checks - 1, then));
+      else this.#defer(() => this.after(checks - 1, then), () => {
+      });
     }
     /** Re-checks soon, for sources that cannot say when they change. */
     recheck() {
       this.#schedule();
+    }
+    /** Re-checks after a frame of its own, though one may have begun. */
+    observes() {
+      this.#schedule();
+      this.#late = true;
     }
     /** Reports the current state now, even if unchanged. */
     report() {
@@ -447,12 +463,20 @@ var __spulIdle = (() => {
       return [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
     }
     #schedule() {
+      if (this.#begun) this.#late = true;
       if (this.#scheduled) return;
       this.#scheduled = true;
+      const begins = () => {
+        this.#begun = true;
+        this.#late = false;
+      };
       this.#defer(() => {
-        this.#scheduled = false;
-        this.#evaluate();
-      });
+        const late = this.#late && this.#waits < LATE_CHECKS && this.idle;
+        this.#scheduled = this.#begun = this.#late = false;
+        this.#waits = late ? this.#waits + 1 : 0;
+        if (late) this.#schedule();
+        else this.#evaluate();
+      }, begins);
     }
     #evaluate() {
       const reasons = this.#reasons();
@@ -467,6 +491,7 @@ var __spulIdle = (() => {
       );
     }
   };
+  var LATE_CHECKS = 10;
   function hasPage(navigation, move, to) {
     switch (move) {
       case "back":
@@ -1532,6 +1557,35 @@ var __spulIdle = (() => {
     const url = typeof input === "string" ? input : String(req.url ?? input);
     return `${method} ${url}`;
   }
+  var VIEW_REPORT_MS = 500;
+  function viewReports(win, setTimeout, observes) {
+    const Native = win.IntersectionObserver;
+    if (!Native) return (then) => then();
+    const { observe, disconnect } = Native.prototype;
+    let used = false;
+    Native.prototype.observe = new Proxy(observe, {
+      apply(target, self, args) {
+        used = true;
+        observes();
+        return Reflect.apply(target, self, args);
+      }
+    });
+    return (then, begins) => {
+      const { hidden, documentElement: root } = win.document ?? {};
+      if (!used || !root || hidden) return then();
+      begins();
+      let reported = false;
+      const report = () => {
+        if (reported) return;
+        reported = true;
+        disconnect.call(own);
+        then();
+      };
+      const own = new Native(report);
+      observe.call(own, root);
+      setTimeout(report, VIEW_REPORT_MS);
+    };
+  }
   function startIdle(target, send, version) {
     const native = clockLink(target).native;
     const raf = native?.requestAnimationFrame ?? target.requestAnimationFrame.bind(target);
@@ -1541,9 +1595,10 @@ var __spulIdle = (() => {
     const setTimer = native?.setTimeout ?? target.setTimeout.bind(target);
     const frame = nextFrame(target, raf, setTimer);
     let runsTasks = false;
-    const afterFrame = (cb) => {
+    const observed = viewReports(target, setTimer, () => tracker.observes());
+    const afterFrame = (cb, begins) => {
       if (target.document.hidden) return task(cb);
-      if (!inFrame) return frame(() => task(cb));
+      if (!inFrame) return frame(() => observed(() => task(cb), begins));
       let done = false;
       const go = () => {
         if (done) return;
@@ -1551,7 +1606,7 @@ var __spulIdle = (() => {
         runsTasks = true;
         task(cb);
       };
-      raf(go);
+      raf(() => observed(go, begins));
       setTimer(go, 50);
     };
     const tracker = new IdleTracker(inFrame ? frameSender(top) : send, version, afterFrame);

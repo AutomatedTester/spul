@@ -9,7 +9,7 @@ use std::{
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use spul_browser::counts::{browser_starts, round_trips};
+use spul_browser::counts::{browser_starts, caught_redirects, round_trips};
 use spul_build::timing;
 use spul_daemon::Dispatch;
 use spul_protocol::protocol::{Error, Method};
@@ -77,6 +77,7 @@ pub(crate) fn note_end() {
             "end": true,
             "round_trips": [0, round_trips()],
             "browser_starts": [0, browser_starts()],
+            "caught_redirects": [0, caught_redirects()],
         }),
     );
 }

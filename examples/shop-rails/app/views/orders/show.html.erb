@@ -1,0 +1,31 @@
+<h1><%= title "Order #{@order.number}" %></h1>
+
+<div class="columns">
+  <div>
+    <p>Placed on <%= l @order.placed_at.to_date, format: :long %>.</p>
+
+    <ul class="order-items" aria-label="What you bought">
+      <% @order.items.each do |item| %>
+        <li>
+          <span><%= item.quantity %> × <%= item.name %></span>
+          <span class="price"><%= pounds item.total_cents %></span>
+        </li>
+      <% end %>
+    </ul>
+
+    <h2>Delivery</h2>
+    <address>
+      <%= safe_join [ @order.delivery_name, @order.delivery_address, @order.delivery_town, @order.delivery_postcode ], tag.br %>
+    </address>
+  </div>
+
+  <section aria-label="Your payment">
+    <%= render "shared/summary", quote: @order %>
+    <p>Paid <%= pounds @order.total_cents %> with <%= @order.card_brand %> ending <%= @order.card_last4 %>.</p>
+    <% if @order.receipt_sent? %>
+      <p>A receipt was sent to <%= @order.customer.email %>.</p>
+    <% else %>
+      <p>A receipt is on its way to <%= @order.customer.email %>.</p>
+    <% end %>
+  </section>
+</div>

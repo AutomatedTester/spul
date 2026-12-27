@@ -37,6 +37,11 @@
 // (`trackCode`). The daemon says when it is asked for and when it has come
 // (`import.started`, `import.ended`), as a page cannot see its own `import()`.
 //
+// In a page that uses an IntersectionObserver, idle waits for the reports of
+// a frame that shows the last change. Two gaps remain: what a frame's own
+// observer starts once the top brings the frame into view, and what comes
+// into view because an observer changed the layout, if it started nothing.
+//
 // A page that a server rendered is pending until its framework has made it
 // live (src/hydration.ts).
 //
@@ -83,12 +88,18 @@ export const TIMER_HORIZON_MS = 5000;
 export class IdleTracker {
   readonly #send: (m: IdleMessage) => void;
   readonly #version: () => number;
-  readonly #defer: (cb: () => void) => void;
+  readonly #defer: (cb: () => void, begins: () => void) => void;
   readonly #work = new Map<number, string>();
   readonly #checks: Array<() => string[]> = [];
   readonly #soon: Array<() => number | undefined> = [];
   #nextId = 1;
   #scheduled = false;
+  /** Whether the frame that the next check follows has begun. */
+  #begun = false;
+  /** Whether something has changed since. */
+  #late = false;
+  /** How many times in a row a check has waited for another frame. */
+  #waits = 0;
   /** Where the page has set off for, and what ends each wait. */
   readonly #leaving = new Set<{ url: string; end: () => void }>();
   readonly #stayed: Array<(url: string) => void> = [];
@@ -99,12 +110,13 @@ export class IdleTracker {
    * @param send posts a message on the probe channel
    * @param version the current tree version, sent with idle
    * @param defer runs the re-check once the page has had a chance to start
-   *   any work the last change caused
+   *   any work the last change caused. If it says when that chance begins,
+   *   what changes later gets one of its own before the page is idle
    */
   constructor(
     send: (m: IdleMessage) => void,
     version: () => number,
-    defer: (cb: () => void) => void,
+    defer: (cb: () => void, begins: () => void) => void,
   ) {
     this.#send = send;
     this.#version = version;
@@ -208,12 +220,18 @@ export class IdleTracker {
   /** Runs `then` once a re-check could have followed another so many times. */
   after(checks: number, then: () => void): void {
     if (checks === 0) then();
-    else this.#defer(() => this.after(checks - 1, then));
+    else this.#defer(() => this.after(checks - 1, then), () => {});
   }
 
   /** Re-checks soon, for sources that cannot say when they change. */
   recheck(): void {
     this.#schedule();
+  }
+
+  /** Re-checks after a frame of its own, though one may have begun. */
+  observes(): void {
+    this.#schedule();
+    this.#late = true;
   }
 
   /** Reports the current state now, even if unchanged. */
@@ -238,12 +256,20 @@ export class IdleTracker {
   }
 
   #schedule(): void {
+    if (this.#begun) this.#late = true;
     if (this.#scheduled) return;
     this.#scheduled = true;
+    const begins = () => {
+      this.#begun = true;
+      this.#late = false;
+    };
     this.#defer(() => {
-      this.#scheduled = false;
-      this.#evaluate();
-    });
+      const late = this.#late && this.#waits < LATE_CHECKS && this.idle;
+      this.#scheduled = this.#begun = this.#late = false;
+      this.#waits = late ? this.#waits + 1 : 0;
+      if (late) this.#schedule();
+      else this.#evaluate();
+    }, begins);
   }
 
   #evaluate(): void {
@@ -263,6 +289,12 @@ export class IdleTracker {
   }
 }
 
+/**
+ * How many times in a row a page that observes what is in view can put off
+ * being idle: one that observes something again at each report never stops.
+ */
+export const LATE_CHECKS = 10;
+
 /** The parts of a window the instrumentation touches. */
 interface IdleWindow {
   fetch?: (input: unknown, init?: RequestInit) => Promise<unknown>;
@@ -273,6 +305,7 @@ interface IdleWindow {
   cancelAnimationFrame: (id: number) => void;
   addEventListener: (type: string, cb: (e?: unknown) => void, options?: unknown) => void;
   MessageChannel?: typeof MessageChannel;
+  IntersectionObserver?: typeof IntersectionObserver;
   top?: unknown;
   closed?: boolean;
   postMessage?: (data: unknown, origin: string) => void;
@@ -2005,6 +2038,57 @@ function describeRequest(input: unknown, init?: { method?: string }): string {
 }
 
 /**
+ * How long a page waits for the browser to say what is in view after it has
+ * drawn a frame. It says so right after: this is for when it never does.
+ */
+export const VIEW_REPORT_MS = 500;
+
+/**
+ * A page prefetches what is behind a link, or loads more of a list, once an
+ * IntersectionObserver says that it is in view. The browser says so in a
+ * task after the frame, one that a task posted during that frame overtakes.
+ *
+ * Call what this returns in a frame, with what to run once every observer has
+ * had its say of that frame: one of the probe's own, asked in the same frame,
+ * then has too, or its report is in the same task. It runs `begins` first,
+ * unless the page has never observed anything and so waits for none.
+ * `observes` is run when the page does. `setTimeout` must not be tracked work.
+ */
+export function viewReports(
+  win: IdleWindow,
+  setTimeout: (cb: () => void, ms: number) => unknown,
+  observes: () => void,
+): (then: () => void, begins: () => void) => void {
+  const Native = win.IntersectionObserver;
+  if (!Native) return (then) => then();
+  const { observe, disconnect } = Native.prototype;
+  let used = false;
+  Native.prototype.observe = new Proxy(observe, {
+    apply(target, self, args) {
+      used = true;
+      observes();
+      return Reflect.apply(target, self, args);
+    },
+  });
+  return (then, begins) => {
+    const { hidden, documentElement: root } = win.document ?? {};
+    // A hidden page is not drawn, and is told of nothing.
+    if (!used || !root || hidden) return then();
+    begins();
+    let reported = false;
+    const report = () => {
+      if (reported) return;
+      reported = true;
+      disconnect.call(own);
+      then();
+    };
+    const own = new Native(report);
+    observe.call(own, root as Element);
+    setTimeout(report, VIEW_REPORT_MS);
+  };
+}
+
+/**
  * The page's tracker, wired for a real browser: it re-checks after the next
  * frame and a task, so work started by event handlers or during rendering
  * is pending by the time it looks.
@@ -2022,15 +2106,16 @@ export function startIdle(
   const inFrame = top !== null && top !== undefined && top !== target;
   // A hidden page gets no frames: fall back to a task. Neither does a
   // hidden cross-origin frame, which cannot tell it is hidden, so a frame
-  // looks after the next frame or a short timer, whichever comes first
-  // (work started while rendering, such as an observer's, is seen when
-  // the frame renders). The timer is the page's own, not a tracked one.
+  // looks after the next frame or 50 ms, whichever comes first (work started
+  // while rendering, or by an observer after it, is seen if the frame
+  // renders by then). The timer is the page's own, not a tracked one.
   const setTimer = native?.setTimeout ?? target.setTimeout.bind(target);
   const frame = nextFrame(target as unknown as IdleWindow, raf, setTimer);
   let runsTasks = false;
-  const afterFrame = (cb: () => void) => {
+  const observed = viewReports(target as unknown as IdleWindow, setTimer, () => tracker.observes());
+  const afterFrame = (cb: () => void, begins: () => void) => {
     if (target.document.hidden) return task(cb);
-    if (!inFrame) return frame(() => task(cb));
+    if (!inFrame) return frame(() => observed(() => task(cb), begins));
     let done = false;
     const go = () => {
       if (done) return;
@@ -2038,10 +2123,10 @@ export function startIdle(
       runsTasks = true;
       task(cb);
     };
-    raf(go);
+    raf(() => observed(go, begins));
     setTimer(go, 50);
   };
-  const tracker = new IdleTracker(inFrame ? frameSender(top) : send, version, afterFrame);
+  const tracker: IdleTracker = new IdleTracker(inFrame ? frameSender(top) : send, version, afterFrame);
   const code = installIdle(target, tracker);
   const probe = probeGlobal(target);
   // The daemon tells the document that asked, a frame's too.

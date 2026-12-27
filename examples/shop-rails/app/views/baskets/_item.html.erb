@@ -1,0 +1,12 @@
+<div role="group" aria-labelledby="<%= dom_id(item, :name) %>" id="<%= dom_id(item) %>" class="basket-item">
+  <%= image_tag "products/#{item.product.slug}.svg", alt: "", width: 72, height: 72 %>
+  <h2 id="<%= dom_id(item, :name) %>"><%= link_to item.name, product_path(item.product) %></h2>
+  <p class="basket-item__price"><%= item.quantity %> × <%= pounds item.price_cents %></p>
+  <p class="basket-item__total"><%= pounds item.total_cents %></p>
+  <div class="basket-item__actions">
+    <%= button_to "One fewer", basket_item_path(item), method: :patch, params: { basket_item: { quantity: item.quantity - 1 } } %>
+    <%= button_to "One more", basket_item_path(item), method: :patch, params: { basket_item: { quantity: item.quantity + 1 } },
+          disabled: item.quantity == BasketItem::QUANTITIES.max %>
+    <%= button_to "Remove", basket_item_path(item), method: :delete %>
+  </div>
+</div>

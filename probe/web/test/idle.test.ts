@@ -4,7 +4,10 @@ import {
   IdleTracker,
   frameSender,
   WHEEL_SCROLL_FRAMES,
+  LATE_CHECKS,
   installIdle,
+  startIdle,
+  viewReports,
   MOVING_MS,
   nextFrame,
   AWAIT_FRAMES,
@@ -1954,4 +1957,158 @@ test("the clock probe's tasks are not the page's, whichever probe came first", a
   assert.ok(!p.sent.some((m) => m.type === "busy"));
   await p.deliver();
   assert.ok(ran);
+});
+
+test("a page that observes what is in view waits for the reports of a frame", () => {
+  const observers: Array<{ report: () => void; of: unknown[] }> = [];
+  class Observer {
+    #own: { report: () => void; of: unknown[] };
+    constructor(report: () => void) {
+      this.#own = { report, of: [] };
+      observers.push(this.#own);
+    }
+    observe(element: unknown) {
+      this.#own.of.push(element);
+    }
+    disconnect() {
+      this.#own.of = [];
+    }
+  }
+  const root = {};
+  const timers: Array<() => void> = [];
+  const win = { IntersectionObserver: Observer, document: { documentElement: root } };
+  const observed = viewReports(win as never, (cb) => timers.push(cb), () => told++);
+  let [told, begun] = [0, 0];
+  const see = (then: () => void) => observed(then, () => begun++);
+  const ran: string[] = [];
+
+  // Nothing is observed yet, so there is nothing to wait for.
+  see(() => ran.push("unused"));
+  assert.deepEqual([ran.splice(0), observers.length], [["unused"], 0]);
+
+  const link = {};
+  new Observer(() => {}).observe(link);
+  assert.deepEqual([observers[0]!.of, told], [[link], 1]);
+  see(() => ran.push("seen"));
+  assert.equal(ran.length, 0);
+  assert.deepEqual(observers[1]!.of, [root]);
+  observers[1]!.report();
+  assert.deepEqual([ran.splice(0), observers[1]!.of], [["seen"], []]);
+  timers.splice(0).forEach((cb) => cb());
+  assert.equal(ran.length, 0);
+
+  // One that is never told anything, and a page that is hidden.
+  see(() => ran.push("never"));
+  assert.equal(ran.length, 0);
+  timers.splice(0).forEach((cb) => cb());
+  assert.deepEqual([ran.splice(0), observers[2]!.of], [["never"], []]);
+  Object.assign(win.document, { hidden: true });
+  see(() => ran.push("hidden"));
+  assert.deepEqual([ran, observers.length], [["hidden"], 3]);
+  assert.equal(begun, 2);
+});
+
+test("a check asks what is in view in its own frame, not before", async (t) => {
+  const w = fakeWindow();
+  const asked: Array<() => void> = [];
+  class Observer {
+    #report: () => void;
+    constructor(report: () => void) {
+      this.#report = report;
+    }
+    observe() {
+      asked.push(this.#report);
+    }
+    disconnect() {}
+  }
+  const channels: MessageChannel[] = [];
+  const Native = globalThis.MessageChannel;
+  globalThis.MessageChannel = class extends Native {
+    constructor() {
+      super();
+      channels.push(this);
+    }
+  };
+  t.after(() => {
+    globalThis.MessageChannel = Native;
+    channels.forEach((c) => c.port1.close());
+  });
+  Object.assign(w.win, { IntersectionObserver: Observer });
+  Object.assign(w.win.document, { documentElement: {}, readyState: "complete" });
+  const sent: IdleMessage[] = [];
+  startIdle(w.win as never, (m) => sent.push(m), () => 1);
+  // The page's first link is there only after the check was asked for.
+  new Observer(() => {}).observe();
+  w.runFrames();
+  await tick();
+  assert.equal(asked.length, 2);
+  assert.notEqual(sent.at(-1)?.type, "idle");
+  asked[1]!();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(sent.at(-1)?.type, "idle");
+});
+
+test("what changes after the frame of a check has a frame of its own before idle", () => {
+  const checks: Array<{ look: () => void; begins: () => void }> = [];
+  const sent: IdleMessage[] = [];
+  const t = new IdleTracker(
+    (m) => sent.push(m),
+    () => 1,
+    (look, begins) => checks.push({ look, begins }),
+  );
+  const next = () => checks.shift()!;
+  t.input();
+  const pressed = t.begin("pointer pressed");
+  const check = next();
+  check.begins();
+  // Released, and clicked, between the frame and the look after it.
+  pressed();
+  check.look();
+  assert.equal(sent.length, 1);
+  // Before a frame is soon enough, and what is pending is said at once.
+  t.recheck();
+  const second = next();
+  second.begins();
+  second.look();
+  assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+  t.recheck();
+  const third = next();
+  third.begins();
+  t.begin("fetch");
+  third.look();
+  assert.deepEqual(sent.at(-1), { type: "busy", reasons: ["fetch"] });
+  assert.equal(checks.length, 0);
+});
+
+test("a page that observes again at each report is idle all the same", () => {
+  const checks: Array<() => void> = [];
+  const sent: IdleMessage[] = [];
+  const t: IdleTracker = new IdleTracker(
+    (m) => sent.push(m),
+    () => 1,
+    (look, begins) => checks.push(() => (begins(), t.observes(), look())),
+  );
+  t.input();
+  for (let i = 0; i < LATE_CHECKS; i++) checks.shift()!();
+  assert.equal(sent.length, 1);
+  checks.shift()!();
+  assert.deepEqual([sent.at(-1), checks.length], [{ type: "idle", version: 1 }, 0]);
+});
+
+test("a check whose frame begins nothing waits for no other", () => {
+  const checks: Array<() => void> = [];
+  const sent: IdleMessage[] = [];
+  const t = new IdleTracker((m) => sent.push(m), () => 1, (look) => checks.push(look));
+  t.input();
+  const render = t.begin("render");
+  render();
+  checks.shift()!();
+  assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+  // The first thing the page ever observes, after the frame.
+  t.input();
+  t.observes();
+  checks.shift()!();
+  assert.equal(sent.at(-1)!.type, "busy");
+  checks.shift()!();
+  assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
 });
