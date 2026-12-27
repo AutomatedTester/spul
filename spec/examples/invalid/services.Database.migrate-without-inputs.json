@@ -1,0 +1,9 @@
+{
+  "engine": "postgres",
+  "migrate": {
+    "command": [
+      "bin/rails",
+      "db:prepare"
+    ]
+  }
+}

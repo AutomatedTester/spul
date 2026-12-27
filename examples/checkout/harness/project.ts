@@ -22,7 +22,7 @@ const WRITTEN = new Set(["node_modules", "dist", "target", ".venv", "__pycache__
  * a project's own build writes to it. */
 const BUILT = ["probe/node/dist", "probe/python/.venv", "examples/checkout/pricing/.venv"];
 /** The tables of spul.toml that are about the parts left out. */
-const LEFT_OUT = /^\[(build\.targets\."(cargo:|component:|npm:(?!@spul\/checkout"))|components\.|world\.snapshots\.chose-checkout-fail\])/;
+const LEFT_OUT = /^\[(build\.targets\."(?!npm:@spul\/checkout")|components\.|(services|slices|databases)\.(?!(cart|pricing|checkout)[.\]])|world\.snapshots\.chose-checkout-fail\])/;
 
 const CHECKOUT = "examples/checkout/package.json";
 const SUITE_SCRIPT = 'node --test --test-timeout=300000 --test-force-exit "suite/**/*.e2e.ts"';
@@ -257,7 +257,7 @@ export function link(from: string, to: string): void {
 
 /** This repository's spul.toml, less its comments and what is about the
  * parts left out. */
-function config(text: string): string {
+export function config(text: string): string {
   const tables = text.replace(/^#.*\n/gm, "").split(/^(?=\[)/m);
   let skipping = false;
   const kept = tables.filter((table) => {

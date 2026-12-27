@@ -9,7 +9,7 @@ polls = [{ method = "GET", url = "http://127.0.0.1:*/timelines/*/events.json?fro
 seed = 1234
 snapshot = "two-runs-one-failed"
 tapes = { dir = "tapes", requests = "fail", varies = ["sent_at", "card.nonce"] }
-clock = { mode = "virtual", start = "2026-01-01T09:00:00Z" }
+clock = { mode = "virtual", start = "2026-01-01T09:00:00Z", soon_ms = 100 }
 
 [world.device]
 locale = "en-GB"

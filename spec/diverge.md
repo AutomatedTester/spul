@@ -44,6 +44,10 @@ after leaving out the fields that differ between any two runs:
   page its first `app.open` loaded), without userinfo and in lowercase, reads as `{app}`,
   as tapes store it, so runs that serve the app on different ports
   compare. Only a whole origin is replaced.
+- on the clock stream, how many timers an `advance` event says `fired`:
+  frameworks set timers for themselves, and whether one is set before the
+  clock moves or just after is the machine's doing. What a timer did is
+  among the other events.
 - on the clock stream, a `start` event's `wall` when its `mode` is `real`:
   a real clock starts at whatever the time was. A virtual clock's start is
   pinned, so it is compared in full.
@@ -58,6 +62,14 @@ in one matches its own event in the other. The group comes first, then the
 block's other events in `seq` order. A real clock gives no two events the
 same `t` on purpose, so there every event stands alone.
 
+A query, a job or a request that a service makes by itself, with no `cause`
+and no `trace_id`, can fall
+anywhere among the events with the same `t`: a queue that looks for lost
+jobs, or a query made while the service starts. So on a virtual clock such
+an event ends no block. All those with one `t` are a group of their own,
+compared after everything else with that `t`: what the test saw is reported
+first.
+
 Tree events compare by the tree they leave, not by how the probe split
 changes into diffs, which follows real frame timing. Where the tree is
 known after a tree event (after a full snapshot, or a diff whose first op
@@ -66,7 +78,8 @@ whole tree without node ids, and its versions do not count. A tree event
 followed at once by another tree event with the same `cause` (no `cause`
 counts as the same), both leaving a known tree, is not compared: the
 later one carries the tree they reach together. In a block, service events
-between them do not count, since their place is not the app's. Any other
+between them do not count, and nor does what a service did by itself, since
+their place is not the app's. Any other
 event between them keeps both, so a state the app shows and takes back still counts.
 Where the tree is not known (no root yet, an op that does not apply), a
 diff compares by its `ops` alone. A body stored as a blob, such as the
@@ -134,7 +147,12 @@ from the nearest cause to the deepest, so a changed total on screen reads
 as the pricing service's response that changed and then the query behind
 it that returned another row. It holds at most 32; past that, the ones in
 the middle are left out. Each `Cause` names an event that exists in at
-least one run. An event with no trace has no `causes`.
+least one run. An event with no trace has no `causes`. A query's report
+says which request its service was answering, unless `first` or one of the
+causes is a request for the same method and path, or its answer. All that
+one action asks of a service has the same trace and span, so the report
+names the one request of the trace that the service was answering then, and
+none when there were several.
 
 ## The reply
 
@@ -145,7 +163,8 @@ not all fit, it keeps the deepest and says how
 many it left out, those past 32 included. A body stored as a blob
 (`request_body`, `response_body`, a query's `result`) that is JSON in both
 runs is read, so the line names the first place the two bodies differ and
-not their hashes. `frames` gives
+not their hashes. Of two long texts that begin the same, the line shows the
+part around the place where they differ. `frames` gives
 the frame events just before and after the difference in each run, by run,
 seq and blob hash. `same_inputs` is true only when both runs have a
 `dep_hash` and it is the same; when it is true and the outcomes differ, the
