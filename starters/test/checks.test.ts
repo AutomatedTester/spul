@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Reply, checkBuild, checkRebuild, checkTests, unseenTests } from "../src/checks.ts";
+import { made } from "../src/made.ts";
 import { starters } from "../src/starters.ts";
 
 const reply = (outcome: string, ...items: [string, string][]): Reply => ({ outcome, items: items.map(([name, outcome]) => ({ name, outcome })) });
@@ -45,6 +46,18 @@ test("tests that Spul would not see are found too", () => {
   assert.match(unseenTests(["app/tests/test_main.py"], {})!, /test_main/);
   assert.match(unseenTests(["test/models/user_test.rb"], {})!, /user_test/);
   assert.match(unseenTests(none, { "test:unit": "vitest" })!, /test:unit/);
+});
+
+test("a project whose making fails is made again from nothing, three times at most", () => {
+  const tries: number[] = [];
+  const failsUntil = (last: number) => (n: number) => {
+    tries.push(n);
+    if (n < last) throw new Error(`try ${n}`);
+    return `made in ${n}`;
+  };
+  assert.equal(made(failsUntil(2)), "made in 2");
+  assert.throws(() => made(failsUntil(9)), /try 3/);
+  assert.deepEqual(tries, [1, 2, 1, 2, 3]);
 });
 
 test("every starter has a fixed version", () => {
