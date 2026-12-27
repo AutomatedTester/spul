@@ -9,6 +9,10 @@
 # what the others test (`!cargo:`), so a target added later is tested there,
 # and the parts leave nothing out between them. The Rust parts do the same
 # with a rest of their own, and shops.yml finds the shops to test by itself.
+#
+# A pull request that changes only files in spec/ needs next to none of this:
+# its schemas and examples get one job, and its prose, which nothing reads,
+# gets none. A push to trunk still runs everything.
 name: CI
 
 on:
@@ -35,6 +39,10 @@ env:
 jobs:
   spul:
     name: Spul builds and tests Spul (${{ matrix.part }}, ${{ matrix.browser }})
+    needs: changes
+    # Not knowing what a pull request touches is a reason to test it all. A
+    # push to trunk skips `changes`, so it tests it all too.
+    if: ${{ !cancelled() && needs.changes.outputs.spec_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -121,6 +129,40 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # All that a pull request with nothing but spec/ in it runs: the tests that
+  # read the schemas and examples. It leaves out the crates whose tests take
+  # longest, which read neither, and the suites that drive a whole app. The
+  # daemon checks requests against the schemas, so those can still notice a
+  # change; they run once it is on trunk. A new crate is tested here unless it
+  # is left out by name.
+  spec:
+    name: The spec's schemas and examples
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.spec_only == 'true' && needs.changes.outputs.schemas == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          browser: chrome
+      - uses: ./.github/actions/setup-ruby-probe
+      - name: Spul tests what reads the spec
+        run: ./target/release/spul ci --filter "$FILTER"
+        env:
+          FILTER: "cargo:,!cargo:spul-engine,!cargo:spul-act,!cargo:spul-browser,!cargo:spul-build,!cargo:spul-gaps,!cargo:spul-bench,npm:@spul/client,npm:@spul/liveview,npm:@spul/probe-conformance"
+      # The rest of the e2e suite drives the live view in a browser.
+      - name: The e2e suite's simulated daemon answers as the schemas say
+        run: node --test e2e/test/sim.test.ts
+      - name: Keep what each command printed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-logs-spec
+          path: target/spul/logs
+          retention-days: 7
+          if-no-files-found: ignore
+
   # Whether a pull request makes Spul slower: it is measured against its base
   # on the same machine, by the budgets in budgets.toml (spec/performance.md).
   # A count blocks once it has a limit. Times are only reported while their budgets say
@@ -129,7 +171,7 @@ jobs:
     name: Spul keeps to its speed budgets (${{ matrix.part }})
     needs: changes
     # Not knowing what a pull request touches is a reason to measure it.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.speed != 'false' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.speed != 'false' && needs.changes.outputs.spec_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -178,8 +220,8 @@ jobs:
           if-no-files-found: ignore
 
   # What a pull request touches, so the jobs that need this run only for one
-  # that could change what they prove. Pushes to trunk skip this and run the
-  # macOS one.
+  # that could change what they prove. Pushes to trunk skip this and run
+  # everything but the speed job and the replays.
   changes:
     name: What the pull request touches
     if: github.event_name == 'pull_request'
@@ -189,10 +231,34 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      spec_only: ${{ steps.spec.outputs.only }}
+      schemas: ${{ steps.spec.outputs.schemas }}
       act: ${{ steps.act.outputs.touched }}
       skills: ${{ steps.skills.outputs.touched }}
       speed: ${{ steps.speed.outputs.touched }}
     steps:
+      # A file that moved counts by its old name too. No test and no build
+      # reads the Markdown in spec/.
+      - name: Does it touch only the spec?
+        id: spec
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
+          if grep -qv '^spec/' <<< "$files"; then
+            echo "only=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "only=true" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qvE '^spec/.*\.md$' <<< "$files"; then
+            echo "schemas=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "schemas=false" >> "$GITHUB_OUTPUT"
+          fi
+
       # spul-act, the workspace crates it builds on (cargo tree -p
       # spul-act), the web probe its tests load, the contracts
       # spul-protocol compiles in, the spul CLI and build driver that run
@@ -270,7 +336,7 @@ jobs:
   macos-act:
     name: Spul tests spul-act on macOS (Command+A typing)
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.act == 'true') }}
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.changes.outputs.act == 'true') && needs.changes.outputs.spec_only != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -317,10 +383,14 @@ jobs:
 
   shops:
     name: Shops
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.spec_only != 'true' }}
     uses: ./.github/workflows/shops.yml
 
   windows:
     name: Spul on Windows
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.spec_only != 'true' }}
     uses: ./.github/workflows/windows.yml
     with:
       browser: chrome

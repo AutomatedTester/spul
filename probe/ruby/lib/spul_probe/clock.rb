@@ -22,7 +22,8 @@ module SpulProbe
     # How long a woken thread may keep running before that is an error.
     RUNNING_S = 10.0
 
-    # Something to do once the clock gets there. It waits among the sleepers.
+    # Something to do once the clock gets there. It waits among the sleepers,
+    # but is no timer of the service's: whoever set it tells the daemon.
     Alarm = Struct.new(:due, :order, :ring) do
       def thread = nil
     end
@@ -75,13 +76,13 @@ module SpulProbe
 
     # When the earliest sleeper is due, or nil.
     def next_due
-      @lock.synchronize { earliest&.due }
+      @lock.synchronize { earliest(timers)&.due }
     end
 
     # ProbeClockState.
     def state(fired = 0)
       @lock.synchronize do
-        { now_ms: now, fired:, pending: @sleepers.size, next_due_ms: earliest&.due }
+        { now_ms: now, fired:, pending: timers.size, next_due_ms: earliest(timers)&.due }
       end
     end
 
@@ -122,10 +123,13 @@ module SpulProbe
     end
 
     # Runs the block when the clock gets to `due`, on the thread that moves
-    # it. Released, the clock runs it no more.
+    # it. Released, the clock runs it no more. Returns what `forget` takes.
     def at(due, &ring)
-      @lock.synchronize { @sleepers << Alarm.new(due, @order += 1, ring) }
-      @changed.call
+      @lock.synchronize { Alarm.new(due, @order += 1, ring).tap { |alarm| @sleepers << alarm } }
+    end
+
+    def forget(alarm)
+      @lock.synchronize { @sleepers.delete_if { |sleeper| sleeper.equal?(alarm) } }
     end
 
     # Moves the clock to `to`, waking every sleeper due by then.
@@ -135,10 +139,10 @@ module SpulProbe
       fired = 0
       @lock.synchronize { check(to) }
       while (sleeper = @lock.synchronize { wake_next(to) })
-        fired += 1
         if sleeper.is_a?(Alarm)
           sleeper.ring.call
         else
+          fired += 1
           @changed.call
           @lock.synchronize { let_run(sleeper) }
         end
@@ -183,7 +187,9 @@ module SpulProbe
 
     private
 
-    def earliest = @sleepers.min_by { |sleeper| [sleeper.due, sleeper.order] }
+    def timers = @sleepers.reject { |sleeper| sleeper.is_a?(Alarm) }
+
+    def earliest(sleepers) = sleepers.min_by { |sleeper| [sleeper.due, sleeper.order] }
 
     def begin_sleep(sleeper)
       @sleepers << sleeper
@@ -202,7 +208,7 @@ module SpulProbe
     def wake_next(to)
       return if released?
 
-      sleeper = earliest
+      sleeper = earliest(@sleepers)
       return unless sleeper && sleeper.due <= to
 
       @sleepers.delete(sleeper)
