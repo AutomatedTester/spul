@@ -6,6 +6,7 @@
   "faults": [
     { "kind": "latency", "match": { "url": "http://pricing/*", "from": "cart" }, "ms": 1500 },
     { "kind": "drop", "match": { "method": "POST", "url": "http://emails/*" }, "times": 1 },
+    { "kind": "answer", "match": { "method": "PUT", "url": "http://cart/*", "from": "browser" }, "status": 503, "headers": { "retry-after": "1" }, "json": { "error": "unavailable" }, "times": 1 },
     { "kind": "reorder", "match": { "url": "http://pricing/quote*" }, "window": 3 },
     { "kind": "partition", "between": ["cart", "pricing"] }
   ],

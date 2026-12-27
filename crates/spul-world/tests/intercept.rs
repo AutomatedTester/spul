@@ -1232,6 +1232,54 @@ async fn a_dropped_interceptor_stops_gating() {
 }
 
 #[tokio::test]
+async fn an_image_the_page_has_already_is_not_asked_of_the_gate() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let logo = FixtureResponse {
+        headers: Some(BTreeMap::from([(
+            "content-type".into(),
+            "image/svg+xml".into(),
+        )])),
+        body: Some("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>".into()),
+        ..Default::default()
+    };
+    let world = World {
+        fixtures: Some(BTreeMap::from([
+            (
+                "page".into(),
+                fixture("http://app.test/", html("<img src=/logo.svg alt=logo>")),
+            ),
+            ("logo".into(), fixture("http://app.test/logo.svg", logo)),
+        ])),
+        ..Default::default()
+    };
+    let gate = within(Interceptor::start(
+        browser.clone(),
+        options(world, Mode::Replay, None),
+    ))
+    .await
+    .unwrap();
+    within(browser.navigate("http://app.test/")).await.unwrap();
+    // Firefox reports the second as a request, which nothing holds.
+    for n in 0..2 {
+        let show = format!(
+            "new Promise((done) => {{\
+                   const i = document.images[{n}] ?? document.body.appendChild(new Image());\
+                   i.onload = () => done('shown'); i.onerror = () => done('broken');\
+                   if (!i.src) i.src = '/logo.svg'; else if (i.complete) done('shown');\
+                 }})"
+        );
+        assert_eq!(eval(&browser, &show).await["value"], "shown");
+    }
+    let report = within(gate.stop()).await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+    let asked = app(&report.handled);
+    let logos = asked.iter().filter(|h| h.url.ends_with("logo.svg"));
+    assert_eq!(logos.count(), 1, "{asked:?}");
+}
+
+#[tokio::test]
 async fn a_favicon_the_page_asks_for_is_the_apps() {
     let Some(browser) = launch().await else {
         return;

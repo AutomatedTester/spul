@@ -134,6 +134,8 @@ pub struct FakeClock {
     pub now_ms: f64,
     /// When each pending timer is due.
     pub due: Vec<f64>,
+    /// Those of them that are soon.
+    pub soon: Vec<f64>,
     /// Work the timers start, pending before the page goes idle.
     pub after_advance: Option<Vec<String>>,
     /// Sent before the mark, as a page may between two calls.
@@ -157,6 +159,18 @@ impl FakeClock {
 }
 
 impl PageState {
+    /// The idle the probe reports now.
+    fn idle(&self) -> ProbeMessage {
+        let soon = self.clock.iter().flat_map(|c| {
+            let waiting = c.soon.iter().filter(|due| **due > c.now_ms);
+            waiting.copied()
+        });
+        ProbeMessage::Idle {
+            version: self.version,
+            soon_due_ms: soon.reduce(f64::min),
+        }
+    }
+
     /// Replaces the tree and bumps the version, as a re-render would.
     pub fn rerender(&mut self, root: Node) {
         self.root = root;
@@ -265,7 +279,6 @@ fn clock_call(s: &mut PageState, command: &Value) -> Option<ToolResult<Value>> {
     if !kind.starts_with("clock.") {
         return None;
     }
-    let version = s.version;
     let stuck = s.stuck.clone();
     let Some(clock) = s.clock.as_mut() else {
         return Some(Err(ToolError::Internal(
@@ -307,10 +320,10 @@ fn clock_call(s: &mut PageState, command: &Value) -> Option<ToolResult<Value>> {
             reasons,
             soon_due_ms: None,
         }),
-        None => s.messages.push_back(ProbeMessage::Idle {
-            version,
-            soon_due_ms: None,
-        }),
+        None => {
+            let idle = s.idle();
+            s.messages.push_back(idle);
+        }
     }
     Some(Ok(reply))
 }
@@ -381,11 +394,8 @@ impl BrowserSession for FakePage {
                 soon_due_ms: None,
             }),
             None => {
-                let version = s.version;
-                s.messages.push_back(ProbeMessage::Idle {
-                    version,
-                    soon_due_ms: None,
-                });
+                let idle = s.idle();
+                s.messages.push_back(idle);
             }
         }
         Ok(Value::Null)
@@ -450,11 +460,8 @@ impl BrowserSession for FakePage {
                     soon_due_ms: None,
                 }),
                 _ => {
-                    let version = s.version;
-                    s.messages.push_back(ProbeMessage::Idle {
-                        version,
-                        soon_due_ms: None,
-                    });
+                    let idle = s.idle();
+                    s.messages.push_back(idle);
                 }
             }
         }
