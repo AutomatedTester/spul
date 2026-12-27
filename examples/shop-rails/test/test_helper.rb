@@ -2,6 +2,7 @@ ENV["RAILS_ENV"] ||= "test"
 require_relative "../config/environment"
 require "rails/test_help"
 require_relative "test_helpers/checkout_test_helper"
+require_relative "test_helpers/exceptions_test_helper"
 
 module ActiveSupport
   class TestCase
@@ -12,5 +13,6 @@ module ActiveSupport
     fixtures :all
 
     include CheckoutTestHelper
+    include ExceptionsTestHelper
   end
 end
