@@ -757,14 +757,35 @@ impl Drop for Profile {
     }
 }
 
+/// How long the tab a browser starts with may take to have an id.
+const FIRST_TAB: Duration = Duration::from_secs(30);
+/// How often it is asked for.
+const FIRST_TAB_EVERY: Duration = Duration::from_millis(20);
+
 /// The id of the tab a browser that just started has open.
-async fn first_tab(bidi: &BidiClient, browser: BrowserKind) -> ToolResult<String> {
-    let tree = bidi
-        .command("browsingContext.getTree", json!({"maxDepth": 0}))
-        .await?;
-    let id = tree["contexts"][0]["context"].as_str();
-    id.map(str::to_owned)
-        .ok_or_else(|| internal(format!("{browser} reported no browsing context: {tree}")))
+///
+/// Firefox can list that tab before it can name it, with a `context` of null,
+/// which the standard does not allow. Seen on Windows with Firefox 162.0 and
+/// 162.0.2, for up to 13 seconds on a busy machine. So a tab without an id
+/// is asked for again, up to `limit`.
+async fn first_tab(bidi: &BidiClient, browser: BrowserKind, limit: Duration) -> ToolResult<String> {
+    let began = tokio::time::Instant::now();
+    loop {
+        let tree = bidi
+            .command("browsingContext.getTree", json!({"maxDepth": 0}))
+            .await?;
+        let tab = &tree["contexts"][0];
+        if let Some(id) = tab["context"].as_str() {
+            return Ok(id.to_owned());
+        }
+        let unnamed = tab.is_object() && tab["context"].is_null();
+        if !unnamed || began.elapsed() >= limit {
+            return Err(internal(format!(
+                "{browser} reported no browsing context: {tree}"
+            )));
+        }
+        tokio::time::sleep(FIRST_TAB_EVERY).await;
+    }
 }
 
 impl Browser {
@@ -792,7 +813,7 @@ impl Browser {
         // From here on, a failure or a cancelled launch stops the browser.
         let pid = session_pid(&session);
         let browser = BrowserGuard::for_session_on(&server, &session);
-        let context = first_tab(&bidi, options.browser).await?;
+        let context = first_tab(&bidi, options.browser, FIRST_TAB).await?;
         let navigations = Navigations::of_context(&bidi, options.browser, &context);
         bidi.command(
             "session.subscribe",
@@ -2036,8 +2057,20 @@ mod tests {
     #[tokio::test]
     async fn a_first_tab_that_has_no_id_yet_is_waited_for() {
         let bidi = with_first_tab(&[None, None, Some("tab")]).await;
-        let tab = first_tab(&bidi, BrowserKind::Firefox).await.unwrap();
-        assert_eq!(tab, "tab");
+        let tab = first_tab(&bidi, BrowserKind::Firefox, FIRST_TAB).await;
+        assert_eq!(tab.unwrap(), "tab");
+    }
+
+    #[tokio::test]
+    async fn a_first_tab_that_never_has_an_id_is_a_tool_error() {
+        let bidi = with_first_tab(&[None]).await;
+        let limit = Duration::from_millis(50);
+        let error = first_tab(&bidi, BrowserKind::Firefox, limit).await;
+        let error = error.unwrap_err().to_string();
+        assert!(
+            error.contains("firefox reported no browsing context"),
+            "{error}"
+        );
     }
 
     /// A browser's helper processes can outlive it and keep writing into
