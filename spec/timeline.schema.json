@@ -236,7 +236,7 @@
       ]
     },
     "ServiceBody": {
-      "description": "One thing a service did, on the service stream, as its probe records it. request: the service received a request (phase received) or answered it (phase answered, with its status). query: it ran a database query; statement is the query's text with each literal value replaced by $1, $2 and so on, and rows counts the rows it returned or changed. job: a job on a queue was queued, started, finished or failed. A call from one service to another is on the network stream, where the world sees it.",
+      "description": "One thing a service did, on the service stream, as its probe records it. request: the service received a request (phase received) or answered it (phase answered, with its status). query: it ran a database query; statement is the query's text with each literal value replaced by $1, $2 and so on, and rows counts the rows it returned or changed. A command to a Redis database is a query too: database is its name in [databases], statement the command and its keys, and rows how many values it answered with. job: a job on a queue was queued, started, finished or failed. A call from one service to another is on the network stream, where the world sees it.",
       "oneOf": [
         {
           "type": "object",
