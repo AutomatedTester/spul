@@ -17,7 +17,7 @@
 //   with nothing but timers left does not exit before the daemon moves the
 //   clock.
 
-import { AsyncResource } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 
 /** The reply to `clock.advance` and `clock.now` (`ProbeClockState`). */
 export interface ClockState {
@@ -167,6 +167,10 @@ export class VirtualClock {
   #now: number;
   /** Once released: the runtime's `Date.now()` when it was. */
   #releasedAt: number | undefined;
+  /** While it moves: where to. */
+  #to: number | undefined;
+  /** Whether what runs was started by a timeout that a library set in the background. */
+  #polling = new AsyncLocalStorage<true>();
   #natives: Natives;
   #hooks: ClockHooks;
   #pending: Timer[] = [];
@@ -201,7 +205,19 @@ export class VirtualClock {
   setTimeout = (callback: unknown, ms?: unknown, ...args: unknown[]): VirtualTimer | NodeJS.Timeout => {
     const setBy = whose();
     if (setBy === "runtime") return this.#natives.setTimeout(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout;
-    return this.#add("setTimeout", callback, clampDelay(ms, 0), args, setBy === "background");
+    const delay = clampDelay(ms, 0);
+    if (setBy !== "background" || typeof callback !== "function") return this.#add("setTimeout", callback, delay, args);
+    // One of its timeouts set this one: the library does something again and
+    // again, and nobody counts how often. As the clock moves far, that is
+    // done at the first and the last of its times (as #skip has it for an
+    // interval), or hours are thousands of questions to a database.
+    const again = delay > 0 && this.#to !== undefined && this.#polling.getStore();
+    const times = again ? Math.max(1, Math.floor((this.#to! - this.now) / delay)) : 1;
+    const polling = this.#polling;
+    const run = function (this: unknown, ...its: unknown[]) {
+      return polling.run(true, () => callback.apply(this, its));
+    };
+    return this.#add("setTimeout", run, delay, args, true, this.now + times * delay);
   };
 
   setInterval = (callback: unknown, ms?: unknown, ...args: unknown[]): VirtualTimer | NodeJS.Timeout => {
@@ -254,33 +270,28 @@ export class VirtualClock {
     if (!Number.isFinite(to)) throw new Error(`clock.advance needs a finite to_ms, not ${to}`);
     if (to < this.#now) throw new Error(`clock.advance to ${to} is before the clock's position, ${this.#now}`);
     let fired = 0;
-    let n = 0, worst = 0, runs = 0, at = performance.timeOrigin + this.#natives.Date.now() - performance.timeOrigin;
-    const began = at, cpu = process.cpuUsage(), names: Record<string, number> = {};
-    for (;;) {
-      const timer = this.#pending[0];
-      if (!timer || timer.due > to) break;
-      // It stops keeping the process alive only after it has run, so an
-      // interval that sets itself again does not let go in between.
-      const held = timer.ref;
-      this.#remove(timer, false);
-      if (timer.due > this.#now) this.#now = timer.due;
-      if (!timer.quiet) fired++;
-      if (timer.quiet) this.#skip(timer, to);
-      n++;
-      const r0 = this.#natives.Date.now();
-      names[`${timer.kind}${timer.delay}`] = (names[`${timer.kind}${timer.delay}`] ?? 0) + 1;
-      this.#run(timer);
-      runs += this.#natives.Date.now() - r0;
-      if (held) this.#countRef(-1);
-      this.#hooks.changed();
-      // Let the event loop turn, so what the callback started (promises,
-      // due-now timers, I/O already waiting) runs at this time too.
-      await new Promise<void>((resolve) => this.#natives.setImmediate(resolve));
-      const t = this.#natives.Date.now();
-      worst = Math.max(worst, t - at);
-      at = t;
+    this.#to = to;
+    try {
+      for (;;) {
+        const timer = this.#pending[0];
+        if (!timer || timer.due > to) break;
+        // It stops keeping the process alive only after it has run, so an
+        // interval that sets itself again does not let go in between.
+        const held = timer.ref;
+        this.#remove(timer, false);
+        if (timer.due > this.#now) this.#now = timer.due;
+        if (!timer.quiet) fired++;
+        if (timer.quiet) this.#skip(timer, to);
+        this.#run(timer);
+        if (held) this.#countRef(-1);
+        this.#hooks.changed();
+        // Let the event loop turn, so what the callback started (promises,
+        // due-now timers, I/O already waiting) runs at this time too.
+        await new Promise<void>((resolve) => this.#natives.setImmediate(resolve));
+      }
+    } finally {
+      this.#to = undefined;
     }
-    if (to > this.#now + 1000 || n) { const c = process.cpuUsage(cpu); process.stdout.write(`ADV n=${n} took=${this.#natives.Date.now() - began} worst=${worst} runs=${runs} user=${c.user / 1000} sys=${c.system / 1000} ${JSON.stringify(names)}\n`); }
     this.#now = to;
     this.#hooks.changed();
     return this.state(fired);
@@ -329,7 +340,7 @@ export class VirtualClock {
     return undefined;
   }
 
-  #add(kind: Kind, callback: unknown, delay: number, args: unknown[], quiet = false): VirtualTimer {
+  #add(kind: Kind, callback: unknown, delay: number, args: unknown[], quiet = false, due = this.now + delay): VirtualTimer {
     if (typeof callback !== "function") {
       throw new TypeError(`The "callback" argument must be of type function. Received ${typeof callback}`);
     }
@@ -347,7 +358,7 @@ export class VirtualClock {
     } as Timer;
     timer.handle = new VirtualTimer(this, timer);
     this.#byId.set(timer.id, timer);
-    this.#schedule(timer, this.now + delay);
+    this.#schedule(timer, due);
     return timer.handle;
   }
 
