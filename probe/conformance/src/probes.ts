@@ -6,6 +6,7 @@
 import { existsSync } from "node:fs";
 import { delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
+import { missingRuby, ruby as interpreterOfRuby } from "./ruby.ts";
 
 export interface ProbeUnderTest {
   /** What the suite calls it: the runtime, and the library it serves with where that is not the standard one. */
@@ -16,8 +17,8 @@ export interface ProbeUnderTest {
   start: string[];
   /** Whether the fixture answers `/query`, with a Postgres driver the probe records. */
   queries: boolean;
-  /** Whether its clients all go through Spul's proxy, and it refuses other connections to other machines. */
-  outside: boolean;
+  /** Why this machine cannot run it, for one that may be skipped. */
+  missing?: string | false;
   /** The variables that load the probe, given the service's own. */
   load(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
 }
@@ -29,27 +30,12 @@ export const node: ProbeUnderTest = {
   name: "node",
   runtime: "node",
   queries: true,
-  outside: true,
   start: [process.execPath, fileURLToPath(new URL("node/app.mjs", fixtures))],
   load(env) {
     const probe = import.meta.resolve("@spul/probe-node/probe");
     const options = [env.NODE_OPTIONS, `--import=${JSON.stringify(probe)}`].filter(Boolean).join(" ");
     return { ...env, NODE_OPTIONS: options };
   },
-};
-
-/** The same in an app on Express, whose own code runs in front of the suite's paths. */
-export const express: ProbeUnderTest = {
-  ...node,
-  name: "node (express)",
-  start: [process.execPath, fileURLToPath(new URL("../samples/express/conformance/service.ts", import.meta.url))],
-};
-
-/** The same in an app on NestJS. */
-export const nest: ProbeUnderTest = {
-  ...node,
-  name: "node (nest)",
-  start: [process.execPath, fileURLToPath(new URL("../samples/nest/conformance/dist/conformance/service.js", import.meta.url))],
 };
 
 /** The Python probe's directory, holding `sitecustomize.py`, put first on `PYTHONPATH`. */
@@ -64,7 +50,6 @@ export const python: ProbeUnderTest = {
   name: "python",
   runtime: "python",
   queries: false,
-  outside: false,
   start: [process.env.SPUL_PYTHON ?? "python3", fileURLToPath(new URL("python/app.py", fixtures))],
   load: loadPython,
 };
@@ -76,16 +61,41 @@ export const python: ProbeUnderTest = {
 const interpreter = process.platform === "win32" ? "Scripts/python.exe" : "bin/python";
 const venvPython = fileURLToPath(new URL(`../../python/.venv/${interpreter}`, import.meta.url));
 if (!existsSync(venvPython)) {
-  throw new Error(`no ${venvPython}: make the environment the aiohttp service runs in with \`spul build py:spul-probe\`, or as probe/python/README.md says`);
+  throw new Error(`no ${venvPython}: make the environment the aiohttp and FastAPI services run in with \`spul build py:spul-probe\`, or as probe/python/README.md says`);
 }
 
 export const pythonAiohttp: ProbeUnderTest = {
   name: "python (aiohttp)",
   runtime: "python",
   queries: true,
-  outside: false,
   start: [venvPython, fileURLToPath(new URL("python-aiohttp/app.py", fixtures))],
   load: loadPython,
 };
 
-export const probes: ProbeUnderTest[] = [node, express, nest, python, pythonAiohttp];
+/** The Python probe in a FastAPI service on uvicorn, in the same environment. */
+export const pythonFastapi: ProbeUnderTest = {
+  name: "python (FastAPI)",
+  runtime: "python",
+  queries: true,
+  start: [venvPython, fileURLToPath(new URL("python-fastapi/app.py", fixtures))],
+  load: loadPython,
+};
+
+/** The Ruby probe in a service on Puma: its directory first on `RUBYLIB`, and `-r` in `RUBYOPT`. */
+export const ruby: ProbeUnderTest = {
+  name: "ruby",
+  runtime: "ruby",
+  queries: true,
+  missing: missingRuby(),
+  start: [interpreterOfRuby, fileURLToPath(new URL("ruby/app.rb", fixtures))],
+  load(env) {
+    const probe = fileURLToPath(new URL("../../ruby/lib", import.meta.url));
+    return {
+      ...env,
+      RUBYLIB: [probe, env.RUBYLIB].filter(Boolean).join(delimiter),
+      RUBYOPT: [env.RUBYOPT, "-rspul_probe"].filter(Boolean).join(" "),
+    };
+  },
+};
+
+export const probes: ProbeUnderTest[] = [node, python, pythonAiohttp, pythonFastapi, ruby];

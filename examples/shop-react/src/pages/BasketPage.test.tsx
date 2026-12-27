@@ -1,5 +1,5 @@
 import { screen, within } from '@testing-library/react'
-import { http, HttpResponse } from 'msw'
+import { delay, http, HttpResponse } from 'msw'
 import { beforeEach, expect, test } from 'vitest'
 import { openShop } from '../test/openShop'
 import { server, shop } from '../test/server'
@@ -86,6 +86,52 @@ test('a code that the basket no longer reaches says why it takes nothing off', a
   expect(await screen.findByText('BULK needs a subtotal of £50.00 or more.')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Remove BULK' })).toBeVisible()
   expect(screen.queryByText('BULK applied.')).toBeNull()
+})
+
+test('a new quantity is shown before the shop has answered', async () => {
+  server.use(
+    http.put('/api/carts/:id/items/:sku', async () => {
+      await delay('infinite')
+    }),
+  )
+  const { user } = openShop('/basket')
+  await user.click(within(await line('Enamel mug')).getByRole('button', { name: 'One more' }))
+  const mug = within(await line('Enamel mug'))
+  expect(await mug.findByText('3 × £12.00')).toBeVisible()
+  expect(mug.getByText('£36.00')).toBeVisible()
+  expect(within(await line('House blend beans, 250 g')).getByText('1 × £8.50')).toBeVisible()
+})
+
+test('a change that is refused is undone, and says so', async () => {
+  let refuse = () => {}
+  server.use(
+    http.put('/api/carts/:id/items/:sku', async () => {
+      await new Promise<void>((resolve) => (refuse = resolve))
+      return HttpResponse.json({ error: 'pricing_unavailable' }, { status: 502 })
+    }),
+  )
+  const { user } = openShop('/basket')
+  await user.click(within(await line('Enamel mug')).getByRole('button', { name: 'One fewer' }))
+  expect(await screen.findByText('1 × £12.00')).toBeVisible()
+  expect(screen.queryByRole('alert')).toBeNull()
+  refuse()
+  expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong. Try again in a moment.')
+  expect(within(await line('Enamel mug')).getByText('2 × £12.00')).toBeVisible()
+})
+
+test('a change that was made, though its answer was a failure, is shown', async () => {
+  server.use(
+    http.put('/api/carts/:id/items/:sku', () => {
+      // The API saves the change, then cannot price the basket.
+      shop.baskets[0]!.lines.set('MUG', 3)
+      return HttpResponse.json({ error: 'pricing_unavailable' }, { status: 502 })
+    }),
+  )
+  const { user } = openShop('/basket')
+  await user.click(within(await line('Enamel mug')).getByRole('button', { name: 'One more' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong. Try again in a moment.')
+  expect(await total('Total £53.40')).toBeVisible()
+  expect(within(await line('Enamel mug')).getByText('3 × £12.00')).toBeVisible()
 })
 
 test('a change that fails leaves the basket as it was, and says so', async () => {

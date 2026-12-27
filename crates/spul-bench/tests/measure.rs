@@ -104,9 +104,30 @@ async fn measured(id: &str, spul: &Spul) -> BudgetResult {
 #[tokio::test]
 async fn an_edit_in_a_sample_project_is_timed_to_its_result() {
     let Some(spul) = spul(None) else { return };
-    let result = measured("edit-to-npm-result", &spul).await;
-    assert_eq!((result.unit, result.samples), (Unit::Ms, 3));
-    assert!(result.value > 0.0);
+    let mut samples = vec!["edit-to-npm-result"];
+    if has_bundler() {
+        samples.push("edit-to-ruby-result");
+    }
+    for id in samples {
+        let result = measured(id, &spul).await;
+        assert_eq!((result.unit, result.samples), (Unit::Ms, 3), "{id}");
+        assert!(result.value > 0.0, "{id}");
+    }
+}
+
+/// Whether there is a Ruby that can install a project's gems. CI always has
+/// one.
+fn has_bundler() -> bool {
+    let mut bundle = std::process::Command::new("ruby");
+    let has = std::env::var_os("SPUL_REQUIRE_BROWSER").is_some()
+        || bundle
+            .args(["-S", "bundle", "--version"])
+            .output()
+            .is_ok_and(|ran| ran.status.success());
+    if !has {
+        eprintln!("skipped: the Ruby sample, as there is no Bundler");
+    }
+    has
 }
 
 /// A suite's count is the same each time, and is not lost when the suite
