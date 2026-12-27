@@ -217,7 +217,8 @@ def write(dir, **files):
         (dir / (name + ".py")).write_text(textwrap.dedent(text))
 
 
-UVICORN = ["-m", "uvicorn", "app:app", "--port", "PORT", "--loop", "asyncio"]
+# On its own choice of event loop: uvloop, where it is installed.
+UVICORN = ["-m", "uvicorn", "app:app", "--port", "PORT"]
 
 
 async def get(url, path, **headers):
@@ -424,7 +425,7 @@ class TestGunicorn:
         write(tmp_path, app=ASGI_APP)
 
         async def main():
-            args = [*GUNICORN, "-k", "asgi", "--asgi-loop", "asyncio"]
+            args = [*GUNICORN, "-k", "asgi"]
             async with Daemon() as daemon, Server(daemon, tmp_path, *args) as server:
                 await get(server.url, "/made", traceparent=HEADER)
                 await until(lambda: len(daemon.bodies()) == 2, "the records")

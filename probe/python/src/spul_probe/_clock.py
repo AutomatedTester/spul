@@ -2,7 +2,7 @@
 the probe takes over ``time.time``, ``time.monotonic``,
 ``time.perf_counter`` and their ``_ns`` forms, ``datetime.datetime.now``,
 ``utcnow`` and ``today``, ``datetime.date.today``, the asyncio loop's clock
-and timers, and the ``random`` module's numbers (seeded), so that time
+and timers (uvloop's too), and the ``random`` module's numbers (seeded), so that time
 moves only when the daemon sends ``clock.advance``. See spec/probe.md,
 "Service probes".
 
@@ -28,7 +28,6 @@ import asyncio
 import asyncio.base_events
 import datetime as _datetime
 import gc
-import importlib.abc
 import sys
 import heapq
 import itertools
@@ -46,7 +45,6 @@ _real_module.__dict__.update(vars(_time))
 _real_time = _time.time
 _real_monotonic = _time.monotonic
 _real_call_at = asyncio.base_events.BaseEventLoop.call_at
-_real_loop_time = asyncio.base_events.BaseEventLoop.time
 
 #: Libraries whose own timers (keep-alive, timeouts) the service does not
 #: wait on: a timer set from their code is the library's, not the service's.
@@ -76,6 +74,12 @@ _BETWEEN = ("asyncio", "anyio", "contextlib", "spul_probe")
 RUN_TIMEOUT_S = 10.0
 
 
+def _runtime_call_at(loop, when, callback, *args, context=None):
+    """The event loop's own ``call_at``, for once the clock is released."""
+    call_at = getattr(type(loop), "_spul_runtime_call_at", _real_call_at)
+    return call_at(loop, when, callback, *args, context=context)
+
+
 class _Timer(asyncio.TimerHandle):
     """An asyncio timer on the virtual clock. ``_when`` is in loop time
     (seconds since the clock started); ``due`` in ``Date.now`` milliseconds."""
@@ -91,7 +95,8 @@ class _Timer(asyncio.TimerHandle):
 
     def cancel(self):
         was = self._cancelled
-        super().cancel()
+        # Not TimerHandle's, which tells the loop, whose timer it is not.
+        asyncio.Handle.cancel(self)
         if not was:
             self.clock._cancelled(self)
 
@@ -193,7 +198,7 @@ class VirtualClock:
         """``loop.call_at`` on the virtual clock. ``when`` is loop time.
         ``internal`` marks a library's own timer, which is not work."""
         if self.released:
-            return _real_call_at(loop, when, callback, *args, context=context)
+            return _runtime_call_at(loop, when, callback, *args, context=context)
         with self._lock:
             due = self.start + when * 1000.0
             timer = _Timer(self, due, next(self._seq), when, callback, args, loop, context, internal)
@@ -350,7 +355,7 @@ class VirtualClock:
         # The runtime's handle runs the timer only if it is still not
         # cancelled when it falls due.
         if not timer.cancelled():
-            _real_call_at(timer._loop, timer._when, lambda: timer.cancelled() or timer._run())
+            _runtime_call_at(timer._loop, timer._when, lambda: timer.cancelled() or timer._run())
 
     def after_fork(self):
         """In a forked child: fresh locks (another thread may have held them
@@ -468,16 +473,38 @@ class _RealTimers:
             timer._run()
 
 
-class _ReportImport(importlib.abc.MetaPathFinder):
-    """Reports, when imported, event loops that bring their own clock."""
+def _install_loop(clock, Loop):
+    """Puts an event loop's class on the clock."""
 
-    def __init__(self, escaped):
-        self._escaped = escaped
+    def call_at(self, when, callback, *args, context=None):
+        if when is None:
+            raise TypeError("when cannot be None")
+        if self.is_closed():
+            raise RuntimeError("Event loop is closed")
+        setter = _setter(self)
+        if setter in SERVERS and not clock.released:
+            return clock.real_timers.call_later(self, when - clock.monotonic(), callback, args, context)
+        return clock.call_at(self, when, callback, args, context, setter.split(".", 1)[0] in LIBRARIES)
 
-    def find_spec(self, name, path=None, target=None):
-        if name == "uvloop":
-            self._escaped("uvloop", "its event loop keeps its own, real, clock")
-        return None
+    Loop.time = lambda self: clock.monotonic()
+    Loop.call_at = call_at
+
+
+def _install_uvloop(clock, Loop):
+    """uvloop's class, whose ``call_later`` does not go through ``call_at``
+    as asyncio's does, but the other way round."""
+    real_call_later = Loop.call_later
+    Loop._spul_runtime_call_at = lambda self, when, callback, *args, context=None: real_call_later(
+        self, max(0.0, when - self.time()), callback, *args, context=context
+    )
+
+    def call_later(self, delay, callback, *args, context=None):
+        if delay is None:
+            raise TypeError("delay must not be None")
+        return self.call_at(self.time() + delay, callback, *args, context=context)
+
+    _install_loop(clock, Loop)
+    Loop.call_later = call_later
 
 
 def _keep_real_time(module):
@@ -498,10 +525,6 @@ def install(clock, escaped):
             __import__(name)
         except ImportError:
             pass
-    if "uvloop" in sys.modules:
-        escaped("uvloop", "its event loop keeps its own, real, clock")
-    sys.meta_path.insert(0, _ReportImport(escaped))
-
     _time.time = lambda: clock.now / 1000.0
     _time.time_ns = lambda: int(round(clock.now * 1_000_000))
     _time.monotonic = clock.monotonic
@@ -531,19 +554,9 @@ def install(clock, escaped):
 
     _install_datetime(clock, escaped)
 
-    BaseEventLoop = asyncio.base_events.BaseEventLoop
-    BaseEventLoop.time = lambda self: clock.monotonic()
-
-    def call_at(self, when, callback, *args, context=None):
-        if when is None:
-            raise TypeError("when cannot be None")
-        self._check_closed()
-        setter = _setter(self)
-        if setter in SERVERS and not clock.released:
-            return clock.real_timers.call_later(self, when - clock.monotonic(), callback, args, context)
-        return clock.call_at(self, when, callback, args, context, setter.split(".", 1)[0] in LIBRARIES)
-
-    BaseEventLoop.call_at = call_at
+    _install_loop(clock, asyncio.base_events.BaseEventLoop)
+    after_import("uvloop", lambda uvloop: _install_uvloop(clock, uvloop.Loop))
+    after_import("zuvloop", lambda zuvloop: escaped("zuvloop", "its event loop keeps its own, real, clock"))
 
     real_timer_start = threading.Timer.start
 

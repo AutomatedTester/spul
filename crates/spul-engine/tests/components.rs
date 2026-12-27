@@ -596,17 +596,28 @@ fn card(framework: &str, module: &str, wrapper: Option<&str>) -> tempfile::TempD
         &here.join("../spul-build/tests/samples").join(framework),
         &shop,
     );
-    let export = module
-        .ends_with(".tsx")
+    let export = [".tsx", ".ts"]
+        .iter()
+        .any(|e| module.ends_with(e))
         .then_some("export = \"ProductCard\"\n");
-    let wrapper = wrapper.map(|w| format!("wrapper = \"shop/src/test/{w}\"\n"));
+    let tests = if framework == "angular" {
+        "testing"
+    } else {
+        "test"
+    };
+    let wrapper = wrapper.map(|w| format!("wrapper = \"shop/src/{tests}/{w}\"\n"));
     write(
         t.path(),
         "spul.toml",
         &format!(
             "[world]\nclock = {{ mode = \"real\" }}\n[components.card]\n\
              module = \"shop/src/{module}\"\nharness = \"{framework}\"\n\
-             css = [\"shop/src/index.css\"]\n{}{}",
+             {}{}{}",
+            // Angular's are in its own configuration.
+            match framework {
+                "angular" => "",
+                _ => "css = [\"shop/src/index.css\"]\n",
+            },
             export.unwrap_or_default(),
             wrapper.unwrap_or_default(),
         ),
@@ -618,6 +629,29 @@ fn card(framework: &str, module: &str, wrapper: Option<&str>) -> tempfile::TempD
             "vue": "3", "svelte": "5"}, "devDependencies": {"vite": "8", "@vitejs/plugin-react": "6",
             "@vitejs/plugin-vue": "6", "@sveltejs/vite-plugin-svelte": "7"}}"#,
     );
+    if framework == "angular" {
+        let own = here.join("../spul-build/tests/samples/angular/node_modules");
+        for package in [
+            "build",
+            "common",
+            "compiler",
+            "compiler-cli",
+            "core",
+            "platform-browser",
+        ]
+        .map(|p| format!("@angular/{p}"))
+        .into_iter()
+        .chain(["rxjs", "tslib", "typescript"].map(str::to_owned))
+        {
+            let installed = own.join(&package).canonicalize();
+            let installed =
+                installed.expect("run npm ci --prefix crates/spul-build/tests/samples/angular");
+            let at = shop.join("node_modules").join(&package);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            make_link(installed, at).unwrap();
+        }
+        return t;
+    }
     let ours = here.join("../../node_modules");
     let packages = [
         "vite",
@@ -642,6 +676,9 @@ fn copy_dir(from: &Path, to: &Path) {
     for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
         let path = entry.path();
+        if entry.file_name() == "node_modules" {
+            continue;
+        }
         let kind = entry.file_type().unwrap();
         if kind.is_symlink() {
             make_link(fs::read_link(&path).unwrap(), to.join(entry.file_name())).unwrap();
@@ -676,6 +713,7 @@ async fn a_component_of_a_framework_mounts_as_its_app_mounts_it() {
         ("vue", "ProductCard.vue", "plugins.ts"),
         ("vue", "ProductCard.vue", "Around.vue"),
         ("svelte", "ProductCard.svelte", "Providers.svelte"),
+        ("angular", "app/product-card.ts", "app.config.ts"),
     ] {
         eprintln!("{framework} in {wrapper}");
         let dir = card(framework, module, Some(wrapper));
@@ -714,6 +752,7 @@ async fn a_component_that_throws_as_it_mounts_fails_the_mount() {
         ("react", "ProductCard.tsx"),
         ("vue", "ProductCard.vue"),
         ("svelte", "ProductCard.svelte"),
+        ("angular", "app/product-card.ts"),
     ] {
         // With nothing around it that gives it a cart.
         let dir = card(framework, module, None);
@@ -730,4 +769,23 @@ async fn a_component_that_throws_as_it_mounts_fails_the_mount() {
         assert!(format!("{e:?}").contains("useCart needs"), "{e:?}");
         c.ok(Method::SessionEnd, json!({"session": s})).await;
     }
+}
+
+#[tokio::test]
+async fn an_angular_component_is_given_only_inputs_it_has() {
+    let Some(options) = browser() else { return };
+    let dir = card("angular", "app/product-card.ts", Some("app.config.ts"));
+    let c = Client::new(dir.path(), options);
+    let (s, _) = c.session("component:card::inputs").await;
+    // A template that did either of these would not compile.
+    for (props, why) in [
+        (json!({"name": "Mug", "price": 1}), "has no input price"),
+        (json!({"pence": 1}), "NG0950"),
+    ] {
+        let mount = json!({"session": s, "component": "card", "props": props});
+        let e = c.call(Method::ComponentMount, mount).await.unwrap_err();
+        assert_eq!(e.data.kind, ErrorKind::NotActionable, "{e:?}");
+        assert!(format!("{e:?}").contains(why), "{e:?}");
+    }
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
 }
