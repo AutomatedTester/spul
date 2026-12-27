@@ -12,13 +12,13 @@ const HELD_MS = 250;
 const name = process.env["SHOP"] ?? "";
 const url = process.env[`SPUL_SERVICE_${name.toUpperCase().replaceAll("-", "_")}_URL`];
 if (!url) throw new Error(`SHOP has to name a service in spul.toml, not "${name}"`);
-const shop = new URL(url);
+const { hostname, port } = new URL(url);
 
 createServer((asked, answer) => {
   const { method, url: path } = asked;
   // As any proxy does: a shop compares the name it was opened at with a form's origin.
   const headers = { ...asked.headers, "x-forwarded-host": asked.headers.host };
-  const passed = request(new URL(path!, shop), { method, headers }, (got) => {
+  const passed = request({ hostname, port, path, method, headers }, (got) => {
     const pass = () => {
       answer.writeHead(got.statusCode!, got.rawHeaders);
       // Ends the answer short if the shop does, so nobody waits for the rest.
