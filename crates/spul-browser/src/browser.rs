@@ -27,6 +27,7 @@
 
 use std::{
     fmt,
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::Stdio,
     sync::{
@@ -946,9 +947,19 @@ impl Leftovers {
 impl Browser {
     /// Opens a tab in a new user context, listening to its probe.
     pub async fn isolated(self: &Arc<Self>) -> ToolResult<Tab> {
+        self.isolated_behind(None).await
+    }
+
+    /// The same, asking for everything that is not on this machine through
+    /// the HTTP proxy at `proxy`, if any.
+    pub async fn isolated_behind(self: &Arc<Self>, proxy: Option<SocketAddr>) -> ToolResult<Tab> {
+        let proxy = proxy.map_or(json!({}), |at| {
+            let at = at.to_string();
+            json!({"proxy": {"proxyType": "manual", "httpProxy": at, "sslProxy": at}})
+        });
         let created = self
             .bidi
-            .command("browser.createUserContext", json!({}))
+            .command("browser.createUserContext", proxy)
             .await?;
         let user_context = created["userContext"]
             .as_str()
