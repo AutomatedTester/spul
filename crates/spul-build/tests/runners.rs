@@ -179,17 +179,23 @@ fn a_reporter_the_command_line_names_stays_the_only_other() {
 
 #[test]
 fn angular_s_tests_report_when_vitest_runs_them() {
-    let ng = |test: &str| {
+    let since_21 = r#"{"properties":{"outputFile":{},"reporters":{}}}"#;
+    let ng = |test: &str, schema: &str| {
         let workspace = format!(r#"{{"projects":{{"shop":{{"architect":{{"test":{test}}}}}}}}}"#);
         app(
             &format!("node {NG} test"),
             &[
                 (NG, &runner("--output-file", PASSES)),
+                ("node_modules/@angular/build/package.json", "{}"),
+                (
+                    "node_modules/@angular/build/src/builders/unit-test/schema.json",
+                    schema,
+                ),
                 ("angular.json", &workspace),
             ],
         )
     };
-    let t = ng(r#"{"builder":"@angular/build:unit-test"}"#);
+    let t = ng(r#"{"builder":"@angular/build:unit-test"}"#, since_21);
     assert_eq!(
         results(t.path())[0].0,
         "app::src/cart.test.ts > cart > empty > adds"
@@ -198,12 +204,114 @@ fn angular_s_tests_report_when_vitest_runs_them() {
         args(t.path()),
         [r#"["test","--reporters=default","--reporters=json","--output-file=FILE"]"#]
     );
-    for karma in [
-        r#"{"builder":"@angular/build:unit-test","options":{"runner":"karma"}}"#,
-        r#"{"builder":"@angular/build:karma"}"#,
+    for (test, schema) in [
+        (
+            r#"{"builder":"@angular/build:unit-test","options":{"runner":"karma"}}"#,
+            since_21,
+        ),
+        (r#"{"builder":"@angular/build:karma"}"#, since_21),
+        // Its own reporters, which ours would replace.
+        (
+            r#"{"builder":"@angular/build:unit-test","options":{"reporters":["dots"]}}"#,
+            since_21,
+        ),
+        // Angular 20, which has no such option.
+        (
+            r#"{"builder":"@angular/build:unit-test"}"#,
+            r#"{"properties":{"reporters":{}}}"#,
+        ),
     ] {
-        let t = ng(karma);
+        let t = ng(test, schema);
         assert_eq!(results(t.path()), [("npm:app".into(), Pass, None)]);
         assert_eq!(args(t.path()), [r#"["test"]"#]);
     }
+}
+
+/// The part of Vitest that says what the project set up, which is `config`.
+fn api(config: &str) -> String {
+    format!(
+        "export const parseCLI = () => ({{ options: {{}} }});\n\
+         export const resolveConfig = async () => ({{ test: {config} }});\n"
+    )
+}
+
+#[test]
+fn the_reporters_a_configuration_names_stay() {
+    let ours = r#""--reporter=json","--outputFile.json=FILE"]"#;
+    for (config, asked) in [
+        (
+            "{ reporters: [['dot', {}], ['./mine.js', {}]] }",
+            format!(r#"["run","--reporter=dot","--reporter=./mine.js",{ours}"#),
+        ),
+        // No flags say these, and taking their place could turn a failing run
+        // into one that passes.
+        (
+            "{ reporters: [['default', {}], ['junit', { outputFile: 'x' }]] }",
+            r#"["run"]"#.into(),
+        ),
+        ("{ reporters: [{ onInit() {} }] }", r#"["run"]"#.into()),
+        (
+            "{ reporters: [['json', {}]], outputFile: 'mine.json' }",
+            r#"["run"]"#.into(),
+        ),
+    ] {
+        let t = app(
+            &format!("node {VITEST} run"),
+            &[
+                (VITEST, &runner("--outputFile.json", PASSES)),
+                ("node_modules/vitest/dist/node.js", &api(config)),
+                ("node_modules/vitest/package.json", r#"{"type":"module"}"#),
+            ],
+        );
+        results(t.path());
+        assert_eq!(args(t.path()), [asked], "{config}");
+    }
+}
+
+#[test]
+fn a_vitest_that_does_not_say_is_left_alone_where_reporters_are_set_up() {
+    for (config, asked) in [
+        ("export default { test: { reporters: ['dot'] } }", 1),
+        ("export default {}", 4),
+    ] {
+        let t = app(
+            &format!("node {VITEST} run"),
+            &[
+                (VITEST, &runner("--outputFile.json", PASSES)),
+                ("vitest.config.ts", config),
+            ],
+        );
+        results(t.path());
+        assert_eq!(args(t.path())[0].split(',').count(), asked, "{config}");
+    }
+}
+
+#[test]
+fn a_run_that_a_test_starts_is_not_the_package_s() {
+    let inner = r#"{"testResults":[{"name":"/elsewhere/bad.test.js","status":"failed",
+      "assertionResults":[{"ancestorTitles":[],"title":"bad","status":"failed","failureMessages":["no"]}]}]}"#;
+    let start = format!(
+        "import {{ spawnSync }} from 'node:child_process';\n\
+         spawnSync('node', ['{JEST}'], {{ stdio: 'inherit' }});\n"
+    );
+    // From a Vitest test, and from one of node's.
+    let outer = start.clone() + &runner("--outputFile.json", PASSES);
+    let t = app(
+        &format!("node {VITEST} run"),
+        &[(VITEST, &outer), (JEST, &runner("--outputFile", inner))],
+    );
+    let found = results(t.path());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].1, Pass);
+    let test =
+        "import { test } from 'node:test';\nimport { spawnSync } from 'node:child_process';\n\
+         test('starts one', () => { spawnSync('node', ['JEST']); });\n";
+    let t = app(
+        "node --test a.test.js",
+        &[
+            ("a.test.js", &test.replace("JEST", JEST)),
+            (JEST, &runner("--outputFile", inner)),
+        ],
+    );
+    assert_eq!(results(t.path()), [("app::starts one".into(), Pass, None)]);
 }

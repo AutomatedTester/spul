@@ -1,0 +1,5 @@
+{
+  "module": "src/A.tsx",
+  "harness": "react",
+  "bundler": "webpack"
+}

@@ -30,7 +30,7 @@ export interface Message {
 
 export interface WorkMessage extends Message {
   type: "work";
-  items: Array<{ kind: string; id: string; detail?: string; periodic?: boolean; trace_id?: string }>;
+  items: Array<{ kind: string; id: string; detail?: string; periodic?: boolean; queued?: boolean; trace_id?: string }>;
   next_due_ms: number | null;
 }
 

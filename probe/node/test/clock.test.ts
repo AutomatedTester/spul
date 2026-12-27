@@ -4,7 +4,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { natives, seededFloat, VirtualClock, virtualDate, type VirtualTimer } from "../src/clock.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { inBackground, natives, seededFloat, VirtualClock, virtualDate, type VirtualTimer } from "../src/clock.ts";
 
 const START = 946684800000;
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -150,6 +151,23 @@ test("released, the clock hands its waiting timers to real time and runs new one
   assert.deepEqual(ran.sort(), ["new", "waiting"]);
 });
 
+test("released as it moves, the clock leaves a library's polling no further off than its delay", async () => {
+  const { c } = clock();
+  const own = natives();
+  let ran = 0;
+  const twice = new Promise<string>((resolve) => {
+    const poll = () => {
+      if (++ran === 2) resolve("polled again");
+      else inBackground(() => c.setTimeout(poll, 10));
+    };
+    inBackground(() => c.setTimeout(poll, 10));
+  });
+  c.setTimeout(() => c.release(), 15);
+  await c.advance(START + 3_600_000);
+  const late = new Promise<string>((resolve) => own.setTimeout(() => resolve("an hour off"), 2000).unref());
+  assert.equal(await Promise.race([twice, late]), "polled again");
+});
+
 test("a callback that throws is reported, and later timers still run", async () => {
   const { c, errors } = clock();
   let ran = false;
@@ -184,6 +202,34 @@ test("the virtual Date reads the clock, and keeps Date's behaviour otherwise", (
   assert.equal(new D().getTime(), START + 5);
 });
 
+test("a copy of the virtual Date, as Next.js makes one, has all that Date has", () => {
+  const D = virtualDate(Date, () => START);
+  // Next.js puts a function in Date's place, with the properties Date itself has.
+  const copy = Object.defineProperties(function () {}, Object.getOwnPropertyDescriptors(D)) as unknown as DateConstructor;
+  assert.equal(copy.UTC(2000, 0, 1), START);
+  assert.equal(copy.parse("2000-01-01T00:00:00Z"), START);
+  assert.equal(copy.now(), START);
+  assert.equal(copy.now.name, "now");
+  assert.equal(copy.name, "Date");
+  assert.equal(copy.length, 7);
+});
+
+test("a timer says when it was started, as Node.js's own do", async () => {
+  const { c } = clock();
+  const first = c.setTimeout(() => {}, 0) as VirtualTimer;
+  assert.equal(typeof first._idleStart, "number");
+  // Next.js gives timers that have to run together the same start.
+  const second = c.setTimeout(() => {}, 0) as VirtualTimer;
+  second._idleStart = first._idleStart!;
+  assert.equal(second._idleStart, first._idleStart);
+  c.clear(first);
+  c.clear(second);
+  const later = c.setTimeout(() => {}, 1000) as VirtualTimer;
+  await c.advance(START + 500);
+  assert.equal(later.refresh()._idleStart, 500);
+  assert.ok(!("_idleStart" in c.setImmediate(() => {})));
+});
+
 test("random numbers are the page's for the same seed", () => {
   // probe/web's seededRandom(1234), drawn as its Math.random draws.
   assert.equal(seededFloat(1234)(), 0.44881061946429535);
@@ -193,4 +239,69 @@ test("random numbers are the page's for the same seed", () => {
   assert.deepEqual([b(), b(), b()], xs);
   for (const x of xs) assert.ok(x >= 0 && x < 1);
   assert.notEqual(seededFloat(1235)(), xs[0]);
+});
+
+test("a quiet timer runs as the clock passes it, and nothing else tells of it", async () => {
+  const { c, work } = clock();
+  const ran: string[] = [];
+  c.quiet("setInterval", () => ran.push(`quiet@${c.now - START}`), 100);
+  c.quiet("setTimeout", () => ran.push("now"), 0);
+  assert.deepEqual(work, []);
+  await tick();
+  c.setTimeout(() => ran.push(`timer@${c.now - START}`), 150);
+  assert.deepEqual(c.state(), { now_ms: START, fired: 0, pending: 1, next_due_ms: START + 150 });
+  const state = await c.advance(START + 200);
+  assert.deepEqual(ran, ["now", "quiet@100", "timer@150", "quiet@200"]);
+  assert.deepEqual(state, { now_ms: START + 200, fired: 1, pending: 0, next_due_ms: null });
+});
+
+test("a timeout that a library sets again each time runs at the first and the last of its times, as an interval does", async () => {
+  const { c } = clock();
+  const ran: number[] = [];
+  const again = () => inBackground(() => c.setTimeout(poll, 100));
+  // It asks its database something before it sets the next one.
+  const poll = async () => {
+    ran.push(c.now - START);
+    await null;
+    again();
+  };
+  again();
+  const intervals: number[] = [];
+  inBackground(() => c.setInterval(() => intervals.push(c.now - START), 100));
+  await c.advance(START + 1000);
+  assert.deepEqual(ran, [100, 1000]);
+  assert.deepEqual(intervals, [100, 1000]);
+  await c.advance(START + 1250);
+  assert.deepEqual(ran, [100, 1000, 1100, 1200]);
+});
+
+test("a timeout set by none of a library's own, and one of the service's, is on time however far the clock moves", async () => {
+  const { c } = clock();
+  const ran: string[] = [];
+  const at = (what: string) => () => ran.push(`${what}@${c.now - START}`);
+  c.setTimeout(() => {
+    inBackground(() => c.setTimeout(at("a handler's limit"), 100));
+    c.setTimeout(at("the handler"), 300);
+  }, 100);
+  const poll = () => {
+    ran.push(`poll@${c.now - START}`);
+    c.setTimeout(at("the service"), 50);
+    c.quiet("setTimeout", at("a job"), 60);
+  };
+  inBackground(() => c.setTimeout(poll, 10));
+  await c.advance(START + 1000);
+  assert.deepEqual(ran, ["poll@10", "the service@60", "a job@70", "a handler's limit@200", "the handler@400"]);
+});
+
+test("a timer runs in the async context it was set in", async () => {
+  const { c } = clock();
+  const context = new AsyncLocalStorage<string>();
+  const ran: Array<string | undefined> = [];
+  context.run("a request", () => {
+    c.setTimeout(() => ran.push(context.getStore()), 100);
+    c.setInterval(() => ran.push(context.getStore()), 150);
+    c.setTimeout(() => ran.push(context.getStore()), 0);
+  });
+  await context.run("the daemon", () => c.advance(START + 300));
+  assert.deepEqual(ran, ["a request", "a request", "a request", "a request"]);
 });

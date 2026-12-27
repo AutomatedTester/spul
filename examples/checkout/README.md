@@ -146,7 +146,8 @@ It reads `PORT`, `DATABASE_URL` and `SPUL_SERVICE_PRICING_URL`, the only
 way it reaches pricing, so every call between the two passes through
 Spul's world. `MAIL_URL`, when set, is a mail provider it POSTs each
 receipt to (`{to, subject, text}`); either way the receipt is recorded in
-the `emails` table. It prints `cart listening on <url>`.
+the `emails` table. It finds the jobs an earlier run left before it takes
+a request, then prints `cart listening on <url>`.
 
 Paying places the order and enqueues its receipt in one transaction, and
 every change to a cart takes the cart's row lock, so a change lands

@@ -373,6 +373,13 @@ impl SessionGate {
             .collect()
     }
 
+    /// The first request that reached the network without passing the gate,
+    /// as the tool error it is.
+    pub(crate) fn escaped(&self) -> Option<ToolError> {
+        let first = self.interceptor.escaped().into_iter().next();
+        first.map(ToolError::Internal)
+    }
+
     /// The requests so far that fail the test because its tape did not
     /// record them, each named with how it differs.
     pub(crate) async fn unrecorded(&self) -> Vec<String> {
@@ -578,6 +585,13 @@ impl Annotator {
                 used.push((tape.clone(), *entry));
             }
         }
+        // Not on the request's own step: the gate may not have decided when
+        // that is written, and the same run would then read differently.
+        if phase != NetworkPhase::Request && !handled.faults.is_empty() {
+            if let Ok(faults) = serde_json::to_value(&handled.faults) {
+                body["faults"] = faults;
+            }
+        }
         match (phase, &handled.verdict) {
             // A page that did not wait for the answer still asked something
             // that the tape did not record.
@@ -688,6 +702,12 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     }
     async fn show(&self) -> ToolResult<bool> {
         self.browser.show().await
+    }
+    async fn traverse_history(
+        &self,
+        step: spul_browser::HistoryStep,
+    ) -> ToolResult<spul_browser::Traversed> {
+        self.browser.traverse_history(step).await
     }
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
         let Some(gate) = self.gate else {

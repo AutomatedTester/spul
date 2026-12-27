@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde_json::Value;
 use spul_protocol::tool::{ToolError, ToolResult};
 
 use crate::components::LOCKFILES;
@@ -88,44 +88,90 @@ pub(crate) struct Package {
     pub(crate) name: String,
     pub(crate) dir: PathBuf,
     pub(crate) manifest: Manifest,
+    /// Why its manifest cannot be read, when it cannot: its scripts cannot run
+    /// then, and nothing else is the worse for it.
+    pub(crate) unreadable: Option<String>,
     /// The directory of the project it is installed with: its own, unless it
     /// is in a workspace.
     pub(crate) project: PathBuf,
     pub(crate) manager: Manager,
 }
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+impl Package {
+    /// The command that installs its project, when the project has a lockfile
+    /// to install from and has nothing installed that it needs.
+    pub(crate) fn install(&self) -> Option<&'static [&'static str]> {
+        let has = |file: &str| self.project.join(file).exists();
+        let needs = self.dir != self.project || self.manifest.declared().next().is_some();
+        if !needs || has("node_modules") || has(".pnp.cjs") {
+            return None;
+        }
+        match self.manager {
+            Manager::Npm => {
+                let locked = has("package-lock.json") || has("npm-shrinkwrap.json");
+                locked.then_some(&["ci"])
+            }
+            Manager::Pnpm => has("pnpm-lock.yaml").then_some(&["install", "--frozen-lockfile"]),
+            Manager::Yarn => {
+                let lock = std::fs::read_to_string(self.project.join("yarn.lock")).ok()?;
+                // Yarn 1 and those since call it by different names.
+                Some(if lock.contains("__metadata:") {
+                    &["install", "--immutable"]
+                } else {
+                    &["install", "--frozen-lockfile"]
+                })
+            }
+        }
+    }
+}
+
+/// What Spul reads of a `package.json`. What else is in it, or is not as npm
+/// would have it, is not Spul's to judge.
+#[derive(Debug, Default)]
 pub(crate) struct Manifest {
-    #[serde(default)]
     pub(crate) name: Option<String>,
-    #[serde(default)]
-    workspaces: Option<Workspaces>,
-    #[serde(default)]
+    workspaces: Vec<String>,
     package_manager: Option<String>,
-    #[serde(default)]
     pub(crate) scripts: BTreeMap<String, String>,
-    #[serde(default)]
-    pub(crate) bin: Option<serde_json::Value>,
-    #[serde(default)]
-    dependencies: BTreeMap<String, serde_json::Value>,
-    #[serde(default)]
-    dev_dependencies: BTreeMap<String, serde_json::Value>,
-    #[serde(default)]
-    peer_dependencies: BTreeMap<String, serde_json::Value>,
-    #[serde(default)]
-    optional_dependencies: BTreeMap<String, serde_json::Value>,
+    pub(crate) bin: bool,
+    /// Every package it asks for, with the version or place.
+    declared: Vec<(String, String)>,
 }
 
 impl Manifest {
+    fn new(read: &Value) -> Manifest {
+        let text = |value: &Value| {
+            let text = value.as_str().filter(|text| !text.is_empty());
+            text.map(str::to_string)
+        };
+        let table = |key: &str| {
+            let entries = read[key].as_object().into_iter().flatten();
+            entries.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+        };
+        let workspaces = &read["workspaces"];
+        let workspaces = workspaces.as_array().or(workspaces["packages"].as_array());
+        Manifest {
+            name: text(&read["name"]),
+            workspaces: workspaces.into_iter().flatten().filter_map(text).collect(),
+            package_manager: text(&read["packageManager"]),
+            scripts: table("scripts").collect(),
+            bin: !read["bin"].is_null(),
+            declared: [
+                "dependencies",
+                "devDependencies",
+                "peerDependencies",
+                "optionalDependencies",
+            ]
+            .into_iter()
+            .flat_map(table)
+            .collect(),
+        }
+    }
+
     /// The packages it declares, each with the version or place it asks for.
     pub(crate) fn declared(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.dependencies
-            .iter()
-            .chain(&self.dev_dependencies)
-            .chain(&self.peer_dependencies)
-            .chain(&self.optional_dependencies)
-            .map(|(name, wanted)| (name.as_str(), wanted.as_str().unwrap_or_default()))
+        let declared = self.declared.iter();
+        declared.map(|(name, wanted)| (name.as_str(), wanted.as_str()))
     }
 
     /// The first of the scripts `names` that it has.
@@ -135,20 +181,20 @@ impl Manifest {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum Workspaces {
-    List(Vec<String>),
-    Object {
-        #[serde(default)]
-        packages: Vec<String>,
-    },
+/// Reads a manifest: `Ok(Err(..))` says why it is none.
+fn read_manifest(path: &Path) -> ToolResult<Result<Manifest, String>> {
+    let text = std::fs::read_to_string(path).map_err(|e| files::io(path, e))?;
+    let read = serde_json::from_str(text.trim_start_matches('\u{feff}'));
+    Ok(match read {
+        Ok(read) => Ok(Manifest::new(&read)),
+        Err(e) => Err(format!("bad {}: {e}", path.display())),
+    })
 }
 
-fn read_manifest(path: &Path) -> ToolResult<Manifest> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| internal(format!("cannot read {}: {e}", path.display())))?;
-    serde_json::from_str(&text).map_err(|e| internal(format!("bad {}: {e}", path.display())))
+/// Whether the manifest at `path` is a template that a generator fills in.
+fn is_template(path: &Path) -> bool {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    ["{{", "<%"].iter().any(|open| text.contains(open))
 }
 
 /// Whether there is any project at or below `root`. A directory that cannot
@@ -170,6 +216,19 @@ pub(crate) fn packages(root: &Path) -> ToolResult<Vec<Package>> {
         }
     }
     found.sort_by(|a, b| a.dir.cmp(&b.dir));
+    // Samples made by one starter often have one name. Those below the root
+    // are then called by their place as well.
+    let mut called: BTreeMap<String, usize> = BTreeMap::new();
+    for p in &found {
+        *called.entry(p.name.clone()).or_default() += 1;
+    }
+    for p in &mut found {
+        if called[&p.name] > 1 && p.project != root {
+            let place = p.dir.strip_prefix(root).unwrap_or(&p.dir);
+            let place = place.to_string_lossy().replace('\\', "/");
+            p.name = format!("{}@{place}", p.name);
+        }
+    }
     let mut seen: BTreeMap<&str, &Path> = BTreeMap::new();
     for p in &found {
         if let Some(other) = seen.insert(&p.name, &p.dir) {
@@ -202,7 +261,11 @@ fn below(root: &Path) -> ToolResult<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut todo = directories(root)?;
     while let Some(dir) = todo.pop() {
-        if has_manifest(&dir) && LOCKFILES.iter().any(|l| dir.join(l).is_file()) {
+        let manifest = dir.join("package.json");
+        if has_manifest(&dir)
+            && LOCKFILES.iter().any(|l| dir.join(l).is_file())
+            && !(is_template(&manifest) && read_manifest(&manifest)?.is_err())
+        {
             found.push(dir.clone());
         }
         todo.extend(directories(&dir)?);
@@ -236,23 +299,31 @@ fn directories(dir: &Path) -> ToolResult<Vec<PathBuf>> {
 
 /// The packages of the project at `dir`.
 fn project(dir: &Path) -> ToolResult<Vec<Package>> {
-    let manifest = read_manifest(&dir.join("package.json"))?;
+    let read = |at: &Path| -> ToolResult<(Manifest, Option<String>)> {
+        Ok(match read_manifest(&at.join("package.json"))? {
+            Ok(manifest) => (manifest, None),
+            Err(why) => (Manifest::default(), Some(why)),
+        })
+    };
+    let (manifest, unreadable) = read(dir)?;
     let manager = Manager::of(dir, &manifest);
-    let package = |at: PathBuf, name: String, manifest: Manifest| Package {
-        name,
-        dir: at,
-        manifest,
-        project: dir.to_path_buf(),
-        manager,
+    let package = |at: PathBuf, manifest: Manifest, unreadable| -> ToolResult<Package> {
+        Ok(Package {
+            // npm calls one with no name by its directory too.
+            name: match &manifest.name {
+                Some(name) => name.clone(),
+                None => directory_name(&at)?,
+            },
+            dir: at,
+            manifest,
+            unreadable,
+            project: dir.to_path_buf(),
+            manager,
+        })
     };
     let patterns = workspaces(dir, &manifest, manager)?;
     if patterns.is_empty() {
-        let name = match &manifest.name {
-            Some(name) if !name.is_empty() => name.clone(),
-            // npm calls it by its directory too.
-            _ => directory_name(dir)?,
-        };
-        return Ok(vec![package(dir.to_path_buf(), name, manifest)]);
+        return Ok(vec![package(dir.to_path_buf(), manifest, unreadable)?]);
     }
     let mut dirs = BTreeSet::new();
     for pattern in &patterns {
@@ -264,16 +335,23 @@ fn project(dir: &Path) -> ToolResult<Vec<Package>> {
             None => expand(dir, &segments(pattern), &mut dirs)?,
         }
     }
-    dirs.into_iter()
-        .map(|at| {
-            let manifest = read_manifest(&at.join("package.json"))?;
-            let name = manifest
-                .name
-                .clone()
-                .ok_or_else(|| internal(format!("{} has no name", at.display())))?;
-            Ok(package(at, name, manifest))
-        })
-        .collect()
+    let mut out = Vec::new();
+    for at in dirs {
+        // pnpm looks for none in a package's tests.
+        let of_tests = |part: &String| ["test", "tests"].contains(&part.as_str());
+        if manager == Manager::Pnpm && below_path(dir, &at).iter().any(of_tests) {
+            continue;
+        }
+        let (manifest, unreadable) = read(&at)?;
+        // One that says only what kind its modules are, as builds write, is
+        // no package.
+        let says_nothing = manifest.name.is_none() && manifest.scripts.is_empty();
+        if says_nothing && unreadable.is_none() {
+            continue;
+        }
+        out.push(package(at, manifest, unreadable)?);
+    }
+    Ok(out)
 }
 
 fn directory_name(dir: &Path) -> ToolResult<String> {
@@ -300,10 +378,7 @@ fn workspaces(dir: &Path, manifest: &Manifest, manager: Manager) -> ToolResult<V
             }
         }
     }
-    Ok(match &manifest.workspaces {
-        Some(Workspaces::List(l) | Workspaces::Object { packages: l }) => l.clone(),
-        None => Vec::new(),
-    })
+    Ok(manifest.workspaces.clone())
 }
 
 /// The `packages` list of a `pnpm-workspace.yaml`, one to a line or in
@@ -410,7 +485,9 @@ fn expand(dir: &Path, pattern: &[String], out: &mut BTreeSet<PathBuf>) -> ToolRe
         }
         for entry in std::fs::read_dir(&at).map_err(|e| files::io(&at, e))? {
             let path = entry.map_err(|e| files::io(&at, e))?.path();
-            if path.is_dir() && !path.ends_with("node_modules") && !path.ends_with(".git") {
+            // What a package builds can have manifests in it.
+            let skipped = |name: &&str| path.ends_with(name);
+            if path.is_dir() && ![".git"].iter().chain(files::SKIP_DIRS).any(skipped) {
                 // A link could lead back up.
                 if !deep || !path.is_symlink() {
                     todo.push(path);

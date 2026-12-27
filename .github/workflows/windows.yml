@@ -26,8 +26,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # Nothing here reads debug information, and writing it takes long.
-  CARGO_PROFILE_DEV_DEBUG: 0
   BROWSER: ${{ inputs.browser || 'firefox' }}
 
 jobs:
@@ -40,7 +38,7 @@ jobs:
       matrix:
         include:
           # Everything but the parts below, and the static checks.
-          - { part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout" }
+          - { part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-" }
           - { part: checkout, filter: "npm:@spul/checkout" }
           # The scenarios play one at a time, so three machines share the
           # files.
@@ -56,50 +54,16 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - name: Install toolchain from rust-toolchain.toml
-        run: rustup show active-toolchain || rustup toolchain install
-      # One cache for every job, as on Linux.
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-windows
         with:
-          shared-key: spul-windows
-          save-if: ${{ matrix.part == 'spul ci' && inputs.browser == 'chrome' }}
-      - uses: taiki-e/install-action@nextest
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - name: Install the npm packages
-        run: npm ci && npm ci --prefix crates/spul-browser/tests/wdio
-      # Git Bash keeps the case of the runner's variables, which here are
-      # not in capitals as they are on Linux and macOS.
-      - name: Tell Spul and its tests what they run with
-        run: |
-          {
-            if [ "$BROWSER" = chrome ]; then
-              echo 'SPUL_CHROME=C:\Program Files\Google\Chrome\Application\chrome.exe'
-              echo "SPUL_CHROMEDRIVER=$ChromeWebDriver\\chromedriver.exe"
-              echo 'CHROME_BIN=C:\Program Files\Google\Chrome\Application\chrome.exe'
-              echo "CHROMEDRIVER_PATH=$ChromeWebDriver\\chromedriver.exe"
-            else
-              echo 'SPUL_FIREFOX=C:\Program Files\Mozilla Firefox\firefox.exe'
-              echo "SPUL_GECKODRIVER=$GeckoWebDriver\\geckodriver.exe"
-            fi
-            echo "SPUL_BIN=$GITHUB_WORKSPACE\\target\\stage0\\spul.exe"
-            echo "SPUL_BROWSER=$BROWSER"
-            echo "SPUL_REQUIRE_BROWSER=1"
-            echo "SPUL_REQUIRE_POSTGRES=1"
-            echo "SPUL_POSTGRES_BIN=$PGBIN"
-            echo "SPUL_TIMINGS=1"
-            echo "SPUL_LOG_DIR=$GITHUB_WORKSPACE\\target\\spul\\logs"
-          } >> "$GITHUB_ENV"
-      # Not a release build, which takes minutes more: most of this one is
-      # used again when spul builds everything. That writes over the program,
-      # which Windows does not allow while it runs, so a copy of it runs.
-      - name: "Stage 0: build spul with cargo"
-        run: |
-          cargo build -p spul
-          mkdir -p target/stage0
-          cp target/debug/spul.exe target/stage0/
+          browser: ${{ env.BROWSER }}
+          save-cache: ${{ matrix.part == 'spul ci' && inputs.browser == 'chrome' }}
+      - if: (matrix.part == 'spul ci' || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
+        uses: ./.github/actions/setup-ruby-probe
+      # The tests that build and mount an Angular component, in spul-build and
+      # spul-engine. It is a project of its own, too big for every job.
+      - if: startsWith(matrix.part, 'Rust') && matrix.part != 'Rust act and browser' && hashFiles('crates/spul-build/tests/samples/angular/package-lock.json') != ''
+        run: npm ci --prefix crates/spul-build/tests/samples/angular
       # As ci.yml does on Linux: it writes the same files here, too.
       - name: Spul's files for agents are up to date
         if: matrix.part == 'spul ci'
@@ -108,12 +72,8 @@ jobs:
           ./target/stage0/spul init --agents agents,claude
           git add --all AGENTS.md CLAUDE.md .agents .claude
           git diff --cached --exit-code -- AGENTS.md CLAUDE.md .agents .claude
-      # The Rust cache restores target/, which holds Spul's own state; start
-      # clean so this run tests everything.
-      - name: "Stage 1: spul builds everything and tests its part"
-        run: |
-          rm -rf target/spul
-          ./target/stage0/spul ci --filter "$FILTER"
+      - name: "Stage 1: spul builds and tests its part"
+        run: ./target/stage0/spul ci --filter "$FILTER"
         env:
           FILTER: ${{ matrix.filter }}
           # The plays with a step cut out run on Linux.
