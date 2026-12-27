@@ -17,6 +17,7 @@
 //! `press` action, typing needs `type`. The root node's bounds are the
 //! viewport.
 
+mod app;
 mod assert;
 mod clock;
 mod diff;
@@ -28,7 +29,6 @@ mod fake;
 
 use std::time::Duration;
 
-use spul_browser::BrowserSession;
 use spul_protocol::{
     protocol::{
         ActPerformParams, ActPerformResult, AssertResult, AssertStateParams, Error, Locator, Node,
@@ -38,6 +38,7 @@ use spul_protocol::{
 use spul_semantic::{Resolution, TreeSource};
 use spul_timeline::TimelineWriter;
 
+pub use app::{App, Input};
 pub use assert::assert_history;
 pub use clock::{record_escapes, wall_ms, Beside, NewDocuments, Soon, VirtualClock};
 pub use diff::diff;
@@ -73,7 +74,7 @@ impl Default for ActConfig {
 
 /// Performs intents against one app, recording everything it does.
 pub struct Actor<'a> {
-    pub browser: &'a dyn BrowserSession,
+    pub app: &'a dyn App,
     pub tree: &'a dyn TreeSource,
     pub timeline: &'a dyn TimelineWriter,
     pub resolve: Resolver,
@@ -87,12 +88,12 @@ impl<'a> Actor<'a> {
     /// An actor using `spul-semantic`'s locator resolution and the default
     /// limits.
     pub fn new(
-        browser: &'a dyn BrowserSession,
+        app: &'a dyn App,
         tree: &'a dyn TreeSource,
         timeline: &'a dyn TimelineWriter,
     ) -> Self {
         Actor {
-            browser,
+            app,
             tree,
             timeline,
             resolve: spul_semantic::resolve,
@@ -112,10 +113,10 @@ impl<'a> Actor<'a> {
         let ceiling = self.config.idle_ceiling;
         match self.soon {
             Some(soon) => {
-                let settled = soon.settle(self.browser, self.timeline, from, ceiling, cause);
+                let settled = soon.settle(self.app, self.timeline, from, ceiling, cause);
                 settled.await
             }
-            None => settle_recording(self.browser, from, ceiling, self.timeline).await,
+            None => settle_recording(self.app, from, ceiling, self.timeline).await,
         }
     }
 

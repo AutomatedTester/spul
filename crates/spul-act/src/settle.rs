@@ -2,14 +2,13 @@
 
 use std::time::Duration;
 
-use spul_browser::BrowserSession;
 use spul_protocol::protocol::{
     Error, ErrorKind, LogLevel, Method, NextCall, ProbeMessage, BUSY_CLOCK, BUSY_LIFECYCLE,
 };
 
 use spul_timeline::TimelineWriter;
 
-use crate::ActResult;
+use crate::{ActResult, App};
 
 /// Which idle signal ends the wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +43,7 @@ pub struct Settled {
     /// afresh, so its tree has nothing to do with the last one's ids.
     pub navigated: bool,
     /// The documents that sent the marks counted, in order: the page each
-    /// input landed on. Empty if the browser session cannot tell.
+    /// input landed on. Empty if the app cannot tell.
     pub marked_by: Vec<String>,
     /// Time sources the clock probe reported it could not take over, as
     /// `(api, detail)`, for the caller to record (see
@@ -71,15 +70,11 @@ impl Settled {
 /// ceiling, fails with `not_idle` naming what was pending.
 ///
 /// The wait ends by dropping the `next_probe_message_from` future at the
-/// ceiling, so the browser session must not lose a message when that
+/// ceiling, so the app must not lose a message when that
 /// future is dropped (a `tokio::sync::mpsc` receiver is safe).
-pub async fn settle(
-    browser: &dyn BrowserSession,
-    from: SettleFrom,
-    ceiling: Duration,
-) -> ActResult<Settled> {
+pub async fn settle(app: &dyn App, from: SettleFrom, ceiling: Duration) -> ActResult<Settled> {
     let mut escaped = Vec::new();
-    let mut settled = settle_with(browser, from, ceiling, None, &mut |api, detail| {
+    let mut settled = settle_with(app, from, ceiling, None, &mut |api, detail| {
         escaped.push((api, detail));
         Ok(())
     })
@@ -92,12 +87,12 @@ pub async fn settle(
 /// escaping as it arrives, so none is lost when the app never settles
 /// (the probe reports each kind only once). `Settled::escaped` is empty.
 pub async fn settle_recording(
-    browser: &dyn BrowserSession,
+    app: &dyn App,
     from: SettleFrom,
     ceiling: Duration,
     timeline: &dyn TimelineWriter,
 ) -> ActResult<Settled> {
-    settle_or_soon(browser, from, ceiling, timeline, None).await
+    settle_or_soon(app, from, ceiling, timeline, None).await
 }
 
 /// Like [`settle_recording`], but also ends once the page waits for its
@@ -105,20 +100,20 @@ pub async fn settle_recording(
 /// after the first and up to the second: that timer may be what the
 /// hydration waits for.
 pub(crate) async fn settle_or_soon(
-    browser: &dyn BrowserSession,
+    app: &dyn App,
     from: SettleFrom,
     ceiling: Duration,
     timeline: &dyn TimelineWriter,
     within: Option<(f64, f64)>,
 ) -> ActResult<Settled> {
-    settle_with(browser, from, ceiling, within, &mut |api, detail| {
+    settle_with(app, from, ceiling, within, &mut |api, detail| {
         crate::record_escapes(timeline, &[(api, detail)])
     })
     .await
 }
 
 async fn settle_with(
-    browser: &dyn BrowserSession,
+    app: &dyn App,
     from: SettleFrom,
     ceiling: Duration,
     within: Option<(f64, f64)>,
@@ -138,7 +133,7 @@ async fn settle_with(
     let mut seen = 0;
     loop {
         let (document, message) =
-            match tokio::time::timeout_at(deadline, browser.next_probe_message_from()).await {
+            match tokio::time::timeout_at(deadline, app.next_probe_message_from()).await {
                 Ok(message) => message?,
                 Err(_) => return Err(not_idle(ceiling, &pending)),
             };

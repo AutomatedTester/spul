@@ -1,0 +1,23 @@
+beans:
+  id: 1
+  slug: house-blend-beans
+  sku: BEANS-250
+  name: House blend beans, 250 g
+  description: Chocolate and hazelnut, roasted in small batches every Tuesday.
+  price_cents: 850
+
+mug:
+  id: 2
+  slug: enamel-mug
+  sku: MUG
+  name: Enamel mug
+  description: Holds 350 ml, survives a campfire, and chips with character.
+  price_cents: 1200
+
+grinder:
+  id: 3
+  slug: hand-grinder
+  sku: GRINDER
+  name: Hand grinder
+  description: Steel burrs, eighteen settings, and no batteries.
+  price_cents: 3995
