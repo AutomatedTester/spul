@@ -935,10 +935,12 @@ class Web(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/order/"):
             id = self.path.split("/")[2]
-            beat()
             (QUEUE / (id + ".new")).touch()
             (QUEUE / (id + ".new")).rename(QUEUE / id)
             job("mail", "receipt", id).queued()
+            # Last: a request that has set a timer and then says nothing for
+            # a tenth of a second is taken to wait for it.
+            beat()
         self.send_response(200)
         self.send_header("content-length", "0")
         self.end_headers()
