@@ -609,15 +609,33 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
         }
         both
     };
+    // What the requests among the differences, and their answers, asked for.
+    let differing = behind.iter().map(|d| (d.run, d.baseline));
+    let requests: HashSet<(&str, &str)> = differing
+        .chain([(at_a, at_b)])
+        .flat_map(|(i, j)| [i.map(|i| a[i]), j.map(|j| b[j])])
+        .flatten()
+        .filter(|e| e.stream == Stream::Network || e.body["kind"] == "request")
+        .filter_map(line::asked)
+        .collect();
+    let request = |e: &Event, events: &[&Event]| {
+        let request = line::request_of(e, events)?;
+        (!requests.contains(&line::asked(request)?)).then(|| request.clone())
+    };
+    let asked = |at_a: Option<usize>, at_b: Option<usize>| match (at_a, at_b) {
+        (Some(i), _) => request(a[i], &a),
+        (None, j) => j.and_then(|j| request(b[j], &b)),
+    };
     let causes: Vec<Cause> = behind
         .iter()
         .map(|d| {
             let (x, y) = show(d.run, d.baseline);
             let (e, c) = (d.run.map(|i| a[i]), d.baseline.map(|j| b[j]));
+            let request = asked(d.run, d.baseline);
             let of = e.or(c).and_then(|e| e.origin.as_ref());
             Cause {
                 process: of.map_or_else(String::new, |o| o.process.clone()),
-                line: line::cause(e.zip(x.as_ref()), c.zip(y.as_ref())),
+                line: line::cause(request.as_ref(), e.zip(x.as_ref()), c.zip(y.as_ref())),
                 seq: e.map(|e| e.seq),
                 baseline_seq: c.map(|c| c.seq),
             }
@@ -626,6 +644,7 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
     let (shown_a, shown_b) = show(at_a, at_b);
     let line = line::report(
         kind,
+        asked(at_a, at_b).as_ref(),
         &run.run.id,
         &baseline.run.id,
         event.as_ref().zip(shown_a.as_ref()),
@@ -717,7 +736,12 @@ fn escaped(differing: [Option<&Event>; 2], run: &[&Event], baseline: &[&Event]) 
             .and_then(Value::as_str)
             .map(str::to_string)
     };
-    let controlled = |e: &Event| matches!(answered_by(e).as_deref(), Some("fixture" | "tape"));
+    let by_fault = |e: &Event| {
+        let mut faults = e.body["faults"].as_array().into_iter().flatten();
+        faults.any(|f| f["kind"] == "answer")
+    };
+    let controlled =
+        |e: &Event| matches!(answered_by(e).as_deref(), Some("fixture" | "tape")) || by_fault(e);
     let from_differing = differing
         .into_iter()
         .flatten()
