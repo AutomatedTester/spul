@@ -55,9 +55,16 @@ env = [
 ]
 
 # The end-to-end suite that each framework's shop runs. It uses e2e's
-# helpers and its lint.
+# helpers and its lint, and checks that the changes in its untested directory
+# still fit the shops' files.
 [build.targets."npm:@spul/shop"]
-inputs = ["e2e/src"]
+inputs = [
+  "e2e/src",
+  "examples/shop-django/basket/models.py",
+  "examples/shop-rails/app/models/basket.rb",
+  "examples/shop-react/src/pages/BasketPage.tsx",
+  "examples/shop-vue/src/components/BasketLine.vue",
+]
 
 # The React shop: the suite on the single-page app's production build
 # (examples/shop-react), in front of the checkout's services.
@@ -137,11 +144,15 @@ env = [
 
 # The service probe conformance suite runs its aiohttp, FastAPI and Django
 # services in the Python probe's environment (probe/python/.venv), the samples
-# as built, and the Ruby probe's own tests.
+# as built, and its Ruby service with the gems of the Ruby probe's tests.
 [build.targets."npm:@spul/probe-conformance"]
-inputs = ["probe/ruby"]
+inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
 deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest"]
 env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
+
+# The Ruby probe's own tests start a Postgres server.
+[build.targets."rb:ruby"]
+env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 
 # Its test measures the spul binary, with a browser too where there is one, and
 # runs the outcome badge's tests with it.
