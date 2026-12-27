@@ -23,7 +23,8 @@
 //! and an import the page cannot serve as written (a package, or a
 //! specifier only a bundler would resolve) fails the build, naming it.
 //! [`Page`] lists what the page serves at which path below [`page_url`],
-//! for the engine to answer.
+//! for the engine to answer. When the project a component is in has a
+//! lockfile and nothing installed, its packages are installed first.
 //!
 //! Testing the node builds its page, then runs its test files with node's
 //! test runner, with `SPUL_DEP_HASH` set to the node's hash so the runs
@@ -143,6 +144,8 @@ const CSS: &str = "text/css; charset=utf-8";
 pub struct Components {
     root: PathBuf,
     commands: Commands,
+    /// Where the package managers are, when not on the `PATH`.
+    managers: Option<PathBuf>,
 }
 
 impl Components {
@@ -150,7 +153,30 @@ impl Components {
         Components {
             root: root.into(),
             commands: Commands::default(),
+            managers: None,
         }
+    }
+
+    /// Takes npm, pnpm and Yarn from `dir` instead of the `PATH`.
+    pub fn with_managers_in(mut self, dir: impl Into<PathBuf>) -> Components {
+        self.managers = Some(dir.into());
+        self
+    }
+
+    /// Installs the packages `c` is built with when nothing is installed yet:
+    /// its own package's, and for esbuild those of the repository. The
+    /// component does not depend on that package's node, which would run its
+    /// tests again for any change in the package.
+    fn install(&self, c: &Component) -> ToolResult<()> {
+        let mut npm = Npm::new(&self.root);
+        npm.run_among(self.commands.clone());
+        if let Some(dir) = &self.managers {
+            npm = npm.with_managers_in(dir);
+        }
+        if self.bundler(c)? == Bundler::Esbuild {
+            npm.install_at(&self.root)?;
+        }
+        npm.install_at(&self.package_of(c))
     }
 
     /// The `[components]` table, by name.
@@ -696,6 +722,10 @@ impl Components {
                 continue;
             }
             // The tests mount the built page: build it first.
+            if let Err(e) = self.install(&c) {
+                items.push(item(t, ItemOutcome::ToolError, Some(e.to_string())));
+                continue;
+            }
             if let Err(why) = self.write_page(&name, &c, dep_hash)? {
                 items.push(item(
                     t,
@@ -834,6 +864,9 @@ impl BuildAdapter for Components {
             .iter()
             .map(|t| {
                 let (name, c) = self.component(t)?;
+                if let Err(e) = self.install(&c) {
+                    return Ok(item(t, ItemOutcome::ToolError, Some(e.to_string())));
+                }
                 Ok(match self.write_page(&name, &c, None)? {
                     Ok(()) => item(t, ItemOutcome::Pass, None),
                     Err(why) => item(t, ItemOutcome::Fail, Some(why)),
