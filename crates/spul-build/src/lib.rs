@@ -16,6 +16,7 @@
 //! every call with a tool error.
 
 mod aliases;
+mod angular;
 mod built;
 pub mod cargo;
 mod commands;
