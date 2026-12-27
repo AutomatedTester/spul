@@ -20,6 +20,7 @@ back, reading a type's codec), and those Django and psycopg's pools make to
 set a connection up or check that it works, are neither work nor recorded.
 """
 
+import contextlib
 import contextvars
 import functools
 import re
@@ -36,6 +37,17 @@ _INTERNAL = ("reset", "_reset", "_introspect_types", "_introspect_type")
 
 #: A quoted literal or name, which is kept as it is, or a run of whitespace.
 _TOKENS = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|[ \t\n\r\f\v]+""")
+
+
+@contextlib.contextmanager
+def its_own(own=True):
+    """Marks the queries run meanwhile as a library's own, or, inside such,
+    as the application's again."""
+    token = _internal.set(own)
+    try:
+        yield
+    finally:
+        _internal.reset(token)
 
 
 def statement_of(text):
@@ -152,11 +164,8 @@ def _its_own(method):
 
     @functools.wraps(method)
     async def run(*args, **kwargs):
-        token = _internal.set(True)
-        try:
+        with its_own():
             return await method(*args, **kwargs)
-        finally:
-            _internal.reset(token)
 
     return run
 
@@ -172,6 +181,7 @@ def instrument_asyncpg(probe):
 
 def instrument_psycopg(probe):
     """Instruments psycopg (version 3) once it is imported."""
+    after_import("psycopg.connection", _instrument_psycopg_connection)
     after_import("psycopg.cursor", lambda module: _instrument_psycopg_cursors(probe, module))
     after_import("psycopg.cursor_async", lambda module: _instrument_psycopg_many_async(probe, module.AsyncCursor))
     # What its pools check a connection with.
@@ -194,20 +204,17 @@ def _own_methods(Wrapper, *names):
             setattr(Wrapper, name, _its_own_sync(method))
 
 
-def _own_check(Pool, its_own):
+def _own_check(Pool, mark):
     check = getattr(Pool, "check_connection", None)
     if check is not None:
-        Pool.check_connection = staticmethod(its_own(check))
+        Pool.check_connection = staticmethod(mark(check))
 
 
 def _its_own_sync(method):
     @functools.wraps(method)
     def run(*args, **kwargs):
-        token = _internal.set(True)
-        try:
+        with its_own():
             return method(*args, **kwargs)
-        finally:
-            _internal.reset(token)
 
     return run
 
@@ -223,15 +230,88 @@ def _sent(probe, cursor, query, bound):
     return _Query(probe, cursor._conn.info.dbname or "postgres", _psycopg_statement(cursor, query, bound))
 
 
+def once_committed(report, connection=None, django=None):
+    """Calls ``report`` once what was just done on a connection is committed,
+    and never if it is rolled back: psycopg's ``connection``, or Django's of
+    the alias ``django``. With neither, it is committed already."""
+    # In the trace it was done in, whatever commits it.
+    report = functools.partial(contextvars.copy_context().run, report)
+    if django is not None:
+        from django.db import transaction
+
+        try:
+            transaction.on_commit(report, using=django, robust=True)
+        except transaction.TransactionManagementError:
+            # The application commits by hand, which nothing tells of.
+            report()
+    elif getattr(connection, "pgconn", None) is None or _is_idle(connection):
+        report()
+    elif getattr(connection, "_pipeline", None) is not None:
+        # Its commit is answered some time later, with other statements.
+        report()
+    else:
+        connection.__dict__.setdefault("_spul_committed", []).append(report)
+
+
+def _is_idle(connection):
+    return connection.pgconn.transaction_status == 0  # PQTRANS_IDLE
+
+
+def _instrument_psycopg_connection(module):
+    BaseConnection = module.BaseConnection
+    exec_command = BaseConnection._exec_command
+
+    # Commits and rolls back, for sync and async connections alike.
+    @functools.wraps(exec_command)
+    def _exec_command(self, *args, **kwargs):
+        result = None
+        try:
+            result = yield from exec_command(self, *args, **kwargs)
+            return result
+        finally:
+            _ended(self, result)
+
+    BaseConnection._exec_command = _exec_command
+
+
+def _ended(connection, result):
+    """What was waiting for ``connection`` to commit is reported if
+    ``result``, of the statement it just ran, says that it has, and dropped if
+    the transaction ended in any other way."""
+    if "_spul_committed" not in connection.__dict__:
+        return
+    # What failed is rolled back when it is told to commit.
+    status = getattr(result, "command_status", None) or b""
+    # A transaction prepared for a two-phase commit has yet to end.
+    if status.startswith(b"PREPARE TRANSACTION"):
+        return
+    if not (status.startswith((b"COMMIT", b"BEGIN")) or _is_idle(connection)):
+        return
+    reports = connection.__dict__.pop("_spul_committed")
+    if status.startswith(b"COMMIT"):
+        for report in reports:
+            report()
+
+
 def _instrument_psycopg_cursors(probe, module):
     BaseCursor = module.BaseCursor
     Cursor = module.Cursor
-    execute_gen = BaseCursor._execute_gen
+    execute_gen_ = BaseCursor._execute_gen
     executemany = Cursor.executemany
+
+    def execute_gen(self, *args, **kwargs):
+        done = False
+        try:
+            result = yield from execute_gen_(self, *args, **kwargs)
+            done = True
+            return result
+        finally:
+            # The application may commit with a statement of its own.
+            _ended(self._conn, getattr(self, "pgresult", None) if done else None)
 
     # Runs a query for sync and async cursors alike: each step of it waits
     # for the server.
-    @functools.wraps(execute_gen)
+    @functools.wraps(execute_gen_)
     def _execute_gen(self, query, params=None, **kwargs):
         if _unseen(self):
             return (yield from execute_gen(self, query, params, **kwargs))

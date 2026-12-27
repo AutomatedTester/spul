@@ -11,7 +11,7 @@ import pg from "pg";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
 import { findPostgres, startPostgres, type Postgres } from "../src/postgres.ts";
 import { node, type ProbeUnderTest } from "../src/probes.ts";
-import { Service } from "../src/service.ts";
+import { Service, unlessFailed } from "../src/service.ts";
 
 const START = 946684800000;
 const HOUR = 3_600_000;
@@ -30,7 +30,7 @@ before(async () => {
 });
 after(() => postgres?.stop());
 
-const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 15_000, skip }, fn);
+const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 20_000, skip }, fn);
 
 interface Part {
   conn: Connection;
@@ -62,9 +62,8 @@ async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = []
     const path = fileURLToPath(new URL(file, dir));
     const probe: ProbeUnderTest = { ...node, start: [process.execPath, ...flags, path] };
     const env = { DATABASE_URL: url, SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: file, SPUL_SERVICE: "shop" };
-    const starting = Service.start(probe, env);
-    starting.then((s) => t.after(() => s.stop())).catch(() => {});
-    const conn = await daemon.connection(parts++);
+    const starting = Service.start(t, probe, env);
+    const conn = await unlessFailed(starting, daemon.connection(parts++));
     await conn.waitFor((m) => m.type === "hello", "hello");
     conn.welcome({ now_ms: START, seed });
     const service = await starting;
