@@ -398,6 +398,10 @@ tests = "@spul/samples::*while the carrier is down"
 match = { method = "POST", url = "https://api.parcels.example/v1/labels" }
 response = { status = 503, json = { error = "maintenance" } }
 
+# The shop in Rails. Its own tests use a Postgres that is already running.
+[build.targets."rb:shop-rails"]
+env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
 # The shop in Django. Its own tests use a Postgres that is already running.
 [build.targets."py:shop-django"]
 env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
