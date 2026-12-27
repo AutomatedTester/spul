@@ -28,7 +28,9 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
   `process.hrtime`, `process.uptime`, `setTimeout`, `setInterval`,
   `setImmediate` (also in `node:timers` and `timers/promises`), and
   `Math.random`, `crypto.getRandomValues` and `crypto.randomUUID`, seeded
-  with the page's generator. Timers that Node.js's bundled libraries set
+  with the page's generator. `randomBytes`, `randomFill`, `randomFillSync`
+  and `randomInt` of `node:crypto` are seeded too, from a generator of
+  their own. Timers that Node.js's bundled libraries set
   for themselves, such as fetch's, stay on real time, as do those of `pg`. A worker thread's
   clock, `AbortSignal.timeout` and `timers/promises`' `setInterval` are
   reported as `escaped`. If the daemon goes away, the clock is handed to

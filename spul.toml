@@ -74,9 +74,9 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
-# The service probe conformance suite runs its aiohttp and FastAPI services in the
-# Python probe's environment (probe/python/.venv), and the Ruby probe's own
-# tests.
+# The service probe conformance suite runs its aiohttp, FastAPI and Django
+# services in the Python probe's environment (probe/python/.venv), and the Ruby
+# probe's own tests.
 [build.targets."npm:@spul/probe-conformance"]
 inputs = ["probe/ruby"]
 deps = ["py:spul-probe"]
@@ -327,3 +327,11 @@ migrations = "examples/checkout/db/cart/migrations"
 [databases.pricing]
 engine = "postgres"
 migrations = "examples/checkout/db/pricing/migrations"
+
+# The shop in Django. Its own tests use a Postgres that is already running.
+[build.targets."py:shop-django"]
+env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
+# The shop in FastAPI. Its own tests use a Postgres that is already running.
+[build.targets."py:shop-fastapi"]
+env = ["DATABASE_URL", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]

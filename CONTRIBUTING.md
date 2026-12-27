@@ -146,9 +146,12 @@ CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
 skills' scenarios, and everything else. `.github/workflows/ci.yml` lists the
 parts. The plays of a skill with a step cut out have a job that runs for a
-pull request that touches the skills or their scenarios, and each night. A smaller
-macOS job runs `spul test --filter spul-act` in real Chrome, because typing
-selects a field's text with Command+A on a Mac.
+pull request that touches the skills or their scenarios, and each night.
+`.github/workflows/mac-nightly.yml` runs `spul test --filter spul-act` in real
+Chrome on a Mac, because typing selects a field's text with Command+A there. Mac
+runners are scarce, so it runs only each night on `trunk`: after a change to
+typing, run it on your branch with
+`gh workflow run mac-nightly.yml --ref <branch>`.
 `.github/workflows/windows.yml` runs `spul ci` on Windows too, split in much
 the same way, in Chrome for every pull request and in Firefox each night. The
 plays with a step cut out run only on Linux.
@@ -334,6 +337,7 @@ Chrome by default, or Firefox with `SPUL_BROWSER=firefox`.
 Without the browser they skip, except in CI, where `SPUL_REQUIRE_BROWSER=1`
 makes them fail instead.
 The WebdriverIO check also needs `npm ci --prefix crates/spul-browser/tests/wdio`.
+The Angular pages are built with `npm ci --prefix crates/spul-build/tests/samples/angular`.
 
 ## Who owns what
 
