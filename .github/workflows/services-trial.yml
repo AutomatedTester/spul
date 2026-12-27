@@ -28,12 +28,13 @@ jobs:
           mkdir -p out
           export SPUL_POSTGRES_BIN="$PGBIN"
           npm run build -w client/ts -w probe/node
+          python -m venv --without-pip probe/python/.venv
           cd probe/conformance
           T() { node --test --test-reporter=tap test/pgboss.test.ts > ../../out/$1.log 2>&1 || true; }
           for i in 1 2 3; do T alone-$i; done
           for i in 1 2 3 4; do for k in 1 2 3; do T beside$k-$i & done; wait; done
           cd ../../out
-          for f in *.log; do echo "== $f"; grep -aE "^(not )?ok|^  duration_ms|^# TIME" $f | paste -sd' ' | sed 's/ \(not \)\?ok /\n\1ok /g'; done
+          for f in *.log; do echo "== $f"; grep -aE "^ *(not )?ok|^ *duration_ms|TIME" $f; done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: out, path: out }
