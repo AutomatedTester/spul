@@ -37,7 +37,7 @@ use spul_protocol::{
         HttpSendResult, Outcome, ProbeAccess, ProbeClockState, ServiceWork, SessionClient,
         WorkKind,
     },
-    services::ServicesConfig,
+    services::{DatabaseEngine, ServicesConfig},
     timeline::{
         trace_context, AdvanceReason, AnsweredBy, ClockBody, ClockMode, HttpSentBody,
         HttpSentEvent, NetworkBody, NetworkPhase, Origin, RunOutcome, SpulSource, Stream,
@@ -52,7 +52,7 @@ use spul_service::{
     plan::{plan, Member, Planned},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
-    DatabaseClock, Postgres, Recipe,
+    DatabaseClock, Postgres, Recipe, Redis,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
@@ -577,6 +577,7 @@ pub(crate) struct Live {
     /// What each service with a probe runs, every one of which loads it.
     probes: BTreeSet<Member>,
     postgres: Option<Postgres>,
+    redis: Vec<Redis>,
     /// What sets the time its databases read, unless time is real.
     database_clock: tokio::sync::Mutex<Option<DatabaseClock>>,
     /// `None` when time is real.
@@ -1539,6 +1540,11 @@ impl Live {
                 self.scribe.tool_error(&e.to_string());
             }
         }
+        for redis in self.redis {
+            if let Err(e) = redis.stop().await {
+                self.scribe.tool_error(&e.to_string());
+            }
+        }
         for what in self.reliance.among(&used, unrecorded, false).await {
             if let Err(e) = self.scribe.writer.declare_nondeterminism(&what) {
                 self.scribe.lose(e.to_string());
@@ -2057,6 +2063,8 @@ pub(crate) struct Prepared {
     /// How the databases on `postgres` were built, by name.
     recipes: BTreeMap<String, Recipe>,
     postgres: Option<Postgres>,
+    /// The Redis databases, by name, with the variable of each.
+    redis: BTreeMap<String, (String, Redis)>,
 }
 
 /// The session a slice runs in.
@@ -2132,10 +2140,13 @@ impl Prepared {
     ) -> EngineResult<Prepared> {
         let load = probes(root, &planned)?;
         let recipes = recipes(root, &config, &planned)?;
-        let postgres = match recipes.is_empty() {
-            true => None,
-            false => Some(shared.databases.serve(&recipes).await?),
+        let postgres = async {
+            match recipes.is_empty() {
+                true => Ok(None),
+                false => shared.databases.serve(&recipes).await.map(Some),
+            }
         };
+        let (postgres, redis) = tokio::try_join!(postgres, redis(&config, &planned))?;
         Ok(Prepared {
             outside: shared.outside()?,
             root: root.to_path_buf(),
@@ -2149,6 +2160,7 @@ impl Prepared {
             load,
             recipes,
             postgres,
+            redis,
         })
     }
 
@@ -2168,6 +2180,7 @@ impl Prepared {
             load,
             recipes,
             postgres,
+            redis,
         } = self;
         let (recording, code) = recording.unzip();
         let Behind {
@@ -2246,6 +2259,9 @@ impl Prepared {
             .collect();
         connecting.insert(RUNNER.into(), Admits::default());
         hub.open(session, hub_clock, connecting);
+        let named = redis.iter();
+        let named = named.map(|(name, (_, redis))| (redis.address(), name.clone()));
+        hub.name_databases(session, named.collect());
         let probe = ProbeAccess {
             url: url.clone(),
             token: hub.key().sign(session, &Member::start(RUNNER)),
@@ -2301,12 +2317,17 @@ impl Prepared {
             _ => None,
         };
         let environment = Environment {
-            databases: match &postgres {
-                Some(postgres) => recipes
-                    .iter()
-                    .map(|(name, recipe)| (name.clone(), recipe.urls(name, postgres)))
-                    .collect(),
-                None => BTreeMap::new(),
+            databases: {
+                let postgres = postgres.iter().flat_map(|postgres| {
+                    let urls = |(name, recipe): (&String, &Recipe)| {
+                        (name.clone(), recipe.urls(name, postgres))
+                    };
+                    recipes.iter().map(urls)
+                });
+                let redis = redis.iter().map(|(name, (variable, redis))| {
+                    (name.clone(), [(variable.clone(), redis.url())].into())
+                });
+                postgres.chain(redis).collect()
             },
             inherited: spul_service::INHERITED
                 .iter()
@@ -2369,6 +2390,7 @@ impl Prepared {
             probed,
             probes,
             postgres,
+            redis: redis.into_values().map(|(_, redis)| redis).collect(),
             database_clock: tokio::sync::Mutex::new(database_clock),
             clock,
             seed,
@@ -2525,7 +2547,30 @@ fn names(planned: &[Planned]) -> impl Iterator<Item = &String> {
     names.into_iter()
 }
 
-/// How each of them is built.
+/// A server for each Redis database among them, with its variable.
+async fn redis(
+    config: &ServicesConfig,
+    planned: &[Planned],
+) -> ToolResult<BTreeMap<String, (String, Redis)>> {
+    let declared = config.databases.iter().flatten();
+    let used: BTreeSet<&String> = names(planned).collect();
+    let used =
+        declared.filter(|(name, d)| d.engine == DatabaseEngine::Redis && used.contains(name));
+    let mut starting = JoinSet::new();
+    for (name, database) in used {
+        let (name, variable) = (name.clone(), database.url_variable().to_owned());
+        starting.spawn(async move { (Redis::start(&name).await, name, variable) });
+    }
+    let mut started = BTreeMap::new();
+    while let Some(server) = starting.join_next().await {
+        let server = server.map_err(|e| ToolError::Internal(format!("starting Redis: {e}")))?;
+        let (redis, name, variable) = server;
+        started.insert(name, (variable, redis?));
+    }
+    Ok(started)
+}
+
+/// How each Postgres database among them is built.
 fn recipes(
     root: &Path,
     config: &ServicesConfig,
@@ -2535,6 +2580,7 @@ fn recipes(
     let declared = names(planned)
         .filter_map(|name| Some((name, config.databases.as_ref().and_then(|d| d.get(name))?)));
     declared
+        .filter(|(_, database)| database.engine == DatabaseEngine::Postgres)
         .map(|(name, database)| Ok((name.clone(), Recipe::new(name, database, root)?)))
         .collect()
 }
