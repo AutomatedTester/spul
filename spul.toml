@@ -82,6 +82,10 @@ inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
 deps = ["py:spul-probe"]
 env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
 
+# The Ruby probe's own tests start a Postgres server.
+[build.targets."rb:ruby"]
+env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
+
 # Its test measures the spul binary, with a browser too where there is one, and
 # runs the outcome badge's tests with it.
 [build.targets."cargo:spul-bench"]
