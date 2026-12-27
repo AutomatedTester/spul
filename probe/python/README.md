@@ -36,15 +36,15 @@ probes"; `probe/conformance` checks it.
 - **The clock.** Under a virtual clock: `time.time`, `time.monotonic`,
   `time.perf_counter` and their `_ns` forms, `datetime.datetime.now`,
   `utcnow` and `today`, `datetime.date.today`, the asyncio loop's clock and
-  timers (`asyncio.sleep`, `call_later`, `call_at`, timeouts), and the
+  timers (`asyncio.sleep`, `call_later`, `call_at`, timeouts), uvloop's too, and the
   `random` module and `uuid.uuid4`, seeded (a forked worker reseeds from
   the seed and which fork it is). `time.localtime`, `gmtime`, `ctime` and
   `strftime` read it when given no time. Timers aiohttp, httpx and
   asyncpg set for themselves (keep-alive, timeouts) run on the virtual clock but are not work and
   not counted as pending, so the service is never waiting on them. What
   uvicorn, gunicorn and waitress time for themselves (whether a worker is
-  alive, when to look for a signal to stop) keeps real time. `time.sleep`, `threading.Timer`
-  and uvloop keep real time and are reported as `escaped`. The standard
+  alive, when to look for a signal to stop) keeps real time. `time.sleep`,
+  `threading.Timer` and zuvloop keep real time and are reported as `escaped`. The standard
   library's timed waits (`queue`, `subprocess`, `selectors`,
   `socketserver`, `concurrent.futures`) keep real time, so they still end;
   an application's own loop that waits for `time.monotonic()` to pass a

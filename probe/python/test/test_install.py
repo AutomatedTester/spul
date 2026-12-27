@@ -127,18 +127,81 @@ class TestInstall:
         )
         assert out == "[]"
 
-    def test_uvloop_is_reported_as_escaped(self):
+    def test_looking_for_an_event_loop_that_is_not_installed_escapes_nothing(self):
+        # As uvicorn looks for one, to choose its loop.
         out = run(
             """
             install()
-            try:
-                import uvloop
-            except ImportError:
-                pass
+            sys.path[:] = [p for p in sys.path if "site-packages" not in p]
+            for name in ("uvloop", "zuvloop"):
+                try:
+                    __import__(name)
+                except ImportError:
+                    print("no", name)
             print(escaped)
             """
         )
-        assert "uvloop" in out
+        assert out.split("\n") == ["no uvloop", "no zuvloop", "[]"]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="uvloop does not run on Windows")
+    @pytest.mark.parametrize("first", ["pass", "import uvloop"])
+    def test_uvloop_s_timers_are_on_the_clock(self, first):
+        out = run(
+            """
+            import asyncio, threading
+            %s
+            install()
+            import uvloop
+            ran = []
+            moved = threading.Event()
+
+            def move():
+                clock.advance(START + 40_000)
+                moved.set()
+
+            async def main():
+                loop = asyncio.get_running_loop()
+                print(type(loop) is uvloop.Loop, loop.time())
+                gone = loop.call_later(5, ran.append, "cancelled")
+                gone.cancel()
+                loop.call_at(loop.time() + 20, ran.append, "twenty")
+                loop.call_later(10, ran.append, "ten")
+                await asyncio.sleep(0)
+                print(ran, clock.state()["pending"], clock.state()["next_due_ms"] == START + 10_000)
+                sleeping = asyncio.create_task(asyncio.sleep(30))
+                await asyncio.sleep(0)
+                state = await loop.run_in_executor(None, clock.advance, START + 30_000)
+                await sleeping
+                print(ran, state["fired"], state["pending"], loop.time())
+                # The clock moves once the wait below has set its timer.
+                advanced = loop.create_task(asyncio.to_thread(moved.wait))
+                loop.call_soon(lambda: loop.call_soon(loop.run_in_executor, None, move))
+                try:
+                    await asyncio.wait_for(asyncio.Event().wait(), 10)
+                except asyncio.TimeoutError:
+                    print("timed out")
+                await advanced
+                # The daemon goes away: what waits goes on in real time.
+                waiting = asyncio.create_task(asyncio.sleep(0.05))
+                await asyncio.sleep(0)
+                clock.release()
+                await waiting
+                await asyncio.sleep(0.01)
+                print("released")
+
+            uvloop.run(main())
+            print(escaped)
+            """
+            % first
+        )
+        assert out.split("\n") == [
+            "True 0.0",
+            "[] 2 True",
+            "['ten', 'twenty'] 3 0 30.0",
+            "timed out",
+            "released",
+            "[]",
+        ]
 
     @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
     def test_a_forked_child_draws_its_own_random_numbers(self):
