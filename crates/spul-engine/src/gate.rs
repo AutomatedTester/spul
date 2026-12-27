@@ -585,6 +585,13 @@ impl Annotator {
                 used.push((tape.clone(), *entry));
             }
         }
+        // Not on the request's own step: the gate may not have decided when
+        // that is written, and the same run would then read differently.
+        if phase != NetworkPhase::Request && !handled.faults.is_empty() {
+            if let Ok(faults) = serde_json::to_value(&handled.faults) {
+                body["faults"] = faults;
+            }
+        }
         match (phase, &handled.verdict) {
             // A page that did not wait for the answer still asked something
             // that the tape did not record.

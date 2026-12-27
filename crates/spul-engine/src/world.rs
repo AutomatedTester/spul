@@ -308,15 +308,16 @@ pub(crate) fn admit(
     let clock = clock(world.as_ref())?;
     // Better no run than one that passes without the faults it names.
     let browser = session.client == spul_protocol::protocol::SessionClient::Browser;
-    if browser && world.as_ref().is_some_and(faults_a_browser) {
-        return Err(ToolError::NotImplemented("faults on the requests a browser makes").into());
-    }
-    if world
-        .iter()
-        .flat_map(|w| w.faults.iter().flatten())
-        .any(|f| matches!(f, Fault::Answer { .. }))
+    // Not one that only records its tape in front of a slice: it could never
+    // be replayed.
+    let gated = |w: &World| w.slice.is_some() && w.network != Some(NetworkMode::Open);
+    if browser
+        && world
+            .as_ref()
+            .is_some_and(|w| faults_a_browser(w) && !gated(w))
     {
-        return Err(ToolError::NotImplemented("[world] faults: answer").into());
+        let what = "faults on the requests of a browser with no slice behind its page";
+        return Err(ToolError::NotImplemented(what).into());
     }
     let granted = |c: Capability| session.capabilities.contains(&c);
     let open = world
