@@ -1,0 +1,31 @@
+[project]
+name = "shop-django"
+version = "0.1.0"
+description = "A small coffee shop in Django."
+requires-python = ">=3.12"
+dependencies = [
+  "django>=6.1,<6.2",
+  "django-anymail>=15.3",
+  "django-environ>=0.14",
+  "django-tasks-db>=0.13",
+  "gunicorn>=27 ; sys_platform != 'win32'",
+  "psycopg[binary]>=3.3",
+  "uvicorn>=0.58 ; sys_platform == 'win32'",
+  "whitenoise[brotli]>=6.12",
+]
+
+[dependency-groups]
+dev = ["ruff>=0.17"]
+
+[tool.uv]
+required-version = ">=0.9"
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "DJ", "SIM", "RUF"]
+ignore = [
+  "RUF001", # The shop writes "2 × Enamel mug".
+  "RUF012", # Django's Meta classes are full of plain lists.
+]

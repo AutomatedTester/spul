@@ -6,7 +6,7 @@
 import { after, before, test as nodeTest, describe, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingHttpHeaders } from "node:http";
-import { Connection, FakeDaemon, type Message, type RecordMessage, type Welcome } from "../src/daemon.ts";
+import { Connection, FakeDaemon, type Message, type RecordMessage, type Welcome, type WorkMessage } from "../src/daemon.ts";
 import { findPostgres, startPostgres, type Postgres } from "../src/postgres.ts";
 import { probes, type ProbeUnderTest } from "../src/probes.ts";
 import { Service } from "../src/service.ts";
@@ -99,7 +99,7 @@ async function echoServer(t: TestContext, hold = false): Promise<Echo> {
 }
 
 for (const probe of probes) {
-  describe(`the ${probe.name} service probe`, () => {
+  describe(`the ${probe.name} service probe`, { skip: probe.missing ?? false }, () => {
     describe("connecting", () => {
       test("says hello first, with protocol 1, the token, the service and its process", async (t) => {
         const { conn, hello, service } = await launch(t, probe);
@@ -231,13 +231,18 @@ for (const probe of probes) {
           );
           assert.deepEqual(
             queued.items.filter((i) => i.kind === "job"),
-            [{ kind: "job", id: "jobs 7", detail: "send-receipt", trace_id: TRACE_ID }],
+            [{ kind: "job", id: "jobs 7", detail: "send-receipt", queued: true, trace_id: TRACE_ID }],
           );
           const reply = await conn.command({ type: "clock.advance", to_ms: START + 100 });
           assert.ok(reply.result, `advance: ${JSON.stringify(reply)}`);
           const last = fail ? "failed" : "finished";
           await conn.waitFor((m) => m.type === "record" && (m as RecordMessage).body.phase === last, `the ${last} record`);
           await conn.waitForWork((w) => w.items.filter((i) => !i.periodic).length === 0, "idle again");
+          // Said to run before its start is recorded: from then on the daemon
+          // stops counting the one that waits, wherever that was queued.
+          const started = conn.messages.findIndex((m) => m.type === "record" && (m as RecordMessage).body.phase === "started");
+          const before = conn.messages.slice(0, started).filter((m) => m.type === "work").at(-1) as WorkMessage;
+          assert.ok(before.items.some((i) => i.kind === "job" && !i.queued), `before the start: ${JSON.stringify(before)}`);
           const origin = { process: "service:cart", trace_id: TRACE_ID, span_id: SPAN_ID };
           const records = conn.records();
           assert.deepEqual(
@@ -287,12 +292,13 @@ for (const probe of probes) {
       test("a query is work, in its trace, until it is answered", async (t) => {
         const { conn, service } = await launch(t, probe, {}, { DATABASE_URL: postgres!.url("shop") });
         const answer = service.get("/sleep?s=1", { traceparent: TRACEPARENT });
-        const busy = await conn.waitForWork(
-          (w) => w.items.some((i) => i.kind === "message"),
-          "the query as work",
-        );
+        // Opening the connection for it can be work first, and a library can
+        // ask for the server's version then, in no request's trace.
+        const query = (i: { kind: string; id: string; trace_id?: string }) =>
+          i.kind === "message" && i.id.startsWith("query ") && i.trace_id === TRACE_ID;
+        const busy = await conn.waitForWork((w) => w.items.some(query), "the query as work");
         assert.deepEqual(
-          busy.items.filter((i) => i.kind === "message"),
+          busy.items.filter(query),
           [{ kind: "message", id: "query shop: SELECT pg_sleep($1)", trace_id: TRACE_ID }],
         );
         assert.deepEqual(await answer, { status: 200, body: "slept" });

@@ -1,0 +1,36 @@
+<h1>Catalogue</h1>
+
+<form role="search" [formRoot]="search">
+  <mat-form-field>
+    <mat-label>Search products</mat-label>
+    <mat-icon matPrefix svgIcon="search" />
+    <input matInput type="search" autocomplete="off" [formField]="search.text" />
+  </mat-form-field>
+  <button matButton="filled" type="submit">Search</button>
+</form>
+
+@if (found.error()) {
+  <app-problem canRetry [retrying]="found.isLoading()" (retry)="found.reload()" />
+} @else if (products(); as products) {
+  @if (products.length > 0) {
+    <ul role="list" aria-label="Products" [class.stale]="found.isLoading()">
+      @for (product of products; track product.sku) {
+        <li>
+          <mat-card appearance="filled">
+            <app-product-art [sku]="product.sku" />
+            <mat-card-content>
+              <a [routerLink]="['/products', product.slug]">{{ product.name }}</a>
+              <span class="price">{{ product.unit_cents | pounds }}</span>
+            </mat-card-content>
+          </mat-card>
+        </li>
+      }
+    </ul>
+  } @else if (found.isLoading()) {
+    <app-loading />
+  } @else {
+    <p>No products match “{{ q() }}”.</p>
+  }
+} @else {
+  <app-loading />
+}

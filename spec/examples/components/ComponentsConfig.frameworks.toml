@@ -1,0 +1,20 @@
+# The TOML twin of ComponentsConfig.frameworks.json: components mounted by
+# Spul's own harnesses, their pages compiled by each project's own bundler.
+[components.basket-line]
+module = "examples/shop-react/src/basket/BasketLine.tsx"
+export = "BasketLine"
+harness = "react"
+wrapper = "examples/shop-react/src/test/Providers.tsx"
+css = ["examples/shop-react/src/index.css"]
+tests = ["examples/shop-react/src/basket/BasketLine.spul.ts"]
+
+[components.quantity-picker]
+module = "examples/shop-vue/src/components/QuantityPicker.vue"
+harness = "vue"
+bundler = "vite"
+config = "examples/shop-vue/vite.config.ts"
+
+[components.price-tag]
+module = "examples/shop-angular/src/app/price-tag/price-tag.ts"
+export = "PriceTag"
+harness = "angular"

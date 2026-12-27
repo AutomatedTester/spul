@@ -22,6 +22,7 @@ import functools
 import re
 
 from . import _http
+from ._imports import after_import
 
 #: Whether asyncpg is running a query of its own.
 _internal = contextvars.ContextVar("spul_asyncpg_internal", default=False)
@@ -135,4 +136,4 @@ def _its_own(method):
 
 def instrument_asyncpg(probe):
     """Instruments asyncpg once ``asyncpg.connection`` is imported."""
-    _http.after_import("asyncpg.connection", lambda module: instrument_asyncpg_connection(probe, module))
+    after_import("asyncpg.connection", lambda module: instrument_asyncpg_connection(probe, module))

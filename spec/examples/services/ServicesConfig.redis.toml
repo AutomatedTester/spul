@@ -1,0 +1,22 @@
+# The TOML twin of ServicesConfig.redis.json: an app with its data in
+# Postgres, its job queue in one Redis and its cache in another.
+[services.shop]
+start = ["node", "dist/server.js"]
+runtime = "node"
+port = 3000
+database = ["shop", "jobs", "cache"]
+workers = [["node", "dist/worker.js"]]
+
+[slices.shop]
+services = ["shop"]
+
+[databases.shop]
+engine = "postgres"
+migrations = "db/migrations"
+
+[databases.jobs]
+engine = "redis"
+
+[databases.cache]
+engine = "redis"
+variable = "CACHE_URL"

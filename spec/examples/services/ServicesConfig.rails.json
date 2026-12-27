@@ -1,0 +1,55 @@
+{
+  "services": {
+    "shop": {
+      "start": [
+        "bin/rails",
+        "server"
+      ],
+      "dir": "examples/shop-rails",
+      "runtime": "ruby",
+      "port": 3000,
+      "database": "shop",
+      "ready": "/up",
+      "env": {
+        "RAILS_ENV": "production",
+        "SECRET_KEY_BASE_DUMMY": "1"
+      },
+      "workers": [
+        [
+          "bin/jobs"
+        ]
+      ]
+    }
+  },
+  "slices": {
+    "shop": {
+      "services": [
+        "shop"
+      ]
+    }
+  },
+  "databases": {
+    "shop": {
+      "engine": "postgres",
+      "also": {
+        "CACHE_DATABASE_URL": "cache",
+        "QUEUE_DATABASE_URL": "queue"
+      },
+      "migrate": {
+        "command": [
+          "bin/rails",
+          "db:prepare"
+        ],
+        "dir": "examples/shop-rails",
+        "env": {
+          "RAILS_ENV": "production",
+          "SECRET_KEY_BASE_DUMMY": "1"
+        },
+        "inputs": [
+          "examples/shop-rails/db",
+          "examples/shop-rails/Gemfile.lock"
+        ]
+      }
+    }
+  }
+}

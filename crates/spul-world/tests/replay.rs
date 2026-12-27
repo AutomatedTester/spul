@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
 
 use spul_browser::browser::{Browser, LaunchOptions};
 use spul_protocol::world::{HeaderValue, Tape, TapeEntry, TapeRequest, TapeResponse};
-use spul_world::drift::{replay, Change};
+use spul_world::drift::{left_out, replay, Change};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -34,16 +34,20 @@ async fn within<T>(f: impl Future<Output = T>) -> T {
         .expect("timed out")
 }
 
-/// Answers `GET /runs` with JSON and `POST /echo` with the body it was
-/// sent, as JSON; gives the origin.
+/// Answers `GET /runs` with JSON, and `GET /json` with its content type
+/// when it is asked in one; gives the origin. A request that a source may
+/// act on ends the server, so what is asked next finds nobody.
 async fn serve() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (acted, mut acting) = tokio::sync::mpsc::unbounded_channel::<()>();
     tokio::spawn(async move {
         loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                return;
+            let (mut socket, _) = tokio::select! {
+                Ok(taken) = listener.accept() => taken,
+                _ = acting.recv() => return,
             };
+            let acted = acted.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
                 let mut read = 0;
@@ -57,21 +61,10 @@ async fn serve() -> String {
                     }
                 };
                 let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
-                let length: usize = head
-                    .lines()
-                    .find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        k.eq_ignore_ascii_case("content-length")
-                            .then(|| v.trim().parse().ok())?
-                    })
-                    .unwrap_or(0);
-                while read < head_end + length {
-                    match socket.read(&mut buf[read..]).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => read += n,
-                    }
+                if !head.starts_with("GET ") && !head.starts_with("HEAD ") {
+                    let _ = acted.send(());
+                    return;
                 }
-                let body_in = String::from_utf8_lossy(&buf[head_end..read]).to_string();
                 let path = head.split(' ').nth(1).unwrap_or("/");
                 let content_type = head
                     .lines()
@@ -83,15 +76,14 @@ async fn serve() -> String {
                     .unwrap_or_default();
                 let body = match path {
                     "/runs" => r#"{"runs":[{"id":"r7","n":3}]}"#.to_owned(),
-                    // Like a real API: JSON in, or 415.
+                    // Like a real API: it is asked for JSON, or gives a 415.
                     "/json" if content_type != "application/json" => {
                         let reply = "HTTP/1.1 415 Unsupported Media Type\r\n\
                                      content-length: 0\r\nconnection: close\r\n\r\n";
                         let _ = socket.write_all(reply.as_bytes()).await;
                         return;
                     }
-                    "/json" => format!(r#"{{"got":{body_in}}}"#),
-                    "/echo" => format!(r#"{{"got":{body_in:?}}}"#),
+                    "/json" => format!(r#"{{"got":{content_type:?}}}"#),
                     _ => r#"{"error":"nope"}"#.to_owned(),
                 };
                 let status = if path == "/gone" {
@@ -112,13 +104,13 @@ async fn serve() -> String {
     origin
 }
 
-fn entry(method: &str, url: String, body: Option<&str>, response: &str) -> TapeEntry {
+fn entry(method: &str, url: String, response: &str) -> TapeEntry {
     TapeEntry {
         request: TapeRequest {
             method: method.into(),
             url,
             headers: None,
-            body: body.map(Into::into),
+            body: None,
             encoding: None,
         },
         response: TapeResponse {
@@ -145,17 +137,11 @@ async fn a_tape_whose_source_still_answers_the_same_shape_has_no_drift() {
         test: "t".into(),
         recorded_at: "2026-12-20T15:00:00Z".into(),
         entries: vec![
+            entry("HEAD", format!("{origin}/runs"), ""),
             entry(
                 "GET",
                 format!("{origin}/runs"),
-                None,
                 r#"{"runs":[{"id":"r1","n":1}]}"#,
-            ),
-            entry(
-                "POST",
-                format!("{origin}/echo"),
-                Some("hello"),
-                r#"{"got":"before"}"#,
             ),
         ],
     };
@@ -163,6 +149,34 @@ async fn a_tape_whose_source_still_answers_the_same_shape_has_no_drift() {
         .await
         .unwrap();
     assert_eq!(drifted, vec![]);
+}
+
+#[tokio::test]
+async fn a_request_its_source_may_act_on_is_left_out_and_named() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let origin = serve().await;
+    let app = "{app}/cart".to_owned();
+    let tape = Tape {
+        version: 1,
+        test: "t".into(),
+        recorded_at: "2026-12-20T15:00:00Z".into(),
+        entries: vec![
+            entry("POST", format!("{origin}/email"), "{}"),
+            entry("DELETE", format!("{origin}/runs"), "{}"),
+            entry("POST", app, "{}"),
+            entry("get", format!("{origin}/runs"), r#"{"runs":[]}"#),
+        ],
+    };
+    let drifted = within(replay(browser.clone(), browser.context(), &tape))
+        .await
+        .unwrap();
+    assert_eq!(drifted, vec![]);
+    let named: Vec<_> = left_out(&tape)
+        .map(|(i, request)| (i, request.method.as_str()))
+        .collect();
+    assert_eq!(named, [(0, "POST"), (1, "DELETE")]);
 }
 
 #[tokio::test]
@@ -183,11 +197,10 @@ async fn a_changed_shape_or_a_dead_source_is_drift() {
             entry(
                 "GET",
                 format!("{origin}/runs"),
-                None,
                 r#"{"runs":[{"id":1}],"total":1}"#,
             ),
-            entry("GET", format!("{origin}/gone"), None, r#"{"error":"x"}"#),
-            entry("GET", format!("{dead}/runs"), None, "{}"),
+            entry("GET", format!("{origin}/gone"), r#"{"error":"x"}"#),
+            entry("GET", format!("{dead}/runs"), "{}"),
         ],
     };
     let drifted = within(replay(browser.clone(), browser.context(), &tape))
@@ -228,11 +241,12 @@ async fn a_changed_shape_or_a_dead_source_is_drift() {
         )
     );
     assert_eq!(changes[2].0, 2);
-    assert!(
-        matches!(changes[2].1.as_slice(), [Change::Unreachable(_)]),
-        "{:?}",
-        changes[2]
-    );
+    // In the browser's words: a page is only told "Failed to fetch".
+    let why = match changes[2].1.as_slice() {
+        [Change::Unreachable(why)] => why,
+        other => panic!("{other:?}"),
+    };
+    assert!(why.contains("CONNECTION_REFUSED"), "{why}");
 }
 
 #[tokio::test]
@@ -241,13 +255,8 @@ async fn taped_request_headers_and_url_forms_are_replayed() {
         return;
     };
     let origin = serve().await;
-    let mut json_post = entry(
-        "POST",
-        format!("{origin}/json"),
-        Some(r#"{"a":1}"#),
-        r#"{"got":{"a":0}}"#,
-    );
-    json_post.request.headers = Some(BTreeMap::from([(
+    let mut json = entry("GET", format!("{origin}/json"), r#"{"got":"x"}"#);
+    json.request.headers = Some(BTreeMap::from([(
         "content-type".into(),
         HeaderValue::One("application/json".into()),
     )]));
@@ -257,14 +266,13 @@ async fn taped_request_headers_and_url_forms_are_replayed() {
     let odd = entry(
         "GET",
         format!("HTTP://LOCALHOST:{port}/runs#top"),
-        None,
         r#"{"runs":[]}"#,
     );
     let tape = Tape {
         version: 1,
         test: "t".into(),
         recorded_at: "2026-12-20T15:00:00Z".into(),
-        entries: vec![json_post, odd],
+        entries: vec![json, odd],
     };
     let drifted = within(replay(browser.clone(), browser.context(), &tape))
         .await
