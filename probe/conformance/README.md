@@ -23,3 +23,8 @@ The Ruby service, and the Ruby probe's own tests, which the suite runs too,
 need Ruby 3.3 or later (`SPUL_RUBY` picks which) and `bundle install` in
 `probe/ruby`. Without them they are skipped, or fail with
 `SPUL_REQUIRE_RUBY=1`.
+
+`outside: true` in `src/probes.ts` says that a probe sends every client's
+requests to other machines to Spul's proxy and refuses the rest.
+`test/outside.test.ts` then checks it, with a stand-in for the proxy
+(`src/outside.ts`).

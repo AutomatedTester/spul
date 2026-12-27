@@ -169,7 +169,7 @@ pub(crate) fn provider() -> Arc<CryptoProvider> {
 /// What the machine trusts (`SSL_CERT_FILE` and `SSL_CERT_DIR` say what,
 /// where they are set) and what the `NODE_EXTRA_CA_CERTS` Spul was started
 /// with adds. A machine may trust nothing.
-fn trusted_here() -> Vec<CertificateDer<'static>> {
+pub(crate) fn trusted_here() -> Vec<CertificateDer<'static>> {
     let mut trusted = rustls_native_certs::load_native_certs().certs;
     if let Some(extra) = std::env::var_os("NODE_EXTRA_CA_CERTS").filter(|f| !f.is_empty()) {
         trusted.extend(from_file(Path::new(&extra)));
