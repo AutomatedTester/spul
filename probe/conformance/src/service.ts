@@ -56,7 +56,7 @@ export class Service {
    * Starts the fixture. `env` holds the probe's variables; with
    * `probe: false` the probe is not loaded at all.
    */
-  static start(probe: ProbeUnderTest, env: Record<string, string>, options: { probe?: boolean } = {}): Promise<Service> {
+  static start(probe: ProbeUnderTest, env: Record<string, string>, options: { probe?: boolean; output?: string[] } = {}): Promise<Service> {
     const base: NodeJS.ProcessEnv = { ...process.env, ...env, PORT: "0" };
     for (const name of ["SPUL_PROBE_URL", "SPUL_PROBE_TOKEN", "SPUL_SERVICE"]) {
       if (!(name in env)) delete base[name];
@@ -65,7 +65,7 @@ export class Service {
     const [program, ...args] = probe.start as [string, ...string[]];
     const child = spawn(program, args, { env: full, stdio: ["ignore", "pipe", "pipe"], detached: !windows });
     running.add(child);
-    const output: string[] = [];
+    const output: string[] = options.output ?? [];
     return new Promise((resolve, reject) => {
       const lines = createInterface({ input: child.stdout! });
       createInterface({ input: child.stderr! }).on("line", (line) => output.push(line));

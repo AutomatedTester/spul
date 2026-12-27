@@ -30,7 +30,24 @@ before(async () => {
 });
 after(() => postgres?.stop());
 
-const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 15_000, skip }, fn);
+const watched: { name: string; daemon: FakeDaemon; file: string; at: number; listening?: number; output: string[] }[] = [];
+const test = (name: string, fn: (t: TestContext) => Promise<void>) =>
+  nodeTest(name, { timeout: 60_000, skip }, async (t) => {
+    watched.length = 0;
+    const from = performance.now();
+    const say = () => {
+      console.log(`STUCK ${new Date().toISOString()} ${name} after ${Math.round(performance.now() - from)}`);
+      for (const it of watched) console.log(`STUCK   ${it.file} started at ${Math.round(it.at - from)}, listening at ${it.listening && Math.round(it.listening - from)}, said ${JSON.stringify(it.output.slice(-5))}`);
+      for (const c of conns) console.log(`STUCK   ${c.messages.length} messages: ${JSON.stringify(c.messages.slice(-3))}`);
+    };
+    conns.length = 0;
+    const watch = setInterval(say, 7_500);
+    try { await fn(t); } finally {
+      clearInterval(watch);
+      console.log(`TOOK ${new Date().toISOString()} ${name} ms=${Math.round(performance.now() - from)} ${watched.map((it) => `${it.file} ${it.listening && Math.round(it.listening - it.at)}`).join(", ")}`);
+    }
+  });
+const conns: Connection[] = [];
 
 interface Part {
   conn: Connection;
@@ -62,9 +79,13 @@ async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = []
     const path = fileURLToPath(new URL(file, dir));
     const probe: ProbeUnderTest = { ...node, start: [process.execPath, ...flags, path] };
     const env = { DATABASE_URL: url, SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: file, SPUL_SERVICE: "shop" };
-    const starting = Service.start(probe, env);
+    const watching = { name, daemon, file, at: performance.now(), output: [] as string[], listening: undefined as number | undefined };
+    watched.push(watching);
+    const starting = Service.start(probe, env, { output: watching.output });
+    starting.then(() => (watching.listening = performance.now())).catch(() => {});
     starting.then((s) => t.after(() => s.stop())).catch(() => {});
     const conn = await daemon.connection(parts++);
+    conns.push(conn);
     await conn.waitFor((m) => m.type === "hello", "hello");
     conn.welcome({ now_ms: START, seed });
     const service = await starting;

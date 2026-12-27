@@ -1,0 +1,54 @@
+# A trial, not for merging: the conformance suite on Windows under the load CI gives it, again and again.
+name: Services trial on Windows
+on:
+  push:
+    branches: [claude/project-thread-szlayo-windows-trial2]
+permissions:
+  contents: read
+concurrency:
+  group: services-trial-windows
+  cancel-in-progress: true
+env:
+  SPUL_REQUIRE_POSTGRES: 1
+defaults:
+  run:
+    shell: bash
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { machine: [1, 2, 3] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: ./.github/actions/setup-ruby-probe
+      - run: npm ci
+      - name: the suite, with the probes' own tests beside it
+        run: |
+          export SPUL_POSTGRES_BIN="$PGBIN"
+          npm run build -w client/ts -w probe/node
+          python -m venv probe/python/.venv
+          (cd probe/python; .venv/Scripts/python -m pip install -q -e '.[test]')
+          mkdir -p out; out=$PWD/out
+          node .github/heartbeat.mjs > $out/heartbeat.log & beat=$!
+          end=$((SECONDS + 2400)); i=0
+          while [ $SECONDS -lt $end ]; do i=$((i+1)); echo "round $i $(date -u +%T)" >> $out/rounds.log
+            (cd probe/ruby; timeout 500 ruby -S bundle exec rake test > $out/ruby-$i.log 2>&1 || true) &
+            ruby=$!
+            (cd probe/python; timeout 500 .venv/Scripts/python -m pytest -q -p no:cacheprovider > $out/python-$i.log 2>&1 || true) &
+            python=$!
+            (cd probe/conformance; node --test --test-timeout=400000 --test-reporter=tap "test/**/*.test.ts" > $out/suite-$i.log 2>&1 || true)
+            wait $ruby $python
+          done
+          kill $beat || true
+          cd out; cat rounds.log
+          grep -aE "STUCK" *.log | cut -c1-900 | head -80 || true
+          grep -aE "^ *not ok" *.log | head -40 || true
+          grep -a "TOOK" *.log | sort -t= -k2 -rn | head -60 || true
+          sort -t= -k2 -rn heartbeat.log | head -40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "out-${{ matrix.machine }}", path: out }
