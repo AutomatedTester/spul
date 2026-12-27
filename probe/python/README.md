@@ -14,17 +14,23 @@ probes"; `probe/conformance` checks it.
   daemon cannot be reached or refuses it, the service runs unchanged. A
   process forked after it connected (gunicorn's workers, say) connects on
   its own (`os.register_at_fork`).
-- **Work.** Each request an `http.server` handler (and so `wsgiref`) or
-  an aiohttp server is serving, each `http.client` call (`urllib.request`,
+- **Work.** Each request an `http.server` handler (and so `wsgiref` and
+  Django's development server), an aiohttp server, or an application behind
+  uvicorn, gunicorn or waitress is serving, with the background tasks that
+  run after its response, each `http.client` call (`urllib.request`,
   `urllib3`, `requests`), httpx or aiohttp `ClientSession` call not yet
   answered, each asyncio timer due now and each piece
   of declared work, sent as `work` whenever it changes.
 - **Records.** Each request, when received and when answered. An aiohttp
   response the handler sends itself (a WebSocket, a stream) is answered,
-  and no longer work, once its headers have gone. Each query asyncpg runs
-  (`fetch`, `fetchrow`, `fetchval`, `execute`, also through a pool), once
-  answered, with its statement, database, rows and duration; a query is
-  work while it runs. asyncpg is instrumented when it is imported.
+  and no longer work, once its headers have gone; so are a stream of
+  server-sent events over ASGI or WSGI, and a WebSocket over ASGI. (One that an
+  application takes over from a WSGI server is work until it closes.) Each query
+  asyncpg runs (`fetch`, `fetchrow`, `fetchval`, `execute`, also through a
+  pool or a prepared statement, as SQLAlchemy does) or psycopg 3 runs
+  (`execute`, `executemany`, sync and async, so Django's too), once answered,
+  with its statement, database, rows and duration; a query is work while it
+  runs.
 - **The trace.** A request's `traceparent` is kept in a `ContextVar` while
   it is served and added to every `http.client`, httpx or aiohttp call made
   meanwhile that has none of its own. aiohttp is instrumented when it is
@@ -32,13 +38,16 @@ probes"; `probe/conformance` checks it.
 - **The clock.** Under a virtual clock: `time.time`, `time.monotonic`,
   `time.perf_counter` and their `_ns` forms, `datetime.datetime.now`,
   `utcnow` and `today`, `datetime.date.today`, the asyncio loop's clock and
-  timers (`asyncio.sleep`, `call_later`, `call_at`, timeouts), and the
+  timers (`asyncio.sleep`, `call_later`, `call_at`, timeouts), uvloop's too, and the
   `random` module and `uuid.uuid4`, seeded (a forked worker reseeds from
   the seed and which fork it is). `time.localtime`, `gmtime`, `ctime` and
-  `strftime` read it when given no time. Timers aiohttp, httpx and
-  asyncpg set for themselves (keep-alive, timeouts) run on the virtual clock but are not work and
-  not counted as pending, so the service is never waiting on them. `time.sleep`, `threading.Timer`
-  and uvloop keep real time and are reported as `escaped`. The standard
+  `strftime` read it when given no time. Timers aiohttp, httpx
+  and asyncpg set for themselves (keep-alive, timeouts) run on the virtual clock but are not work and
+  not counted as pending, so the service is never waiting on them. What
+  uvicorn, gunicorn and waitress time for themselves (whether a worker is
+  alive, when to look for a signal to stop) keeps real time, and so do psycopg's
+  waits for its server and its pools. `time.sleep`,
+  `threading.Timer` and zuvloop keep real time and are reported as `escaped`. The standard
   library's timed waits (`queue`, `subprocess`, `selectors`,
   `socketserver`, `concurrent.futures`) keep real time, so they still end;
   an application's own loop that waits for `time.monotonic()` to pass a
@@ -77,13 +86,16 @@ the service and run in another, such as one of its `workers`: give both the
 same queue, kind and id. It then runs in the worker's own trace, since nothing
 carries the first one's to it.
 
-Not yet: ASGI servers, and asyncpg's
-`executemany`, prepared statements, cursors and `copy_*`.
+Not yet: other ASGI and WSGI servers (hypercorn, daphne, uWSGI), asyncpg's
+`executemany`, cursors and `copy_*`, psycopg's server-side cursors,
+pipelines the application opens, `stream` and `copy`, and psycopg 2.
 
 It is a standard Python package (`pyproject.toml`), built and tested the
 way a Python project is. The probe itself needs only the standard
 library; the `test` extra adds pytest and the libraries it instruments
-(aiohttp, asyncpg, httpx), which its tests use:
+(aiohttp, asyncpg, httpx, psycopg, and the web servers), which its
+tests use (those of `test_postgres.py` also need a Postgres server's programs,
+and a user other than root):
 
 ```sh
 python3 -m venv .venv
@@ -93,8 +105,8 @@ python3 -m venv .venv
 
 `spul ci` builds and tests it the same way, as the Python project
 `py:spul-probe`. The conformance suite, which checks this probe and the
-Node.js one against the same fake daemon (and serves its aiohttp service
-from `.venv`), is TypeScript:
+Node.js one against the same fake daemon (and serves its aiohttp,
+FastAPI and Django services from `.venv`), is TypeScript:
 
 ```sh
 npm test -w probe/conformance

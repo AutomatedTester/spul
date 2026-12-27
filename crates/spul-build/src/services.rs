@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use spul_protocol::{
-    services::{unbuilt, BuiltBy, Database, Service, ServicesConfig, Slice},
+    services::{unbuilt, BuiltBy, Database, DatabaseEngine, Service, ServicesConfig, Slice},
     tool::{ToolError, ToolResult},
     world::{TapesDecl, World},
 };
@@ -85,7 +85,7 @@ pub fn targets(
         out.push(database_node(repo, name, database)?);
     }
     for (name, service) in config.services.iter().flatten() {
-        if let Some(wanted) = &service.database {
+        for wanted in service.databases() {
             if !declares(&config.databases, wanted) {
                 return Err(internal(format!(
                     "spul.toml: service {name} uses database {wanted}, which [databases] does \
@@ -93,7 +93,7 @@ pub fn targets(
                 )));
             }
         }
-        out.push(service_node(repo, name, service)?);
+        out.push(service_node(repo, name, service, &config.databases)?);
     }
     for (name, slice) in config.slices.iter().flatten() {
         for service in &slice.services {
@@ -263,7 +263,12 @@ pub(crate) fn is_package_file(name: &str) -> bool {
     files::MANIFESTS.contains(&name) || LOCKFILES.iter().any(|(_, locks)| locks.contains(&name))
 }
 
-fn service_node(repo: &Repo, name: &str, service: &Service) -> ToolResult<Target> {
+fn service_node(
+    repo: &Repo,
+    name: &str,
+    service: &Service,
+    databases: &Option<BTreeMap<String, Database>>,
+) -> ToolResult<Target> {
     let what = format!("the directory of service {name}");
     let named = service.dir.as_deref().unwrap_or(".");
     let dir = inside(&repo.root, named, &what)?;
@@ -302,18 +307,27 @@ fn service_node(repo: &Repo, name: &str, service: &Service) -> ToolResult<Target
     inputs.retain(|file| !repo.is_tape(file));
     // What matters of it is below, and in the database's node.
     inputs.remove(&repo.root.join("spul.toml"));
-    let deps = service.database.iter().map(|d| format!("{DATABASE}{d}"));
+    let deps = service.databases().iter().map(|d| format!("{DATABASE}{d}"));
     let deps = deps.collect();
     let how = serde_json::to_string(&answering(service)).map_err(|e| internal(e.to_string()))?;
-    Ok(node(
-        format!("{SERVICE}{name}"),
-        inputs,
-        deps,
-        vec![format!("service {how}")],
-    ))
+    let mut stamps = vec![format!("service {how}")];
+    // Only where one is named, so that other hashes, which tapes hold, stay.
+    for db in service.databases() {
+        let declared = databases.as_ref().and_then(|all| all.get(db));
+        if let Some(variable) = declared.and_then(|d| d.variable.as_ref()) {
+            stamps.push(format!("variable {db} {variable}"));
+        }
+    }
+    Ok(node(format!("{SERVICE}{name}"), inputs, deps, stamps))
 }
 
 fn database_node(repo: &Repo, name: &str, database: &Database) -> ToolResult<Target> {
+    if database.engine == DatabaseEngine::Redis {
+        // It starts empty, so nothing else decides what is in it.
+        let stamps = vec![format!("engine {:?}", database.engine)];
+        let id = format!("{DATABASE}{name}");
+        return Ok(node(id, BTreeSet::new(), BTreeSet::new(), stamps));
+    }
     let mut inputs: BTreeSet<PathBuf> = BTreeSet::new();
     let mut stamps = vec![format!("engine {:?}", database.engine)];
     match database.built_by() {
@@ -339,6 +353,10 @@ fn database_node(repo: &Repo, name: &str, database: &Database) -> ToolResult<Tar
             }
             let how = serde_json::to_string(migrate).map_err(|e| internal(e.to_string()))?;
             stamps.push(format!("migrate {how}"));
+            // The command finds the database in it.
+            if let Some(variable) = &database.variable {
+                stamps.push(format!("variable {variable}"));
+            }
         }
         None => return Err(internal(format!("spul.toml: {}", unbuilt(name)))),
     }

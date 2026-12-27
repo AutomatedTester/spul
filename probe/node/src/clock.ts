@@ -207,10 +207,11 @@ export class VirtualClock {
     if (setBy === "runtime") return this.#natives.setTimeout(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout;
     const delay = clampDelay(ms, 0);
     if (setBy !== "background" || typeof callback !== "function") return this.#add("setTimeout", callback, delay, args);
-    // One of its timeouts set this one: the library does something again and
-    // again, and nobody counts how often. As the clock moves far, that is
-    // done at the first and the last of its times (as #skip has it for an
-    // interval), or hours are thousands of questions to a database.
+    // One of its timeouts led to this one, so the library most likely does
+    // something again and again, and nobody counts how often. As the clock
+    // moves far, that is done at the first and the last of its times (as
+    // #skip has it for an interval), or hours are thousands of questions to
+    // a database. What it does once from there, such as a retry, is as late.
     const again = delay > 0 && this.#to !== undefined && this.#polling.getStore();
     const times = again ? Math.max(1, Math.floor((this.#to! - this.now) / delay)) : 1;
     const polling = this.#polling;
@@ -305,10 +306,13 @@ export class VirtualClock {
   release(): void {
     if (this.released) return;
     this.#releasedAt = this.#natives.Date.now();
+    this.#to = undefined;
     const waiting = this.#pending;
     this.#pending = [];
     for (const timer of waiting) {
       if (timer.ref) this.#countRef(-1);
+      // One put off to the last of its times is due after its delay again.
+      timer.due = Math.min(timer.due, this.#now + timer.delay);
       this.#arm(timer);
     }
     this.#hooks.changed();
@@ -472,7 +476,8 @@ export class VirtualClock {
 }
 
 // A library that waits so for a server to answer, or to close a connection.
-const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:pg|pg-pool)[\\/]/;
+// BullMQ keeps its hold on a job so too, which Redis lets go of on real time.
+const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:pg|pg-pool|ioredis|@redis[\\/]client|bullmq)[\\/]/;
 // A library that does things in the background: maintenance, heartbeats.
 const IN_THE_BACKGROUND = /[\\/]node_modules[\\/]pg-boss[\\/]/;
 
@@ -637,8 +642,7 @@ export function uuidFrom(next: () => number): `${string}-${string}-${string}-${s
 /**
  * `crypto.getRandomValues` and `crypto.randomUUID`, in the global `crypto`
  * and in `node:crypto`, drawn from `next` as the page's are. The runtime's
- * own checks on `getRandomValues` still apply. `randomBytes` stays real:
- * the probe's own connection uses it.
+ * own checks on `getRandomValues` still apply.
  */
 export function installRandom(next: () => number, webcrypto: Crypto, nodeCrypto: Record<string, unknown>): void {
   const getRandomValues = webcrypto.getRandomValues.bind(webcrypto);
@@ -663,5 +667,92 @@ export function installRandom(next: () => number, webcrypto: Crypto, nodeCrypto:
     } catch {
       // Not replaceable in this Node.js: it stays the runtime's.
     }
+  }
+}
+
+/** Sets the random bytes' generator apart from the application's. */
+const BYTES_SEED = 0x62797465;
+
+/** The generator `installRandomBytes` draws from in a world with this seed. */
+export const bytesRandom = (seed: number): (() => number) => seededRandom((seed ^ BYTES_SEED) >>> 0);
+
+/**
+ * `randomBytes`, `randomFill`, `randomFillSync` and `randomInt` of
+ * `node:crypto`, which libraries make ids and tokens with, drawn from `next`.
+ * Give it a generator of its own: a library that draws an id then does not
+ * change what the application draws. The runtime's own functions still do the
+ * checks and call back. The probe's connection keeps the real ones (ws.ts).
+ */
+export function installRandomBytes(next: () => number, nodeCrypto: Record<string, unknown>): void {
+  type Callback = (error: Error | null, value?: unknown) => void;
+  type Native = (...args: unknown[]) => unknown;
+  const { randomBytes, randomFill, randomFillSync, randomInt } = nodeCrypto as Record<string, Native>;
+  if (!randomBytes || !randomFill || !randomFillSync || !randomInt) return;
+
+  const float = floatFrom(next);
+  const draw = (length: number) => {
+    const bytes = new Uint8Array(length);
+    fill(bytes, next);
+    return bytes;
+  };
+  /** The bytes that `randomFill(target, offset, size)` fills: both count the target's elements. */
+  const part = (target: ArrayBuffer | ArrayBufferView, offset?: unknown, size?: unknown) => {
+    const width = (target as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1;
+    const from = ((offset as number | undefined) ?? 0) * width;
+    const length = size === undefined ? target.byteLength - from : (size as number) * width;
+    return ArrayBuffer.isView(target)
+      ? new Uint8Array(target.buffer, target.byteOffset + from, length)
+      : new Uint8Array(target, from, length);
+  };
+
+  const seeded: Record<string, Native> = {
+    randomBytes(size, callback) {
+      if (callback === undefined) {
+        const bytes = randomBytes(size) as Buffer;
+        bytes.set(draw(bytes.length));
+        return bytes;
+      }
+      // Drawn when asked, not when answered: answers come in any order.
+      let drawn = new Uint8Array(0);
+      const answer: Callback = (error, bytes) => {
+        if (!error) (bytes as Buffer).set(drawn);
+        (callback as Callback)(error, bytes);
+      };
+      randomBytes(size, typeof callback === "function" ? answer : callback);
+      drawn = draw(size as number);
+      return undefined;
+    },
+    randomFillSync(target, offset, size) {
+      randomFillSync(target, offset, size);
+      const bytes = part(target as ArrayBufferView, offset, size);
+      bytes.set(draw(bytes.length));
+      return target;
+    },
+    randomFill(target, ...rest) {
+      const at = rest.findIndex((one) => typeof one === "function");
+      if (at < 0) return randomFill(target, ...rest);
+      const callback = rest[at];
+      rest.length = at;
+      let drawn = new Uint8Array(0);
+      const answer: Callback = (error, filled) => {
+        if (!error) part(target as ArrayBufferView, ...rest).set(drawn);
+        (callback as Callback)(error, filled);
+      };
+      randomFill(target, ...rest, answer);
+      drawn = draw(part(target as ArrayBufferView, ...rest).length);
+      return undefined;
+    },
+    randomInt(...args) {
+      const callback = typeof args.at(-1) === "function" ? (args.pop() as Callback) : undefined;
+      const [min, max] = args[1] === undefined ? [0, args[0]] : args;
+      let drawn = 0;
+      if (callback) randomInt(...args, (error: Error | null) => callback(error, drawn));
+      else randomInt(...args);
+      drawn = (min as number) + Math.floor(float() * ((max as number) - (min as number)));
+      return callback ? undefined : drawn;
+    },
+  };
+  for (const [name, value] of Object.entries(seeded)) {
+    Object.defineProperty(nodeCrypto, name, { configurable: true, enumerable: true, writable: true, value });
   }
 }

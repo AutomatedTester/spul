@@ -11,7 +11,7 @@ use spul_protocol::{
 };
 use spul_semantic::{Look, Resolution};
 
-use crate::{diff::diff, ActResult, Actor, Settled};
+use crate::{diff::diff, ActResult, Actor, Input, Settled};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
 struct Aim {
@@ -21,7 +21,7 @@ struct Aim {
     role: String,
     name: String,
     point: Option<(f64, f64)>,
-    /// The document aimed at, if the browser session can tell.
+    /// The document aimed at, if the app can tell.
     document: Option<String>,
 }
 
@@ -46,7 +46,7 @@ pub(crate) async fn perform(
     let mut wheels = 0;
     // A page that is shown again may change, and must not do so between
     // aiming and pressing.
-    if actor.browser.show().await? {
+    if actor.app.show().await? {
         mark(actor).await?;
         settle_and_log(actor, 1, None).await?;
     }
@@ -130,14 +130,14 @@ pub(crate) async fn perform(
                 document,
             };
         }
-        move_to(actor, point).await?;
+        actor.app.input(Input::Aim { at: point }).await?;
 
         // Press only if nothing changed since aiming. Reading the tree fails
         // if its page goes meanwhile, which is no error if another came.
         let now = actor.tree.look().await;
         let shown = match &now {
             Ok(now) => now.document.clone(),
-            Err(_) => actor.browser.document().await?,
+            Err(_) => actor.app.document().await?,
         };
         if shown != document {
             // Aim at the new page once it has loaded, as after any action.
@@ -177,7 +177,7 @@ pub(crate) async fn perform(
         Intent::Type => {
             press(actor, &aim, session, &cause).await?;
             // The keys go to whatever page has the focus.
-            if actor.browser.document().await? != aim.document {
+            if actor.app.document().await? != aim.document {
                 return Err(not_actionable(
                     format!(
                         "nothing was typed into {} \"{}\": a new page took its page's \
@@ -187,10 +187,8 @@ pub(crate) async fn perform(
                     session,
                 ));
             }
-            let keys = replace_keys(params.text.as_deref().unwrap_or_default());
-            let presses = keys.iter().filter(|k| k["type"] == "keyDown").count();
-            let keys = json!([{"type": "key", "id": "spul-keyboard", "actions": keys}]);
-            let settled = perform_and_settle(actor, keys, presses, &cause).await?;
+            let text = params.text.clone().unwrap_or_default();
+            let settled = perform_and_settle(actor, Input::ReplaceText { text }, &cause).await?;
             if landed_elsewhere(&settled, &aim) {
                 return Err(not_actionable(
                     format!(
@@ -204,10 +202,10 @@ pub(crate) async fn perform(
             settled.navigated
         }
         Intent::Hover => {
-            if let Some(point) = aim.point {
-                move_to(actor, point).await?;
+            if let Some(at) = aim.point {
+                actor.app.input(Input::Hover { at }).await?;
             }
-            // The probe marks no pointer move, and the browser sends none
+            // The probe marks no pointer move, and a browser sends none
             // when the pointer is already there: ask it to mark this one.
             mark(actor).await?;
             settle_and_log(actor, 1, Some(&cause)).await?.navigated
@@ -247,17 +245,11 @@ pub(crate) async fn perform(
     })
 }
 
-async fn move_to(actor: &Actor<'_>, (x, y): (f64, f64)) -> ActResult<()> {
-    let to = json!({"type": "pointerMove", "x": x, "y": y});
-    actor.browser.perform_input(pointer(vec![to])).await?;
-    Ok(())
-}
-
 /// Asks the probe to mark an input it cannot see for itself.
 async fn mark(actor: &Actor<'_>) -> ActResult<()> {
     let mark = serde_json::to_value(ProbeCommand::Mark { reason: None })
         .expect("a probe command serialises");
-    actor.browser.probe_call(mark).await?;
+    actor.app.probe_call(mark).await?;
     Ok(())
 }
 
@@ -266,11 +258,8 @@ async fn mark(actor: &Actor<'_>) -> ActResult<()> {
 /// aimed at after the last look, the press landed there: an error, not a
 /// pass.
 async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActResult<bool> {
-    let press = pointer(vec![
-        json!({"type": "pointerDown", "button": 0}),
-        json!({"type": "pointerUp", "button": 0}),
-    ]);
-    let settled = perform_and_settle(actor, press, 1, cause).await?;
+    let at = aim.point.expect("a press has been aimed");
+    let settled = perform_and_settle(actor, Input::Press { at }, cause).await?;
     if landed_elsewhere(&settled, aim) {
         return Err(not_actionable(
             format!(
@@ -290,62 +279,16 @@ fn landed_elsewhere(settled: &Settled, aim: &Aim) -> bool {
     aimed_at.is_some_and(|aimed_at| settled.marked_by.iter().any(|by| by != aimed_at))
 }
 
-/// The modifier that selects all with A: Command on a Mac, else Control.
-/// The daemon launches Chrome on its own machine, so its OS is the
-/// browser's. CI runs tests/type_text.rs on macOS too.
-const SELECT_ALL_MODIFIER: &str = if cfg!(target_os = "macos") {
-    "\u{E03D}"
-} else {
-    "\u{E009}"
-};
-
-/// The WebDriver Backspace key.
-const BACKSPACE: &str = "\u{E003}";
-
-/// The key actions that replace a focused field's text with `text`: select
-/// all, then type over the selection, or delete it when `text` is empty.
-fn replace_keys(text: &str) -> Vec<Value> {
-    let down = |key: &str| json!({"type": "keyDown", "value": key});
-    let up = |key: &str| json!({"type": "keyUp", "value": key});
-    let mut keys = vec![
-        down(SELECT_ALL_MODIFIER),
-        down("a"),
-        up("a"),
-        up(SELECT_ALL_MODIFIER),
-    ];
-    if text.is_empty() {
-        keys.extend([down(BACKSPACE), up(BACKSPACE)]);
-    }
-    for c in text.chars() {
-        let key = webdriver_key(c);
-        keys.extend([down(&key), up(&key)]);
-    }
-    keys
-}
-
-/// The WebDriver key for a character: Enter and Tab have their own codes.
-fn webdriver_key(c: char) -> String {
-    match c {
-        '\n' => "\u{E007}".into(),
-        '\t' => "\u{E004}".into(),
-        c => c.to_string(),
-    }
-}
-
-/// Performs an action's input and settles after its `inputs` marks.
+/// Performs an action's input and settles after its marks.
 ///
 /// Firefox cannot release a button or key on a page that has gone, and says
 /// that the whole input failed. If the page saw every press and another page
 /// came, the action goes on. That page may have come by itself and not from
 /// the press, which no browser tells apart.
-async fn perform_and_settle(
-    actor: &Actor<'_>,
-    actions: Value,
-    inputs: usize,
-    cause: &str,
-) -> ActResult<Settled> {
-    let performed = actor.browser.perform_input(actions).await;
-    let settled = settle_and_log(actor, inputs, Some(cause)).await;
+async fn perform_and_settle(actor: &Actor<'_>, input: Input, cause: &str) -> ActResult<Settled> {
+    let marks = actor.app.marks(&input);
+    let performed = actor.app.input(input).await;
+    let settled = settle_and_log(actor, marks, Some(cause)).await;
     match performed {
         Ok(()) => settled,
         Err(_) if settled.as_ref().is_ok_and(|s| s.navigated) => settled,
@@ -366,16 +309,6 @@ async fn settle_and_log(
             .append(Stream::Log, cause, json!({"level": level, "text": text}))?;
     }
     Ok(settled)
-}
-
-/// One BiDi `input.performActions` payload for the mouse.
-fn pointer(actions: Vec<Value>) -> Value {
-    json!([{
-        "type": "pointer",
-        "id": "spul-mouse",
-        "parameters": {"pointerType": "mouse"},
-        "actions": actions,
-    }])
 }
 
 /// The node an action chose, on the page it chose it from.
@@ -518,22 +451,11 @@ const MAX_WHEELS: u32 = 20;
 /// then settles.
 async fn scroll_towards(actor: &Actor<'_>, b: &Bounds, at: (f64, f64)) -> ActResult<()> {
     let (tx, ty) = centre(b);
-    let (vx, vy) = at;
-    actor
-        .browser
-        .perform_input(json!([{
-            "type": "wheel",
-            "id": "spul-wheel",
-            "actions": [{
-                "type": "scroll",
-                "x": vx.round() as i64,
-                "y": vy.round() as i64,
-                "deltaX": (tx - vx).round() as i64,
-                "deltaY": (ty - vy).round() as i64,
-            }],
-        }]))
-        .await?;
-    actor.settle(1, None).await?;
+    let by = (tx - at.0, ty - at.1);
+    let scroll = Input::Scroll { at, by };
+    let marks = actor.app.marks(&scroll);
+    actor.app.input(scroll).await?;
+    actor.settle(marks, None).await?;
     Ok(())
 }
 
@@ -711,7 +633,7 @@ mod tests {
 
     fn actor<'a>(p: &'a FakePage, t: &'a FakeTimeline) -> Actor<'a> {
         Actor {
-            browser: p,
+            app: p,
             tree: p,
             timeline: t,
             resolve: fake::resolve,
@@ -1209,7 +1131,7 @@ mod tests {
 
     /// Select all: Control+A, or Command+A on a Mac.
     fn select_all() -> [Value; 2] {
-        [json!(SELECT_ALL_MODIFIER), json!("a")]
+        [json!(crate::app::SELECT_ALL_MODIFIER), json!("a")]
     }
 
     #[tokio::test]

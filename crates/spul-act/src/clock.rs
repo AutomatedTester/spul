@@ -21,7 +21,6 @@
 use std::{sync::Mutex, time::Duration};
 
 use serde_json::{json, Value};
-use spul_browser::BrowserSession;
 use spul_protocol::{
     protocol::{
         ClockAdvanceParams, ClockAdvanceResult, ClockState, ClockTarget, Error, ErrorKind,
@@ -32,7 +31,7 @@ use spul_protocol::{
 };
 use spul_timeline::TimelineWriter;
 
-use crate::{settle::settle_or_soon, ActResult, SettleFrom, Settled};
+use crate::{settle::settle_or_soon, ActResult, App, SettleFrom, Settled};
 
 /// One session's virtual clock: where it started, where it is, and the
 /// seed for random numbers.
@@ -141,18 +140,18 @@ impl VirtualClock {
     }
 
     /// Reads the page's clock: `clock.now`.
-    pub async fn now(&self, browser: &dyn BrowserSession) -> ActResult<ClockState> {
-        self.now_beside(browser, None).await
+    pub async fn now(&self, app: &dyn App) -> ActResult<ClockState> {
+        self.now_beside(app, None).await
     }
 
     /// Like [`now`](Self::now), with the timers of what runs beside the
     /// page.
     pub async fn now_beside(
         &self,
-        browser: &dyn BrowserSession,
+        app: &dyn App,
         beside: Option<&dyn Beside>,
     ) -> ActResult<ClockState> {
-        let mut state = clock_now(browser).await?;
+        let mut state = clock_now(app).await?;
         if let Some(beside) = beside {
             let (pending, due) = beside.timers().await?;
             state.pending += pending;
@@ -185,12 +184,12 @@ impl VirtualClock {
     /// timers due on the way stay pending.
     pub async fn advance(
         &self,
-        browser: &dyn BrowserSession,
+        app: &dyn App,
         timeline: &dyn TimelineWriter,
         params: &ClockAdvanceParams,
         ceiling: Duration,
     ) -> ActResult<ClockAdvanceResult> {
-        self.advance_beside(browser, timeline, params, ceiling, None)
+        self.advance_beside(app, timeline, params, ceiling, None)
             .await
     }
 
@@ -199,7 +198,7 @@ impl VirtualClock {
     /// so what one's timer starts in the other happens when it was due.
     pub async fn advance_beside(
         &self,
-        browser: &dyn BrowserSession,
+        app: &dyn App,
         timeline: &dyn TimelineWriter,
         params: &ClockAdvanceParams,
         ceiling: Duration,
@@ -216,7 +215,7 @@ impl VirtualClock {
                 (from_ms + ms, AdvanceReason::Duration)
             }
             (None, Some(ClockTarget::NextTimer)) => {
-                let state = clock_now(browser).await?;
+                let state = clock_now(app).await?;
                 let mut due = state.next_due_ms;
                 if let Some(beside) = beside {
                     due = earliest(due, beside.timers().await?.1);
@@ -241,14 +240,14 @@ impl VirtualClock {
         }
         let from = self.run_ns(from_ms)?;
         self.run_ns(to_ms)?;
-        drain(browser, timeline).await?;
+        drain(app, timeline).await?;
         let mut moved = Moved::default();
         let along = Along {
             beside,
             documents: None,
             limit: None,
         };
-        let ran = self.move_to(browser, timeline, to_ms, ceiling, along, &mut moved);
+        let ran = self.move_to(app, timeline, to_ms, ceiling, along, &mut moved);
         let state = match ran.await {
             Err(e) if !moved.at_all => return Err(e),
             state => state,
@@ -285,7 +284,7 @@ impl VirtualClock {
     /// returns.
     async fn move_to(
         &self,
-        browser: &dyn BrowserSession,
+        app: &dyn App,
         timeline: &dyn TimelineWriter,
         to_ms: f64,
         ceiling: Duration,
@@ -301,7 +300,7 @@ impl VirtualClock {
         loop {
             let mut stop = to_ms;
             if let Some(beside) = beside {
-                let page = clock_now(browser).await?.next_due_ms;
+                let page = clock_now(app).await?.next_due_ms;
                 if let Some(due) = earliest(page, beside.timers().await?.1) {
                     stop = due.clamp(self.now_ms(), to_ms);
                 }
@@ -317,21 +316,21 @@ impl VirtualClock {
                 moved.fired += beside.step_to(stop).await?;
             }
             let command = json!({"type": "clock.advance", "to_ms": stop});
-            let (frames, gone) = frame_clocks(browser, &command).await?;
-            let mut state = combine(probe_clock(browser, command).await?, &frames);
+            let (frames, gone) = frame_clocks(app, &command).await?;
+            let mut state = combine(probe_clock(app, command).await?, &frames);
             *self.now_ms.lock().expect("clock lock") = stop;
             moved.at_all = true;
             moved.lost.extend(gone);
             moved.fired += state.fired;
             let within = limit.map(|limit| (stop, limit));
             let from = SettleFrom::Clock;
-            let settled = settle_or_soon(browser, from, ceiling, timeline, within).await?;
+            let settled = settle_or_soon(app, from, ceiling, timeline, within).await?;
             moved.settled.follow(settled);
             let Some(beside) = beside else {
                 return Ok(state);
             };
             beside.settle().await?;
-            let page = clock_now(browser).await?;
+            let page = clock_now(app).await?;
             let (pending, due) = beside.timers().await?;
             state.pending = page.pending + pending;
             state.next_due_ms = earliest(page.next_due_ms, due);
@@ -358,17 +357,17 @@ impl VirtualClock {
     /// one that heard of whatever reached the page before.
     async fn settle_page(
         &self,
-        browser: &dyn BrowserSession,
+        app: &dyn App,
         timeline: &dyn TimelineWriter,
         ceiling: Duration,
         limit: f64,
     ) -> ActResult<Settled> {
         let _moving = self.moving.lock().await;
-        drain(browser, timeline).await?;
+        drain(app, timeline).await?;
         let command = json!({"type": "clock.advance", "to_ms": self.now_ms()});
-        probe_clock(browser, command).await?;
+        probe_clock(app, command).await?;
         let within = Some((self.now_ms(), limit));
-        settle_or_soon(browser, SettleFrom::Clock, ceiling, timeline, within).await
+        settle_or_soon(app, SettleFrom::Clock, ceiling, timeline, within).await
     }
 
     /// When the next soon timer of a page that has `settled` falls due, if
@@ -401,7 +400,7 @@ impl Soon<'_> {
     /// also when the page then does not settle.
     pub async fn settle(
         &self,
-        browser: &dyn BrowserSession,
+        app: &dyn App,
         timeline: &dyn TimelineWriter,
         from: SettleFrom,
         ceiling: Duration,
@@ -409,8 +408,8 @@ impl Soon<'_> {
     ) -> ActResult<Settled> {
         let limit = self.limit();
         let within = Some((self.clock.now_ms(), limit));
-        let settled = settle_or_soon(browser, from, ceiling, timeline, within).await?;
-        self.settle_on(browser, timeline, settled, limit, ceiling, cause)
+        let settled = settle_or_soon(app, from, ceiling, timeline, within).await?;
+        self.settle_on(app, timeline, settled, limit, ceiling, cause)
             .await
     }
 
@@ -419,16 +418,16 @@ impl Soon<'_> {
     /// going.
     pub async fn settle_page(
         &self,
-        browser: &dyn BrowserSession,
+        app: &dyn App,
         timeline: &dyn TimelineWriter,
         ceiling: Duration,
     ) -> ActResult<()> {
         let limit = self.limit();
         let settled = self
             .clock
-            .settle_page(browser, timeline, ceiling, limit)
+            .settle_page(app, timeline, ceiling, limit)
             .await?;
-        let settled = self.settle_on(browser, timeline, settled, limit, ceiling, None);
+        let settled = self.settle_on(app, timeline, settled, limit, ceiling, None);
         for (level, text) in settled.await?.logs {
             let log = json!({"level": level, "text": text});
             timeline.append(Stream::Log, None, log)?;
@@ -444,7 +443,7 @@ impl Soon<'_> {
     /// Runs the soon timers of a page that has `settled`, up to `limit`.
     async fn settle_on(
         &self,
-        browser: &dyn BrowserSession,
+        app: &dyn App,
         timeline: &dyn TimelineWriter,
         settled: Settled,
         limit: f64,
@@ -464,7 +463,7 @@ impl Soon<'_> {
         let mut result = Ok(());
         while let (Ok(()), Some(to_ms)) = (&result, clock.due_by(&moved.settled, limit)) {
             result = self
-                .step(browser, timeline, (to_ms, limit), ceiling, &mut moved)
+                .step(app, timeline, (to_ms, limit), ceiling, &mut moved)
                 .await;
         }
         if moved.at_all {
@@ -502,7 +501,7 @@ impl Soon<'_> {
     /// by `limit`.
     async fn step(
         &self,
-        browser: &dyn BrowserSession,
+        app: &dyn App,
         timeline: &dyn TimelineWriter,
         (to_ms, limit): (f64, f64),
         ceiling: Duration,
@@ -517,7 +516,7 @@ impl Soon<'_> {
             limit: Some(limit),
         };
         self.clock
-            .move_to(browser, timeline, to_ms, ceiling, along, moved)
+            .move_to(app, timeline, to_ms, ceiling, along, moved)
             .await
             .map(drop)
     }
@@ -580,10 +579,9 @@ fn earliest(a: Option<f64>, b: Option<f64>) -> Option<f64> {
 
 /// Reads and sets aside the probe messages already queued, recording any
 /// escaped time sources among them.
-async fn drain(browser: &dyn BrowserSession, timeline: &dyn TimelineWriter) -> ActResult<()> {
+async fn drain(app: &dyn App, timeline: &dyn TimelineWriter) -> ActResult<()> {
     // next_probe_message is cancel-safe: one not ready now stays queued.
-    while let Ok(message) = tokio::time::timeout(Duration::ZERO, browser.next_probe_message()).await
-    {
+    while let Ok(message) = tokio::time::timeout(Duration::ZERO, app.next_probe_message()).await {
         if let ProbeMessage::ClockEscaped { api, detail } = message? {
             record_escapes(timeline, &[(api, detail)])?;
         }
@@ -618,10 +616,10 @@ fn body(clock: &ClockBody) -> ActResult<Value> {
 
 /// Every document's clock, read: the top-level document's position, with
 /// every document's pending timers.
-async fn clock_now(browser: &dyn BrowserSession) -> ActResult<ProbeClockState> {
+async fn clock_now(app: &dyn App) -> ActResult<ProbeClockState> {
     let command = json!({"type": "clock.now"});
-    let (frames, _) = frame_clocks(browser, &command).await?;
-    Ok(combine(probe_clock(browser, command).await?, &frames))
+    let (frames, _) = frame_clocks(app, &command).await?;
+    Ok(combine(probe_clock(app, command).await?, &frames))
 }
 
 /// Sends a clock command to every frame's probe, in document order. A
@@ -629,12 +627,12 @@ async fn clock_now(browser: &dyn BrowserSession) -> ActResult<ProbeClockState> {
 /// other frame that did not answer with a clock state is left out too,
 /// and named in the texts returned beside the states.
 async fn frame_clocks(
-    browser: &dyn BrowserSession,
+    app: &dyn App,
     command: &Value,
 ) -> ActResult<(Vec<ProbeClockState>, Vec<String>)> {
     let mut states = Vec::new();
     let mut lost = Vec::new();
-    for (i, reply) in browser
+    for (i, reply) in app
         .probe_call_frames(command.clone())
         .await?
         .into_iter()
@@ -670,8 +668,8 @@ fn combine(top: ProbeClockState, frames: &[ProbeClockState]) -> ProbeClockState 
 
 /// Sends a clock command to the page's probe and reads its reply. A probe
 /// with no clock, or one that throws, is a tool error.
-async fn probe_clock(browser: &dyn BrowserSession, command: Value) -> ActResult<ProbeClockState> {
-    let reply = browser.probe_call(command).await?;
+async fn probe_clock(app: &dyn App, command: Value) -> ActResult<ProbeClockState> {
+    let reply = app.probe_call(command).await?;
     serde_json::from_value(reply.clone()).map_err(|e| {
         ToolError::Internal(format!(
             "the clock probe's reply {reply} is not a clock state: {e}"

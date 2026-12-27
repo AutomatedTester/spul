@@ -43,6 +43,12 @@ class NoteJob < ActiveJob::Base
   end
 end
 
+class OnceJob < ActiveJob::Base
+  limits_concurrency key: ->(name) { name }, on_conflict: :discard
+
+  def perform(_name) = nil
+end
+
 # Its second step fails, and it goes on from there five seconds later.
 class StepsJob < ActiveJob::Base
   include ActiveJob::Continuable
@@ -71,8 +77,9 @@ when "web"
     puts "did it"
   end
 when "jobs"
-  # Looks for jobs more often than it would by itself, on real time.
-  often = { "dispatchers" => [{ "polling_interval" => 0.1 }], "workers" => [{ "polling_interval" => 0.05 }] }
+  # Looks for jobs more often than it would by itself, on real time, unless
+  # EVERY says how many seconds to leave between two looks.
+  often = { "dispatchers" => [{ "polling_interval" => ENV.fetch("EVERY", 0.1).to_f }], "workers" => [{ "polling_interval" => ENV.fetch("EVERY", 0.05).to_f }] }
   File.write(queue = App.root.join("queue.yml"), often.to_yaml)
   options = { mode: ENV.fetch("MODE", "fork"), config_file: queue, skip_recurring: true }
   if ENV["RECURRING"]

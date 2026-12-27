@@ -145,7 +145,7 @@ impl Process {
         }
     }
 
-    fn exited(&mut self) -> Option<ExitStatus> {
+    pub(crate) fn exited(&mut self) -> Option<ExitStatus> {
         self.child.try_wait().ok().flatten()
     }
 
@@ -156,11 +156,16 @@ impl Process {
     }
 
     async fn halt(&mut self) -> ToolResult<()> {
+        self.end(STOP_GRACE).await
+    }
+
+    /// Ends it and what it started, after `grace` to do so by themselves.
+    pub(crate) async fn end(&mut self, grace: Duration) -> ToolResult<()> {
         // The group's id is the leader's pid, whether or not it still runs.
         let group = self.group;
         if let Some(group) = group {
-            if signal_group(group, "TERM").await {
-                let deadline = Instant::now() + STOP_GRACE;
+            if grace.is_zero() || signal_group(group, "TERM").await {
+                let deadline = Instant::now() + grace;
                 while self.alive(group).await && Instant::now() < deadline {
                     sleep(Duration::from_millis(20)).await;
                 }
@@ -201,7 +206,7 @@ impl Process {
     }
 
     /// Lets the output readers finish what the service wrote.
-    async fn drain(&mut self) {
+    pub(crate) async fn drain(&mut self) {
         for reader in self.readers.drain(..) {
             let _ = timeout(DRAIN, reader).await;
         }
@@ -245,6 +250,7 @@ fn lines(output: &Output) -> Vec<String> {
 pub fn is_withheld(name: &str) -> bool {
     name == "PORT"
         || name == "DATABASE_URL"
+        || name == "REDIS_URL"
         || name.starts_with("SPUL_")
         // It would send past Spul's proxy what the others do not name.
         || name.eq_ignore_ascii_case("ALL_PROXY")
@@ -252,7 +258,7 @@ pub fn is_withheld(name: &str) -> bool {
 }
 
 /// Starts `planned` with `vars` added to Spul's own environment, less
-/// `PORT`, `DATABASE_URL`, `ALL_PROXY`, every `SPUL_` variable Spul itself has and
+/// `PORT`, `DATABASE_URL`, `REDIS_URL`, `ALL_PROXY`, every `SPUL_` variable Spul itself has and
 /// those that would keep its spans from Spul ([`otlp::OVERRIDES`]), and
 /// waits up to `limit` for it to be ready. A port already taken, a service
 /// that exits first or one not ready in time (which is stopped) is a tool
@@ -323,6 +329,22 @@ impl Process {
         let (program, args) = command
             .split_first()
             .ok_or_else(|| ToolError::Internal(format!("{what} has no command")))?;
+        Process::start(what.clone(), program, args, dir, vars).map_err(|e| {
+            ToolError::Internal(format!(
+                "cannot start {what} ({program} in {}): {e}",
+                dir.display()
+            ))
+        })
+    }
+
+    /// As [`Process::spawn`], for a caller that says itself why it cannot.
+    pub(crate) fn start(
+        what: String,
+        program: &str,
+        args: &[String],
+        dir: &Path,
+        vars: &BTreeMap<String, String>,
+    ) -> std::io::Result<Process> {
         let mut command = if cfg!(windows) {
             let path = vars
                 .iter()
@@ -357,12 +379,7 @@ impl Process {
         command.envs(vars);
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn().map_err(|e| {
-            ToolError::Internal(format!(
-                "cannot start {what} ({program} in {}): {e}",
-                dir.display()
-            ))
-        })?;
+        let mut child = command.spawn()?;
         #[cfg(windows)]
         let family =
             child
@@ -402,7 +419,7 @@ impl Process {
     }
 }
 
-fn failed(process: &Process, what: &str) -> ToolError {
+pub(crate) fn failed(process: &Process, what: &str) -> ToolError {
     let lines = lines(&process.output);
     let tail = if lines.is_empty() {
         "(no output)".to_string()

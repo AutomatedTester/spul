@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% load money %}
+{% block title %}Checkout{% endblock %}
+{% block content %}
+  <h1>Checkout</h1>
+  {% for error in form.non_field_errors %}
+    <div role="alert" class="notice bad"><p>{{ error }}</p></div>
+  {% endfor %}
+  <form method="post" novalidate class="columns">
+    {% csrf_token %}
+    <div>
+      <fieldset>
+        <legend>Delivery</legend>
+        {{ form.name.as_field_group }}
+        {{ form.address.as_field_group }}
+        {{ form.town.as_field_group }}
+        {{ form.postcode.as_field_group }}
+      </fieldset>
+      <fieldset{% if form.card.errors %} aria-describedby="id_card_error"{% endif %}>
+        <legend>{{ form.card.label }}</legend>
+        {% for card in form.card %}
+          <div class="card">{{ card.tag }}<label for="{{ card.id_for_label }}">{{ card.choice_label }}</label></div>
+        {% endfor %}
+        {% for error in form.card.errors %}<p class="error" id="id_card_error">{{ error }}</p>{% endfor %}
+      </fieldset>
+    </div>
+    <aside class="till">
+      <ul class="bought">
+        {% for line in lines %}<li>{{ line }}</li>{% endfor %}
+      </ul>
+      {% include "basket/summary.html" %}
+      <input type="hidden" name="total" value="{{ quote.total }}">
+      <button data-busy="Paying…" autocomplete="off">Pay {{ quote.total|pounds }}</button>
+    </aside>
+  </form>
+{% endblock %}

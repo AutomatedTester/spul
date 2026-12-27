@@ -47,6 +47,28 @@ class JobsTest < Minitest::Test
     end
   end
 
+  def test_a_job_for_later_and_one_called_off
+    script = <<~RUBY
+      soon = SpulProbe.job("mail", "receipt", 1).queued(at: Time.now + 1)
+      off = SpulProbe.job("mail", "receipt", 2).queued
+      off.cancelled
+      SpulProbe.job("mail", "receipt", 3).queued(at: Time.now + 1).cancelled
+      puts "ready"
+      $stdin.gets
+      soon.run { nil }
+      SpulProbe.declare("end").call
+    RUBY
+    FakeDaemon.run(script) do |daemon, peer|
+      assert_equal "ready", daemon.line
+      peer.advance(1000)
+      daemon.go_on
+      peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal [[], [["mail 2", true]], [], [["mail 1", true]], [["mail 1", true], ["mail 1", nil]], [["mail 1", nil]], [], [["end", nil]]], work(peer).first(8)
+      assert_equal [%w[queued 1], %w[queued 2], %w[cancelled 2], %w[queued 3], %w[cancelled 3], %w[started 1], %w[finished 1]], phases(peer)
+      assert_equal [FakeDaemon::START + 1000, nil, nil], peer.messages.filter_map { |m| m["body"] }.first(3).map { |b| b["due_ms"] }
+    end
+  end
+
   def test_a_job_that_fails_raises_its_error_and_can_be_queued_again
     script = <<~RUBY
       job = SpulProbe.job("mail", "receipt", 7).queued

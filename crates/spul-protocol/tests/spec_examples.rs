@@ -565,13 +565,17 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
 /// language. The vectors are also in spec/world.md.
 #[test]
 fn database_inputs_fold_into_a_snapshots_inputs() {
-    use spul_protocol::world::{database_inputs, fold_databases};
+    use spul_protocol::world::{database_inputs, fold_databases, redis_inputs};
     let migrations = format!("sha256:{}", "ab".repeat(32));
     let seed = format!("sha256:{}", "cd".repeat(32));
     let checkout = database_inputs(&migrations, Some(&seed));
     assert_eq!(
         checkout,
         "sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713"
+    );
+    assert_eq!(
+        redis_inputs(),
+        "sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956"
     );
     let audit = database_inputs(&migrations, None);
     assert_eq!(
