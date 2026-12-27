@@ -17,6 +17,8 @@
 //   with nothing but timers left does not exit before the daemon moves the
 //   clock.
 
+import { AsyncResource } from "node:async_hooks";
+
 /** The reply to `clock.advance` and `clock.now` (`ProbeClockState`). */
 export interface ClockState {
   now_ms: number;
@@ -326,7 +328,8 @@ export class VirtualClock {
       kind,
       due: 0,
       delay,
-      callback: callback as Timer["callback"],
+      // As the runtime's own timers do, it runs in the context it is set in.
+      callback: AsyncResource.bind(callback as Timer["callback"]),
       args,
       ref: true,
       quiet,

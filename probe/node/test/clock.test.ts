@@ -4,6 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { natives, seededFloat, VirtualClock, virtualDate, type VirtualTimer } from "../src/clock.ts";
 
 const START = 946684800000;
@@ -235,4 +236,17 @@ test("a quiet timer runs as the clock passes it, and nothing else tells of it", 
   const state = await c.advance(START + 200);
   assert.deepEqual(ran, ["now", "quiet@100", "timer@150", "quiet@200"]);
   assert.deepEqual(state, { now_ms: START + 200, fired: 1, pending: 0, next_due_ms: null });
+});
+
+test("a timer runs in the async context it was set in", async () => {
+  const { c } = clock();
+  const context = new AsyncLocalStorage<string>();
+  const ran: Array<string | undefined> = [];
+  context.run("a request", () => {
+    c.setTimeout(() => ran.push(context.getStore()), 100);
+    c.setInterval(() => ran.push(context.getStore()), 150);
+    c.setTimeout(() => ran.push(context.getStore()), 0);
+  });
+  await context.run("the daemon", () => c.advance(START + 300));
+  assert.deepEqual(ran, ["a request", "a request", "a request", "a request"]);
 });

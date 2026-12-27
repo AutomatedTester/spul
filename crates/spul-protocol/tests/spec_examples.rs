@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{de::DeserializeOwned, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use spul_protocol::{
     performance::{BudgetResult, BudgetsConfig, Gate, Unit},
     protocol::{
@@ -710,4 +710,24 @@ fn platform_owner_and_lifecycle_names_match_the_schema() {
     let platform = &defs["Platform"]["properties"];
     assert_eq!(platform["name"]["enum"], names(&PlatformName::ALL));
     assert_eq!(platform["form"]["enum"], names(&Form::ALL));
+}
+
+#[test]
+fn a_fault_that_the_schema_refuses_is_a_problem() {
+    let problem = |answer: Value| {
+        let mut fault = json!({"kind": "answer", "match": {"url": "*"}});
+        let fields = answer.as_object().unwrap().clone();
+        fault.as_object_mut().unwrap().extend(fields);
+        serde_json::from_value::<spul_protocol::world::Fault>(fault)
+            .unwrap()
+            .problem()
+    };
+    assert_eq!(problem(json!({"status": 503, "json": null})), None);
+    for wrong in [
+        json!({"status": 199}),
+        json!({"status": 600}),
+        json!({"status": 500, "body": "", "json": null}),
+    ] {
+        assert!(problem(wrong.clone()).is_some(), "{wrong}");
+    }
 }

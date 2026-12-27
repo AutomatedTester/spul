@@ -19,7 +19,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use spul_protocol::tool::ToolResult;
 
-use crate::files;
+use crate::{files, output::is_cache};
 
 /// The builds of one adapter, kept in a file between runs.
 #[derive(Debug, Clone)]
@@ -43,12 +43,12 @@ pub(crate) struct Files(BTreeMap<PathBuf, String>);
 
 impl Files {
     /// Those of the packages at `dirs`, their output included, but not
-    /// what is installed in them, or the packages inside them that are at
+    /// what is installed in them, their tools' caches, or the packages inside them that are at
     /// `packages`.
     pub(crate) fn of(dirs: &[&Path], packages: &BTreeSet<&Path>) -> ToolResult<Files> {
         let mut found = BTreeMap::new();
-        let mut todo: Vec<PathBuf> = dirs.iter().map(|d| d.to_path_buf()).collect();
-        while let Some(dir) = todo.pop() {
+        let mut todo: Vec<(&Path, PathBuf)> = dirs.iter().map(|d| (*d, d.to_path_buf())).collect();
+        while let Some((package, dir)) = todo.pop() {
             for entry in std::fs::read_dir(&dir).map_err(|e| files::io(&dir, e))? {
                 let entry = entry.map_err(|e| files::io(&dir, e))?;
                 let path = entry.path();
@@ -62,8 +62,8 @@ impl Files {
                 let name = entry.file_name();
                 let installed =
                     name == "node_modules" || files::SKIP_ALWAYS.iter().any(|skip| name == *skip);
-                if !installed && !packages.contains(&*path) {
-                    todo.push(path);
+                if !installed && !packages.contains(&*path) && !is_cache(package, &path) {
+                    todo.push((package, path));
                 }
             }
         }

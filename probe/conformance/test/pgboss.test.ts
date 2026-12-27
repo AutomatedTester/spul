@@ -124,6 +124,8 @@ test("a job sent in a transaction is queued once that commits, and runs in its r
   await idle(conn);
   assert.equal(conn.lastWork()!.next_due_ms, null);
   assert.deepEqual(await rows("SELECT id, receipt_sent FROM orders"), [{ id: order, receipt_sent: true }]);
+  // pg-boss looks after its tables meanwhile.
+  for (const it of [web.conn, conn]) await it.command({ type: "clock.advance", to_ms: START + HOUR });
   // Only what the application asked of the database is recorded.
   assert.deepEqual(statements(conn), ["UPDATE orders SET receipt_sent = true WHERE id = $1"]);
   assert.deepEqual(statements(web.conn), ["BEGIN", "INSERT INTO orders (email) VALUES ($1) RETURNING id", "COMMIT"]);
@@ -173,6 +175,8 @@ test("the jobs of a service that has pg-boss in its own files are seen too", asy
   assert.deepEqual(said(conn), ["started receipt", "finished receipt"]);
   await idle(conn);
   assert.equal(conn.lastWork()!.next_due_ms, null);
+  assert.deepEqual(statements(conn), ["UPDATE orders SET receipt_sent = true WHERE id = $1"]);
+  assert.deepEqual(statements(web.conn), ["BEGIN", "INSERT INTO orders (email) VALUES ($1) RETURNING id", "COMMIT"]);
 });
 
 test("pg-boss in a service's own files can be extended, and given a clock and a database that cannot be changed", async (t) => {
@@ -183,6 +187,8 @@ test("pg-boss in a service's own files can be extended, and given a clock and a 
   const finished = await step(web.conn, "finished", "receipt");
   assert.equal(finished.origin.trace_id, TRACE_ID);
   assert.deepEqual(said(web.conn), ["queued receipt", "started receipt", "finished receipt"]);
+  // The shop's own, through the database it shares with pg-boss.
+  assert.deepEqual(statements(web.conn), ["UPDATE orders SET receipt_sent = true", "SELECT count(*) FROM orders"]);
 });
 
 for (const where of ["installed", "in the service's own files"]) {
@@ -197,6 +203,8 @@ for (const where of ["installed", "in the service's own files"]) {
     for (const n of [0, 1]) finished.push(await step(conn, "finished", "receipt", n));
     assert.deepEqual(finished.map((it) => it.body.id).sort(), flows.map((it) => it.first).sort());
     assert.deepEqual(finished.map((it) => it.origin.trace_id), [TRACE_ID, TRACE_ID]);
+    // What pg-boss asks in the application's transaction is not its asking.
+    assert.deepEqual(statements(web.conn), ["BEGIN", "COMMIT"]);
   });
 
   test(`a handler can complete its job in the transaction it is given, with pg-boss ${where}`, async (t) => {
@@ -206,8 +214,30 @@ for (const where of ["installed", "in the service's own files"]) {
     const finished = await step(conn, "finished", "payout");
     assert.deepEqual([finished.body.id, finished.origin.trace_id], [job, TRACE_ID]);
     assert.deepEqual(await rows("SELECT email FROM orders"), [{ email: "ada@example.com" }]);
+    // pg-boss began the transaction, and ends it.
+    assert.deepEqual(statements(conn), ["INSERT INTO orders (email, receipt_sent) VALUES ($1, true)"]);
   });
 }
+
+test("what a service does when pg-boss tells it of an error is its own", async (t) => {
+  const { web } = await shop(t, 7, undefined, [], await bundled(t, { web: "own.mjs" }));
+  await web.post("/outages", {});
+  await web.conn.command({ type: "clock.advance", to_ms: START + 1000 });
+  await web.conn.waitFor((m) => m.type === "record" && (m as RecordMessage).body.kind === "query", "what it wrote down");
+  assert.deepEqual(statements(web.conn), ["INSERT INTO undelivered (email) VALUES ($1)"]);
+});
+
+test("what a service does on a connection that pg-boss opened is its own", async (t) => {
+  const { web } = await shop(t, 7, undefined, [], await bundled(t, { web: "own.mjs" }));
+  await web.post("/tills", {});
+  assert.deepEqual(statements(web.conn), ["LISTEN tills", "NOTIFY tills, 'open'", "SELECT $1 AS till"]);
+});
+
+test("what an older pg-boss, which is not followed, asks of the database is still its own", async (t) => {
+  const { web } = await shop(t, 7, undefined, [], await bundled(t, { web: "own.mjs" }));
+  await web.post("/older", {});
+  assert.deepEqual(statements(web.conn), []);
+});
 
 test("a job whose transaction is rolled back was never queued", async (t) => {
   const { web } = await shop(t);
