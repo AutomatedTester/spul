@@ -13,32 +13,64 @@ interface ServiceFields {
   start: string[];
   /** Relative to spul.toml; its directory when absent. */
   dir?: string;
+  /** Processes of the service that run beside start, such as a job runner: each run as start is. */
+  workers?: string[][];
   /** The port it listens on; Spul also sets PORT. */
   port: number;
   /** A path Spul polls with GET until it answers 2xx; without it, ready once the port accepts connections. */
   ready?: string;
   env?: Record<string, string>;
-  /** A key of ServicesConfig.databases; Spul sets DATABASE_URL. */
-  database?: string;
+  /** One or more keys of ServicesConfig.databases; Spul sets each one's variable. */
+  database?: string | [string, ...string[]];
   periodic?: PeriodicWork[];
 }
 
 /** One service. runtime other has no probe, so probe cannot be true there. */
 export type Service = ServiceFields &
-  ({ runtime: "node" | "python"; probe?: boolean } | { runtime: "other"; probe?: false });
+  ({ runtime: "node" | "python" | "ruby"; probe?: boolean } | { runtime: "other"; probe?: false });
 
 /** Services that run for real in a test. Calls to any other service are answered by the world. */
 export interface Slice {
   services: string[];
 }
 
-/** A database Spul runs: migrations is a directory of files applied in name order. */
-export interface Database {
+/** The command that builds a database, as the project itself runs it. */
+export interface Migrate {
+  /** The program and its arguments, run without a shell in dir, with DATABASE_URL naming an empty database. */
+  command: string[];
+  /** Relative to spul.toml; its directory when absent. */
+  dir?: string;
+  env?: Record<string, string>;
+  /** The files and directories that decide what it writes, relative to spul.toml. */
+  inputs: string[];
+}
+
+interface DatabaseFields {
+  /** The variable that carries its URL; DATABASE_URL for postgres and REDIS_URL for redis when absent. */
+  variable?: string;
+}
+
+interface PostgresFields extends DatabaseFields {
   engine: "postgres";
-  migrations: string;
+  /** Further databases that belong to this one: each a name, by the variable that carries its URL. */
+  also?: Record<string, string>;
   /** The function that fills it after the migrations: a module path relative to spul.toml, optionally #name. */
   seed?: string;
 }
+
+/** A Redis database, which starts empty. */
+interface RedisFields extends DatabaseFields {
+  engine: "redis";
+}
+
+/**
+ * A database Spul runs. A Postgres one is built by a directory of files
+ * applied in name order or by the project's own command.
+ */
+export type Database =
+  | (PostgresFields &
+      ({ migrations: string; migrate?: never } | { migrate: Migrate; migrations?: never }))
+  | RedisFields;
 
 /** The three tables, as they sit side by side in spul.toml. */
 export interface ServicesConfig {

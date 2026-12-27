@@ -134,9 +134,14 @@ meaning (`ProbeBusyReason`), and the daemon's settling depends on them:
   exactly one `busy` whose only reason is `lifecycle`, sent by the
   top-level document's probe when it sees the event (`visibilitychange`,
   `pageshow` after a reload, or the navigation a link starts), before
-  the page's own handlers run. The daemon settles on the idle after it,
-  as it does after an input's mark. A push runs in a service worker,
-  which has no probe; platforms.md says how Spul settles after one.
+  the page's own handlers run. For `back` and `forward` the page may be told
+  nothing, when a frame moves or the app refuses to go, so the daemon has
+  the probe send it (`mark` with that `reason`) once the browser has
+  answered. The daemon settles on
+  the idle after it, as it does after an input's mark. A page that is shown
+  in place of the marked one sends `load`, and the daemon settles on that:
+  its marked page need not have sent its `busy`. A push
+  runs in a service worker, which has no probe; platforms.md says how Spul settles after one.
 - `hydration`: the document came from a server, and the framework that will
   take over its markup has not done so yet (see "Hydration").
 
@@ -232,9 +237,10 @@ Under a virtual clock (`clock.mode = "virtual"` in `[world]`, see
 the animations the page drives, `Math.random` and
 `crypto.getRandomValues`, so that time moves only when the daemon moves it.
 
-- **Starting.** The daemon writes a `ProbeClockConfig`, `{ now_ms, seed }`,
-  into the clock probe's preload function text, such as
-  `(send) => installClock(send, {"now_ms": 946684800000, "seed": 0})`.
+- **Starting.** The daemon writes a `ProbeClockConfig`,
+  `{ now_ms, seed, soon_ms }`, into the clock probe's preload function
+  text, such as
+  `(send) => installClock(send, {"now_ms": 946684800000, "seed": 0, "soon_ms": 300})`.
   `now_ms` is the clock's current position as a `Date.now` value, so a
   document loaded after the clock moved starts where the clock is. The
   daemon replaces this preload script each time the clock moves.
@@ -244,7 +250,64 @@ the animations the page drives, `Math.random` and
   `setTimeout(f, 0)`, runs as an ordinary task without waiting for the
   clock to move, and the probe reports busy with `timer` until it has
   finished. `requestIdleCallback` callbacks are timers due now. A timer due
-  later waits for `clock.advance`, and does not keep the page busy.
+  later waits for the clock to move, and does not keep the page busy.
+- **Due soon.** Libraries put off work for a moment: form validation by a few
+  milliseconds to gather it up, a search box until the typing stops, React by
+  300 ms between showing one part of a page and the next. Nobody takes the
+  page for done before that. So whatever waits for the page to settle, other
+  than `clock.advance`, also runs the page's soon timers and moves the clock
+  to them.
+  - A timer is *soon* when it was set to fall due at most `clock.soon_ms`
+    (300 by default) later. Those set by a soon timer's callback, by the
+    promise reactions that follow it, or by the answer to a request that it
+    sent, make a chain with it, as when React shows one part of a page after
+    another. A request that the page cancels joins no chain, and the answer to
+    one that no soon timer sent begins a chain of its own. A timer in a chain
+    is soon only if it also falls due within a second of when the chain's
+    first was set.
+    A chain that has ended stays ended: nothing its timers set later is
+    soon, so a page that polls for ever is not followed for ever.
+  - An animation frame is soon in the same way, but a chain of frames ends
+    `soon_ms` after its first. So most transitions finish, and an animation
+    that asks for a frame in each frame is not sought out again after that.
+    A frame that a timer asks for begins a new chain of frames, within the
+    second of the timer's own chain.
+  - `setInterval` is not soon. What its callbacks set is one chain, which
+    began when the interval was set.
+  - The probe gets `soon_ms` in its `ProbeClockConfig` and reports when the
+    earliest pending soon timer falls due as `soon_due_ms`, on `idle` and
+    on `busy`, and sends the message again when that changes. The marks
+    (`busy` with only `input`, `clock` or `lifecycle`, and a fresh probe's
+    `load`) never carry it and are never repeated. A frame posts its own
+    with its reasons; the top-level document reports the earliest of all.
+    So that a new frame's timers are not missed, a page is busy from when
+    an iframe is added until its `load` event, or until the daemon says
+    that no page is coming for it (`navigation.ended`, which the page that
+    holds the frame gets too), and for two seconds at most. The frame's
+    first report does not end that: Firefox shows a blank page in a new
+    frame first, which has nothing to wait for. Once the frame has loaded,
+    the page asks it for its reasons and waits for the answer, for at most
+    500 ms. The frame looks for three drawn frames before it answers, so that
+    what its observers and its framework begin just after `load` counts. A
+    sandboxed frame that may run no scripts is not asked.
+  - The daemon notes the clock's position when it starts to wait. Once the
+    page is idle, or waits only for its hydration or for services that
+    themselves wait on the clock, and `soon_due_ms` is at most a second after
+    that position, it moves every clock of the session to it as
+    `clock.advance` does, and waits on. Otherwise the page has settled. The limit does not move while
+    it waits, so a page whose answers set new timers cannot keep it going.
+    Typing waits twice, after the press that focuses the field and after
+    the keys, so each has a limit of its own.
+  - Moving the clock runs everything due by then, whoever set it, also in
+    the services. Services' own timers and responses a world holds are not
+    sought out: those wait for `clock.advance`, which itself moves exactly
+    as far as it was asked to.
+  - A document that loads after such a move starts at the clock's new
+    position, so the daemon replaces the clock's preload script before it
+    moves on.
+  - A wait that moved the clock writes one `advance` event with the reason
+    `settle` when it ends, also when it ends in `not_idle`: from where to
+    where, how many timers fired in all, and the action as its cause.
 - **Moving.** `clock.advance` with `to_ms` runs every timer and animation
   frame due at or before `to_ms`, in due order (ties in the order they were
   scheduled), with the clock set to each one's due time while it runs, then
@@ -276,6 +339,10 @@ loaded at start-up with no change to the application:
 - Python: Spul puts a directory first on `PYTHONPATH` whose
   `sitecustomize.py` loads the probe and then imports any `sitecustomize`
   the interpreter would otherwise have found.
+
+- Ruby (3.3 or later): Spul puts the probe's directory first on `RUBYLIB`
+  and adds `-rspul_probe` to any `RUBYOPT` the service has, so `bundle exec`
+  and binstubs load it too.
 
 Probes for different languages
 follow this one contract, and one conformance suite checks each. The
@@ -309,7 +376,8 @@ A service can run several processes: workers forked by gunicorn or Node.js
 connects on its own with its own `pid`, and a process forked after its
 parent connected reconnects in the child (`os.register_at_fork` in
 Python). The service is idle when every connected process is idle, and
-its clock moves when every process's clock has. A probe that cannot
+its clock moves when every process's clock has. A service's workers
+([`services.md`](services.md)) are processes of it like these. A probe that cannot
 connect, or whose variables are missing, leaves the service running
 unchanged and reports nothing: the daemon then treats the service as one
 without a probe.
@@ -324,6 +392,42 @@ without a probe.
   when `items` is empty, leaving out items marked `periodic`.
   `next_due_ms` is when the earliest timer not yet due falls due, leaving
   out periodic work, so advancing to the next timer ends.
+- A job can be queued in one process and run in another, which the first
+  cannot see. So a job that waits to run is an item with `queued` true, whose
+  `id` is the queue and the job's `id` from its `record`s with a space
+  between. The daemon stops counting such an item, whichever process reports
+  it, once the service's processes together have recorded that job `started`
+  as many times as `queued`, whatever order the messages arrive in. The
+  process that runs the job reports it as an item without `queued` before it
+  records `started`, and that one counts until it ends. A probe that only
+  ever sees jobs run where they were queued can leave `queued` out.
+  A job waits on after the process that queued it has gone, as long as the
+  service has workers to run it. A probe records a job `queued` once the queue
+  has taken it, so one that a queue drops as a duplicate, and says so, is not
+  waited for. If a queue drops one in silence, settling waits for a job that
+  never starts, and `not_idle` names it.
+- Where the queue has room for it, the probe sends the trace along with the
+  job, so the job runs in the trace it was queued in. A job queued for
+  later, such as one that is tried again in ten minutes, is not work until it
+  is due. Its `queued` record has `due_ms`, when that is on the clock, as a
+  `Date.now` value, and the daemon counts the record only once the clock has
+  reached it. So a job that failed and waits for its next try is not work,
+  though the process that queued it first may report its item still. From
+  then on the job waits to run like any other, and while the service has
+  workers it needs no item to do so. Until then the daemon takes `due_ms` for a timer of the service's: `clock.advance` to the
+  next timer goes there, and a longer advance stops there. The probe leaves
+  it out of `next_due_ms`, as only the daemon knows when another process has
+  taken the job.
+- A job taken off its queue before it started, as when a shop calls off a
+  reminder, is recorded as `cancelled`. It ends the oldest `queued` record of
+  that job that has neither started nor been cancelled, as `started` does,
+  whether that one was due yet or not, and no run follows it. A probe records
+  it only once the queue says that it removed the job, and for each job by
+  id: one cancelled while it runs ends as `finished` or `failed`.
+- A queue library that looks for work over and over does so on real time, a
+  different number of times in each run. The statements it runs to look for
+  jobs, to claim them and to say it is alive are not recorded as queries:
+  the `job` records tell that story.
 - Each probe offers the application one call to declare work, in its own
   language's style (such as `declare(id)`, which returns a function that
   ends it). Work declared with the name of one of `welcome`'s `periodic`
@@ -341,11 +445,46 @@ without a probe.
   every HTTP call the service makes while serving it.
   A query's `statement` is the text the driver sends, with its parameters
   as the driver's placeholders and each run of whitespace as one space;
-  literals written into the text stay as they are.
+  literals written into the text stay as they are. A command to Redis is a
+  query as well (see "Redis" below).
 - `escaped`: a time source, thread or native extension the probe could not
   take over, once per kind. The daemon records it on the clock stream and
   declares it as nondeterminism.
+- `blocked`: a connection to another machine that did not go through Spul's
+  proxy, which the probe refused, each time ([`services.md`](services.md),
+  "Requests to the outside"). `host` is the name the service asked for, or
+  the address when the probe saw no name. The daemon records it as a refused
+  request.
 - `log`: as in the page.
+
+### Redis
+
+A probe that knows the service's Redis client does this for each command:
+
+- **What it records.** A `query` once the command is answered. `statement` is
+  the command and its keys, never a value or another argument, as a value may
+  be a secret and often holds a time or a random id. For a script it is the
+  command, the name the library gives the script if it gives one, and the
+  keys. `rows` is how many values the answer holds: the length of a list, 0
+  for nothing, else 1. Each command of a pipeline or a transaction is
+  recorded by itself. One that Redis answers with an error is not recorded,
+  as a query that fails is not.
+- **Which database.** The probe gives the server's `host:port` as `database`,
+  and the daemon puts the name from `[databases]` in its place.
+- **What is work.** A command is work until it is answered, as a query is. A
+  read that blocks until there is something to read (`BLPOP`, `BZPOPMIN`,
+  `XREAD` with `BLOCK`) is not, nor is a subscription.
+- **Time.** The timeout of a blocking read is a timer of the session's clock:
+  the probe has Redis wait without one, and ends the read (`CLIENT UNBLOCK`)
+  when the clock reaches it. A queue library's worker that waits for its
+  next delayed job has to wake when `clock.advance` makes it due; where the
+  library has a better way to wake it, the probe uses that.
+- **Queue libraries.** What a library such as BullMQ asks Redis for itself is
+  neither recorded nor work. Its jobs are, as `job` records: a delayed one
+  has `due_ms`, and from when the clock reaches it until it has run, the
+  session is busy with it. To follow a job from one process to another, the
+  probe may keep marks of its own in the app's Redis, in the job's options or
+  under keys that expire.
 
 ### What the daemon asks
 
@@ -357,12 +496,28 @@ without a probe.
 - Under a virtual clock the probe takes over the runtime's clock and
   timers and seeds its random numbers with `seed`, as the page's clock
   probe does. In Node.js that is `Date`, `performance.now`,
-  `process.hrtime` and `hrtime.bigint`, `setTimeout`, `setInterval` and
-  `setImmediate`; in Python `time.time`, `time.monotonic`,
+  `process.hrtime` and `hrtime.bigint`, `setTimeout`, `setInterval`,
+  `setImmediate`, `Math.random`, `crypto.getRandomValues`, `randomUUID`,
+  `randomBytes`, `randomFill`, `randomFillSync` and `randomInt`; in Python `time.time`, `time.monotonic`,
   `time.perf_counter` and their `_ns` forms, `datetime.datetime.now`,
-  `utcnow` and `date.today`, and the asyncio loop's clock and timers.
+  `utcnow` and `date.today`, `time.sleep`, `threading.Timer`, the
+  asyncio loop's clock and timers, the `random` module and `uuid.uuid4`; in Ruby `Time.now`, `Time.new` without arguments, `Date.today`,
+  `DateTime.now`, `Process.clock_gettime` for the real and monotonic
+  clocks, `sleep`, `Random`, `Kernel#rand`, `SecureRandom` and `OpenSSL::Random`. A wait with a
+  deadline inside the language's own library (in Ruby `Queue#pop`,
+  `ConditionVariable#wait`, `Thread#join`, `IO.select` and
+  `Timeout.timeout`; in Python `queue`, `threading.Event`, `subprocess`,
+  `selectors` and `concurrent.futures`) keeps to real time, so that a server's idle threads and its database's
+  timeouts still work.
   Anything else that reads time or schedules on it is reported as
   `escaped`. Under a real clock it takes nothing over and only reports.
+  Each service and each of its workers get seeds of their own, made from the
+  world's seed, the service's name and the worker's place in `workers`, so
+  that two of them do not make the same random ids. Processes that a
+  service starts by itself are sent the same seed. Python's and Ruby's probes
+  mix in which fork a process is. Node.js's does not, so the Node.js
+  processes a service starts, such as the forks of a cluster, draw the same
+  numbers as it.
 - A `reply` with `error` instead of `result` is a tool error, never a pass
   or a fail.
 

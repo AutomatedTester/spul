@@ -1,6 +1,6 @@
 //! The Ruby adapter on real projects: their gems come from rubygems.org.
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::Path;
 
 use spul_build::{ruby::Ruby, BuildAdapter};
@@ -25,6 +25,32 @@ fn project(root: &Path, dir: &str, gems: &str) {
         &format!("{dir}/.bundle/config"),
         "---\nBUNDLE_PATH: \"vendor/bundle\"\n",
     );
+}
+
+/// Held while Bundler may install. All of a user's Bundlers keep the list of
+/// gems in one file, and on Windows none can replace it while another reads
+/// it: it says that it cannot write there. A file is locked, as each test may
+/// run in a process of its own.
+// The toolchain that tests Spul has file locks; what Spul ships needs none.
+#[allow(clippy::incompatible_msrv)]
+fn installing() -> File {
+    let path = concat!(env!("CARGO_TARGET_TMPDIR"), "/bundler.lock");
+    let mut open = File::options();
+    let one = open.create(true).truncate(false).write(true).open(path);
+    let one = one.unwrap();
+    one.lock().unwrap();
+    one
+}
+
+/// The adapter on the projects in `root`, with their gems installed.
+fn installed(root: &Path) -> Ruby {
+    let ruby = Ruby::new(root);
+    let names: Vec<_> = ruby.targets().unwrap().into_iter().map(|t| t.id).collect();
+    let _one = installing();
+    for item in ruby.build(&names).unwrap() {
+        assert_eq!(item.outcome, ItemOutcome::Pass, "{item:?}");
+    }
+    ruby
 }
 
 fn read(items: &[RunItem]) -> Vec<(&str, ItemOutcome, &str)> {
@@ -77,7 +103,7 @@ fn each_minitest_test_is_an_item() {
                 let rakefile = "require \"minitest/test_task\"\nMinitest::TestTask.create\n";
                 write(t.path(), "cart/Rakefile", rakefile);
             }
-            let ruby = Ruby::new(t.path());
+            let ruby = installed(t.path());
             let targets = ["rb:cart".to_string()];
             let items = ruby
                 .test_hashed_nodes(&[&targets], &["abc"])
@@ -124,7 +150,10 @@ end
 "#,
     );
     let ruby = Ruby::new(t.path());
+    // Not built first: its tests install what they need.
+    let one = installing();
     let items = ruby.test(&["rb:cart".into()]).unwrap();
+    drop(one);
     use ItemOutcome::*;
     assert_eq!(
         read(&items),
@@ -162,6 +191,7 @@ fn a_build_installs_what_is_missing_and_leaves_the_hash_alone() {
     project(t.path(), "cart", "gem \"rake\"\n");
     write(t.path(), "cart/lib/cart.rb", "");
     let ruby = Ruby::new(t.path());
+    let _one = installing();
     let targets = ["rb:cart".to_string()];
     let built = ruby.build(&targets).unwrap();
     assert_eq!(built[0].outcome, ItemOutcome::Pass, "{built:?}");
@@ -180,10 +210,13 @@ fn a_failed_install_fails_the_build_and_the_tests() {
     project(t.path(), "cart", "gem \"spul-no-such-gem-anywhere\"\n");
     write(t.path(), "cart/test/cart_test.rb", CART_TEST);
     let ruby = Ruby::new(t.path());
+    let _one = installing();
     let built = ruby.build(&["rb:cart".into()]).unwrap();
     assert_eq!(built[0].outcome, ItemOutcome::Fail);
     let why = built[0].reason.as_deref().unwrap();
     assert!(why.contains("spul-no-such-gem-anywhere"), "{why}");
+    // Bundler's message to its end, though it is longer than a line.
+    assert!(why.ends_with("or installed locally."), "{why}");
     let tested = ruby.test(&["rb:cart".into()]).unwrap();
     assert_eq!(tested.len(), 1);
     assert_eq!(tested[0].name, "rb:cart");
@@ -218,7 +251,7 @@ fn a_rails_application_without_its_test_database_gets_one() {
         "shop/test/cart_test.rb",
         "class CartTest < Minitest::Test\n  def test_adds = assert_equal(2, 1 + 1)\nend\n",
     );
-    let ruby = Ruby::new(t.path());
+    let ruby = installed(t.path());
     for _ in 0..2 {
         let items = ruby.test(&["rb:shop".into()]).unwrap();
         let expected = [("shop::CartTest#test_adds", ItemOutcome::Pass, "")];
@@ -228,6 +261,47 @@ fn a_rails_application_without_its_test_database_gets_one() {
     let ran: Vec<&str> = ran.lines().collect();
     let all = "test:all test";
     assert_eq!(ran, [all, "db:create test", all, all]);
+}
+
+/// As Rails answers on Windows, where it cannot tell that the database is not
+/// there, nor make its tables.
+#[cfg(windows)]
+#[test]
+fn a_rails_application_on_windows_gets_its_tables_as_well() {
+    let t = tempfile::tempdir().unwrap();
+    project(t.path(), "shop", "gem \"minitest\"\n");
+    write(t.path(), "shop/config/application.rb", "");
+    let rails = r##"
+require "bundler/setup"
+File.write("ran.txt", "#{ARGV.join(" ")} #{ENV["RAILS_ENV"]}\n", mode: "a")
+case ARGV
+when ["db:create"] then File.write("tmp-database", "")
+when ["db:test:prepare"] then File.write("tmp-tables", "")
+when ["test:all"]
+  closed = "server closed the connection unexpectedly (ActiveRecord::ConnectionNotEstablished)"
+  abort closed unless File.exist?("tmp-database")
+  unless File.exist?("tmp-tables")
+    puts "Migrations are pending. To resolve this issue, run:"
+    exit false
+  end
+  require "minitest/autorun"
+  Dir["test/**/*_test.rb"].each { |f| require File.expand_path(f) }
+end
+"##;
+    write(t.path(), "shop/bin/rails", rails);
+    write(
+        t.path(),
+        "shop/test/cart_test.rb",
+        "class CartTest < Minitest::Test\n  def test_adds = assert_equal(2, 1 + 1)\nend\n",
+    );
+    let items = installed(t.path()).test(&["rb:shop".into()]).unwrap();
+    let expected = [("shop::CartTest#test_adds", ItemOutcome::Pass, "")];
+    assert_eq!(read(&items), expected);
+    let ran = fs::read_to_string(t.path().join("shop/ran.txt")).unwrap();
+    let ran: Vec<&str> = ran.lines().collect();
+    let all = "test:all test";
+    let (create, tables) = ("db:create test", "db:test:prepare test");
+    assert_eq!(ran, [all, create, all, tables, all]);
 }
 
 #[test]
@@ -248,7 +322,7 @@ raise ActiveRecord::NoDatabaseError, "Database not found: shop_test" unless File
 RSpec.describe("Cart") { it("adds") { expect(1 + 1).to eq 2 } }
 "#,
     );
-    let ruby = Ruby::new(t.path());
+    let ruby = installed(t.path());
     let items = ruby.test(&["rb:shop".into()]).unwrap();
     let expected = [("shop::Cart adds", ItemOutcome::Pass, "")];
     assert_eq!(read(&items), expected);
@@ -265,7 +339,7 @@ RSpec.describe("Cart") { it("adds") { expect(1 + 1).to eq 2 } }
 fn a_framework_spul_cannot_read_says_how_it_went() {
     let t = tempfile::tempdir().unwrap();
     project(t.path(), "cart", "");
-    let ruby = Ruby::new(t.path());
+    let ruby = installed(t.path());
     for (code, outcome) in [(0, ItemOutcome::Pass), (3, ItemOutcome::Fail)] {
         write(
             t.path(),
@@ -288,7 +362,7 @@ fn tests_that_stop_half_way_fail() {
     let test = "require \"minitest/autorun\"\nclass T < Minitest::Test\n  \
                 def test_a = exit!(0)\nend\n";
     write(t.path(), "a/test/a_test.rb", test);
-    let ruby = Ruby::new(t.path());
+    let ruby = installed(t.path());
     let ended = "its tests ended before all of them had run, as `exit` in one does";
     let target = ("rb:a", ItemOutcome::Fail, ended);
     assert_eq!(read(&ruby.test(&["rb:a".into()]).unwrap()), [target]);
@@ -312,7 +386,7 @@ fn a_test_command_that_runs_no_tests_is_no_pass() {
     project(t.path(), "a", "gem \"minitest\"\ngem \"rake\"\n");
     write(t.path(), "a/Rakefile", "task(:test) { }\n");
     write(t.path(), "a/test/a_test.rb", CART_TEST);
-    let items = Ruby::new(t.path()).test(&["rb:a".into()]).unwrap();
+    let items = installed(t.path()).test(&["rb:a".into()]).unwrap();
     let why = "its test command ran no tests that Spul could see";
     assert_eq!(read(&items), [("rb:a", ItemOutcome::ToolError, why)]);
 }
@@ -339,7 +413,7 @@ class OuterTest < Minitest::Test
 end
 "#,
     );
-    let items = Ruby::new(t.path()).test(&["rb:a".into()]).unwrap();
+    let items = installed(t.path()).test(&["rb:a".into()]).unwrap();
     assert_eq!(
         read(&items),
         [
@@ -366,7 +440,9 @@ fn a_syntax_error_fails_the_check() {
     );
     write(t.path(), "b/Gemfile", "");
     write(t.path(), "b/lib/bad.rb", "def f(\n");
-    let items = Ruby::new(t.path()).check().unwrap();
+    let items = Ruby::new(t.path())
+        .check_targets(&["rb:a".into(), "rb:b".into()])
+        .unwrap();
     let got: Vec<_> = items.iter().map(|i| (i.name.as_str(), i.outcome)).collect();
     assert_eq!(
         got,

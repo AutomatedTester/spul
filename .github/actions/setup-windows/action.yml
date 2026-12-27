@@ -1,0 +1,77 @@
+# What a Windows job needs before it runs Spul, as setup/ is for Linux: the
+# toolchain, the npm packages and `spul` itself, built with cargo. The runner
+# has the browsers and Postgres; Spul and its tests are told where through the
+# environment.
+name: Set up Spul on Windows
+description: Installs the toolchain and the npm packages, and builds spul
+
+inputs:
+  browser:
+    description: chrome or firefox
+    required: true
+  save-cache:
+    description: Whether this job saves the Rust cache, which every job restores
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    # First, since the Rust cache goes by it.
+    - name: Leave out debug information, which nothing reads and takes long to write
+      shell: bash
+      run: echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+    - name: Install toolchain from rust-toolchain.toml
+      shell: bash
+      run: rustup show active-toolchain || rustup toolchain install
+    # One cache for every job, as on Linux.
+    - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: spul-windows
+        save-if: ${{ inputs.save-cache }}
+    - uses: taiki-e/install-action@nextest
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+    - name: Install the npm packages
+      shell: bash
+      run: npm ci && npm ci --prefix crates/spul-browser/tests/wdio
+    # Git Bash keeps the case of the runner's variables, which here are
+    # not in capitals as they are on Linux and macOS.
+    - name: Tell Spul and its tests what they run with
+      env:
+        BROWSER: ${{ inputs.browser }}
+      shell: bash
+      run: |
+        {
+          if [ "$BROWSER" = chrome ]; then
+            echo 'SPUL_CHROME=C:\Program Files\Google\Chrome\Application\chrome.exe'
+            echo "SPUL_CHROMEDRIVER=$ChromeWebDriver\\chromedriver.exe"
+            echo 'CHROME_BIN=C:\Program Files\Google\Chrome\Application\chrome.exe'
+            echo "CHROMEDRIVER_PATH=$ChromeWebDriver\\chromedriver.exe"
+          else
+            echo 'SPUL_FIREFOX=C:\Program Files\Mozilla Firefox\firefox.exe'
+            echo "SPUL_GECKODRIVER=$GeckoWebDriver\\geckodriver.exe"
+          fi
+          echo "SPUL_BIN=$GITHUB_WORKSPACE\\target\\stage0\\spul.exe"
+          echo "SPUL_BROWSER=$BROWSER"
+          echo "SPUL_REQUIRE_BROWSER=1"
+          echo "SPUL_REQUIRE_POSTGRES=1"
+          echo "SPUL_POSTGRES_BIN=$PGBIN"
+          echo "SPUL_TIMINGS=1"
+          echo "SPUL_LOG_DIR=$GITHUB_WORKSPACE\\target\\spul\\logs"
+        } >> "$GITHUB_ENV"
+    # Not a release build, which takes minutes more: most of this one is
+    # used again when spul builds everything. That writes over the program,
+    # which Windows does not allow while it runs, so a copy of it runs.
+    - name: "Stage 0: build spul with cargo"
+      shell: bash
+      run: |
+        cargo build -p spul
+        mkdir -p target/stage0
+        cp target/debug/spul.exe target/stage0/
+    # The Rust cache restores target/, which holds Spul's own state; start
+    # clean so this run tests everything.
+    - name: Forget the Rust cache's Spul state
+      shell: bash
+      run: rm -rf target/spul

@@ -38,6 +38,11 @@ function FullBasket({ basket }: { basket: Basket }) {
   const refusal = applyCode.error ? explainRefusal(applyCode.error) : undefined
   const failed = setQuantity.isError || removeCode.isError || (applyCode.isError && refusal === undefined)
 
+  // The quantity that is being asked for is shown at once, and goes again if
+  // it is refused. What it all comes to is the API's to say.
+  const asked = setQuantity.isPending ? setQuantity.variables : undefined
+  const quantityOf = ({ sku, quantity }: QuoteLine) => (asked?.sku === sku && asked.quantity > 0 ? asked.quantity : quantity)
+
   // A change can take away the button that made it, and the keyboard's focus
   // with it. What is left there takes the focus instead.
   const lines = useRef<HTMLDivElement>(null)
@@ -53,6 +58,7 @@ function FullBasket({ basket }: { basket: Basket }) {
             <Line
               key={line.sku}
               line={line}
+              quantity={quantityOf(line)}
               isBusy={setQuantity.isPending}
               onChange={(quantity) =>
                 setQuantity.mutate(
@@ -65,7 +71,9 @@ function FullBasket({ basket }: { basket: Basket }) {
         </div>
       </div>
       <Panel>
-        <Totals quote={basket.quote} caption="Order summary" />
+        <div className={asked && 'opacity-60'}>
+          <Totals quote={basket.quote} caption="Order summary" />
+        </div>
         <div ref={discount} tabIndex={-1} className="my-6 border-y border-pine-900/20 py-6 outline-none">
           {basket.code === null ? (
             <CodeForm
@@ -93,7 +101,15 @@ function FullBasket({ basket }: { basket: Basket }) {
   )
 }
 
-function Line({ line, isBusy, onChange }: { line: QuoteLine; isBusy: boolean; onChange: (quantity: number) => void }) {
+interface LineProps {
+  line: QuoteLine
+  /** How many to show: the line's own quantity, or the one asked for. */
+  quantity: number
+  isBusy: boolean
+  onChange: (quantity: number) => void
+}
+
+function Line({ line, quantity, isBusy, onChange }: LineProps) {
   const nameId = useId()
   return (
     <div role="group" aria-labelledby={nameId} className="flex flex-wrap items-center gap-x-6 gap-y-3 py-5">
@@ -102,11 +118,11 @@ function Line({ line, isBusy, onChange }: { line: QuoteLine; isBusy: boolean; on
           {line.name}
         </h2>
         <p className="text-pine-700">
-          {line.quantity} × {formatMoney(line.unit_cents)}
+          {quantity} × {formatMoney(line.unit_cents)}
         </p>
       </div>
       <div className="flex gap-2">
-        <Button look="quiet" aria-label="One fewer" isBusy={isBusy} onClick={() => onChange(line.quantity - 1)}>
+        <Button look="quiet" aria-label="One fewer" isBusy={isBusy} onClick={() => onChange(quantity - 1)}>
           −
         </Button>
         <Button
@@ -114,7 +130,7 @@ function Line({ line, isBusy, onChange }: { line: QuoteLine; isBusy: boolean; on
           aria-label="One more"
           isBusy={isBusy}
           disabled={line.quantity >= 99}
-          onClick={() => onChange(line.quantity + 1)}
+          onClick={() => onChange(quantity + 1)}
         >
           +
         </Button>
@@ -122,7 +138,7 @@ function Line({ line, isBusy, onChange }: { line: QuoteLine; isBusy: boolean; on
           Remove
         </Button>
       </div>
-      <p className="w-20 text-right font-semibold tabular-nums">{formatMoney(line.line_cents)}</p>
+      <p className="w-20 text-right font-semibold tabular-nums">{formatMoney(line.unit_cents * quantity)}</p>
     </div>
   )
 }

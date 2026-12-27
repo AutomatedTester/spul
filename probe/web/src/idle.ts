@@ -15,7 +15,9 @@
 // it is released, so the click or keyup handlers run before idle.
 //
 // Only the top-level document reports: frames share the channel and their
-// messages could not be told apart. A frame's probe tracks its own work the
+// messages could not be told apart. A frame that was just added is pending,
+// as "iframe <url>", until it has loaded, the daemon says that no page is
+// coming for it, or FRAME_LOAD_MS have passed. A frame's probe tracks its own work the
 // same way but posts to the top window instead: each committing input, which
 // the top marks, and each change in what the frame has pending, which the
 // top reports as its own, as "frame <reason>". Two gaps remain: work the
@@ -31,10 +33,6 @@
 // no page is coming. A fetch stays pending until
 // its body is read. A wheel stays pending until the scroll it starts ends.
 //
-// Code the page loads on demand is pending until it has run or failed
-// (`trackCode`). The daemon says when it is asked for and when it has come
-// (`import.started`, `import.ended`), as a page cannot see its own `import()`.
-//
 // Work re-armed from its own callback (a polling setTimeout, an animation
 // loop) counts as periodic, so it cannot keep the page busy forever. So do
 // tasks that a page goes on posting itself on a MessageChannel, after
@@ -43,19 +41,23 @@
 //
 // Under a virtual clock (src/clock.ts) the clock probe owns timers,
 // animation frames and animations: the page is busy with "timer" only while
-// a timer due now waits or runs, or clock.advance runs what fell due.
+// a timer due now waits or runs, or clock.advance runs what fell due. When
+// the next soon timer falls due goes with each report but the marks.
 
-import { clockLink, probeGlobal, taskQueue, type ProbeGlobal } from "./probe.ts";
+import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
 
 export type IdleMessage =
-  | { type: "busy"; reasons: string[] }
-  | { type: "idle"; version: number };
+  | { type: "busy"; reasons: string[]; soon_due_ms?: number }
+  | { type: "idle"; version: number; soon_due_ms?: number };
 
 /** The busy reason the daemon waits on after an input. */
 export const INPUT = "input";
 
 /** The busy reason a fresh page starts with, until its load event. */
 export const LOAD = "load";
+
+/** What `loading` reports, as the tracker compares it. */
+const ONLY_LOADING = JSON.stringify([LOAD]);
 
 /**
  * Timers further out than this are background work (a session timeout, a
@@ -70,10 +72,12 @@ export class IdleTracker {
   readonly #defer: (cb: () => void) => void;
   readonly #work = new Map<number, string>();
   readonly #checks: Array<() => string[]> = [];
+  readonly #soon: Array<() => number | undefined> = [];
   #nextId = 1;
   #scheduled = false;
   /** Where the page has set off for, and what ends each wait. */
   readonly #leaving = new Set<{ url: string; end: () => void }>();
+  readonly #stayed: Array<(url: string) => void> = [];
   /** What was last reported: "idle", the busy reasons, or nothing yet. */
   #last: string | undefined = "idle";
 
@@ -96,11 +100,6 @@ export class IdleTracker {
   /** Whether nothing is pending right now. */
   get idle(): boolean {
     return this.#reasons().length === 0;
-  }
-
-  /** Whether any pending work's reason is one of these. */
-  pending(which: (reason: string) => boolean): boolean {
-    return this.#reasons().some(which);
   }
 
   /** Marks work as pending. Call the returned function when it ends. */
@@ -152,8 +151,14 @@ export class IdleTracker {
     };
   }
 
+  /** Calls `then` with each URL that turns out to bring no page. */
+  onStaying(then: (url: string) => void): void {
+    this.#stayed.push(then);
+  }
+
   /** Ends the wait for `url`, or for every URL. */
   staying(url?: string): void {
+    if (url !== undefined) this.#stayed.forEach((then) => then(url));
     for (const leaving of this.#leaving) {
       if (url !== undefined && leaving.url !== url) continue;
       leaving.end();
@@ -171,9 +176,26 @@ export class IdleTracker {
     this.#checks.push(check);
   }
 
+  /** Adds a source of when a soon timer falls due, read on every check. */
+  addSoon(due: () => number | undefined): void {
+    this.#soon.push(due);
+  }
+
+  /** Runs `then` once a re-check could have followed another so many times. */
+  after(checks: number, then: () => void): void {
+    if (checks === 0) then();
+    else this.#defer(() => this.after(checks - 1, then));
+  }
+
   /** Re-checks soon, for sources that cannot say when they change. */
   recheck(): void {
     this.#schedule();
+  }
+
+  /** Reports the current state now, even if unchanged. */
+  report(): void {
+    this.#last = undefined;
+    this.#evaluate();
   }
 
   /** Checks now instead of later, for when there will be no later. */
@@ -202,20 +224,24 @@ export class IdleTracker {
 
   #evaluate(): void {
     const reasons = this.#reasons();
-    const key = reasons.length > 0 ? JSON.stringify(reasons) : "idle";
+    const state = reasons.length > 0 ? JSON.stringify(reasons) : "idle";
+    // A page that is only loading says so once, with its mark.
+    const due = state === ONLY_LOADING ? Infinity : Math.min(...this.#soon.map((s) => s() ?? Infinity));
+    const soon = due === Infinity ? {} : { soon_due_ms: due };
+    const key = due === Infinity ? state : `${state} ${due}`;
     if (key === this.#last) return;
     this.#last = key;
     this.#send(
       reasons.length > 0
-        ? { type: "busy", reasons }
-        : { type: "idle", version: this.#version() },
+        ? { type: "busy", reasons, ...soon }
+        : { type: "idle", version: this.#version(), ...soon },
     );
   }
 }
 
 /** The parts of a window the instrumentation touches. */
 interface IdleWindow {
-  fetch?: (input: unknown, init?: { method?: string }) => Promise<unknown>;
+  fetch?: (input: unknown, init?: RequestInit) => Promise<unknown>;
   XMLHttpRequest?: { prototype: XMLHttpRequest };
   setTimeout: (cb: unknown, ms?: number, ...args: unknown[]) => number;
   clearTimeout: (id: number | undefined) => void;
@@ -225,11 +251,8 @@ interface IdleWindow {
   MessageChannel?: typeof MessageChannel;
   top?: unknown;
   closed?: boolean;
+  postMessage?: (data: unknown, origin: string) => void;
   location?: { href: string };
-  performance?: { getEntriesByType?: (type: string) => Timing[] };
-  MutationObserver?: new (cb: (changes: Array<{ addedNodes: ArrayLike<CodeElement> }>) => void) => {
-    observe: (target: unknown, options: unknown) => void;
-  };
   NavigateEvent?: { prototype: { intercept?: (...options: unknown[]) => void } };
   History?: { prototype: Moves };
   Navigation?: { prototype: Moves };
@@ -241,16 +264,25 @@ interface IdleWindow {
     documentElement?: unknown;
     body?: unknown;
     hidden?: boolean;
-    querySelectorAll?: (selector: string) => ArrayLike<{ src?: unknown; href?: unknown }>;
     readyState?: string;
+    getElementsByTagName?: (name: "iframe") => ArrayLike<AddedFrame>;
     images?: ArrayLike<{ complete: boolean; src: string; currentSrc?: string; loading?: string }>;
     addEventListener?: (type: string, cb: (e?: unknown) => void, options?: unknown) => void;
-    baseURI?: string;
     getAnimations?: () => Array<{
       playState: string;
       effect: { getComputedTiming?: () => { iterations?: number | null } } | null;
     }>;
   };
+}
+
+/** An iframe element. */
+interface AddedFrame {
+  contentWindow?: object | null;
+  src: string;
+  loading?: string;
+  sandbox?: { contains(token: string): boolean };
+  hasAttribute?: (name: string) => boolean;
+  addEventListener?: (type: "load", cb: () => void) => void;
 }
 
 /** The methods of a prototype that move in the history. */
@@ -296,8 +328,12 @@ interface NavigateLike {
   signal: { addEventListener: (type: string, cb: () => void) => void };
 }
 
-/** How much of an image's URL its busy reason keeps (a `data:` URL can be huge). */
-const IMAGE_REASON_URL = 120;
+/** How much of a URL a busy reason keeps (a `data:` URL can be huge). */
+const REASON_URL = 120;
+
+function shortened(url: string): string {
+  return url.length > REASON_URL ? `${url.slice(0, REASON_URL)}…` : url;
+}
 
 /**
  * An image in the document that is still loading keeps the page busy, so
@@ -317,10 +353,7 @@ function trackImages(win: IdleWindow, tracker: IdleTracker, later: (cb: () => vo
     for (let i = 0; i < images.length; i++) {
       const image = images[i]!;
       if (!image.complete && image.loading !== "lazy") {
-        const url = image.currentSrc || image.src;
-        reasons.push(
-          `image ${url.length > IMAGE_REASON_URL ? `${url.slice(0, IMAGE_REASON_URL)}…` : url}`,
-        );
+        reasons.push(`image ${shortened(image.currentSrc || image.src)}`);
       }
     }
     if (reasons.length > 0) later(() => tracker.recheck());
@@ -482,255 +515,162 @@ function trackTasks(
   });
 }
 
-/** How many frames code that is there has to run in, when nothing says that it has. */
-export const RUN_FRAMES = 2;
+/**
+ * How many checks after its load event a frame that said it was loading has
+ * said how it stands since. A frame with no probe never does.
+ */
+const REPORT_CHECKS = 3;
 
 /**
- * How many frames in a row a page waits for code that is there and has not
- * run, with nothing else pending: about half a second.
+ * What a page posts to a frame it added once that has loaded, and what the
+ * frame's probe answers after it has reported to the top window. Nothing
+ * else orders the frame's tasks and those of the page it is in. A frame of
+ * the page's own origin is asked by a call (`ProbeGlobal.ask`) instead: if
+ * the page writes the frame's document itself, the probe's listeners go,
+ * and the frame's own would hear the question.
  */
-export const AWAIT_FRAMES = 30;
+const ASK = { spulAsk: true } as const;
+const ANSWER = { spulAnswer: true } as const;
 
-/** What the busy reason of code on demand starts with. */
-const IMPORT = "import ";
+/**
+ * How many checks a frame makes before it answers, for work that begins
+ * some tasks after it has loaded, such as an observer's.
+ */
+const ANSWER_CHECKS = 3;
 
-/** What the browser says to a page of something it has fetched, whether that came or not. */
-interface Timing {
-  name: string;
-  startTime: number;
-  initiatorType?: string;
+/** How long a frame has to answer. One with no probe never does. */
+export const FRAME_ANSWER_MS = 500;
+
+/**
+ * How long a frame that was just added has to load. Nothing says that some
+ * never will: one that `window.stop` stopped, say, or whose page set off
+ * for a download before it had loaded. What a page that is slower to come
+ * does is not waited for.
+ */
+export const FRAME_LOAD_MS = 2000;
+
+/** What a frame reports that may never end if it does not load. */
+const LOADING: ReadonlySet<string> = new Set([LOAD, "navigation"]);
+
+/** The URLs a frame loads a page from. The rest go to other programs. */
+const BRINGS_A_FRAME = /^(https?|blob|data|about|javascript):/i;
+
+/** Calls `loaded` with a frame's window once its iframe element has loaded. */
+function onFrameLoad(win: IdleWindow, loaded: (frame: IdleWindow) => void): void {
+  // Load events do not bubble, but they pass the document while capturing.
+  // They never reach the window, whose own load event is another.
+  win.document?.addEventListener?.(
+    "load",
+    (e?: unknown) => {
+      const frame = (e as { target?: { contentWindow?: unknown } } | undefined)?.target
+        ?.contentWindow as IdleWindow | null | undefined;
+      if (frame) loaded(frame);
+    },
+    { capture: true },
+  );
 }
 
-/** An element that asks for code. */
-interface CodeElement {
-  localName?: string;
-  type?: string;
-  textContent?: string | null;
-  src?: unknown;
-  href?: unknown;
+/** The probe of a frame that is of the page's own origin. */
+function ownProbe(frame: IdleWindow): ProbeGlobal | undefined {
+  try {
+    return (frame as { __spulProbe?: ProbeGlobal }).__spulProbe;
+  } catch {
+    return undefined;
+  }
 }
 
-/** What `trackCode` is told, by the daemon. */
-export interface Code {
-  /** The page has asked for a URL. `called`: with an `import()`. */
-  started: (url: string, called: boolean) => void;
-  /** The request is over. `loaded`: it brought code. */
-  ended: (url: string, loaded: boolean) => void;
-}
-
-/** One request for code, until it has run or failed. */
-interface Asked {
-  url: string;
-  called: boolean;
-  /** Whether its request is over. */
-  there: boolean;
-  /** Whether a request that was under way with it has failed. */
-  broken: boolean;
-  /** Whether it is being waited for beyond that. */
-  finishing: boolean;
-  end: () => void;
+/** Calls `heard` with each message of this kind that another window posts here. */
+function onMessage(
+  win: IdleWindow,
+  kind: "spulAsk" | "spulAnswer",
+  heard: (from: IdleWindow) => void,
+): void {
+  win.addEventListener(
+    "message",
+    (e?: unknown) => {
+      const event = e as
+        | { data?: Record<string, unknown> | null; source?: unknown; stopImmediatePropagation?: () => void }
+        | undefined;
+      if (event?.data?.[kind] !== true) return;
+      event.stopImmediatePropagation?.();
+      if (event.source) heard(event.source as IdleWindow);
+    },
+    { capture: true },
+  );
 }
 
 /**
- * Code the page loads on demand is pending until it has run or failed.
- *
- * The daemon says when the page asks for a script or a style sheet and when
- * that has come, because an `import()` is syntax that nothing in the page
- * sees. That it has run, a script element says itself. For an `import()` the
- * page's module map does: importing the URL again answers once the module has
- * run. It would fetch what has failed again, though, so that waits until
- * every request is over, and is left when any has failed. A busy daemon can
- * say so late, so it waits as well while the page has fetched scripts since
- * the code that the daemon has not told of. It would also run
- * what the page only had fetched, so it is only for what the page called
- * `import()` for, as far as the browser can tell, and never for the URL of
- * an element there has been or one an import map would change. After anything
- * else the page has RUN_FRAMES to go on in.
- *
- * Code can await what no work here brings: a timer of the virtual clock, or
- * nothing at all. So it is let go after AWAIT_FRAMES of nothing else.
+ * Keeps the page busy from when an iframe is added until it has loaded and
+ * said how it stands, or for FRAME_ANSWER_MS after its load event, or
+ * until the daemon says that no page is coming for it, or for FRAME_LOAD_MS.
+ * That it reports does not end the wait: Firefox shows a blank page in it
+ * first, whose probe has nothing to wait for. A lazy one may never load. An
+ * iframe put back after it was removed has a new window, and so is a new
+ * frame.
  */
-function trackCode(
+function trackAddedFrames(
   win: IdleWindow,
   tracker: IdleTracker,
   later: (cb: () => void) => void,
-  load: (url: string) => Promise<unknown>,
-): Code {
+  setTimeout: (cb: () => void, ms: number) => unknown,
+  gaveUp: (frame: object) => void,
+): void {
+  /** Those waited for so far, and those no longer. */
+  const seen = new WeakSet<object>();
+  const started = new WeakSet<object>();
   const doc = win.document;
-  const asked = new Set<Asked>();
-  /** The URLs imported again. Once is enough: from then on it can only fail. */
-  const again = new Set<string>();
-  /** The URLs the daemon has told of, and how many times. */
-  const told = new Map<string, number>();
-  // Taken before the page can put something else in its place.
-  const timings = win.performance?.getEntriesByType?.bind(win.performance);
-  /** The URLs that scripts and links have had: theirs, not an `import()`'s. */
-  const named = new Set<string>();
-  /**
-   * Whether a script has added an inline module since the last code was over.
-   * Gecko reports what one needs just as it does an `import()`.
-   */
-  let inline = false;
-  /** The script elements that have run or failed. */
-  const ran = new WeakSet<object>();
-
-  // An SVG element's `href` is no string: its script has the frames that
-  // other code has.
-  const bare = (url: unknown) => (typeof url === "string" ? url.split("#", 1)[0] : undefined);
-  const elements = (names: string, url: string): CodeElement[] => {
-    const all = doc?.querySelectorAll?.(names) ?? [];
-    return Array.from(all).filter((e) => bare(e.src ?? e.href) === url);
+  const added = () => Array.from(doc?.getElementsByTagName?.("iframe") ?? []);
+  const start = (frame: object) => {
+    started.add(frame);
+    tracker.recheck();
   };
-  const isNaming = (e: CodeElement) => e.localName === "script" || e.localName === "link";
-  const name = (element: CodeElement) => {
-    const url = bare(element.src ?? element.href);
-    if (url) named.add(url);
-  };
-  const isOver = (code: Asked) => {
-    if (asked.delete(code)) code.end();
-    if (asked.size === 0) inline = false;
-  };
-  /** Whether an import map gives a URL another one. */
-  const isMapped = (url: string) =>
-    Array.from(doc?.querySelectorAll?.("script[type=importmap]") ?? []).some((map) => {
-      try {
-        const { imports, scopes } = JSON.parse((map as CodeElement).textContent ?? "");
-        const maps = [imports, ...Object.values(scopes ?? {})] as object[];
-        const names = maps.flatMap((names) => Object.keys(names ?? {}));
-        return names.some((name) => {
-          if (!/^(\.{0,2}\/|[a-z][a-z\d+.-]*:)/i.test(name)) return false;
-          const from = new URL(name, doc?.baseURI).href;
-          return from === url || (from.endsWith("/") && url.startsWith(from));
-        });
-      } catch {
-        return false;
-      }
-    });
-  const after = (frames: number, then: () => void) => {
-    if (frames === 0) then();
-    else later(() => after(frames - 1, then));
-  };
-
-  /**
-   * Whether the browser has fetched a script since some code came that the
-   * daemon has yet to tell of: what the code needs, it may be, and failed.
-   */
-  const isBehind = () => {
-    const fetched = (timings?.("resource") ?? [])
-      .filter((one) => one.initiatorType === "script")
-      .map((one) => ({ file: bare(one.name)!, at: one.startTime }));
-    return [...asked].some(({ url, called }) => {
-      const own = called && fetched.find((one) => one.file === bare(url));
-      if (!own) return false;
-      const since = new Set(fetched.filter((one) => one.at >= own.at).map((one) => one.file));
-      return [...since].some(
-        (file) =>
-          fetched.filter((one) => one.file === file).length > (told.get(file) ?? 0) &&
-          !named.has(file) &&
-          elements("script, link", file).length === 0,
-      );
-    });
-  };
-  /** Lets go of code that is there, once it has had `frames` with nothing else going on. */
-  const letGo = (code: Asked, frames: number) => {
-    let quiet = 0;
-    const look = () => {
-      if (!asked.has(code)) return;
-      const coming = [...asked].some((other) => !other.there);
-      quiet = coming || tracker.pending((reason) => !reason.startsWith(IMPORT)) ? 0 : quiet + 1;
-      if (quiet >= frames) isOver(code);
-      else later(look);
-    };
-    later(look);
-  };
-  const finish = (code: Asked) => {
-    if (code.finishing) return;
-    code.finishing = true;
-    const { url } = code;
-    const file = bare(url)!;
-    if (elements("script", file).some((script) => !ran.has(script))) {
-      letGo(code, AWAIT_FRAMES);
+  const loaded = (frame: IdleWindow) => {
+    if (started.has(frame)) return;
+    const iframe = added().find((one) => one.contentWindow === frame);
+    if (iframe?.hasAttribute?.("sandbox") && !iframe.sandbox?.contains("allow-scripts")) {
+      tracker.after(REPORT_CHECKS, () => start(frame));
       return;
     }
-    elements("script, link", file).forEach(name);
-    const mayRun = code.called && !named.has(file) && !isMapped(url);
-    if (!mayRun || code.broken || again.has(url)) {
-      letGo(code, RUN_FRAMES);
-      return;
-    }
-    again.add(url);
-    const over = () => isOver(code);
-    load(url).then(over, over);
-    letGo(code, AWAIT_FRAMES);
+    const ask = ownProbe(frame)?.ask;
+    // What the frame has just posted to the top window comes first.
+    if (ask) ask(() => tracker.after(1, () => start(frame)));
+    else frame.postMessage?.(ASK, "*");
+    setTimeout(() => start(frame), FRAME_ANSWER_MS);
   };
-
-  /** Once every request is over: what one brings can ask for more. */
-  let settling = false;
-  const settle = () => {
-    if (settling) return;
-    settling = true;
-    let frames = AWAIT_FRAMES;
-    const look = () => {
-      const all = [...asked];
-      const there = all.every((code) => code.there);
-      // Some it is never told of, such as a worker's.
-      if (there && frames-- > 0 && isBehind()) {
-        later(look);
-        return;
-      }
-      settling = false;
-      if (there) for (const code of all) finish(code);
-    };
-    after(RUN_FRAMES, look);
-  };
-
-  // An element's own word, wherever it is by now. One in a shadow root is
-  // not heard, and has the frames that other code has.
-  const heard = (e?: unknown) => {
-    const script = (e as { target?: CodeElement } | undefined)?.target;
-    if (!script || !isNaming(script)) return;
-    name(script);
-    if (script.localName !== "script") return;
-    ran.add(script);
-    for (const code of asked) if (code.there && bare(code.url) === bare(script.src)) isOver(code);
-  };
-  doc?.addEventListener?.("load", heard, { capture: true });
-  doc?.addEventListener?.("error", heard, { capture: true });
-  // One can be taken out before it loads.
-  if (doc && win.MutationObserver) {
-    const observer = new win.MutationObserver((changes) => {
-      for (const { addedNodes } of changes) {
-        for (const node of Array.from(addedNodes)) {
-          if (!isNaming(node)) continue;
-          name(node);
-          if (node.type === "module" && !node.src && doc.readyState !== "loading") inline = true;
-        }
-      }
-    });
-    observer.observe(doc, { childList: true, subtree: true });
+  onMessage(win, "spulAnswer", start);
+  // The load events of those in a page that has loaded are past.
+  if (doc?.readyState === "complete") {
+    for (const { contentWindow } of added()) if (contentWindow) started.add(contentWindow);
   }
-
-  return {
-    started(url, called) {
-      const file = bare(url)!;
-      told.set(file, (told.get(file) ?? 0) + 1);
-      called &&= !(inline && isGecko(win));
-      const end = tracker.begin(`${IMPORT}GET ${bare(url)}`);
-      asked.add({ url, called, there: false, broken: false, finishing: false, end });
-      // Said before the daemon has its answer, so it never takes the page for
-      // idle in between.
-      tracker.flush();
-    },
-    ended(url, loaded) {
-      const code = [...asked].find((one) => !one.there && one.url === url);
-      if (!code) return;
-      if (!loaded) for (const other of asked) other.broken = true;
-      code.there = true;
-      const element = elements("script", bare(url)!);
-      if (element.length > 0 && element.every((script) => ran.has(script))) isOver(code);
-      settle();
-    },
-  };
+  tracker.addCheck(() => {
+    const reasons: string[] = [];
+    for (const iframe of added()) {
+      const { contentWindow: frame, loading, src } = iframe;
+      if (!frame || started.has(frame) || loading === "lazy") continue;
+      if (src && !BRINGS_A_FRAME.test(src)) continue;
+      if (!seen.has(frame)) {
+        seen.add(frame);
+        setTimeout(() => {
+          if (started.has(frame)) return;
+          gaveUp(frame);
+          start(frame);
+        }, FRAME_LOAD_MS);
+        // The document's own listener goes when the page writes it anew.
+        iframe.addEventListener?.("load", () => loaded(frame as IdleWindow));
+      }
+      reasons.push(`iframe ${shortened(src || "about:blank")}`);
+    }
+    // Nothing is heard of one that is removed: look again next frame.
+    if (reasons.length > 0) later(() => tracker.recheck());
+    return reasons;
+  });
+  onFrameLoad(win, loaded);
+  // A download, say, or an answer with nothing in it.
+  tracker.onStaying((url) => {
+    for (const { contentWindow, src } of added()) {
+      if (contentWindow && src === url) start(contentWindow);
+    }
+  });
 }
 
 /** Inputs that commit something, as opposed to a bare pointer move. */
@@ -784,13 +724,18 @@ function isForwardedInput(data: unknown): boolean {
   );
 }
 
-/** A frame's pending reasons, as it posts them to the top window. */
-function frameState(data: unknown): string[] | undefined {
+/** What a frame has pending, and when its next soon timer falls due. */
+interface FrameState {
+  reasons: string[];
+  due?: number | undefined;
+}
+
+/** A frame's state, as it posts it to the top window. */
+function frameState(data: unknown): FrameState | undefined {
   if (typeof data !== "object" || data === null) return undefined;
-  const reasons = (data as Record<string, unknown>)["spulFrame"];
-  return Array.isArray(reasons) && reasons.every((r) => typeof r === "string")
-    ? (reasons as string[])
-    : undefined;
+  const { spulFrame: reasons, soon_due_ms: due } = data as Record<string, unknown>;
+  if (!Array.isArray(reasons) || !reasons.every((r) => typeof r === "string")) return undefined;
+  return { reasons: reasons as string[], due: typeof due === "number" ? due : undefined };
 }
 
 /** The top window, as a frame sees it: only postMessage is reachable. */
@@ -802,15 +747,16 @@ export interface TopWindow {
  * The `send` for a tracker in a frame, which never uses the shared channel.
  * An input mark becomes `{spulInput: true}`, which the top marks as its
  * own input; every other report becomes `{spulFrame: reasons}`, the
- * frame's pending work, empty when it is quiet. Posting works across
+ * frame's pending work, empty when it is quiet, with its `soon_due_ms`. Posting works across
  * origins. If the top's probe is not installed (mid-navigation), the post
  * is lost.
  */
 export function frameSender(top: TopWindow): (m: IdleMessage) => void {
   return (m) => {
     const mark = m.type === "busy" && m.reasons.length === 1 && m.reasons[0] === INPUT;
+    const soon = m.soon_due_ms === undefined ? {} : { soon_due_ms: m.soon_due_ms };
     top.postMessage(
-      mark ? FORWARDED_INPUT : { spulFrame: m.type === "busy" ? m.reasons : [] },
+      mark ? FORWARDED_INPUT : { spulFrame: m.type === "busy" ? m.reasons : [], ...soon },
       "*",
     );
   };
@@ -822,22 +768,46 @@ export function frameSender(top: TopWindow): (m: IdleMessage) => void {
  * with "input" from its input mark until it reports what that input
  * started, so the top cannot go idle in between. A removed frame's window
  * is closed and is forgotten. When an iframe element has loaded, its
- * frame's "load" and "navigation" end: a frame that may not run scripts
+ * frame's "load" and "navigation" end, as they do for one the returned
+ * function gives up on: a frame that may not run scripts
  * (sandbox without allow-scripts), or that shows a page the probe never
  * reaches (an error page, a PDF), says nothing more. `later` must not be
  * tracked work, or looking again would itself be pending.
  */
-function trackFrames(win: IdleWindow, tracker: IdleTracker, later: (cb: () => void) => void): void {
-  const frames = new Map<IdleWindow, string[]>();
+function trackFrames(
+  win: IdleWindow,
+  tracker: IdleTracker,
+  later: (cb: () => void) => void,
+  setTimeout: (cb: () => void, ms: number) => unknown,
+): (frame: object) => void {
+  const frames = new Map<IdleWindow, FrameState>();
+  /** Those whose load is not waited for, as it may never end. */
+  const unloaded = new WeakSet<object>();
+  const note = (frame: IdleWindow, state: FrameState) => {
+    const reasons = unloaded.has(frame) ? state.reasons.filter((r) => !LOADING.has(r)) : state.reasons;
+    if (reasons.length > 0 || state.due !== undefined) frames.set(frame, { ...state, reasons });
+    else frames.delete(frame);
+  };
+  const drop = (frame: object) => {
+    unloaded.add(frame);
+    const state = frames.get(frame as IdleWindow);
+    if (state) note(frame as IdleWindow, state);
+    tracker.recheck();
+  };
   tracker.addCheck(() => {
     const reasons: string[] = [];
-    for (const [frame, pending] of frames) {
+    for (const [frame, state] of frames) {
       if (frame.closed) frames.delete(frame);
-      else reasons.push(...pending.map((r) => `frame ${r}`));
+      else reasons.push(...state.reasons.map((r) => `frame ${r}`));
     }
     // A frame says nothing when it is removed: look again next frame.
     if (reasons.length > 0) later(() => tracker.recheck());
     return reasons;
+  });
+  // The check above has just let go of the frames that were removed.
+  tracker.addSoon(() => {
+    const due = [...frames.values()].flatMap((state) => state.due ?? []);
+    return due.length > 0 ? Math.min(...due) : undefined;
   });
   win.addEventListener(
     "message",
@@ -849,7 +819,7 @@ function trackFrames(win: IdleWindow, tracker: IdleTracker, later: (cb: () => vo
       const fromFrame = typeof source === "object" && source !== null && source !== win;
       if (isForwardedInput(event?.data)) {
         event?.stopImmediatePropagation?.();
-        if (fromFrame) frames.set(source, [INPUT]);
+        if (fromFrame) frames.set(source, { reasons: [INPUT] });
         tracker.input();
         return;
       }
@@ -857,34 +827,34 @@ function trackFrames(win: IdleWindow, tracker: IdleTracker, later: (cb: () => vo
       if (state === undefined) return;
       event?.stopImmediatePropagation?.();
       if (!fromFrame) return;
-      if (state.length === 0) {
-        frames.delete(source);
-        tracker.recheck();
-        return;
+      note(source, state);
+      // A page leaves once the next one is there, which soon speaks up if
+      // it has a probe and is not stopped.
+      if (state.reasons.includes("navigation")) {
+        setTimeout(() => {
+          if (frames.get(source)?.reasons === state.reasons) drop(source);
+        }, FRAME_LOAD_MS);
       }
-      // Said at once: the daemon may have told the frame of its work, and
-      // now asks this page what is left.
-      frames.set(source, state);
-      tracker.flush();
-    },
-    { capture: true },
-  );
-  // Load events do not bubble, but they pass the window while capturing.
-  win.addEventListener(
-    "load",
-    (e?: unknown) => {
-      const frame = (e as { target?: { contentWindow?: unknown } } | undefined)?.target
-        ?.contentWindow as IdleWindow | null | undefined;
-      const pending = frame ? frames.get(frame) : undefined;
-      if (!frame || !pending) return;
-      // After "navigation", everything pending was the old page's.
-      const left = pending.includes("navigation") ? [] : pending.filter((r) => r !== LOAD);
-      if (left.length > 0) frames.set(frame, left);
-      else frames.delete(frame);
       tracker.recheck();
     },
     { capture: true },
   );
+  onFrameLoad(win, (frame) => {
+    unloaded.delete(frame);
+    const state = frames.get(frame);
+    if (!state) return;
+    tracker.after(REPORT_CHECKS, () => {
+      // It has said since how it stands.
+      if (frames.get(frame) !== state) return;
+      // After "navigation", everything pending was the old page's.
+      const left: FrameState = state.reasons.includes("navigation")
+        ? { reasons: [] }
+        : { ...state, reasons: state.reasons.filter((r) => r !== LOAD) };
+      note(frame, left);
+      tracker.recheck();
+    });
+  });
+  return drop;
 }
 
 /** How often a page waiting for a frame looks whether it was hidden. */
@@ -920,14 +890,9 @@ export function nextFrame(
 
 /**
  * Instruments a window so the tracker sees its pending work. Run it before
- * any page script, from the preload script. `load` imports a module. Returns
- * what to tell of the code that the page asks for (see `trackCode`).
+ * any page script, from the preload script.
  */
-export function installIdle(
-  target: Window,
-  tracker: IdleTracker,
-  load: (url: string) => Promise<unknown> = (url) => import(url),
-): Code {
+export function installIdle(target: Window, tracker: IdleTracker): void {
   const win = target as unknown as IdleWindow;
   const isChild = win.top !== undefined && win.top !== target;
   // Under a virtual clock the clock probe owns timers and frames: it
@@ -940,6 +905,7 @@ export function installIdle(
   clock.mark = isChild ? () => tracker.recheck() : (reason) => tracker.mark(reason);
   clock.settled = isChild ? () => tracker.flush() : () => {};
   tracker.addCheck(() => clock.reasons());
+  tracker.addSoon(() => clock.soonDue());
   const virtual = clock.virtual;
   const raf = clock.native?.requestAnimationFrame ?? win.requestAnimationFrame.bind(win);
 
@@ -954,8 +920,22 @@ export function installIdle(
     // daemon waits for is still to come, and only a hidden one is quick
     // enough to say it is idle before it goes.
     const passing = !isChild && win.location?.href === "";
-    if (win.document.readyState !== "complete") win.addEventListener("load", end, { once: true });
-    else if (!passing) end();
+    const loaded = () => {
+      end();
+      // Said at once, as the page this frame is in soon stops waiting for it,
+      // and even if there is nothing: the frame's last page may have said
+      // that it was leaving.
+      if (isChild) tracker.report();
+    };
+    if (win.document.readyState !== "complete") {
+      win.addEventListener("load", loaded, { once: true });
+      // A page that was stopped is complete, but no load event follows.
+      if (isChild) {
+        win.document.addEventListener?.("readystatechange", () => {
+          if (win.document?.readyState === "complete") tracker.after(1, loaded);
+        });
+      }
+    } else if (!passing) end();
   }
 
   const fetch = win.fetch;
@@ -963,14 +943,18 @@ export function installIdle(
     win.fetch = function (input, init) {
       const what = describeRequest(input, init);
       const end = tracker.begin(`fetch ${what}`);
+      const joinChain = clock.carry();
+      const signal = init?.signal ?? (input as { signal?: AbortSignal } | null)?.signal;
       try {
         return fetch.call(win, input, init).then(
           (r) => {
-            trackBody(r, what, tracker);
+            joinChain();
+            trackBody(r, what, signal, tracker, clock);
             end();
             return r;
           },
           (e: unknown) => {
+            if (!signal?.aborted) joinChain();
             end();
             throw e;
           },
@@ -986,14 +970,33 @@ export function installIdle(
   if (xhr) {
     const open = xhr.open;
     const send = xhr.send;
+    const abort = xhr.abort;
     const what = new WeakMap<XMLHttpRequest, string>();
+    /** Those on their way, and those listened to. */
+    const joins = new WeakMap<XMLHttpRequest, () => void>();
+    const heard = new WeakSet<XMLHttpRequest>();
+    // The first event of the task that brings an answer.
+    const answered = function (this: XMLHttpRequest) {
+      if (this.readyState !== 4) return;
+      joins.get(this)?.();
+      joins.delete(this);
+    };
     xhr.open = function (this: XMLHttpRequest, ...args: unknown[]) {
       what.set(this, `${String(args[0]).toUpperCase()} ${String(args[1])}`);
+      joins.delete(this);
+      // Listeners run in the order they came, so this one comes early.
+      if (!heard.has(this)) this.addEventListener("readystatechange", answered);
+      heard.add(this);
       return (open as (...a: unknown[]) => void).apply(this, args);
     } as typeof xhr.open;
+    xhr.abort = function (this: XMLHttpRequest) {
+      joins.delete(this);
+      return abort.call(this);
+    };
     xhr.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
       const end = tracker.begin(`xhr ${what.get(this) ?? "request"}`);
       this.addEventListener("loadend", end, { once: true });
+      joins.set(this, clock.carry());
       try {
         return send.call(this, body);
       } catch (e) {
@@ -1032,9 +1035,7 @@ export function installIdle(
       return running ? ["animation"] : [];
     });
   }
-  const code = trackCode(win, tracker, later, load);
   installInputs(win, tracker, isChild, later, setTimeout);
-  return code;
 }
 
 /**
@@ -1249,8 +1250,18 @@ function installInputs(
   }
   // Frames post their inputs and their work here, to be counted as ours.
   if (!isChild) {
-    trackFrames(win, tracker, later);
+    trackAddedFrames(win, tracker, later, setTimeout, trackFrames(win, tracker, later, setTimeout));
     trackLeaving(win, tracker, setTimeout);
+  } else {
+    const ask = (answered: () => void) =>
+      tracker.after(ANSWER_CHECKS, () => {
+        tracker.report();
+        answered();
+      });
+    probeGlobal(win).ask = ask;
+    onMessage(win, "spulAsk", (page) => ask(() => page.postMessage?.(ANSWER, "*")));
+    // What those within it report goes to the top.
+    trackAddedFrames(win, tracker, later, setTimeout, () => {});
   }
   // A pressed button or key is pending until released, so idle cannot
   // fall between pointerdown and the click, or keydown and keyup.
@@ -1487,7 +1498,13 @@ function scrollableBy(win: IdleWindow, event: unknown): ScrollBox[] {
 const BODY_READERS = ["json", "text", "arrayBuffer", "blob", "formData", "bytes"];
 
 /** Keeps a response pending while the app reads its body. */
-function trackBody(response: unknown, what: string, tracker: IdleTracker): void {
+function trackBody(
+  response: unknown,
+  what: string,
+  signal: AbortSignal | null | undefined,
+  tracker: IdleTracker,
+  clock: ClockLink,
+): void {
   if (typeof response !== "object" || response === null) return;
   const r = response as Record<string, unknown>;
   for (const name of BODY_READERS) {
@@ -1495,9 +1512,14 @@ function trackBody(response: unknown, what: string, tracker: IdleTracker): void 
     if (typeof read !== "function") continue;
     r[name] = (...args: unknown[]) => {
       const end = tracker.begin(`read ${what}`);
+      const joinChain = clock.carry();
+      const isRead = () => {
+        if (!signal?.aborted) joinChain();
+        end();
+      };
       try {
         const reading = (read as (...a: unknown[]) => Promise<unknown>).apply(response, args);
-        reading.then(end, end);
+        reading.then(isRead, isRead);
         return reading;
       } catch (e) {
         end();
@@ -1537,6 +1559,7 @@ export function startIdle(
   // the frame renders). The timer is the page's own, not a tracked one.
   const setTimer = native?.setTimeout ?? target.setTimeout.bind(target);
   const frame = nextFrame(target as unknown as IdleWindow, raf, setTimer);
+  let runsTasks = false;
   const afterFrame = (cb: () => void) => {
     if (target.document.hidden) return task(cb);
     if (!inFrame) return frame(() => task(cb));
@@ -1544,26 +1567,16 @@ export function startIdle(
     const go = () => {
       if (done) return;
       done = true;
+      runsTasks = true;
       task(cb);
     };
     raf(go);
     setTimer(go, 50);
   };
   const tracker = new IdleTracker(inFrame ? frameSender(top) : send, version, afterFrame);
-  const code = installIdle(target, tracker);
-  const probe = probeGlobal(target);
-  // The daemon tells the document that asked, a frame's too.
-  probe.handlers["import.started"] = (command) => {
-    const { url, called } = command as { url: string; called: boolean };
-    code.started(url, called);
-    return null;
-  };
-  probe.handlers["import.ended"] = (command) => {
-    const { url, loaded } = command as { url: string; loaded: boolean };
-    code.ended(url, loaded);
-    return null;
-  };
-  if (!inFrame) registerIdleHandlers(probe, tracker);
+  installIdle(target, tracker);
+  // A frame that may not run scripts would never take a mark back.
+  registerIdleHandlers(probeGlobal(target), tracker, () => !inFrame || runsTasks);
   return tracker;
 }
 
@@ -1572,13 +1585,20 @@ export type ProbeHandlers = ProbeGlobal;
 
 /**
  * Adds the idle probe's commands to the shared probe object: `mark` marks
- * an input the page may not have seen as one, such as a hover, and
- * `navigation.ended` says that no page is coming from a URL. Both reply
- * null.
+ * an input the page may not have seen as one, such as a hover, or an event
+ * it may have been told nothing of (`lifecycle`), and
+ * `navigation.ended` says that no page is coming from a URL, for the page or
+ * for a frame in it. Both reply null. A frame's mark holds the page around it
+ * until the frame has looked at what it has pending. `marks` says whether
+ * this document can.
  */
-export function registerIdleHandlers(probe: ProbeHandlers, tracker: IdleTracker): void {
-  probe.handlers["mark"] = () => {
-    tracker.input();
+export function registerIdleHandlers(
+  probe: ProbeHandlers,
+  tracker: IdleTracker,
+  marks: () => boolean = () => true,
+): void {
+  probe.handlers["mark"] = (command) => {
+    if (marks()) tracker.mark((command as { reason?: string }).reason ?? INPUT);
     return null;
   };
   probe.handlers["navigation.ended"] = (command) => {
