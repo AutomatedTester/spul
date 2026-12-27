@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 /** The Ruby probe's directory, whose Gemfile its checks use. */
-export const rubyProbe = fileURLToPath(new URL("../../ruby/", import.meta.url));
+const rubyProbe = fileURLToPath(new URL("../../ruby/", import.meta.url));
 
 /** The Ruby to run: `SPUL_RUBY`, or the one on `PATH`. */
 export const ruby = process.env["SPUL_RUBY"] ?? "ruby";

@@ -75,10 +75,10 @@ env = [
 ]
 
 # The service probe conformance suite runs its aiohttp and FastAPI services in the
-# Python probe's environment (probe/python/.venv), and the Ruby probe's own
-# tests.
+# Python probe's environment (probe/python/.venv), and its Ruby service with the
+# gems of the Ruby probe's tests.
 [build.targets."npm:@spul/probe-conformance"]
-inputs = ["probe/ruby"]
+inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
 deps = ["py:spul-probe"]
 env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
 
