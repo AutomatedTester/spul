@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:88cd181f5898e06837fb4672eea95f9191119b51d22571229d27a49bf5e74d83
+# spul:generated sha256:d115d243adda92d2daa4e86f3c9832f25abc18a0cf694b3c1b060ab49d2e1369
 name: spul-test-component
 description: "Write a test that mounts one UI component alone in a real browser with Spul and drives it by role and name. Use when a change adds or touches one component."
 license: Apache-2.0
@@ -35,20 +35,21 @@ below. Stop it when you are done.
    world = true                         # test it again when [world] changes
    ```
 
-   Spul builds it with the project's own Vite or Angular CLI, or else with the
-   `esbuild` at the root. A component that needs a router, a store or a theme
-   needs a `wrapper`: a module whose default export is a component that renders
-   its children (React, Vue, Svelte), a plugin (Vue) or an `ApplicationConfig`
-   (Angular). Give it the app's own providers, not copies. Use the harness that
-   the other components name. Without a framework it is a module, such as:
+   Spul builds it with its package's Vite or Angular CLI, or else with the
+   `esbuild` at the root, which can't read `.vue` or `.svelte`. Is Vite there only
+   through Vitest, as in many Next.js apps? Set `bundler = "vite"`, and `config`
+   to Vitest's. A component that needs a router, a store or a theme needs a
+   `wrapper`: a module whose default export is a component that renders its
+   children (React, Vue, Svelte), a plugin (Vue) or an `ApplicationConfig`
+   (Angular), with the app's own providers. Without a framework, `harness` is a
+   module of the project's, there is no `wrapper`, and it does this,
+   with an `unmount(root)` beside it for another framework:
 
    ```ts
    export function mount(root: HTMLElement, component: unknown, props: Record<string, unknown>): void {
      root.append((component as (props: Record<string, unknown>) => HTMLElement)(props));
    }
    ```
-
-   For another framework, also export `unmount(root)` that calls its unmount.
 
 2. **Mount it.** Start a session, mount the component with props that put it in
    the state the change is about, and read what is there:
@@ -116,7 +117,6 @@ below. Stop it when you are done.
    spul test run --filter component:quantity --selection affected --json
    ```
 
-   The filter also picks any other target whose name holds that text.
    Every test you wrote must be in `items` with the outcome
    `pass`. One that is missing is not listed in
    `tests`. One that is skipped with a tool error as its reason has not run: fix

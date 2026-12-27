@@ -42,15 +42,14 @@ below. Stop it when you are done.
    `wrapper`: a module whose default export is a component that renders its
    children (React, Vue, Svelte), a plugin (Vue) or an `ApplicationConfig`
    (Angular), with the app's own providers. Without a framework, `harness` is a
-   module of the project's, there is no `wrapper`, and it does this:
+   module of the project's, there is no `wrapper`, and it does this,
+   with an `unmount(root)` beside it for another framework:
 
    ```ts
    export function mount(root: HTMLElement, component: unknown, props: Record<string, unknown>): void {
      root.append((component as (props: Record<string, unknown>) => HTMLElement)(props));
    }
    ```
-
-   For another framework, also export `unmount(root)`.
 
 2. **Mount it.** Start a session, mount the component with props that put it in
    the state the change is about, and read what is there:
