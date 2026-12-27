@@ -350,3 +350,105 @@ async fn a_client_that_leaves_without_ending_its_session_does_not_leave_the_brow
     })
     .await;
 }
+
+/// Starts an endpoint whose browser is a stand-in for Firefox, which gives the
+/// tab of its nth start the nth of these ids. Also gives the file with the
+/// process ids of the stand-ins.
+#[cfg(unix)]
+async fn endpoint_with_first_tabs(
+    ids: &'static [Option<&str>],
+) -> (
+    spul_browser::endpoint::Endpoint,
+    std::sync::Arc<support::FakeTimeline>,
+    tempfile::NamedTempFile,
+) {
+    use spul_browser::browser::LaunchOptions;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        for id in ids {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut client = tokio_tungstenite::accept_async(stream).await.unwrap();
+            tokio::spawn(async move {
+                while let Some(Ok(Message::Text(asked))) = client.next().await {
+                    let asked: Value = serde_json::from_str(&asked).unwrap();
+                    let result = match asked["method"].as_str().unwrap() {
+                        "session.new" => json!({"sessionId": "one", "capabilities": {}}),
+                        "browsingContext.getTree" => json!({"contexts": [{"context": id}]}),
+                        _ => json!({}),
+                    };
+                    let reply = json!({"type": "success", "id": asked["id"], "result": result});
+                    let reply = Message::Text(reply.to_string().into());
+                    if client.send(reply).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let pids = tempfile::NamedTempFile::new().unwrap();
+    let mut options = LaunchOptions::firefox(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/firefox-stand-in.sh"
+    ));
+    options.args = vec![
+        format!("--pids={}", pids.path().display()),
+        format!("--answers-at={url}"),
+    ];
+    let (endpoint, timeline) = support::endpoint_of(options, Default::default()).await;
+    (endpoint, timeline, pids)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_firefox_whose_tab_has_no_id_is_replaced_before_the_client_has_its_session() {
+    let (endpoint, timeline, pids) = endpoint_with_first_tabs(&[None, Some("tab")]).await;
+    let mut client = Client::connect(&endpoint.url()).await;
+    let new = client
+        .call("session.new", json!({"capabilities": {}}))
+        .await;
+    assert_eq!(new["type"], "success", "{new}");
+    let tree = client.call("browsingContext.getTree", json!({})).await;
+    assert_eq!(tree["result"]["contexts"][0]["context"], "tab", "{tree}");
+
+    let pids = std::fs::read_to_string(pids.path()).unwrap();
+    let runs: Vec<_> = pids
+        .lines()
+        .map(|pid| {
+            let mut asks = std::process::Command::new("kill");
+            asks.args(["-0", pid]).output().unwrap().status.success()
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        [false, true],
+        "the first was stopped, the second runs"
+    );
+
+    client.call("session.end", json!({})).await;
+    within(endpoint.next_finished()).await.unwrap();
+    // The client asked once and was answered once, so the recording says so.
+    let actions: Vec<_> = timeline
+        .events()
+        .into_iter()
+        .filter(|e| e.stream == Stream::Action)
+        .map(|e| e.body)
+        .collect();
+    let asked = actions.iter().filter(|a| a["command"] == "session.new");
+    let answered = actions.iter().filter(|a| a["reply_to"] == 1);
+    assert_eq!((asked.count(), answered.count()), (1, 1), "{actions:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_firefox_whose_tab_never_has_an_id_gives_the_client_no_session() {
+    let (endpoint, _, _pids) = endpoint_with_first_tabs(&[None; 3]).await;
+    let mut client = Client::connect(&endpoint.url()).await;
+    let new = client
+        .call("session.new", json!({"capabilities": {}}))
+        .await;
+    assert_eq!(new["error"], "session not created", "{new}");
+    let message = new["message"].as_str().unwrap();
+    assert!(message.contains("gave its first tab no id"), "{message}");
+    within(endpoint.next_finished()).await.unwrap_err();
+}
