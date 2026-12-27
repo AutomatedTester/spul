@@ -43,7 +43,7 @@ impl Kind {
     fn says(self) -> &'static str {
         match self {
             Kind::Call => "answering calls, such as sessions and actions",
-            Kind::Command => "in cargo, npm and Python commands, tests included",
+            Kind::Command => "in cargo, npm, Python and Ruby commands, tests included",
             Kind::Run => "in Spul itself, around those commands",
         }
     }
@@ -247,7 +247,7 @@ mod tests {
         for line in [
             "1.2 s from the first start to the last end, 2 spul processes",
             "200 ms  16%  answering calls",
-            "650 ms  52%  in cargo, npm and Python commands",
+            "650 ms  52%  in cargo, npm, Python and Ruby commands",
             "200 ms  16%  in Spul itself",
             "200 ms  16%  with nothing timed",
             "browsers Spul drove: 1 started, 45 round trips",

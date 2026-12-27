@@ -1,0 +1,38 @@
+<mat-toolbar class="bar">
+  <a class="brand" routerLink="/" aria-label="Larkrise Coffee, home">
+    <img src="favicon.svg" alt="" width="32" height="32" />
+    <span>Larkrise</span>
+  </a>
+  <nav aria-label="Shop">
+    <a
+      matButton
+      routerLink="/"
+      routerLinkActive="here"
+      ariaCurrentWhenActive="page"
+      [routerLinkActiveOptions]="{ exact: true }"
+      >Catalogue</a
+    >
+    <a
+      matButton
+      routerLink="/basket"
+      routerLinkActive="here"
+      ariaCurrentWhenActive="page"
+      [matBadge]="basket.count()"
+      [matBadgeDescription]="basket.count() + ' in it'"
+      [matBadgeHidden]="basket.count() === 0"
+      >Basket</a
+    >
+    <a matButton routerLink="/orders" routerLinkActive="here" ariaCurrentWhenActive="page"
+      >Orders</a
+    >
+  </nav>
+</mat-toolbar>
+
+<main #main tabindex="-1">
+  @if (failed()) {
+    <app-problem canRetry (retry)="loadAgain()" />
+  }
+  <router-outlet />
+</main>
+
+<footer>Roasted on Tuesdays in Leith. Posted on Wednesdays.</footer>

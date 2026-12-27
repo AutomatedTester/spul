@@ -127,7 +127,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
@@ -197,8 +197,9 @@ export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
   | { type: "register"; work: string; periodic: boolean }
-  /** Marks an input the page may not have seen as one, such as a hover. */
-  | { type: "mark" }
+  /** Marks what the page may not have been told of: an input, such as a hover
+   * (the default), or a step in the tab's history. */
+  | { type: "mark"; reason?: "input" | "lifecycle" }
   /** Moves the page's virtual clock to to_ms (a Date.now value), running what falls due. */
   | { type: "clock.advance"; to_ms: number }
   | { type: "clock.now" }
@@ -324,8 +325,9 @@ export type ServiceBody =
   | { kind: "request"; phase: "received"; method: string; path: string; status?: never; duration_ms?: number }
   | { kind: "request"; phase: "answered"; method: string; path: string; status: number; duration_ms?: number }
   | { kind: "query"; database: string; statement: string; rows: number; result?: string; duration_ms?: number }
-  | { kind: "job"; phase: "queued" | "started" | "finished"; queue: string; job: string; id: string; error?: never }
-  | { kind: "job"; phase: "failed"; queue: string; job: string; id: string; error: string };
+  | { kind: "job"; phase: "queued"; queue: string; job: string; id: string; error?: never; due_ms?: number }
+  | { kind: "job"; phase: "started" | "finished" | "cancelled"; queue: string; job: string; id: string; error?: never; due_ms?: never }
+  | { kind: "job"; phase: "failed"; queue: string; job: string; id: string; error: string; due_ms?: never };
 
 /**
  * The variables Spul sets in a service that carries a probe: the daemon's
@@ -369,7 +371,7 @@ export type ServiceProbeCommand =
   | { type: "clock.advance"; id: number; to_ms: number }
   | { type: "clock.now"; id: number };
 
-export type FaultKind = "latency" | "drop" | "reorder" | "partition";
+export type FaultKind = "latency" | "drop" | "reorder" | "partition" | "answer";
 
 /** A declared fault, by its kind and its index in the test's faults list. */
 export interface FaultRef {
@@ -505,7 +507,7 @@ export interface EventMatcher {
   /** The event's origin process, such as service:pricing. */
   process?: string;
   kind?: "request" | "query" | "job";
-  phase?: "received" | "answered" | "queued" | "started" | "finished" | "failed";
+  phase?: "received" | "answered" | "queued" | "started" | "finished" | "failed" | "cancelled";
   path?: string;
   job?: string;
   database?: string;

@@ -915,3 +915,384 @@ fn a_wrapper_beside_a_harness_of_the_projects_is_refused() {
     let e = Components::new(t.path()).targets().unwrap_err().to_string();
     assert!(e.contains("cannot have a wrapper"), "{e}");
 }
+
+/// A repository with the product card of `framework`, from `tests/samples`, as `[components.card]` with `wrapper`.
+fn card(framework: &str, module: &str, wrapper: Option<&str>) -> tempfile::TempDir {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let t = tempfile::tempdir().unwrap();
+    let shop = t.path().join("shop");
+    copy_dir(&here.join("tests/samples").join(framework), &shop);
+    let export = module
+        .ends_with(".tsx")
+        .then_some("export = \"ProductCard\"\n");
+    let wrapper = wrapper.map(|w| format!("wrapper = \"shop/src/test/{w}\"\n"));
+    write(
+        t.path(),
+        "spul.toml",
+        &format!(
+            "[world]\nclock = {{ mode = \"real\" }}\n[components.card]\n\
+             module = \"shop/src/{module}\"\nharness = \"{framework}\"\n\
+             css = [\"shop/src/index.css\"]\n{}{}",
+            export.unwrap_or_default(),
+            wrapper.unwrap_or_default(),
+        ),
+    );
+    write(
+        t.path(),
+        "shop/package.json",
+        r#"{"name": "shop", "type": "module", "dependencies": {"react": "19", "react-dom": "19",
+            "vue": "3", "svelte": "5"}, "devDependencies": {"vite": "8", "@vitejs/plugin-react": "6",
+            "@vitejs/plugin-vue": "6", "@sveltejs/vite-plugin-svelte": "7"}}"#,
+    );
+    let ours = here.join("../../node_modules");
+    let packages = [
+        "vite",
+        "react",
+        "react-dom",
+        "vue",
+        "svelte",
+        "@vitejs",
+        "@sveltejs",
+    ];
+    fs::create_dir_all(shop.join("node_modules")).unwrap();
+    for package in packages {
+        let installed = ours.join(package).canonicalize();
+        let installed = installed.expect("run npm ci at the repository root");
+        make_link(installed, shop.join("node_modules").join(package)).unwrap();
+    }
+    t
+}
+
+const CARD: &str = "component:card";
+
+fn build_card(r: &Path) -> (ItemOutcome, String) {
+    let item = Components::new(r).build(&[CARD.to_string()]).unwrap();
+    let why = item[0].reason.clone().unwrap_or_default();
+    (item[0].outcome, why)
+}
+
+fn card_hash(r: &Path) -> String {
+    let graph = driver(r).graph().unwrap();
+    graph.node_of(CARD).unwrap().hash.clone()
+}
+
+#[test]
+fn a_page_is_built_by_the_projects_own_vite() {
+    for (framework, module, wrapper, base) in [
+        ("react", "ProductCard.tsx", "Providers.tsx", "/shop"),
+        ("vue", "ProductCard.vue", "plugins.ts", ""),
+        ("svelte", "ProductCard.svelte", "Providers.svelte", ""),
+    ] {
+        let t = card(framework, module, Some(wrapper));
+        let built = build_card(t.path());
+        assert_eq!(built, (ItemOutcome::Pass, String::new()), "{framework}");
+        let dir = page_dir(t.path(), "card");
+        let page = Page::read(&dir).unwrap();
+        let read = |url: &str| {
+            let served = page
+                .lookup(url)
+                .unwrap_or_else(|| panic!("{url}: {page:?}"));
+            fs::read_to_string(dir.join(&served.file)).unwrap()
+        };
+        // What the project keeps at its root, and the code it bundles, are
+        // served under its own base.
+        assert!(read(&format!("{base}/logo.svg")).contains("teal"));
+        let under = format!("{base}/__spul/components/card/");
+        let scripts = page.files.iter().filter(|(url, served)| {
+            url.starts_with(&under) && served.content_type.starts_with("text/javascript")
+        });
+        let code: String = scripts.map(|(url, _)| read(url)).collect();
+        assert!(code.contains("Sam's shop"), "its `define`: {framework}");
+        assert!(!code.contains("process.env.NODE_ENV"), "{framework}");
+        // The declared stylesheet loads with the page, before the
+        // component's own.
+        let html = read("/__spul/components/card");
+        let link = html.split("href=\"").nth(1).unwrap();
+        assert!(read(link.split('"').next().unwrap()).contains("--gone"));
+    }
+}
+
+#[test]
+fn with_vite_the_hash_moves_with_what_the_component_reaches() {
+    let t = card("react", "ProductCard.tsx", Some("Providers.tsx"));
+    let r = t.path();
+    let mut last = card_hash(r);
+    assert_eq!(build_card(r).0, ItemOutcome::Pass);
+    assert_eq!(last, card_hash(r), "building changes nothing");
+    write(r, "shop/src/Other.tsx", "export {};\n");
+    assert_eq!(last, card_hash(r), "nothing imports it");
+    for (file, text) in [
+        ("shop/src/money.ts", "export const money = String;\n"),
+        ("shop/src/ProductCard.module.css", ".price {}\n"),
+        ("shop/src/test/Providers.tsx", "export default 1;\n"),
+        ("shop/public/logo.svg", "<svg/>"),
+        ("shop/.env.production", "VITE_API=/api\n"),
+        ("shop/package-lock.json", "{}"),
+        ("shop/vite.config.ts", "export default {};\n"),
+    ] {
+        write(r, file, text);
+        let now = card_hash(r);
+        assert_ne!(last, now, "{file}");
+        last = now;
+    }
+}
+
+#[test]
+fn with_vite_what_does_not_build_is_the_projects_failure_and_named() {
+    let t = card("vue", "ProductCard.vue", None);
+    let r = t.path();
+    write(r, "shop/src/money.ts", "export const money = (;\n");
+    let (outcome, why) = build_card(r);
+    assert_eq!(outcome, ItemOutcome::Fail);
+    assert!(why.contains("shop/src/money.ts"), "{why}");
+    write(
+        r,
+        "shop/src/money.ts",
+        "import 'no-such-package';\nexport const money = String;\n",
+    );
+    let (outcome, why) = build_card(r);
+    assert_eq!(outcome, ItemOutcome::Fail);
+    assert!(why.contains("no-such-package"), "{why}");
+    write(
+        r,
+        "shop/vite.config.ts",
+        "throw new Error('no config today');\n",
+    );
+    let (outcome, why) = build_card(r);
+    assert_eq!(outcome, ItemOutcome::Fail);
+    assert!(why.contains("no config today"), "{why}");
+}
+
+/// A package that is a library, with a page of its own beside it.
+#[test]
+fn with_vite_a_librarys_own_build_does_not_get_in_the_way() {
+    let t = card("react", "ProductCard.tsx", Some("Providers.tsx"));
+    let r = t.path();
+    let config = r.join("shop/vite.config.ts");
+    let library = "build: {\n    lib: { entry: \"src/index.ts\", formats: [\"cjs\", \"iife\"], name: \"shop\" },\n    \
+                   outDir: \"build\", copyPublicDir: false, cssCodeSplit: false,\n    \
+                   rollupOptions: { external: [\"react\"], input: \"index.html\", output: { entryFileNames: \"shop.js\" } },\n  },\n  plugins";
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text.replace("plugins", library)).unwrap();
+    let other = r.join("shop/component.config.ts");
+    fs::rename(&config, &other).unwrap();
+    let toml = fs::read_to_string(r.join("spul.toml")).unwrap();
+    let named = format!("{toml}config = \"shop/component.config.ts\"\n");
+    write(r, "spul.toml", &named);
+    assert_eq!(build_card(r), (ItemOutcome::Pass, String::new()));
+    assert!(!r.join("shop/build").exists());
+    let dir = page_dir(r, "card");
+    let page = Page::read(&dir).unwrap();
+    for served in page.files.values() {
+        let text = fs::read_to_string(dir.join(&served.file)).unwrap();
+        assert!(!text.contains("from\"react\"") && !text.contains("require(\"react"));
+    }
+}
+
+/// The React card with this text for its configuration and packages of ours,
+/// each `(name, ours)`, installed beside its own.
+fn card_with(config: &str, packages: &[(&str, &str)]) -> tempfile::TempDir {
+    let t = card("react", "ProductCard.tsx", None);
+    write(t.path(), "shop/vite.config.ts", config);
+    let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules");
+    for (name, package) in packages {
+        let at = t.path().join("shop/node_modules").join(name);
+        if at.exists() {
+            // A link to a directory is one on Windows.
+            fs::remove_file(&at)
+                .or_else(|_| fs::remove_dir(&at))
+                .unwrap();
+        }
+        let installed = ours.join(package).canonicalize();
+        make_link(installed.expect("run npm ci at the repository root"), at).unwrap();
+    }
+    t
+}
+
+const ALIAS: &str = "resolve: { alias: { \"@\": import.meta.dirname + \"/src\" } }, \
+                     define: { __SHOP__: \"'Shop'\" }";
+
+/// Vite 5 has an entry for `require` too, which cannot build.
+#[test]
+fn a_page_is_built_by_an_older_vite() {
+    let config = format!("export default {{ esbuild: {{ jsx: \"automatic\" }}, {ALIAS} }};\n");
+    let t = card_with(&config, &[("vite", "vite-5")]);
+    assert_eq!(build_card(t.path()), (ItemOutcome::Pass, String::new()));
+}
+
+/// Vite compiles Less in a worker, which takes over how its node was started.
+#[test]
+fn a_page_can_have_styles_that_vite_compiles_in_a_worker() {
+    let config = format!("export default {{ {ALIAS} }};\n");
+    let t = card_with(&config, &[("less", "less")]);
+    let r = t.path();
+    write(
+        r,
+        "shop/src/look.less",
+        "@gone: teal;\n.look { color: @gone }\n",
+    );
+    let code = fs::read_to_string(r.join("shop/src/ProductCard.tsx")).unwrap();
+    write(
+        r,
+        "shop/src/ProductCard.tsx",
+        &format!("import './look.less';\n{code}"),
+    );
+    assert_eq!(build_card(r), (ItemOutcome::Pass, String::new()));
+}
+
+/// The app's files are on another host in production: a page of the test's
+/// has them beside it.
+#[test]
+fn a_page_loads_from_its_own_host() {
+    let config = format!(
+        "export default {{ base: \"https://cdn.shop.test/v2/\", {ALIAS},\n\
+           experimental: {{ renderBuiltUrl: (file) => \"https://cdn.shop.test/\" + file }} }};\n"
+    );
+    let t = card_with(&config, &[]);
+    let r = t.path();
+    assert_eq!(build_card(r), (ItemOutcome::Pass, String::new()));
+    let dir = page_dir(r, "card");
+    let page = Page::read(&dir).unwrap();
+    assert!(page.lookup("/v2/logo.svg").is_some(), "{page:?}");
+    for served in page.files.values() {
+        let text = fs::read_to_string(dir.join(&served.file)).unwrap();
+        assert!(!text.contains("cdn.shop.test"), "{text}");
+    }
+}
+
+/// A plugin can add an entry of its own, a service worker say.
+#[test]
+fn a_page_loads_its_own_entry_beside_a_plugins() {
+    let config = format!(
+        "const worker = {{ name: \"worker\", buildStart() {{\n\
+           this.emitFile({{ type: \"chunk\", id: import.meta.dirname + \"/src/money.ts\", name: \"aaa\" }});\n\
+         }} }};\nexport default {{ plugins: [worker], {ALIAS} }};\n"
+    );
+    let t = card_with(&config, &[]);
+    let r = t.path();
+    assert_eq!(build_card(r), (ItemOutcome::Pass, String::new()));
+    let html = fs::read_to_string(page_dir(r, "card").join("index.html")).unwrap();
+    assert!(html.contains("/page-") && !html.contains("/aaa-"), "{html}");
+}
+
+/// `@vitejs/plugin-legacy` builds all twice, for browsers without modules
+/// first.
+#[test]
+fn a_page_loads_the_build_for_browsers_with_modules() {
+    let config = format!(
+        "const legacy = {{ name: \"legacy\", configResolved(config) {{\n\
+           const options = config.build.rolldownOptions ?? config.build.rollupOptions;\n\
+           options.output = [{{ ...options.output, format: \"cjs\", entryFileNames: \"old.js\" }}, options.output];\n\
+         }} }};\nexport default {{ plugins: [legacy], {ALIAS} }};\n"
+    );
+    let t = card_with(&config, &[]);
+    let r = t.path();
+    assert_eq!(build_card(r), (ItemOutcome::Pass, String::new()));
+    let html = fs::read_to_string(page_dir(r, "card").join("index.html"));
+    let html = html.unwrap_or_else(|e| panic!("{e}: {:?}", page_dir(r, "card")));
+    assert!(!html.contains("old.js"), "{html}");
+}
+
+#[test]
+fn sveltekits_plugin_is_refused_with_what_to_do() {
+    let config =
+        "export default { plugins: [Promise.resolve([{ name: \"vite-plugin-sveltekit-setup\", \
+                  config() { throw new Error(\"no app\"); } }])] };\n";
+    let t = card_with(config, &[]);
+    let (outcome, why) = build_card(t.path());
+    assert_eq!(outcome, ItemOutcome::Fail);
+    assert!(
+        why.contains("SvelteKit") && why.contains("`config`"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_vite_that_is_not_installed_is_a_tool_error() {
+    let t = card("react", "ProductCard.tsx", None);
+    fs::remove_dir_all(t.path().join("shop/node_modules")).unwrap();
+    card_hash(t.path());
+    let e = Components::new(t.path())
+        .build(&[CARD.to_string()])
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("installed"), "{e}");
+}
+
+#[test]
+fn with_esbuild_a_page_uses_spuls_harness_and_a_wrapper() {
+    let t = card("react", "ProductCard.tsx", Some("Providers.tsx"));
+    let r = t.path();
+    with_esbuild(r);
+    // esbuild takes nothing from outside the repository.
+    fs::remove_dir_all(r.join("shop/node_modules")).unwrap();
+    let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../node_modules");
+    for package in ["react", "react-dom", "scheduler"] {
+        copy_dir(&ours.join(package), &r.join("node_modules").join(package));
+    }
+    let toml = fs::read_to_string(r.join("spul.toml")).unwrap();
+    write(r, "spul.toml", &format!("{toml}bundler = \"esbuild\"\n"));
+    assert_eq!(build_card(r), (ItemOutcome::Pass, String::new()));
+    write(
+        r,
+        "spul.toml",
+        &format!("{toml}bundler = \"esbuild\"\nconfig = \"shop/vite.config.ts\"\n"),
+    );
+    let e = Components::new(r).targets().unwrap_err().to_string();
+    assert!(e.contains("esbuild reads no configuration"), "{e}");
+}
+
+/// A component that imports a package of the workspace, one of a project
+/// further down, and one from the registry.
+fn repo_with_packages() -> tempfile::TempDir {
+    let t = bundled_repo();
+    let r = t.path();
+    write(
+        r,
+        "package.json",
+        r#"{"name": "root", "private": true, "workspaces": ["packages/*"]}"#,
+    );
+    write(
+        r,
+        "packages/text/package.json",
+        r#"{"name": "@acme/text", "version": "1.0.0", "main": "index.js"}"#,
+    );
+    write(r, "packages/text/index.js", "exports.text = (s) => s;\n");
+    write(
+        r,
+        "design/package.json",
+        r#"{"name": "@acme/design", "version": "1.0.0", "main": "index.js"}"#,
+    );
+    write(
+        r,
+        "design/package-lock.json",
+        r#"{"lockfileVersion": 3, "packages": {}}"#,
+    );
+    write(r, "design/index.js", "exports.colour = \"green\";\n");
+    write(
+        r,
+        "web/src/badge.tsx",
+        "import { shout } from \"shout\";\n\
+         import { text } from \"@acme/text\";\n\
+         import { colour } from \"@acme/design\";\n\
+         const jsx = (tag: string, _props: unknown, text: string) => ({ tag, text, colour });\n\
+         export function Badge(props: { outcome: string }) {\n  return <span>{shout(text(props.outcome))}</span>;\n}\n",
+    );
+    t
+}
+
+#[test]
+fn a_component_depends_on_the_repositorys_packages_it_imports() {
+    let t = repo_with_packages();
+    let mut deps = Components::new(t.path()).targets().unwrap()[0].deps.clone();
+    deps.sort();
+    assert_eq!(deps, ["npm:@acme/design", "npm:@acme/text"]);
+}
+
+#[test]
+fn packages_that_cannot_be_listed_are_an_error_not_no_packages() {
+    let t = repo_with_packages();
+    fs::write(t.path().join("design/package.json"), [0xff, 0xfe]).unwrap();
+    let error = Components::new(t.path()).targets().unwrap_err().to_string();
+    assert!(error.contains("package.json"), "{error}");
+}

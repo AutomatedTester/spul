@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { Form, Link, useSearchParams } from 'react-router'
 import { productsQuery } from '../api/products'
 import type { Product } from '../api/types'
@@ -13,9 +13,9 @@ export function Component() {
   const search = params.get('q')?.trim() ?? ''
   const { data: products, isError, isPlaceholderData, refetch } = useQuery(productsQuery(search))
 
-  // Going back puts the old words back.
+  // Going back puts the old words back, before the products they found are seen.
   const searchBox = useRef<HTMLInputElement>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (searchBox.current) searchBox.current.value = search
   }, [search])
 

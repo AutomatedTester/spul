@@ -37,7 +37,7 @@ def test_a_queued_job_is_work_in_its_trace_until_it_starts_then_until_it_finishe
     token = _http.trace.set(TRACE)
     _jobs.Job(probe, "jobs", "send-receipt", "7").queued()
     _http.trace.reset(token)
-    assert probe.work.items() == [ITEM]
+    assert probe.work.items() == [{**ITEM, "queued": True}]
     with _jobs.Job(probe, "jobs", "send-receipt", "7").run():
         seen = (probe.work.items(), _http.trace.get().trace_id)
     assert seen == ([ITEM], TRACE.trace_id)
@@ -104,7 +104,7 @@ def test_a_job_queued_again_after_it_failed_to_be_retried_is_work_again(probe):
         with _jobs.Job(probe, "jobs", "send-receipt", "7").run():
             raise RuntimeError("boom")
     _jobs.Job(probe, "jobs", "send-receipt", "7").queued()
-    assert probe.work.items() == [{"kind": "job", "id": "jobs 7", "detail": "send-receipt"}]
+    assert probe.work.items() == [{"kind": "job", "id": "jobs 7", "detail": "send-receipt", "queued": True}]
     with _jobs.Job(probe, "jobs", "send-receipt", "7").run():
         pass
     assert probe.work.items() == []

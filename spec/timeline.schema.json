@@ -131,7 +131,7 @@
       "additionalProperties": false
     },
     "NetworkBody": {
-      "description": "One step of one request, on the network stream. request pairs the steps of one request. phase request: the browser sent it. response: it was answered, by answered_by when the world is gated. error: it failed in the browser or on the network. refused: the world is gated and nothing declared answers it, which fails the test by name. Times are on the run clock.",
+      "description": "One step of one request, on the network stream. request pairs the steps of one request. phase request: the browser sent it. response: it was answered, by answered_by when the world is gated, or without it by the answer fault that faults lists. error: it failed in the browser or on the network. refused: the world is gated and nothing declared answers it, which fails the test by name. Times are on the run clock.",
       "type": "object",
       "required": ["phase", "request", "method", "url"],
       "properties": {
@@ -175,7 +175,7 @@
       "description": "The declared fault (world.schema.json Fault) the world applied to this call: its kind and its index in the test's faults list, after overrides.",
       "type": "object",
       "required": ["kind", "index"],
-      "properties": { "kind": { "enum": ["latency", "drop", "reorder", "partition"] }, "index": { "type": "integer", "minimum": 0 } },
+      "properties": { "kind": { "enum": ["latency", "drop", "reorder", "partition", "answer"] }, "index": { "type": "integer", "minimum": 0 } },
       "additionalProperties": false
     },
     "AnsweredBy": {
@@ -236,7 +236,7 @@
       ]
     },
     "ServiceBody": {
-      "description": "One thing a service did, on the service stream, as its probe records it. request: the service received a request (phase received) or answered it (phase answered, with its status). query: it ran a database query; statement is the query's text with each literal value replaced by $1, $2 and so on, and rows counts the rows it returned or changed. job: a job on a queue was queued, started, finished or failed. A call from one service to another is on the network stream, where the world sees it.",
+      "description": "One thing a service did, on the service stream, as its probe records it. request: the service received a request (phase received) or answered it (phase answered, with its status). query: it ran a database query; statement is the query's text with each literal value replaced by $1, $2 and so on, and rows counts the rows it returned or changed. A command to a Redis database is a query too: database is its name in [databases], statement the command and its keys, and rows how many values it answered with. job: a job on a queue was queued, started, finished or failed. A call from one service to another is on the network stream, where the world sees it.",
       "oneOf": [
         {
           "type": "object",
@@ -272,15 +272,24 @@
           "required": ["kind", "phase", "queue", "job", "id"],
           "properties": {
             "kind": { "const": "job" },
-            "phase": { "enum": ["queued", "started", "finished", "failed"] },
+            "phase": { "description": "cancelled: taken off the queue before it started.", "enum": ["queued", "started", "finished", "failed", "cancelled"] },
             "queue": { "type": "string", "minLength": 1 },
             "job": { "description": "The job's kind, such as send-order-email.", "type": "string", "minLength": 1 },
             "id": { "description": "This job's id in its queue.", "type": "string", "minLength": 1 },
-            "error": { "description": "Why it failed, for phase failed.", "type": "string" }
+            "error": { "description": "Why it failed, for phase failed.", "type": "string" },
+            "due_ms": { "description": "When a job queued for later falls due, as a Date.now value. Only for phase queued. See spec/probe.md.", "type": "number" }
           },
-          "if": { "properties": { "phase": { "const": "failed" } } },
-          "then": { "required": ["error"] },
-          "else": { "not": { "required": ["error"] } },
+          "allOf": [
+            {
+              "if": { "properties": { "phase": { "const": "failed" } } },
+              "then": { "required": ["error"] },
+              "else": { "not": { "required": ["error"] } }
+            },
+            {
+              "if": { "properties": { "phase": { "const": "queued" } } },
+              "else": { "not": { "required": ["due_ms"] } }
+            }
+          ],
           "additionalProperties": false
         }
       ]

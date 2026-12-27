@@ -1,0 +1,19 @@
+{% load money %}{% autoescape off %}Hello {{ order.customer.name }},
+
+Thank you for your order. This is your receipt for order {{ order.number }}, placed on {{ order.placed_at|date:"j F Y" }}.
+
+{% for item in items %}{{ item.quantity }} × {{ item.name }}: {{ item.total|pounds }}
+{% endfor %}
+Subtotal: {{ order.subtotal|pounds }}
+{% if order.discount %}Discount {{ order.discount_code }} ({{ order.discount_percent }}%): −{{ order.discount|pounds }}
+{% endif %}VAT: {{ order.vat|pounds }}
+Total: {{ order.total|pounds }}, paid with {{ order.paid_with }}
+
+It is on its way to:
+{{ order.name }}
+{{ order.address }}
+{{ order.town }}
+{{ order.postcode }}
+
+Kettle Street Coffee
+{% endautoescape %}

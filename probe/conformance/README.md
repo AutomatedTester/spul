@@ -10,7 +10,7 @@ match `spec/protocol.schema.json`.
 A new probe adds an entry there and a fixture that answers the paths in
 `fixtures/README.md`.
 
-The aiohttp service runs in the Python probe's environment,
+The aiohttp and FastAPI services run in the Python probe's environment,
 `probe/python/.venv` (see `probe/python/README.md`).
 
 ```sh
@@ -18,3 +18,8 @@ npm run build -w probe/node
 spul build py:spul-probe
 npm test -w probe/conformance
 ```
+
+The Ruby service, and the Ruby probe's own tests, which the suite runs too,
+need Ruby 3.3 or later (`SPUL_RUBY` picks which) and `bundle install` in
+`probe/ruby`. Without them they are skipped, or fail with
+`SPUL_REQUIRE_RUBY=1`.
