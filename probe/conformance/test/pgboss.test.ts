@@ -18,12 +18,6 @@ const HOUR = 3_600_000;
 const TRACE_ID = "a21624277586e6a45bcb144877366f07";
 const TRACEPARENT = `00-${TRACE_ID}-fa0a615d3301a694-01`;
 
-let last = performance.now();
-const took = (what: string) => {
-  const now = performance.now();
-  if (now - last > 150) console.log(`TIME ${what} ${Math.round(now - last)}`);
-  last = now;
-};
 const found = findPostgres();
 const skip = "missing" in found && process.env["SPUL_REQUIRE_POSTGRES"] !== "1" ? found.missing : false;
 let postgres: Postgres | undefined;
@@ -36,7 +30,9 @@ before(async () => {
 });
 after(() => postgres?.stop());
 
-const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 120_000, skip }, fn);
+const conns: Connection[] = [];
+let doing = "";
+const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 15_000, skip }, fn);
 
 interface Part {
   conn: Connection;
@@ -56,12 +52,10 @@ const fixture = new URL("../fixtures/pg-boss/", import.meta.url);
 /** Starts the shop's web server, on a database of its own or of `other`; its worker starts when asked. `flags` are for the node that runs them. */
 async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = [], dir = fixture): Promise<Shop> {
   const name = other?.database ?? `shop${++shops}`;
-  took("before");
   if (!other) postgres!.createDatabase(
     name,
     "CREATE TABLE orders (id serial PRIMARY KEY, email text NOT NULL, receipt_sent boolean NOT NULL DEFAULT false); CREATE TABLE undelivered (email text);",
   );
-  took("database");
   const url = postgres!.url(name);
   const daemon = await FakeDaemon.start();
   t.after(() => daemon.stop());
@@ -73,11 +67,12 @@ async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = []
     const starting = Service.start(probe, env);
     starting.then((s) => t.after(() => s.stop())).catch(() => {});
     const conn = await daemon.connection(parts++);
+    conns.push(conn);
+    doing = "hello";
     await conn.waitFor((m) => m.type === "hello", "hello");
+    doing = "listening";
     conn.welcome({ now_ms: START, seed });
-    took(`hello ${file}`);
     const service = await starting;
-    took(`started ${file}`);
     t.after(() => {
       assert.deepEqual(conn.invalid, [], "every message matches the schema");
       assert.deepEqual(service.output.filter((line) => /Spul service probe|\bError\b/.test(line)), [], "nothing went wrong unseen");
@@ -88,7 +83,6 @@ async function shop(t: TestContext, seed = 7, other?: Shop, flags: string[] = []
       // The answer can get here before what the probe said until then.
       const answered = (m: Message) => m.type === "record" && (m as RecordMessage).body.phase === "answered";
       await conn.waitFor(answered, `the answer to ${route}`, from);
-      took(`post ${route}`);
       return JSON.parse(answer.body);
     };
     return { conn, service, post };
@@ -271,18 +265,31 @@ test("a failed job is queued again at once, and then goes where failed ones go",
 });
 
 test("a job for later is due then, and can be moved or cancelled", async (t) => {
+  conns.length = 0;
+  doing = "shop";
+  const watch = setTimeout(() => {
+    console.log(`STUCK in ${doing}`);
+    for (const c of conns) console.log(`STUCK last ${JSON.stringify(c.lastWork())} of ${c.messages.length}: ${JSON.stringify(c.messages.slice(-6))}`);
+  }, 10_000);
+  t.after(() => clearTimeout(watch));
   const { web } = await shop(t);
+  doing = "step 1: web.post('/r";
   const { job } = await web.post("/reminders", { email: "ada@example.com", hours: 2 });
+  doing = "step 2: web.post('/r";
   await web.post("/reminders/move", { email: "ada@example.com", hours: 5 });
   const [queued, cancelled, moved] = steps(web.conn);
   const due = (r: RecordMessage | undefined) => Math.round((Number(r?.body.due_ms) - START) / HOUR);
   assert.equal(due(queued), 2);
   assert.equal(cancelled?.body.phase, "cancelled");
   assert.equal(due(moved), 5);
+  doing = "step 3: idle(web.con";
   await idle(web.conn);
+  doing = "step 4: web.post('/r";
   await web.post("/reminders/cancel", { job });
   assert.deepEqual(said(web.conn), ["queued reminder", "cancelled reminder", "queued reminder", "cancelled reminder"]);
+  doing = "step 5: web.conn.com";
   await web.conn.command({ type: "clock.advance", to_ms: START + 6 * HOUR });
+  doing = "step 6: idle(web.con";
   await idle(web.conn);
 });
 

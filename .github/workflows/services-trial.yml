@@ -17,24 +17,28 @@ defaults:
 jobs:
   trial:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - name: the pg-boss tests, alone and beside others
+      - name: one pg-boss test, many times
         run: |
           mkdir -p out
           export SPUL_POSTGRES_BIN="$PGBIN"
-          npm run build -w client/ts -w probe/node
-          python -m venv --without-pip probe/python/.venv
-          cd probe/conformance
-          T() { node --test --test-reporter=tap test/pgboss.test.ts > ../../out/$1.log 2>&1 || true; }
-          for i in 1 2 3; do T alone-$i; done
-          for i in 1 2 3 4; do for k in 1 2 3; do T beside$k-$i & done; wait; done
-          cd ../../out
-          for f in *.log; do echo "== $f"; grep -aE "^ *(not )?ok|^ *duration_ms|TIME" $f; done
+          git worktree add ../old 854fc32b
+          cp probe/conformance/test/pgboss-old.txt ../old/probe/conformance/test/pgboss.test.ts
+          for d in . ../old; do ( cd $d; npm ci; npm run build -w client/ts -w probe/node; python -m venv --without-pip probe/python/.venv ); done
+          out=$PWD/out
+          for k in new1 new2 new3 old1 old2 old3; do (
+            case $k in old*) cd ../old;; esac; cd probe/conformance
+            end=$((SECONDS + 1200)); i=0
+            while [ $SECONDS -lt $end ]; do i=$((i+1)); node --test --test-reporter=tap --test-name-pattern='a job for later is due' test/pgboss.test.ts > $out/$k-$i.log 2>&1 || true; done ) & done; wait
+          cd out
+          for k in new old; do echo "$k: $(ls $k* | wc -l) runs, $(grep -l '^not ok' $k* | wc -l) failed, slowest $(grep -ah '^  duration_ms' $k* | sed 's/.*: //' | sort -n | tail -3 | paste -sd' ')"; done
+          grep -aE "STUCK|error:|failureType" $(grep -lE '^not ok|STUCK' *.log) /dev/null | cut -c1-1500 | head -60
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: out, path: out }
