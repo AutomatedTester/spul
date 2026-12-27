@@ -119,6 +119,21 @@ test('a change that is refused is undone, and says so', async () => {
   expect(within(await line('Enamel mug')).getByText('2 × £12.00')).toBeVisible()
 })
 
+test('a change that was made, though its answer was a failure, is shown', async () => {
+  server.use(
+    http.put('/api/carts/:id/items/:sku', () => {
+      // The API saves the change, then cannot price the basket.
+      shop.baskets[0]!.lines.set('MUG', 3)
+      return HttpResponse.json({ error: 'pricing_unavailable' }, { status: 502 })
+    }),
+  )
+  const { user } = openShop('/basket')
+  await user.click(within(await line('Enamel mug')).getByRole('button', { name: 'One more' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Something went wrong. Try again in a moment.')
+  expect(await total('Total £53.40')).toBeVisible()
+  expect(within(await line('Enamel mug')).getByText('3 × £12.00')).toBeVisible()
+})
+
 test('a change that fails leaves the basket as it was, and says so', async () => {
   server.use(http.put('/api/carts/:id/items/:sku', () => HttpResponse.error()))
   const { user } = openShop('/basket')
