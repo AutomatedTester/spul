@@ -399,6 +399,18 @@ async fn endpoint_with_first_tabs(
     (endpoint, timeline, pids)
 }
 
+/// How often the recording has the client's first command, `session.new`, and
+/// how often an answer to it.
+#[cfg(unix)]
+fn asked_and_answered(timeline: &support::FakeTimeline) -> (usize, usize) {
+    let actions = timeline.events();
+    let count = |key: &str| {
+        let of = actions.iter().filter(|e| e.stream == Stream::Action);
+        of.filter(|e| e.body[key] == 1).count()
+    };
+    (count("id"), count("reply_to"))
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_firefox_whose_tab_has_no_id_is_replaced_before_the_client_has_its_session() {
@@ -428,21 +440,13 @@ async fn a_firefox_whose_tab_has_no_id_is_replaced_before_the_client_has_its_ses
     client.call("session.end", json!({})).await;
     within(endpoint.next_finished()).await.unwrap();
     // The client asked once and was answered once, so the recording says so.
-    let actions: Vec<_> = timeline
-        .events()
-        .into_iter()
-        .filter(|e| e.stream == Stream::Action)
-        .map(|e| e.body)
-        .collect();
-    let asked = actions.iter().filter(|a| a["command"] == "session.new");
-    let answered = actions.iter().filter(|a| a["reply_to"] == 1);
-    assert_eq!((asked.count(), answered.count()), (1, 1), "{actions:?}");
+    assert_eq!(asked_and_answered(&timeline), (1, 1));
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_firefox_whose_tab_never_has_an_id_gives_the_client_no_session() {
-    let (endpoint, _, _pids) = endpoint_with_first_tabs(&[None; 3]).await;
+    let (endpoint, timeline, _pids) = endpoint_with_first_tabs(&[None; 3]).await;
     let mut client = Client::connect(&endpoint.url()).await;
     let new = client
         .call("session.new", json!({"capabilities": {}}))
@@ -451,4 +455,5 @@ async fn a_firefox_whose_tab_never_has_an_id_gives_the_client_no_session() {
     let message = new["message"].as_str().unwrap();
     assert!(message.contains("gave its first tab no id"), "{message}");
     within(endpoint.next_finished()).await.unwrap_err();
+    assert_eq!(asked_and_answered(&timeline), (1, 1));
 }
