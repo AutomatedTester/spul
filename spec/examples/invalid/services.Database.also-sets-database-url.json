@@ -1,0 +1,7 @@
+{
+  "engine": "postgres",
+  "migrations": "db",
+  "also": {
+    "DATABASE_URL": "other"
+  }
+}

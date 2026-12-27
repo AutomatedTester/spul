@@ -310,6 +310,59 @@ fn a_migration_and_what_seeds_a_database_reach_the_services_on_it() {
 }
 
 #[test]
+fn the_hash_of_migrations_alone_is_what_tapes_were_recorded_from() {
+    let dir = repo();
+    let graph = graph(dir.path()).unwrap();
+    let hash = &graph.node_of("database:cart").unwrap().hash;
+    assert_eq!(
+        hash,
+        "sha256:a67b92eeaa0df94c98cbce7a98578e9f55ebd18bc15551e7a1cf748bbee0561d"
+    );
+}
+
+#[test]
+fn a_command_and_its_inputs_are_what_a_database_is_built_from() {
+    let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\", \"deep.ts\"] }";
+    let toml = TOML.replace("migrations = \"app/db\"", built);
+    let nodes = |change: &dyn Fn(&Path)| {
+        let dir = repo();
+        write(dir.path(), "spul.toml", &toml);
+        change(dir.path());
+        let graph = graph(dir.path()).unwrap();
+        graph.node_of("database:cart").unwrap().hash.clone()
+    };
+    let before = nodes(&|_| {});
+    assert_eq!(before, nodes(&|dir| write(dir, "app/test.ts", "changed")));
+    assert_eq!(
+        before,
+        nodes(&|dir| write(dir, "app/db/__pycache__/m.pyc", "x"))
+    );
+    let edits: [(&str, String); 5] = [
+        ("app/db/001.sql", "changed".into()),
+        ("app/db/deep/2.rb", "new".into()),
+        ("deep.ts", "changed".into()),
+        ("spul.toml", toml.replace("bin/migrate", "bin/other")),
+        (
+            "spul.toml",
+            toml.replace("inputs =", "env = { A = \"1\" }, inputs ="),
+        ),
+    ];
+    for (path, text) in &edits {
+        assert_ne!(before, nodes(&|dir| write(dir, path, text)), "{path}");
+    }
+    let also = toml.replace(
+        built,
+        &format!("{built}\nalso = {{ CACHE_URL = \"cache\" }}"),
+    );
+    assert_ne!(before, nodes(&|dir| write(dir, "spul.toml", &also)));
+
+    let dir = repo();
+    write(dir.path(), "spul.toml", &toml.replace("deep.ts", "gone.ts"));
+    let error = graph(dir.path()).unwrap_err().to_string();
+    assert!(error.contains("gone.ts"), "{error}");
+}
+
+#[test]
 fn how_a_service_starts_is_part_of_it_and_where_it_listens_is_not() {
     let toml = |from: &str, to: &str| moved("spul.toml", &TOML.replace(from, to));
     let pricing = ["npm:@shop/app", "service:pricing", "slice:all"];
