@@ -32,6 +32,9 @@ Django and FastAPI need `uv`, and Rails needs Ruby and installs its gem there.
   a starter that has some, the result says whether the same command works
   without Spul. Yarn is Yarn 1, which `npm install -g yarn` gives; later ones are
   not tried here.
+- **Downloads.** A project whose making fails is made again from nothing, up to
+  three times, so that a busy server is not a failed night. That is before Spul
+  runs. What Spul does is never tried again.
 - **FastAPI** has `fastapi-new`, by its own makers. It writes what FastAPI's
   tutorial has people do by hand.
 - **Django**'s `startproject` writes no build file, so the project is made with

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { parseArgs } from "node:util";
 import { type Reply, checkBuild, checkRebuild, checkTests, unseenTests } from "./checks.ts";
+import { made } from "./made.ts";
 import { type Manager, type Starter, managers, starters } from "./starters.ts";
 
 const windows = process.platform === "win32";
@@ -97,19 +98,21 @@ function run(starter: Starter, manager: Manager): string {
   // which nobody works in, and where SvelteKit and Rails fail by themselves.
   const dir = mkdtempSync(join(realpathSync.native(tmpdir()), "spul-starter-"));
   try {
-    const version = managers[manager];
-    if (version) {
-      const tools = join(dir, "tools");
-      mkdirSync(tools);
-      must(tools, ["npm", "install", "--prefix", ".", `${manager}@${version}`]);
-      env["PATH"] = [join(tools, "node_modules", ".bin"), process.env["PATH"]].join(delimiter);
-    }
-    const work = join(dir, "work");
-    mkdirSync(work);
-    for (const command of starter.create(manager)) must(work, command);
-    const app = join(work, "app");
-    for (const command of starter.then?.(manager) ?? []) must(app, command);
-
+    const app = made((attempt) => {
+      const place = join(dir, String(attempt));
+      const [tools, work] = [join(place, "tools"), join(place, "work")];
+      mkdirSync(tools, { recursive: true });
+      mkdirSync(work);
+      const version = managers[manager];
+      if (version) {
+        must(tools, ["npm", "install", "--prefix", ".", `${manager}@${version}`]);
+        env["PATH"] = [join(tools, "node_modules", ".bin"), process.env["PATH"]].join(delimiter);
+      }
+      for (const command of starter.create(manager)) must(work, command);
+      const app = join(work, "app");
+      for (const command of starter.then?.(manager) ?? []) must(app, command);
+      return app;
+    });
     if ("none" in starter.tests) expect(app, unseenTests(filesOf(app), scriptsOf(app)));
 
     const own = starter.own(manager);
