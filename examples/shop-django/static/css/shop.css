@@ -1,0 +1,125 @@
+/* An enamel shop sign: cobalt and white, with a rolled edge. */
+:root {
+  --cobalt: #12399c;
+  --cobalt-deep: #0b2466;
+  --enamel: #ffffff;
+  --glaze: #e9eefa;
+  --ink: #14213d;
+  --rust: #b3361e;
+  --brass: #ffc53d;
+  --sign: "Avenir Next Condensed", "Roboto Condensed", "Arial Narrow", "Liberation Sans Narrow", sans-serif;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--glaze);
+  color: var(--ink);
+  font: 1.0625rem/1.55 "Avenir Next", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+h1, h2, legend, .name, nav a, .price, .total { font-family: var(--sign); }
+h1 { margin: 0 0 1.25rem; font-size: clamp(2rem, 6vw, 3rem); line-height: 1.05; color: var(--cobalt-deep); }
+h2 { margin: 0; font-size: 1.375rem; line-height: 1.2; }
+a { color: var(--cobalt); text-underline-offset: .2em; }
+p { margin: 0 0 .75rem; }
+:focus-visible { outline: 3px solid var(--brass); outline-offset: 2px; box-shadow: 0 0 0 2px var(--cobalt-deep); }
+
+.sign { background: var(--cobalt); color: var(--enamel); padding: .5rem; }
+.sign-inner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .25rem 2rem;
+  padding: .75rem 1.25rem;
+  border: 2px solid var(--enamel); border-radius: 14px;
+}
+.name { font-size: 1.75rem; font-weight: 700; color: inherit; text-decoration: none; }
+.name span { color: var(--brass); }
+nav { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; }
+nav a { padding: .25rem 0; font-size: 1.25rem; color: inherit; text-decoration: none; border-bottom: 3px solid transparent; }
+nav a:hover, nav a[aria-current] { border-color: var(--brass); }
+.count {
+  display: inline-block; min-width: 1.5em; margin-left: .4em; padding: 0 .4em;
+  border-radius: 1em; background: var(--brass); color: var(--cobalt-deep);
+  font-size: .875em; font-weight: 700; text-align: center;
+}
+
+main { max-width: 66rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+.heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: start; gap: 0 2rem; }
+.search { display: flex; gap: .5rem; margin-bottom: 1.25rem; }
+
+.plate, .till, .line, fieldset, .orders li {
+  background: var(--enamel); border: 2px solid var(--cobalt); border-radius: 14px;
+}
+.products { display: grid; grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr)); gap: 1.25rem; margin: 0; padding: 0; list-style: none; }
+.products .plate { position: relative; display: flex; flex-direction: column; padding: 1.25rem; }
+.products h2 { flex: 1; margin: 1rem 0 .5rem; }
+.products a::after { content: ""; position: absolute; inset: 0; border-radius: 12px; }
+.products .plate:hover { background: #fffaeb; }
+.plate svg { display: block; width: 100%; height: 9rem; }
+.price { margin: 0; font-size: 1.5rem; font-weight: 700; color: var(--cobalt); font-variant-numeric: tabular-nums; }
+
+.product { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 2.5rem; align-items: start; }
+.product .plate { padding: 3rem; }
+.product .plate svg { height: 15rem; }
+.product h1 { margin-bottom: .5rem; }
+.description { margin: 1rem 0 1.5rem; font-size: 1.1875rem; }
+
+.columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+@media (min-width: 52rem) { .columns:has(> .till) { grid-template-columns: minmax(0, 1fr) 21rem; } }
+.till { padding: 1.25rem; }
+.till > .button, .till > button { display: block; width: 100%; margin-top: 1.25rem; text-align: center; }
+.line { display: grid; grid-template-columns: 1fr auto; gap: .25rem 1rem; margin-bottom: 1rem; padding: 1.25rem; }
+.line h2 { grid-column: 1 / -1; }
+.line p { margin: 0; }
+.line form { grid-column: 1 / -1; display: flex; gap: .5rem; margin-top: .5rem; }
+.line form button:last-child { margin-left: auto; }
+
+.summary { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.summary th { padding: .3rem 0; font-weight: 400; text-align: left; }
+.summary td { text-align: right; white-space: nowrap; }
+.summary .total > * { padding-top: .6rem; border-top: 2px solid var(--cobalt); font-size: 1.5rem; font-weight: 700; }
+.code { margin-top: 1.25rem; }
+.bought { margin: 0 0 .75rem; padding: 0 0 .75rem; list-style: none; border-bottom: 1px solid #b9c6e6; }
+
+fieldset { margin: 0 0 1.5rem; padding: .5rem 1.25rem 1.25rem; }
+legend { padding: 0 .5rem; font-size: 1.375rem; font-weight: 700; color: var(--cobalt); }
+.field { margin-bottom: 1rem; }
+.field label { display: block; margin-bottom: .25rem; font-weight: 600; }
+input:not([type="radio"]) {
+  width: 100%; min-height: 2.875rem; padding: .5rem .75rem;
+  border: 2px solid #6478ad; border-radius: 8px; background: var(--enamel); color: inherit; font: inherit;
+}
+input[type="number"] { width: 6rem; }
+input[aria-invalid="true"] { border-color: var(--rust); }
+.error { margin: .35rem 0 0; color: var(--rust); font-weight: 600; }
+.card { display: flex; align-items: center; gap: .75rem; padding: .5rem 0; }
+.card input { width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--cobalt); }
+.card label { flex: 1; }
+
+button, .button {
+  display: inline-block; min-height: 2.875rem; padding: .5rem 1.25rem;
+  border: 2px solid var(--cobalt); border-radius: 999px; background: var(--cobalt); color: var(--enamel);
+  font: inherit; font-weight: 600; text-decoration: none; cursor: pointer;
+}
+button:hover, .button:hover { background: var(--cobalt-deep); }
+.quiet { min-width: 2.875rem; padding-inline: .9rem; background: var(--enamel); color: var(--cobalt); }
+.quiet:hover { background: var(--glaze); }
+button:disabled { opacity: .55; cursor: progress; }
+
+.notice { margin-bottom: 1.5rem; padding: .9rem 1.25rem; border-left: 8px solid; border-radius: 8px; background: var(--enamel); font-weight: 600; }
+.notice p { margin: 0; }
+.good { border-color: var(--brass); }
+.bad { border-color: var(--rust); color: var(--rust); }
+
+.orders { margin: 0; padding: 0; list-style: none; }
+.orders li { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem 1.5rem; margin-bottom: .75rem; padding: 1rem 1.25rem; }
+.orders a { font: 700 1.375rem var(--sign); }
+.orders .price { margin-left: auto; }
+address { font-style: normal; margin-top: .5rem; }
+.columns h2 { color: var(--cobalt); }
+
+@media (prefers-reduced-motion: no-preference) {
+  button, .plate, nav a { transition: background-color .15s, border-color .15s; }
+}

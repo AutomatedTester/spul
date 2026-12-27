@@ -516,6 +516,28 @@ async fn heard(html: String, sent: tokio::sync::mpsc::UnboundedSender<(String, S
     origin
 }
 
+/// While it records, Spul also holds responses, and Chrome then never says
+/// that one Spul gave has completed.
+#[tokio::test]
+async fn code_on_demand_that_spul_serves_is_waited_for_while_recording_too() {
+    let Some(options) = browser() else { return };
+    let html = "<button onclick=\"import('/lazy.js')\">Load</button><p id=out></p>";
+    let lazy = "[world.fixtures.lazy]\nmatch = { url = \"http://app.test/lazy.js\" }\n\
+                response = { headers = { content-type = \"text/javascript\" }, \
+                body = \"document.getElementById('out').textContent = 'Loaded'\" }\n";
+    let dir = repo(&(page_fixture("page", "http://app.test/", html) + lazy));
+    for record in [false, true] {
+        let c = Client::new(dir.path(), options.clone(), record);
+        let (s, run) = c.open("@x/app::lazy", "http://app.test/").await;
+        let tap =
+            json!({"session": s, "intent": "tap", "locator": {"role": "button", "name": "Load"}});
+        c.ok(Method::ActPerform, tap).await;
+        c.says(&s, "Loaded").await;
+        c.ok(Method::SessionEnd, json!({"session": s})).await;
+        assert_eq!(c.outcome(&run), RunOutcome::Pass, "recording: {record}");
+    }
+}
+
 #[tokio::test]
 async fn each_request_arrives_with_the_trace_its_event_has() {
     let Some(options) = browser() else { return };
