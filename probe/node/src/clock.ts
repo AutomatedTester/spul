@@ -17,6 +17,8 @@
 //   with nothing but timers left does not exit before the daemon moves the
 //   clock.
 
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+
 /** The reply to `clock.advance` and `clock.now` (`ProbeClockState`). */
 export interface ClockState {
   now_ms: number;
@@ -74,6 +76,8 @@ interface Timer {
   callback: (...args: unknown[]) => unknown;
   args: unknown[];
   ref: boolean;
+  /** Runs when the clock passes it, but is neither reported nor work. */
+  quiet: boolean;
   /** Waiting for `clock.advance` (in `pending`), queued to run now, or done. */
   state: "pending" | "queued" | "done";
   /** While queued: the runtime's immediate that runs it, and its work's end. */
@@ -98,9 +102,19 @@ const FIRST_ID = 2 ** 40;
 export class VirtualTimer {
   #clock: VirtualClock;
   #timer: Timer;
+  /**
+   * When a timeout or an interval was started, as Node.js's own say. Nothing
+   * here reads it, since timers due now run together. Next.js looks for it,
+   * and sets it, to be sure that they do.
+   */
+  declare _idleStart?: number;
   constructor(clock: VirtualClock, timer: Timer) {
     this.#clock = clock;
     this.#timer = timer;
+    if (timer.kind !== "setImmediate") this.#start();
+  }
+  #start(): void {
+    this._idleStart = Math.trunc(this.#clock.now - this.#clock.start);
   }
   ref(): this {
     this.#clock.setRef(this.#timer, true);
@@ -114,6 +128,7 @@ export class VirtualTimer {
     return this.#timer.ref;
   }
   refresh(): this {
+    this.#start();
     this.#clock.refresh(this.#timer);
     return this;
   }
@@ -152,6 +167,10 @@ export class VirtualClock {
   #now: number;
   /** Once released: the runtime's `Date.now()` when it was. */
   #releasedAt: number | undefined;
+  /** While it moves: where to. */
+  #to: number | undefined;
+  /** Whether what runs was started by a timeout that a library set in the background. */
+  #polling = new AsyncLocalStorage<true>();
   #natives: Natives;
   #hooks: ClockHooks;
   #pending: Timer[] = [];
@@ -183,18 +202,40 @@ export class VirtualClock {
     return this.#releasedAt !== undefined;
   }
 
-  setTimeout = (callback: unknown, ms?: unknown, ...args: unknown[]): VirtualTimer | NodeJS.Timeout =>
-    fromRuntime()
-      ? (this.#natives.setTimeout(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout)
-      : this.#add("setTimeout", callback, clampDelay(ms, 0), args);
+  setTimeout = (callback: unknown, ms?: unknown, ...args: unknown[]): VirtualTimer | NodeJS.Timeout => {
+    const setBy = whose();
+    if (setBy === "runtime") return this.#natives.setTimeout(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout;
+    const delay = clampDelay(ms, 0);
+    if (setBy !== "background" || typeof callback !== "function") return this.#add("setTimeout", callback, delay, args);
+    // One of its timeouts led to this one, so the library most likely does
+    // something again and again, and nobody counts how often. As the clock
+    // moves far, that is done at the first and the last of its times (as
+    // #skip has it for an interval), or hours are thousands of questions to
+    // a database. What it does once from there, such as a retry, is as late.
+    const again = delay > 0 && this.#to !== undefined && this.#polling.getStore();
+    const times = again ? Math.max(1, Math.floor((this.#to! - this.now) / delay)) : 1;
+    const polling = this.#polling;
+    const run = function (this: unknown, ...its: unknown[]) {
+      return polling.run(true, () => callback.apply(this, its));
+    };
+    return this.#add("setTimeout", run, delay, args, true, this.now + times * delay);
+  };
 
-  setInterval = (callback: unknown, ms?: unknown, ...args: unknown[]): VirtualTimer | NodeJS.Timeout =>
-    fromRuntime()
-      ? (this.#natives.setInterval(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout)
-      : this.#add("setInterval", callback, clampDelay(ms, 1), args);
+  setInterval = (callback: unknown, ms?: unknown, ...args: unknown[]): VirtualTimer | NodeJS.Timeout => {
+    const setBy = whose();
+    if (setBy === "runtime") return this.#natives.setInterval(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout;
+    return this.#add("setInterval", callback, clampDelay(ms, 1), args, setBy === "background");
+  };
 
   setImmediate = (callback: unknown, ...args: unknown[]): VirtualTimer =>
     this.#add("setImmediate", callback, 0, args);
+
+  /**
+   * A timer that runs once the clock has reached it, but that the daemon
+   * hears nothing of: it is no reason to stop the clock, and no work.
+   */
+  quiet = (kind: "setTimeout" | "setInterval", callback: () => void, ms: number): VirtualTimer =>
+    this.#add(kind, callback, clampDelay(ms, kind === "setInterval" ? 1 : 0), [], true);
 
   /** `clearTimeout` and `clearInterval`, for virtual timers or the runtime's own. */
   clear = (handle: unknown): void => {
@@ -210,14 +251,15 @@ export class VirtualClock {
     else if (handle != null) this.#natives.clearImmediate(handle as NodeJS.Immediate);
   };
 
-  /** When the earliest timer that is not due yet falls due, or `null`. */
+  /** When the earliest timer that is not due yet falls due, or `null`; quiet ones apart. */
   nextDue(): number | null {
-    return this.#pending[0]?.due ?? null;
+    return this.#pending.find((t) => !t.quiet)?.due ?? null;
   }
 
   /** The clock's state, counting `fired` timers. */
   state(fired = 0): ClockState {
-    return { now_ms: this.now, fired, pending: this.#pending.length + this.#queued, next_due_ms: this.nextDue() };
+    const waiting = this.#pending.reduce((n, t) => (t.quiet ? n : n + 1), 0);
+    return { now_ms: this.now, fired, pending: waiting + this.#queued, next_due_ms: this.nextDue() };
   }
 
   /**
@@ -229,21 +271,27 @@ export class VirtualClock {
     if (!Number.isFinite(to)) throw new Error(`clock.advance needs a finite to_ms, not ${to}`);
     if (to < this.#now) throw new Error(`clock.advance to ${to} is before the clock's position, ${this.#now}`);
     let fired = 0;
-    for (;;) {
-      const timer = this.#pending[0];
-      if (!timer || timer.due > to) break;
-      // It stops keeping the process alive only after it has run, so an
-      // interval that sets itself again does not let go in between.
-      const held = timer.ref;
-      this.#remove(timer, false);
-      if (timer.due > this.#now) this.#now = timer.due;
-      fired++;
-      this.#run(timer);
-      if (held) this.#countRef(-1);
-      this.#hooks.changed();
-      // Let the event loop turn, so what the callback started (promises,
-      // due-now timers, I/O already waiting) runs at this time too.
-      await new Promise<void>((resolve) => this.#natives.setImmediate(resolve));
+    this.#to = to;
+    try {
+      for (;;) {
+        const timer = this.#pending[0];
+        if (!timer || timer.due > to) break;
+        // It stops keeping the process alive only after it has run, so an
+        // interval that sets itself again does not let go in between.
+        const held = timer.ref;
+        this.#remove(timer, false);
+        if (timer.due > this.#now) this.#now = timer.due;
+        if (!timer.quiet) fired++;
+        if (timer.quiet) this.#skip(timer, to);
+        this.#run(timer);
+        if (held) this.#countRef(-1);
+        this.#hooks.changed();
+        // Let the event loop turn, so what the callback started (promises,
+        // due-now timers, I/O already waiting) runs at this time too.
+        await new Promise<void>((resolve) => this.#natives.setImmediate(resolve));
+      }
+    } finally {
+      this.#to = undefined;
     }
     this.#now = to;
     this.#hooks.changed();
@@ -258,10 +306,13 @@ export class VirtualClock {
   release(): void {
     if (this.released) return;
     this.#releasedAt = this.#natives.Date.now();
+    this.#to = undefined;
     const waiting = this.#pending;
     this.#pending = [];
     for (const timer of waiting) {
       if (timer.ref) this.#countRef(-1);
+      // One put off to the last of its times is due after its delay again.
+      timer.due = Math.min(timer.due, this.#now + timer.delay);
       this.#arm(timer);
     }
     this.#hooks.changed();
@@ -293,7 +344,7 @@ export class VirtualClock {
     return undefined;
   }
 
-  #add(kind: Kind, callback: unknown, delay: number, args: unknown[]): VirtualTimer {
+  #add(kind: Kind, callback: unknown, delay: number, args: unknown[], quiet = false, due = this.now + delay): VirtualTimer {
     if (typeof callback !== "function") {
       throw new TypeError(`The "callback" argument must be of type function. Received ${typeof callback}`);
     }
@@ -302,14 +353,16 @@ export class VirtualClock {
       kind,
       due: 0,
       delay,
-      callback: callback as Timer["callback"],
+      // As the runtime's own timers do, it runs in the context it is set in.
+      callback: AsyncResource.bind(callback as Timer["callback"]),
       args,
       ref: true,
+      quiet,
       state: "done",
     } as Timer;
     timer.handle = new VirtualTimer(this, timer);
     this.#byId.set(timer.id, timer);
-    this.#schedule(timer, this.now + delay);
+    this.#schedule(timer, due);
     return timer.handle;
   }
 
@@ -348,11 +401,13 @@ export class VirtualClock {
   /** A timer due now runs as an ordinary task, and is work until it has. */
   #queue(timer: Timer): void {
     timer.state = "queued";
-    this.#queued++;
-    timer.end = this.#hooks.due(`${timer.kind}#${timer.id}`);
+    if (!timer.quiet) {
+      this.#queued++;
+      timer.end = this.#hooks.due(`${timer.kind}#${timer.id}`);
+    }
     timer.immediate = this.#natives.setImmediate(() => {
       if (timer.state !== "queued") return;
-      this.#queued--;
+      if (!timer.quiet) this.#queued--;
       const end = timer.end;
       timer.immediate = undefined;
       timer.end = undefined;
@@ -376,6 +431,13 @@ export class VirtualClock {
     }
   }
 
+  /** A quiet interval runs at the first and the last of the times it is due by `to`: nobody counts them. */
+  #skip(timer: Timer, to: number): void {
+    if (timer.kind !== "setInterval") return;
+    const last = timer.due + Math.floor((to - timer.due) / timer.delay) * timer.delay;
+    timer.due = Math.max(timer.due, last - timer.delay);
+  }
+
   #finish(timer: Timer): void {
     if (timer.native) {
       this.#natives.clearTimeout(timer.native);
@@ -385,7 +447,7 @@ export class VirtualClock {
       this.#hooks.changed();
     }
     if (timer.state === "queued") {
-      this.#queued--;
+      if (!timer.quiet) this.#queued--;
       if (timer.immediate) this.#natives.clearImmediate(timer.immediate);
       timer.immediate = undefined;
       timer.end?.();
@@ -413,18 +475,49 @@ export class VirtualClock {
   }
 }
 
+// A library that waits so for a server to answer, or to close a connection.
+// BullMQ keeps its hold on a job so too, which Redis lets go of on real time.
+const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:pg|pg-pool|ioredis|@redis[\\/]client|bullmq)[\\/]/;
+// A library that does things in the background: maintenance, heartbeats.
+const IN_THE_BACKGROUND = /[\\/]node_modules[\\/]pg-boss[\\/]/;
+
+let background = false;
+
+/** Calls `fn`, whose timers a library sets on its own account, wherever its files are. */
+export function inBackground<T>(fn: () => T): T {
+  const was = background;
+  background = true;
+  try {
+    return fn();
+  } finally {
+    background = was;
+  }
+}
+
 /**
- * Whether the timer being set comes from a library bundled in Node.js
- * itself, such as fetch's HTTP client (undici), which reads the global
- * `setTimeout` when it runs. Those keep the runtime's own timers: they are
- * the runtime's housekeeping, not the service's.
+ * Who sets the timer that the function calling this was called to set.
+ *
+ * - `runtime`: a library bundled in Node.js itself, such as fetch's HTTP
+ *   client (undici), which reads the global `setTimeout` when it runs, or a
+ *   database driver. What they wait for takes real time, so they keep the
+ *   runtime's own timers: moved on by an hour, a connection being made would
+ *   be given up.
+ * - `background`: a library, for what it does on its own account. The
+ *   service waits for none of it.
+ * - `service`: the service, or a library on its behalf.
  */
-function fromRuntime(): boolean {
+export function whose(): "runtime" | "background" | "service" {
   const limit = Error.stackTraceLimit;
   Error.stackTraceLimit = 4;
   const stack = new Error().stack ?? "";
   Error.stackTraceLimit = limit;
-  return stack.includes("node:internal/deps/");
+  if (stack.includes("node:internal/deps/")) return "runtime";
+  // The error's own line, this function, the one that sets the timer, and
+  // then the one that asked for it. A library further up only called the
+  // service's code.
+  const by = stack.split("\n")[3] ?? "";
+  if (DATABASE_DRIVER.test(by)) return "runtime";
+  return background || IN_THE_BACKGROUND.test(by) ? "background" : "service";
 }
 
 /** Node.js's delays: whole milliseconds, out-of-range ones read as `min`. */
@@ -482,8 +575,13 @@ export function virtualDate(RealDate: DateConstructor, now: () => number): DateC
     return Reflect.construct(RealDate, args.length ? args : [now()], new.target);
   }
   Object.setPrototypeOf(VirtualDate, RealDate);
+  // Its own properties too, and not only by inheritance: Next.js copies them
+  // to a Date of its own.
+  const own = Object.getOwnPropertyDescriptors(RealDate) as PropertyDescriptorMap;
+  own.now = { ...own.now, value: { now: () => now() }.now };
+  delete own.prototype;
+  Object.defineProperties(VirtualDate, own);
   VirtualDate.prototype = RealDate.prototype;
-  VirtualDate.now = () => now();
   return VirtualDate as unknown as DateConstructor;
 }
 
@@ -524,33 +622,36 @@ export function installClock(clock: VirtualClock, RealDate: DateConstructor, tim
   }
 }
 
+function fill(bytes: Uint8Array, next: () => number): void {
+  for (let i = 0; i < bytes.length; i += 4) {
+    const word = next();
+    for (let j = 0; j < 4 && i + j < bytes.length; j++) bytes[i + j] = (word >>> (8 * j)) & 0xff;
+  }
+}
+
+/** A version 4 UUID drawn from `next`. */
+export function uuidFrom(next: () => number): `${string}-${string}-${string}-${string}-${string}` {
+  const b = new Uint8Array(16);
+  fill(b, next);
+  b[6] = (b[6]! & 0x0f) | 0x40;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /**
  * `crypto.getRandomValues` and `crypto.randomUUID`, in the global `crypto`
  * and in `node:crypto`, drawn from `next` as the page's are. The runtime's
- * own checks on `getRandomValues` still apply. `randomBytes` stays real:
- * the probe's own connection uses it.
+ * own checks on `getRandomValues` still apply.
  */
 export function installRandom(next: () => number, webcrypto: Crypto, nodeCrypto: Record<string, unknown>): void {
-  const fill = (bytes: Uint8Array) => {
-    for (let i = 0; i < bytes.length; i += 4) {
-      const word = next();
-      for (let j = 0; j < 4 && i + j < bytes.length; j++) bytes[i + j] = (word >>> (8 * j)) & 0xff;
-    }
-  };
   const getRandomValues = webcrypto.getRandomValues.bind(webcrypto);
   const seededValues = <T extends ArrayBufferView | null>(array: T): T => {
     getRandomValues(array as never);
-    if (array) fill(new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+    if (array) fill(new Uint8Array(array.buffer, array.byteOffset, array.byteLength), next);
     return array;
   };
-  const randomUUID = (): `${string}-${string}-${string}-${string}-${string}` => {
-    const b = new Uint8Array(16);
-    fill(b);
-    b[6] = (b[6]! & 0x0f) | 0x40;
-    b[8] = (b[8]! & 0x3f) | 0x80;
-    const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  };
+  const randomUUID = () => uuidFrom(next);
   for (const [name, value] of [
     ["getRandomValues", seededValues],
     ["randomUUID", randomUUID],
@@ -566,5 +667,92 @@ export function installRandom(next: () => number, webcrypto: Crypto, nodeCrypto:
     } catch {
       // Not replaceable in this Node.js: it stays the runtime's.
     }
+  }
+}
+
+/** Sets the random bytes' generator apart from the application's. */
+const BYTES_SEED = 0x62797465;
+
+/** The generator `installRandomBytes` draws from in a world with this seed. */
+export const bytesRandom = (seed: number): (() => number) => seededRandom((seed ^ BYTES_SEED) >>> 0);
+
+/**
+ * `randomBytes`, `randomFill`, `randomFillSync` and `randomInt` of
+ * `node:crypto`, which libraries make ids and tokens with, drawn from `next`.
+ * Give it a generator of its own: a library that draws an id then does not
+ * change what the application draws. The runtime's own functions still do the
+ * checks and call back. The probe's connection keeps the real ones (ws.ts).
+ */
+export function installRandomBytes(next: () => number, nodeCrypto: Record<string, unknown>): void {
+  type Callback = (error: Error | null, value?: unknown) => void;
+  type Native = (...args: unknown[]) => unknown;
+  const { randomBytes, randomFill, randomFillSync, randomInt } = nodeCrypto as Record<string, Native>;
+  if (!randomBytes || !randomFill || !randomFillSync || !randomInt) return;
+
+  const float = floatFrom(next);
+  const draw = (length: number) => {
+    const bytes = new Uint8Array(length);
+    fill(bytes, next);
+    return bytes;
+  };
+  /** The bytes that `randomFill(target, offset, size)` fills: both count the target's elements. */
+  const part = (target: ArrayBuffer | ArrayBufferView, offset?: unknown, size?: unknown) => {
+    const width = (target as { BYTES_PER_ELEMENT?: number }).BYTES_PER_ELEMENT ?? 1;
+    const from = ((offset as number | undefined) ?? 0) * width;
+    const length = size === undefined ? target.byteLength - from : (size as number) * width;
+    return ArrayBuffer.isView(target)
+      ? new Uint8Array(target.buffer, target.byteOffset + from, length)
+      : new Uint8Array(target, from, length);
+  };
+
+  const seeded: Record<string, Native> = {
+    randomBytes(size, callback) {
+      if (callback === undefined) {
+        const bytes = randomBytes(size) as Buffer;
+        bytes.set(draw(bytes.length));
+        return bytes;
+      }
+      // Drawn when asked, not when answered: answers come in any order.
+      let drawn = new Uint8Array(0);
+      const answer: Callback = (error, bytes) => {
+        if (!error) (bytes as Buffer).set(drawn);
+        (callback as Callback)(error, bytes);
+      };
+      randomBytes(size, typeof callback === "function" ? answer : callback);
+      drawn = draw(size as number);
+      return undefined;
+    },
+    randomFillSync(target, offset, size) {
+      randomFillSync(target, offset, size);
+      const bytes = part(target as ArrayBufferView, offset, size);
+      bytes.set(draw(bytes.length));
+      return target;
+    },
+    randomFill(target, ...rest) {
+      const at = rest.findIndex((one) => typeof one === "function");
+      if (at < 0) return randomFill(target, ...rest);
+      const callback = rest[at];
+      rest.length = at;
+      let drawn = new Uint8Array(0);
+      const answer: Callback = (error, filled) => {
+        if (!error) part(target as ArrayBufferView, ...rest).set(drawn);
+        (callback as Callback)(error, filled);
+      };
+      randomFill(target, ...rest, answer);
+      drawn = draw(part(target as ArrayBufferView, ...rest).length);
+      return undefined;
+    },
+    randomInt(...args) {
+      const callback = typeof args.at(-1) === "function" ? (args.pop() as Callback) : undefined;
+      const [min, max] = args[1] === undefined ? [0, args[0]] : args;
+      let drawn = 0;
+      if (callback) randomInt(...args, (error: Error | null) => callback(error, drawn));
+      else randomInt(...args);
+      drawn = (min as number) + Math.floor(float() * ((max as number) - (min as number)));
+      return callback ? undefined : drawn;
+    },
+  };
+  for (const [name, value] of Object.entries(seeded)) {
+    Object.defineProperty(nodeCrypto, name, { configurable: true, enumerable: true, writable: true, value });
   }
 }

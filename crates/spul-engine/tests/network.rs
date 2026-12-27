@@ -10,7 +10,7 @@
 use std::{path::Path, time::Duration};
 
 use serde_json::{json, Value};
-use spul_browser::browser::LaunchOptions;
+use spul_browser::browser::{BrowserKind, LaunchOptions};
 use spul_build::driver::Driver;
 use spul_daemon::{Daemon, Dispatch};
 use spul_engine::Wired;
@@ -516,6 +516,28 @@ async fn heard(html: String, sent: tokio::sync::mpsc::UnboundedSender<(String, S
     origin
 }
 
+/// While it records, Spul also holds responses, and Chrome then never says
+/// that one Spul gave has completed.
+#[tokio::test]
+async fn code_on_demand_that_spul_serves_is_waited_for_while_recording_too() {
+    let Some(options) = browser() else { return };
+    let html = "<button onclick=\"import('/lazy.js')\">Load</button><p id=out></p>";
+    let lazy = "[world.fixtures.lazy]\nmatch = { url = \"http://app.test/lazy.js\" }\n\
+                response = { headers = { content-type = \"text/javascript\" }, \
+                body = \"document.getElementById('out').textContent = 'Loaded'\" }\n";
+    let dir = repo(&(page_fixture("page", "http://app.test/", html) + lazy));
+    for record in [false, true] {
+        let c = Client::new(dir.path(), options.clone(), record);
+        let (s, run) = c.open("@x/app::lazy", "http://app.test/").await;
+        let tap =
+            json!({"session": s, "intent": "tap", "locator": {"role": "button", "name": "Load"}});
+        c.ok(Method::ActPerform, tap).await;
+        c.says(&s, "Loaded").await;
+        c.ok(Method::SessionEnd, json!({"session": s})).await;
+        assert_eq!(c.outcome(&run), RunOutcome::Pass, "recording: {record}");
+    }
+}
+
 #[tokio::test]
 async fn each_request_arrives_with_the_trace_its_event_has() {
     let Some(options) = browser() else { return };
@@ -871,4 +893,94 @@ async fn a_snapshot_s_build_follows_the_world_of_the_test_its_tape_is_named_afte
         c.ok(Method::SessionEnd, json!({"session": s})).await;
         assert_eq!(c.outcome(&run), outcome, "{tests}");
     }
+}
+
+/// Chrome follows a redirect now and then without letting the gate hold the
+/// next request. For a redirect to another origin that is about every second
+/// time. The page gets the gate's answer all the same, and nobody can tell
+/// from the run which ones it were.
+#[tokio::test]
+async fn a_redirect_the_browser_follows_past_the_gate_is_answered_as_any_other() {
+    let Some(options) = browser() else { return };
+    let firefox = options.browser == BrowserKind::Firefox;
+    let html = r#"<button onclick="load()">Load</button><p id="out">Not loaded</p><script>
+async function load() {
+  let got = '';
+  for (let i = 0; i < 8; i++) {
+    try { got += await (await fetch('/moved')).text(); } catch { got += 'failed'; }
+  }
+  document.getElementById('out').textContent = got;
+}
+</script>"#;
+    let answer = |name: &str, url: &str, response: &str| {
+        format!(
+            "[world.fixtures.{name}]\nmatch = {{ url = {url:?} }}\n\
+             response = {{ {response} }}\n"
+        )
+    };
+    let world = page_fixture("page", "http://app.test/", html)
+        + &answer(
+            "moved",
+            "http://app.test/moved",
+            "status = 302, headers = { location = \"http://new.test/a/../b{1}\", \
+             access-control-allow-origin = \"*\" }",
+        )
+        + &answer(
+            "new",
+            "http://new.test/b*",
+            "headers = { access-control-allow-origin = \"*\", \
+             cache-control = \"max-age=3600\", \
+             content-type = \"text/plain; charset=utf-8\" }, body = \"ok\"",
+        );
+    let repo = repo(&world);
+    let c = Client::new(repo.path(), options, false);
+    let (s, run) = c.open("@x/app::loads", "http://app.test/").await;
+    let tap = json!({"session": s, "intent": "tap", "locator": {"role": "button", "name": "Load"}});
+    let tapped = c.ok(Method::ActPerform, tap).await;
+    assert_eq!(tapped["outcome"], "pass", "{tapped}");
+    let all = "ok".repeat(8);
+    let check = json!({"session": s, "locator": {"role": "text", "name": all}, "expect": {"visible": true}});
+    let checked = c.ok(Method::AssertState, check).await;
+    assert_eq!(checked["outcome"], "pass", "{checked}");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    assert_eq!(c.outcome(&run), RunOutcome::Pass);
+    let events = c.network(&run).await;
+    let told: Vec<Value> = events
+        .iter()
+        .filter(|e| e["url"] != "http://app.test/")
+        .map(|e| {
+            json!([
+                e["phase"],
+                e["redirect_count"],
+                e["url"],
+                e["status"],
+                e["mime_type"],
+                e["answered_by"]["name"]
+            ])
+        })
+        .collect();
+    eprintln!("{} caught", spul_browser::counts::caught_redirects());
+    let mut each = vec![
+        json!(["request", 0, "http://app.test/moved", null, null, null]),
+        json!(["response", 0, "http://app.test/moved", 302, "", "moved"]),
+        json!(["request", 1, "http://new.test/b%7B1%7D", null, null, null]),
+        json!([
+            "response",
+            1,
+            "http://new.test/b%7B1%7D",
+            200,
+            "text/plain",
+            "new"
+        ]),
+    ];
+    // Firefox tells of no response for a redirect that Spul gives:
+    // https://bugzilla.mozilla.org/show_bug.cgi?id=2087477. Once it does,
+    // this fails: take the line out then.
+    if firefox {
+        each.remove(1);
+        // It also gives a response's type with its parameters.
+        each[2][4] = json!("text/plain;charset=utf-8");
+    }
+    let all: Vec<Value> = each.iter().cycle().take(8 * each.len()).cloned().collect();
+    assert_eq!(told, all);
 }

@@ -54,6 +54,11 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
+# The end-to-end suite that each framework's shop runs. It uses e2e's
+# helpers and its lint.
+[build.targets."npm:@spul/shop"]
+inputs = ["e2e/src"]
+
 # The scenarios that play each skill in skills/ on a copy of the checkout, its
 # suite, client and probes included, with e2e's helpers.
 # SPUL_SKILL_REPLAYS=0 leaves out the plays with a step cut out, and `only`
@@ -69,10 +74,13 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
-# The service probe conformance suite runs its aiohttp, FastAPI and Django services in the
-# Python probe's environment (probe/python/.venv).
+# The service probe conformance suite runs its aiohttp, FastAPI and Django
+# services in the Python probe's environment (probe/python/.venv), and the Ruby
+# probe's own tests.
 [build.targets."npm:@spul/probe-conformance"]
+inputs = ["probe/ruby"]
 deps = ["py:spul-probe"]
+env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
 
 # Its test measures the spul binary, with a browser too where there is one, and
 # runs the outcome badge's tests with it.
@@ -101,12 +109,24 @@ env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 [build.targets."cargo:spul-world"]
 env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 
-# Its Postgres tests start a server of their own.
+# Its Postgres and Redis tests start servers of their own.
 [build.targets."cargo:spul-service"]
-env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
+env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS"]
 
+# Its slice tests start services with the Node.js probe, as built, two of
+# them the conformance suite's shops on pg-boss and BullMQ. Its component tests mount the
+# samples of spul-build's, and its Ruby test loads the probe into a service.
 [build.targets."cargo:spul-engine"]
-env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+inputs = [
+  "crates/spul-build/tests/samples", "probe/conformance/fixtures/bullmq",
+  "probe/conformance/fixtures/pg-boss", "probe/ruby/lib",
+]
+deps = ["npm:@spul/probe-node"]
+env = [
+  "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+  "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
+  "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
+]
 
 # The [components] table names the components a test can mount alone in a
 # real browser, with props (spec/components.md). Each is a node of the build
@@ -307,3 +327,15 @@ migrations = "examples/checkout/db/cart/migrations"
 [databases.pricing]
 engine = "postgres"
 migrations = "examples/checkout/db/pricing/migrations"
+
+# The shop in Rails. Its own tests use a Postgres that is already running.
+[build.targets."rb:shop-rails"]
+env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
+# The shop in Django. Its own tests use a Postgres that is already running.
+[build.targets."py:shop-django"]
+env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
+# The shop in FastAPI. Its own tests use a Postgres that is already running.
+[build.targets."py:shop-fastapi"]
+env = ["DATABASE_URL", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]

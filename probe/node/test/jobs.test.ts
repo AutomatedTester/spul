@@ -5,17 +5,36 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { parseTraceparent, type Trace } from "../src/http.ts";
-import { jobs, type JobBody } from "../src/jobs.ts";
+import { jobs, jobSteps, type JobBody } from "../src/jobs.ts";
 import { Work } from "../src/work.ts";
 
 const TRACE = parseTraceparent("00-a21624277586e6a45bcb144877366f07-fa0a615d3301a694-01")!;
 
 function setup() {
   const records: Array<{ body: JobBody; trace: string | undefined }> = [];
-  const work = new Work(new Set(), () => {});
+  let changed = 0;
+  const work = new Work(new Set(), () => void changed++);
   const trace = new AsyncLocalStorage<Trace | undefined>();
-  const job = jobs({ work, trace, record: (body, t) => records.push({ body, trace: t?.trace_id }) });
-  return { records, work, trace, job };
+  // A clock the test moves by hand, from 1000.
+  const clock = { now: 1000, waiting: new Set<{ due: number; callback: () => void }>() };
+  const at = (due: number, callback: () => void) => {
+    const timer = { due, callback };
+    clock.waiting.add(timer);
+    return () => void clock.waiting.delete(timer);
+  };
+  const moveTo = (now: number) => {
+    clock.now = now;
+    for (const timer of clock.waiting) {
+      if (timer.due > now) continue;
+      clock.waiting.delete(timer);
+      timer.callback();
+    }
+  };
+  const record = (body: JobBody, t: Trace | undefined) => void records.push({ body, trace: t?.trace_id });
+  const probe = { work, trace, record, date: () => clock.now, at };
+  const steps = jobSteps(probe);
+  const job = jobs(probe, steps);
+  return { records, work, trace, job, steps, moveTo, changes: () => changed };
 }
 
 const JOB = { kind: "job", queue: "jobs", job: "send-receipt", id: "7" } as const;
@@ -110,4 +129,60 @@ test("a job's queue, kind and id are checked with or without Spul", async () => 
   assert.throws(() => checkJob("jobs", "", "7"), TypeError);
   assert.throws(() => checkJob("jobs", "x", Number.NaN as never), TypeError);
   assert.equal(typeof idleJob, "function");
+});
+
+test("a job queued for later is work only once it is due", async () => {
+  const { records, work, trace, job, moveTo } = setup();
+  trace.run(TRACE, () => job("jobs", "send-receipt", "7").queued({ due: new Date(5000) }));
+  assert.deepEqual(records, [{ body: { ...JOB, phase: "queued", due_ms: 5000 }, trace: TRACE.trace_id }]);
+  assert.deepEqual(work.items(), []);
+  moveTo(4999);
+  assert.deepEqual(work.items(), []);
+  moveTo(5000);
+  assert.deepEqual(work.items(), [{ kind: "job", id: "jobs 7", detail: "send-receipt", queued: true, trace_id: TRACE.trace_id }]);
+  await job("jobs", "send-receipt", "7").run(() => assert.equal(trace.getStore()?.trace_id, TRACE.trace_id));
+  assert.deepEqual(work.items(), []);
+  // One whose time has passed is queued like any other.
+  job("jobs", "send-receipt", "7").queued({ due: 4000 });
+  assert.deepEqual(records.at(-1)!.body, { ...JOB, phase: "queued" });
+  assert.equal(work.items().length, 1);
+  assert.throws(() => job("jobs", "send-receipt", "7").queued({ due: new Date("never") }), TypeError);
+});
+
+test("a cancelled job is no longer work, whether or not it was due", () => {
+  const { records, work, trace, job, moveTo } = setup();
+  trace.run(TRACE, () => {
+    job("jobs", "send-receipt", "7").queued();
+    job("jobs", "send-receipt", "8").queued({ due: 5000 });
+  });
+  job("jobs", "send-receipt", "7").cancelled();
+  job("jobs", "send-receipt", "8").cancelled();
+  assert.deepEqual(work.items(), []);
+  moveTo(6000);
+  assert.deepEqual(work.items(), []);
+  assert.deepEqual(records.slice(2), [
+    { body: { ...JOB, phase: "cancelled" }, trace: TRACE.trace_id },
+    { body: { ...JOB, id: "8", phase: "cancelled" }, trace: TRACE.trace_id },
+  ]);
+});
+
+test("a job said to be queued once more is the same work", () => {
+  const { trace, job, changes } = setup();
+  trace.run(TRACE, () => job("jobs", "send-receipt", "7").queued());
+  const before = changes();
+  trace.run(TRACE, () => job("jobs", "send-receipt", "7").queued());
+  assert.equal(changes(), before);
+});
+
+test("a job that may be queued is work, until that is taken back or it is recorded", () => {
+  const { work, records, steps } = setup();
+  const maybe = steps("jobs", "send-receipt", "7").queuing();
+  assert.equal(work.items().length, 1);
+  assert.deepEqual(records, []);
+  maybe();
+  assert.equal(work.items().length, 0);
+  const surely = steps("jobs", "send-receipt", "7").queuing();
+  steps("jobs", "send-receipt", "7").queued();
+  surely();
+  assert.equal(work.items().length, 1);
 });

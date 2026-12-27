@@ -276,6 +276,12 @@ function eventDetail(events: TimelineEvent[], seq: number, blobUrl: (hash: strin
   );
 }
 
+/** What answered an exchange, in words. */
+function answerer(x: Exchange): string {
+  if (x.byFault) return "a fault";
+  return x.answeredBy ? describeAnswer(x.answeredBy) : "the network";
+}
+
 /** An exchange's cells: event, method, URL, status, duration, answered by. */
 function exchangeCells(x: Exchange): string[] {
   const head = [`Event ${x.seq}`, x.method, x.sentBy ? `${x.url} (from ${x.sentBy})` : x.url];
@@ -288,7 +294,7 @@ function exchangeCells(x: Exchange): string[] {
     case "error":
       return [...head, "failed", x.duration_ms === undefined ? "" : `${x.duration_ms} ms`, `${x.error ?? "error"}${poll}`];
     case "response":
-      return [...head, String(x.status), `${x.duration_ms ?? 0} ms`, `${x.answeredBy ? describeAnswer(x.answeredBy) : "the network"}${poll}`];
+      return [...head, String(x.status), `${x.duration_ms ?? 0} ms`, `${answerer(x)}${poll}`];
   }
 }
 
@@ -305,7 +311,7 @@ function exchangeLabel(x: Exchange): string {
     case "error":
       return `${head} failed: ${x.error ?? "error"}${poll}`;
     case "response":
-      return `${head} ${x.status} ${x.duration_ms ?? 0} ms, answered by ${x.answeredBy ? describeAnswer(x.answeredBy) : "the network"}${poll}`;
+      return `${head} ${x.status} ${x.duration_ms ?? 0} ms, answered by ${answerer(x)}${poll}`;
   }
 }
 

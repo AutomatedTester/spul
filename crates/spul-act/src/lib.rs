@@ -2,7 +2,7 @@
 //!
 //! [`Actor::perform`] runs the input pipeline from the architecture doc:
 //! resolve the locator, check the node is actionable, scroll it into view
-//! and re-resolve, pick a point a hit-test says reaches it, move there,
+//! and look again, pick a point a hit-test says reaches it, move there,
 //! press only if the tree version is unchanged, settle on the probe's idle
 //! signal, and reply with the tree diff. Nothing in it sleeps or retries on
 //! a timer: the only wait is [`settle`], which ends on the probe's signal or
@@ -17,6 +17,7 @@
 //! `press` action, typing needs `type`. The root node's bounds are the
 //! viewport.
 
+mod app;
 mod assert;
 mod clock;
 mod diff;
@@ -28,7 +29,6 @@ mod fake;
 
 use std::time::Duration;
 
-use spul_browser::BrowserSession;
 use spul_protocol::{
     protocol::{
         ActPerformParams, ActPerformResult, AssertResult, AssertStateParams, Error, Locator, Node,
@@ -38,8 +38,9 @@ use spul_protocol::{
 use spul_semantic::{Resolution, TreeSource};
 use spul_timeline::TimelineWriter;
 
+pub use app::{App, Input};
 pub use assert::assert_history;
-pub use clock::{record_escapes, wall_ms, Beside, VirtualClock};
+pub use clock::{record_escapes, wall_ms, Beside, NewDocuments, Soon, VirtualClock};
 pub use diff::diff;
 pub use settle::{settle, settle_recording, SettleFrom, Settled};
 
@@ -73,27 +74,49 @@ impl Default for ActConfig {
 
 /// Performs intents against one app, recording everything it does.
 pub struct Actor<'a> {
-    pub browser: &'a dyn BrowserSession,
+    pub app: &'a dyn App,
     pub tree: &'a dyn TreeSource,
     pub timeline: &'a dyn TimelineWriter,
     pub resolve: Resolver,
     pub config: ActConfig,
+    /// The virtual clock, whose soon timers each wait runs; `None` when
+    /// time is real.
+    pub soon: Option<&'a Soon<'a>>,
 }
 
 impl<'a> Actor<'a> {
     /// An actor using `spul-semantic`'s locator resolution and the default
     /// limits.
     pub fn new(
-        browser: &'a dyn BrowserSession,
+        app: &'a dyn App,
         tree: &'a dyn TreeSource,
         timeline: &'a dyn TimelineWriter,
     ) -> Self {
         Actor {
-            browser,
+            app,
             tree,
             timeline,
             resolve: spul_semantic::resolve,
             config: ActConfig::default(),
+            soon: None,
+        }
+    }
+
+    /// The same actor on a virtual clock.
+    pub fn on_clock(self, soon: Option<&'a Soon<'a>>) -> Self {
+        Actor { soon, ..self }
+    }
+
+    /// Settles after `inputs` marks, which `cause` led to.
+    pub(crate) async fn settle(&self, inputs: usize, cause: Option<&str>) -> ActResult<Settled> {
+        let from = SettleFrom::Input { inputs };
+        let ceiling = self.config.idle_ceiling;
+        match self.soon {
+            Some(soon) => {
+                let settled = soon.settle(self.app, self.timeline, from, ceiling, cause);
+                settled.await
+            }
+            None => settle_recording(self.app, from, ceiling, self.timeline).await,
         }
     }
 

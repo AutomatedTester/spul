@@ -11,7 +11,7 @@ import { TLSSocket } from "node:tls";
 
 const file = (name: string) => fileURLToPath(new URL(`../fixtures/outside/${name}`, import.meta.url));
 
-/** How long the answer to a URL that ends in `/large` is. One that ends in `/never` has none. */
+/** How long the answer to a URL that ends in `/large` is. One that ends in `/never` has none, and one that ends in `/reset` has its connection reset once it is sent, as Windows has any that is closed as its client still writes. */
 export const LARGE = 1_000_000;
 
 /** A certificate no host here has: the list of a client that trusts only its own. */
@@ -34,10 +34,17 @@ export class Proxy {
     this.url = `http://127.0.0.1:${port}`;
     const tls = { isServer: true, cert: readFileSync(file("host.pem")), key: readFileSync(file("host.key")), ALPNProtocols: ["http/1.1"] };
     const origins = new WeakMap<Socket, string>();
+    const raw = new WeakMap<Socket, Socket>();
     server.on("request", (req: IncomingMessage, res: ServerResponse) => {
       const asked = `${req.method} ${origins.get(req.socket) ?? ""}${req.url}`;
       this.asked.push(asked);
       if (req.url!.endsWith("/never")) return;
+      if (req.url!.endsWith("/reset")) {
+        const socket = raw.get(req.socket) ?? req.socket;
+        res.writeHead(200, { "content-length": asked.length }).end(asked);
+        setTimeout(() => socket.resetAndDestroy(), 20);
+        return;
+      }
       res.writeHead(200, { connection: "close" }).end(req.url!.endsWith("/large") ? "x".repeat(LARGE) : asked);
     });
     server.on("connect", (req: IncomingMessage, socket: Socket) => {
@@ -55,6 +62,7 @@ export class Proxy {
           return;
         }
         const secured = new TLSSocket(socket, tls);
+        raw.set(secured, socket);
         secured.on("error", (e: NodeJS.ErrnoException) => this.failed.push(e.code ?? e.message));
         origins.set(secured, `https://${host}${port === "443" ? "" : `:${port}`}`);
         server.emit("connection", secured);

@@ -25,7 +25,7 @@ use spul_protocol::services::{unbuilt, BuiltBy, Database};
 use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::sync::{watch, RwLock};
 
-use crate::postgres::{sql_files, unreadable, Postgres, Template};
+use crate::postgres::{sql_files, unreadable, DatabaseClock, Postgres, Template};
 use crate::run::{is_withheld, Process};
 
 /// How long a project's command has to build its databases.
@@ -69,6 +69,8 @@ impl std::fmt::Debug for Shuts {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Recipe {
     how: How,
+    /// The variable that carries its URL.
+    variable: String,
     /// The databases beside it, by the variable that carries each one's URL.
     also: BTreeMap<String, String>,
 }
@@ -107,7 +109,12 @@ impl Recipe {
             None => return Err(ToolError::Internal(unbuilt(name))),
         };
         let also = database.also.clone().unwrap_or_default();
-        Ok(Recipe { how, also })
+        let variable = database.url_variable().to_owned();
+        Ok(Recipe {
+            how,
+            variable,
+            also,
+        })
     }
 
     /// The variables that carry the URLs of this database, called `name`, and
@@ -115,8 +122,14 @@ impl Recipe {
     pub fn urls(&self, name: &str, postgres: &Postgres) -> BTreeMap<String, String> {
         let also = self.also.iter();
         let also = also.map(|(var, other)| (var.clone(), postgres.url(&beside(name, other))));
-        also.chain([("DATABASE_URL".to_owned(), postgres.url(name))])
+        also.chain([(self.variable.clone(), postgres.url(name))])
             .collect()
+    }
+
+    /// The databases it makes on the server: `name`, and those beside it.
+    fn databases(&self, name: &str) -> BTreeSet<String> {
+        let others = self.also.values().map(|other| beside(name, other));
+        others.chain([name.to_owned()]).collect()
     }
 
     async fn build(
@@ -185,6 +198,15 @@ struct Built {
     /// The hash of the migrations it was built from.
     from: [u8; 32],
     template: Arc<Template>,
+}
+
+impl Postgres {
+    /// The clock of the databases that `recipes` built here. They keep real
+    /// time until it is first set.
+    pub fn clock(&self, recipes: &BTreeMap<String, Recipe>) -> DatabaseClock {
+        let databases = recipes.iter().flat_map(|(name, r)| r.databases(name));
+        DatabaseClock::new(self, databases)
+    }
 }
 
 impl Databases {
@@ -278,7 +300,16 @@ impl Databases {
     async fn build(&self, databases: &BTreeMap<String, Recipe>) -> ToolResult<Postgres> {
         let postgres = Postgres::start().await?;
         for (name, recipe) in databases {
-            if let Err(e) = recipe.build(name, &postgres, &self.led, &self.shuts).await {
+            let built = async {
+                recipe
+                    .build(name, &postgres, &self.led, &self.shuts)
+                    .await?;
+                for database in recipe.databases(name) {
+                    postgres.follow_the_clock(&database).await?;
+                }
+                Ok(())
+            };
+            if let Err(e) = built.await {
                 let _ = postgres.stop().await;
                 return Err(e);
             }
@@ -316,6 +347,7 @@ fn hash(databases: &BTreeMap<String, Recipe>) -> ToolResult<Option<[u8; 32]>> {
             how @ How::Command { inputs, .. } => {
                 add(name.as_bytes());
                 add(format!("{how:?}").as_bytes());
+                add(recipe.variable.as_bytes());
                 for input in inputs {
                     hash_input(input, &mut add).map_err(|(path, e)| {
                         ToolError::Internal(format!(
@@ -503,6 +535,7 @@ mod tests {
         std::fs::write(dir.path().join("1.sql"), "CREATE TABLE t (n int);").unwrap();
         let recipe = Recipe {
             how: How::Files(dir.path().to_path_buf()),
+            variable: "DATABASE_URL".into(),
             also: BTreeMap::new(),
         };
         let from = BTreeMap::from([("cart".to_owned(), recipe)]);

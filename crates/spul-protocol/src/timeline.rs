@@ -208,6 +208,7 @@ pub enum FaultKind {
     Drop,
     Reorder,
     Partition,
+    Answer,
 }
 
 /// What answered a request in a gated world.
@@ -238,6 +239,8 @@ pub enum AdvanceReason {
     Duration,
     /// `clock.advance` to the next due timer.
     NextTimer,
+    /// An action ran the page's timers that fell due soon, as it settled.
+    Settle,
 }
 
 /// The body of an event on the clock stream.
@@ -286,6 +289,8 @@ pub enum JobPhase {
     Started,
     Finished,
     Failed,
+    /// Taken off the queue before it started.
+    Cancelled,
 }
 
 /// The body of an event on the service stream: one thing a service did, as

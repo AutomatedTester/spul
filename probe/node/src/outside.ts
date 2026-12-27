@@ -106,12 +106,16 @@ class Tunnel extends Duplex {
       socket.on("data", (chunk) => {
         if (!this.push(chunk)) socket.pause();
       });
-      socket.on("end", () => {
+      const end = () => {
+        if (this.#ended) return;
         this.#ended = true;
         this.push(null);
-      });
-      socket.on("error", (e) => this.#ended || this.destroy(e));
-      socket.on("close", () => this.#ended || this.destroy());
+      };
+      socket.on("end", end);
+      // A proxy that closes as its client still writes resets the connection.
+      // An answer cut short is still that: its client sees it end too soon.
+      socket.on("error", end);
+      socket.on("close", end);
       this.#waiting?.(socket);
     });
   }

@@ -18,7 +18,7 @@ mod store;
 pub mod web;
 
 pub use diff::diff_trees;
-pub use resolve::{resolve, Resolution};
+pub use resolve::{matching, resolve, Resolution};
 pub use store::TreeStore;
 
 use async_trait::async_trait;

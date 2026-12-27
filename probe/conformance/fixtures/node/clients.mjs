@@ -78,6 +78,15 @@ const clients = {
     await sleep(50);
     return String((await up.text()).length);
   },
+  /** Says what goes wrong after its answer has come, for which few clients are ready. */
+  "late-error": (url) =>
+    new Promise((resolve) => {
+      const asked = https.get(url, { agent: kept }, async (up) => {
+        await sleep(50);
+        up.resume().on("end", () => resolve("whole"));
+      });
+      asked.on("error", (error) => resolve(error.code));
+    }),
   /** Agents that give up. */
   "https-timeout": (url) => givesUp(https.get(url, { agent: new https.Agent({ timeout: 100 }) })),
   "http-timeout": (url) => givesUp(http.get(url, { agent: new http.Agent({ timeout: 100 }) })),

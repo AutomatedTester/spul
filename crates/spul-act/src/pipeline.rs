@@ -11,7 +11,7 @@ use spul_protocol::{
 };
 use spul_semantic::{Look, Resolution};
 
-use crate::{diff::diff, settle_recording, ActResult, Actor, SettleFrom, Settled};
+use crate::{diff::diff, ActResult, Actor, Input, Settled};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
 struct Aim {
@@ -21,7 +21,7 @@ struct Aim {
     role: String,
     name: String,
     point: Option<(f64, f64)>,
-    /// The document aimed at, if the browser session can tell.
+    /// The document aimed at, if the app can tell.
     document: Option<String>,
 }
 
@@ -37,6 +37,7 @@ pub(crate) async fn perform(
     }
     let session = params.session.as_str();
     let mut first: Option<(Option<String>, u64, Node)> = None;
+    let mut chosen: Option<Chosen> = None;
     let mut attempts = 0;
     // Where the target was when the wheel last turned, and the points
     // already tried from there.
@@ -45,7 +46,7 @@ pub(crate) async fn perform(
     let mut wheels = 0;
     // A page that is shown again may change, and must not do so between
     // aiming and pressing.
-    if actor.browser.show().await? {
+    if actor.app.show().await? {
         mark(actor).await?;
         settle_and_log(actor, 1, None).await?;
     }
@@ -66,7 +67,14 @@ pub(crate) async fn perform(
             root,
         } = actor.tree.look().await?;
         first.get_or_insert_with(|| (document.clone(), version, root.clone()));
-        let target = resolve_one(actor, &root, &params.locator, session)?;
+        let target = choose(
+            actor,
+            &root,
+            &document,
+            &params.locator,
+            session,
+            &mut chosen,
+        )?;
         check_actionable(target, params.intent, session)?;
 
         let viewport = root.bounds;
@@ -94,7 +102,7 @@ pub(crate) async fn perform(
             tried.push(point);
             scrolled_from = Some(target.bounds);
             scroll_towards(actor, &target.bounds, point).await?;
-            continue; // Scrolling can re-render: resolve again.
+            continue; // Scrolling can re-render: look again.
         }
         // Only aiming counts against a tree that will not hold still.
         attempts += 1;
@@ -122,14 +130,14 @@ pub(crate) async fn perform(
                 document,
             };
         }
-        move_to(actor, point).await?;
+        actor.app.input(Input::Aim { at: point }).await?;
 
         // Press only if nothing changed since aiming. Reading the tree fails
         // if its page goes meanwhile, which is no error if another came.
         let now = actor.tree.look().await;
         let shown = match &now {
             Ok(now) => now.document.clone(),
-            Err(_) => actor.browser.document().await?,
+            Err(_) => actor.app.document().await?,
         };
         if shown != document {
             // Aim at the new page once it has loaded, as after any action.
@@ -169,7 +177,7 @@ pub(crate) async fn perform(
         Intent::Type => {
             press(actor, &aim, session, &cause).await?;
             // The keys go to whatever page has the focus.
-            if actor.browser.document().await? != aim.document {
+            if actor.app.document().await? != aim.document {
                 return Err(not_actionable(
                     format!(
                         "nothing was typed into {} \"{}\": a new page took its page's \
@@ -179,10 +187,8 @@ pub(crate) async fn perform(
                     session,
                 ));
             }
-            let keys = replace_keys(params.text.as_deref().unwrap_or_default());
-            let presses = keys.iter().filter(|k| k["type"] == "keyDown").count();
-            let keys = json!([{"type": "key", "id": "spul-keyboard", "actions": keys}]);
-            let settled = perform_and_settle(actor, keys, presses, &cause).await?;
+            let text = params.text.clone().unwrap_or_default();
+            let settled = perform_and_settle(actor, Input::ReplaceText { text }, &cause).await?;
             if landed_elsewhere(&settled, &aim) {
                 return Err(not_actionable(
                     format!(
@@ -196,10 +202,10 @@ pub(crate) async fn perform(
             settled.navigated
         }
         Intent::Hover => {
-            if let Some(point) = aim.point {
-                move_to(actor, point).await?;
+            if let Some(at) = aim.point {
+                actor.app.input(Input::Hover { at }).await?;
             }
-            // The probe marks no pointer move, and the browser sends none
+            // The probe marks no pointer move, and a browser sends none
             // when the pointer is already there: ask it to mark this one.
             mark(actor).await?;
             settle_and_log(actor, 1, Some(&cause)).await?.navigated
@@ -239,16 +245,11 @@ pub(crate) async fn perform(
     })
 }
 
-async fn move_to(actor: &Actor<'_>, (x, y): (f64, f64)) -> ActResult<()> {
-    let to = json!({"type": "pointerMove", "x": x, "y": y});
-    actor.browser.perform_input(pointer(vec![to])).await?;
-    Ok(())
-}
-
 /// Asks the probe to mark an input it cannot see for itself.
 async fn mark(actor: &Actor<'_>) -> ActResult<()> {
-    let mark = serde_json::to_value(ProbeCommand::Mark).expect("a probe command serialises");
-    actor.browser.probe_call(mark).await?;
+    let mark = serde_json::to_value(ProbeCommand::Mark { reason: None })
+        .expect("a probe command serialises");
+    actor.app.probe_call(mark).await?;
     Ok(())
 }
 
@@ -257,11 +258,8 @@ async fn mark(actor: &Actor<'_>) -> ActResult<()> {
 /// aimed at after the last look, the press landed there: an error, not a
 /// pass.
 async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActResult<bool> {
-    let press = pointer(vec![
-        json!({"type": "pointerDown", "button": 0}),
-        json!({"type": "pointerUp", "button": 0}),
-    ]);
-    let settled = perform_and_settle(actor, press, 1, cause).await?;
+    let at = aim.point.expect("a press has been aimed");
+    let settled = perform_and_settle(actor, Input::Press { at }, cause).await?;
     if landed_elsewhere(&settled, aim) {
         return Err(not_actionable(
             format!(
@@ -281,62 +279,16 @@ fn landed_elsewhere(settled: &Settled, aim: &Aim) -> bool {
     aimed_at.is_some_and(|aimed_at| settled.marked_by.iter().any(|by| by != aimed_at))
 }
 
-/// The modifier that selects all with A: Command on a Mac, else Control.
-/// The daemon launches Chrome on its own machine, so its OS is the
-/// browser's. CI runs tests/type_text.rs on macOS too.
-const SELECT_ALL_MODIFIER: &str = if cfg!(target_os = "macos") {
-    "\u{E03D}"
-} else {
-    "\u{E009}"
-};
-
-/// The WebDriver Backspace key.
-const BACKSPACE: &str = "\u{E003}";
-
-/// The key actions that replace a focused field's text with `text`: select
-/// all, then type over the selection, or delete it when `text` is empty.
-fn replace_keys(text: &str) -> Vec<Value> {
-    let down = |key: &str| json!({"type": "keyDown", "value": key});
-    let up = |key: &str| json!({"type": "keyUp", "value": key});
-    let mut keys = vec![
-        down(SELECT_ALL_MODIFIER),
-        down("a"),
-        up("a"),
-        up(SELECT_ALL_MODIFIER),
-    ];
-    if text.is_empty() {
-        keys.extend([down(BACKSPACE), up(BACKSPACE)]);
-    }
-    for c in text.chars() {
-        let key = webdriver_key(c);
-        keys.extend([down(&key), up(&key)]);
-    }
-    keys
-}
-
-/// The WebDriver key for a character: Enter and Tab have their own codes.
-fn webdriver_key(c: char) -> String {
-    match c {
-        '\n' => "\u{E007}".into(),
-        '\t' => "\u{E004}".into(),
-        c => c.to_string(),
-    }
-}
-
-/// Performs an action's input and settles after its `inputs` marks.
+/// Performs an action's input and settles after its marks.
 ///
 /// Firefox cannot release a button or key on a page that has gone, and says
 /// that the whole input failed. If the page saw every press and another page
 /// came, the action goes on. That page may have come by itself and not from
 /// the press, which no browser tells apart.
-async fn perform_and_settle(
-    actor: &Actor<'_>,
-    actions: Value,
-    inputs: usize,
-    cause: &str,
-) -> ActResult<Settled> {
-    let performed = actor.browser.perform_input(actions).await;
-    let settled = settle_and_log(actor, inputs, Some(cause)).await;
+async fn perform_and_settle(actor: &Actor<'_>, input: Input, cause: &str) -> ActResult<Settled> {
+    let marks = actor.app.marks(&input);
+    let performed = actor.app.input(input).await;
+    let settled = settle_and_log(actor, marks, Some(cause)).await;
     match performed {
         Ok(()) => settled,
         Err(_) if settled.as_ref().is_ok_and(|s| s.navigated) => settled,
@@ -350,13 +302,7 @@ async fn settle_and_log(
     inputs: usize,
     cause: Option<&str>,
 ) -> ActResult<Settled> {
-    let mut settled = settle_recording(
-        actor.browser,
-        SettleFrom::Input { inputs },
-        actor.config.idle_ceiling,
-        actor.timeline,
-    )
-    .await?;
+    let mut settled = actor.settle(inputs, cause).await?;
     for (level, text) in std::mem::take(&mut settled.logs) {
         actor
             .timeline
@@ -365,14 +311,51 @@ async fn settle_and_log(
     Ok(settled)
 }
 
-/// One BiDi `input.performActions` payload for the mouse.
-fn pointer(actions: Vec<Value>) -> Value {
-    json!([{
-        "type": "pointer",
-        "id": "spul-mouse",
-        "parameters": {"pointerType": "mouse"},
-        "actions": actions,
-    }])
+/// The node an action chose, on the page it chose it from.
+struct Chosen {
+    document: Option<String>,
+    node: String,
+    /// Whether it has been the only match at every look, hidden ones counted.
+    alone: bool,
+}
+
+/// The node to act on. The first look at a page resolves the locator, and
+/// later looks stay with that node: scrolling can reveal another match, or
+/// hide this one, and must not swap one for the other. A node drawn again
+/// with a new id is followed only if nothing else ever matched.
+fn choose<'t>(
+    actor: &Actor<'_>,
+    root: &'t Node,
+    document: &Option<String>,
+    locator: &Locator,
+    session: &str,
+    chosen: &mut Option<Chosen>,
+) -> ActResult<&'t Node> {
+    let matches = spul_semantic::matching(root, locator)?;
+    let alone = matches.len() == 1;
+    if let Some(before) = chosen.as_mut().filter(|c| c.document == *document) {
+        if let Some((node, _)) = matches.iter().find(|(n, _)| n.id == before.node) {
+            before.alone &= alone;
+            return Ok(node);
+        }
+        if !matches.is_empty() && !(alone && before.alone) {
+            return Err(not_actionable(
+                format!(
+                    "the {} this action chose is gone: the page changed before it was \
+                     reached, and what matches now may be another",
+                    describe_locator(locator)
+                ),
+                session,
+            ));
+        }
+    }
+    let node = resolve_one(actor, root, locator, session)?;
+    *chosen = Some(Chosen {
+        document: document.clone(),
+        node: node.id.clone(),
+        alone,
+    });
+    Ok(node)
 }
 
 fn resolve_one<'t>(
@@ -468,28 +451,11 @@ const MAX_WHEELS: u32 = 20;
 /// then settles.
 async fn scroll_towards(actor: &Actor<'_>, b: &Bounds, at: (f64, f64)) -> ActResult<()> {
     let (tx, ty) = centre(b);
-    let (vx, vy) = at;
-    actor
-        .browser
-        .perform_input(json!([{
-            "type": "wheel",
-            "id": "spul-wheel",
-            "actions": [{
-                "type": "scroll",
-                "x": vx.round() as i64,
-                "y": vy.round() as i64,
-                "deltaX": (tx - vx).round() as i64,
-                "deltaY": (ty - vy).round() as i64,
-            }],
-        }]))
-        .await?;
-    settle_recording(
-        actor.browser,
-        SettleFrom::Input { inputs: 1 },
-        actor.config.idle_ceiling,
-        actor.timeline,
-    )
-    .await?;
+    let by = (tx - at.0, ty - at.1);
+    let scroll = Input::Scroll { at, by };
+    let marks = actor.app.marks(&scroll);
+    actor.app.input(scroll).await?;
+    actor.settle(marks, None).await?;
     Ok(())
 }
 
@@ -667,7 +633,7 @@ mod tests {
 
     fn actor<'a>(p: &'a FakePage, t: &'a FakeTimeline) -> Actor<'a> {
         Actor {
-            browser: p,
+            app: p,
             tree: p,
             timeline: t,
             resolve: fake::resolve,
@@ -675,6 +641,7 @@ mod tests {
                 idle_ceiling: Duration::from_millis(50),
                 max_attempts: 3,
             },
+            soon: None,
         }
     }
 
@@ -1007,6 +974,109 @@ mod tests {
         assert_eq!(moves(&p), [(140.0, 300.0)]);
     }
 
+    /// Two "Pay" buttons: the page's own, far below, and a copy in a header.
+    fn pays(own: Option<&str>, own_y: f64, copy_hidden: bool) -> Node {
+        let mut copy = node("copy", "button", "Pay", (300.0, 0.0, 80.0, 30.0));
+        if copy_hidden {
+            copy.states = vec!["hidden".into()];
+        }
+        let mut all = vec![copy];
+        all.extend(own.map(|id| {
+            let mut own = pay();
+            own.id = id.into();
+            own.bounds.y = own_y;
+            own
+        }));
+        page(all)
+    }
+
+    /// Taps "Pay" on a page where only the far button is visible at first,
+    /// and the scroll to it leads to `after`.
+    async fn tap_the_far_pay(after: Node) -> (FakePage, ActResult<ActPerformResult>) {
+        let p = FakePage::new(pays(Some("b1"), 900.0, true));
+        p.on_input(|s| s.rerender(after));
+        let t = FakeTimeline::default();
+        let mut actor = actor(&p, &t);
+        actor.resolve = spul_semantic::resolve;
+        let r = actor.perform(&tap("button", "Pay")).await;
+        (p, r)
+    }
+
+    fn assert_not_pressed(p: &FakePage, r: ActResult<ActPerformResult>, why: &str) {
+        let err = r.unwrap_err();
+        assert_eq!(err.data.kind, ErrorKind::NotActionable);
+        assert!(err.message.contains(why), "{}", err.message);
+        assert_eq!(kinds(p), ["scroll"]);
+    }
+
+    #[tokio::test]
+    async fn a_match_the_scroll_reveals_does_not_take_the_place_of_the_chosen_one() {
+        let (p, r) = tap_the_far_pay(pays(Some("b1"), 285.0, false)).await;
+        assert_eq!(r.unwrap().received_by, "b1");
+        assert_eq!(moves(&p), [(140.0, 300.0)]);
+    }
+
+    #[tokio::test]
+    async fn a_chosen_node_the_scroll_hides_is_not_swapped_for_the_revealed_one() {
+        let mut after = pays(Some("b1"), 285.0, false);
+        after.children[1].states = vec!["hidden".into()];
+        let (p, r) = tap_the_far_pay(after).await;
+        assert_not_pressed(&p, r, "not visible");
+    }
+
+    #[tokio::test]
+    async fn a_chosen_node_that_goes_is_not_swapped_for_another_match() {
+        // Another copy is left, alone or with a new button.
+        for own in [None, Some("b2")] {
+            let (p, r) = tap_the_far_pay(pays(own, 285.0, false)).await;
+            assert_not_pressed(&p, r, "is gone");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_came_while_the_chosen_node_was_there_never_replaces_it() {
+        // The only match at first. One scroll adds a copy, the next takes
+        // the chosen one away.
+        let mut far = pay();
+        far.bounds.y = 2000.0;
+        let p = FakePage::new(page(vec![far]));
+        p.on_input(|s| s.rerender(pays(Some("b1"), 900.0, false)));
+        p.on_input(|s| s.rerender(pays(None, 0.0, false)));
+        let t = FakeTimeline::default();
+        let r = actor(&p, &t).perform(&tap("button", "Pay")).await;
+        let err = r.unwrap_err();
+        assert_eq!(err.data.kind, ErrorKind::NotActionable);
+        assert!(err.message.contains("is gone"), "{}", err.message);
+        assert_eq!(kinds(&p), ["scroll", "scroll"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_page_is_chosen_from_afresh() {
+        // The new page numbers its nodes from scratch, so the id of the node
+        // chosen on the last page now names a hidden copy.
+        let p = FakePage::new(pays(Some("b1"), 900.0, true));
+        p.state.lock().unwrap().document = Some("first".into());
+        p.on_input(|s| {
+            let mut next = pays(Some("b2"), 285.0, true);
+            next.children[0].id = "b1".into();
+            s.rerender(next);
+            s.document = Some("second".into());
+        });
+        let t = FakeTimeline::default();
+        let mut actor = actor(&p, &t);
+        actor.resolve = spul_semantic::resolve;
+        let r = actor.perform(&tap("button", "Pay")).await.unwrap();
+        assert_eq!(r.received_by, "b2");
+    }
+
+    #[tokio::test]
+    async fn a_chosen_node_that_becomes_something_else_is_not_pressed() {
+        let mut after = pays(Some("b1"), 285.0, false);
+        after.children[1].name = "Delete".into();
+        let (p, r) = tap_the_far_pay(after).await;
+        assert_not_pressed(&p, r, "is gone");
+    }
+
     #[tokio::test]
     async fn a_tree_change_between_aim_and_press_aims_again() {
         let p = FakePage::new(page(vec![pay()]));
@@ -1061,7 +1131,7 @@ mod tests {
 
     /// Select all: Control+A, or Command+A on a Mac.
     fn select_all() -> [Value; 2] {
-        [json!(SELECT_ALL_MODIFIER), json!("a")]
+        [json!(crate::app::SELECT_ALL_MODIFIER), json!("a")]
     }
 
     #[tokio::test]
@@ -1456,8 +1526,12 @@ mod tests {
         p.state.lock().unwrap().messages.extend([
             ProbeMessage::Busy {
                 reasons: vec!["timer 10ms".into()],
+                soon_due_ms: None,
             },
-            ProbeMessage::Idle { version: 1 },
+            ProbeMessage::Idle {
+                version: 1,
+                soon_due_ms: None,
+            },
         ]);
         p.skip_input();
         p.on_input(|s| {

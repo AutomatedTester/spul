@@ -233,7 +233,7 @@ async fn build(engine: &Wired, run: &str) {
             run,
             spul_protocol::protocol::BuildRunParams {
                 targets: None,
-                max_bytes: None,
+                ..Default::default()
             },
         )
         .await

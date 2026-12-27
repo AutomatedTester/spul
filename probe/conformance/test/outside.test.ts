@@ -132,6 +132,13 @@ describe("the clients that Node.js libraries bring", () => {
     assert.deepEqual(proxy.failed, []);
   });
 
+  // Windows drops what a client has yet to read of a connection that is reset.
+  test("a proxy that resets a connection once it has answered fails no request", async (t) => {
+    const { service } = await launch(t, clients, { NODE_USE_ENV_PROXY: "0" }, "real");
+    const answer = await service.get(`/late-error?url=${encodeURIComponent("https://api.mail.test/reset")}`);
+    assert.deepEqual([answer.status, answer.body], [200, "whole"]);
+  });
+
   test("a client's own timeouts and events are as on a connection of its own", async (t) => {
     const { conn, service } = await launch(t, clients, { NODE_USE_ENV_PROXY: "0" });
     for (const [client, url, says] of [

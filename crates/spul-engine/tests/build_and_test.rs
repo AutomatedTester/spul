@@ -195,7 +195,7 @@ async fn building_a_target_that_does_not_exist_is_a_bad_request_naming_the_real_
             "r-5",
             BuildRunParams {
                 targets: Some(vec!["fake:typo".into()]),
-                max_bytes: None,
+                ..Default::default()
             },
         )
         .await
