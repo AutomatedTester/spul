@@ -53,7 +53,8 @@ module SpulProbe
       Work.uninterrupted { finish, trace = started(job, trace) }
       Trace.in(trace) { running(run) { yield } }
     rescue Exception => e
-      run.error = e
+      # None yet, if this came before it was made.
+      run&.error = e
       raise
     ensure
       Work.uninterrupted { ended(job, run.error, trace, finish) } if finish
