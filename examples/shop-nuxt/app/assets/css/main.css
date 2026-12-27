@@ -1,0 +1,20 @@
+@import "tailwindcss";
+@import "@nuxt/ui";
+
+@theme static {
+  --font-sans: "Avenir Next", Avenir, "Segoe UI", system-ui, sans-serif;
+}
+
+/* The lighter shades are too pale for words on white. */
+:root {
+  --ui-primary: var(--ui-color-primary-700);
+  --ui-success: var(--ui-color-success-800);
+  --ui-error: var(--ui-color-error-700);
+  --ui-radius: 0.125rem;
+}
+
+.dark {
+  --ui-primary: var(--ui-color-primary-400);
+  --ui-success: var(--ui-color-success-400);
+  --ui-error: var(--ui-color-error-400);
+}
