@@ -207,10 +207,11 @@ export class VirtualClock {
     if (setBy === "runtime") return this.#natives.setTimeout(callback as () => void, ms as number, ...args) as unknown as NodeJS.Timeout;
     const delay = clampDelay(ms, 0);
     if (setBy !== "background" || typeof callback !== "function") return this.#add("setTimeout", callback, delay, args);
-    // One of its timeouts set this one: the library does something again and
-    // again, and nobody counts how often. As the clock moves far, that is
-    // done at the first and the last of its times (as #skip has it for an
-    // interval), or hours are thousands of questions to a database.
+    // One of its timeouts led to this one, so the library most likely does
+    // something again and again, and nobody counts how often. As the clock
+    // moves far, that is done at the first and the last of its times (as
+    // #skip has it for an interval), or hours are thousands of questions to
+    // a database. What it does once from there, such as a retry, is as late.
     const again = delay > 0 && this.#to !== undefined && this.#polling.getStore();
     const times = again ? Math.max(1, Math.floor((this.#to! - this.now) / delay)) : 1;
     const polling = this.#polling;
@@ -305,10 +306,13 @@ export class VirtualClock {
   release(): void {
     if (this.released) return;
     this.#releasedAt = this.#natives.Date.now();
+    this.#to = undefined;
     const waiting = this.#pending;
     this.#pending = [];
     for (const timer of waiting) {
       if (timer.ref) this.#countRef(-1);
+      // One put off to the last of its times is due after its delay again.
+      timer.due = Math.min(timer.due, this.#now + timer.delay);
       this.#arm(timer);
     }
     this.#hooks.changed();
