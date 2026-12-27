@@ -14,7 +14,10 @@ class FakeStore:
         return True
 
     async def products(self):
-        return [Product("BEANS-250", "House blend beans, 250 g", 850), Product("MUG", "Enamel mug", 1200)]
+        return [
+            Product("BEANS-250", "House blend beans, 250 g", 850, "house-blend-beans", "Chocolate and hazelnut."),
+            Product("MUG", "Enamel mug", 1200, "enamel-mug", "Holds 350 ml, survives a campfire."),
+        ]
 
     async def tiers(self, code):
         self.tier_lookups.append(code)
@@ -42,10 +45,58 @@ async def test_products_lists_the_catalogue_in_order(client):
     assert r.status == 200
     assert await r.json() == {
         "products": [
-            {"sku": "BEANS-250", "name": "House blend beans, 250 g", "unit_cents": 850},
-            {"sku": "MUG", "name": "Enamel mug", "unit_cents": 1200},
+            {
+                "sku": "BEANS-250",
+                "name": "House blend beans, 250 g",
+                "unit_cents": 850,
+                "slug": "house-blend-beans",
+                "description": "Chocolate and hazelnut.",
+            },
+            {
+                "sku": "MUG",
+                "name": "Enamel mug",
+                "unit_cents": 1200,
+                "slug": "enamel-mug",
+                "description": "Holds 350 ml, survives a campfire.",
+            },
         ]
     }
+
+
+@pytest.mark.parametrize(
+    ("q", "found"),
+    [
+        ("mug", ["MUG"]),
+        ("campfire MUG", ["MUG"]),  # one word from the description, one from the name
+        ("hazel", ["BEANS-250"]),  # part of a word
+        ("mug beans", []),  # every word has to be there
+        ("350", ["MUG"]),
+        ("%", []),  # a character, not a wildcard
+        ("  ", ["BEANS-250", "MUG"]),
+    ],
+)
+async def test_a_search_finds_products_with_every_word(client, q, found):
+    r = await client.get("/products", params={"q": q})
+    assert r.status == 200
+    assert [p["sku"] for p in (await r.json())["products"]] == found
+
+
+async def test_a_product_is_found_by_its_slug(client):
+    r = await client.get("/products/enamel-mug")
+    assert r.status == 200
+    assert (await r.json())["product"] == {
+        "sku": "MUG",
+        "name": "Enamel mug",
+        "unit_cents": 1200,
+        "slug": "enamel-mug",
+        "description": "Holds 350 ml, survives a campfire.",
+    }
+
+
+async def test_an_unknown_slug_is_404(client):
+    r = await client.get("/products/teapot")
+    assert r.status == 404
+    assert await r.json() == {"error": "unknown_product", "slug": "teapot"}
 
 
 async def test_quote_prices_the_lines_with_the_code(client, store):

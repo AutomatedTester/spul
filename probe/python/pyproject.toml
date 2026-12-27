@@ -22,7 +22,7 @@ dependencies = []
 
 [project.optional-dependencies]
 # pytest, and the libraries the probe instruments, which its tests serve with.
-test = ["pytest==9.2.0", "aiohttp==3.14.5", "asyncpg==0.32.0"]
+test = ["pytest==9.2.0", "aiohttp==3.14.5", "asyncpg==0.32.0", "httpx==0.29.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/spul_probe"]

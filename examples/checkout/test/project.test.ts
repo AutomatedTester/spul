@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { environment, Project } from "../harness/project.ts";
+import { config, environment, Project } from "../harness/project.ts";
 
 const repo = resolve(import.meta.dirname, "../../..");
 const bin = process.env["SPUL_BIN"];
@@ -21,6 +21,17 @@ test("a project is a repository of its own, holding what an adopter's would", (t
   assert.deepEqual(readdirSync(join(project.dir, "examples/checkout/suite")), ["discount.e2e.ts"]);
   assert.doesNotMatch(project.read("spul.toml"), /cargo:|@spul\/e2e|liveview|component:/);
   assert.match(project.read("spul.toml"), /\[services\.cart\]/);
+});
+
+test("a project has the checkout's targets, services and databases, and no others", () => {
+  const shop = `[build.targets."py:shop"]\nenv = ["A"]\n\n[services.shop]\ndir = "examples/shop"\n\n[services.shop.env]\nA = "1"\n\n[slices.shop]\nservices = ["shop"]\n
+[databases.shop]\nengine = "postgres"\n\n[databases.shop.migrate]\ninputs = ["examples/shop/migrations"]\n\n`;
+  const own = readFileSync(join(repo, "spul.toml"), "utf8");
+  const kept = config(shop + own);
+  assert.doesNotMatch(kept, /shop/);
+  for (const table of ["services.cart", "services.pricing", "slices.checkout", "databases.cart", "databases.pricing"]) {
+    assert.ok(kept.includes(`[${table}]\n`), table);
+  }
 });
 
 test("a change to a project stays in it, and in its copies", (t) => {
