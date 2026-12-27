@@ -5,7 +5,7 @@
 import { expect } from "../../../../client/ts/src/index.ts";
 import { opener, test } from "../../suite/harness.ts";
 
-const SHOP = "http://shop-next-slowly/";
+const SHOP = "http://shop-next-slow/";
 const open = opener({ package: "@spul/shop-next", url: SHOP });
 
 test("slow scripts: the first tap on a product shows it without loading a page", async () => {
