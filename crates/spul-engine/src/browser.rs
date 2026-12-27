@@ -9,10 +9,14 @@
 //!
 //! A test whose world names a slice has its services running behind the
 //! page: see [`crate::slice`] and [`Front`].
+//!
+//! An engine given native apps ([`crate::NativeApps`]) holds one of those for
+//! each session in place of a page.
 
 use std::{
     collections::{BTreeMap, HashMap},
     future::Future,
+    pin::Pin,
     sync::{atomic::Ordering, Arc, Mutex},
     task::Poll,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -37,9 +41,9 @@ use spul_protocol::{
         ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, Choice,
         ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
-        ComponentMountResult, Error, ErrorKind, HttpSendParams, HttpSendResult, Lifecycle, Node,
-        Outcome, ProbeClockConfig, SnapshotInfo, SnapshotRestoreParams, SnapshotSaveParams,
-        SnapshotState,
+        ComponentMountResult, Error, ErrorKind, EventMatcher, HttpSendParams, HttpSendResult,
+        Lifecycle, Node, Outcome, ProbeClockConfig, SnapshotInfo, SnapshotRestoreParams,
+        SnapshotSaveParams, SnapshotState,
     },
     timeline::{
         ClockBody, ClockMode, ComponentMountedBody, ComponentMountedEvent, LifecycleBody,
@@ -55,6 +59,7 @@ use crate::{
     components::Built,
     front::Front,
     gate::{self, SessionGate},
+    native::{NativeApp, NativeApps},
     shared::Shared,
     slice::{self, Prepared},
     trace::Traces,
@@ -109,6 +114,22 @@ __spulClock.installClock(send, {config});
 /// How long a page may take to load and settle before `app.open` fails.
 const LOAD_CEILING: Duration = Duration::from_secs(30);
 
+/// How long a native app may take to start: its phone may have to first.
+const START_CEILING: Duration = Duration::from_secs(300);
+
+/// How long a native app may take to close before its session ends without.
+const CLOSE_CEILING: Duration = Duration::from_secs(10);
+
+/// `work` on a native app, or a tool error once it has taken `ceiling`.
+async fn within<T>(
+    ceiling: Duration,
+    what: &str,
+    work: impl Future<Output = ToolResult<T>>,
+) -> ToolResult<T> {
+    let late = |_| ToolError::Internal(format!("{what} took more than {ceiling:?}"));
+    tokio::time::timeout(ceiling, work).await.map_err(late)?
+}
+
 /// How long a frame may take before the call goes on without it.
 const FRAME_CEILING: Duration = Duration::from_secs(5);
 
@@ -134,6 +155,17 @@ struct Tracked {
 }
 
 impl Tracked {
+    fn new(run: impl TimelineWriter + 'static, seed: u32) -> Self {
+        Tracked {
+            inner: Arc::new(run),
+            last_action: Mutex::new(None),
+            annotator: std::sync::OnceLock::new(),
+            undecided: Mutex::default(),
+            quiet: std::sync::atomic::AtomicBool::new(false),
+            traces: Mutex::new((Traces::new(seed), 0)),
+        }
+    }
+
     /// Writes the events that waited for a decision the gate has made since.
     fn decided(&self) {
         let waited = std::mem::take(&mut *self.undecided.lock().expect("undecided lock"));
@@ -209,23 +241,89 @@ impl TimelineWriter for Tracked {
 /// The task that takes a frame, while there is one.
 type Framing = Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>;
 
-/// One live session.
-struct Live {
+/// A session's page.
+struct Page {
     /// The session's tab, in a user context of its own: cookies, storage
     /// and device settings no other session shares.
     tab: Arc<Tab>,
     tree: WebTree,
-    writer: Arc<Tracked>,
     recorder: Recorder,
+    /// The idle preload's id: a restore takes it out while the restore's
+    /// own pages load, so their loads cannot settle the app's.
+    idle_preload: tokio::sync::Mutex<String>,
+    /// How many sessions the tab's browser has served, this one included.
+    served: usize,
+}
+
+/// Where a session's app runs.
+enum Place {
+    Page(Page),
+    Native(Arc<dyn NativeApp>),
+}
+
+/// A picture of the app that is being taken.
+type Picture = Pin<Box<dyn Future<Output = ToolResult<Vec<u8>>> + Send>>;
+
+impl Place {
+    fn app(&self) -> &dyn App {
+        match self {
+            Place::Page(page) => page.tab.as_ref(),
+            Place::Native(native) => native.app(),
+        }
+    }
+
+    fn tree(&self) -> &dyn TreeSource {
+        match self {
+            Place::Page(page) => &page.tree,
+            Place::Native(native) => native.tree(),
+        }
+    }
+
+    async fn open(&self, url: &str) -> ToolResult<()> {
+        match self {
+            Place::Page(page) => page.tab.navigate(url).await,
+            Place::Native(native) => {
+                within(LOAD_CEILING, "opening the native app", native.open(url)).await
+            }
+        }
+    }
+
+    /// The app as it looks now, as a PNG. Holds the app until it is taken.
+    fn picture(&self) -> Picture {
+        match self {
+            Place::Page(page) => {
+                let tab = page.tab.clone();
+                Box::pin(async move { tab.capture_frame().await })
+            }
+            Place::Native(native) => {
+                let native = native.clone();
+                Box::pin(async move { native.capture_frame().await })
+            }
+        }
+    }
+
+    /// Ends what may still add to the run: the recorder of a page, whose tab
+    /// is closed once the run is finished, or the native app itself.
+    async fn stop(&self) -> ToolResult<()> {
+        match self {
+            Place::Page(page) => page.recorder.stop().await,
+            Place::Native(native) => {
+                within(CLOSE_CEILING, "closing the native app", native.close()).await
+            }
+        }
+    }
+}
+
+/// One live session.
+struct Live {
+    place: Place,
+    writer: Arc<Tracked>,
     verdict: Verdict,
     /// When the session started, for a real clock's `t`.
     started: Instant,
     /// Whether `app.open` has been called: a snapshot is restored only
     /// before it.
     opened: std::sync::atomic::AtomicBool,
-    /// The idle preload's id: a restore takes it out while the restore's
-    /// own pages load, so their loads cannot settle the app's.
-    idle_preload: tokio::sync::Mutex<String>,
     /// The session's virtual clock; `None` when time is real.
     clock: Option<LiveClock>,
     /// The session's gated network; `None` without a `[world]`.
@@ -248,8 +346,6 @@ struct Live {
     /// Held by each call on the session, so the engine's own work on it
     /// waits for the call in flight.
     turn: Arc<tokio::sync::Mutex<()>>,
-    /// How many sessions the tab's browser has served, this one included.
-    served: usize,
 }
 
 /// See [`Live::framed`].
@@ -261,14 +357,14 @@ async fn framed(framing: &Framing) {
     *framing = None;
 }
 
-/// Records a PNG frame of the page in `tab`.
+/// Records `picture` as a PNG frame.
 async fn take_frame(
-    tab: &Tab,
+    picture: Picture,
     writer: &dyn TimelineWriter,
     cause: Option<&str>,
 ) -> ToolResult<u64> {
     // A dialog can stall a screenshot; never let one hold up a call.
-    let png = tokio::time::timeout(FRAME_CEILING, tab.capture_frame())
+    let png = tokio::time::timeout(FRAME_CEILING, picture)
         .await
         .map_err(|_| ToolError::Internal("the screenshot did not finish".into()))??;
     let blob = writer.put_blob(&png)?;
@@ -337,10 +433,46 @@ impl NewDocuments for Preload<'_> {
 }
 
 impl Live {
+    /// A session that has opened nothing yet, on real time and with nothing
+    /// between its app and the network.
+    fn new(place: Place, writer: Arc<Tracked>) -> Self {
+        Live {
+            place,
+            writer,
+            verdict: Verdict::default(),
+            started: Instant::now(),
+            opened: std::sync::atomic::AtomicBool::new(false),
+            clock: None,
+            gate: tokio::sync::Mutex::new(None),
+            slice: Mutex::new(None),
+            told: verdict::Told::default(),
+            app_url: Mutex::new(None),
+            mounted: tokio::sync::Mutex::new(None),
+            open_world: false,
+            framing: Framing::default(),
+            turn: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    /// The session's page, for `what` only a browser has. A native app's
+    /// session has none, and its run says it was asked.
+    fn page(&self, what: &'static str) -> EngineResult<&Page> {
+        match &self.place {
+            Place::Page(page) => Ok(page),
+            Place::Native(_) => {
+                let result = Err(ToolError::NotImplemented(what).into());
+                self.note(&result, |_: &&Page| Outcome::Pass);
+                result
+            }
+        }
+    }
+
     /// Ends the call that events come from now: every event the browser has
     /// sent already is written as its first.
     async fn end_trace(&self) {
-        self.recorder.set_cause(None).await;
+        if let Place::Page(page) = &self.place {
+            page.recorder.set_cause(None).await;
+        }
         self.writer.trace(Traces::done);
     }
 
@@ -350,15 +482,29 @@ impl Live {
 
     /// The page as calls drive it, in front of its slice, if any.
     async fn front(&self) -> Option<Front<'_>> {
+        let Place::Page(page) = &self.place else {
+            return None;
+        };
         let slice = self.slice()?;
         let holder = self.gate.lock().await.as_ref().map(SessionGate::holder)?;
-        Some(Front::new(self.tab.as_ref(), slice, holder, &self.recorder))
+        Some(Front::new(page.tab.as_ref(), slice, holder, &page.recorder))
+    }
+
+    /// The app as settling and the clock take it: `front`, if there is one.
+    fn app<'a>(&'a self, front: &'a Option<Front<'_>>) -> &'a dyn App {
+        match front {
+            Some(front) => front,
+            None => self.place.app(),
+        }
     }
 
     /// Where the session's clock starts new documents, if it is virtual.
     fn preload(&self) -> Option<Preload<'_>> {
-        self.clock.as_ref().map(|clock| Preload {
-            tab: &self.tab,
+        let (Some(clock), Place::Page(page)) = (&self.clock, &self.place) else {
+            return None;
+        };
+        Some(Preload {
+            tab: &page.tab,
             id: &clock.preload,
         })
     }
@@ -380,7 +526,7 @@ impl Live {
     /// started may go on after its answer. `cause` led to it.
     async fn settle(&self, from: SettleFrom, cause: Option<&str>) -> EngineResult<Settled> {
         let front = self.front().await;
-        let page = app_of(&front, &self.tab);
+        let page = self.app(&front);
         let preload = self.preload();
         let writer = self.writer.as_ref();
         let settled = match self.soon(&front, &preload) {
@@ -404,7 +550,7 @@ impl Live {
         ) else {
             return Ok(());
         };
-        let page = app_of(&front, &self.tab);
+        let page = self.app(&front);
         let settled = soon.settle_page(page, self.writer.as_ref(), LOAD_CEILING);
         settled.await.map_err(|e| explain(&front, e))?;
         self.settle_slice().await
@@ -421,7 +567,7 @@ impl Live {
     /// Returns their sequence numbers.
     async fn evidence(&self, cause: Option<&str>) -> ToolResult<[u64; 2]> {
         let frame = self.frame(cause).await?;
-        let (version, root) = self.tree.snapshot().await?;
+        let (version, root) = self.place.tree().snapshot().await?;
         // A blob, not an inline body: history matching reads inline bodies,
         // and the page's nodes being on screen at a failure did not happen
         // again. Tree replay reads the blob like any snapshot.
@@ -438,7 +584,7 @@ impl Live {
 
     /// Records a PNG frame of the page.
     async fn frame(&self, cause: Option<&str>) -> ToolResult<u64> {
-        take_frame(&self.tab, self.writer.as_ref(), cause).await
+        take_frame(self.place.picture(), self.writer.as_ref(), cause).await
     }
 
     /// Records a PNG frame of the page once the call has replied. Chrome
@@ -447,9 +593,9 @@ impl Live {
     /// its end, and whoever reads its run all do ([`Live::framed`]).
     /// Best effort: the call's own result stands either way.
     async fn frame_later(&self, cause: Option<String>) {
-        let (tab, writer) = (self.tab.clone(), self.writer.clone());
+        let (picture, writer) = (self.place.picture(), self.writer.clone());
         let mut taking = Box::pin(async move {
-            let _ = take_frame(&tab, writer.as_ref(), cause.as_deref()).await;
+            let _ = take_frame(picture, writer.as_ref(), cause.as_deref()).await;
         });
         // Asked for before the call replies: the frame is of the page as the
         // call left it, and its round trip is this call's, not the next one's.
@@ -490,14 +636,6 @@ fn page_of<'a>(front: &'a Option<Front<'_>>, tab: &'a Tab) -> &'a dyn BrowserSes
     }
 }
 
-/// The same page, as settling and the clock take it.
-fn app_of<'a>(front: &'a Option<Front<'_>>, tab: &'a Tab) -> &'a dyn App {
-    match front {
-        Some(front) => front,
-        None => tab,
-    }
-}
-
 /// `error`, with what the services behind the page were at when it did not
 /// settle.
 fn explain(front: &Option<Front<'_>>, error: Error) -> Error {
@@ -510,6 +648,8 @@ fn explain(front: &Option<Front<'_>>, error: Error) -> Error {
 /// The sessions an engine has open.
 pub(crate) struct Browsers {
     options: Option<LaunchOptions>,
+    /// What gives each session its app, in place of a browser.
+    native: Option<Arc<dyn NativeApps>>,
     /// The repository root: `spul.toml`'s `[world]`, which each session's
     /// test runs in, fixture files and tapes are found from it.
     root: std::path::PathBuf,
@@ -695,6 +835,7 @@ impl Browsers {
     ) -> Self {
         Browsers {
             options,
+            native: None,
             root,
             led,
             shared,
@@ -798,6 +939,17 @@ impl Browsers {
         Browsers { options, ..self }
     }
 
+    pub(crate) fn native_apps(&self) -> Option<Arc<dyn NativeApps>> {
+        self.native.clone()
+    }
+
+    pub(crate) fn with_native_apps(self, apps: Arc<dyn NativeApps>) -> Self {
+        Browsers {
+            native: Some(apps),
+            ..self
+        }
+    }
+
     /// The session's browser, held for the call: the daemon already makes
     /// a session's calls take turns, and this makes the engine's own work
     /// on a session (a remount after a build) wait its turn too.
@@ -805,7 +957,7 @@ impl Browsers {
         let live = self.live_of(&session.id).ok_or_else(|| {
             Error::new(
                 ErrorKind::ToolError,
-                format!("the engine has no browser for session {}", session.id),
+                format!("the engine has no app for session {}", session.id),
             )
         })?;
         Ok(Held::take(live).await)
@@ -895,6 +1047,15 @@ impl Browsers {
             recording,
             open,
         } = world::admit(session, world, tapes)?;
+        if let Some(apps) = &self.native {
+            if world.is_some() {
+                let what = "a [world] for a native app";
+                return Err(ToolError::NotImplemented(what).into());
+            }
+            return self
+                .start_native(apps.as_ref(), store, session, run, commit)
+                .await;
+        }
         let options = self.options.as_ref().ok_or_else(|| {
             ToolError::Internal(
                 "no browser: set SPUL_CHROMEDRIVER to a chromedriver matching your Chrome \
@@ -926,12 +1087,7 @@ impl Browsers {
         };
         // Chrome first: a session that cannot start leaves no run behind,
         // since its caller never learns the run's id.
-        if self.stopping.load(Ordering::SeqCst) {
-            return Err(Error::new(
-                ErrorKind::ToolError,
-                "the engine is shutting down: it starts no more sessions",
-            ));
-        }
+        self.starting()?;
         let (Blank { tab, tree, idle }, served) = self.tab(options).await?;
         let browser = tab.browser().clone();
         if let Some(device) = world.as_ref().and_then(|w| w.device.as_ref()) {
@@ -964,14 +1120,7 @@ impl Browsers {
         let seed = world.as_ref().and_then(|w| w.seed).unwrap_or(0);
         let started_at = run.started_at.clone();
         let started = Instant::now();
-        let writer = Arc::new(Tracked {
-            inner: Arc::new(store.create_run(&session.run, run)?),
-            last_action: Mutex::new(None),
-            annotator: std::sync::OnceLock::new(),
-            undecided: Mutex::default(),
-            quiet: std::sync::atomic::AtomicBool::new(false),
-            traces: Mutex::new((Traces::new(seed), 0)),
-        });
+        let writer = Arc::new(Tracked::new(store.create_run(&session.run, run)?, seed));
         let recorder = Recorder::start(browser.bidi().events(), writer.clone());
         let running = Mutex::new(None);
         let probes = async {
@@ -1100,26 +1249,62 @@ impl Browsers {
             }
         };
         drop(browser);
-        let live = Arc::new(Live {
+        let page = Page {
             tab,
             tree,
-            writer,
             recorder,
-            verdict: Verdict::default(),
-            opened: std::sync::atomic::AtomicBool::new(false),
             idle_preload: tokio::sync::Mutex::new(idle),
+            served,
+        };
+        let live = Live {
             started,
             clock,
             gate: tokio::sync::Mutex::new(gate),
             slice: running,
-            told: verdict::Told::default(),
-            app_url: Mutex::new(None),
-            mounted: tokio::sync::Mutex::new(None),
             open_world,
-            framing: Framing::default(),
-            turn: Arc::new(tokio::sync::Mutex::new(())),
-            served,
-        });
+            ..Live::new(Place::Page(page), writer)
+        };
+        self.started(session, live).await
+    }
+
+    /// Starts the session's native app, then its run: an app that does not
+    /// start leaves none behind.
+    async fn start_native(
+        &self,
+        apps: &dyn NativeApps,
+        store: &Store,
+        session: &Session,
+        mut run: RunOptions,
+        commit: tokio::task::JoinHandle<Option<String>>,
+    ) -> EngineResult<()> {
+        self.starting()?;
+        let app = within(START_CEILING, "starting the native app", apps.start()).await?;
+        let place = Place::Native(app);
+        run.commit = commit.await.ok().flatten();
+        let writer = match store.create_run(&session.run, run) {
+            Ok(run) => Arc::new(Tracked::new(run, 0)),
+            Err(e) => {
+                let _ = place.stop().await;
+                return Err(e.into());
+            }
+        };
+        self.started(session, Live::new(place, writer)).await
+    }
+
+    /// Refuses a session once the engine is shutting down.
+    fn starting(&self) -> EngineResult<()> {
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err(Error::new(
+                ErrorKind::ToolError,
+                "the engine is shutting down: it starts no more sessions",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Takes in a session that has started.
+    async fn started(&self, session: &Session, live: Live) -> EngineResult<()> {
+        let live = Arc::new(live);
         let late = {
             let mut all = self.live.lock().expect("session map lock");
             // Looked at again under the lock shutdown takes its sessions
@@ -1210,7 +1395,7 @@ impl Browsers {
                 }
             }
         }
-        let stopped = live.recorder.stop().await;
+        let stopped = live.place.stop().await;
         if stopped.is_err() {
             live.verdict.tool_error();
         }
@@ -1223,7 +1408,10 @@ impl Browsers {
         // session. Otherwise the user context is removed, and the browser
         // stopped, when the last handle drops.
         if let Ok(Live {
-            tab, tree, served, ..
+            place: Place::Page(Page {
+                tab, tree, served, ..
+            }),
+            ..
         }) = Arc::try_unwrap(live)
         {
             drop(tree);
@@ -1271,9 +1459,16 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
-            live.tab.navigate(&params.url).await?;
-            live.settle(SettleFrom::Load, None).await?;
-            let (version, root) = live.tree.snapshot().await?;
+            live.place.open(&params.url).await?;
+            let settled = live.settle(SettleFrom::Load, None).await?;
+            // A page's own are on the run already: its recorder hears them.
+            if let Place::Native(_) = live.place {
+                for (level, text) in settled.logs {
+                    let log = json!({"level": level, "text": text});
+                    live.writer.append(Stream::Log, None, log)?;
+                }
+            }
+            let (version, root) = live.place.tree().snapshot().await?;
             live.writer.append(
                 Stream::Tree,
                 None,
@@ -1300,13 +1495,20 @@ impl Browsers {
             // for the rest of the session while the action runs.
             let holder = live.gate.lock().await.as_ref().map(SessionGate::holder);
             let front = live.front().await;
-            let held = gate::HeldInput {
-                browser: page_of(&front, &live.tab),
-                gate: holder.as_ref().map(|h| h as &dyn gate::Holds),
+            let held;
+            let app: &dyn App = match &live.place {
+                Place::Page(page) => {
+                    held = gate::HeldInput {
+                        browser: page_of(&front, &page.tab),
+                        gate: holder.as_ref().map(|h| h as &dyn gate::Holds),
+                    };
+                    &held
+                }
+                Place::Native(native) => native.app(),
             };
             let preload = live.preload();
             let soon = live.soon(&front, &preload);
-            let done = Actor::new(&held, &live.tree, live.writer.as_ref())
+            let done = Actor::new(app, live.place.tree(), live.writer.as_ref())
                 .on_clock(soon.as_ref())
                 .perform(&params)
                 .await;
@@ -1342,6 +1544,7 @@ impl Browsers {
         params: AppLifecycleParams,
     ) -> EngineResult<AppLifecycleResult> {
         let live = self.get(session).await?;
+        live.page("app.lifecycle for a native app")?;
         let (step, name) = match params.event {
             Lifecycle::Back => (HistoryStep::Back, "back"),
             Lifecycle::Forward => (HistoryStep::Forward, "forward"),
@@ -1379,7 +1582,7 @@ impl Browsers {
 
     pub(crate) async fn tree(&self, session: &Session) -> EngineResult<(u64, Node)> {
         let live = self.get(session).await?;
-        let result = live.tree.snapshot().await.map_err(Error::from);
+        let result = live.place.tree().snapshot().await.map_err(Error::from);
         live.note(&result, |_| Outcome::Pass);
         result
     }
@@ -1405,7 +1608,15 @@ impl Browsers {
     ) -> EngineResult<AssertResult> {
         let live = self.get(session).await?;
         let mut matchers = std::iter::once(&params.subject).chain(&params.other);
-        let result = if let Some(slice) = live.slice() {
+        let native = matches!(live.place, Place::Native(_));
+        let unheard =
+            |m: &EventMatcher| !matches!(m.stream, Stream::Action | Stream::Tree | Stream::Frame);
+        let result = if native && matchers.clone().any(unheard) {
+            // The run has none of its requests, and only the logs it sent
+            // while Spul waited for it: a `never` would pass whatever it did.
+            let what = "checks on a stream other than action, tree and frame for a native app";
+            Err(ToolError::NotImplemented(what).into())
+        } else if let Some(slice) = live.slice() {
             slice
                 .records(&params)
                 .and_then(|()| spul_act::assert_history(store, &session.run, &params))
@@ -1432,6 +1643,7 @@ impl Browsers {
         params: HttpSendParams,
     ) -> EngineResult<HttpSendResult> {
         let live = self.get(session).await?;
+        live.page("http.send for a native app")?;
         let slice = live.slice().ok_or_else(|| {
             Error::new(
                 ErrorKind::InvalidParams,
@@ -1466,12 +1678,12 @@ impl Browsers {
         params: SnapshotSaveParams,
     ) -> EngineResult<SnapshotInfo> {
         let live = self.get(session).await?;
+        let tab = &live.page("snapshot.save for a native app")?.tab;
         if live.slice().is_some() {
             return Err(slice::SNAPSHOTS.into());
         }
         let result = async {
-            let state =
-                spul_world::snapshot::capture(live.tab.bidi(), live.tab.user_context()).await?;
+            let state = spul_world::snapshot::capture(tab.bidi(), tab.user_context()).await?;
             let bytes = serde_json::to_vec(&state).map_err(|e| {
                 ToolError::Internal(format!("cannot write snapshot {}: {e}", params.name))
             })?;
@@ -1501,6 +1713,7 @@ impl Browsers {
         params: SnapshotRestoreParams,
     ) -> EngineResult<SnapshotInfo> {
         let live = self.get(session).await?;
+        let page = live.page("snapshot.restore for a native app")?;
         if live.slice().is_some() {
             return Err(slice::SNAPSHOTS.into());
         }
@@ -1526,18 +1739,18 @@ impl Browsers {
                 ToolError::Internal(format!("snapshot {} is not a snapshot state: {e}", info.id))
             })?;
             live.writer.quiet.store(true, Ordering::SeqCst);
-            let restored = without_probes(&live, async {
+            let restored = without_probes(&live, page, async {
                 spul_world::snapshot::restore(
-                    live.tab.bidi(),
-                    live.tab.user_context(),
-                    live.tab.context(),
+                    page.tab.bidi(),
+                    page.tab.user_context(),
+                    page.tab.context(),
                     &state,
                 )
                 .await
             })
             .await;
             let restored = match restored {
-                Ok(()) => live.tab.app_comes_next().await,
+                Ok(()) => page.tab.app_comes_next().await,
                 failed => failed,
             };
             // Every event the restore caused is in before the run hears
@@ -1546,9 +1759,9 @@ impl Browsers {
             let body = serde_json::to_value(&body)
                 .map_err(|e| ToolError::Internal(format!("cannot write a restore record: {e}")));
             let recorded = match (restored, body) {
-                (Ok(()), Ok(body)) => live.recorder.action(body).await.map(drop),
+                (Ok(()), Ok(body)) => page.recorder.action(body).await.map(drop),
                 (Err(e), _) | (_, Err(e)) => {
-                    live.recorder.set_cause(None).await;
+                    page.recorder.set_cause(None).await;
                     Err(e)
                 }
             };
@@ -1576,6 +1789,7 @@ impl Browsers {
         params: ClockAdvanceParams,
     ) -> EngineResult<ClockAdvanceResult> {
         let live = self.get(session).await?;
+        let tab = &live.page("clock.advance for a native app")?.tab;
         let Some(clock) = &live.clock else {
             return Err(real_clock());
         };
@@ -1586,7 +1800,7 @@ impl Browsers {
         let result = clock
             .clock
             .advance_beside(
-                app_of(&front, &live.tab),
+                live.app(&front),
                 live.writer.as_ref(),
                 &params,
                 LOAD_CEILING,
@@ -1597,7 +1811,7 @@ impl Browsers {
         drop(front);
         live.end_trace().await;
         let replaced = replace_preload(
-            live.tab.as_ref(),
+            tab.as_ref(),
             &mut preload,
             &clock_preload_script(&clock.clock.probe_config()),
         )
@@ -1627,7 +1841,7 @@ impl Browsers {
         let result = match &live.clock {
             Some(clock) => {
                 let beside = front.as_ref().map(|f| f as &dyn Beside);
-                clock.clock.now_beside(live.tab.as_ref(), beside).await
+                clock.clock.now_beside(live.place.app(), beside).await
             }
             None => Ok(ClockState {
                 mode: ClockMode::Real,
@@ -1686,6 +1900,7 @@ impl Browsers {
     /// gate its network, since the world serves the harness page.
     pub(crate) async fn mountable(&self, session: &Session) -> EngineResult<()> {
         let live = self.get(session).await?;
+        live.page("component.mount for a native app")?;
         let why = if live.open_world {
             "the session's world is open (network = \"open\"), so nothing serves the harness page: \
              component.mount needs the [world] to gate the network"
@@ -1748,6 +1963,7 @@ async fn mount(
     props: serde_json::Map<String, Value>,
     built: &Built,
 ) -> EngineResult<ComponentMountResult> {
+    let tab = &live.page("component.mount for a native app")?.tab;
     let origin = live
         .app_url
         .lock()
@@ -1790,21 +2006,20 @@ async fn mount(
             .is_some_and(|m| m.component == here.component && m.hash == here.hash);
         if !same_page {
             *mounted = None;
-            live.tab.navigate(&url).await?;
+            tab.navigate(&url).await?;
             live.settle(SettleFrom::Load, Some(&cause)).await?;
         }
         // The page holds it whether or not the harness takes the props,
         // so a later mount remounts in place.
         *mounted = Some(here);
-        let reply = live
-            .tab
+        let reply = tab
             .bidi()
             .command(
                 "script.callFunction",
                 json!({
                     "functionDeclaration": MOUNT,
                     "arguments": [{"type": "string", "value": Value::Object(props.clone()).to_string()}],
-                    "target": {"context": live.tab.context()},
+                    "target": {"context": tab.context()},
                     "awaitPromise": true,
                 }),
             )
@@ -1829,7 +2044,7 @@ async fn mount(
             return Err(Error::new(ErrorKind::NotActionable, text));
         }
         live.settle(SettleFrom::Input { inputs: 1 }, Some(&cause)).await?;
-        let (version, root) = live.tree.snapshot().await?;
+        let (version, root) = live.place.tree().snapshot().await?;
         live.writer.append(
             Stream::Tree,
             Some(&cause),
@@ -1868,6 +2083,7 @@ async fn go(
     step: HistoryStep,
     name: &str,
 ) -> EngineResult<AppLifecycleResult> {
+    let tab = &live.page("app.lifecycle for a native app")?.tab;
     let body = LifecycleBody {
         source: SpulSource::Spul,
         event: LifecycleEvent::Lifecycle,
@@ -1888,13 +2104,13 @@ async fn go(
     if !live.opened.load(Ordering::SeqCst) {
         return Err(nowhere());
     }
-    let traversed = live.tab.traverse_history(step).await?;
+    let traversed = tab.traverse_history(step).await?;
     if traversed == Traversed::NoStep {
         return Err(nowhere());
     }
     let mut settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
     if traversed == Traversed::BeforeTheApp {
-        live.tab.traverse_history(HistoryStep::Forward).await?;
+        tab.traverse_history(HistoryStep::Forward).await?;
         settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
     }
     if settled.navigated {
@@ -1906,7 +2122,7 @@ async fn go(
         let log = json!({"level": level, "text": text});
         live.writer.append(Stream::Log, Some(&cause), log)?;
     }
-    let (version, root) = live.tree.snapshot().await?;
+    let (version, root) = live.place.tree().snapshot().await?;
     live.writer.append(
         Stream::Tree,
         Some(&cause),
@@ -1951,10 +2167,11 @@ fn origin_of(url: &str) -> Option<String> {
 /// probe stays: it only reports versions, which settling ignores.
 async fn without_probes<T>(
     live: &Live,
+    page: &Page,
     work: impl std::future::Future<Output = ToolResult<T>>,
 ) -> ToolResult<T> {
-    let tab = live.tab.as_ref();
-    let mut idle = live.idle_preload.lock().await;
+    let tab = page.tab.as_ref();
+    let mut idle = page.idle_preload.lock().await;
     let mut clock = match &live.clock {
         Some(c) => Some((c, c.preload.lock().await)),
         None => None,
@@ -2086,5 +2303,5 @@ async fn with_evidence(
 }
 
 fn actor(live: &Live) -> Actor<'_> {
-    Actor::new(live.tab.as_ref(), &live.tree, live.writer.as_ref())
+    Actor::new(live.place.app(), live.place.tree(), live.writer.as_ref())
 }
