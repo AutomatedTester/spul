@@ -27,17 +27,35 @@
       "type": "string",
       "pattern": "^(?!/)(?![A-Za-z]:)[^\\\\]+$"
     },
+    "HarnessName": {
+      "description": "A harness Spul has, for a component of that framework.",
+      "enum": ["react", "vue", "svelte", "angular"]
+    },
+    "HarnessModule": {
+      "description": "A harness module of the project's: a path with a / or an extension, so that it cannot be taken for a harness's name.",
+      "type": "string",
+      "pattern": "^(?!/)(?![A-Za-z]:)[^\\\\]*[./][^\\\\]*$"
+    },
+    "Bundler": {
+      "description": "What compiles the harness page: vite (the project's own Vite, with its configuration, plugins and aliases), angular (the Angular CLI's own builder) or esbuild (the repository's). Without it, Spul takes angular when the component's package has an angular.json, else vite when it has Vite, else esbuild.",
+      "enum": ["vite", "angular", "esbuild"]
+    },
     "Component": {
-      "description": "One component. module is the file that exports it and export the export's name (default when absent). harness is a module whose mount(root, component, props) puts the component into the root element, and whose optional unmount(root) takes it out; it is how a framework's components are mounted, written once per project. css lists stylesheets the harness page loads before mounting. tests lists the test files that mount this component. The build graph has a node for the component, whose hash covers the module, the harness, the css, the tests and everything they import; its tests run, and rerun, as that node, so an unchanged component skips them.",
+      "description": "One component. module is the file that exports it and export the export's name (default when absent). harness is how the component is mounted: the name of a harness Spul has (react, vue, svelte, angular), or a module of the project's whose mount(root, component, props) puts the component into the root element, and whose optional unmount(root) takes it out. wrapper, for a harness Spul has, is a module whose default export gives the component what the app around it would, such as its providers. bundler compiles the harness page (Bundler), with config as its configuration file. css lists stylesheets the harness page loads before mounting. tests lists the test files that mount this component. The build graph has a node for the component, whose hash covers the module, the harness, the css, the tests and everything they import; its tests run, and rerun, as that node, so an unchanged component skips them.",
       "type": "object",
       "required": ["module", "harness"],
       "properties": {
         "module": { "$ref": "#/$defs/Path" },
         "export": { "type": "string", "pattern": "^[A-Za-z_$][A-Za-z0-9_$]*$" },
-        "harness": { "$ref": "#/$defs/Path" },
+        "harness": { "anyOf": [{ "$ref": "#/$defs/HarnessName" }, { "$ref": "#/$defs/HarnessModule" }] },
+        "wrapper": { "$ref": "#/$defs/Path" },
+        "bundler": { "$ref": "#/$defs/Bundler" },
+        "config": { "description": "The bundler's configuration file. Defaults to the one the bundler finds for the component's package.", "$ref": "#/$defs/Path" },
         "css": { "type": "array", "items": { "$ref": "#/$defs/Path" } },
         "tests": { "type": "array", "items": { "$ref": "#/$defs/Path" }, "uniqueItems": true }
       },
+      "if": { "required": ["wrapper"] },
+      "then": { "properties": { "harness": { "$ref": "#/$defs/HarnessName" } } },
       "additionalProperties": false
     }
   }

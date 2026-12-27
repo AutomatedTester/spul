@@ -1,8 +1,9 @@
 //! The environment Spul gives each service it starts (`spec/services.md`,
 //! "What Spul sets in a service"): the service's own `env`, then `PORT`,
-//! `DATABASE_URL`, a `SPUL_SERVICE_<NAME>_URL` for each other service,
+//! `DATABASE_URL` and the other variables of its database, a `SPUL_SERVICE_<NAME>_URL` for each other service,
 //! and, for a service with a probe, the probe's variables and the
 //! `NODE_OPTIONS`, `PYTHONPATH`, or `RUBYLIB` and `RUBYOPT` that load it.
+//! Its workers get the same, less `PORT`, each with a token of its own.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 use spul_protocol::services::Runtime;
 use spul_protocol::tool::{ToolError, ToolResult};
 
-use crate::plan::Planned;
+use crate::plan::{Member, Planned};
 use crate::token::TokenKey;
 
 /// A name as it appears in an environment variable: upper-cased, with `-`
@@ -31,7 +32,7 @@ pub fn env_name(name: &str) -> String {
 #[derive(Debug, Clone)]
 pub struct Probes {
     pub load: ProbeLoad,
-    /// Signs each service's token.
+    /// Signs the token of each service and worker.
     pub key: TokenKey,
     /// The session the tokens are for.
     pub session: String,
@@ -58,8 +59,12 @@ pub const INHERITED: [&str; 4] = ["NODE_OPTIONS", "PYTHONPATH", "RUBYLIB", "RUBY
 pub struct Environment {
     /// For each service, the URL that reaches it through the world.
     pub service_urls: BTreeMap<String, String>,
-    /// For each database, its URL.
-    pub database_urls: BTreeMap<String, String>,
+    /// For each database, the variables that carry its URL and those of the
+    /// databases beside it.
+    pub databases: BTreeMap<String, BTreeMap<String, String>>,
+    /// The variables that send the service's requests to other hosts
+    /// through the world.
+    pub outside: BTreeMap<String, String>,
     /// How probes load; `None` loads none.
     pub probe: Option<Probes>,
     /// The values Spul's own process has for [`INHERITED`], which a
@@ -88,26 +93,43 @@ impl Environment {
     /// environment (less what [`crate::run::start`] removes from it). A
     /// database with no URL here is a tool error.
     pub fn for_service(&self, planned: &Planned) -> ToolResult<BTreeMap<String, String>> {
+        let mut vars = self.shared(planned, &Member::start(&planned.name))?;
+        vars.insert("PORT".into(), planned.service.port.to_string());
+        Ok(vars)
+    }
+
+    /// The variables to set in `planned`'s worker of this place, which
+    /// listens on nothing.
+    pub fn for_worker(
+        &self,
+        planned: &Planned,
+        worker: usize,
+    ) -> ToolResult<BTreeMap<String, String>> {
+        self.shared(planned, &Member::worker(&planned.name, worker))
+    }
+
+    /// What everything `planned` runs is given, with `member`'s token.
+    fn shared(&self, planned: &Planned, member: &Member) -> ToolResult<BTreeMap<String, String>> {
         let service = &planned.service;
         let mut vars: BTreeMap<String, String> = service.env.clone().unwrap_or_default();
-        vars.insert("PORT".into(), service.port.to_string());
-        if let Some(db) = &service.database {
-            let url = self.database_urls.get(db).ok_or_else(|| {
+        for db in service.databases() {
+            let urls = self.databases.get(db).ok_or_else(|| {
                 ToolError::Internal(format!(
                     "service {} needs database {db}, which has no URL",
                     planned.name
                 ))
             })?;
-            vars.insert("DATABASE_URL".into(), url.clone());
+            vars.extend(urls.clone());
         }
         for (name, url) in &self.service_urls {
             if name != &planned.name {
                 vars.insert(format!("SPUL_SERVICE_{}_URL", env_name(name)), url.clone());
             }
         }
+        vars.extend(self.outside.clone());
         if let (true, Some(Probes { load, key, session })) = (service.has_probe(), &self.probe) {
             vars.insert("SPUL_PROBE_URL".into(), load.url.clone());
-            vars.insert("SPUL_PROBE_TOKEN".into(), key.sign(session, &planned.name));
+            vars.insert("SPUL_PROBE_TOKEN".into(), key.sign(session, member));
             vars.insert("SPUL_SERVICE".into(), planned.name.clone());
             match service.runtime {
                 Runtime::Node => {

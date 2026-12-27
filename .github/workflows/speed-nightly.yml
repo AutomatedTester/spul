@@ -1,0 +1,136 @@
+# Measures trunk against every limit in budgets.toml each night, which finds
+# a drift of many small rises that each passed its pull request
+# (spec/performance.md). The results go to results.jsonl on the branch
+# performance-results, which nothing else writes to.
+name: Speed on trunk
+
+on:
+  schedule:
+    - cron: "23 2 * * *" # nightly, 02:23 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: speed-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  measure:
+    name: Measure (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: chrome, browser: chrome, budgets: "--on chrome" }
+          - { part: firefox, browser: firefox, budgets: "--on firefox" }
+          - { part: no-app, browser: chrome, budgets: "--no-app" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          browser: ${{ matrix.browser }}
+      # For the Ruby sample: the machine's own Ruby has no Bundler.
+      - if: matrix.part == 'no-app'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - name: Build spul-bench
+        run: cargo build --release -p spul-bench
+      - name: Measure
+        env:
+          BUDGETS: ${{ matrix.budgets }}
+          PART: ${{ matrix.part }}
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        # All of a night's results carry the time its run was made.
+        run: |
+          mkdir -p "$RUNNER_TEMP/speed"
+          if [ "$PART" = no-app ]; then
+            cp target/release/spul-bench "$RUNNER_TEMP/speed/"
+          fi
+          at=$(gh api "$RUN" --jq .created_at)
+          ./target/release/spul-bench measure $BUDGETS --at "$at" --out "$RUNNER_TEMP/speed/$PART.jsonl"
+      - name: Hand on the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: speed-${{ matrix.part }}
+          path: ${{ runner.temp }}/speed
+          retention-days: 7
+
+  judge:
+    name: Keep the results and judge them
+    needs: measure
+    # A number that could not be measured is for this job to say.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write # for performance-results
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: speed-*
+          path: ${{ runner.temp }}/speed
+          merge-multiple: true
+      - name: When this run was made
+        run: |
+          at=$(gh api "repos/$REPO/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
+          echo "AT=$at" >> "$GITHUB_ENV"
+      # The last pull request whose CI passed, of this repository's own: a
+      # fork's could say anything of its machine.
+      - name: Time the slowest job of a pull request's CI
+        run: |
+          chmod +x "$RUNNER_TEMP/speed/spul-bench"
+          run=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=pull_request&status=success&per_page=50" \
+            --jq '[.workflow_runs[] | select(.head_repository.full_name == .repository.full_name)][0].id // empty')
+          echo "CI run: ${run:-none}"
+          gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+          gh run download "$run" --repo "$REPO" --pattern '*logs*' --dir "$RUNNER_TEMP/ci"
+          "$RUNNER_TEMP/speed/spul-bench" ci-job --jobs "$RUNNER_TEMP/jobs.json" \
+            --artifacts "$RUNNER_TEMP/ci" --at "$AT" --out "$RUNNER_TEMP/speed/ci.jsonl"
+        # The next step reports the number as missing.
+        continue-on-error: true
+      - name: Add the results to performance-results
+        if: github.ref == 'refs/heads/trunk'
+        run: |
+          branch="$RUNNER_TEMP/branch"
+          if git fetch --depth 1 origin performance-results; then
+            git worktree add -B performance-results "$branch" FETCH_HEAD
+          else
+            git worktree add --orphan -b performance-results "$branch"
+          fi
+          cd "$branch"
+          # A job run again takes the place of what this run wrote before.
+          touch results.jsonl
+          { grep -vF "\"measured_at\":\"$AT\"" results.jsonl || true; } > "$RUNNER_TEMP/kept"
+          cat "$RUNNER_TEMP/kept" "$RUNNER_TEMP"/speed/*.jsonl > results.jsonl
+          git add results.jsonl
+          git diff --cached --quiet && exit 0
+          # Every commit in this repository is its owner's.
+          git -c user.name="$OWNER" -c user.email="$OWNER_ID+$OWNER@users.noreply.github.com" \
+            commit -m "Speed of $GITHUB_SHA"
+          git push origin performance-results
+        env:
+          OWNER: ${{ github.repository_owner }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+      - name: Judge them against the limits
+        if: always()
+        run: |
+          "$RUNNER_TEMP/speed/spul-bench" nightly "$RUNNER_TEMP"/speed/*.jsonl --report "$GITHUB_STEP_SUMMARY"

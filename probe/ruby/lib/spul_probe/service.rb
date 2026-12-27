@@ -7,6 +7,7 @@ require_relative "http"
 require_relative "jobs"
 require_relative "json"
 require_relative "outside"
+require_relative "pollers"
 require_relative "postgres"
 require_relative "seeded_random"
 require_relative "virtual_time"
@@ -80,6 +81,7 @@ module SpulProbe
         @forks = 0
         parent.connection.leave
         parent.clock&.after_fork
+        Pollers.after_fork
         SeededRandom.after_fork(nth) if parent.clock
         @current = nil
         probe = connect(ENV, clock: parent.clock, escaped: parent.escapes)
@@ -125,6 +127,7 @@ module SpulProbe
           SeededRandom.install(probe.seed, probe.service)
         end
         ActiveJob.install
+        Pollers.install if probe.clock
         Http.install
         Outside.install
         Postgres.install
@@ -244,7 +247,7 @@ module SpulProbe
       when "clock.advance"
         raise "the clock is real: there is nothing to advance" unless @clock
 
-        @clock.advance(command["to_ms"])
+        @clock.advance(command["to_ms"]).tap { Pollers.look }
       when "clock.now"
         @clock ? @clock.state : { now_ms: wall, fired: 0, pending: 0, next_due_ms: nil }
       else raise "the Ruby probe has no command #{command["type"]}"

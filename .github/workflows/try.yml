@@ -8,24 +8,45 @@ concurrency:
   group: try-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  try:
-    name: The Ruby probe on Windows
+  starts:
+    name: How long the fixture takes to start
     runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-ruby-probe
+      - shell: bash
+        run: ruby trial/start.rb alone
+      - shell: bash
+        run: |
+          for i in 1 2 3 4 5 6 7 8; do ruby -e 'loop {}' & done
+          ruby trial/start.rb "8 busy programs"
+          kill $(jobs -p) || true
+      - shell: bash
+        run: |
+          (cd probe/ruby && SPUL_POSTGRES_BIN="$PGBIN" bundle exec rake test > ../../rake.log 2>&1) &
+          ROUNDS=5 ruby trial/start.rb "beside its own tests"
+          wait; tail -5 rake.log
+  suite:
+    name: The conformance suite, alone and beside the Ruby tests
+    runs-on: windows-latest
+    timeout-minutes: 45
     env:
       SPUL_REQUIRE_POSTGRES: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-ruby-probe
-      - shell: bash
-        working-directory: probe/ruby
-        run: SPUL_POSTGRES_BIN="$PGBIN" bundle exec rake test
       - uses: ./.github/actions/setup-windows
-        if: always()
         with:
           browser: chrome
-      - if: always()
-        shell: bash
-        run: cargo test -p spul-engine --test ruby -- --nocapture
-      - if: always()
-        shell: bash
-        run: cargo run -p spul -- build py:spul-probe && npm run build -w probe/node && npm test -w probe/conformance
+      - shell: bash
+        run: cargo run -p spul -- build py:spul-probe && npm run build -w probe/node
+      - shell: bash
+        working-directory: probe/conformance
+        run: time node --test --test-timeout=900000 test/conformance.test.ts
+      - shell: bash
+        if: always()
+        run: |
+          (cd probe/ruby && SPUL_POSTGRES_BIN="$PGBIN" bundle exec rake test > ../../rake.log 2>&1) &
+          (cd probe/conformance && time node --test --test-timeout=900000 test/*.test.ts)
+          wait; tail -5 rake.log

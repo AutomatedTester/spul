@@ -1,0 +1,74 @@
+# Compares a commit with itself over and over, on many machines. Whatever
+# differs is noise, so this says what margin each time in budgets.toml can
+# bear, and that a pull request which changes nothing is not called slower.
+# Run it by hand when a budget is added, before its margin blocks.
+name: Speed budgets' noise
+
+on:
+  workflow_dispatch:
+    inputs:
+      times:
+        description: Comparisons on each of the five machines
+        default: "10"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  compare:
+    name: Itself (${{ matrix.part }}, machine ${{ matrix.machine }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # The rest of the runners are for pull requests.
+      max-parallel: 4
+      matrix:
+        machine: [1, 2, 3, 4, 5]
+        part: [chrome, firefox, no app]
+        include:
+          - { part: chrome, browser: chrome, budgets: "--on chrome" }
+          - { part: firefox, browser: firefox, budgets: "--on firefox" }
+          - { part: no app, browser: chrome, budgets: "--no-app" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          browser: ${{ matrix.browser }}
+      # For the Ruby sample: the machine's own Ruby has no Bundler.
+      - if: matrix.part == 'no app'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - id: commits
+        uses: ./.github/actions/speed-checkouts
+        with:
+          base: HEAD
+      # All of them run, and any that finds a slowdown or cannot measure
+      # fails the job.
+      - name: Compare
+        env:
+          OURS: ${{ steps.commits.outputs.ours }}
+          BASE: ${{ steps.commits.outputs.base }}
+          BUDGETS: ${{ matrix.budgets }}
+          TIMES: ${{ inputs.times || '10' }}
+        run: |
+          failed=0
+          for _ in $(seq "$TIMES"); do
+            ./target/release/spul-bench compare --repo "$OURS" --base "$BASE" $BUDGETS \
+              --report "$GITHUB_STEP_SUMMARY" --out comparisons.jsonl || failed=1
+          done
+          # Those that only report do not fail the comparison itself.
+          if grep -E '"answer":"(fail|tool_error)"' comparisons.jsonl; then failed=1; fi
+          exit $failed
+      - name: Keep every sample
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: comparisons-${{ matrix.part }}-${{ matrix.machine }}
+          path: comparisons.jsonl
+          retention-days: 30

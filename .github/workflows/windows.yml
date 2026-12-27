@@ -1,0 +1,89 @@
+# Spul builds and tests Spul on Windows, in much the parts ci.yml has on Linux:
+# how processes stop and how paths are spelled differ there, which any of
+# the tests may run into. ci.yml calls it with Chrome. Firefox takes three
+# times as long to start, so it runs each night.
+name: Spul on Windows
+
+on:
+  schedule:
+    - cron: "43 1 * * *" # nightly, 01:43 UTC
+  workflow_dispatch:
+    inputs:
+      browser:
+        description: Which browser
+        type: choice
+        options: [firefox, chrome]
+  workflow_call:
+    inputs:
+      browser:
+        description: chrome or firefox
+        type: string
+        default: firefox
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  BROWSER: ${{ inputs.browser || 'firefox' }}
+
+jobs:
+  windows:
+    name: ${{ matrix.part }}, ${{ inputs.browser || 'firefox' }}
+    runs-on: windows-latest
+    timeout-minutes: ${{ inputs.browser == 'chrome' && 20 || 45 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Everything but the parts below, and the static checks.
+          - { part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-" }
+          - { part: checkout, filter: "npm:@spul/checkout" }
+          # The scenarios play one at a time, so three machines share the
+          # files.
+          - { part: skills 1, filter: "npm:@spul/skill-scenarios", node: "--test-shard=1/3" }
+          - { part: skills 2, filter: "npm:@spul/skill-scenarios", node: "--test-shard=2/3" }
+          - { part: skills 3, filter: "npm:@spul/skill-scenarios", node: "--test-shard=3/3" }
+          - { part: Rust engine, filter: "cargo:spul-engine" }
+          - { part: Rust act and browser, filter: "cargo:spul-act,cargo:spul-browser" }
+          - { part: "Rust build, gaps and bench", filter: "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench" }
+          - { part: Rust rest, filter: "cargo:,!cargo:spul-engine,!cargo:spul-act,!cargo:spul-browser,!cargo:spul-build,!cargo:spul-gaps,!cargo:spul-bench" }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-windows
+        with:
+          browser: ${{ env.BROWSER }}
+          save-cache: ${{ matrix.part == 'spul ci' && inputs.browser == 'chrome' }}
+      - if: (matrix.part == 'spul ci' || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
+        uses: ./.github/actions/setup-ruby-probe
+      # The tests that build and mount an Angular component, in spul-build and
+      # spul-engine. It is a project of its own, too big for every job.
+      - if: startsWith(matrix.part, 'Rust') && matrix.part != 'Rust act and browser' && hashFiles('crates/spul-build/tests/samples/angular/package-lock.json') != ''
+        run: npm ci --prefix crates/spul-build/tests/samples/angular
+      # As ci.yml does on Linux: it writes the same files here, too.
+      - name: Spul's files for agents are up to date
+        if: matrix.part == 'spul ci'
+        run: |
+          rm -rf .agents/skills/spul-* .claude/skills/spul-* .claude/agents/spul-*
+          ./target/stage0/spul init --agents agents,claude
+          git add --all AGENTS.md CLAUDE.md .agents .claude
+          git diff --cached --exit-code -- AGENTS.md CLAUDE.md .agents .claude
+      - name: "Stage 1: spul builds and tests its part"
+        run: ./target/stage0/spul ci --filter "$FILTER"
+        env:
+          FILTER: ${{ matrix.filter }}
+          # The plays with a step cut out run on Linux.
+          SPUL_SKILL_REPLAYS: ${{ startsWith(matrix.part, 'skills') && '0' || '' }}
+          NODE_OPTIONS: ${{ matrix.node }}
+      - name: Keep what each command printed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-logs-windows-${{ env.BROWSER }}-${{ matrix.part }}
+          path: target/spul/logs
+          retention-days: 7
+          if-no-files-found: ignore

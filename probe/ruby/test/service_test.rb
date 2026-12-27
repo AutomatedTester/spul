@@ -356,7 +356,8 @@ class ServiceTest < Minitest::Test
   end
 
   def test_a_real_clock_is_left_alone
-    out = eval_with_probe("[Time.now.year > 2000, Time.method(:now).source_location.to_s.include?('spul'), sleep(0.001)]", clock: "real")
-    assert_equal [true, false, 0], out
+    # How long a sleep really took, which it returns, is up to the machine.
+    out = eval_with_probe("[Time.now.year > 2000, *[Time.method(:now), method(:sleep)].map { |m| m.source_location.to_s.include?('spul') }, sleep(0.001).class.name]", clock: "real")
+    assert_equal [true, false, false, "Integer"], out
   end
 end

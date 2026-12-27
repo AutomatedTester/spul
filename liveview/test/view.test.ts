@@ -371,3 +371,11 @@ test("the network log says which service sent a call", () => {
   one(log, { role: "row", name: "Event 6 POST http://pricing.spul.test/quote from service:cart 200 0 ms, answered by the network" });
   one(log, { role: "row", name: "Event 4 PUT http://checkout.test/api/carts/1/code 200 0 ms, answered by the network" });
 });
+
+test("the network log says that a fault gave an answer", () => {
+  const { run, events, divergence } = fixture("discount-fail");
+  const faults = [{ kind: "answer", index: 0 }];
+  const given = events.map((e) => (e.stream === "network" ? { ...e, body: { ...e.body, faults } } : e));
+  const log = one(view(loaded(withRuns(), run, given, divergence)), { role: "table", name: "Network log" });
+  one(log, { role: "row", name: "Event 4 PUT http://checkout.test/api/carts/1/code 200 0 ms, answered by a fault" });
+});

@@ -55,7 +55,7 @@ whether it carries a probe and the workers that run beside it.
 | `port` | required | The port it listens on; Spul also sets `PORT`. |
 | `ready` | none | A path Spul polls with `GET` until it answers 2xx; without it, the service is ready once its port accepts connections. |
 | `env` | none | Extra environment variables. |
-| `database` | none | A key of `[databases]`; Spul sets `DATABASE_URL`. |
+| `database` | none | A key of `[databases]`, or a list of them; Spul sets the variable of each, `DATABASE_URL` or `REDIS_URL` unless it says otherwise. |
 | `probe` | `true` for `node`, `python` and `ruby`, `false` for `other` | Whether Spul loads its service probe. |
 | `periodic` | none | Work on a schedule, which settling never waits for. |
 
@@ -101,14 +101,17 @@ start once the service is ready. Each has a `SPUL_PROBE_TOKEN` of its own, by
 which the daemon knows which worker a probe is in, and a session starts once
 a probe has connected with each, or, without a probe, once each runs. That
 probe may be a launcher's, such as `npm`'s, with the worker itself still to
-come: a job queued before then waits, and settling waits with it. A worker that exits
-while the session runs is a tool error, as it is for `start`. How settling
+come: a job queued before then waits, and settling waits with it. A worker
+that exits before the session is ready is a tool error that shows the end of
+its output, and one that exits while a test runs fails the test, as it does
+for `start`. How settling
 follows a job from the process that queues it to the one that runs it is in
 [`probe.md`](probe.md).
 
 ### Databases
 
-A database (`Database`) is a Postgres database, built in one of two ways.
+A database (`Database`) is a Postgres or a Redis one
+([below](#redis)). A Postgres database is built in one of two ways.
 `migrations` is a directory whose files Spul applies in name order. `migrate`
 (`Migrate`) is the project's own command, for a framework that keeps its
 migrations in a form only it can read:
@@ -125,7 +128,7 @@ inputs = ["examples/shop-rails/db"]
 ```
 
 The command runs without a shell in `dir`, with `env` and with
-`DATABASE_URL` naming an empty database. It runs before any service starts,
+`DATABASE_URL`, or the database's `variable`, naming an empty database. It runs before any service starts,
 with no probe and on real time. If it exits with anything but 0, the session
 fails to start with a tool error that shows the end of its output. `inputs`
 names the files and directories that decide what it writes; Spul cannot see
@@ -158,23 +161,189 @@ server, or writes the time. A row that a migration or a command inserts may
 still take its time or random id from the real clock, and then has the same
 value in every session given that copy.
 
+#### The database's clock
+
+An app also reads the time in SQL: a column that defaults to `now()`, or a
+job queue that takes the jobs due by `now()`. In a session whose clock is
+virtual, `now()`, `transaction_timestamp()`, `statement_timestamp()` and
+`clock_timestamp()` give the session's time in every database Spul made,
+with no change to the app or its libraries:
+
+- On its own server, Spul replaces those four functions in the templates that
+  databases are made from, `template0` too. This needs Postgres 13 or later.
+  The new ones have the same names, in `pg_catalog`, and read a table there
+  with one row, `pg_catalog.spul_clock`, which every role may read, and which
+  is unlogged, so that a publication of all tables does not stop Spul setting
+  the time. While it is empty they give the real time, by calling Postgres's
+  own functions, which keep other names. A migration, a dump (the table's
+  grant is recorded as one Postgres came with) and a framework that lists an
+  app's tables see nothing new.
+- The table is empty while databases are built, and in a session with no
+  virtual clock.
+- The time is set before a session's services start, after a reset, and at
+  each stop of the clock on its way to a new time, before any timer due then
+  fires. A timer never finds the database behind it.
+- The default of a column or of a domain that is `CURRENT_TIMESTAMP` or
+  another of SQL's keywords for the time, which are no functions, is rewritten
+  to a function's call once the databases are built.
+
+These still read the real clock: the keywords in a query, in a function's
+body, in the default of a function's parameter, or in the default of a table
+made after the services started; the constants `'now'` and `'today'`; and
+`age()` of one time. Postgres itself always runs on real time, so its
+timeouts, locks and vacuum work as ever. A database that Spul did not make is
+left alone.
+
+The time a queue reads is only half of what it needs. A worker that looks for
+jobs over and over goes on doing so on real time, and the probe says which
+job is queued and which runs ([`probe.md`](probe.md)).
+
+#### Redis
+
+A Redis database holds a queue, a cache or the like, and starts empty:
+
+```toml
+[services.shop]
+start = ["node", "dist/server.js"]
+runtime = "node"
+port = 3000
+database = ["shop", "jobs", "cache"]
+
+[databases.jobs]
+engine = "redis"
+
+[databases.cache]
+engine = "redis"
+variable = "CACHE_URL"
+```
+
+- It has no `migrations`, `migrate`, `also` or `seed`.
+- A service gets its URL as `REDIS_URL`, or in `variable`, which a Postgres
+  database can have too, and which its `migrate` command then gets instead
+  of `DATABASE_URL`.
+- Each variable comes from one place. If two databases of a service, one of
+  their `also` tables, or the `env` of the service or of `migrate` set the
+  same one, that is a tool error that names both and says to give a database
+  another `variable`. A service that names no Redis database can set
+  `REDIS_URL` in its `env`. It never gets the `REDIS_URL` of the machine
+  Spul runs on, which may be a real server's.
+- Each Redis database of a session is a server of its own with no
+  persistence of its own. A reset empties it, functions and scripts too.
+- A snapshot holds each key's value (`DUMP`) and the time it had left, so a
+  restore can come at any time later and gives the key that time again. The
+  file is in the store that holds the snapshot's other data. Its inputs are
+  those of a database built from nothing ([`world.md`](world.md)). A restore
+  or a reset closes the services' connections, as for Postgres, and the URL
+  does not change.
+- What the probe records of it, and what it waits for, is in
+  [`probe.md`](probe.md), "Redis".
+- **Expiry keeps real time.** Redis ends a key's time to live by the
+  machine's clock, so `clock.advance` expires nothing. A queue library that
+  renews its lock on a job with a timer would lose it while the session's
+  clock stands still, so the probe renews it for a library it knows, as it
+  does for BullMQ. With another, a job that runs for longer in real time than
+  its lock can lose it.
+- Spul runs the `redis-server` on `PATH`, or the one that
+  `SPUL_REDIS_SERVER` names. If there is none, the session fails to start
+  with a tool error that says so. Redis has no build of its own for Windows;
+  a compatible server works there.
+
 ### What Spul sets in a service
 
 Spul starts each service in the slice with its `env` and these variables,
-which `env` cannot set (the schema rejects them there):
+which `env` cannot set. The schema rejects them there, except `REDIS_URL`
+and a name that a database's `variable` gives, which are a tool error when a
+database of the service sets them too:
 
 | Variable | Value |
 | --- | --- |
 | `PORT` | The service's `port`. |
-| `DATABASE_URL` | Its database's URL, when it names one, and beside it each variable of that database's `also`. |
+| `DATABASE_URL`, `REDIS_URL` | The URL of each database it names, in that database's `variable` where it has one, and each variable of its `also`. |
 | `SPUL_SERVICE_<NAME>_URL` | For each other service, the URL that reaches it through the world. `<NAME>` is the service's name upper-cased, with `-` read as `_`. |
 | `SPUL_PROBE_URL`, `SPUL_PROBE_TOKEN`, `SPUL_SERVICE` | For a service with a probe: where its probe connects, the token that admits it, and the service's name (`ServiceProbeEnv`, [`probe.md`](probe.md)). |
 | `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT` and `RUBYLIB` | For a service with a probe: the existing value with the probe added, so it loads before the application. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and `NODE_USE_ENV_PROXY` | Where its requests to other hosts go (see "Requests to the outside"). The first three in lower case too, which some libraries read. |
+| `SPUL_OUTSIDE` | `open` in an open world; not set otherwise (see "Requests to the outside"). |
+| `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` | A file with the certificates the machine trusts and the one Spul made for this. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` and the other `OTEL_` variables below | The run's OTLP receiver and the settings that keep spans flowing to it (see "Spans from OpenTelemetry"). |
 
 A service reaches another through `SPUL_SERVICE_<NAME>_URL` and nothing
 else, so every call between services passes through the world, whatever
 language either is written in.
+
+### Requests to the outside
+
+An app also calls hosts that are nobody's service here: a mail provider, a
+payment provider. Its libraries know their addresses, and it needs no setting
+to be tested: a request to any other host passes through the world as every
+request does ([`world.md`](world.md), "Services in the world"). A fixture or
+the test's tape answers it by its own URL, such as
+`https://api.postmarkapp.com/email`, and any other is refused, which fails
+the test and names it. So a replayed test sends no customer an email. Only a
+`pass_through` host and record mode reach the real network, each with the
+capability it needs ([`agents.md`](agents.md)).
+
+In an open world (no `[world]`, or `network = "open"`) nothing is refused.
+The proxy records the requests and passes everything on, WebSockets too, and
+`SPUL_OUTSIDE=open`, which is set only then, tells the probes to refuse
+nothing. So a project whose service uses a remote database or mail server
+runs as it does without Spul. The proxy passes tunnels on unread there, as a
+client that trusts only its own certificates would fail otherwise, and
+records each as a request with the method `CONNECT` and the URL
+`tcp://<host>:<port>`.
+
+In a gated world:
+
+- Spul runs an HTTP proxy with an address of its own for each service, so it
+  knows who called, and tells the service of it through the variables above,
+  which the HTTP libraries of most languages read. It removes `ALL_PROXY`.
+  What Spul sends on to the real network goes as the machine's own settings
+  say.
+- For `https`, the proxy answers in the host's name with a certificate signed
+  by one that Spul makes afresh each time it starts, keeps in memory and
+  never adds to what the machine trusts: only what Spul starts is told of it.
+  The certificates are valid at any time a virtual clock can show. The file
+  the variables name also has what the machine trusts and what the
+  `NODE_EXTRA_CA_CERTS` that Spul was started with names. The real host's
+  certificate is checked as usual when the world sends the request on.
+- The proxy takes requests in tunnels, for `http` as well as `https`, and
+  requests that name the whole URL. It speaks HTTP/1.1 and offers nothing
+  else. A WebSocket to the outside is refused.
+- It always accepts a tunnel, and refuses once it has read the request, by
+  closing the connection. A library may try a tunnel that is refused again
+  without end, and the refusal could not name the request.
+- A service is not settled from when it asks for a tunnel until the first
+  request in it is answered. A tunnel kept open afterwards is no work.
+- A request joins the trace that its `traceparent` header names, which a
+  probe adds.
+- Some clients do not follow the variables: one that is given its own agent
+  in Node.js, or its own file of certificates, as some payment libraries do.
+  A probe makes its language's own HTTP library and the common clients use
+  the proxy and trust its certificate then, too.
+- The workers have the same variables. The commands that build the databases
+  have a proxy that refuses everything. As their exit code says whether they
+  worked, a refusal alone does not fail them, and the error of one that
+  failed lists what was refused.
+- A client that does not take the proxy's certificate, or that speaks
+  something else in its tunnel (gRPC, for one) or says nothing for five
+  seconds, as a mail client that waits to be greeted does, never sends a
+  request that Spul can read. That is recorded as a connection the probe refuses is
+  (below), so the test fails even when the app hides the error.
+- `npm_config_update_notifier=false` and `NO_UPDATE_NOTIFIER=1` are set where
+  they are not, so tools do not ask for news of themselves in a test.
+
+Requests to the machine itself do not go through the proxy, as they include
+those to `SPUL_SERVICE_<NAME>_URL`. One to another local port is not seen by
+the world.
+
+Any other connection to another machine, by SMTP or by a client that goes
+past the proxy, does not pass the world. A probe refuses it and sends
+`blocked` with the host and port, which the daemon records as a `refused`
+request, with the method `CONNECT` and the URL `tcp://<host>:<port>`: it
+fails the test as any refused request does. `pass_through` does not open
+these. A connection that a native library opens by itself, as libcurl or gRPC
+does, the probe may not see. In a service with no probe such a connection is made and nobody sees
+it, which is part of what the run's `service:<name> has no probe` declares.
 
 ## One causal timeline
 
@@ -314,7 +483,7 @@ The call answers once the whole slice has settled (`HttpSendResult`):
   or left out behind a handle when it is binary or too large;
 - `pending`: the slice settled before the service answered, because it
   waits on the virtual clock. The response is recorded on the network
-  stream when it comes, after `clock.advance`;
+  stream when it comes, once the clock has moved;
 - `failed`: the connection was refused or reset, which is the service's
   failure.
 

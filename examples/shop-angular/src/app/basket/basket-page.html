@@ -1,0 +1,37 @@
+<h1 #heading tabindex="-1">Basket</h1>
+
+@if (basket.error()) {
+  <app-problem canRetry [retrying]="basket.isLoading()" (retry)="basket.reload()" />
+} @else if (basket.cart() === undefined) {
+  <app-loading />
+} @else if (basket.lines().length === 0) {
+  @if (basket.paidElsewhere(); as order) {
+    <p>
+      What was here is paid for: see <a [routerLink]="['/orders', order]">Order {{ order }}</a>
+    </p>
+  }
+  <p>Your basket is empty.</p>
+  <a matButton="tonal" routerLink="/">Find something to drink</a>
+} @else if (basket.cart(); as cart) {
+  <div class="beside">
+    <div>
+      @if (failed()) {
+        <app-problem />
+      }
+      @for (line of cart.quote.lines; track line.sku) {
+        <app-basket-line
+          [line]="line"
+          (changeBy)="change(basket.changeBy(line.sku, $event))"
+          (remove)="change(basket.remove(line.sku))"
+        />
+      }
+    </div>
+    <mat-card appearance="filled">
+      <mat-card-content>
+        <app-order-summary [quote]="cart.quote" />
+        <app-discount-code [cart]="cart" (changed)="keepPlace()" />
+        <a matButton="filled" routerLink="/checkout">Check out</a>
+      </mat-card-content>
+    </mat-card>
+  </div>
+}

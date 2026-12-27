@@ -2,12 +2,13 @@
 //! service that names a service or database not declared is a tool error,
 //! as are two names that read the same in an environment variable.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use spul_protocol::services::{Service, ServicesConfig};
+use spul_protocol::services::{unbuilt, Database, DatabaseEngine, Service, ServicesConfig};
 use spul_protocol::tool::{ToolError, ToolResult};
 
+use crate::databases::beside;
 use crate::env::env_name;
 
 /// One service the slice runs: its name, its table and its directory.
@@ -17,6 +18,54 @@ pub struct Planned {
     pub service: Service,
     /// `dir` resolved against the directory of `spul.toml`.
     pub dir: PathBuf,
+}
+
+/// One of the commands a service runs: its `start`, or one of its
+/// `workers`. Each has a probe token of its own.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Member {
+    pub service: String,
+    /// The worker's place in the service's `workers`, or `None` for `start`.
+    pub worker: Option<usize>,
+}
+
+impl Member {
+    pub fn start(service: impl Into<String>) -> Member {
+        Member {
+            service: service.into(),
+            worker: None,
+        }
+    }
+
+    pub fn worker(service: impl Into<String>, worker: usize) -> Member {
+        Member {
+            service: service.into(),
+            worker: Some(worker),
+        }
+    }
+}
+
+impl std::fmt::Display for Member {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(worker) = self.worker {
+            write!(f, "worker {} of ", worker + 1)?;
+        }
+        write!(f, "service {}", self.service)
+    }
+}
+
+impl Planned {
+    /// Its workers, in the order the table has them.
+    pub fn workers(&self) -> &[Vec<String>] {
+        self.service.workers.as_deref().unwrap_or_default()
+    }
+
+    /// Everything it runs: its `start`, then its workers.
+    pub fn members(&self) -> impl Iterator<Item = Member> + '_ {
+        let workers = 0..self.workers().len();
+        let workers = workers.map(|worker| Member::worker(&self.name, worker));
+        std::iter::once(Member::start(&self.name)).chain(workers)
+    }
 }
 
 fn bad(message: String) -> ToolError {
@@ -47,15 +96,23 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
             let service = services
                 .get(&name)
                 .ok_or_else(|| bad(format!("no service called {name} in [services]")))?;
-            if let Some(db) = &service.database {
-                if !databases.is_some_and(|d| d.contains_key(db)) {
+            for db in service.databases() {
+                let Some(database) = databases.and_then(|d| d.get(db)) else {
                     return Err(bad(format!(
                         "service {name} names database {db}, which [databases] does not declare"
                     )));
+                };
+                if database.engine == DatabaseEngine::Redis {
+                    return Err(ToolError::NotImplemented("a Redis database"));
+                }
+                if database.variable.is_some() {
+                    return Err(ToolError::NotImplemented("a database's variable"));
                 }
             }
-            if service.workers.is_some() {
-                return Err(ToolError::NotImplemented("a service's workers"));
+            if service.databases().len() > 1 {
+                return Err(ToolError::NotImplemented(
+                    "a service with several databases",
+                ));
             }
             let dir = match &service.dir {
                 Some(dir) => root.join(dir),
@@ -72,13 +129,26 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
 
 /// The variables Spul sets, besides every `SPUL_` name, and those that
 /// would undo them.
-const RESERVED: [&str; 18] = [
+const RESERVED: [&str; 31] = [
     "PORT",
     "DATABASE_URL",
     "NODE_OPTIONS",
     "PYTHONPATH",
     "RUBYOPT",
     "RUBYLIB",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "NODE_USE_ENV_PROXY",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
     "OTEL_EXPORTER_OTLP_ENDPOINT",
     "OTEL_EXPORTER_OTLP_PROTOCOL",
     "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
@@ -109,6 +179,55 @@ fn check_name(name: &str) -> ToolResult<()> {
     }
 }
 
+/// Whether Spul sets the variable `name` itself.
+fn reserved(name: &str) -> bool {
+    RESERVED.contains(&name) || name.starts_with("SPUL_")
+}
+
+/// Checks the databases: how each is built, the variables their tables set,
+/// and that no two have one name on the server.
+fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
+    let services = || config.services.iter().flatten();
+    let mut on_server: BTreeMap<String, &str> = BTreeMap::new();
+    for (name, database) in config.databases.iter().flatten() {
+        if database.engine != DatabaseEngine::Redis && database.built_by().is_none() {
+            return Err(bad(unbuilt(name)));
+        }
+        let env = database.migrate.iter().flat_map(|m| m.env.iter().flatten());
+        let env = || env.clone().map(|(var, _)| var);
+        let also = || database.also.iter().flatten();
+        if let Some(var) = env().chain(also().map(|(v, _)| v)).find(|v| reserved(v)) {
+            return Err(bad(format!(
+                "database {name} cannot set {var}, which is Spul's to set"
+            )));
+        }
+        for (var, other) in also() {
+            check_name(other)?;
+            if env().any(|v| v == var) {
+                return Err(bad(format!(
+                    "database {name}: both also and migrate's env set {var}"
+                )));
+            }
+            let on_it = services().filter(|(_, s)| s.databases().contains(name));
+            let sets = |s: &Service| s.env.as_ref().is_some_and(|e| e.contains_key(var));
+            if let Some((service, _)) = on_it.clone().find(|(_, s)| sets(s)) {
+                return Err(bad(format!(
+                    "service {service}: env cannot set {var}, which database {name} sets"
+                )));
+            }
+        }
+        let others: BTreeSet<String> = also().map(|(_, other)| beside(name, other)).collect();
+        for named in others.into_iter().chain([name.clone()]) {
+            if let Some(other) = on_server.insert(named.clone(), name) {
+                return Err(bad(format!(
+                    "databases {other} and {name} both have one called {named} on the server"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Checks what the schema checks too, for tables read without it, and what
 /// it cannot: names that collide once upper-cased,
 /// slices naming undeclared services, and `probe = true` on a runtime with
@@ -124,9 +243,39 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
     for name in names {
         check_name(name)?;
     }
+    for (name, database) in config.databases.iter().flatten() {
+        let Database {
+            engine,
+            variable,
+            migrations,
+            migrate,
+            also,
+            seed,
+        } = database;
+        let built = migrations.is_some() || migrate.is_some() || also.is_some() || seed.is_some();
+        if *engine == DatabaseEngine::Redis && built {
+            return Err(bad(format!(
+                "database {name}: a Redis database starts empty, so it has no migrations, \
+                 migrate, also or seed"
+            )));
+        }
+        let own = |var: &String| RESERVED.contains(&var.as_str()) || var.starts_with("SPUL_");
+        if let Some(var) = variable.as_ref().filter(|var| own(var)) {
+            return Err(bad(format!(
+                "database {name}: variable cannot be {var}, which is Spul's to set"
+            )));
+        }
+    }
     for (name, service) in services {
+        let names = service.databases();
+        let twice = (1..names.len()).any(|i| names[..i].contains(&names[i]));
+        if twice || (service.database.is_some() && names.is_empty()) {
+            return Err(bad(format!(
+                "service {name}: database names one database or more, each once"
+            )));
+        }
         for var in service.env.iter().flat_map(|e| e.keys()) {
-            if RESERVED.contains(&var.as_str()) || var.starts_with("SPUL_") {
+            if reserved(var) {
                 return Err(bad(format!(
                     "service {name}: env cannot set {var}, which is Spul's to set"
                 )));
@@ -154,7 +303,13 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
         if service.start.is_empty() {
             return Err(bad(format!("service {name} has no start command")));
         }
+        let mut workers = service.workers.iter().flatten();
+        if let Some(empty) = workers.position(|command| command.is_empty()) {
+            let worker = Member::worker(name, empty);
+            return Err(bad(format!("{worker} has no command")));
+        }
     }
+    check_databases(config)?;
     for (slice, s) in config.slices.iter().flatten() {
         for name in &s.services {
             if !services.contains_key(name) {
@@ -165,4 +320,49 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    /// Why this database, and a service that names `names`, are refused.
+    fn refused(database: Value, names: Value) -> String {
+        let config = json!({
+            "services": {"shop": {
+                "start": ["s"], "runtime": "other", "port": 1, "database": names
+            }},
+            "databases": {"jobs": database},
+        });
+        let config: ServicesConfig = serde_json::from_value(config).unwrap();
+        plan(&config, None, Path::new("/repo"))
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn a_table_the_schema_would_refuse_is_refused_here_too() {
+        let redis = json!({"engine": "redis"});
+        let twice = refused(redis.clone(), json!(["jobs", "jobs"]));
+        assert!(twice.contains("each once"), "{twice}");
+        let none = refused(redis, json!([]));
+        assert!(none.contains("one database or more"), "{none}");
+        let built = refused(
+            json!({"engine": "redis", "migrations": "db"}),
+            json!("jobs"),
+        );
+        assert!(built.contains("starts empty"), "{built}");
+        let own = refused(
+            json!({"engine": "redis", "variable": "PORT"}),
+            json!("jobs"),
+        );
+        assert!(own.contains("cannot be PORT"), "{own}");
+    }
+
+    #[test]
+    fn a_redis_database_is_not_run_yet() {
+        let why = refused(json!({"engine": "redis"}), json!("jobs"));
+        assert!(why.contains("a Redis database"), "{why}");
+    }
 }
