@@ -426,6 +426,30 @@ button "Tiny" [hidden focusable] {press}
 "##,
     },
     Fixture {
+        name: "a button of which only an edge shows is seen",
+        html: r##"<style>
+          button { width: 156px; height: 46px; border: 0; background: navy }
+          .low { position: fixed; bottom: -34px; left: 10px }
+          .list { position: absolute; top: 0; left: 0; width: 200px; height: 60px; overflow: hidden }
+          .list button { display: block; margin-top: 52px }
+          .bar { position: fixed; bottom: 0; left: 200px; width: 200px; height: 40px; background: gold }
+          .behind { position: fixed; bottom: -20px; left: 210px }
+          .slides { position: absolute; top: 100px; left: 0; width: 156.4px; overflow: hidden; display: flex }
+          .slides button { flex: none }
+        </style>
+        <button class="low">Below the window</button>
+        <div class="list"><button>Below the list</button></div>
+        <button class="behind">Behind the bar</button><div class="bar"></div>
+        <div class="slides"><button>First slide</button><button>Next slide</button></div>"##,
+        tree: r##"
+button "Below the window" [focusable] {press}
+button "Below the list" [focusable] {press}
+button "Behind the bar" [hidden focusable] {press}
+button "First slide" [focusable] {press}
+button "Next slide" [hidden focusable] {press}
+"##,
+    },
+    Fixture {
         name: "text under a link stretched over its card is seen",
         html: r##"<style>
           article { position: relative; width: 200px }

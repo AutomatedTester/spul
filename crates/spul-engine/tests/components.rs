@@ -7,7 +7,7 @@
 //! (`SPUL_CHROMEDRIVER`, `SPUL_CHROME`, `SPUL_CHROME_ARGS`). Without them
 //! a test says so and passes, unless `SPUL_REQUIRE_BROWSER` is set, as in CI.
 
-use std::{path::Path, time::Duration};
+use std::{fs, path::Path, time::Duration};
 
 use serde_json::{json, Value};
 use spul_browser::chromium::LaunchOptions;
@@ -15,7 +15,7 @@ use spul_build::{components::Components, driver::Driver};
 use spul_daemon::{Daemon, Dispatch};
 use spul_engine::Wired;
 use spul_protocol::{
-    protocol::{ErrorKind, Method},
+    protocol::{ErrorKind, Method, Outcome},
     timeline::RunOutcome,
 };
 
@@ -232,6 +232,49 @@ async fn a_rebuilt_component_is_mounted_in_a_fresh_page() {
     c.mount(&s, json!({"outcome": "fail"})).await.unwrap();
     assert!(c.shows(&s, "status", "Result: fail").await);
     assert!(c.shows(&s, "text", "mount 1").await, "a fresh page");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+}
+
+/// Tests the badge, which writes its page, and answers with the hash that
+/// the tests ran at.
+fn tested(root: &Path) -> String {
+    write(root, "web/badge.test.mjs", "");
+    let table = fs::read_to_string(root.join("spul.toml")).unwrap();
+    let table = format!("{table}tests = [\"web/badge.test.mjs\"]\n");
+    write(root, "spul.toml", &table);
+    let driver = Driver::new(root).with_adapter(Components::new(root));
+    let params = json!({"selection": "all"});
+    let report = driver.test(&serde_json::from_value(params).unwrap());
+    let report = report.unwrap();
+    assert_eq!(report.outcome, Outcome::Pass, "{:?}", report.items);
+    let graph = driver.graph().unwrap();
+    graph.node_of("component:badge").unwrap().hash.clone()
+}
+
+#[tokio::test]
+async fn a_test_mounts_the_page_built_from_what_its_run_is_recorded_against() {
+    let Some(options) = browser() else { return };
+    let dir = repo("");
+    let hash = tested(dir.path());
+    // A save while the test runs.
+    write(dir.path(), "web/badge.ts", &badge("Result"));
+
+    let c = Client::new(dir.path(), options);
+    let new = c
+        .ok(
+            Method::SessionNew,
+            json!({"test": "@x/web::tested", "dep_hash": hash}),
+        )
+        .await;
+    let test = new["session"].as_str().unwrap();
+    c.mount(test, json!({"outcome": "pass"})).await.unwrap();
+    assert!(c.shows(test, "status", "Outcome: pass").await);
+    c.ok(Method::SessionEnd, json!({"session": test})).await;
+
+    // A session that says nothing of what it tests has the code as it is.
+    let (s, _) = c.session("@x/web::now").await;
+    c.mount(&s, json!({"outcome": "pass"})).await.unwrap();
+    assert!(c.shows(&s, "status", "Result: pass").await);
     c.ok(Method::SessionEnd, json!({"session": s})).await;
 }
 
@@ -539,6 +582,152 @@ async fn without_a_gated_world_a_mount_is_a_tool_error_that_builds_nothing() {
             !spul_build::components::page_dir(dir.path(), "badge").exists(),
             "{world}: nothing was built"
         );
+        c.ok(Method::SessionEnd, json!({"session": s})).await;
+    }
+}
+
+/// A repository with the product card of `framework`, a sample of
+/// `spul-build`'s tests, as `[components.card]` with `wrapper`.
+fn card(framework: &str, module: &str, wrapper: Option<&str>) -> tempfile::TempDir {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let t = tempfile::tempdir().unwrap();
+    let shop = t.path().join("shop");
+    copy_dir(
+        &here.join("../spul-build/tests/samples").join(framework),
+        &shop,
+    );
+    let export = module
+        .ends_with(".tsx")
+        .then_some("export = \"ProductCard\"\n");
+    let wrapper = wrapper.map(|w| format!("wrapper = \"shop/src/test/{w}\"\n"));
+    write(
+        t.path(),
+        "spul.toml",
+        &format!(
+            "[world]\nclock = {{ mode = \"real\" }}\n[components.card]\n\
+             module = \"shop/src/{module}\"\nharness = \"{framework}\"\n\
+             css = [\"shop/src/index.css\"]\n{}{}",
+            export.unwrap_or_default(),
+            wrapper.unwrap_or_default(),
+        ),
+    );
+    write(
+        t.path(),
+        "shop/package.json",
+        r#"{"name": "shop", "type": "module", "dependencies": {"react": "19", "react-dom": "19",
+            "vue": "3", "svelte": "5"}, "devDependencies": {"vite": "8", "@vitejs/plugin-react": "6",
+            "@vitejs/plugin-vue": "6", "@sveltejs/vite-plugin-svelte": "7"}}"#,
+    );
+    let ours = here.join("../../node_modules");
+    let packages = [
+        "vite",
+        "react",
+        "react-dom",
+        "vue",
+        "svelte",
+        "@vitejs",
+        "@sveltejs",
+    ];
+    fs::create_dir_all(shop.join("node_modules")).unwrap();
+    for package in packages {
+        let installed = ours.join(package).canonicalize();
+        let installed = installed.expect("run npm ci at the repository root");
+        make_link(installed, shop.join("node_modules").join(package)).unwrap();
+    }
+    t
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        let kind = entry.file_type().unwrap();
+        if kind.is_symlink() {
+            make_link(fs::read_link(&path).unwrap(), to.join(entry.file_name())).unwrap();
+        } else if kind.is_dir() {
+            copy_dir(&path, &to.join(entry.file_name()));
+        } else {
+            fs::copy(&path, to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+/// A link to a file or a directory, on any system.
+fn make_link(target: impl AsRef<Path>, at: impl AsRef<Path>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::symlink(target, at);
+    #[cfg(windows)]
+    {
+        let (target, at) = (target.as_ref(), at.as_ref());
+        if at.parent().unwrap().join(target).is_dir() {
+            std::os::windows::fs::symlink_dir(target, at)
+        } else {
+            std::os::windows::fs::symlink_file(target, at)
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_component_of_a_framework_mounts_as_its_app_mounts_it() {
+    let Some(options) = browser() else { return };
+    for (framework, module, wrapper) in [
+        ("react", "ProductCard.tsx", "Providers.tsx"),
+        ("vue", "ProductCard.vue", "plugins.ts"),
+        ("vue", "ProductCard.vue", "Around.vue"),
+        ("svelte", "ProductCard.svelte", "Providers.svelte"),
+    ] {
+        eprintln!("{framework} in {wrapper}");
+        let dir = card(framework, module, Some(wrapper));
+        let c = Client::new(dir.path(), options.clone());
+        let (s, run) = c.session("component:card::adds").await;
+        let mount = |name: &str| {
+            c.ok(
+                Method::ComponentMount,
+                json!({"session": s, "component": "card", "props": {"name": name, "pence": 1200}}),
+            )
+        };
+        mount("Enamel mug").await;
+        assert!(c.shows(&s, "article", "Enamel mug").await);
+        assert!(c.shows(&s, "img", "Sam's shop").await);
+        assert!(c.shows(&s, "text", "£12.00").await);
+        let button = json!({"role": "button", "name": "Add to basket"});
+        let press = json!({"session": s, "intent": "tap", "locator": button});
+        c.ok(Method::ActPerform, press).await;
+        assert!(c.shows(&s, "text", "1 in your basket").await);
+        // Mounted again, it starts afresh.
+        mount("Hand grinder").await;
+        assert!(c.shows(&s, "article", "Hand grinder").await);
+        assert!(c.shows(&s, "text", "0 in your basket").await);
+        c.ok(Method::SessionEnd, json!({"session": s})).await;
+        // The picture came from the project's public files.
+        let network = c.events(&run, "network").await;
+        let failed = |e: &&Value| matches!(e["body"]["phase"].as_str(), Some("error" | "refused"));
+        assert_eq!(network.iter().filter(failed).count(), 0, "{network:#?}");
+    }
+}
+
+#[tokio::test]
+async fn a_component_that_throws_as_it_mounts_fails_the_mount() {
+    let Some(options) = browser() else { return };
+    for (framework, module) in [
+        ("react", "ProductCard.tsx"),
+        ("vue", "ProductCard.vue"),
+        ("svelte", "ProductCard.svelte"),
+    ] {
+        // With nothing around it that gives it a cart.
+        let dir = card(framework, module, None);
+        let c = Client::new(dir.path(), options.clone());
+        let (s, _) = c.session("component:card::throws").await;
+        let mounted = c
+            .call(
+                Method::ComponentMount,
+                json!({"session": s, "component": "card", "props": {"name": "Mug", "pence": 1}}),
+            )
+            .await;
+        let e = mounted.expect_err(framework);
+        assert_eq!(e.data.kind, ErrorKind::NotActionable, "{framework}: {e:?}");
+        assert!(format!("{e:?}").contains("useCart needs"), "{e:?}");
         c.ok(Method::SessionEnd, json!({"session": s})).await;
     }
 }

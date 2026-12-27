@@ -3,9 +3,6 @@
 // nothing of Spul beyond the probe's optional `__spulService` global.
 
 import http from "node:http";
-import https from "node:https";
-import net from "node:net";
-import { readFileSync } from "node:fs";
 import pg from "pg";
 
 const declared = new Map();
@@ -46,13 +43,11 @@ function send(res, status, body, type = "text/plain") {
   res.end(body);
 }
 
-/** GET `target` with fetch, or with http.get when `via` is `http`, or that with an agent and a list of whom to trust of its own when it is `own`, and answer with its body. */
+/** GET `target` with fetch, or with http.get when `via` is `http`, and answer with its body. */
 function call(res, target, via) {
-  if (via) {
-    const secure = target.startsWith("https:");
-    const own = () => (secure ? new https.Agent({ ca: readFileSync(process.env.OTHER_CA) }) : new http.Agent());
-    (secure ? https : http)
-      .get(target, via === "own" ? { agent: own() } : {}, (up) => {
+  if (via === "http") {
+    http
+      .get(target, (up) => {
         let body = "";
         up.setEncoding("utf8");
         up.on("data", (c) => (body += c));
@@ -94,14 +89,6 @@ const server = http.createServer((req, res) => {
         return;
       }
       return call(res, q("url"), q("via"));
-    case "/connect":
-      net
-        .connect(Number(q("port")), q("host"), function () {
-          this.destroy();
-          send(res, 200, "connected");
-        })
-        .on("error", (e) => send(res, 502, String(e)));
-      return;
     case "/declare":
       declared.set(q("id"), declare(q("id")));
       return send(res, 200, "declared");

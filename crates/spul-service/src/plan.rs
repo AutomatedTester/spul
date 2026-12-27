@@ -284,7 +284,8 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
                  migrate, also or seed"
             )));
         }
-        if let Some(var) = variable.as_ref().filter(|var| reserved(var)) {
+        let own = |var: &String| RESERVED.contains(&var.as_str()) || var.starts_with("SPUL_");
+        if let Some(var) = variable.as_ref().filter(|var| own(var)) {
             return Err(bad(format!(
                 "database {name}: variable cannot be {var}, which is Spul's to set"
             )));

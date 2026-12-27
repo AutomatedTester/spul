@@ -1,5 +1,5 @@
 //! How long each tool command takes. With `SPUL_TIMINGS` set (CI sets
-//! it), every cargo, npm and Python command Spul runs is logged to stderr
+//! it), every cargo, npm, Python and Ruby command Spul runs is logged to stderr
 //! with its time, so a slow run says where the time went. With
 //! `SPUL_LOG_DIR` set, each command's output is also kept there, one file
 //! per command, so CI can show what a test printed after the run.
