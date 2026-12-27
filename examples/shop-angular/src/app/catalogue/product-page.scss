@@ -1,0 +1,48 @@
+article {
+  display: grid;
+  gap: 2rem;
+
+  @media (min-width: 48rem) {
+    grid-template-columns: 1fr 1fr;
+    gap: 3.5rem;
+  }
+}
+
+app-product-art {
+  align-self: start;
+  overflow: hidden;
+  border-radius: var(--mat-sys-corner-extra-large);
+}
+
+h1 {
+  margin-bottom: 0.5rem;
+}
+
+.price {
+  margin-top: 0;
+  font: var(--mat-sys-title-large);
+}
+
+form {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  margin-top: 2rem;
+}
+
+mat-form-field {
+  width: 9rem;
+}
+
+button {
+  margin-top: 0.5rem;
+}
+
+.full {
+  color: var(--mat-sys-error);
+}
+
+.added {
+  min-height: 1.5rem;
+  color: var(--mat-sys-primary);
+}
