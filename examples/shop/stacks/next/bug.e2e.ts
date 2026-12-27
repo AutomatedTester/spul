@@ -9,5 +9,5 @@ pricingBug(
     was: "('BULK', 10000, 10)",
     now: "('BULK100', 10000, 10)",
   },
-  /because service:shop-next's query select .*discount_tiers.* while it answered .*: rows is 1, was 2/,
+  /because service:shop-next's query select .*discount_tiers.* while it answered POST \/basket: rows is 1, was 2/,
 );
