@@ -2343,17 +2343,37 @@ impl Prepared {
             let workers = 0..planned.workers().len();
             let workers = workers.map(|n| environment.for_worker(&planned, n).map(with_shared));
             let workers = workers.collect::<ToolResult<Vec<_>>>()?;
-            starting.spawn(async move { (order, with_workers(&planned, &vars, &workers).await) });
+            starting.spawn(async move {
+                let service = start(&planned, &vars, READY_TIMEOUT).await;
+                (order, service, planned, workers)
+            });
         }
-        let mut running = Vec::new();
+        let mut ready = Vec::new();
         let mut failed = None;
         while let Some(started) = starting.join_next().await {
             let started = started.map_err(|e| internal(format!("starting a service: {e}")));
-            let (order, (started, e)) = started?;
-            running.push((order, started));
-            failed = failed.or(e);
+            let (order, service, planned, workers) = started?;
+            match service {
+                Ok(service) => ready.push((order, service, planned, workers)),
+                Err(e) => failed = failed.or(Some(e)),
+            }
         }
-        running.sort_by_key(|(order, _)| *order);
+        ready.sort_by_key(|(order, ..)| *order);
+        let mut running = Vec::new();
+        for (_, service, planned, workers) in ready {
+            running.push(service);
+            // Only now, with every service ready: a worker may ask any of
+            // them as soon as it runs.
+            for (worker, vars) in workers.iter().enumerate() {
+                if failed.is_some() {
+                    break;
+                }
+                match start_worker(&planned, worker, vars) {
+                    Ok(worker) => running.push(worker),
+                    Err(e) => failed = Some(e),
+                }
+            }
+        }
         let live = Live {
             session: session.to_owned(),
             scribe,
@@ -2364,7 +2384,7 @@ impl Prepared {
             _receiver: (receiver, open_run),
             probe,
             gate: Arc::new(gate),
-            running: Mutex::new(running.into_iter().flat_map(|(_, all)| all).collect()),
+            running: Mutex::new(running),
             services: planned.iter().map(|p| p.name.clone()).collect(),
             probed,
             probes,
@@ -2497,26 +2517,6 @@ impl Live {
         let _ = gone.stop().await;
         why.map_or(Ok(()), |why| Err(why.into()))
     }
-}
-
-/// Starts a service and, once it is ready, its workers. Gives what runs, and
-/// why the rest does not.
-async fn with_workers(
-    planned: &Planned,
-    vars: &BTreeMap<String, String>,
-    workers: &[BTreeMap<String, String>],
-) -> (Vec<Running>, Option<ToolError>) {
-    let mut running = match start(planned, vars, READY_TIMEOUT).await {
-        Ok(service) => vec![service],
-        Err(e) => return (Vec::new(), Some(e)),
-    };
-    for (worker, vars) in workers.iter().enumerate() {
-        match start_worker(planned, worker, vars) {
-            Ok(worker) => running.push(worker),
-            Err(e) => return (running, Some(e)),
-        }
-    }
-    (running, None)
 }
 
 /// The databases the slice's services use, each once.
