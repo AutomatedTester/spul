@@ -766,8 +766,9 @@ const FIRST_TAB_EVERY: Duration = Duration::from_millis(20);
 ///
 /// Firefox can list that tab before it can name it, with a `context` of null,
 /// which the standard does not allow. Seen on Windows with Firefox 162.0 and
-/// 162.0.2, for up to 13 seconds on a busy machine. So a tab without an id
-/// is asked for again, up to `limit`.
+/// 162.0.2, for up to 13 seconds on a busy machine
+/// (<https://bugzilla.mozilla.org/show_bug.cgi?id=2110966>). So a tab without
+/// an id is asked for again, up to `limit`.
 async fn first_tab(bidi: &BidiClient, browser: BrowserKind, limit: Duration) -> ToolResult<String> {
     let began = tokio::time::Instant::now();
     loop {
