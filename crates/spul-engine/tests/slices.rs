@@ -936,8 +936,9 @@ class Web(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/order/"):
             id = self.path.split("/")[2]
             (QUEUE / (id + ".new")).touch()
-            (QUEUE / (id + ".new")).rename(QUEUE / id)
+            # Told first, or a quick worker could start it before it is queued.
             job("mail", "receipt", id).queued()
+            (QUEUE / (id + ".new")).rename(QUEUE / id)
             # Last: a request that has set a timer and then says nothing for
             # a tenth of a second is taken to wait for it.
             beat()
