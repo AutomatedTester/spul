@@ -104,9 +104,11 @@ const MAILER: &str = r#"
 require "socket"
 require "net/http"
 # Stands in for a name server, so that none is asked for these names.
-Addrinfo.singleton_class.prepend(Module.new do
+module Names
   def getaddrinfo(name, *rest, **) = super(name.end_with?(".mail.test") ? "192.0.2.1" : name, *rest)
-end)
+  def getaddress(name) = name.end_with?(".mail.test") ? "192.0.2.1" : super
+end
+[Addrinfo, IPSocket].each { |lookup| lookup.singleton_class.prepend(Names) }
 server = TCPServer.new("127.0.0.1", Integer(ENV.fetch("PORT")))
 loop do
   client = server.accept
