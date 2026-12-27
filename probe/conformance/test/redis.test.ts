@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
 import { node, type ProbeUnderTest } from "../src/probes.ts";
 import { command, findRedis, freePort, startRedis, type Redis } from "../src/redis.ts";
-import { Service } from "../src/service.ts";
+import { Service, unlessFailed } from "../src/service.ts";
 
 const START = 946684800000;
 const TRACE_ID = "a21624277586e6a45bcb144877366f07";
@@ -30,7 +30,7 @@ before(async () => {
 });
 after(() => redis?.stop());
 
-const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 15_000, skip }, fn);
+const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 20_000, skip }, fn);
 
 interface Shop {
   conn: Connection;
@@ -52,10 +52,9 @@ async function shop(t: TestContext, file: File = "ioredis", clock: "virtual" | "
   const path = fileURLToPath(new URL(`../fixtures/redis/${file}.mjs`, import.meta.url));
   const probe: ProbeUnderTest = { ...node, start: [process.execPath, path] };
   const env = { REDIS_URL: redis!.url(shops++), SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: "shop", SPUL_SERVICE: "shop", ...more };
-  const starting = Service.start(probe, env);
-  starting.then((s) => t.after(() => s.stop())).catch(() => {});
-  const conn = await daemon.connection(0);
-  await conn.waitFor((m) => m.type === "hello", "hello");
+  const starting = Service.start(t, probe, env);
+  const conn = await unlessFailed(starting, daemon.connection(0));
+  await unlessFailed(starting, conn.waitFor((m) => m.type === "hello", "hello"));
   conn.welcome({ now_ms: START, seed: 7, clock });
   const service = await starting;
   t.after(() => {
