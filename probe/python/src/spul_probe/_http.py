@@ -10,17 +10,18 @@ use), each of which is work until its response arrives.
 aiohttp is instrumented the same way, when it is imported (it need not be
 installed): each request its server handles, and each call a
 ``ClientSession`` makes. aiohttp runs each request in a task of its own, so
-the ``ContextVar`` keeps the trace for that request alone.
+the ``ContextVar`` keeps the trace for that request alone. So are the calls
+httpx's clients make, sync and async, in the pools of ``httpcore`` that
+send them.
 """
 
 import contextvars
 import http.client
 import http.server
-import importlib.abc
 import re
-import sys
-import warnings
 import wsgiref.simple_server
+
+from ._imports import after_import
 
 _TRACEPARENT = re.compile(r"^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(-.*)?$")
 
@@ -373,73 +374,55 @@ def _instrument_aiohttp_client(probe, client):
     Session._request = call
 
 
-class _AfterImport(importlib.abc.MetaPathFinder):
-    """Runs a function on a module once it has been imported."""
-
-    def __init__(self):
-        self.hooks = {}
-
-    def find_spec(self, name, path=None, target=None):
-        # The hook stays until the module has run: looking for a module
-        # does not import it, and an import can fail and be tried again.
-        hook = self.hooks.get(name)
-        if hook is None or name in sys.modules:
-            return None
-        for finder in sys.meta_path:
-            find = getattr(finder, "find_spec", None)
-            if finder is self or find is None:
-                continue
-            spec = find(name, path, target)
-            if spec is not None:
-                break
-        else:
-            return None
-        if spec.loader is None or not hasattr(spec.loader, "exec_module"):
-            return spec
-        spec.loader = _HookedLoader(spec.loader, hook)
-        return spec
+def instrument_httpx(probe):
+    """Instruments httpcore, which sends every call httpx makes over the
+    network (a call to an application in the same process goes elsewhere),
+    now if it is imported, or as soon as it is."""
+    after_import("httpcore._async.connection_pool", lambda module: _instrument_async_pool(probe, module))
+    after_import("httpcore._sync.connection_pool", lambda module: _instrument_sync_pool(probe, module))
 
 
-class _HookedLoader(importlib.abc.Loader):
-    def __init__(self, loader, hook):
-        self._loader = loader
-        self._hook = hook
-
-    def __getattr__(self, name):
-        return getattr(self._loader, name)
-
-    def create_module(self, spec):
-        return self._loader.create_module(spec)
-
-    def exec_module(self, module):
-        self._loader.exec_module(module)
-        if _after_import is not None and _after_import.hooks.get(module.__name__) is self._hook:
-            del _after_import.hooks[module.__name__]
-            _run_hook(self._hook, module)
-
-
-_after_import = None
+def _start_pool_call(probe, request):
+    """Makes ``request`` carry the trace, unless it has a ``traceparent`` of
+    its own, and makes it work. Returns the function that ends it."""
+    t = trace.get()
+    if t is not None and not any(name.lower() == b"traceparent" for name, _ in request.headers):
+        request.headers = [*request.headers, (b"traceparent", t.header.encode("ascii"))]
+    url = request.url
+    host = url.host.decode("ascii", "replace")
+    if ":" in host:
+        host = "[%s]" % host.strip("[]")
+    port = ":%d" % url.port if url.port is not None else ""
+    target = "%s://%s%s%s" % (url.scheme.decode("ascii"), host, port, url.target.decode("ascii", "replace"))
+    item = {"kind": "message", "id": "%s %s" % (request.method.decode("ascii"), target)}
+    if t is not None:
+        item["trace_id"] = t.trace_id
+    return probe.work.add(item)
 
 
-def _run_hook(hook, module):
-    try:
-        hook(module)
-    except Exception as e:  # noqa: BLE001 - the service runs on uninstrumented
+def _instrument_async_pool(probe, connection_pool):
+    Pool = connection_pool.AsyncConnectionPool
+    handle = Pool.handle_async_request
+
+    async def handle_async_request(self, request):
+        end = _start_pool_call(probe, request)
         try:
-            warnings.warn("the Spul service probe could not instrument %s: %s" % (module.__name__, e))
-        except Exception:  # noqa: BLE001 - warnings may be errors
-            pass
+            return await handle(self, request)
+        finally:
+            end()
+
+    Pool.handle_async_request = handle_async_request
 
 
-def after_import(name, hook):
-    """Calls ``hook(module)`` with module ``name`` now if it is imported, or
-    once it is."""
-    global _after_import
-    module = sys.modules.get(name)
-    if module is not None:
-        _run_hook(hook, module)
-        return
-    if _after_import is None:
-        _after_import = _AfterImport()
-        sys.meta_path.insert(0, _after_import)
-    _after_import.hooks[name] = hook
+def _instrument_sync_pool(probe, connection_pool):
+    Pool = connection_pool.ConnectionPool
+    handle = Pool.handle_request
+
+    def handle_request(self, request):
+        end = _start_pool_call(probe, request)
+        try:
+            return handle(self, request)
+        finally:
+            end()
+
+    Pool.handle_request = handle_request

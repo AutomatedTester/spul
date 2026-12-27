@@ -137,6 +137,9 @@ impl Traces {
                 }
             }
             Stream::Tree | Stream::Log if cause.is_none() => now,
+            // A move of the clock before the action is written, as when what
+            // it scrolls to is drawn a frame later.
+            Stream::Clock if cause.is_none() && body["reason"] == "settle" => now,
             // The writer names the advance's own event, which starts no trace.
             Stream::Log if matches!(self.doing, Doing::Call(_)) => now,
             _ => cause.map(str::to_owned),
@@ -230,5 +233,18 @@ mod tests {
         let (cause, origin) = traces.of(5, Stream::Log, Some("4"), &warning);
         assert_eq!(cause.as_deref(), Some("clock-1"));
         assert_eq!(origin.trace_id, Some(trace_context(7, "clock-1").trace_id));
+    }
+
+    #[test]
+    fn a_move_of_the_clock_before_the_action_is_written_comes_from_its_aim() {
+        let mut traces = Traces::new(0);
+        traces.acting();
+        let settled = json!({"kind": "advance", "reason": "settle"});
+        let (cause, _) = traces.of(1, Stream::Clock, None, &settled);
+        assert_eq!(cause.as_deref(), Some("aim-1"));
+        // `clock.advance` starts no trace.
+        traces.calling("clock");
+        let asked = json!({"kind": "advance", "reason": "duration"});
+        assert_eq!(traces.of(2, Stream::Clock, None, &asked).0, None);
     }
 }

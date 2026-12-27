@@ -101,6 +101,34 @@ fn tapes_check_reports_every_bad_tape_not_just_the_first() {
     assert!(err.contains("a.json") && err.contains("b.json"), "{err}");
 }
 
+#[test]
+fn tapes_check_names_the_requests_it_does_not_send_again() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("spul.toml"), "").unwrap();
+    let tapes = dir.path().join("e2e/tapes");
+    std::fs::create_dir_all(&tapes).unwrap();
+    let entry = |method: &str, url: &str| serde_json::json!({"request": {"method": method, "url": url}, "response": {"status": 200}});
+    let mail = "https://api.mail.test/email";
+    let tape = serde_json::json!({
+        "version": 1, "test": "t", "recorded_at": "2026-12-20T15:00:00Z",
+        "entries": [entry("GET", mail), entry("POST", "{app}/cart"), entry("POST", mail)],
+    });
+    std::fs::write(tapes.join("t.json"), tape.to_string()).unwrap();
+    // With no browser it sends nothing, and still says which it would not.
+    let out = spul()
+        .args(["tapes", "check"])
+        .env("SPUL_BROWSER", "chrome")
+        .env("SPUL_CHROMEDRIVER", dir.path().join("none"))
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        format!("e2e/tapes/t.json #2 POST {mail}: not sent again, as its source may act on it\n")
+    );
+}
+
 /// Stops a child process even when the test panics.
 struct Stop(std::process::Child);
 

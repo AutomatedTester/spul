@@ -1,6 +1,7 @@
 """Jobs on a queue, as the application reports them: the probe cannot tell
 a job queue from any other table or list. A job is work from when it is
-queued until it starts, and while it runs; each step is recorded in the
+queued until it starts, here or in another process of the service (the
+daemon sees that it did), and while it runs; each step is recorded in the
 trace the job was queued in, which the job also runs in, so the calls it
 makes carry that trace on."""
 
@@ -58,8 +59,10 @@ class Job:
     def _body(self, phase, **extra):
         return dict({"kind": "job", "phase": phase, "queue": self.queue, "job": self.job, "id": self.id}, **extra)
 
-    def _item(self, t):
+    def _item(self, t, queued=False):
         item = {"kind": "job", "id": "%s %s" % (self.queue, self.id), "detail": self.job}
+        if queued:
+            item["queued"] = True
         if t is not None:
             item["trace_id"] = t.trace_id
         return item
@@ -72,7 +75,7 @@ class Job:
         if not running:
             # Added outside the lock: adding work sends it to the daemon.
             # Queued again, the latest trace is the one it runs in.
-            end = self._probe.work.add(self._item(t))
+            end = self._probe.work.add(self._item(t, queued=True))
             with _lock:
                 before = _queued.get(key)
                 _queued[key] = (end, t)

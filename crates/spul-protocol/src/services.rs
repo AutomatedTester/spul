@@ -27,6 +27,10 @@ pub struct Service {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
     pub runtime: Runtime,
+    /// Processes of the service that run beside `start`, such as a job
+    /// runner: each a program and its arguments, run as `start` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workers: Option<Vec<Vec<String>>>,
     /// The port it listens on (1 or more); Spul also sets `PORT`.
     pub port: u16,
     /// A path Spul polls with `GET` until it answers 2xx, for a service
@@ -61,6 +65,8 @@ pub enum Runtime {
     Node,
     /// Python, probed through a `.pth` hook.
     Python,
+    /// Ruby, probed through `-r` in `RUBYOPT`.
+    Ruby,
     /// Anything else, with no probe yet.
     Other,
 }
@@ -89,17 +95,68 @@ pub struct Slice {
     pub services: Vec<String>,
 }
 
-/// A database Spul runs for the services that name it.
+/// A database Spul runs for the services that name it, built by one of
+/// `migrations` and `migrate`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Database {
     pub engine: DatabaseEngine,
     /// A directory of files applied in name order, relative to `spul.toml`.
-    pub migrations: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrations: Option<String>,
+    /// The project's own command that builds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migrate: Option<Migrate>,
+    /// Further databases that belong to this one, such as a framework's
+    /// cache or queue: each a name, by the variable that carries its URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also: Option<BTreeMap<String, String>>,
     /// The function that fills it after the migrations: a module path
     /// relative to `spul.toml`, optionally `#name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<String>,
+}
+
+impl Database {
+    /// What builds it, or `None` when it names neither way or both, which
+    /// the schema rejects.
+    pub fn built_by(&self) -> Option<BuiltBy<'_>> {
+        match (&self.migrations, &self.migrate) {
+            (Some(dir), None) => Some(BuiltBy::Files(dir)),
+            (None, Some(migrate)) => Some(BuiltBy::Command(migrate)),
+            _ => None,
+        }
+    }
+}
+
+/// What is wrong with a database for which [`Database::built_by`] is `None`.
+pub fn unbuilt(name: &str) -> String {
+    format!("database {name} needs migrations or migrate, and not both")
+}
+
+/// How a [`Database`] is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltBy<'a> {
+    /// The files of this directory, in name order.
+    Files(&'a str),
+    Command(&'a Migrate),
+}
+
+/// The command that builds a database, as the project itself runs it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Migrate {
+    /// The program and its arguments, run without a shell in `dir`, with
+    /// `DATABASE_URL` naming an empty database.
+    pub command: Vec<String>,
+    /// Relative to `spul.toml`; its directory when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<BTreeMap<String, String>>,
+    /// The files and directories that decide what it writes, relative to
+    /// `spul.toml`.
+    pub inputs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +175,7 @@ mod tests {
             start: vec!["node".into(), "s.js".into()],
             dir: None,
             runtime: Runtime::Node,
+            workers: None,
             port: 4001,
             ready: None,
             env: None,
@@ -133,5 +191,31 @@ mod tests {
         assert!(!service.has_probe());
         service.probe = Some(true);
         assert!(!service.has_probe(), "other has no probe to load");
+        service.runtime = Runtime::Ruby;
+        assert!(service.has_probe());
+    }
+
+    #[test]
+    fn a_database_is_built_by_files_or_by_a_command_and_never_both() {
+        let migrate = Migrate {
+            command: vec!["bin/rails".into(), "db:prepare".into()],
+            dir: None,
+            env: None,
+            inputs: vec!["db".into()],
+        };
+        let mut database = Database {
+            engine: DatabaseEngine::Postgres,
+            migrations: Some("db".into()),
+            migrate: None,
+            also: None,
+            seed: None,
+        };
+        assert_eq!(database.built_by(), Some(BuiltBy::Files("db")));
+        database.migrate = Some(migrate.clone());
+        assert_eq!(database.built_by(), None);
+        database.migrations = None;
+        assert_eq!(database.built_by(), Some(BuiltBy::Command(&migrate)));
+        database.migrate = None;
+        assert_eq!(database.built_by(), None);
     }
 }

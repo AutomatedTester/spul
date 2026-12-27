@@ -39,10 +39,34 @@ test("the catalogue comes from the pricing database, in order", { skip }, async 
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), {
     products: [
-      { sku: "BEANS-250", name: "House blend beans, 250 g", unit_cents: 850 },
-      { sku: "MUG", name: "Enamel mug", unit_cents: 1200 },
-      { sku: "FILTERS-100", name: "Paper filters, pack of 100", unit_cents: 450 },
-      { sku: "GRINDER", name: "Hand grinder", unit_cents: 3995 },
+      {
+        sku: "BEANS-250",
+        name: "House blend beans, 250 g",
+        unit_cents: 850,
+        slug: "house-blend-beans",
+        description: "Chocolate and hazelnut, roasted in small batches every Tuesday.",
+      },
+      {
+        sku: "MUG",
+        name: "Enamel mug",
+        unit_cents: 1200,
+        slug: "enamel-mug",
+        description: "Holds 350 ml, survives a campfire, and chips with character.",
+      },
+      {
+        sku: "FILTERS-100",
+        name: "Paper filters, pack of 100",
+        unit_cents: 450,
+        slug: "paper-filters",
+        description: "Unbleached cones for one to four cups.",
+      },
+      {
+        sku: "GRINDER",
+        name: "Hand grinder",
+        unit_cents: 3995,
+        slug: "hand-grinder",
+        description: "Steel burrs, eighteen settings, and no batteries.",
+      },
     ],
   });
 });

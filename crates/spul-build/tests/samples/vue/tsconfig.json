@@ -1,0 +1,12 @@
+{
+  "compilerOptions": {
+    "target": "es2023",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "jsx": "preserve",
+    "strict": true,
+    "noEmit": true,
+    // The same alias as in vite.config.ts.
+    "paths": { "@/*": ["./src/*"] },
+  },
+}

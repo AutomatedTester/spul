@@ -38,21 +38,21 @@
         },
         "dir": { "description": "The working directory, relative to spul.toml. Defaults to the directory of spul.toml.", "type": "string", "minLength": 1 },
         "runtime": { "$ref": "#/$defs/Runtime" },
+        "workers": {
+          "description": "Processes that run beside start and belong to the service, such as a job runner: each a program and its arguments, run as start is, in the same dir, with the same variables but PORT. They start once the service is ready, and each probe connects on its own.",
+          "type": "array",
+          "items": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }
+        },
         "port": { "description": "The port the service listens on. Spul also passes it as PORT.", "type": "integer", "minimum": 1, "maximum": 65535 },
         "ready": {
           "description": "A path Spul sends GET to until it answers 2xx, to know the service has started. Without it, the service is ready once its port accepts connections. A probe's hello does not make a service ready: the probe loads before the application binds its port.",
           "type": "string",
           "pattern": "^/"
         },
-        "env": {
-          "description": "Extra environment variables. Spul's own (PORT, DATABASE_URL, NODE_OPTIONS, PYTHONPATH, every SPUL_ name, and the OpenTelemetry variables Spul sets or that would turn its import off; spec/services.md) cannot be set here.",
-          "type": "object",
-          "propertyNames": { "not": { "anyOf": [{ "enum": ["PORT", "DATABASE_URL", "NODE_OPTIONS", "PYTHONPATH", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_TRACES_EXPORTER", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG", "OTEL_SDK_DISABLED", "OTEL_BSP_SCHEDULE_DELAY", "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER"] }, { "pattern": "^SPUL_" }] } },
-          "additionalProperties": { "type": "string" }
-        },
+        "env": { "$ref": "#/$defs/Env" },
         "database": { "description": "The database the service uses: a key of [databases]. Spul passes its URL as DATABASE_URL.", "$ref": "#/$defs/Name" },
         "probe": {
-          "description": "Whether Spul loads its service probe into the service. Defaults to true for a runtime with a probe (node, python) and false for other, which has none.",
+          "description": "Whether Spul loads its service probe into the service. Defaults to true for a runtime with a probe (node, python, ruby) and false for other, which has none.",
           "type": "boolean"
         },
         "periodic": {
@@ -65,9 +65,20 @@
       "then": { "not": { "required": ["probe"], "properties": { "probe": { "const": true } } } },
       "additionalProperties": false
     },
+    "EnvName": {
+      "description": "The name of a variable that Spul does not set itself.",
+      "type": "string",
+      "not": { "anyOf": [{ "enum": ["PORT", "DATABASE_URL", "NODE_OPTIONS", "PYTHONPATH", "RUBYOPT", "RUBYLIB", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_PROTOCOL", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "OTEL_TRACES_EXPORTER", "OTEL_TRACES_SAMPLER", "OTEL_TRACES_SAMPLER_ARG", "OTEL_SDK_DISABLED", "OTEL_BSP_SCHEDULE_DELAY", "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", "OTEL_METRICS_EXPORTER", "OTEL_LOGS_EXPORTER"] }, { "pattern": "^SPUL_" }] }
+    },
+    "Env": {
+      "description": "Extra environment variables. Spul's own (PORT, DATABASE_URL, NODE_OPTIONS, PYTHONPATH, RUBYOPT, RUBYLIB, every SPUL_ name, the variables that name a proxy or the certificates to trust, and the OpenTelemetry variables Spul sets or that would turn its import off; spec/services.md) cannot be set here.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/EnvName" },
+      "additionalProperties": { "type": "string" }
+    },
     "Runtime": {
-      "description": "What the service runs on, which says which service probe Spul loads: node (Node.js, through --import) or python (through a .pth hook). other has no probe yet.",
-      "enum": ["node", "python", "other"]
+      "description": "What the service runs on, which says which service probe Spul loads: node (Node.js, through --import), python (through a .pth hook) or ruby (through -r in RUBYOPT). other has no probe yet.",
+      "enum": ["node", "python", "ruby", "other"]
     },
     "PeriodicWork": {
       "type": "object",
@@ -99,13 +110,38 @@
       "propertyNames": { "$ref": "#/$defs/Name" },
       "additionalProperties": { "$ref": "#/$defs/Database" }
     },
-    "Database": {
-      "description": "A database Spul runs for the services that name it. migrations is a directory, relative to spul.toml, of files applied in name order. seed names the function that fills it after the migrations, as a module path relative to spul.toml and optionally # and a function name, in the language of the module. The build graph hashes both: they are the database's inputs (spec/world.md).",
+    "Migrate": {
+      "description": "The command that builds a database, as the project itself runs it. Spul runs it once against an empty database, with DATABASE_URL set to it, and gives each session a copy until an input, the command, dir or env changes. inputs are the files and directories, relative to spul.toml, that decide what it writes. A command that exits with anything but 0 is a tool error.",
       "type": "object",
-      "required": ["engine", "migrations"],
+      "required": ["command", "inputs"],
+      "properties": {
+        "command": {
+          "description": "The program and its arguments. It runs without a shell, in dir.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1
+        },
+        "dir": { "description": "The working directory, relative to spul.toml. Defaults to the directory of spul.toml.", "type": "string", "minLength": 1 },
+        "env": { "$ref": "#/$defs/Env" },
+        "inputs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1, "uniqueItems": true }
+      },
+      "additionalProperties": false
+    },
+    "Database": {
+      "description": "A database Spul runs for the services that name it. Exactly one of migrations and migrate builds it: migrations is a directory, relative to spul.toml, of files applied in name order; migrate is the project's own command. seed names the function that fills it after the migrations, as a module path relative to spul.toml and optionally # and a function name, in the language of the module. The build graph hashes what builds it and the seed: they are the database's inputs (spec/world.md).",
+      "type": "object",
+      "required": ["engine"],
+      "oneOf": [{ "required": ["migrations"] }, { "required": ["migrate"] }],
       "properties": {
         "engine": { "const": "postgres" },
         "migrations": { "type": "string", "minLength": 1 },
+        "migrate": { "$ref": "#/$defs/Migrate" },
+        "also": {
+          "description": "Further databases that belong to this one, such as a framework's cache or queue: each a name by the variable that carries its URL. They start empty, are built, copied and snapshotted with it, and the migrate command and every service that names this database get each URL.",
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/EnvName" },
+          "additionalProperties": { "$ref": "#/$defs/Name" }
+        },
         "seed": { "type": "string", "pattern": "^[^#\\n]+(#[A-Za-z_$][A-Za-z0-9_$]*)?$" }
       },
       "additionalProperties": false

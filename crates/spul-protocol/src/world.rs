@@ -89,7 +89,7 @@ pub struct FaultMatch {
 }
 
 /// One declared fault. See `spec/world.md`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Fault {
     /// Each matching call is answered `ms` later on the world's clock.
@@ -106,6 +106,26 @@ pub enum Fault {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         times: Option<u64>,
     },
+    /// The first `times` matching calls (all without it) get this answer
+    /// before they reach the receiver. At most one of `body` and `json`.
+    Answer {
+        #[serde(rename = "match")]
+        matches: FaultMatch,
+        status: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        headers: Option<BTreeMap<String, String>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        /// Any JSON value, `null` included.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        json: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        times: Option<u64>,
+    },
     /// Up to `window` matching calls in flight together are answered in an
     /// order drawn from the seed.
     Reorder {
@@ -115,6 +135,26 @@ pub enum Fault {
     },
     /// The two sides (`browser` or service names) cannot reach each other.
     Partition { between: [String; 2] },
+}
+
+impl Fault {
+    /// What is wrong with how the fields are put together, which the schema
+    /// refuses too.
+    pub fn problem(&self) -> Option<&'static str> {
+        let Fault::Answer {
+            status, body, json, ..
+        } = self
+        else {
+            return None;
+        };
+        if !(200..=599).contains(status) {
+            return Some("an answer's status is from 200 to 599");
+        }
+        if body.is_some() && json.is_some() {
+            return Some("an answer has at most one of body and json");
+        }
+        None
+    }
 }
 
 /// Values Spul replaces with [`REDACTED`] at capture: header values by
@@ -164,7 +204,7 @@ pub struct Fixture {
     pub response: FixtureResponse,
 }
 
-/// At most one of `body`, `json` and `file`.
+/// At most one of `body`, `json`, `file` and `dir`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FixtureResponse {
@@ -184,6 +224,48 @@ pub struct FixtureResponse {
     /// A path relative to the directory of `spul.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// A directory a bundler wrote, relative to the directory of
+    /// `spul.toml`, served as a static host serves it. A fixture with `dir`
+    /// does not match a request it has no file for (see `spec/world.md`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    /// The path `dir` is served under; `/` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The file in `dir` that answers a page load of a path that names no
+    /// file, such as a single-page app's `index.html`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
+    /// Paths that never get the fallback, where `*` matches any run of
+    /// characters, such as `/api/*`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except: Option<Vec<String>>,
+}
+
+impl FixtureResponse {
+    /// What is wrong with how the fields are put together, which the schema
+    /// refuses too.
+    pub fn problem(&self) -> Option<&'static str> {
+        let bodies = [
+            self.body.is_some(),
+            self.json.is_some(),
+            self.file.is_some(),
+            self.dir.is_some(),
+        ];
+        if bodies.into_iter().filter(|b| *b).count() > 1 {
+            return Some("a response has at most one of body, json, file and dir");
+        }
+        if self.dir.is_some() && self.status.is_some() {
+            return Some("a response with dir cannot have a status");
+        }
+        if self.dir.is_none() && (self.base.is_some() || self.fallback.is_some()) {
+            return Some("base and fallback need dir");
+        }
+        if self.fallback.is_none() && self.except.is_some() {
+            return Some("except needs fallback");
+        }
+        None
+    }
 }
 
 /// Keeps a present `null` as `Some(Value::Null)`.
@@ -229,7 +311,16 @@ pub struct ClockDecl {
     /// RFC 3339; defaults to 2000-01-01T00:00:00Z.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<String>,
+    /// How soon a timer the page sets must fall due for an action to run it
+    /// before it settles. Defaults to [`SOON_MS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soon_ms: Option<u32>,
 }
+
+/// The default of [`ClockDecl::soon_ms`]: long enough for the timers that
+/// libraries use to gather work and for the 300 ms that React leaves between
+/// two parts of a page.
+pub const SOON_MS: u32 = 300;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -379,13 +470,14 @@ pub fn snapshot_inputs(
         ClockMode::Real => "real",
     };
     let start = clock.start.as_deref().unwrap_or(DEFAULT_CLOCK_START);
+    let soon = clock.soon_ms.unwrap_or(SOON_MS);
     let text = [
         "spul.snapshot-inputs.v1".to_string(),
         format!("setup={setup_hash}"),
         format!("locale={}", device.locale.unwrap_or_default()),
         format!("timezone={}", device.timezone.unwrap_or_default()),
         format!("viewport={viewport}"),
-        format!("clock={mode}@{start}"),
+        format!("clock={mode}@{start}+{soon}"),
         format!("seed={}", seed.unwrap_or(0)),
     ]
     .join("\n");
@@ -432,4 +524,36 @@ pub fn fold_databases(inputs: &str, databases: &[(&str, &str)]) -> String {
             .map(|(name, hash)| format!("{name}={hash}")),
     );
     sha256_of(&lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_response_whose_fields_do_not_go_together_says_so() {
+        let problem = |response: serde_json::Value| {
+            serde_json::from_value::<FixtureResponse>(response)
+                .unwrap()
+                .problem()
+        };
+        use serde_json::json;
+        for good in [
+            json!({}),
+            json!({ "json": null, "status": 404 }),
+            json!({ "dir": "dist", "base": "/shop/", "fallback": "index.html", "except": ["/api/*"] }),
+        ] {
+            assert_eq!(problem(good.clone()), None, "{good}");
+        }
+        for bad in [
+            json!({ "dir": "dist", "file": "dist/index.html" }),
+            json!({ "body": "", "json": null }),
+            json!({ "dir": "dist", "status": 404 }),
+            json!({ "file": "dist/index.html", "fallback": "index.html" }),
+            json!({ "base": "/shop/" }),
+            json!({ "dir": "dist", "except": ["/api/*"] }),
+        ] {
+            assert!(problem(bad.clone()).is_some(), "{bad}");
+        }
+    }
 }

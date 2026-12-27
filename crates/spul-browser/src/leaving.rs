@@ -3,13 +3,20 @@
 //! The idle probe keeps a page busy from the moment it sets off for another
 //! one (see "Leaving the page" in `spec/probe.md`), and the page never hears
 //! that none is coming: a download, a 204 or a failure. The browser says so
-//! in its navigation events, and [`Navigations`] picks those out.
+//! in its navigation events, and [`Navigations`] picks those out. A page
+//! waits for the frames it adds too, and hears as little of one that gets no
+//! page.
+
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 
 use tokio::sync::mpsc;
 
 use crate::{
     bidi::{BidiClient, BidiEvent},
-    browser::BrowserKind,
+    browser::{BrowserKind, CONTEXT_CREATED},
 };
 
 /// The events that say a page set off, or that it is staying.
@@ -33,49 +40,89 @@ pub(crate) fn events(kind: BrowserKind) -> &'static [&'static str] {
     }
 }
 
-/// Whether `event` is one of [`events`] and of `context`.
-fn is_about(event: &BidiEvent, kind: BrowserKind, context: &str) -> bool {
-    event.params["context"] == context && events(kind).contains(&event.method.as_str())
+/// Whether `event` is one of [`events`], or tells of a new frame.
+fn is_one(event: &BidiEvent, kind: BrowserKind) -> bool {
+    frame_made(event).is_some() || events(kind).contains(&event.method.as_str())
 }
 
-/// The navigation events of a connection, and the latest navigation.
+/// The frame an event says was made, and the context it is in.
+fn frame_made(event: &BidiEvent) -> Option<(&str, &str)> {
+    let made = event.method == CONTEXT_CREATED;
+    let name = |of: &str| event.params[of].as_str().filter(|_| made);
+    Some((name("context")?, name("parent")?))
+}
+
+/// Picks the events of one context and of the frames in it.
+fn about(kind: BrowserKind, context: &str) -> impl Fn(&BidiEvent) -> bool + Send + Sync {
+    let contexts = Mutex::new(HashSet::from([context.to_owned()]));
+    move |event| {
+        if !is_one(event, kind) {
+            return false;
+        }
+        let mut contexts = contexts.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((frame, parent)) = frame_made(event) {
+            return contexts.contains(parent) && contexts.insert(frame.to_owned());
+        }
+        let context = event.params["context"].as_str();
+        context.is_some_and(|c| contexts.contains(c))
+    }
+}
+
+/// The navigation events of a connection, and each context's latest
+/// navigation.
 #[derive(Debug)]
 pub(crate) struct Navigations {
     events: mpsc::UnboundedReceiver<BidiEvent>,
-    /// The navigation that started last, as `(id, url)`.
-    latest: Option<(String, String)>,
+    /// The page's frames, each with the context it is in.
+    frames: HashMap<String, String>,
+    /// The navigation that started last in each, as `(id, url)`.
+    latest: HashMap<String, (String, String)>,
+    /// Those that ended without a page, as `(context, url)`.
+    ended: Vec<(String, String)>,
+}
+
+/// A navigation that brought no page.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Stayed {
+    /// The context whose page waits for it: the one that set off, or the
+    /// one a frame that did is in.
+    pub(crate) context: String,
+    pub(crate) url: String,
 }
 
 impl Navigations {
     pub(crate) fn of(bidi: &BidiClient, kind: BrowserKind) -> Self {
-        Navigations {
-            events: bidi.events_where(move |e| events(kind).contains(&e.method.as_str())),
-            latest: None,
-        }
+        Self::reading(bidi.events_where(move |e| is_one(e, kind)))
     }
 
-    /// Those of one context alone. A browser whose own page nobody drives
-    /// never reads them, and would keep every other tab's until it closed.
+    /// Those of one context alone, and of its frames. A browser whose own
+    /// page nobody drives never reads them, and would keep every other tab's
+    /// until it closed.
     pub(crate) fn of_context(bidi: &BidiClient, kind: BrowserKind, context: &str) -> Self {
-        let context = context.to_owned();
+        Self::reading(bidi.events_where(about(kind, context)))
+    }
+
+    fn reading(events: mpsc::UnboundedReceiver<BidiEvent>) -> Self {
         Navigations {
-            events: bidi.events_where(move |e| is_about(e, kind, &context)),
-            latest: None,
+            events,
+            frames: HashMap::new(),
+            latest: HashMap::new(),
+            ended: Vec::new(),
         }
     }
 
-    /// Waits until the context's latest navigation ended without a page, and
-    /// says which URL it was for. Cancel-safe.
-    pub(crate) async fn stayed(&mut self, context: &str) -> String {
-        let mut ended = None;
+    /// Waits until the latest navigation of the context, or of a frame in
+    /// it, ended without a page. Cancel-safe.
+    pub(crate) async fn stayed(&mut self, page: &str) -> Stayed {
         loop {
             // A navigation that another replaced fails as that one starts,
             // so all there is to know is read before saying that none came.
             let event = match self.events.try_recv() {
                 Ok(event) => event,
                 Err(_) => {
-                    if let Some(url) = ended.take() {
-                        return url;
+                    if let Some((of, url)) = self.ended.pop() {
+                        let context = self.frames.get(&of).cloned().unwrap_or(of);
+                        return Stayed { context, url };
                     }
                     match self.events.recv().await {
                         Some(event) => event,
@@ -84,21 +131,40 @@ impl Navigations {
                     }
                 }
             };
-            if event.params["context"] != context {
-                continue;
+            self.read(&event, page);
+        }
+    }
+
+    fn read(&mut self, event: &BidiEvent, page: &str) {
+        if let Some((frame, parent)) = frame_made(event) {
+            if parent == page || self.frames.contains_key(parent) {
+                self.frames.insert(frame.to_owned(), parent.to_owned());
             }
-            let Some(id) = event.params["navigation"].as_str() else {
-                continue;
-            };
-            if event.method == "browsingContext.navigationStarted" {
-                let url = event.params["url"].as_str().unwrap_or_default();
-                self.latest = Some((id.to_owned(), url.to_owned()));
-                ended = None;
-            } else if brings_no_page(&event)
-                && self.latest.as_ref().is_some_and(|(latest, _)| latest == id)
-            {
-                ended = self.latest.take().map(|(_, url)| url);
-            }
+            return;
+        }
+        let Some(context) = event.params["context"].as_str() else {
+            return;
+        };
+        if context != page && !self.frames.contains_key(context) {
+            return;
+        }
+        let Some(id) = event.params["navigation"].as_str() else {
+            return;
+        };
+        if event.method == "browsingContext.navigationStarted" {
+            let url = event.params["url"].as_str().unwrap_or_default();
+            let latest = (id.to_owned(), url.to_owned());
+            self.latest.insert(context.to_owned(), latest);
+            self.ended.retain(|(of, _)| of != context);
+        } else if brings_no_page(event)
+            && self
+                .latest
+                .get(context)
+                .is_some_and(|(latest, _)| latest == id)
+        {
+            let ended = self.latest.remove(context);
+            self.ended
+                .extend(ended.map(|(_, url)| (context.to_owned(), url)));
         }
     }
 }
@@ -161,14 +227,17 @@ mod tests {
     /// What `stayed` says after these events, or `None` if it goes on
     /// waiting.
     async fn after(events: Vec<BidiEvent>) -> Option<String> {
+        let stayed = stayed(events).await?;
+        assert_eq!(stayed.context, "tab");
+        Some(stayed.url)
+    }
+
+    async fn stayed(events: Vec<BidiEvent>) -> Option<Stayed> {
         let (tx, rx) = mpsc::unbounded_channel();
         for event in events {
             tx.send(event).unwrap();
         }
-        let mut navigations = Navigations {
-            events: rx,
-            latest: None,
-        };
+        let mut navigations = Navigations::reading(rx);
         tokio::time::timeout(
             std::time::Duration::from_millis(20),
             navigations.stayed("tab"),
@@ -185,12 +254,33 @@ mod tests {
         event("browsingContext.navigationFailed", id, json!({}))
     }
 
+    /// The same event, of another context.
+    fn of(context: &str, mut event: BidiEvent) -> BidiEvent {
+        event.params["context"] = json!(context);
+        event
+    }
+
+    fn made(frame: &str, parent: Option<&str>) -> BidiEvent {
+        BidiEvent {
+            method: CONTEXT_CREATED.into(),
+            params: json!({"context": frame, "parent": parent}),
+        }
+    }
+
     #[test]
     fn a_page_keeps_no_other_tabs_events() {
-        let response = event("network.responseStarted", "1", json!({}));
-        assert!(is_about(&response, BrowserKind::Firefox, "tab"));
-        assert!(!is_about(&response, BrowserKind::Firefox, "another"));
-        assert!(!is_about(&response, BrowserKind::Chrome, "tab"));
+        let response = || event("network.responseStarted", "1", json!({}));
+        let keeps = about(BrowserKind::Firefox, "tab");
+        assert!(keeps(&response()));
+        assert!(!keeps(&of("another", response())));
+        assert!(!about(BrowserKind::Chrome, "tab")(&response()));
+        // Its frames' are its own, once the browser has told of them.
+        assert!(!keeps(&of("frame", response())));
+        assert!(keeps(&made("frame", Some("tab"))) && keeps(&made("inner", Some("frame"))));
+        assert!(keeps(&of("frame", response())) && keeps(&of("inner", response())));
+        assert!(!keeps(&made("another", None)));
+        assert!(!keeps(&made("theirs", Some("another"))));
+        assert!(!keeps(&of("theirs", response())));
     }
 
     #[tokio::test]
@@ -245,11 +335,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_frames_navigation_is_not_the_pages() {
-        let mut events = vec![started("1", "/x"), failed("1")];
-        for event in &mut events {
-            event.params["context"] = json!("frame");
+    async fn a_frames_navigation_is_told_to_the_page_the_frame_is_in() {
+        let gone = |frame: &str| [of(frame, started("1", "/x")), of(frame, failed("1"))];
+        for (frame, parent) in [("frame", "tab"), ("inner", "frame")] {
+            let mut events = vec![made("frame", Some("tab")), made("inner", Some("frame"))];
+            events.extend(gone(frame));
+            let told = Stayed {
+                context: parent.into(),
+                url: "/x".into(),
+            };
+            assert_eq!(stayed(events).await, Some(told));
         }
-        assert_eq!(after(events).await, None);
+        // One in another tab is nothing to this one.
+        let mut events = vec![made("theirs", Some("another"))];
+        events.extend(gone("theirs"));
+        assert_eq!(stayed(events).await, None);
+    }
+
+    #[tokio::test]
+    async fn each_frame_has_a_latest_navigation_of_its_own() {
+        let events = vec![
+            made("a", Some("tab")),
+            made("b", Some("tab")),
+            of("a", started("1", "/a")),
+            of("b", started("2", "/b")),
+            of("a", failed("1")),
+        ];
+        assert_eq!(stayed(events).await.map(|s| s.url).as_deref(), Some("/a"));
     }
 }
