@@ -20,7 +20,7 @@ use std::{
 
 use serde_json::{json, Value};
 use spul_act::{
-    settle_recording, ActResult, Actor, Beside, NewDocuments, SettleFrom, Settled, Soon,
+    settle_recording, ActResult, Actor, App, Beside, NewDocuments, SettleFrom, Settled, Soon,
     VirtualClock,
 };
 use spul_browser::{
@@ -380,7 +380,7 @@ impl Live {
     /// started may go on after its answer. `cause` led to it.
     async fn settle(&self, from: SettleFrom, cause: Option<&str>) -> EngineResult<Settled> {
         let front = self.front().await;
-        let page = page_of(&front, &self.tab);
+        let page = app_of(&front, &self.tab);
         let preload = self.preload();
         let writer = self.writer.as_ref();
         let settled = match self.soon(&front, &preload) {
@@ -404,7 +404,7 @@ impl Live {
         ) else {
             return Ok(());
         };
-        let page = page_of(&front, &self.tab);
+        let page = app_of(&front, &self.tab);
         let settled = soon.settle_page(page, self.writer.as_ref(), LOAD_CEILING);
         settled.await.map_err(|e| explain(&front, e))?;
         self.settle_slice().await
@@ -484,6 +484,14 @@ impl Live {
 }
 
 fn page_of<'a>(front: &'a Option<Front<'_>>, tab: &'a Tab) -> &'a dyn BrowserSession {
+    match front {
+        Some(front) => front,
+        None => tab,
+    }
+}
+
+/// The same page, as settling and the clock take it.
+fn app_of<'a>(front: &'a Option<Front<'_>>, tab: &'a Tab) -> &'a dyn App {
     match front {
         Some(front) => front,
         None => tab,
@@ -1578,7 +1586,7 @@ impl Browsers {
         let result = clock
             .clock
             .advance_beside(
-                page_of(&front, &live.tab),
+                app_of(&front, &live.tab),
                 live.writer.as_ref(),
                 &params,
                 LOAD_CEILING,
