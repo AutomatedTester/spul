@@ -22,8 +22,6 @@ class ActiveJobTest < Minitest::Test
       @accepting.report_on_exception = false
     end
 
-    def wait_for_process = Timeout.timeout(20) { sleep 0.02 until @peers.any? }
-
     def bodies(kind) = @peers.dup.flat_map(&:messages).select { |m| m.dig("body", "kind") == kind }
 
     # Waits until `count` records of jobs in this phase have arrived.
@@ -62,6 +60,8 @@ class ActiveJobTest < Minitest::Test
     runner&.stop
   end
 
+  def queued(peer) = peer.messages.filter_map { |m| m["body"] }.select { |b| b["phase"] == "queued" }
+
   # What the job runner recorded of the jobs of one class, or of one job.
   def steps(jobs, name, id = nil)
     jobs.bodies("job").map { |m| m["body"] }.select { |b| b["job"] == name && [nil, b["id"]].include?(id) }.map { |b| b["phase"] }
@@ -92,13 +92,16 @@ class ActiveJobTest < Minitest::Test
         act.call("ReceiptJob.perform_later(fails: true)")
         failed = jobs.wait_for("failed").first["body"]
         assert_equal "the provider is down", failed["error"]
-        assert_equal 1, jobs.wait_for("queued").size
-        worker = jobs.peers.find { |p| p.messages.any? { |m| m.dig("body", "phase") == "queued" } }
-        due = worker.wait_for("the retry's time") { |m| m["type"] == "work" && m["next_due_ms"] && m["items"].empty? }["next_due_ms"]
+        again = jobs.wait_for("queued")
+        assert_equal 1, again.size
+        due = again.first["body"]["due_ms"]
+        worker = jobs.peers.find { |p| p.messages.include?(again.first) }
+        assert(worker.messages.none? { |m| m["next_due_ms"] }, "the daemon has its time from the record")
         assert_in_delta START + 600_000, due, 100_000, "ten minutes, and what Active Job adds at random"
         assert_equal 1, jobs.wait_for("started").size
 
-        jobs.peers.each { |p| p.ask("clock.advance", to_ms: due) }
+        # Its own clock first, before another process can give it the job.
+        [worker, *jobs.peers].uniq.each { |p| p.ask("clock.advance", to_ms: due) }
         waiting = worker.wait_for("the job waiting") { |m| m["items"]&.any? { |i| i["queued"] } }
         assert_equal "default #{failed["id"]}", waiting["items"].first["id"]
         assert_equal failed["id"], jobs.wait_for("finished").first["body"]["id"]
@@ -109,16 +112,59 @@ class ActiveJobTest < Minitest::Test
 
   def test_a_job_is_due_exactly_when_its_queue_can_find_it
     running("async") do |act, web, jobs|
-      jobs.wait_for_process
       # A float of seconds holds neither of these times exactly.
       web.advance(7)
       act.call("NoteJob.perform_later")
-      web.wait_for("the job waiting") { |m| m["next_due_ms"].nil? && m["items"]&.any? { |i| i["queued"] } }
+      web.wait_for("the job waiting") { |m| m["items"]&.any? { |i| i["queued"] } }
+      refute queued(web).last.key?("due_ms")
       web.advance(1001)
       act.call("ActiveJob.perform_all_later(NoteJob.new.set(wait: 5.seconds))")
-      web.wait_for("the job's time") { |m| m["next_due_ms"] == START + 6001 }
+      assert_equal START + 6001, queued(web).last["due_ms"]
       jobs.peers.dup.each { |p| p.advance(6001) }
       jobs.wait_for("finished", 2)
+    end
+  end
+
+  def test_a_job_taken_off_its_queue_is_cancelled
+    running("async") do |act, web, jobs|
+      act.call("$one, *$two = Array.new(4) { NoteJob.set(wait: 1.hour).perform_later }")
+      act.call("SolidQueue::Job.find_by(active_job_id: $one.job_id).discard")
+      act.call("SolidQueue::Job.find_by(active_job_id: $two.pop.job_id).destroy")
+      act.call("SolidQueue::ScheduledExecution.discard_all_in_batches")
+      act.call("ActiveRecord::Base.transaction { SolidQueue::Job.find(NoteJob.set(wait: 1.hour).perform_later.provider_job_id).discard; raise ActiveRecord::Rollback }")
+      ids = queued(web).map { |b| b["id"] }
+      assert_equal 4, ids.uniq.size
+      cancelled = web.messages.filter_map { |m| m["body"] }.select { |b| b["phase"] == "cancelled" }
+      assert_equal ids.sort, cancelled.map { |b| b["id"] }.sort
+      assert_equal({ "kind" => "job", "phase" => "cancelled", "queue" => "default", "job" => "NoteJob", "id" => ids.first }, cancelled.first)
+      web.advance(3_700_000)
+      assert(web.messages.none? { |m| m["items"]&.any? { |i| i["kind"] == "job" } }, "none is ever work")
+
+      # One that has failed for good is over: it is not called off any more.
+      act.call("ReceiptJob.perform_later(Gone.new)")
+      act.call("Thread.pass until SolidQueue::FailedExecution.exists?; SolidQueue::FailedExecution.discard_all_in_batches")
+      assert_equal 4, web.messages.count { |m| m.dig("body", "phase") == "cancelled" }
+    end
+  end
+
+  def test_a_job_its_queue_drops_is_cancelled
+    running("async") do |act, web, jobs|
+      # Two of one kind at once: the second is not taken, or is dropped once due.
+      act.call("OnceJob.perform_later('a'); OnceJob.perform_later('a')")
+      assert_equal 1, queued(web).size
+      act.call("OnceJob.set(wait: 1.minute).perform_later('b'); OnceJob.set(wait: 1.minute).perform_later('b')")
+      jobs.wait_for("finished")
+      jobs.peers.dup.each { |p| p.advance(60_000) }
+      jobs.wait_for("cancelled")
+      jobs.wait_for("finished", 2)
+      assert_equal %w[cancelled finished finished started started], steps(jobs, "OnceJob").sort
+    end
+  end
+
+  def test_a_job_may_be_due_at_a_date_and_time
+    running("async") do |act, web, _jobs|
+      act.call("ActiveJob.perform_all_later(NoteJob.new.set(wait_until: DateTime.now + 1))")
+      assert_equal START + 86_400_000, queued(web).last["due_ms"]
     end
   end
 
