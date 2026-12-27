@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
     time::Duration,
 };
@@ -122,6 +122,7 @@ pub struct BidiClient {
     outgoing: mpsc::UnboundedSender<Message>,
     events: broadcast::Sender<BidiEvent>,
     taps: Arc<Mutex<Vec<Tap>>>,
+    corrections: Arc<Corrections>,
     reader: JoinHandle<()>,
     closed: watch::Receiver<bool>,
     /// How long [`BidiClient::command`] waits for an answer.
@@ -140,12 +141,33 @@ impl Drop for BidiClient {
 /// [`BidiClient::events_where`].
 type Tap = (Keep, mpsc::UnboundedSender<BidiEvent>);
 
+/// Puts right an event of the remote end, or says `false` to leave it out:
+/// see [`BidiClient::correct`].
+pub type Correct = dyn Fn(&mut BidiEvent) -> bool + Send + Sync;
+
 /// Which events a tap keeps.
 struct Keep(Box<dyn Fn(&BidiEvent) -> bool + Send + Sync>);
 
 impl std::fmt::Debug for Keep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Keep(..)")
+    }
+}
+
+/// What the remote end's events pass before anyone hears them. Locked while
+/// an event is told, so that everyone hears events in one order.
+#[derive(Default)]
+struct Corrections(Mutex<Vec<Weak<Correct>>>);
+
+impl std::fmt::Debug for Corrections {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Corrections")
+    }
+}
+
+impl Corrections {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Weak<Correct>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -175,6 +197,7 @@ impl BidiClient {
         }));
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let taps: Arc<Mutex<Vec<Tap>>> = Arc::new(Mutex::new(Vec::new()));
+        let corrections = Arc::new(Corrections::default());
         let (outgoing, mut queue) = mpsc::unbounded_channel::<Message>();
         let (close, closed) = watch::channel(false);
         let close = Arc::new(close);
@@ -200,6 +223,7 @@ impl BidiClient {
             let pending = Arc::clone(&pending);
             let events = events.clone();
             let taps = Arc::clone(&taps);
+            let corrections = Arc::clone(&corrections);
             tokio::spawn(async move {
                 while let Some(Ok(message)) = stream.next().await {
                     let text = match message {
@@ -210,7 +234,7 @@ impl BidiClient {
                     let Ok(value) = serde_json::from_str::<Value>(&text) else {
                         continue;
                     };
-                    dispatch(value, &pending, &events, &taps);
+                    dispatch(value, &pending, &events, &taps, &corrections);
                 }
                 // Ending the taps tells their readers the connection closed.
                 taps.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -225,6 +249,7 @@ impl BidiClient {
             outgoing,
             events,
             taps,
+            corrections,
             reader,
             closed,
             ceiling: COMMAND_CEILING,
@@ -319,6 +344,22 @@ impl BidiClient {
         let _ = closed.wait_for(|closed| *closed).await;
     }
 
+    /// Has each event of the remote end put right by `correct` before anyone
+    /// hears it, for as long as `correct` lives.
+    pub fn correct(&self, correct: &Arc<Correct>) {
+        self.corrections.lock().push(Arc::downgrade(correct));
+    }
+
+    /// Tells the events that `make` gives to all who listen, as if the remote
+    /// end had sent them: for what it did and does not say. None of its own
+    /// is told, or corrected, while `make` runs.
+    pub fn announce(&self, make: impl FnOnce() -> Vec<BidiEvent>) {
+        let _in_turn = self.corrections.lock();
+        for event in make() {
+            tell(event, &self.events, &self.taps);
+        }
+    }
+
     /// Every event sent after this call.
     pub fn events(&self) -> broadcast::Receiver<BidiEvent> {
         self.events.subscribe()
@@ -349,6 +390,14 @@ fn lock(pending: &Mutex<Pending>) -> std::sync::MutexGuard<'_, Pending> {
     pending.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn tell(event: BidiEvent, events: &broadcast::Sender<BidiEvent>, taps: &Mutex<Vec<Tap>>) {
+    let mut taps = taps.lock().unwrap_or_else(|e| e.into_inner());
+    taps.retain(|(keep, tx)| {
+        !tx.is_closed() && (!(keep.0)(&event) || tx.send(event.clone()).is_ok())
+    });
+    let _ = events.send(event);
+}
+
 /// Routes one message from the remote end: a reply to its waiting command,
 /// an event to the subscribers. Anything else is ignored.
 fn dispatch(
@@ -356,22 +405,23 @@ fn dispatch(
     pending: &Mutex<Pending>,
     events: &broadcast::Sender<BidiEvent>,
     taps: &Mutex<Vec<Tap>>,
+    corrections: &Corrections,
 ) {
     let kind = message["type"].as_str().unwrap_or_default();
     if kind == "event" {
         let Some(method) = message["method"].as_str() else {
             return;
         };
-        let event = BidiEvent {
+        let mut event = BidiEvent {
             method: method.to_owned(),
             params: message["params"].clone(),
         };
-        taps.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|(keep, tx)| {
-                !tx.is_closed() && (!(keep.0)(&event) || tx.send(event.clone()).is_ok())
-            });
-        let _ = events.send(event);
+        let mut corrections = corrections.lock();
+        corrections.retain(|correct| correct.strong_count() > 0);
+        let mut all = corrections.iter().filter_map(Weak::upgrade);
+        if all.all(|correct| correct(&mut event)) {
+            tell(event, events, taps);
+        }
         return;
     }
     let Some(id) = message["id"].as_u64() else {
@@ -431,6 +481,7 @@ mod tests {
             &pending,
             &events,
             &taps,
+            &Corrections::default(),
         );
         assert!(taps.lock().unwrap().is_empty());
     }

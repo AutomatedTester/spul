@@ -683,6 +683,66 @@ async fn a_request_to_another_host_that_nothing_answers_fails_the_test() {
     assert_eq!(api.end().await.outcome, RunOutcome::Fail);
 }
 
+/// A shop in Node.js that sends its mail as a library with its own agent
+/// does, and falls back to SMTP where it is told to.
+const NODE_SHOP: &str = r#"
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
+
+const agent = new https.Agent({ keepAlive: true });
+const mail = (done) =>
+  https
+    .request("https://api.mail.test/email", { method: "POST", agent }, (up) => {
+      up.resume();
+      done(up.statusCode);
+    })
+    .on("error", () => done(502))
+    .end("{}");
+const smtp = (done) =>
+  net
+    .connect(587, "smtp.mail.test")
+    .on("connect", () => done(200))
+    .on("error", () => done(502));
+
+http
+  .createServer((req, res) => {
+    if (req.url === "/healthz") return res.end();
+    (req.url === "/smtp" ? smtp : mail)((status) => res.writeHead(status).end());
+  })
+  .listen(Number(process.env.PORT), "127.0.0.1");
+"#;
+
+#[tokio::test]
+async fn a_connection_past_the_proxy_is_refused_and_fails_the_test() {
+    let dir = repo(MAIL, "");
+    std::fs::write(dir.path().join("shop.mjs"), NODE_SHOP).unwrap();
+    let python = "start = [\"python3\", \"app.py\"]\nruntime = \"python\"";
+    let config = dir.path().join("spul.toml");
+    let whole = std::fs::read_to_string(&config).unwrap();
+    let node = "start = [\"node\", \"shop.mjs\"]\nruntime = \"node\"";
+    std::fs::write(&config, whole.replacen(python, node, 1)).unwrap();
+    let api = start(dir.path()).await.unwrap();
+    assert_eq!(api.send("shop", "GET", "/mail").await["status"], 200);
+    let received = |path: &str| {
+        json!({"stream": "service", "process": "service:shop", "phase": "received",
+               "path": path})
+    };
+    assert_eq!(api.once(received("/mail")).await["outcome"], "pass");
+    assert_eq!(api.send("shop", "GET", "/smtp").await["status"], 502);
+    let checked = api.once(received("/smtp")).await;
+    assert_eq!(checked["outcome"], "fail");
+    let detail = checked["detail"].as_str().unwrap();
+    let named = "CONNECT tcp://smtp.mail.test:587";
+    assert!(detail.contains(named), "{detail}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Fail);
+    let refused = api.events(Stream::Network).into_iter();
+    let refused: Vec<_> = refused.filter(|e| e.body["phase"] == "refused").collect();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].body["url"], "tcp://smtp.mail.test:587");
+    assert_eq!(refused[0].origin.as_ref().unwrap().process, "service:shop");
+}
+
 #[tokio::test]
 async fn a_service_without_a_probe_runs_and_is_declared() {
     let dir = repo(BOTH, "probe = false");
@@ -1424,6 +1484,20 @@ async fn a_worker_runs_beside_its_service_on_the_worlds_clock() {
     );
     let calls = api.events(Stream::Network);
     assert_eq!(calls[0].origin.as_ref().unwrap().process, "service:pricing");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_worker_finds_the_other_services_ready_too() {
+    let dir = with_worker("");
+    // The shop, which pricing's worker asks at once, is ready a second later.
+    let slow = "import runpy, threading\nthreading.Event().wait(1)\n\
+                runpy.run_path('app.py', run_name='__main__')\n";
+    std::fs::write(dir.path().join("slow.py"), slow).unwrap();
+    let shop = |program: &str| format!("[services.shop]\nstart = [\"python3\", \"{program}\"]");
+    rewrite(dir.path(), "spul.toml", &shop("app.py"), &shop("slow.py"));
+    let api = start(dir.path()).await.unwrap();
+    answered(&api, 1).await;
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
