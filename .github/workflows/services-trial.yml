@@ -24,20 +24,14 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - name: one pg-boss test, many times
+      - name: the Postgres directory, without the fix and with it
         run: |
-          mkdir -p out
-          export SPUL_POSTGRES_BIN="$PGBIN"
           npm run build -w client/ts -w probe/node
-          python -m venv --without-pip probe/python/.venv
-          out=$PWD/out
-          for i in 1 2 3; do ( cd probe/conformance; node --test --test-reporter=tap --test-name-pattern='a job for later is due' test/pgboss.test.ts > $out/alone-$i.log 2>&1 || true ); done
-          for k in new1 new2 new3 new4 new5 new6; do (
-            case $k in old*) cd ../old;; esac; cd probe/conformance
-            end=$((SECONDS + 600)); i=0
-            while [ $SECONDS -lt $end ]; do i=$((i+1)); node --test --test-reporter=tap --test-name-pattern='a job for later is due' test/pgboss.test.ts > $out/$k-$i.log 2>&1 || true; done ) & done; wait
-          cd out
-          grep -aE "STEPS|ADV|duration_ms: [0-9]{5}" *.log | cut -c1-700 | head -400
+          mkdir -p out
+          for c in a9d916beb18bd5a29a8454a415e4e8b5f3367bb4 37984d6b4b8673bfe9d437de84afc400b3c38646; do
+            git checkout -q $c -- probe/conformance/src/postgres.ts probe/conformance/test/postgres.test.ts
+            for i in 1 2 3; do ( cd probe/conformance; node --test --test-reporter=tap test/postgres.test.ts 2>&1 | grep -E "^ok|^not ok|error:" | sed "s/^/${c:0:8} /" ) || true; done
+          done | tee out/result.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: out, path: out }
