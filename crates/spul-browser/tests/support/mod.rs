@@ -6,7 +6,7 @@ use std::{future::Future, sync::Mutex, time::Duration};
 use std::sync::Arc;
 
 use spul_browser::{
-    browser::{Browser, LaunchOptions},
+    browser::{Browser, BrowserKind, LaunchOptions},
     endpoint::{Endpoint, EndpointConfig, Timelines},
 };
 use tokio::{
@@ -81,8 +81,16 @@ pub async fn endpoint() -> Option<(Endpoint, Arc<FakeTimeline>)> {
 }
 
 /// Like [`endpoint`], with its configuration.
+///
+/// On Windows chromedriver sometimes fails to connect to the port of a Chrome
+/// that has just started ("unable to connect to renderer"). Spul keeps that
+/// port in the sessions of classic clients, as some of them use it. No test
+/// here does, so they have chromedriver talk to Chrome over pipes instead.
 pub async fn endpoint_with(config: EndpointConfig) -> Option<(Endpoint, Arc<FakeTimeline>)> {
-    let options = options()?;
+    let mut options = options()?;
+    if cfg!(windows) && options.browser == BrowserKind::Chrome {
+        options.args.push("--remote-debugging-pipe".to_owned());
+    }
     let timeline = Arc::new(FakeTimeline::default());
     let shared = timeline.clone();
     let timelines: Timelines = Arc::new(move || Ok(shared.clone() as Arc<dyn TimelineWriter>));
