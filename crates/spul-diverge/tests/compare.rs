@@ -263,6 +263,28 @@ fn same_inputs_with_another_outcome_names_a_differing_request_as_escaped() {
     );
 }
 
+/// The world gave the answer, so nothing escaped there.
+#[test]
+fn an_answer_that_a_fault_gave_did_not_escape() {
+    let (mut r, mut b) = pair();
+    flaky(&mut r, &mut b);
+    let given = |run: &str, status: u16| {
+        let mut log = Log::new(run, 0);
+        log.action("Save").push(
+            Stream::Network,
+            json!({"phase": "response", "request": "31", "method": "GET",
+                "url": "http://cart/1", "status": status,
+                "faults": [{"kind": "answer", "index": 0}]}),
+        );
+        log
+    };
+    let (a, z) = (given("r9", 503), given("r7", 502));
+    let (x, y) = sides(&r, &a, &b, &z);
+    let result = compare(x, y);
+    assert!(result.same_inputs);
+    assert_eq!(result.nondeterminism.and_then(|n| n.escaped), None);
+}
+
 #[test]
 fn same_inputs_with_another_outcome_names_an_escaped_clock_source() {
     let (mut r, mut b) = pair();

@@ -499,7 +499,7 @@ impl Daemon {
                 )
             };
             let failed = match self.call_on(entry.clone(), step.method, call).await {
-                // It failed in the run too; mounting now, the code is fixed.
+                // It failed in the run too; working now, the code is fixed.
                 Ok(_) if step.failed => None,
                 Err(e) if step.failed && e.data.kind == ErrorKind::NotActionable => None,
                 Ok(result) if promote::kept(step.method, &result) => None,
@@ -1088,9 +1088,11 @@ impl Daemon {
         let result = match self.dispatch_on(&entry, method, params).await {
             Ok(result) => result,
             // The harness page opened before the component's mount threw:
-            // what the session does next acts on that page.
+            // what the session does next acts on that page. A step back that
+            // was not there may be there in the code as it is now.
             Err(e)
-                if method == Method::ComponentMount && e.data.kind == ErrorKind::NotActionable =>
+                if matches!(method, Method::ComponentMount | Method::AppLifecycle)
+                    && e.data.kind == ErrorKind::NotActionable =>
             {
                 step.end = last_seq(&*self.engine, &entry, method).await;
                 step.failed = true;
@@ -1185,7 +1187,10 @@ impl Daemon {
                     ));
                 }
                 let params: SessionPromoteParams = decode(method, params)?;
-                let steps = entry.steps.lock().expect("steps lock").clone();
+                let mut steps = entry.steps.lock().expect("steps lock").clone();
+                // It changed nothing, so what came after acts the same
+                // without it.
+                steps.retain(|s| !(s.failed && s.method == Method::AppLifecycle));
                 // Before a failed step, whose fork would be restored as well.
                 let restored = steps
                     .iter()
