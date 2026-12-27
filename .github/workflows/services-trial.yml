@@ -1,0 +1,40 @@
+# A trial, not for merging: one test of queued jobs on Windows, again and again.
+name: Queued jobs trial on Windows
+on:
+  push:
+    branches: [claude/project-thread-szlayo-windows-trial3]
+permissions:
+  contents: read
+concurrency:
+  group: jobs-trial-windows
+  cancel-in-progress: true
+env:
+  RUSTFLAGS: -D warnings
+defaults:
+  run:
+    shell: bash
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-windows
+        with: { browser: chrome }
+      - name: a new file, renamed
+        run: python .github/rename.py "$RUNNER_TEMP/q"
+      - name: the test, many times
+        run: |
+          export TMPDIR="$RUNNER_TEMP"
+          npm run build -w client/ts -w probe/node
+          cargo nextest run -p spul-engine --test slices --no-run
+          mkdir -p out; end=$((SECONDS + 1800)); i=0
+          while [ $SECONDS -lt $end ]; do i=$((i+1))
+            cargo nextest run -p spul-engine --test slices --no-fail-fast -E 'test(timers_of_the_worker) or test(a_request_settles_once) or test(a_job_behind) or test(worker)' > out/run-$i.log 2>&1 || true
+          done
+          echo "rounds $i"
+          grep -hE "^ +(FAIL|PASS) " out/*.log | sed 's/\[.*\]//; s/([^)]*)//' | sort | uniq -c
+          grep -haE "WHY|panicked" out/*.log | cut -c1-900 | head -200 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: out, path: out }

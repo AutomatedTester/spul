@@ -1030,9 +1030,28 @@ async fn timers_of_the_worker_do_not_say_that_a_job_waits_for_the_clock() {
     while !beats.exists() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    api.send("shop", "GET", "/").await;
-    api.send("shop", "GET", "/order/1").await;
-    assert_eq!(job_steps(&api), ["queued", "started", "finished"]);
+    let first = api.send("shop", "GET", "/").await;
+    let reply = api.send("shop", "GET", "/order/1").await;
+    if job_steps(&api) != ["queued", "started", "finished"] {
+        let left: Vec<_> = std::fs::read_dir(dir.path().join("queue"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        let said: Vec<_> = [
+            Stream::Service,
+            Stream::Network,
+            Stream::Action,
+            Stream::Log,
+        ]
+        .into_iter()
+        .flat_map(|s| api.events(s))
+        .map(|e| json!(e).to_string())
+        .collect();
+        panic!(
+            "WHY first {first}\nWHY reply {reply}\nWHY queue {left:?}\nWHY {}",
+            said.join("\nWHY ")
+        );
+    }
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
