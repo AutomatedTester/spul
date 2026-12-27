@@ -1458,7 +1458,7 @@ fn page_body(bytes: &Value, size: usize, content_type: &str) -> Option<Bytes> {
 /// when `network.getData` asks for it. Chrome does not answer that while it
 /// holds a request that loads a page, a form's. And once a redirect has
 /// answered a request, its body is gone. Without the bug, `network.getData`
-/// is enough.
+/// is enough: <https://issues.chromium.org/issues/600808126>.
 ///
 /// `None` when the event does not have all of it, as for a form with a file,
 /// and in other browsers.
