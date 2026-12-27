@@ -17,6 +17,7 @@ import { instrumentClient, instrumentFetch, instrumentServer, type HttpProbe, ty
 import { onModule } from "./modules.ts";
 import { idleJob, jobs, jobSteps, type Job, type JobBody, type JobProbe } from "./jobs.ts";
 import { instrumentPg, type QueryBody, type QueryProbe } from "./pg.ts";
+import { followSandbox, instrumentBullmq, type BullModules } from "./bullmq.ts";
 import { findPgBoss } from "./pgboss-bundled.ts";
 import { instrumentPgBoss, type Asking, type PgBossModules } from "./pgboss.ts";
 import { connect as wsConnect, type Socket } from "./ws.ts";
@@ -270,6 +271,8 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     instrumentPgBoss(modules, bossProbe);
   });
   findPgBoss(bossProbe, managers);
+  onModule("bullmq", (bullmq: BullModules) => instrumentBullmq(bullmq, { ...jobProbe, steps, clock, own }));
+  followSandbox(httpProbe.trace);
 
   // Commands, one at a time, in the order they came.
   let queue = Promise.resolve();
