@@ -16,6 +16,7 @@
 //! every call with a tool error.
 
 mod aliases;
+mod angular;
 mod built;
 pub mod cargo;
 mod commands;
@@ -26,6 +27,7 @@ pub mod graph;
 pub mod impact;
 pub mod junit;
 mod lead;
+mod lock;
 pub mod npm;
 mod output;
 mod projects;

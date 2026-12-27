@@ -19,9 +19,13 @@ DATABASE = ConnectionPool.new(size: 5) { PG.connect(ENV.fetch("DATABASE_URL")) }
 
 def call(target, via)
   url = URI(target)
-  return Net::HTTP.get(url) unless via == "http"
-
-  Net::HTTP.start(url.host, url.port) { |http| http.request(Net::HTTP::Get.new(url)).body }
+  get = ->(http) { http.request(Net::HTTP::Get.new(url)).body }
+  case via
+  when "http" then Net::HTTP.start(url.host, url.port, use_ssl: url.scheme == "https", &get)
+  # Uses no proxy, and trusts no certificates but its own.
+  when "own" then Net::HTTP.start(url.host, url.port, nil, use_ssl: url.scheme == "https", ca_file: ENV.fetch("OTHER_CA"), &get)
+  else Net::HTTP.get(url)
+  end
 end
 
 def queue_job(id, seconds, fail)
@@ -68,6 +72,13 @@ app = lambda do |env|
     when "/call"
       # A POST has the URL in its body, so the call starts after it is read.
       call(env["REQUEST_METHOD"] == "POST" ? env["rack.input"].read : params["url"], params["via"])
+    when "/connect"
+      begin
+        TCPSocket.new(params["host"], params["port"].to_i).close
+        "connected"
+      rescue SystemCallError, SocketError => e
+        next [502, {}, [e.message]]
+      end
     when "/declare"
       DECLARED[params["id"]] = SpulProbe.declare(params["id"]) if defined?(SpulProbe)
       "declared"

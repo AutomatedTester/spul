@@ -112,6 +112,13 @@ pub enum HubEvent {
         api: String,
         detail: Option<String>,
     },
+    /// A connection to another machine that the probe refused.
+    Blocked {
+        session: String,
+        service: String,
+        host: String,
+        port: u16,
+    },
     Log {
         session: String,
         service: String,
@@ -1016,13 +1023,11 @@ impl Hub {
                 api,
                 detail,
             }),
-            // No probe sends it yet: the engine will record it as a refused
-            // request, as spec/services.md says.
-            ServiceProbeMessage::Blocked { host, port } => event(HubEvent::Log {
+            ServiceProbeMessage::Blocked { host, port } => event(HubEvent::Blocked {
                 session: session.into(),
                 service: service.into(),
-                level: LogLevel::Error,
-                text: format!("Spul refused a connection to {host}:{port}"),
+                host,
+                port,
             }),
             ServiceProbeMessage::Log { level, text } => event(HubEvent::Log {
                 session: session.into(),

@@ -63,6 +63,12 @@ pub(crate) fn installed(dir: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// Whether an install in `dir`, a `node_modules`, came to its end, which is
+/// when package managers write their record.
+pub(crate) fn recorded(dir: &Path) -> bool {
+    INSTALLED.iter().any(|record| dir.join(record).is_file())
+}
+
 /// Whether an install record names a package from a local directory. A word
 /// that only ends like one does not count: every pnpm record has
 /// `excludeLinksFromLockfile:`.
