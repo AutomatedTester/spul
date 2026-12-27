@@ -142,6 +142,47 @@ class JobsTest < Minitest::Test
     end
   end
 
+  # Whatever the probe has just called when an interrupt comes, it is raised as
+  # it is, and the job around it is the one that runs again.
+  def test_an_interrupt_anywhere_in_a_job_leaves_the_one_around_it_running
+    script = <<~'RUBY'
+      require "timeout"
+      outer, inner = [1, 2].map { |id| SpulProbe.job("mail", "receipt", id) }
+      seen = -> { [Thread.current[:spul_job]&.job&.id, SpulProbe::Trace.current&.header] }
+      trace = SpulProbe::Trace.parse("00-#{"a" * 32}-#{"b" * 16}-01")
+      wrong = []
+      points = nil
+      0.step do |stop|
+        points = 0
+        interrupt = TracePoint.new(:call, :c_return) do |at|
+          next unless at.path.end_with?("spul_probe/jobs.rb", "spul_probe/trace.rb")
+
+          points += 1
+          Thread.current.raise(Timeout::Error, "too late") if points == stop + 1
+        end
+        SpulProbe::Trace.in(trace) do
+          outer.run do
+            before = seen.call
+            begin
+              interrupt.enable(target_thread: Thread.current) { inner.run { nil } }
+            rescue Exception => e
+              wrong << [stop, e.class, e.message] unless e.is_a?(Timeout::Error)
+            end
+            wrong << [stop, before, seen.call] unless before == seen.call
+          end
+        end
+        break if points <= stop
+      end
+      puts "#{points > 10} #{wrong}"
+      SpulProbe.declare("end").call
+    RUBY
+    FakeDaemon.run(script) do |daemon, peer|
+      assert_equal "true []", daemon.line
+      ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal 1, ended["items"].size
+    end
+  end
+
   def test_without_a_daemon_the_job_only_runs
     out = IO.popen({ "RUBYLIB" => FakeDaemon::LIB, "RUBYOPT" => "-rspul_probe" }, [RbConfig.ruby, "-e", 'p SpulProbe.job("q", "k", 1).queued.run { 3 }'], &:read)
     assert_equal "3\n", out
