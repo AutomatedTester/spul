@@ -373,12 +373,9 @@ impl Npm {
         p: &Package,
         test: Option<(&Reports, Option<&str>)>,
     ) -> ToolResult<Output> {
-        let tool = p.manager.name();
-        let mut cmd = Command::new(match &self.managers {
-            Some(dir) => dir.join(p.manager.program()),
-            None => p.manager.program().into(),
-        });
-        cmd.args(["run", name]).stdin(Stdio::null());
+        self.install(p)?;
+        let mut cmd = self.manager(p);
+        cmd.args(["run", name]);
         cmd.current_dir(&p.dir);
         if p.manager == Manager::Npm && p.dir != p.project {
             // npm takes a directory for every package in it, and a name for a
@@ -409,13 +406,76 @@ impl Npm {
             options.push("\" --test-reporter-destination=stdout");
             cmd.env("NODE_OPTIONS", options);
         }
+        self.run(p, &mut cmd)
+    }
+
+    /// Installs what the lockfile of the project of `p` says, when nothing is
+    /// installed yet: a project fresh from its repository builds as it is.
+    /// Later changes to the lockfile are the person's to install.
+    fn install(&self, p: &Package) -> ToolResult<()> {
+        // There while an install runs, so still there after one that Spul did
+        // not live to see the end of.
+        let place = p.project.strip_prefix(&self.root).unwrap_or(&p.project);
+        let place = place.to_string_lossy().replace(['/', '\\'], "+");
+        let place = if place.is_empty() { "root" } else { &place };
+        let installs = self.root.join("target/spul/installs");
+        let begun = installs.join(place);
+        if !begun.exists() && p.install().is_none() {
+            return Ok(());
+        }
+        let lock = installs.join(format!("{place}.lock"));
+        let failed = |e| internal(format!("cannot write in {}: {e}", installs.display()));
+        let _held = crate::lock::hold(&lock).map_err(failed)?;
+        let packages = p.project.join("node_modules");
+        // Unless someone has installed them since.
+        if begun.exists() && !files::recorded(&packages) {
+            remove(&packages)?;
+        }
+        let Some(args) = p.install() else {
+            return remove(&begun);
+        };
+        std::fs::write(&begun, "").map_err(failed)?;
+        let mut cmd = self.manager(p);
+        cmd.args(args).current_dir(&p.project);
+        let out = self.run(p, &mut cmd);
+        let whole = out.as_ref().is_ok_and(|out| out.status.success());
+        if !whole {
+            // A cut-off install must not pass for a whole one.
+            remove(&packages)?;
+        }
+        remove(&begun)?;
+        let out = out?;
+        if whole {
+            return Ok(());
+        }
+        Err(internal(format!(
+            "cannot install the packages of {}: {} {} {}",
+            p.project.display(),
+            p.manager.name(),
+            args.join(" "),
+            failure(&out)
+        )))
+    }
+
+    /// The package manager of `p`, with nothing asked of it yet.
+    fn manager(&self, p: &Package) -> Command {
+        let mut cmd = Command::new(match &self.managers {
+            Some(dir) => dir.join(p.manager.program()),
+            None => p.manager.program().into(),
+        });
+        cmd.stdin(Stdio::null());
+        cmd
+    }
+
+    fn run(&self, p: &Package, cmd: &mut Command) -> ToolResult<Output> {
+        let tool = p.manager.name();
         // Windows starts a script by its path with a shell, whose failure to
         // find it would pass for the script's own.
         let program = Path::new(cmd.get_program());
         let ran = if program.is_absolute() && !program.is_file() {
             Err(std::io::ErrorKind::NotFound.into())
         } else {
-            crate::timing::output(&self.commands, tool, &mut cmd, None)
+            crate::timing::output(&self.commands, tool, cmd, None)
         };
         ran.map_err(|e| {
             let hint = match (p.manager, e.kind()) {
@@ -427,6 +487,21 @@ impl Npm {
             };
             internal(format!("cannot run {tool} for {}: {e}{hint}", p.name))
         })
+    }
+}
+
+/// Removes a file, or a directory and all in it, that need not be there.
+fn remove(path: &Path) -> ToolResult<()> {
+    let removed = if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    };
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(internal(format!("cannot remove {}: {e}", path.display())))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -735,17 +810,53 @@ fn item(name: &str, outcome: ItemOutcome, reason: Option<String>) -> RunItem {
     }
 }
 
-/// The first error-looking line of a failed npm run.
+/// What a package manager writes around what a script says.
+const ECHOED: &[&str] = &[
+    ">",
+    "$ ",
+    "npm warn",
+    "npm notice",
+    "npm error code",
+    "npm error Lifecycle",
+    "ELIFECYCLE",
+    "error Command failed with exit code",
+    "info Visit",
+];
+
+/// How a failed script ended, and the first line that says what was wrong:
+/// one that speaks of an error, on either output, or else the first on
+/// stderr. A line that ends in a colon brings the two after it.
 fn failure(out: &Output) -> String {
     let code = out
         .status
         .code()
         .map_or("a signal".to_string(), |c| format!("code {c}"));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let line = stderr
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty() && !l.starts_with("npm warn"));
+    let said = |bytes: &[u8]| -> Vec<String> {
+        let text = runners::uncoloured(&String::from_utf8_lossy(bytes));
+        let lines = text.lines().map(str::trim);
+        let lines = lines.filter(|l| !l.is_empty() && *l != "npm error");
+        lines
+            .filter(|l| !ECHOED.iter().any(|e| l.starts_with(e)))
+            .map(str::to_string)
+            .collect()
+    };
+    let (stderr, stdout) = (said(&out.stderr), said(&out.stdout));
+    let wrong = |lines: &[String]| {
+        let at = lines.iter().position(|l| {
+            let mut words = l.split(|c: char| !c.is_ascii_alphanumeric());
+            words.any(|w| w == "ERR" || w.to_ascii_lowercase().ends_with("error"))
+        })?;
+        let more = if lines[at].ends_with(':') { 3 } else { 1 };
+        let lines = lines[at..].iter().take(more);
+        let lines: Vec<&str> = lines
+            .map(String::as_str)
+            .take_while(|l| !l.starts_with("at "))
+            .collect();
+        Some(lines.join(" "))
+    };
+    let line = wrong(&stderr)
+        .or_else(|| wrong(&stdout))
+        .or_else(|| stderr.first().cloned());
     match line {
         Some(l) => format!("exited with {code}: {l}"),
         None => format!("exited with {code}"),
