@@ -21,7 +21,8 @@
 // - One of those due at most `soon_ms` after it was set is soon: the probe
 //   says when, and the daemon moves the clock there before it takes the page
 //   for settled. What such a timer's callback sets makes a chain with it, in
-//   which timers are soon for a second in all and frames for `soon_ms`.
+//   which timers are soon for a second in all and frames for `soon_ms`. So
+//   does what is set by the answer to a request that the callback sent.
 // - Web animations and CSS animations and transitions are paused as soon as
 //   the probe sees them running, then moved with the clock. An animation
 //   the page pauses itself is still moved: a known gap.
@@ -412,13 +413,7 @@ export class VirtualClock {
    */
   #call(nesting: number, chain: Chain | undefined, run: () => void): void {
     this.#nesting = nesting;
-    this.#chain = chain;
-    const runs = ++this.#runs;
-    this.#hooks.task(() => {
-      if (this.#runs !== runs) return;
-      this.#nesting = 0;
-      this.#chain = undefined;
-    });
+    this.#join(chain);
     this.#running = true;
     try {
       run();
@@ -427,6 +422,24 @@ export class VirtualClock {
     } finally {
       this.#running = false;
     }
+  }
+
+  /** What is set from here until the next task joins this chain. */
+  #join(chain: Chain | undefined): void {
+    this.#chain = chain;
+    const runs = ++this.#runs;
+    this.#hooks.task(() => {
+      if (this.#runs !== runs) return;
+      this.#nesting = 0;
+      this.#chain = undefined;
+    });
+  }
+
+  /** The chain of what runs now, to join again when a request is answered. */
+  carry(): () => void {
+    const chain = this.#chain;
+    // Without one too: the task before this may have left its own.
+    return () => this.#join(chain);
   }
 
   /** Runs what is due now, one timer per task, unless an advance is. */
@@ -539,6 +552,7 @@ export function installClockOn(
   }, config.soon_ms);
   link.virtual = true;
   link.soonDue = () => clock.soonDue();
+  link.carry = () => clock.carry();
   link.reasons = () => {
     animations();
     return clock.reasons();

@@ -349,6 +349,24 @@ async fn an_http_host_is_answered_in_a_tunnel_and_by_whole_url() {
 }
 
 #[tokio::test]
+async fn a_client_can_say_that_it_leaves_once_it_is_answered() {
+    let mut world = mail_fixture();
+    let fixture = world.fixtures.as_mut().unwrap().get_mut("mail").unwrap();
+    fixture.matches.url = "http://api.mail.test:8025/email".into();
+    let its = replay(world).await;
+    let mut tunnel = its.tunnel("api.mail.test:8025").await;
+    let answer = ask(&mut tunnel, &post("")).await;
+    assert!(answer.ends_with("sent"), "{answer}");
+    // As TLS does. A proxy that has gone by then has the connection reset,
+    // and on Windows what its client has yet to read is lost with it.
+    for _ in 0..2 {
+        tunnel.write_all(b"bye").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(tunnel.read(&mut [0]).await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn what_nothing_answers_is_refused_once_it_is_read() {
     let its = replay(World::default()).await;
     assert_eq!(its.https(&post("")).await, "");

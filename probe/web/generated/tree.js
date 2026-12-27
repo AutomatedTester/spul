@@ -1738,6 +1738,17 @@ var __spulTree = (() => {
     }
     return [...n.childNodes];
   }
+  function mayBeDrawnByPage(el) {
+    return tag(el) === "input" && /^(checkbox|radio)$/.test(el.type);
+  }
+  var DRAWN_SCALE = 2;
+  var CLEAR = /^transparent$|^rgba\(.*, 0\)$|\/ 0\)$/;
+  function drawsAnything(st) {
+    if (!CLEAR.test(st.backgroundColor) || st.backgroundImage !== "none" || st.boxShadow !== "none") return true;
+    return ["Top", "Right", "Bottom", "Left"].some(
+      (side) => parseFloat(st[`border${side}Width`]) > 0 && !CLEAR.test(st[`border${side}Color`])
+    );
+  }
   function flatParent(n) {
     const slot = n.assignedSlot;
     if (slot) return slot;
@@ -1809,6 +1820,7 @@ var __spulTree = (() => {
     const root = doc.scrollingElement ?? (doc.compatMode === "CSS1Compat" ? doc.documentElement : null);
     return { width: root?.clientWidth || win.innerWidth, height: root?.clientHeight || win.innerHeight };
   }
+  var EVERYWHERE = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
   var SAMPLES = [
     [0.5, 0.5],
     [0.25, 0.25],
@@ -2072,15 +2084,44 @@ var __spulTree = (() => {
       if (t) this.emitted.set(t, node.id);
       return node;
     }
+    /** Whether a flat-tree ancestor of the element is fully transparent. */
+    inTransparent(el) {
+      const parent = flatParent(el);
+      return parent !== null && isElement2(parent) && this.transparent(parent);
+    }
     /** Whether the element or a flat-tree ancestor is fully transparent. */
     transparent(el) {
       if (!el) return false;
       const cached = this.opacity.get(el);
       if (cached !== void 0) return cached;
-      const parent = flatParent(el);
-      const t = parseFloat(getComputedStyle(el).opacity) === 0 || parent !== null && isElement2(parent) && this.transparent(parent);
+      const t = parseFloat(getComputedStyle(el).opacity) === 0 || this.inTransparent(el);
       this.opacity.set(el, t);
       return t;
+    }
+    /**
+     * What a page draws in place of a transparent control at `r`: something
+     * beside it of about its size and in the same place, or an element beside
+     * or around it that draws such a thing in its `::before` or `::after`.
+     */
+    drawnFor(el, r) {
+      const parent = el.parentElement;
+      if (!parent) return void 0;
+      const fits = (width, height) => width > 0 && height > 0 && width <= r.width * DRAWN_SCALE && height <= r.height * DRAWN_SCALE;
+      return [parent, ...parent.querySelectorAll("*")].find((e) => {
+        if (e === el || this.transparent(e)) return false;
+        const st = getComputedStyle(e);
+        if (st.visibility !== "visible") return false;
+        const box = e.getBoundingClientRect();
+        const there = box.left < r.right && box.right > r.left && box.top < r.bottom && box.bottom > r.top;
+        if (e !== parent && there && fits(box.width, box.height) && (/^(svg|img)$/.test(tag(e)) || drawsAnything(st))) {
+          return true;
+        }
+        return ["::before", "::after"].some((pseudo) => {
+          const drawn = getComputedStyle(e, pseudo);
+          if (drawn.content === "none" || drawn.content === "normal" || drawn.opacity === "0") return false;
+          return fits(parseFloat(drawn.width), parseFloat(drawn.height)) && drawsAnything(drawn);
+        });
+      });
     }
     /**
      * Rendered but not really visible: zero size, transparent, inert, placed
@@ -2091,7 +2132,10 @@ var __spulTree = (() => {
     hiddenAt(el, boxes, self) {
       const sized = boxes.filter((b) => b.width > 0 && b.height > 0);
       if (sized.length === 0) return true;
-      if (this.transparent(el)) return true;
+      if (this.transparent(el)) {
+        const drawn = mayBeDrawnByPage(el) && !this.inTransparent(el) && this.drawnFor(el, union(sized));
+        return !drawn || this.hiddenAt(drawn, [...drawn.getClientRects()], [drawn, el]);
+      }
       if (el.closest("[inert]")) return true;
       const win = this.doc.defaultView;
       const r = union(sized);
@@ -2106,24 +2150,45 @@ var __spulTree = (() => {
           const y = b.y + b.height * fy;
           if (x < 0 || y < 0 || x >= width || y >= height) continue;
           inView = true;
-          const hit = deepElementFromPoint(this.doc, x, y);
-          if (self.some((s) => contains(s, hit))) return false;
-          if (hit && !this.paintsAt(hit, x, y) && this.showsThrough(this.doc, x, y, self)) return false;
+          if (this.seenAt(x, y, self)) return false;
         }
       }
-      return inView;
+      if (!inView) return false;
+      const seen = this.uncut(el, { left: 0, top: 0, right: width, bottom: height });
+      for (const b of sized) {
+        const left = Math.max(b.left, seen.left);
+        const top = Math.max(b.top, seen.top);
+        const w = Math.min(b.right, seen.right) - left;
+        const h = Math.min(b.bottom, seen.bottom) - top;
+        if (w < 1 || h < 1 || w === b.width && h === b.height) continue;
+        if (SAMPLES.some(([fx, fy]) => this.seenAt(left + w * fx, top + h * fy, self))) return false;
+      }
+      return true;
+    }
+    /** Whether `self` is what can be seen at a point of the viewport. */
+    seenAt(x, y, self) {
+      const hit = deepElementFromPoint(this.doc, x, y);
+      if (self.some((s) => contains(s, hit))) return true;
+      if (!hit || this.paintsAt(hit, x, y)) return false;
+      return this.showsThrough(this.doc.elementsFromPoint(x, y), x, y, self) === true;
     }
     /**
      * Whether `self` can be seen at a point through what lies over it there,
      * such as a link stretched over its card, or an empty layer that catches
-     * clicks. Undefined when `root` has nothing there that settles it.
+     * clicks. Undefined when `there`, topmost first, has nothing that settles it.
      */
-    showsThrough(root, x, y, self, within = []) {
-      for (const e of root.elementsFromPoint(x, y)) {
+    showsThrough(there, x, y, self, within = []) {
+      const inside = /* @__PURE__ */ new Map();
+      for (const [i, e] of there.entries()) {
         const shadow = e.shadowRoot;
         if (shadow && !within.includes(shadow)) {
-          const inner = this.showsThrough(shadow, x, y, self, [...within, shadow]);
+          let left = inside.get(shadow);
+          if (!left) inside.set(shadow, left = shadow.elementsFromPoint(x, y));
+          const more = left.every((l) => l.getRootNode() === shadow) && there.includes(e, i + 1);
+          const run = left.splice(0, more ? 1 : left.length);
+          const inner = this.showsThrough(run, x, y, self, [...within, shadow]);
           if (inner !== void 0) return inner;
+          if (more) continue;
         }
         if (self.some((s) => contains(s, e))) return true;
         if (this.paintsAt(e, x, y)) return false;
@@ -2139,17 +2204,28 @@ var __spulTree = (() => {
     }
     /** Whether an overflow-clipping ancestor cuts the box away entirely. */
     clipped(el, r) {
+      const { left, top, right, bottom } = this.uncut(el, EVERYWHERE);
+      return r.right <= left || r.left >= right || r.bottom <= top || r.top >= bottom;
+    }
+    /** What of `area` the overflow-clipping ancestors of an element leave. */
+    uncut(el, area) {
+      let { left, top, right, bottom } = area;
       const scroller = this.doc.scrollingElement;
       for (let p = flatParent(el); p && isElement2(p); p = flatParent(p)) {
         if (p === scroller || p === this.doc.body) continue;
         const st = getComputedStyle(p);
         if (st.overflowX === "visible" && st.overflowY === "visible") continue;
         const c = p.getBoundingClientRect();
-        const outX = st.overflowX !== "visible" && (r.right <= c.left || r.left >= c.right);
-        const outY = st.overflowY !== "visible" && (r.bottom <= c.top || r.top >= c.bottom);
-        if (outX || outY) return true;
+        if (st.overflowX !== "visible") {
+          left = Math.max(left, c.left);
+          right = Math.min(right, c.right);
+        }
+        if (st.overflowY !== "visible") {
+          top = Math.max(top, c.top);
+          bottom = Math.min(bottom, c.bottom);
+        }
       }
-      return false;
+      return { left, top, right, bottom };
     }
   };
   function createTreeProbe(doc, send) {

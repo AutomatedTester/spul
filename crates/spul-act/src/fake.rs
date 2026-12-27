@@ -96,6 +96,8 @@ type Reaction = Box<dyn FnOnce(&mut PageState) + Send>;
 pub struct PageState {
     pub version: u64,
     pub root: Node,
+    /// The page's document, for a session that can tell.
+    pub document: Option<String>,
     pub messages: VecDeque<ProbeMessage>,
     /// Every `input.performActions` payload, in order.
     pub inputs: Vec<Value>,
@@ -189,6 +191,7 @@ impl FakePage {
             state: Mutex::new(PageState {
                 version: 1,
                 root,
+                document: None,
                 messages: VecDeque::new(),
                 inputs: vec![],
                 reactions: VecDeque::new(),
@@ -405,6 +408,9 @@ impl BrowserSession for FakePage {
             None => std::future::pending().await,
         }
     }
+    async fn document(&self) -> ToolResult<Option<String>> {
+        Ok(self.state.lock().unwrap().document.clone())
+    }
     async fn show(&self) -> ToolResult<bool> {
         Ok(false)
     }
@@ -475,7 +481,7 @@ impl TreeSource for FakePage {
             r(&mut s);
         }
         Ok(Look {
-            document: None,
+            document: s.document.clone(),
             version: s.version,
             root: s.root.clone(),
         })

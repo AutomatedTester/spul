@@ -2,16 +2,9 @@
 //! tests"): the daemon's methods over a slice of real services, in the
 //! world, with the Python probe in those that carry one.
 
-use std::{
-    net::TcpListener,
-    path::Path,
-    sync::{
-        atomic::{AtomicU16, Ordering},
-        Mutex,
-    },
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
 
+use common::free_port;
 use serde_json::{json, Value};
 use spul_browser::browser::LaunchOptions;
 use spul_build::driver::Driver;
@@ -26,6 +19,8 @@ use spul_protocol::{
     validate::{errors, Schema},
 };
 use spul_timeline::{Query, Store, TimelineReader};
+
+mod common;
 
 /// A service of the standard library alone. The shop asks pricing for each
 /// quote; pricing's `/slow` answers a second later on its own clock.
@@ -80,23 +75,29 @@ const picture = () => {
   document.body.append(Object.assign(new Image(), { src: '/slow', alt: '' }));
   document.body.style.background = 'url(/slow?background)';
 };
+const embed = () => document.body.append(Object.assign(document.createElement('iframe'), { src: '/slow' }));
 const listen = async () => {
   await fetch('/news');
   await fetch('/work');
   say('News at ' + at());
 };
 const load = (url) => import(url).then(() => say('Loaded at ' + at()));
+const refresh = () => {
+  const old = new AbortController();
+  order().then(() => old.abort());
+  fetch('/slow', { signal: old.signal }).catch(() => say('Given up at ' + at()));
+};
 const asks = () => { fetch('/ask'); fetch('/ask/quick'); };
 const both = () => { order(); fetch('/remind'); };
 </script><body>
 <button onclick="order()">Order</button> <button onclick="wait()">Wait</button>
 <button onclick="soon()">Soon</button> <button onclick="leave()">Leave</button>
 <button onclick="later()">Later</button> <button onclick="both()">Both</button>
-<button onclick="asks()">Ask twice</button>
+<button onclick="asks()">Ask twice</button> <button onclick="refresh()">Refresh</button>
 <button onclick="fetch('/ask')">Ask</button> <button onclick="work()">Work</button>
 <button onclick="fetch('/minute')">Minute</button>
 <button onclick="setInterval(() => {}, 16)">Tick</button>
-<button onclick="picture()">Picture</button> <button onclick="listen()">Listen</button>
+<button onclick="picture()">Picture</button> <button onclick="embed()">Embed</button> <button onclick="listen()">Listen</button>
 <button onclick="fetch('/away')">Away</button> <button onclick="hang()">Hang</button>
 <button onclick="load('/chunk.js')">Chunk</button> <button onclick="load('/page.js')">Page</button>
 <button onclick="load('/asks.js')">Data</button>"""
@@ -111,6 +112,11 @@ NEXT = PAGE.split(b"</script>")[0] + b"""</script><body><script>
 say('Next at ' + at());
 setTimeout(() => say('Next ran at ' + at()), 15);
 </script>"""
+
+def on_loop(call, *args):
+    """Calls this on the loop. It is done once this returns, so before the answer."""
+    async def do(): call(*args)
+    asyncio.run_coroutine_threadsafe(do(), loop).result()
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
@@ -163,6 +169,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/databases":
             named = {k: v.rsplit("/", 1)[1] for k, v in os.environ.items() if k.endswith("DATABASE_URL")}
             return self.answer(200, named)
+        if self.path == "/ping":
+            # Whether each of its databases answers: Postgres, then Redis.
+            read = subprocess.run([os.environ["PSQL"], "-XAt", "-c", "SELECT 1", os.environ["DATABASE_URL"]], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            queue = urllib.parse.urlsplit(os.environ["QUEUE_URL"])
+            with socket.create_connection((queue.hostname, queue.port)) as redis:
+                redis.sendall(b"PING\r\n")
+                return self.answer(200, {"orders": read.stdout.strip() or read.stderr, "queue": redis.recv(99).decode().strip()})
         if self.path == "/orders":
             # What a timer due in a second finds in its database.
             asyncio.run_coroutine_threadsafe(asyncio.sleep(1), loop).result()
@@ -202,7 +215,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/crash":
             os._exit(3)
         if self.path == "/doom":
-            loop.call_soon_threadsafe(loop.call_later, 1, os._exit, 3)
+            on_loop(loop.call_later, 1, os._exit, 3)
             return self.answer(200, {})
         if self.path == "/fade":
             # As a loaded machine does it: its connections first.
@@ -210,10 +223,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 os.closerange(3, 1000)
                 time.sleep(0.3)
                 os._exit(3)
-            loop.call_soon_threadsafe(loop.call_later, 1, fade)
+            on_loop(loop.call_later, 1, fade)
             return self.answer(200, {})
         if self.path == "/remind":
-            loop.call_soon_threadsafe(loop.call_later, 600, print, "reminded")
+            on_loop(loop.call_later, 600, print, "reminded")
             return self.answer(200, {})
         if self.path == "/quick":
             return self.answer(200, {})
@@ -279,7 +292,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except Exception as e:
                 return self.answer(502, {"error": type(e).__name__})
         if self.path == "/publish":
-            loop.call_soon_threadsafe(news.set)
+            on_loop(news.set)
         self.answer(200, {"total": 40})
 
 def stopping(*args):
@@ -304,26 +317,6 @@ if "SAYS_GOODBYE" in os.environ:
 
 http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 "#;
-
-/// A port nothing listens on, from below the range the system hands out,
-/// so no other test's connection takes it before the service does. Nor does
-/// another test, each of which may be a process of its own: this one holds
-/// the port 20,000 above it for as long as it runs.
-fn free_port() -> u16 {
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    static HELD: Mutex<Vec<TcpListener>> = Mutex::new(Vec::new());
-    let base = (std::process::id() % 1000) as u16 * 20;
-    loop {
-        let port = 10_000 + (base + NEXT.fetch_add(1, Ordering::Relaxed)) % 20_000;
-        let Ok(held) = TcpListener::bind(("127.0.0.1", port + 20_000)) else {
-            continue;
-        };
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            HELD.lock().unwrap().push(held);
-            return port;
-        }
-    }
-}
 
 /// A repository with a shop and a pricing service, whose `[world]` table
 /// goes on with `world`. Pricing's table goes on with `pricing`.
@@ -381,10 +374,16 @@ fn daemon(dir: &Path) -> Daemon {
     Daemon::new(Wired::new(Driver::new(dir), dir.join(".spul/timelines")).unwrap())
 }
 
+const LIMIT: Duration = Duration::from_secs(180);
+
+/// Asks the daemon. The limit only keeps a call that hangs from holding up the
+/// suite: GitHub's Windows machines can stand nearly still for most of a
+/// minute, while a session starts a whole Postgres server.
 async fn call(daemon: &Daemon, method: Method, params: Value) -> Result<Value, Error> {
-    tokio::time::timeout(Duration::from_secs(60), daemon.call(method, params))
+    let what = format!("{method:?} {params}");
+    tokio::time::timeout(LIMIT, daemon.call(method, params))
         .await
-        .expect("timed out")
+        .unwrap_or_else(|_| panic!("no answer in {LIMIT:?}: {what}"))
 }
 
 #[tokio::test]
@@ -684,66 +683,6 @@ async fn a_request_to_another_host_that_nothing_answers_fails_the_test() {
     assert_eq!(api.end().await.outcome, RunOutcome::Fail);
 }
 
-/// A shop in Node.js that sends its mail as a library with its own agent
-/// does, and falls back to SMTP where it is told to.
-const NODE_SHOP: &str = r#"
-import http from "node:http";
-import https from "node:https";
-import net from "node:net";
-
-const agent = new https.Agent({ keepAlive: true });
-const mail = (done) =>
-  https
-    .request("https://api.mail.test/email", { method: "POST", agent }, (up) => {
-      up.resume();
-      done(up.statusCode);
-    })
-    .on("error", () => done(502))
-    .end("{}");
-const smtp = (done) =>
-  net
-    .connect(587, "smtp.mail.test")
-    .on("connect", () => done(200))
-    .on("error", () => done(502));
-
-http
-  .createServer((req, res) => {
-    if (req.url === "/healthz") return res.end();
-    (req.url === "/smtp" ? smtp : mail)((status) => res.writeHead(status).end());
-  })
-  .listen(Number(process.env.PORT), "127.0.0.1");
-"#;
-
-#[tokio::test]
-async fn a_connection_past_the_proxy_is_refused_and_fails_the_test() {
-    let dir = repo(MAIL, "");
-    std::fs::write(dir.path().join("shop.mjs"), NODE_SHOP).unwrap();
-    let python = "start = [\"python3\", \"app.py\"]\nruntime = \"python\"";
-    let config = dir.path().join("spul.toml");
-    let whole = std::fs::read_to_string(&config).unwrap();
-    let node = "start = [\"node\", \"shop.mjs\"]\nruntime = \"node\"";
-    std::fs::write(&config, whole.replacen(python, node, 1)).unwrap();
-    let api = start(dir.path()).await.unwrap();
-    assert_eq!(api.send("shop", "GET", "/mail").await["status"], 200);
-    let received = |path: &str| {
-        json!({"stream": "service", "process": "service:shop", "phase": "received",
-               "path": path})
-    };
-    assert_eq!(api.once(received("/mail")).await["outcome"], "pass");
-    assert_eq!(api.send("shop", "GET", "/smtp").await["status"], 502);
-    let checked = api.once(received("/smtp")).await;
-    assert_eq!(checked["outcome"], "fail");
-    let detail = checked["detail"].as_str().unwrap();
-    let named = "CONNECT tcp://smtp.mail.test:587";
-    assert!(detail.contains(named), "{detail}");
-    assert_eq!(api.end().await.outcome, RunOutcome::Fail);
-    let refused = api.events(Stream::Network).into_iter();
-    let refused: Vec<_> = refused.filter(|e| e.body["phase"] == "refused").collect();
-    assert_eq!(refused.len(), 1);
-    assert_eq!(refused[0].body["url"], "tcp://smtp.mail.test:587");
-    assert_eq!(refused[0].origin.as_ref().unwrap().process, "service:shop");
-}
-
 #[tokio::test]
 async fn a_service_without_a_probe_runs_and_is_declared() {
     let dir = repo(BOTH, "probe = false");
@@ -928,6 +867,65 @@ async fn a_service_runs_on_the_databases_its_projects_command_built() {
     assert_eq!(ran, "postgres");
 }
 
+#[tokio::test]
+async fn a_command_that_builds_databases_reaches_no_other_host() {
+    let dir = repo(
+        BOTH,
+        "database = \"prices\"\n\n[databases.prices]\nengine = \"postgres\"\n\
+         migrate = { command = [\"python3\", \"migrate.py\"], inputs = [\"migrate.py\"] }",
+    );
+    // One that asks for news of itself does its work all the same.
+    let ask = "import urllib.request\n\
+               try: urllib.request.urlopen('https://news.test/latest')\n\
+               except OSError: pass\n";
+    let tool = dir.path().join("migrate.py");
+    std::fs::write(&tool, ask).unwrap();
+    match start(dir.path()).await {
+        Ok(api) => assert_eq!(api.end().await.outcome, RunOutcome::Pass),
+        Err(e) => {
+            let cannot = ["no Postgres found", "run as root"];
+            let cannot = cannot.iter().any(|why| e.message.contains(why));
+            let required = std::env::var("SPUL_REQUIRE_POSTGRES").as_deref() == Ok("1");
+            assert!(cannot && !required, "{}", e.message);
+            return eprintln!("skipped: {}", e.message);
+        }
+    }
+    std::fs::write(&tool, format!("{ask}raise SystemExit('no news')\n")).unwrap();
+    let failed = start(dir.path()).await.err().unwrap().message;
+    assert!(failed.contains("no news"), "{failed}");
+    assert!(failed.contains("GET https://news.test/latest"), "{failed}");
+}
+
+#[tokio::test]
+async fn a_timer_finds_the_database_at_the_time_it_is_due() {
+    let bin = std::env::var_os("SPUL_POSTGRES_BIN").unwrap_or_default();
+    let psql = Path::new(&bin).join("psql");
+    let more = format!(
+        "database = \"prices\"\nenv = {{ PSQL = '{}' }}\n\n[databases.prices]\n\
+         engine = \"postgres\"\nmigrations = \"db\"",
+        psql.display()
+    );
+    let dir = repo(BOTH, &more);
+    std::fs::create_dir(dir.path().join("db")).unwrap();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    let reply = api.send("pricing", "GET", "/orders").await;
+    assert_eq!(reply["outcome"], "pending", "{reply:#}");
+    let began = api.call(Method::ClockNow, json!({})).await.unwrap();
+    let due = began["wall_ms"].as_f64().unwrap() / 1000.0 + 1.0;
+    // Past the timer: the clock stops there on its way.
+    let further = json!({"ms": 5000});
+    api.call(Method::ClockAdvance, further).await.unwrap();
+    let answered = api.events(Stream::Network).pop().unwrap();
+    let blob = answered.body["response_body"].as_str().unwrap().into();
+    let answer = api.store.blob(&spul_timeline::Hash(blob)).unwrap();
+    let answer: Value = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(answer, json!({"app": due, "database": due.to_string()}));
+    api.end().await;
+}
+
 /// The shop queues a job in a file for each `/order/<id>`, and its worker
 /// looks for one over and over on real time, as a queue's library does. The
 /// job asks pricing something. `BEATS` gives the shop's processes timers of
@@ -967,15 +965,16 @@ def work():
                 os._exit(5)
             file.unlink()
             with job("mail", "receipt", file.name).run():
-                # Work no probe sees; beside timers it looks like waiting.
-                if "BEATS" not in os.environ:
-                    threading.Event().wait(0.3)
+                # Work no probe sees; beside a timer set for it, it would
+                # look like waiting.
+                threading.Event().wait(0.3)
                 path = os.environ.get("ASKS", "/up")
                 urllib.request.urlopen(os.environ["SPUL_SERVICE_PRICING_URL"] + path).close()
 
 if "PORT" in os.environ:
     http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web).serve_forever()
 beat()
+loop.call_soon_threadsafe(pathlib.Path("beats").touch)
 threading.Thread(target=work).start()
 "#;
 
@@ -1025,6 +1024,13 @@ async fn a_request_settles_once_the_job_it_queued_has_run_in_a_worker() {
 async fn timers_of_the_worker_do_not_say_that_a_job_waits_for_the_clock() {
     let dir = queueing("env = { BEATS = \"1\", EVERY = \"1.5\" }");
     let api = start(dir.path()).await.unwrap();
+    // The worker's heartbeat was set before the job came, as in one that
+    // has run for a while.
+    let beats = dir.path().join("beats");
+    while !beats.exists() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    api.send("shop", "GET", "/").await;
     api.send("shop", "GET", "/order/1").await;
     assert_eq!(job_steps(&api), ["queued", "started", "finished"]);
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
@@ -1067,36 +1073,6 @@ async fn a_job_whose_worker_has_gone_is_not_waited_for() {
     }
     assert!(asked.elapsed() < Duration::from_secs(20), "waited in vain");
     assert_eq!(api.end().await.outcome, RunOutcome::Fail);
-}
-
-#[tokio::test]
-async fn a_timer_finds_the_database_at_the_time_it_is_due() {
-    let bin = std::env::var_os("SPUL_POSTGRES_BIN").unwrap_or_default();
-    let psql = Path::new(&bin).join("psql");
-    let more = format!(
-        "database = \"prices\"\nenv = {{ PSQL = '{}' }}\n\n[databases.prices]\n\
-         engine = \"postgres\"\nmigrations = \"db\"",
-        psql.display()
-    );
-    let dir = repo(BOTH, &more);
-    std::fs::create_dir(dir.path().join("db")).unwrap();
-    let api = match start(dir.path()).await {
-        Ok(api) => api,
-        Err(e) => return cannot_run_postgres(&e),
-    };
-    let reply = api.send("pricing", "GET", "/orders").await;
-    assert_eq!(reply["outcome"], "pending", "{reply:#}");
-    let began = api.call(Method::ClockNow, json!({})).await.unwrap();
-    let due = began["wall_ms"].as_f64().unwrap() / 1000.0 + 1.0;
-    // Past the timer: the clock stops there on its way.
-    let further = json!({"ms": 5000});
-    api.call(Method::ClockAdvance, further).await.unwrap();
-    let answered = api.events(Stream::Network).pop().unwrap();
-    let blob = answered.body["response_body"].as_str().unwrap().into();
-    let answer = api.store.blob(&spul_timeline::Hash(blob)).unwrap();
-    let answer: Value = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(answer, json!({"app": due, "database": due.to_string()}));
-    api.end().await;
 }
 
 /// The shop of the probe conformance suite, whose web server and worker share
@@ -1180,7 +1156,11 @@ async fn a_request_settles_once_its_pg_boss_job_has_run_in_a_worker() {
     // One that was never sent is not waited for.
     let before = steps(&api).count();
     let declined = json!({"email": "ada@example.com", "declined": true});
-    api.post("/orders", declined).await;
+    let refused = api.post("/orders", declined).await;
+    assert!(
+        refused.to_string().contains("the card was declined"),
+        "{refused}"
+    );
     assert_eq!(steps(&api).count(), before);
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
@@ -1251,33 +1231,127 @@ async fn a_pg_boss_job_for_later_runs_when_the_clock_gets_there() {
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
+/// A shop whose jobs are in Redis, through BullMQ, and whose orders are in
+/// Postgres. It and its worker know nothing of Spul.
+fn shop_on_bullmq() -> tempfile::TempDir {
+    let dir = shop_on_pg_boss();
+    let shop =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../probe/conformance/fixtures/bullmq");
+    let toml = std::fs::read_to_string(dir.path().join("spul.toml")).unwrap();
+    let toml = toml
+        .replace("database = \"shop\"", "database = \"jobs\"")
+        .replace(
+            "[databases.shop]\nengine = \"postgres\"\nmigrations = \"db\"",
+            "[databases.jobs]\nengine = \"redis\"",
+        )
+        .replace("fixtures/pg-boss", "fixtures/bullmq");
+    assert!(
+        toml.contains(&*shop.join("web.mjs").to_string_lossy()),
+        "{toml}"
+    );
+    std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    dir
+}
+
+/// Passes over a test, once it is clear that this machine has no Redis.
+fn cannot_run_redis(e: &Error) {
+    let required = std::env::var("SPUL_REQUIRE_REDIS").as_deref() == Ok("1");
+    let cannot = e.message.contains("no Redis found");
+    assert!(cannot && !required, "{}", e.message);
+    eprintln!("skipped: {}", e.message);
+}
+
 #[tokio::test]
-async fn a_command_that_builds_databases_reaches_no_other_host() {
+async fn a_bullmq_job_runs_before_its_request_settles_or_when_the_clock_gets_there() {
+    let dir = shop_on_bullmq();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_redis(&e),
+    };
+    let done = |step: &str| (format!("{step} mail"), 0);
+    let now = [done("queued"), done("started"), done("finished")];
+    let ada = json!({"email": "ada@example.com"});
+    let first = api.post("/orders", ada.clone()).await;
+    assert_eq!(on_queues(&api), now);
+
+    let later = json!({"email": "ada@example.com", "hours": 2});
+    api.post("/reminders", later).await;
+    assert_eq!(on_queues(&api).len(), 4);
+    let clock = api.call(Method::ClockNow, json!({})).await.unwrap();
+    let due = clock["next_due"].as_u64().unwrap() - clock["t"].as_u64().unwrap();
+    assert_eq!(due / 1_000_000_000, 7200, "{clock:#}");
+    let params = json!({"ms": 3 * 3_600_000});
+    api.call(Method::ClockAdvance, params).await.unwrap();
+    let step = |step: &str, at: u64| (format!("{step} mail"), at);
+    let then = [
+        step("queued", 0),
+        step("started", 7200),
+        step("finished", 7200),
+    ];
+    assert_eq!(on_queues(&api)[3..], then);
+
+    // Another session has a server of its own, which is empty: its first job
+    // is the first there is.
+    let dir = shop_on_bullmq();
+    let other = start(dir.path()).await.unwrap();
+    assert_eq!(other.post("/orders", ada).await, first);
+    assert_eq!(other.end().await.outcome, RunOutcome::Pass);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_service_has_databases_on_postgres_and_redis_at_once() {
+    let bin = std::env::var_os("SPUL_POSTGRES_BIN").unwrap_or_default();
+    let psql = Path::new(&bin).join("psql");
+    let psql = psql.display();
     let dir = repo(
         BOTH,
-        "database = \"prices\"\n\n[databases.prices]\nengine = \"postgres\"\n\
-         migrate = { command = [\"python3\", \"migrate.py\"], inputs = [\"migrate.py\"] }",
+        &format!(
+            "database = [\"orders\", \"queue\"]\nenv = {{ PSQL = '{psql}' }}\n\n\
+             [databases.orders]\nengine = \"postgres\"\nmigrations = \"db\"\n\n\
+             [databases.queue]\nengine = \"redis\"\nvariable = \"QUEUE_URL\""
+        ),
     );
-    // One that asks for news of itself does its work all the same.
-    let ask = "import urllib.request\n\
-               try: urllib.request.urlopen('https://news.test/latest')\n\
-               except OSError: pass\n";
-    let tool = dir.path().join("migrate.py");
-    std::fs::write(&tool, ask).unwrap();
-    match start(dir.path()).await {
-        Ok(api) => assert_eq!(api.end().await.outcome, RunOutcome::Pass),
-        Err(e) => {
-            let cannot = ["no Postgres found", "run as root"];
-            let cannot = cannot.iter().any(|why| e.message.contains(why));
-            let required = std::env::var("SPUL_REQUIRE_POSTGRES").as_deref() == Ok("1");
-            assert!(cannot && !required, "{}", e.message);
-            return eprintln!("skipped: {}", e.message);
+    std::fs::create_dir(dir.path().join("db")).unwrap();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) if e.message.contains("no Redis found") => return cannot_run_redis(&e),
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    let reply = api.send("pricing", "GET", "/ping").await;
+    assert_eq!(reply["body"], json!({"orders": "1", "queue": "+PONG"}));
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn two_runs_with_bullmq_jobs_record_the_same_timeline() {
+    let dir = shop_on_bullmq();
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => return cannot_run_redis(&e),
+        };
+        for email in ["ada@example.com", "bounces@example.com"] {
+            api.post("/orders", json!({ "email": email })).await;
         }
+        api.post("/packages", json!({"parts": ["cup", "saucer"]}))
+            .await;
+        let ada = json!({"email": "ada@example.com", "hours": 1});
+        api.post("/reminders", ada).await;
+        let params = json!({"ms": 7_200_000});
+        api.call(Method::ClockAdvance, params).await.unwrap();
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+        let run = api.store.run_info(&api.run).unwrap();
+        let events = api.store.events(&api.run, &Query::default()).unwrap();
+        runs.push((run, events));
     }
-    std::fs::write(&tool, format!("{ask}raise SystemExit('no news')\n")).unwrap();
-    let failed = start(dir.path()).await.err().unwrap().message;
-    assert!(failed.contains("no news"), "{failed}");
-    assert!(failed.contains("GET https://news.test/latest"), "{failed}");
+    let side = |i: usize| spul_diverge::Side {
+        run: &runs[i].0,
+        events: &runs[i].1,
+    };
+    let result = spul_diverge::compare(side(0), side(1));
+    assert!(result.first.is_none(), "{result:?}");
 }
 
 /// What pricing's worker does: tells the shop that it is up, then asks it
@@ -1752,8 +1826,32 @@ async fn a_poll_whose_answer_is_held_hides_no_other_work() {
 }
 
 #[tokio::test]
-async fn a_browser_session_whose_world_could_break_its_requests_is_refused() {
-    let dir = faulty(r#"{ kind = "drop", match = { url = "*" } }"#);
+async fn a_fault_answers_a_call_in_place_of_the_service() {
+    let dir = faulty(
+        r#"{ kind = "answer", match = { url = "http://pricing/*" }, status = 200, json = { total = 7 }, times = 1 }"#,
+    );
+    let api = start(dir.path()).await.unwrap();
+    let total = |reply: Value| reply["body"]["total"].clone();
+    assert_eq!(total(api.send("shop", "POST", "/orders").await), 7);
+    assert_eq!(total(api.send("shop", "POST", "/orders").await), 40);
+    let quoted = service_events(&api);
+    let quoted = quoted.iter().filter(|e| e.contains("/quote")).count();
+    assert_eq!(quoted, 2, "only the second call reached it");
+    let calls = api.events(Stream::Network).into_iter().map(|e| e.body);
+    let quotes = calls.filter(|b| b["url"] == "http://pricing/quote");
+    let steps: Vec<_> = quotes.collect();
+    let met = json!([{"kind": "answer", "index": 0}]);
+    assert_eq!((&steps[0]["faults"], &steps[1]["faults"]), (&met, &met));
+    assert_eq!(steps[1]["status"], 200);
+    assert!(steps[1].get("answered_by").is_none());
+    assert!(steps[3].get("faults").is_none());
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// Nothing stands between such a page and its network to break it.
+#[tokio::test]
+async fn faults_on_a_browser_with_no_slice_behind_its_page_are_refused() {
+    let dir = repo(r#"faults = [{ kind = "drop", match = { url = "*" } }]"#, "");
     let params = json!({"test": "@acme/shop::orders"});
     let refused = call(&daemon(dir.path()), Method::SessionNew, params).await;
     let error = refused.unwrap_err();
@@ -2437,6 +2535,30 @@ async fn a_page_that_waits_for_a_service_that_waits_for_the_clock_still_runs_its
     api.end().await;
 }
 
+/// The second request waits for the first at the gate, and the page gives up
+/// on it at the first one's answer.
+#[tokio::test]
+async fn a_request_the_page_gives_up_on_reaches_its_service_and_ends_within_the_action() {
+    let dir = repo(TIMED, "");
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    let done = api.tap("Refresh").await;
+    assert_eq!(done["outcome"], "pass", "{done:#}");
+    assert_eq!(api.says().await, ["Total 40 at 0", "Given up at 0"]);
+    let heard = service_events(&api);
+    let heard: Vec<_> = heard.iter().skip(2).map(|e| &**e).collect();
+    let [.., answered, last] = heard[..] else {
+        panic!("{heard:?}");
+    };
+    assert_eq!(answered, "service:shop answered /orders");
+    assert_eq!(last, "service:shop received /slow");
+    // Nothing waits for the service, which waits for the clock.
+    let moved = api.advance(1000).await;
+    assert_eq!(moved["to"], 1_000_000_000u64, "{moved:#}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
 #[tokio::test]
 async fn a_page_opened_on_the_way_to_a_soon_timer_starts_where_the_clock_is() {
     let dir = repo(TIMED, "");
@@ -2540,6 +2662,139 @@ async fn a_call_that_fails_behind_the_page_is_told_as_its_services() {
     api.end().await;
 }
 
+/// A world on the clock with these faults.
+fn timed(faults: &str) -> tempfile::TempDir {
+    repo(&format!("{TIMED}\nfaults = [{faults}]"), "")
+}
+
+/// The phase, status and faults of each step of the page's own requests to
+/// `path`.
+fn page_steps(api: &Api, path: &str) -> Vec<(Value, Value, Vec<String>)> {
+    let url = format!("http://shop{path}");
+    let steps = api.events(Stream::Network).into_iter();
+    let steps = steps.filter(|e| e.body["url"] == *url);
+    steps
+        .map(|e| {
+            let faults = e.body["faults"].as_array().into_iter().flatten();
+            let faults = faults.map(|f| f["kind"].as_str().unwrap().to_owned());
+            assert!(e.body.get("answered_by").is_none());
+            let status = e.body.get("status").cloned().unwrap_or_default();
+            (e.body["phase"].clone(), status, faults.collect())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_fault_answers_what_the_page_asks_once_the_clock_says_so() {
+    let dir = timed(
+        r#"{ kind = "latency", match = { url = "http://shop/orders", from = "browser" }, ms = 2000 },
+           { kind = "answer", match = { url = "http://shop/orders", from = "browser" },
+             status = 201, json = { total = 7 }, times = 1 }"#,
+    );
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Order").await;
+    assert_eq!(api.says().await, [""; 0]);
+    let now = api.call(Method::ClockNow, json!({})).await.unwrap();
+    assert_eq!(now["next_due"], json!(2_000_000_000));
+    api.advance(2000).await;
+    assert_eq!(api.says().await, ["Total 7 at 2000"]);
+    let asked = |api: &Api| {
+        let events = service_events(api);
+        events.iter().filter(|e| e.contains("/orders")).count()
+    };
+    assert_eq!(asked(&api), 0, "the shop never had it");
+    // The next one is only late: the shop answers it.
+    api.tap("Order").await;
+    api.advance(2000).await;
+    assert_eq!(api.says().await, ["Total 7 at 2000", "Total 40 at 4000"]);
+    assert_eq!(asked(&api), 2);
+    let both = vec!["latency".to_owned(), "answer".to_owned()];
+    let late = vec!["latency".to_owned()];
+    assert_eq!(
+        page_steps(&api, "/orders"),
+        [
+            (json!("request"), json!(null), vec![]),
+            (json!("response"), json!(201), both),
+            (json!("request"), json!(null), vec![]),
+            (json!("response"), json!(201), late),
+        ]
+    );
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_fault_answers_or_drops_what_the_page_asks_at_once() {
+    let dir = timed(
+        r#"{ kind = "answer", match = { url = "http://shop/orders" }, status = 200, json = { total = 7 }, times = 1 },
+           { kind = "drop", match = { url = "http://shop/work" } }"#,
+    );
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Order").await;
+    api.tap("Work").await;
+    assert_eq!(api.says().await, ["Total 7 at 0"]);
+    let steps = page_steps(&api, "/orders");
+    assert_eq!(steps[1].2, ["answer"]);
+    let steps = page_steps(&api, "/work");
+    let phases: Vec<_> = steps.iter().map(|s| s.0.clone()).collect();
+    assert_eq!(phases, [json!("request"), json!("error")]);
+    assert_eq!(steps[1].2, ["drop"]);
+    let opened = ["service:shop received /", "service:shop answered /"];
+    assert_eq!(service_events(&api), opened);
+    api.end().await;
+}
+
+/// Chrome tells of the question it asks first, and Firefox does not.
+#[tokio::test]
+async fn a_fault_on_another_origin_is_not_used_up_by_the_browser_s_own_question() {
+    let dir = timed(
+        r#"{ kind = "latency", match = { url = "http://pricing/quote" }, ms = 1000 },
+           { kind = "answer", match = { url = "http://pricing/quote" }, status = 200, times = 1,
+             headers = { "access-control-allow-origin" = "*" }, json = { total = 7 } }"#,
+    );
+    let app = dir.path().join("app.py");
+    let page = APP
+        .replace(
+            "fetch('/orders', { method: 'POST',",
+            "fetch('http://pricing/quote', { method: 'POST', headers: { 'content-type': 'application/json' },",
+        )
+        .replace(
+            "    def do_POST(self):",
+            "    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header('access-control-allow-origin', '*')
+        self.send_header('access-control-allow-headers', 'content-type')
+        self.end_headers()
+    def do_POST(self):",
+        );
+    std::fs::write(app, page).unwrap();
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Order").await;
+    assert_eq!(api.says().await, [""; 0]);
+    api.advance(1000).await;
+    assert_eq!(api.says().await, ["Total 7 at 1000"]);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// The test would otherwise run, and pass, without the fault.
+#[tokio::test]
+async fn a_fault_the_page_s_request_cannot_meet_yet_is_a_tool_error() {
+    let dir = timed(r#"{ kind = "reorder", match = { url = "http://shop/orders" }, window = 2 }"#);
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Order").await;
+    assert_eq!(api.end().await.outcome, RunOutcome::ToolError);
+    let logged = api.events(Stream::Log);
+    let says = |e: &Event| e.body.to_string().contains("a reorder fault");
+    assert!(logged.iter().any(says), "{logged:?}");
+}
+
 #[tokio::test]
 async fn a_page_settles_while_a_service_it_asked_waits_for_the_clock() {
     let dir = repo(TIMED, "");
@@ -2637,6 +2892,7 @@ async fn whatever_waits_for_an_answer_can_wait_for_the_clock() {
     };
     // An image, beside a background the page does not wait for.
     api.tap("Picture").await;
+    api.tap("Embed").await;
     // The page knows a redirect by where it began.
     api.tap("Away").await;
     api.tap("Order").await;

@@ -167,14 +167,16 @@ impl BuildAdapter for Npm {
     }
 
     /// Each package's `typecheck` script, where it has one.
-    fn check(&self) -> ToolResult<Vec<RunItem>> {
+    fn check_targets(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
+        let packages = self.packages()?;
         let mut items = Vec::new();
-        for p in self.packages()? {
+        for target in targets {
+            let p = find(&packages, target)?;
             let Some(script) = p.manifest.script(TYPECHECK) else {
                 continue;
             };
             let name = format!("check: npm typecheck {}", p.name);
-            let out = self.script(script, &p, None)?;
+            let out = self.script(script, p, None)?;
             items.push(if out.status.success() {
                 item(&name, ItemOutcome::Pass, None)
             } else {
@@ -350,6 +352,12 @@ impl Npm {
             Some(dir) => Ok(Some(dir)),
             None => Ok(named(self.packages()?)),
         }
+    }
+
+    /// The names of all packages. Finding them reads every directory, so to
+    /// look for more than one name, ask once.
+    pub(crate) fn package_names(&self) -> ToolResult<BTreeSet<String>> {
+        Ok(self.packages()?.into_iter().map(|p| p.name).collect())
     }
 
     fn packages(&self) -> ToolResult<Vec<Package>> {
@@ -1344,7 +1352,7 @@ mod tests {
         let driver = Driver::for_repo(root);
         let params = BuildRunParams {
             targets: Some(vec![target.into()]),
-            max_bytes: None,
+            ..Default::default()
         };
         driver.build(&params).unwrap().items.remove(0)
     }
@@ -1557,7 +1565,10 @@ mod tests {
             r#"{"name":"@x/b","scripts":{"typecheck":"node -e \"console.log('src/b.ts(1,7): error TS2322: no'); process.exit(2)\""}}"#,
         );
         write(r, "packages/c/package.json", r#"{"name":"@x/c"}"#);
-        let items = Npm::new(r).check().unwrap();
+        let both = ["npm:@x/a".to_string(), "npm:@x/b".to_string()];
+        let one = Npm::new(r).check_targets(&both[..1]).unwrap();
+        assert_eq!(one.len(), 1, "only the packages asked for: {one:?}");
+        let items = Npm::new(r).check_targets(&both).unwrap();
         let got: Vec<_> = items.iter().map(|i| (i.name.as_str(), i.outcome)).collect();
         assert_eq!(
             got,

@@ -26,6 +26,24 @@ test('a search is in the address, so going back undoes it', async () => {
   expect(screen.getByRole('searchbox')).toHaveValue('')
 })
 
+test('going back changes the words and the products together', async () => {
+  const { user, router } = openShop()
+  const search = await screen.findByRole('searchbox', { name: 'Search products' })
+  await user.type(search, 'mug{Enter}')
+  await expect.poll(() => screen.queryByRole('link', { name: /beans/ })).toBeNull()
+
+  // What the box says as soon as the page has all its products again.
+  const words = new Promise((resolve) => {
+    new MutationObserver((_, observer) => {
+      if (!screen.queryByRole('link', { name: /beans/ })) return
+      observer.disconnect()
+      resolve((search as HTMLInputElement).value)
+    }).observe(document.body, { childList: true, subtree: true })
+  })
+  await router.navigate(-1)
+  expect(await words).toBe('')
+})
+
 test('a search that finds nothing says so', async () => {
   openShop('/?q=teapot')
   expect(await screen.findByText('No products match “teapot”.')).toBeVisible()

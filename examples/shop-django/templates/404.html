@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}Page not found{% endblock %}
+{% block content %}
+  <h1>Page not found</h1>
+  <p>There is nothing at this address.</p>
+  <p><a class="button" href="{% url 'catalogue:catalogue' %}">Go to the catalogue</a></p>
+{% endblock %}

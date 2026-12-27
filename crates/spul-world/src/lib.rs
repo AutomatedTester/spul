@@ -16,8 +16,8 @@
 //! The part between services: the gate each of their calls to one another
 //! passes through ([`services`]), and the faults it injects ([`faults`]).
 
-mod built;
 pub mod authority;
+mod built;
 pub mod device;
 pub mod drift;
 pub mod faults;

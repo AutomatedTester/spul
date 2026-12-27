@@ -1,0 +1,15 @@
+<p>Thank you for your order, <%= @order.customer.name %>.</p>
+
+<h1>Order <%= @order.number %></h1>
+<p><%= l @order.placed_at.to_date, format: :long %></p>
+
+<ul>
+  <% @order.items.each do |item| %>
+    <li><%= item.quantity %> × <%= item.name %>: <%= pounds item.total_cents %></li>
+  <% end %>
+</ul>
+
+<%= render "shared/summary", quote: @order %>
+
+<p>Paid with <%= @order.card_brand %> ending <%= @order.card_last4 %>.</p>
+<p>It goes to <%= [ @order.delivery_name, @order.delivery_address, @order.delivery_town, @order.delivery_postcode ].join(", ") %>.</p>

@@ -1,7 +1,7 @@
 //! The hub service probes connect to, driven by a stand-in probe speaking
 //! the contract's messages over a real WebSocket.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -17,6 +17,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 type Probe = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const START: f64 = 946684800000.0;
+/// The seed of the service `cart` in a world whose seed is 7.
+const CART_SEED: u32 = 2_552_722_070;
 
 async fn hub() -> (Hub, tokio::sync::mpsc::UnboundedReceiver<HubEvent>, String) {
     let (hub, events) = Hub::new(TokenKey::from_bytes([9; 32]));
@@ -46,6 +48,31 @@ async fn hub() -> (Hub, tokio::sync::mpsc::UnboundedReceiver<HubEvent>, String) 
         services,
     );
     (hub, events, url)
+}
+
+/// The probe knows only which server a command went to.
+#[tokio::test]
+async fn a_query_to_a_redis_server_names_its_database() {
+    let (hub, mut events, url) = hub().await;
+    let names = [("127.0.0.1:7001".to_string(), "jobs".to_string())];
+    hub.name_databases("s1", names.into());
+    let (mut cart, _) = connect(&url, &hub, "cart", 41).await;
+    for database in ["127.0.0.1:7001", "shop"] {
+        let body = json!({ "kind": "query", "database": database, "statement": "GET a", "rows": 0, "duration_ms": 1.0 });
+        let origin = json!({ "process": "service:cart" });
+        send(
+            &mut cart,
+            json!({ "type": "record", "origin": origin, "body": body }),
+        )
+        .await;
+    }
+    let mut named = Vec::new();
+    while named.len() < 2 {
+        if let HubEvent::Record { body, .. } = events.recv().await.unwrap() {
+            named.push(serde_json::to_value(&body).unwrap()["database"].clone());
+        }
+    }
+    assert_eq!(named, ["jobs", "shop"]);
 }
 
 async fn send(probe: &mut Probe, message: Value) {
@@ -102,7 +129,7 @@ async fn a_probe_with_its_token_is_welcomed_with_the_session_s_clock_and_its_per
     let (_probe, welcome) = connect(&url, &hub, "cart", 41).await;
     assert_eq!(
         welcome,
-        json!({ "type": "welcome", "session": "s1", "clock": "virtual", "now_ms": START, "seed": 7,
+        json!({ "type": "welcome", "session": "s1", "clock": "virtual", "now_ms": START, "seed": CART_SEED,
                 "periodic": [{ "name": "sweep", "every_ms": 60000 }] })
     );
     assert_eq!(
@@ -651,17 +678,21 @@ async fn only_a_workers_own_timer_can_start_a_job_later() {
 }
 
 #[tokio::test]
-async fn each_worker_draws_random_numbers_of_its_own() {
+async fn each_service_and_each_worker_draws_random_numbers_of_its_own() {
     let (hub, _events, url) = hub().await;
     let (_web, web) = connect(&url, &hub, "cart", 1).await;
     let (_first, first) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
     let (_second, second) = connect_as(&url, &hub, Member::worker("cart", 1), 3).await;
-    // The service's start keeps the world's seed. Were a worker's the same,
-    // both would make the same ids, and a row of one refuse the other's.
-    assert_eq!(web["seed"], 7);
-    assert_ne!(first["seed"], web["seed"]);
-    assert_ne!(second["seed"], web["seed"]);
-    assert_ne!(first["seed"], second["seed"]);
+    let (_pricing, pricing) = connect(&url, &hub, "pricing", 5).await;
+    // With one seed for two of them, both would make the same ids, and a row
+    // of one refuse the other's.
+    let seeds: BTreeSet<_> = [&web, &first, &second, &pricing]
+        .map(|welcome| welcome["seed"].as_u64().unwrap())
+        .into();
+    assert_eq!(seeds.len(), 4, "{seeds:?}");
+    // The same in each build of Spul and on each machine: a tape holds ids
+    // made from it.
+    assert_eq!(web["seed"], CART_SEED);
     // The same in each run.
     let (_again, again) = connect_as(&url, &hub, Member::worker("cart", 0), 4).await;
     assert_eq!(again["seed"], first["seed"]);

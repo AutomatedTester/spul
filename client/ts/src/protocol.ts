@@ -86,7 +86,9 @@ export interface Bounds {
   height: number;
 }
 
-/** Find an element by meaning: a role and name, or a declared test handle. */
+/** Find an element by meaning: a role and name, or a declared test handle.
+ * When several elements match and exactly one of them is not hidden, it is
+ * that one; otherwise several matches are ambiguous. */
 export type Locator =
   | { role: string; name?: string; within?: Locator }
   | { handle: string; within?: Locator };
@@ -125,7 +127,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
@@ -195,8 +197,9 @@ export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
   | { type: "register"; work: string; periodic: boolean }
-  /** Marks an input the page may not have seen as one, such as a hover. */
-  | { type: "mark" }
+  /** Marks what the page may not have been told of: an input, such as a hover
+   * (the default), or a step in the tab's history. */
+  | { type: "mark"; reason?: "input" | "lifecycle" }
   /** Moves the page's virtual clock to to_ms (a Date.now value), running what falls due. */
   | { type: "clock.advance"; to_ms: number }
   | { type: "clock.now" }
@@ -368,7 +371,7 @@ export type ServiceProbeCommand =
   | { type: "clock.advance"; id: number; to_ms: number }
   | { type: "clock.now"; id: number };
 
-export type FaultKind = "latency" | "drop" | "reorder" | "partition";
+export type FaultKind = "latency" | "drop" | "reorder" | "partition" | "answer";
 
 /** A declared fault, by its kind and its index in the test's faults list. */
 export interface FaultRef {
@@ -494,7 +497,8 @@ export type DivergeResult = {
 );
 
 /** Which events a history assertion counts: those on stream matching every
- * field given. url and path take * as a wildcard. */
+ * field given. url and path take * as a wildcard. A network request counts
+ * once, at its first step, and each hop of a redirect is one of its own. */
 export interface EventMatcher {
   stream: Stream;
   locator?: Locator;
@@ -843,7 +847,7 @@ export interface Methods {
     params: { run: string; streams?: Stream[]; from_seq?: number; to_seq?: number; max_bytes?: number };
     result: { events: Event[]; bytes: number; next_seq?: number; handles?: string[] };
   };
-  "build.run": { params: { targets?: string[]; max_bytes?: number }; result: RunResult };
+  "build.run": { params: { targets?: string[]; filter?: string; max_bytes?: number }; result: RunResult };
   "test.run": { params: { selection: "all" | "affected"; filter?: string; max_bytes?: number }; result: RunResult };
   "clock.advance": {
     /** Exactly one of ms and to. */

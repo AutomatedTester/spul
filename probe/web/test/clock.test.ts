@@ -296,6 +296,22 @@ test("what a timer that was not soon sets begins a chain of its own", async () =
   assert.equal(clock.soonDue(), START + 2005);
 });
 
+test("what an answer sets joins the chain its request was sent in, or none", async () => {
+  const { win, clock } = installed(SOON);
+  const answers: Array<() => void> = [clock.carry()];
+  win.setTimeout(() => answers.push(clock.carry()), 40);
+  await clock.advance(START + 40);
+  await clock.advance(START + 1030);
+  const [asked, chained] = answers;
+  // Two answers come one after the other, before the clock's own task.
+  chained!();
+  win.setTimeout(() => {}, 20);
+  assert.equal(clock.soonDue(), undefined);
+  asked!();
+  win.setTimeout(() => {}, 30);
+  assert.equal(clock.soonDue(), START + 1060);
+});
+
 test("frames that a timer's callback asks for end soon_ms after the first of them", async () => {
   const { win, clock } = installed(SOON);
   let frames = 0;
