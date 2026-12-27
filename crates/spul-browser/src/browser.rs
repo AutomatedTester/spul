@@ -40,7 +40,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
 use spul_protocol::{
-    protocol::{ProbeCommand, ProbeMessage},
+    protocol::{MarkReason, ProbeCommand, ProbeMessage},
     tool::{ToolError, ToolResult},
 };
 use tokio::{
@@ -52,6 +52,7 @@ use tokio::{
 
 use crate::{
     bidi::{Awaited, BidiClient, BidiEvent},
+    history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
     on_demand::{self, Imports, News, Round},
     BrowserSession,
@@ -453,6 +454,7 @@ pub struct Browser {
     opened: Opened,
     /// Which frame input goes to.
     input: crate::input::Router,
+    history: History,
     // Field order matters: the browser is stopped before its driver.
     browser: BrowserGuard,
     server: BidiServer,
@@ -830,6 +832,7 @@ impl Browser {
             imports,
             opened,
             input,
+            history: History::of(options.browser),
             browser,
             server,
         })
@@ -899,6 +902,7 @@ pub struct Tab {
     imports: Mutex<Imports>,
     opened: Opened,
     input: crate::input::Router,
+    history: History,
     left: Leftovers,
     closed: bool,
 }
@@ -967,6 +971,7 @@ impl Browser {
             imports: Mutex::new(Imports::of(&self.bidi, self.kind, &user_context)),
             opened: Opened::of(&self.bidi, &user_context),
             input: crate::input::Router::of(&self.bidi, &user_context),
+            history: History::of(self.kind),
             user_context,
             context: String::new(),
             left: Leftovers::default(),
@@ -1025,6 +1030,13 @@ impl Tab {
         Ok(())
     }
 
+    /// Whatever the tab has shown until now came before the app: no step
+    /// back in its history leads there.
+    pub async fn app_comes_next(&self) -> ToolResult<()> {
+        let next = self.history.app_comes_next(self.bidi(), &self.context);
+        Ok(next.await?)
+    }
+
     /// The ids of the subscriptions the tab made, which go when it closes.
     pub fn subscriptions(&self) -> Vec<String> {
         self.left.lock().subscriptions.clone()
@@ -1056,6 +1068,8 @@ impl Tab {
             imports: &self.imports,
             opened: &self.opened,
             input: &self.input,
+            history: &self.history,
+            kind: self.browser.kind,
         }
     }
 }
@@ -1390,6 +1404,15 @@ pub(crate) async fn start_bidi_server(options: &LaunchOptions) -> ToolResult<Bid
     }
 }
 
+/// What Spul sets in Firefox's profile for a session of its own. One that a
+/// WebDriver client starts by geckodriver has the client's settings.
+///
+/// Firefox asks for a page's icon to show it on the tab, at a time of its own
+/// after the page has loaded, so one run would have the request and the next
+/// not. BiDi tells it apart from the page's requests only by its path, and
+/// only when that is `/favicon.ico`. No one sees the tab, so there is no icon.
+const FIREFOX_PREFS: &str = "user_pref(\"browser.chrome.site_icons\", false);\n";
+
 /// Starts headless Firefox in a fresh profile with its BiDi server on a
 /// port it picks, and waits until it says where it is listening.
 async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
@@ -1399,6 +1422,8 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
         .ok_or_else(|| internal("no Firefox: set SPUL_FIREFOX to a Firefox binary"))?;
     let mut profile = Profile::new("spul-firefox-")
         .map_err(|e| internal(format!("cannot make a Firefox profile: {e}")))?;
+    std::fs::write(profile.path().join("user.js"), FIREFOX_PREFS)
+        .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
     let mut process = Command::new(binary)
         .arg("-headless")
         .arg("--no-remote")
@@ -1609,6 +1634,8 @@ struct Driving<'a> {
     opened: &'a Opened,
     /// Which frame input goes to.
     input: &'a crate::input::Router,
+    history: &'a History,
+    kind: BrowserKind,
 }
 
 impl Driving<'_> {
@@ -1616,6 +1643,7 @@ impl Driving<'_> {
     /// Settling beyond that is the probe's job.
     async fn navigate(&self, url: &str) -> ToolResult<()> {
         self.input.reset();
+        self.history.forget();
         self.bidi
             .command(
                 "browsingContext.navigate",
@@ -1735,6 +1763,9 @@ impl Driving<'_> {
             while let Some(news) = imports.news() {
                 self.tell(&mut imports, news);
             }
+            if let Some(event) = self.history.said_before() {
+                break Some(event);
+            }
             tokio::select! {
                 biased;
                 event = probe.recv() => {
@@ -1780,6 +1811,13 @@ impl Driving<'_> {
                     // The connection closed; the probe's queue says so.
                     None => std::future::pending().await,
                 },
+                () = self.history.arrived(self.context) => {
+                    let mark = ProbeCommand::Mark { reason: Some(MarkReason::Lifecycle) };
+                    self.bidi.send_and_forget(
+                        "script.callFunction",
+                        probe_call_params(self.context, &json!(mark)),
+                    );
+                }
             }
         };
         let Some(event) = event else {
@@ -1788,6 +1826,11 @@ impl Driving<'_> {
         let data = remote_value_to_json(&event.params["data"]);
         let message = serde_json::from_value(data.clone())
             .map_err(|e| internal(format!("bad probe message {data}: {e}")))?;
+        if matches!(&message, ProbeMessage::Busy { reasons, .. } if reasons.iter().any(|r| r == "load"))
+        {
+            // The page that was coming is here.
+            self.history.forget();
+        }
         let realm = event.params["source"]["realm"].as_str();
         Ok((realm.map(str::to_owned), message))
     }
@@ -1845,7 +1888,35 @@ impl Driving<'_> {
         Ok(true)
     }
 
+    async fn traverse_history(&self, step: HistoryStep) -> ToolResult<Traversed> {
+        self.input.reset();
+        // All the page has said so far comes before its answer to this. One
+        // that is just going has no answer, and what it said is here too.
+        let _ = self.document().await;
+        self.history
+            .a_step_comes_next(&mut *self.probe.lock().await);
+        let (traversed, mark) = self
+            .history
+            .traverse(self.bidi, self.kind, self.context, step)
+            .await?;
+        if mark {
+            let mark = json!(ProbeCommand::Mark {
+                reason: Some(MarkReason::Lifecycle),
+            });
+            // A frame that is gone, or has no probe, has nothing to say.
+            let _ = self.probe_call_frames(mark.clone()).await;
+            // The app may answer the step by leaving the page, which takes
+            // the mark away. The page it goes to has its own.
+            self.bidi.send_and_forget(
+                "script.callFunction",
+                probe_call_params(self.context, &mark),
+            );
+        }
+        Ok(traversed)
+    }
+
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
+        self.history.forget();
         // The input can send away a page shown again since the last one
         // settled, which would take its mark with it. Whoever holds the
         // queue is settling, and reconnects it.
@@ -1932,6 +2003,9 @@ macro_rules! drive_session {
             async fn show(&self) -> ToolResult<bool> {
                 self.driving().show().await
             }
+            async fn traverse_history(&self, step: HistoryStep) -> ToolResult<Traversed> {
+                self.driving().traverse_history(step).await
+            }
             async fn perform_input(&self, actions: Value) -> ToolResult<()> {
                 self.driving().perform_input(actions).await
             }
@@ -1958,6 +2032,8 @@ impl Browser {
             imports: &self.imports,
             opened: &self.opened,
             input: &self.input,
+            history: &self.history,
+            kind: self.kind,
         }
     }
 }

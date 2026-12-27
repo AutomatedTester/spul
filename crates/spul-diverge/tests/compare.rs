@@ -263,6 +263,28 @@ fn same_inputs_with_another_outcome_names_a_differing_request_as_escaped() {
     );
 }
 
+/// The world gave the answer, so nothing escaped there.
+#[test]
+fn an_answer_that_a_fault_gave_did_not_escape() {
+    let (mut r, mut b) = pair();
+    flaky(&mut r, &mut b);
+    let given = |run: &str, status: u16| {
+        let mut log = Log::new(run, 0);
+        log.action("Save").push(
+            Stream::Network,
+            json!({"phase": "response", "request": "31", "method": "GET",
+                "url": "http://cart/1", "status": status,
+                "faults": [{"kind": "answer", "index": 0}]}),
+        );
+        log
+    };
+    let (a, z) = (given("r9", 503), given("r7", 502));
+    let (x, y) = sides(&r, &a, &b, &z);
+    let result = compare(x, y);
+    assert!(result.same_inputs);
+    assert_eq!(result.nondeterminism.and_then(|n| n.escaped), None);
+}
+
 #[test]
 fn same_inputs_with_another_outcome_names_an_escaped_clock_source() {
     let (mut r, mut b) = pair();
@@ -447,6 +469,27 @@ fn a_real_clock_start_matches_whatever_its_wall_time() {
     let mut z = Log::new("r7", 0);
     z.push(Stream::Clock, start("2000-01-02T00:00:00Z", "virtual"));
     let (x, y) = sides(&r, &a, &b, &z);
+    assert_eq!(compare(x, y).outcome, DivergeOutcome::Diverged);
+}
+
+#[test]
+fn how_many_timers_fired_on_the_way_does_not_count() {
+    let (r, b) = pair();
+    let advance = |run: &str, to: u64, fired: u64| {
+        let mut log = Log::new(run, 0);
+        log.push(
+            Stream::Clock,
+            json!({"kind": "advance", "reason": "settle", "from": 0, "to": to, "fired": fired}),
+        );
+        log
+    };
+    let a = advance("r9", 16_666_748, 3);
+    let same = advance("r7", 16_666_748, 2);
+    let (x, y) = sides(&r, &a, &b, &same);
+    assert_eq!(compare(x, y).outcome, DivergeOutcome::Same);
+    // How far the clock went does.
+    let other = advance("r7", 33_333_496, 3);
+    let (x, y) = sides(&r, &a, &b, &other);
     assert_eq!(compare(x, y).outcome, DivergeOutcome::Diverged);
 }
 

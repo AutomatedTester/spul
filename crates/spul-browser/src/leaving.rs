@@ -19,6 +19,9 @@ use crate::{
     browser::{BrowserKind, CONTEXT_CREATED},
 };
 
+/// The event that says a page set off.
+pub(crate) const STARTED: &str = "browsingContext.navigationStarted";
+
 /// The events that say a page set off, or that it is staying.
 ///
 /// Chrome reports `navigationFailed` whenever no page comes. Firefox reports
@@ -26,12 +29,12 @@ use crate::{
 pub(crate) fn events(kind: BrowserKind) -> &'static [&'static str] {
     match kind {
         BrowserKind::Chrome => &[
-            "browsingContext.navigationStarted",
+            STARTED,
             "browsingContext.navigationFailed",
             "browsingContext.navigationAborted",
         ],
         BrowserKind::Firefox => &[
-            "browsingContext.navigationStarted",
+            STARTED,
             "browsingContext.navigationFailed",
             "browsingContext.downloadWillBegin",
             "network.responseStarted",
@@ -151,7 +154,7 @@ impl Navigations {
         let Some(id) = event.params["navigation"].as_str() else {
             return;
         };
-        if event.method == "browsingContext.navigationStarted" {
+        if event.method == STARTED {
             let url = event.params["url"].as_str().unwrap_or_default();
             let latest = (id.to_owned(), url.to_owned());
             self.latest.insert(context.to_owned(), latest);
@@ -170,7 +173,7 @@ impl Navigations {
 }
 
 /// Whether an event of a navigation, not its start, says it brings no page.
-fn brings_no_page(event: &BidiEvent) -> bool {
+pub(crate) fn brings_no_page(event: &BidiEvent) -> bool {
     match event.method.as_str() {
         // When a second navigation replaces the first, Firefox reports the
         // first one's request as aborted, under the second one's id.

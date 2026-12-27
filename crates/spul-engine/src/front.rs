@@ -324,6 +324,12 @@ impl BrowserSession for Front<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.page.show().await
     }
+    async fn traverse_history(
+        &self,
+        step: spul_browser::HistoryStep,
+    ) -> ToolResult<spul_browser::Traversed> {
+        self.page.traverse_history(step).await
+    }
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
         self.page.perform_input(actions).await
     }

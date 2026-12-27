@@ -53,7 +53,8 @@ and an iOS button trait are both `button`).
 ## Lifecycle events
 
 Some things happen to an app that the app does not do itself: it goes to
-the background, the platform ends it, a link or a push message arrives.
+the background, the platform ends it, a link or a push message arrives,
+a person presses the back button of the browser or the phone.
 `app.lifecycle` (`AppLifecycleParams`) makes one happen, then answers
 once the app has settled, like `act.perform`. It is an `app` method
 because it acts on the app, beside `app.open`; the client calls it as
@@ -67,10 +68,29 @@ because it acts on the app, beside `app.open`; the client calls it as
 | `open_link` (`url`) | the page navigates to `url` | the platform opens `url` as a deep link |
 | `push` (`payload`) | the service worker gets a `push` event | the app gets a push message |
 | `install_over` | none | the app is updated in place to the build under test, keeping its data |
+| `back` | one step back in the tab's history, as with the browser's button | Android: the system's back button or gesture; iOS: none |
+| `forward` | one step forward in the tab's history | none |
 
 `url` goes with `open_link` and `payload` with `push`, and with nothing
 else. The payload is delivered as its JSON text, so `event.data.json()`
 returns it on web; native drivers put it in the platform's data fields.
+
+`back` and `forward` are for the buttons outside the app. A "Back" link that
+the app shows is found and tapped like any other. On web they are WebDriver
+BiDi's `browsingContext.traverseHistory`, whether the step stays in the page,
+as in a single-page app, moves only a frame, or shows another page. The app
+may refuse to go, as a person's own press can be refused: the call then
+succeeds, and the page is where it was.
+
+On web, with no step to go to in that direction, the call fails with
+`not_actionable`, as the app's failure: a test that goes back expects the app
+to have left a step there. Nothing the tab showed before the app's first page
+is a step, also when `foreground` has started the app again. The browser
+counts its empty first page as one and goes to it without an error, so Spul
+has to know that edge itself. Where the app's first page is the one it would
+have to come back to, from another origin and out of the back-forward cache,
+the step Spul takes to find the edge can load that page again. On Android `back` always does something: on the
+first screen the app leaves the screen.
 
 An event the platform has none of fails with `invalid_params`, whose
 `choices` list the events it has. An event the platform has but Spul
@@ -90,15 +110,22 @@ action. Replay and `session.fork` send it again at the same point, and
 `session.promote` writes it as a `session.lifecycle(...)` step.
 
 The top-level document's probe marks the event with a `lifecycle` busy
-([probe.md](probe.md)), and Spul settles on the idle after it. A push
-runs in a service worker, which has no probe: Spul answers once the
-worker's handler has finished and the page is idle. While
-the page is hidden the virtual clock stands still as at any other time,
+([probe.md](probe.md)), and Spul settles on the idle after it. An event can
+bring another page, as `open_link`, `back` and `forward` do unless they stay
+in the one there is. When that takes the mark away, Spul settles on the page
+that is there then, as after `app.open`. A push runs in a service worker,
+which has no probe: Spul answers once the worker's handler has finished and
+the page is idle. While the page is hidden the virtual clock stands still as at any other time,
 but for the page's soon timers ("Due soon" there).
 
 After `terminate` the app has no tree: `app.lifecycle` returns the last
-tree version, and `tree.get` and `act.perform` fail with `not_actionable`
-until `foreground` starts the app again.
+tree version, and `tree.get`, `act.perform`, `back` and `forward` fail with
+`not_actionable` until `foreground` starts the app again.
+
+A `back` or `forward` that failed stays on the action stream, where nothing
+follows from it. `session.fork` sends it again and goes on whether or not it
+fails again, as it does with a `component.mount`. `session.promote` leaves it
+out: it changed nothing.
 
 ## Changing it
 
