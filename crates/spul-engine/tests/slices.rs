@@ -81,13 +81,18 @@ const listen = async () => {
   await fetch('/work');
   say('News at ' + at());
 };
+const refresh = () => {
+  const old = new AbortController();
+  order().then(() => old.abort());
+  fetch('/slow', { signal: old.signal }).catch(() => say('Given up at ' + at()));
+};
 const asks = () => { fetch('/ask'); fetch('/ask/quick'); };
 const both = () => { order(); fetch('/remind'); };
 </script><body>
 <button onclick="order()">Order</button> <button onclick="wait()">Wait</button>
 <button onclick="soon()">Soon</button> <button onclick="leave()">Leave</button>
 <button onclick="later()">Later</button> <button onclick="both()">Both</button>
-<button onclick="asks()">Ask twice</button>
+<button onclick="asks()">Ask twice</button> <button onclick="refresh()">Refresh</button>
 <button onclick="fetch('/ask')">Ask</button> <button onclick="work()">Work</button>
 <button onclick="fetch('/minute')">Minute</button>
 <button onclick="setInterval(() => {}, 16)">Tick</button>
@@ -1521,22 +1526,33 @@ async fn a_poll_whose_answer_is_held_hides_no_other_work() {
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
-/// It would otherwise run, and pass, without the fault.
 #[tokio::test]
-async fn a_world_whose_fault_answers_a_call_is_refused_until_it_is_built() {
-    let dir = faulty(r#"{ kind = "answer", match = { url = "*", from = "shop" }, status = 503 }"#);
-    for client in ["browser", "none"] {
-        let params = json!({"test": "@acme/shop::orders", "client": client});
-        let refused = call(&daemon(dir.path()), Method::SessionNew, params).await;
-        let error = refused.unwrap_err();
-        assert_eq!(error.data.kind, ErrorKind::NotImplemented, "{error:?}");
-        assert!(error.message.contains("answer"), "{error:?}");
-    }
+async fn a_fault_answers_a_call_in_place_of_the_service() {
+    let dir = faulty(
+        r#"{ kind = "answer", match = { url = "http://pricing/*" }, status = 200, json = { total = 7 }, times = 1 }"#,
+    );
+    let api = start(dir.path()).await.unwrap();
+    let total = |reply: Value| reply["body"]["total"].clone();
+    assert_eq!(total(api.send("shop", "POST", "/orders").await), 7);
+    assert_eq!(total(api.send("shop", "POST", "/orders").await), 40);
+    let quoted = service_events(&api);
+    let quoted = quoted.iter().filter(|e| e.contains("/quote")).count();
+    assert_eq!(quoted, 2, "only the second call reached it");
+    let calls = api.events(Stream::Network).into_iter().map(|e| e.body);
+    let quotes = calls.filter(|b| b["url"] == "http://pricing/quote");
+    let steps: Vec<_> = quotes.collect();
+    let met = json!([{"kind": "answer", "index": 0}]);
+    assert_eq!((&steps[0]["faults"], &steps[1]["faults"]), (&met, &met));
+    assert_eq!(steps[1]["status"], 200);
+    assert!(steps[1].get("answered_by").is_none());
+    assert!(steps[3].get("faults").is_none());
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
+/// Nothing stands between such a page and its network to break it.
 #[tokio::test]
-async fn a_browser_session_whose_world_could_break_its_requests_is_refused() {
-    let dir = faulty(r#"{ kind = "drop", match = { url = "*" } }"#);
+async fn faults_on_a_browser_with_no_slice_behind_its_page_are_refused() {
+    let dir = repo(r#"faults = [{ kind = "drop", match = { url = "*" } }]"#, "");
     let params = json!({"test": "@acme/shop::orders"});
     let refused = call(&daemon(dir.path()), Method::SessionNew, params).await;
     let error = refused.unwrap_err();
@@ -2220,6 +2236,30 @@ async fn a_page_that_waits_for_a_service_that_waits_for_the_clock_still_runs_its
     api.end().await;
 }
 
+/// The second request waits for the first at the gate, and the page gives up
+/// on it at the first one's answer.
+#[tokio::test]
+async fn a_request_the_page_gives_up_on_reaches_its_service_and_ends_within_the_action() {
+    let dir = repo(TIMED, "");
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    let done = api.tap("Refresh").await;
+    assert_eq!(done["outcome"], "pass", "{done:#}");
+    assert_eq!(api.says().await, ["Total 40 at 0", "Given up at 0"]);
+    let heard = service_events(&api);
+    let heard: Vec<_> = heard.iter().skip(2).map(|e| &**e).collect();
+    let [.., answered, last] = heard[..] else {
+        panic!("{heard:?}");
+    };
+    assert_eq!(answered, "service:shop answered /orders");
+    assert_eq!(last, "service:shop received /slow");
+    // Nothing waits for the service, which waits for the clock.
+    let moved = api.advance(1000).await;
+    assert_eq!(moved["to"], 1_000_000_000u64, "{moved:#}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
 #[tokio::test]
 async fn a_page_opened_on_the_way_to_a_soon_timer_starts_where_the_clock_is() {
     let dir = repo(TIMED, "");
@@ -2321,6 +2361,139 @@ async fn a_call_that_fails_behind_the_page_is_told_as_its_services() {
     let quote = json!("http://pricing/quote");
     assert_eq!(failed, [("service:shop".to_owned(), quote)]);
     api.end().await;
+}
+
+/// A world on the clock with these faults.
+fn timed(faults: &str) -> tempfile::TempDir {
+    repo(&format!("{TIMED}\nfaults = [{faults}]"), "")
+}
+
+/// The phase, status and faults of each step of the page's own requests to
+/// `path`.
+fn page_steps(api: &Api, path: &str) -> Vec<(Value, Value, Vec<String>)> {
+    let url = format!("http://shop{path}");
+    let steps = api.events(Stream::Network).into_iter();
+    let steps = steps.filter(|e| e.body["url"] == *url);
+    steps
+        .map(|e| {
+            let faults = e.body["faults"].as_array().into_iter().flatten();
+            let faults = faults.map(|f| f["kind"].as_str().unwrap().to_owned());
+            assert!(e.body.get("answered_by").is_none());
+            let status = e.body.get("status").cloned().unwrap_or_default();
+            (e.body["phase"].clone(), status, faults.collect())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_fault_answers_what_the_page_asks_once_the_clock_says_so() {
+    let dir = timed(
+        r#"{ kind = "latency", match = { url = "http://shop/orders", from = "browser" }, ms = 2000 },
+           { kind = "answer", match = { url = "http://shop/orders", from = "browser" },
+             status = 201, json = { total = 7 }, times = 1 }"#,
+    );
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Order").await;
+    assert_eq!(api.says().await, [""; 0]);
+    let now = api.call(Method::ClockNow, json!({})).await.unwrap();
+    assert_eq!(now["next_due"], json!(2_000_000_000));
+    api.advance(2000).await;
+    assert_eq!(api.says().await, ["Total 7 at 2000"]);
+    let asked = |api: &Api| {
+        let events = service_events(api);
+        events.iter().filter(|e| e.contains("/orders")).count()
+    };
+    assert_eq!(asked(&api), 0, "the shop never had it");
+    // The next one is only late: the shop answers it.
+    api.tap("Order").await;
+    api.advance(2000).await;
+    assert_eq!(api.says().await, ["Total 7 at 2000", "Total 40 at 4000"]);
+    assert_eq!(asked(&api), 2);
+    let both = vec!["latency".to_owned(), "answer".to_owned()];
+    let late = vec!["latency".to_owned()];
+    assert_eq!(
+        page_steps(&api, "/orders"),
+        [
+            (json!("request"), json!(null), vec![]),
+            (json!("response"), json!(201), both),
+            (json!("request"), json!(null), vec![]),
+            (json!("response"), json!(201), late),
+        ]
+    );
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_fault_answers_or_drops_what_the_page_asks_at_once() {
+    let dir = timed(
+        r#"{ kind = "answer", match = { url = "http://shop/orders" }, status = 200, json = { total = 7 }, times = 1 },
+           { kind = "drop", match = { url = "http://shop/work" } }"#,
+    );
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Order").await;
+    api.tap("Work").await;
+    assert_eq!(api.says().await, ["Total 7 at 0"]);
+    let steps = page_steps(&api, "/orders");
+    assert_eq!(steps[1].2, ["answer"]);
+    let steps = page_steps(&api, "/work");
+    let phases: Vec<_> = steps.iter().map(|s| s.0.clone()).collect();
+    assert_eq!(phases, [json!("request"), json!("error")]);
+    assert_eq!(steps[1].2, ["drop"]);
+    let opened = ["service:shop received /", "service:shop answered /"];
+    assert_eq!(service_events(&api), opened);
+    api.end().await;
+}
+
+/// Chrome tells of the question it asks first, and Firefox does not.
+#[tokio::test]
+async fn a_fault_on_another_origin_is_not_used_up_by_the_browser_s_own_question() {
+    let dir = timed(
+        r#"{ kind = "latency", match = { url = "http://pricing/quote" }, ms = 1000 },
+           { kind = "answer", match = { url = "http://pricing/quote" }, status = 200, times = 1,
+             headers = { "access-control-allow-origin" = "*" }, json = { total = 7 } }"#,
+    );
+    let app = dir.path().join("app.py");
+    let page = APP
+        .replace(
+            "fetch('/orders', { method: 'POST',",
+            "fetch('http://pricing/quote', { method: 'POST', headers: { 'content-type': 'application/json' },",
+        )
+        .replace(
+            "    def do_POST(self):",
+            "    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header('access-control-allow-origin', '*')
+        self.send_header('access-control-allow-headers', 'content-type')
+        self.end_headers()
+    def do_POST(self):",
+        );
+    std::fs::write(app, page).unwrap();
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Order").await;
+    assert_eq!(api.says().await, [""; 0]);
+    api.advance(1000).await;
+    assert_eq!(api.says().await, ["Total 7 at 1000"]);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// The test would otherwise run, and pass, without the fault.
+#[tokio::test]
+async fn a_fault_the_page_s_request_cannot_meet_yet_is_a_tool_error() {
+    let dir = timed(r#"{ kind = "reorder", match = { url = "http://shop/orders" }, window = 2 }"#);
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Order").await;
+    assert_eq!(api.end().await.outcome, RunOutcome::ToolError);
+    let logged = api.events(Stream::Log);
+    let says = |e: &Event| e.body.to_string().contains("a reorder fault");
+    assert!(logged.iter().any(says), "{logged:?}");
 }
 
 #[tokio::test]

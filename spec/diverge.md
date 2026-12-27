@@ -147,7 +147,12 @@ from the nearest cause to the deepest, so a changed total on screen reads
 as the pricing service's response that changed and then the query behind
 it that returned another row. It holds at most 32; past that, the ones in
 the middle are left out. Each `Cause` names an event that exists in at
-least one run. An event with no trace has no `causes`.
+least one run. An event with no trace has no `causes`. A query's report
+says which request its service was answering, unless `first` or one of the
+causes is a request for the same method and path, or its answer. All that
+one action asks of a service has the same trace and span, so the report
+names the one request of the trace that the service was answering then, and
+none when there were several.
 
 ## The reply
 
@@ -158,7 +163,8 @@ not all fit, it keeps the deepest and says how
 many it left out, those past 32 included. A body stored as a blob
 (`request_body`, `response_body`, a query's `result`) that is JSON in both
 runs is read, so the line names the first place the two bodies differ and
-not their hashes. `frames` gives
+not their hashes. Of two long texts that begin the same, the line shows the
+part around the place where they differ. `frames` gives
 the frame events just before and after the difference in each run, by run,
 seq and blob hash. `same_inputs` is true only when both runs have a
 `dep_hash` and it is the same; when it is true and the outcomes differ, the
