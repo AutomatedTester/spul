@@ -10,7 +10,7 @@ match `spec/protocol.schema.json`.
 A new probe adds an entry there and a fixture that answers the paths in
 `fixtures/README.md`.
 
-The aiohttp and FastAPI services run in the Python probe's environment,
+The aiohttp, FastAPI and Django services run in the Python probe's environment,
 `probe/python/.venv` (see `probe/python/README.md`).
 
 ```sh

@@ -62,9 +62,27 @@ class Connection:
         _, status, _ = await self._execute(query, args, 0, timeout, return_status=True)
         return status.decode()
 
+class PreparedStatement:
+    def __init__(self, connection, query):
+        self._connection = connection
+        self._query = query
+        self._last_status = None
+    async def fetch(self, *args):
+        return await self.__bind_execute(args, 0, None)
+    async def __bind_execute(self, args, limit, timeout):
+        probe.busy.append(probe.work.items())
+        probe.clock += 4
+        if self._connection.fail:
+            raise self._connection.fail
+        self._last_status = self._connection.status
+        return self._connection.rows
+
 connection = types.ModuleType("asyncpg.connection")
 connection.Connection = Connection
 _db.instrument_asyncpg_connection(probe, connection)
+prepared_stmt = types.ModuleType("asyncpg.prepared_stmt")
+prepared_stmt.PreparedStatement = PreparedStatement
+_db.instrument_asyncpg_prepared(probe, prepared_stmt)
 """ % SRC
 
 
@@ -256,3 +274,26 @@ def test_a_pool_reset_of_its_own_is_not_recorded():
         """
     )
     assert json.loads(out) == []
+
+
+def test_a_prepared_statement_is_recorded_each_time_it_runs():
+    # As SQLAlchemy runs every statement through asyncpg.
+    out = run(
+        """
+        async def main():
+            statement = PreparedStatement(Connection([1, 2], b"SELECT 2"), "SELECT  id FROM items WHERE id > $1")
+            await statement.fetch(1)
+            try:
+                await PreparedStatement(Connection(fail=RuntimeError("gone")), "SELECT 1").fetch()
+            except RuntimeError:
+                pass
+
+        asyncio.run(main())
+        print(json.dumps([probe.records, probe.busy, probe.work.items()]))
+        """
+    )
+    records, busy, left = json.loads(out)
+    statement = "SELECT id FROM items WHERE id > $1"
+    assert records == [[{"kind": "query", "database": "shop", "statement": statement, "rows": 2, "duration_ms": 4}, None]]
+    assert busy[0] == [{"kind": "message", "id": "query shop: " + statement}]
+    assert left == []
