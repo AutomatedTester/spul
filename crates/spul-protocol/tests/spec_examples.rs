@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{de::DeserializeOwned, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use spul_protocol::{
     performance::{BudgetResult, BudgetsConfig, Gate, Unit},
     protocol::{
@@ -565,13 +565,17 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
 /// language. The vectors are also in spec/world.md.
 #[test]
 fn database_inputs_fold_into_a_snapshots_inputs() {
-    use spul_protocol::world::{database_inputs, fold_databases};
+    use spul_protocol::world::{database_inputs, fold_databases, redis_inputs};
     let migrations = format!("sha256:{}", "ab".repeat(32));
     let seed = format!("sha256:{}", "cd".repeat(32));
     let checkout = database_inputs(&migrations, Some(&seed));
     assert_eq!(
         checkout,
         "sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713"
+    );
+    assert_eq!(
+        redis_inputs(),
+        "sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956"
     );
     let audit = database_inputs(&migrations, None);
     assert_eq!(
@@ -706,4 +710,24 @@ fn platform_owner_and_lifecycle_names_match_the_schema() {
     let platform = &defs["Platform"]["properties"];
     assert_eq!(platform["name"]["enum"], names(&PlatformName::ALL));
     assert_eq!(platform["form"]["enum"], names(&Form::ALL));
+}
+
+#[test]
+fn a_fault_that_the_schema_refuses_is_a_problem() {
+    let problem = |answer: Value| {
+        let mut fault = json!({"kind": "answer", "match": {"url": "*"}});
+        let fields = answer.as_object().unwrap().clone();
+        fault.as_object_mut().unwrap().extend(fields);
+        serde_json::from_value::<spul_protocol::world::Fault>(fault)
+            .unwrap()
+            .problem()
+    };
+    assert_eq!(problem(json!({"status": 503, "json": null})), None);
+    for wrong in [
+        json!({"status": 199}),
+        json!({"status": 600}),
+        json!({"status": 500, "body": "", "json": null}),
+    ] {
+        assert!(problem(wrong.clone()).is_some(), "{wrong}");
+    }
 }

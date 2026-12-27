@@ -142,7 +142,10 @@ fn is_idle(event: &BidiEvent) -> bool {
 /// Whether a response is all there as it starts.
 ///
 /// One that Spul's gate gives is. While the gate also holds responses, as it
-/// does to record them, Chrome never says that such a one completed.
+/// does to record them, Chrome never says that such a one completed:
+/// <https://issues.chromium.org/issues/600803217>. Once the Chrome versions
+/// that Spul supports have the fix, remove this, [`STARTED`] and their use in
+/// `Pages::hear`: [`COMPLETED`] is enough then.
 fn has_ended(params: &Value) -> bool {
     let ended = params["request"]["timings"]["responseEnd"].as_f64();
     params["isBlocked"] == true && ended.is_some_and(|at| at > 0.0)

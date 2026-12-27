@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use spul_browser::BrowserSession;
 use spul_protocol::protocol::{
-    Error, ErrorKind, LogLevel, Method, NextCall, ProbeMessage, BUSY_CLOCK,
+    Error, ErrorKind, LogLevel, Method, NextCall, ProbeMessage, BUSY_CLOCK, BUSY_LIFECYCLE,
 };
 
 use spul_timeline::TimelineWriter;
@@ -27,6 +27,10 @@ pub enum SettleFrom {
     /// `busy` whose only reason is `clock` before it runs anything, so the
     /// first `idle` after that mark ends the wait.
     Clock,
+    /// After a lifecycle event. Its mark is a `busy` whose only reason is
+    /// `lifecycle`, or the `load` of a page that is shown in place of the one
+    /// there was.
+    Lifecycle,
 }
 
 /// What the app reported while it settled.
@@ -139,7 +143,7 @@ async fn settle_with(
     // new page's load.
     let mut marks_left = match from {
         SettleFrom::Input { inputs } => inputs,
-        SettleFrom::Load | SettleFrom::Clock => 1,
+        SettleFrom::Load | SettleFrom::Clock | SettleFrom::Lifecycle => 1,
     };
     let mut pending: Vec<String> = Vec::new();
     let mut logs = Vec::new();
@@ -161,6 +165,10 @@ async fn settle_with(
                     SettleFrom::Input { .. } => reasons.len() == 1 && reasons[0] == INPUT,
                     SettleFrom::Load => reasons.iter().any(|r| r == LOAD),
                     SettleFrom::Clock => reasons.len() == 1 && reasons[0] == BUSY_CLOCK,
+                    SettleFrom::Lifecycle => {
+                        reasons.iter().any(|r| r == LOAD)
+                            || (reasons.len() == 1 && reasons[0] == BUSY_LIFECYCLE)
+                    }
                 };
                 if marks {
                     if marks_left > 0 {
@@ -388,6 +396,29 @@ mod tests {
         ]);
         let s = settle(&p, SettleFrom::Load, SHORT).await.unwrap();
         assert_eq!(s.version, 1);
+    }
+
+    #[tokio::test]
+    async fn after_a_lifecycle_event_its_mark_or_a_new_page_ends_the_wait() {
+        let idle = |version| ProbeMessage::Idle {
+            version,
+            soon_due_ms: None,
+        };
+        // The page that is there was told, after work of its own.
+        let p = page_saying(vec![
+            busy(&["timer"]),
+            idle(3),
+            busy(&["lifecycle"]),
+            busy(&["fetch GET /api/basket"]),
+            idle(4),
+        ]);
+        let s = settle(&p, SettleFrom::Lifecycle, SHORT).await.unwrap();
+        assert_eq!((s.version, s.navigated), (4, false));
+
+        // Another came in its place.
+        let p = page_saying(vec![idle(3), busy(&["load"]), idle(1)]);
+        let s = settle(&p, SettleFrom::Lifecycle, SHORT).await.unwrap();
+        assert_eq!((s.version, s.navigated), (1, true));
     }
 
     #[tokio::test]

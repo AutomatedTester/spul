@@ -25,13 +25,47 @@ class JobsTest < Minitest::Test
   def test_a_worker_may_claim_a_job_before_it_is_said_to_be_queued
     script = <<~RUBY
       job = SpulProbe.job("mail", "receipt", 7)
-      job.run { job.queued }
+      job.run { Thread.new { job.queued }.join }
       SpulProbe.declare("end").call
     RUBY
     FakeDaemon.run(script) do |_daemon, peer|
       ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
       assert_equal 1, ended["items"].size, "it does not wait"
       assert_equal [%w[started 7], %w[queued 7], %w[finished 7]], phases(peer)
+    end
+  end
+
+  def test_a_job_that_queues_itself_again_waits_again
+    script = <<~RUBY
+      job = SpulProbe.job("mail", "receipt", 7)
+      job.run { job.queued }
+      SpulProbe.declare("end").call
+    RUBY
+    FakeDaemon.run(script) do |_daemon, peer|
+      ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal [["mail 7", true], ["end", nil]], ended["items"].map { |i| i.values_at("id", "queued") }
+    end
+  end
+
+  def test_a_job_for_later_and_one_called_off
+    script = <<~RUBY
+      soon = SpulProbe.job("mail", "receipt", 1).queued(at: Time.now + 1)
+      off = SpulProbe.job("mail", "receipt", 2).queued
+      off.cancelled
+      SpulProbe.job("mail", "receipt", 3).queued(at: Time.now + 1).cancelled
+      puts "ready"
+      $stdin.gets
+      soon.run { nil }
+      SpulProbe.declare("end").call
+    RUBY
+    FakeDaemon.run(script) do |daemon, peer|
+      assert_equal "ready", daemon.line
+      peer.advance(1000)
+      daemon.go_on
+      peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal [[], [["mail 2", true]], [], [["mail 1", true]], [["mail 1", true], ["mail 1", nil]], [["mail 1", nil]], [], [["end", nil]]], work(peer).first(8)
+      assert_equal [%w[queued 1], %w[queued 2], %w[cancelled 2], %w[queued 3], %w[cancelled 3], %w[started 1], %w[finished 1]], phases(peer)
+      assert_equal [FakeDaemon::START + 1000, nil, nil], peer.messages.filter_map { |m| m["body"] }.first(3).map { |b| b["due_ms"] }
     end
   end
 

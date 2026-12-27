@@ -1546,6 +1546,7 @@ var __spulIdle = (() => {
     const inFrame = top !== null && top !== void 0 && top !== target;
     const setTimer = native?.setTimeout ?? target.setTimeout.bind(target);
     const frame = nextFrame(target, raf, setTimer);
+    let runsTasks = false;
     const afterFrame = (cb) => {
       if (target.document.hidden) return task(cb);
       if (!inFrame) return frame(() => task(cb));
@@ -1553,6 +1554,7 @@ var __spulIdle = (() => {
       const go = () => {
         if (done) return;
         done = true;
+        runsTasks = true;
         task(cb);
       };
       raf(go);
@@ -1571,12 +1573,12 @@ var __spulIdle = (() => {
       code.ended(url, loaded);
       return null;
     };
-    registerIdleHandlers(probe, tracker);
+    registerIdleHandlers(probe, tracker, () => !inFrame || runsTasks);
     return tracker;
   }
-  function registerIdleHandlers(probe, tracker) {
-    probe.handlers["mark"] = () => {
-      tracker.input();
+  function registerIdleHandlers(probe, tracker, marks = () => true) {
+    probe.handlers["mark"] = (command) => {
+      if (marks()) tracker.mark(command.reason ?? INPUT);
       return null;
     };
     probe.handlers["navigation.ended"] = (command) => {

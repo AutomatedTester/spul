@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use serde_json::json;
 #[cfg(unix)]
-use spul_browser::browser::{Browser, BrowserKind};
+use spul_browser::browser::Browser;
+use spul_browser::browser::BrowserKind;
 use spul_browser::BrowserSession;
 use spul_protocol::{
     protocol::{LogLevel, ProbeMessage},
@@ -588,6 +589,44 @@ async fn probe_messages_survive_a_flood_of_other_browser_events() {
             text: "before the flood".into()
         }
     );
+    within(browser.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn firefox_asks_for_no_icon_of_a_page() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    if browser.kind() != BrowserKind::Firefox {
+        return within(browser.close()).await.unwrap();
+    }
+    let mut events = browser.bidi().events();
+    within(browser.bidi().command(
+        "session.subscribe",
+        json!({"events": ["network.beforeRequestSent"], "contexts": [browser.context()]}),
+    ))
+    .await
+    .unwrap();
+    // Its event for what the SVG uses has all that an icon's would have.
+    let url =
+        serve(r##"<link rel=icon href=/icon.svg><svg><use href="/shapes.svg#a"/></svg>"##).await;
+    within(browser.navigate(&url)).await.unwrap();
+    // Firefox would ask a moment after the page has loaded.
+    let later = "new Promise((done) => setTimeout(done, 1000))";
+    within(browser.bidi().command(
+        "script.evaluate",
+        json!({"expression": later, "target": {"context": browser.context()}, "awaitPromise": true}),
+    ))
+    .await
+    .unwrap();
+    let mut asked = std::collections::BTreeSet::new();
+    while let Ok(event) = events.try_recv() {
+        if event.method == "network.beforeRequestSent" {
+            let sent = event.params["request"]["url"].as_str().unwrap();
+            asked.insert(sent.replace(&url, "/"));
+        }
+    }
+    assert_eq!(asked.into_iter().collect::<Vec<_>>(), ["/", "/shapes.svg"]);
     within(browser.close()).await.unwrap();
 }
 

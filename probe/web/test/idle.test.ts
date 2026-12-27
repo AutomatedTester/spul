@@ -1281,6 +1281,8 @@ test("the mark command marks an input the page may not have seen, and replies nu
   const { t, sent } = tracker();
   const probe = { handlers: {} as Record<string, (c: unknown) => unknown> };
   registerIdleHandlers(probe, t);
+  assert.equal(probe.handlers["mark"]!({ type: "mark", reason: "lifecycle" }), null);
+  assert.deepEqual(sent.splice(0), [{ type: "busy", reasons: ["lifecycle"] }]);
   assert.equal(probe.handlers["mark"]!({ type: "mark" }), null);
   assert.deepEqual(sent, [{ type: "busy", reasons: ["input"] }]);
   await tick();

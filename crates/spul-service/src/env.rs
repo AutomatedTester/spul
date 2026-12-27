@@ -62,6 +62,9 @@ pub struct Environment {
     /// For each database, the variables that carry its URL and those of the
     /// databases beside it.
     pub databases: BTreeMap<String, BTreeMap<String, String>>,
+    /// The variables that send the service's requests to other hosts
+    /// through the world.
+    pub outside: BTreeMap<String, String>,
     /// How probes load; `None` loads none.
     pub probe: Option<Probes>,
     /// The values Spul's own process has for [`INHERITED`], which a
@@ -109,7 +112,7 @@ impl Environment {
     fn shared(&self, planned: &Planned, member: &Member) -> ToolResult<BTreeMap<String, String>> {
         let service = &planned.service;
         let mut vars: BTreeMap<String, String> = service.env.clone().unwrap_or_default();
-        if let Some(db) = &service.database {
+        for db in service.databases() {
             let urls = self.databases.get(db).ok_or_else(|| {
                 ToolError::Internal(format!(
                     "service {} needs database {db}, which has no URL",
@@ -123,6 +126,7 @@ impl Environment {
                 vars.insert(format!("SPUL_SERVICE_{}_URL", env_name(name)), url.clone());
             }
         }
+        vars.extend(self.outside.clone());
         if let (true, Some(Probes { load, key, session })) = (service.has_probe(), &self.probe) {
             vars.insert("SPUL_PROBE_URL".into(), load.url.clone());
             vars.insert("SPUL_PROBE_TOKEN".into(), key.sign(session, member));

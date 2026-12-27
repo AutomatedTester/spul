@@ -104,6 +104,12 @@ fn environment() -> Environment {
             .into(),
         )]
         .into(),
+        outside: [
+            ("HTTPS_PROXY", "http://127.0.0.1:9009"),
+            ("SSL_CERT_FILE", "/tmp/certificates.pem"),
+        ]
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .into(),
         probe: None,
         inherited: [
             (
@@ -147,6 +153,8 @@ fn a_node_service_gets_its_variables_and_the_probe_through_node_options() {
             "SPUL_SERVICE_LEGACY_BILLING_URL",
             "http://127.0.0.1:9003".to_string(),
         ),
+        ("HTTPS_PROXY", "http://127.0.0.1:9009".to_string()),
+        ("SSL_CERT_FILE", "/tmp/certificates.pem".to_string()),
         ("SPUL_PROBE_URL", "ws://127.0.0.1:7777/probe".to_string()),
         ("SPUL_PROBE_TOKEN", key.sign("s1", &Member::start("cart"))),
         ("SPUL_SERVICE", "cart".to_string()),
