@@ -129,7 +129,7 @@ function Line({ line, quantity, isBusy, onChange }: LineProps) {
           look="quiet"
           aria-label="One more"
           isBusy={isBusy}
-          disabled={quantity >= 99}
+          disabled={line.quantity >= 99}
           onClick={() => onChange(quantity + 1)}
         >
           +

@@ -1,4 +1,4 @@
-import { queryOptions, skipToken, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { queryOptions, skipToken, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { forgetBasketId, readBasketId, rememberBasketId, useBasketId } from '../lib/basketId'
 import { api, isRefusal } from './client'
 import { orderQuery, ordersQuery } from './orders'
@@ -24,6 +24,13 @@ const basketQuery = (id: number | null) =>
             }
           },
   })
+
+/** Asks for the basket again after a change that failed: the API may have
+ * saved it before something went wrong. */
+function askAgain(queryClient: QueryClient) {
+  const id = readBasketId()
+  if (id !== null) void queryClient.invalidateQueries(basketQuery(id))
+}
 
 /** This browser's basket. `basket` is null when it has none yet, and
  * undefined while it is on its way. */
@@ -56,6 +63,7 @@ function useBasketChange<Change>(send: (id: number, change: Change) => Promise<B
       await queryClient.cancelQueries({ queryKey })
       queryClient.setQueryData(queryKey, basket)
     },
+    onError: () => askAgain(queryClient),
   })
 }
 
@@ -97,6 +105,7 @@ export function useAddToBasket() {
       await queryClient.cancelQueries({ queryKey })
       queryClient.setQueryData(queryKey, basket)
     },
+    onError: () => askAgain(queryClient),
   })
 }
 
