@@ -7,8 +7,8 @@
 // ancestor's name already holds is not repeated. On top of that this module
 // adds what the snapshot does not have: stable ids, bounds, real visibility
 // (a node that is rendered but cannot really be seen, being zero-size,
-// transparent, clipped, off the page or covered, is "hidden"), focusability
-// and the actions a user can take, in the vocabulary documented in
+// transparent with nothing drawn in its place, clipped, off the page or
+// covered, is "hidden"), focusability and the actions a user can take, in the vocabulary documented in
 // crates/spul-semantic, plus change notifications as versioned diffs.
 //
 // Deliberate departures from the snapshot: an editable root (contenteditable)
@@ -316,6 +316,28 @@ function flatChildren(n: Node): Node[] {
     return assigned.length ? assigned : [...n.childNodes];
   }
   return [...n.childNodes];
+}
+
+/**
+ * Whether a page may draw this control itself. A checkbox or radio cannot be
+ * styled much, so a page draws its own and lays the real one over it, fully
+ * transparent, to take the clicks.
+ */
+function mayBeDrawnByPage(el: Element): el is HTMLInputElement {
+  return tag(el) === "input" && /^(checkbox|radio)$/.test((el as HTMLInputElement).type);
+}
+
+/** How much larger than the real control, either way, the one a page draws can be. */
+const DRAWN_SCALE = 2;
+
+const CLEAR = /^transparent$|^rgba\(.*, 0\)$|\/ 0\)$/;
+
+/** Whether a style paints any of its box, if only a thin outline. */
+function drawsAnything(st: CSSStyleDeclaration): boolean {
+  if (!CLEAR.test(st.backgroundColor) || st.backgroundImage !== "none" || st.boxShadow !== "none") return true;
+  return (["Top", "Right", "Bottom", "Left"] as const).some(
+    (side) => parseFloat(st[`border${side}Width`]) > 0 && !CLEAR.test(st[`border${side}Color`]),
+  );
 }
 
 /** The parent in the flat tree. */
@@ -733,16 +755,47 @@ class Builder {
     return node;
   }
 
+  /** Whether a flat-tree ancestor of the element is fully transparent. */
+  private inTransparent(el: Element): boolean {
+    const parent = flatParent(el);
+    return parent !== null && isElement(parent) && this.transparent(parent);
+  }
+
   /** Whether the element or a flat-tree ancestor is fully transparent. */
   private transparent(el: Element | null): boolean {
     if (!el) return false;
     const cached = this.opacity.get(el);
     if (cached !== undefined) return cached;
-    const parent = flatParent(el);
-    const t =
-      parseFloat(getComputedStyle(el).opacity) === 0 || (parent !== null && isElement(parent) && this.transparent(parent));
+    const t = parseFloat(getComputedStyle(el).opacity) === 0 || this.inTransparent(el);
     this.opacity.set(el, t);
     return t;
+  }
+
+  /**
+   * What a page draws in place of a transparent control at `r`: something
+   * beside it of about its size and in the same place, or an element beside
+   * or around it that draws such a thing in its `::before` or `::after`.
+   */
+  private drawnFor(el: HTMLInputElement, r: DOMRect): Element | undefined {
+    const parent = el.parentElement;
+    if (!parent) return undefined;
+    const fits = (width: number, height: number) =>
+      width > 0 && height > 0 && width <= r.width * DRAWN_SCALE && height <= r.height * DRAWN_SCALE;
+    return [parent, ...parent.querySelectorAll("*")].find((e) => {
+      if (e === el || this.transparent(e)) return false;
+      const st = getComputedStyle(e);
+      if (st.visibility !== "visible") return false;
+      const box = e.getBoundingClientRect();
+      const there = box.left < r.right && box.right > r.left && box.top < r.bottom && box.bottom > r.top;
+      if (e !== parent && there && fits(box.width, box.height) && (/^(svg|img)$/.test(tag(e)) || drawsAnything(st))) {
+        return true;
+      }
+      return ["::before", "::after"].some((pseudo) => {
+        const drawn = getComputedStyle(e, pseudo);
+        if (drawn.content === "none" || drawn.content === "normal" || drawn.opacity === "0") return false;
+        return fits(parseFloat(drawn.width), parseFloat(drawn.height)) && drawsAnything(drawn);
+      });
+    });
   }
 
   /**
@@ -754,7 +807,11 @@ class Builder {
   private hiddenAt(el: Element, boxes: DOMRect[], self: Node[]): boolean {
     const sized = boxes.filter((b) => b.width > 0 && b.height > 0);
     if (sized.length === 0) return true;
-    if (this.transparent(el)) return true;
+    if (this.transparent(el)) {
+      // What a person sees of such a control is the one drawn in its place.
+      const drawn = mayBeDrawnByPage(el) && !this.inTransparent(el) && this.drawnFor(el, union(sized));
+      return !drawn || this.hiddenAt(drawn, [...drawn.getClientRects()], [drawn, el]);
+    }
     if (el.closest("[inert]")) return true;
     const win = this.doc.defaultView!;
     const r = union(sized);

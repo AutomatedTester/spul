@@ -120,6 +120,24 @@ pub(crate) struct Reads {
     pub packages: BTreeSet<String>,
 }
 
+/// The files of a package's own directory, `dir`, that say how its code is
+/// compiled.
+pub(crate) fn settings(dir: &Path) -> ToolResult<Vec<PathBuf>> {
+    let mut found = vec![];
+    for entry in std::fs::read_dir(dir).map_err(|e| files::io(dir, e))? {
+        let path = entry.map_err(|e| files::io(dir, e))?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let settings = name.contains(".config.")
+            || (name.starts_with('.') && name.contains("rc"))
+            || (name.starts_with("tsconfig") && name.ends_with(".json"))
+            || ENVIRONMENT.contains(&&*name);
+        if settings && path.is_file() {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
 /// What Vite reads to build a page from `entries`, all in the repository at
 /// `root`, for a component of the package in `package`.
 ///
@@ -420,6 +438,8 @@ impl Project<'_> {
                 continue;
             }
             let text = std::fs::read_to_string(&file).unwrap_or_default();
+            // An Angular component can have its styles in its own module.
+            let style = style || (text.contains("@Component") && text.contains("styles"));
             let mut named = Vec::new();
             if code {
                 // A component's styles are in here as well.
@@ -493,9 +513,16 @@ impl Project<'_> {
             };
         }
         for alias in &self.aliases {
-            let found: Vec<_> = alias.of(spec).into_iter().filter_map(is).collect();
+            let targets = alias.of(spec);
+            let found: Vec<_> = targets.iter().cloned().filter_map(is).collect();
             if !found.is_empty() {
                 return Named::Files(found);
+            }
+            // A library as it is built, whose manifest says which file it is.
+            let built = targets.iter().filter(|t| t.join("package.json").is_file());
+            let built: Vec<_> = built.flat_map(|t| files::walk_all(t)).flatten().collect();
+            if !built.is_empty() {
+                return Named::Files(built);
             }
         }
         let above = self.package.ancestors();
@@ -574,7 +601,7 @@ fn own_paths(path: &Path, text: &str) -> Vec<Alias> {
 
 /// A `tsconfig.json` without the comments and trailing commas that JSON does
 /// not allow.
-fn plain_json(text: &str) -> String {
+pub(crate) fn plain_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut quoted = false;
