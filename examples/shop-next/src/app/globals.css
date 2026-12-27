@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+@theme {
+  --color-enamel: #eaeef4;
+  --color-ink: #16213a;
+  --color-cobalt: #1d3fbb;
+  --color-mustard: #f3b61f;
+  --color-rust: #a8321c;
+
+  --font-display: "Bricolage Grotesque Variable", system-ui, sans-serif;
+  --font-sans: "Instrument Sans Variable", system-ui, sans-serif;
+}
+
+@layer base {
+  body {
+    @apply bg-enamel font-sans text-ink antialiased;
+  }
+
+  button {
+    @apply cursor-pointer;
+  }
+
+  :focus-visible {
+    @apply outline-3 outline-offset-2 outline-mustard;
+  }
+}

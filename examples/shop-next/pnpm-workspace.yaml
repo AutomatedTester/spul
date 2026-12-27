@@ -1,0 +1,6 @@
+# This shop is a project of its own, not one of the repository's npm workspaces.
+packages: []
+ignoredBuiltDependencies:
+  - esbuild
+  - sharp
+  - unrs-resolver
