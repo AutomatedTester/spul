@@ -1,0 +1,87 @@
+<h1>Checkout</h1>
+
+@if (basket.error() || cards.error()) {
+  <app-problem canRetry [retrying]="basket.isLoading() || cards.isLoading()" (retry)="reload()" />
+} @else if (basket.cart() === undefined || !cards.hasValue()) {
+  <app-loading />
+} @else if (basket.lines().length === 0) {
+  <p>Your basket is empty.</p>
+  <a matButton="tonal" routerLink="/">Find something to drink</a>
+} @else if (basket.cart(); as cart) {
+  <form class="beside" [formRoot]="checkout">
+    <div>
+      <fieldset>
+        <legend>Deliver to</legend>
+        <mat-form-field>
+          <mat-label>Full name</mat-label>
+          <input matInput autocomplete="name" [formField]="checkout.delivery.name" />
+          @for (error of checkout.delivery.name().errors(); track error.kind) {
+            <mat-error>{{ error.message }}</mat-error>
+          }
+        </mat-form-field>
+        <mat-form-field>
+          <mat-label>Address</mat-label>
+          <input matInput autocomplete="street-address" [formField]="checkout.delivery.address" />
+          @for (error of checkout.delivery.address().errors(); track error.kind) {
+            <mat-error>{{ error.message }}</mat-error>
+          }
+        </mat-form-field>
+        <mat-form-field>
+          <mat-label>Town or city</mat-label>
+          <input matInput autocomplete="address-level2" [formField]="checkout.delivery.town" />
+          @for (error of checkout.delivery.town().errors(); track error.kind) {
+            <mat-error>{{ error.message }}</mat-error>
+          }
+        </mat-form-field>
+        <mat-form-field class="short">
+          <mat-label>Postcode</mat-label>
+          <input matInput autocomplete="postal-code" [formField]="checkout.delivery.postcode" />
+          @for (error of checkout.delivery.postcode().errors(); track error.kind) {
+            <mat-error>{{ error.message }}</mat-error>
+          }
+        </mat-form-field>
+      </fieldset>
+
+      <fieldset>
+        <legend id="cards">Pay with</legend>
+        @let cardProblem = checkout.card().touched() && checkout.card().errors()[0]?.message;
+        <mat-radio-group
+          aria-labelledby="cards"
+          [attr.aria-invalid]="cardProblem ? true : null"
+          [attr.aria-describedby]="cardProblem ? 'card-problem' : null"
+          [formField]="checkout.card"
+        >
+          @for (card of cards.value(); track card.id) {
+            <mat-radio-button [value]="card.id"
+              >{{ card.brand }} ending {{ card.last4 }}, {{ card.expired ? 'expired' : 'expires' }}
+              {{ card.expiry }}</mat-radio-button
+            >
+          }
+        </mat-radio-group>
+        @if (cardProblem) {
+          <mat-error id="card-problem">{{ cardProblem }}</mat-error>
+        }
+      </fieldset>
+    </div>
+
+    <mat-card appearance="filled">
+      <mat-card-content>
+        <app-order-summary [quote]="cart.quote" />
+        @if (declined()) {
+          <p class="declined" role="alert">{{ declined() }}</p>
+        }
+        @if (failed()) {
+          <app-problem />
+        }
+        <button
+          matButton="filled"
+          type="submit"
+          [disabled]="checkout().submitting()"
+          disabledInteractive
+        >
+          Pay {{ cart.quote.total_cents | pounds }}
+        </button>
+      </mat-card-content>
+    </mat-card>
+  </form>
+}
