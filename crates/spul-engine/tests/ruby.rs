@@ -103,6 +103,10 @@ clock = {{ start = "2020-01-01T00:00:00Z" }}
 const MAILER: &str = r#"
 require "socket"
 require "net/http"
+# Stands in for a name server, so that none is asked for these names.
+Addrinfo.singleton_class.prepend(Module.new do
+  def getaddrinfo(name, *rest, **) = super(name.end_with?(".mail.test") ? "192.0.2.1" : name, *rest)
+end)
 server = TCPServer.new("127.0.0.1", Integer(ENV.fetch("PORT")))
 loop do
   client = server.accept
