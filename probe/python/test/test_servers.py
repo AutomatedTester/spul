@@ -167,12 +167,29 @@ async def until(met, what, timeout=15):
 
 
 _ports = itertools.count()
+_held = []
 
 
 def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A port nothing listens on, from below the range the system hands out,
+    so no other test's connection or listener takes it before the server does.
+    Nor does another test looking for one, which may be in a process of its
+    own: this process holds the port 20,000 above it until it ends, as
+    spul-engine's tests do for theirs."""
+    base = os.getpid() % 1000 * 20
+    while True:
+        port = 10_000 + (base + next(_ports)) % 20_000
+        held = socket.socket()
+        try:
+            held.bind(("127.0.0.1", port + 20_000))
+            held.listen()
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", port))
+        except OSError:
+            held.close()
+            continue
+        _held.append(held)
+        return port
 
 
 def test_a_server_s_port_is_given_to_nothing_else(monkeypatch):
