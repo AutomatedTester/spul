@@ -1,0 +1,33 @@
+<h1><%= title "Checkout" %></h1>
+
+<%= form_with model: @checkout, url: checkout_path, method: :post, class: "columns" do |form| %>
+  <div>
+    <% if (problem = @checkout.errors[:base].first) %>
+      <p role="alert" class="alert"><%= problem %></p>
+    <% end %>
+
+    <fieldset>
+      <legend>Delivery</legend>
+      <%= labelled_text_field form, :name, "Full name", autocomplete: "name" %>
+      <%= labelled_text_field form, :address, "Address", autocomplete: "street-address" %>
+      <%= labelled_text_field form, :town, "Town or city", autocomplete: "address-level2" %>
+      <%= labelled_text_field form, :postcode, "Postcode", autocomplete: "postal-code", class: "short" %>
+    </fieldset>
+
+    <fieldset <%= tag.attributes(aria: { describedby: "card_error" }) if @checkout.errors[:card].any? %>>
+      <legend>Card</legend>
+      <%= form.collection_radio_buttons :card_id, @checkout.customer.cards, :id, ->(card) { "#{card.name}, #{expiry_of(card)}" }, include_hidden: true do |card| %>
+        <%= card.label(class: "card") { safe_join([ card.radio_button, card.text ], " ") } %>
+      <% end %>
+      <% if (message = @checkout.errors[:card].first) %>
+        <p id="card_error" class="field__error"><%= message %></p>
+      <% end %>
+    </fieldset>
+  </div>
+
+  <section aria-label="Your total">
+    <%= render "shared/summary", quote: @checkout.basket.quote %>
+    <%= form.hidden_field :agreed_total_cents, value: @checkout.basket.quote.total_cents %>
+    <%= form.button "Pay #{pounds @checkout.basket.quote.total_cents}", class: "primary", data: { turbo_submits_with: "Paying…" } %>
+  </section>
+<% end %>
