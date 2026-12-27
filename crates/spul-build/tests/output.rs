@@ -153,6 +153,7 @@ fn a_framework_s_build_runs_again_only_when_its_result_is_gone() {
     let build = || {
         let params = BuildRunParams {
             targets: None,
+            filter: None,
             max_bytes: None,
         };
         let mut report = Driver::for_repo(r).build(&params).unwrap();

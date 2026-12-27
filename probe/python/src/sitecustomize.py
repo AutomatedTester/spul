@@ -87,7 +87,12 @@ def _keep_first_now():
         os.environ["PYTHONPATH"] = _first(path, here)
 
 
-_start()
-_keep_first_across_exec()
-_chain()
-_keep_first_now()
+if "spul_probe._service" in sys.modules:
+    # Another copy of the probe comes first on the path and chained to this
+    # one: an environment can have it installed as editable from elsewhere.
+    _chain()
+else:
+    _start()
+    _keep_first_across_exec()
+    _chain()
+    _keep_first_now()

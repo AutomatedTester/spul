@@ -1,0 +1,22 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Avenir Next', 'Segoe UI', system-ui, sans-serif;
+  --color-pine-950: #0b241b;
+  --color-pine-900: #12372a;
+  --color-pine-700: #1f5a45;
+  --color-pine-100: #e3ece7;
+  --color-pine-50: #f3f7f5;
+  --color-honey: #f5b83d;
+  --color-brick: #a8321f;
+}
+
+@layer base {
+  body {
+    @apply bg-white text-pine-950 antialiased;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-pine-700;
+  }
+}

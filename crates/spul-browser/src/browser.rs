@@ -40,7 +40,7 @@ use async_trait::async_trait;
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
 use spul_protocol::{
-    protocol::{ProbeCommand, ProbeMessage},
+    protocol::{MarkReason, ProbeCommand, ProbeMessage},
     tool::{ToolError, ToolResult},
 };
 use tokio::{
@@ -51,9 +51,9 @@ use tokio::{
 };
 
 use crate::{
-    bidi::{Awaited, BidiClient, BidiEvent},
+    bidi::{BidiClient, BidiEvent},
+    history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
-    on_demand::{self, Imports, Round, Started},
     BrowserSession,
 };
 
@@ -114,15 +114,10 @@ fn probe_channel() -> Value {
 
 /// Calls the probe hook in one browsing context with a command.
 fn probe_call_params(context: &str, command: &Value) -> Value {
-    probe_call_params_to(json!({"context": context}), command)
-}
-
-/// The same in a document, or in a context, as BiDi names a script's target.
-fn probe_call_params_to(target: Value, command: &Value) -> Value {
     json!({
         "functionDeclaration": PROBE_CALL,
         "arguments": [{"type": "string", "value": command.to_string()}],
-        "target": target,
+        "target": {"context": context},
         "awaitPromise": true,
     })
 }
@@ -130,6 +125,24 @@ fn probe_call_params_to(target: Value, command: &Value) -> Value {
 /// The windows of a document's frame elements, in document order.
 const FRAME_WINDOWS: &str =
     "() => Array.from(document.querySelectorAll('iframe, frame'), (f) => f.contentWindow)";
+
+/// More arguments for the Chrome of a session that Spul starts over BiDi.
+///
+/// On Windows chromedriver talks to it over pipes, and not by connecting to
+/// a port that Chrome opens: there that connection sometimes fails right
+/// after Chrome has started ("unable to connect to renderer"). Elsewhere it
+/// has not been seen to, and a port has chromedriver say at once that Chrome
+/// could not start; over pipes it takes a minute to. With a port among the
+/// arguments too, chromedriver uses that.
+const BIDI_ARGS: &[&str] = if cfg!(windows) {
+    &["--remote-debugging-pipe"]
+} else {
+    &[]
+};
+
+/// How long starting a session may take. chromedriver gives Chrome a minute
+/// and then says why it did not start, so this is a little longer.
+pub(crate) const SESSION_START: Duration = Duration::from_secs(70);
 
 /// Which browser Spul drives.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -326,7 +339,7 @@ impl LaunchOptions {
     /// are.
     pub(crate) fn apply(&self, capabilities: &mut Value) {
         match self.browser {
-            BrowserKind::Chrome => self.apply_for_driver(capabilities),
+            BrowserKind::Chrome => self.add_settings(capabilities, BIDI_ARGS),
             BrowserKind::Firefox => {
                 if !capabilities.is_object() {
                     *capabilities = json!({});
@@ -339,6 +352,12 @@ impl LaunchOptions {
     /// session sent to chromedriver or geckodriver: headless, the extra
     /// arguments, and Spul's binary.
     pub(crate) fn apply_for_driver(&self, capabilities: &mut Value) {
+        self.add_settings(capabilities, &[]);
+    }
+
+    /// Adds Spul's browser settings, with `more` arguments, where the
+    /// capabilities have the browser's options.
+    fn add_settings(&self, capabilities: &mut Value, more: &[&str]) {
         if !capabilities.is_object() {
             *capabilities = json!({});
         }
@@ -354,20 +373,20 @@ impl LaunchOptions {
                 .into_iter()
                 .flatten()
             {
-                self.extend(entry);
+                self.extend(entry, more);
             }
         } else {
             if !capabilities["alwaysMatch"].is_object() {
                 capabilities["alwaysMatch"] = json!({});
             }
-            self.extend(&mut capabilities["alwaysMatch"]);
+            self.extend(&mut capabilities["alwaysMatch"], more);
         }
     }
 
     /// Adds Spul's settings to one capabilities object's browser options.
     /// The browser is always headless: it belongs to the daemon, not to a
     /// desktop.
-    fn extend(&self, capabilities: &mut Value) {
+    fn extend(&self, capabilities: &mut Value, more: &[&str]) {
         if !capabilities.is_object() {
             *capabilities = json!({});
         }
@@ -380,6 +399,7 @@ impl LaunchOptions {
         }
         if let Some(args) = options["args"].as_array_mut() {
             args.extend(self.browser.own_args().iter().map(|a| json!(a)));
+            args.extend(more.iter().map(|a| json!(a)));
             args.extend(self.args.iter().map(|a| json!(a)));
         }
         // Spul's configured browser wins: the browser belongs to the
@@ -412,10 +432,10 @@ pub struct Browser {
     probe: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     navigations: Mutex<Navigations>,
     realms: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
-    imports: Mutex<Imports>,
     opened: Opened,
     /// Which frame input goes to.
     input: crate::input::Router,
+    history: History,
     // Field order matters: the browser is stopped before its driver.
     browser: BrowserGuard,
     server: BidiServer,
@@ -746,7 +766,6 @@ impl Browser {
         let probe =
             Mutex::new(bidi.events_where(|e| is_probe_message_from(e, DEFAULT_USER_CONTEXT)));
         let realms = realms(&bidi, DEFAULT_USER_CONTEXT);
-        let imports = Mutex::new(Imports::of(&bidi, DEFAULT_USER_CONTEXT));
         let opened = Opened::of(&bidi, DEFAULT_USER_CONTEXT);
         let input = crate::input::Router::of(&bidi, DEFAULT_USER_CONTEXT);
 
@@ -754,7 +773,11 @@ impl Browser {
         options.apply(&mut capabilities);
         server.keep_profile(&mut capabilities);
         let session = bidi
-            .command("session.new", json!({"capabilities": capabilities}))
+            .command_within(
+                SESSION_START,
+                "session.new",
+                json!({"capabilities": capabilities}),
+            )
             .await?;
         // From here on, a failure or a cancelled launch stops the browser.
         let pid = session_pid(&session);
@@ -786,9 +809,9 @@ impl Browser {
             probe,
             navigations: Mutex::new(navigations),
             realms,
-            imports,
             opened,
             input,
+            history: History::of(options.browser),
             browser,
             server,
         })
@@ -855,9 +878,9 @@ pub struct Tab {
     probe: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     navigations: Mutex<Navigations>,
     realms: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
-    imports: Mutex<Imports>,
     opened: Opened,
     input: crate::input::Router,
+    history: History,
     left: Leftovers,
     closed: bool,
 }
@@ -923,9 +946,9 @@ impl Browser {
             ),
             navigations: Mutex::new(Navigations::of(&self.bidi, self.kind)),
             realms: realms(&self.bidi, &user_context),
-            imports: Mutex::new(Imports::of(&self.bidi, &user_context)),
             opened: Opened::of(&self.bidi, &user_context),
             input: crate::input::Router::of(&self.bidi, &user_context),
+            history: History::of(self.kind),
             user_context,
             context: String::new(),
             left: Leftovers::default(),
@@ -984,6 +1007,13 @@ impl Tab {
         Ok(())
     }
 
+    /// Whatever the tab has shown until now came before the app: no step
+    /// back in its history leads there.
+    pub async fn app_comes_next(&self) -> ToolResult<()> {
+        let next = self.history.app_comes_next(self.bidi(), &self.context);
+        Ok(next.await?)
+    }
+
     /// The ids of the subscriptions the tab made, which go when it closes.
     pub fn subscriptions(&self) -> Vec<String> {
         self.left.lock().subscriptions.clone()
@@ -1012,9 +1042,10 @@ impl Tab {
             probe: &self.probe,
             navigations: &self.navigations,
             realms: &self.realms,
-            imports: &self.imports,
             opened: &self.opened,
             input: &self.input,
+            history: &self.history,
+            kind: self.browser.kind,
         }
     }
 }
@@ -1183,13 +1214,9 @@ fn wait_for(done: impl Fn() -> bool, limit: Duration) -> bool {
 const DEFAULT_USER_CONTEXT: &str = "default";
 
 /// The events a session listens to: its probe's messages, what tells that a
-/// page is staying or loads code, and [`REALM_CREATED`].
+/// page is staying, and [`REALM_CREATED`].
 fn session_events(kind: BrowserKind) -> Vec<&'static str> {
-    [
-        &["script.message", REALM_CREATED, on_demand::REQUEST],
-        leaving::events(kind),
-    ]
-    .concat()
+    [&["script.message", REALM_CREATED], leaving::events(kind)].concat()
 }
 
 /// The event that says a context shows another page. It is all both browsers
@@ -1345,6 +1372,15 @@ pub(crate) async fn start_bidi_server(options: &LaunchOptions) -> ToolResult<Bid
     }
 }
 
+/// What Spul sets in Firefox's profile for a session of its own. One that a
+/// WebDriver client starts by geckodriver has the client's settings.
+///
+/// Firefox asks for a page's icon to show it on the tab, at a time of its own
+/// after the page has loaded, so one run would have the request and the next
+/// not. BiDi tells it apart from the page's requests only by its path, and
+/// only when that is `/favicon.ico`. No one sees the tab, so there is no icon.
+const FIREFOX_PREFS: &str = "user_pref(\"browser.chrome.site_icons\", false);\n";
+
 /// Starts headless Firefox in a fresh profile with its BiDi server on a
 /// port it picks, and waits until it says where it is listening.
 async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
@@ -1354,6 +1390,8 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
         .ok_or_else(|| internal("no Firefox: set SPUL_FIREFOX to a Firefox binary"))?;
     let mut profile = Profile::new("spul-firefox-")
         .map_err(|e| internal(format!("cannot make a Firefox profile: {e}")))?;
+    std::fs::write(profile.path().join("user.js"), FIREFOX_PREFS)
+        .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
     let mut process = Command::new(binary)
         .arg("-headless")
         .arg("--no-remote")
@@ -1560,10 +1598,11 @@ struct Driving<'a> {
     probe: &'a Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     navigations: &'a Mutex<Navigations>,
     realms: &'a Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
-    imports: &'a Mutex<Imports>,
     opened: &'a Opened,
     /// Which frame input goes to.
     input: &'a crate::input::Router,
+    history: &'a History,
+    kind: BrowserKind,
 }
 
 impl Driving<'_> {
@@ -1571,6 +1610,7 @@ impl Driving<'_> {
     /// Settling beyond that is the probe's job.
     async fn navigate(&self, url: &str) -> ToolResult<()> {
         self.input.reset();
+        self.history.forget();
         self.bidi
             .command(
                 "browsingContext.navigate",
@@ -1657,25 +1697,18 @@ impl Driving<'_> {
         Ok(self.next_probe_message_from().await?.1)
     }
 
-    /// Asks the page nothing, to hear what it said before its answer.
-    fn ask_page(&self) -> Awaited {
-        self.bidi.send("script.callFunction", self.noop())
-    }
-
-    /// A call that only finds out that the page answers.
-    fn noop(&self) -> Value {
-        json!({
-            "functionDeclaration": "() => null",
-            "target": {"context": self.context},
-            "awaitPromise": false,
-        })
-    }
-
     /// The realm of the document's window: BiDi gives each document its own.
     async fn document(&self) -> ToolResult<Option<String>> {
         let result = self
             .bidi
-            .command("script.callFunction", self.noop())
+            .command(
+                "script.callFunction",
+                json!({
+                    "functionDeclaration": "() => null",
+                    "target": {"context": self.context},
+                    "awaitPromise": false,
+                }),
+            )
             .await?;
         Ok(result["realm"].as_str().map(str::to_owned))
     }
@@ -1685,49 +1718,19 @@ impl Driving<'_> {
         let mut probe = self.probe.lock().await;
         let mut navigations = self.navigations.lock().await;
         let mut realms = self.realms.lock().await;
-        let mut imports = self.imports.lock().await;
         let event = loop {
-            while let Some(started) = imports.started() {
-                self.tell(&mut imports, started);
+            if let Some(event) = self.history.said_before() {
+                break Some(event);
             }
             tokio::select! {
                 biased;
-                event = probe.recv() => {
-                    let kind = event.as_ref().map(|e| message_type(&e.params["data"]));
-                    match kind {
-                        // Something it asked for before may be told of later.
-                        Some(Some("idle")) if imports.load_code() => {
-                            imports.hold(event);
-                            imports.asking(self.ask_page());
-                        }
-                        Some(Some("idle" | "busy")) => {
-                            imports.hold(None);
-                            break event;
-                        }
-                        _ => break event,
-                    }
-                }
-                // Its page had nothing to add, or it would be in its queue.
-                () = std::future::ready(()), if imports.holds() && imports.told() => {
-                    let asked = match imports.next_round() {
-                        None => break imports.take_held(),
-                        Some(Round::Page) => self.ask_page(),
-                        Some(Round::Store) => self.bidi.send("storage.getCookies", json!({
-                            "filter": {"name": "spul"},
-                            "partition": {"type": "context", "context": self.context},
-                        })),
-                    };
-                    imports.asking(asked);
-                }
-                started = imports.progress() => if let Some(started) = started {
-                    self.tell(&mut imports, started);
-                },
-                url = navigations.stayed(self.context) => {
-                    let ended = ProbeCommand::NavigationEnded { url };
+                event = probe.recv() => break event,
+                stayed = navigations.stayed(self.context) => {
+                    let ended = ProbeCommand::NavigationEnded { url: stayed.url };
                     // A page with no probe is not waiting for it either.
                     self.bidi.send_and_forget(
                         "script.callFunction",
-                        probe_call_params(self.context, &json!(ended)),
+                        probe_call_params(&stayed.context, &json!(ended)),
                     );
                 }
                 event = realms.recv() => match event {
@@ -1735,6 +1738,13 @@ impl Driving<'_> {
                     // The connection closed; the probe's queue says so.
                     None => std::future::pending().await,
                 },
+                () = self.history.arrived(self.context) => {
+                    let mark = ProbeCommand::Mark { reason: Some(MarkReason::Lifecycle) };
+                    self.bidi.send_and_forget(
+                        "script.callFunction",
+                        probe_call_params(self.context, &json!(mark)),
+                    );
+                }
             }
         };
         let Some(event) = event else {
@@ -1743,15 +1753,13 @@ impl Driving<'_> {
         let data = remote_value_to_json(&event.params["data"]);
         let message = serde_json::from_value(data.clone())
             .map_err(|e| internal(format!("bad probe message {data}: {e}")))?;
+        if matches!(&message, ProbeMessage::Busy { reasons, .. } if reasons.iter().any(|r| r == "load"))
+        {
+            // The page that was coming is here.
+            self.history.forget();
+        }
         let realm = event.params["source"]["realm"].as_str();
         Ok((realm.map(str::to_owned), message))
-    }
-
-    /// Tells a document that a script it asked for is on its way.
-    fn tell(&self, imports: &mut Imports, Started { realm, url }: Started) {
-        let started = json!(ProbeCommand::ImportStarted { url });
-        let call = probe_call_params_to(json!({"realm": realm}), &started);
-        imports.telling(self.bidi.send("script.callFunction", call));
     }
 
     /// Reconnects the page if an event says that the context shows another.
@@ -1801,7 +1809,35 @@ impl Driving<'_> {
         Ok(true)
     }
 
+    async fn traverse_history(&self, step: HistoryStep) -> ToolResult<Traversed> {
+        self.input.reset();
+        // All the page has said so far comes before its answer to this. One
+        // that is just going has no answer, and what it said is here too.
+        let _ = self.document().await;
+        self.history
+            .a_step_comes_next(&mut *self.probe.lock().await);
+        let (traversed, mark) = self
+            .history
+            .traverse(self.bidi, self.kind, self.context, step)
+            .await?;
+        if mark {
+            let mark = json!(ProbeCommand::Mark {
+                reason: Some(MarkReason::Lifecycle),
+            });
+            // A frame that is gone, or has no probe, has nothing to say.
+            let _ = self.probe_call_frames(mark.clone()).await;
+            // The app may answer the step by leaving the page, which takes
+            // the mark away. The page it goes to has its own.
+            self.bidi.send_and_forget(
+                "script.callFunction",
+                probe_call_params(self.context, &mark),
+            );
+        }
+        Ok(traversed)
+    }
+
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
+        self.history.forget();
         // The input can send away a page shown again since the last one
         // settled, which would take its mark with it. Whoever holds the
         // queue is settling, and reconnects it.
@@ -1888,6 +1924,9 @@ macro_rules! drive_session {
             async fn show(&self) -> ToolResult<bool> {
                 self.driving().show().await
             }
+            async fn traverse_history(&self, step: HistoryStep) -> ToolResult<Traversed> {
+                self.driving().traverse_history(step).await
+            }
             async fn perform_input(&self, actions: Value) -> ToolResult<()> {
                 self.driving().perform_input(actions).await
             }
@@ -1911,17 +1950,12 @@ impl Browser {
             probe: &self.probe,
             navigations: &self.navigations,
             realms: &self.realms,
-            imports: &self.imports,
             opened: &self.opened,
             input: &self.input,
+            history: &self.history,
+            kind: self.kind,
         }
     }
-}
-
-/// The `type` of a probe message, as a BiDi `RemoteValue`.
-fn message_type(data: &Value) -> Option<&str> {
-    let mut entries = data["value"].as_array()?.iter();
-    entries.find(|e| e[0] == "type")?[1]["value"].as_str()
 }
 
 /// Turns a BiDi `RemoteValue` back into plain JSON. Values JSON cannot hold
@@ -2205,6 +2239,17 @@ mod tests {
         assert!(!is_driven_browser("/bin/sleep\0forever"));
     }
 
+    /// A client's arguments with those of a BiDi session of [`options`].
+    fn with_spuls(args: &[&str]) -> Vec<String> {
+        let mut all = args.to_vec();
+        all.extend(["--headless=new", "--disable-renderer-backgrounding"]);
+        if cfg!(windows) {
+            all.push("--remote-debugging-pipe");
+        }
+        all.push("--no-sandbox");
+        all.into_iter().map(str::to_owned).collect()
+    }
+
     #[test]
     fn spul_settings_join_the_callers_chrome_options() {
         let mut caps = json!({"alwaysMatch": {"goog:chromeOptions": {"args": ["--lang=fr"]}}});
@@ -2212,7 +2257,7 @@ mod tests {
         assert_eq!(
             caps,
             json!({"alwaysMatch": {"goog:chromeOptions": {
-                "args": ["--lang=fr", "--headless=new", "--disable-renderer-backgrounding", "--no-sandbox"],
+                "args": with_spuls(&["--lang=fr"]),
                 "binary": "/opt/chrome"
             }}})
         );
@@ -2232,12 +2277,27 @@ mod tests {
         );
         assert_eq!(
             caps["firstMatch"][0]["goog:chromeOptions"],
-            json!({"binary": "/opt/chrome", "args": ["--headless=new", "--disable-renderer-backgrounding", "--no-sandbox"]}),
+            json!({"binary": "/opt/chrome", "args": with_spuls(&[])}),
             "Spul's configured Chrome wins over a client's binary"
         );
         assert_eq!(
             caps["firstMatch"][1]["goog:chromeOptions"],
-            json!({"binary": "/opt/chrome", "args": ["--headless=new", "--disable-renderer-backgrounding", "--no-sandbox"]})
+            json!({"binary": "/opt/chrome", "args": with_spuls(&[])})
+        );
+    }
+
+    /// Its answer tells the client where Chrome's port is, which tools use.
+    #[test]
+    fn a_classic_session_keeps_chromes_port() {
+        let mut caps = json!({});
+        options().apply_for_driver(&mut caps);
+        assert_eq!(
+            caps["alwaysMatch"]["goog:chromeOptions"]["args"],
+            json!([
+                "--headless=new",
+                "--disable-renderer-backgrounding",
+                "--no-sandbox"
+            ])
         );
     }
 

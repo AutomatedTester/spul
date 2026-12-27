@@ -1,1 +1,1 @@
-{ "type": "import.started" }
+{ "type": "import.started", "called": true }

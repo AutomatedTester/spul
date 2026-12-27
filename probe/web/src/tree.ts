@@ -439,6 +439,10 @@ function viewportSize(doc: Document): { width: number; height: number } {
   return { width: root?.clientWidth || win.innerWidth, height: root?.clientHeight || win.innerHeight };
 }
 
+type Edges = { left: number; top: number; right: number; bottom: number };
+
+const EVERYWHERE: Edges = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+
 /** Where in a box the visibility check hit-tests: centre first, then inset corners. */
 const SAMPLES: [number, number][] = [
   [0.5, 0.5],
@@ -824,35 +828,62 @@ class Builder {
         const y = b.y + b.height * fy;
         if (x < 0 || y < 0 || x >= width || y >= height) continue;
         inView = true;
-        const hit = deepElementFromPoint(this.doc, x, y);
-        if (self.some((s) => contains(s, hit))) return false;
-        // Most often the top layer paints, and looking no further is cheap.
-        if (hit && !this.paintsAt(hit, x, y) && this.showsThrough(this.doc, x, y, self)) return false;
+        if (this.seenAt(x, y, self)) return false;
       }
     }
     // Out of the viewport entirely: scrolling can bring it into view.
-    return inView;
+    if (!inView) return false;
+    // Where an edge cuts the box, the points above can all be past it, or so
+    // close that the browser rounds them to past it: look at the part that
+    // shows. Less than a pixel, such as the next slide's where widths are
+    // fractions, is not seen.
+    const seen = this.uncut(el, { left: 0, top: 0, right: width, bottom: height });
+    for (const b of sized) {
+      const left = Math.max(b.left, seen.left);
+      const top = Math.max(b.top, seen.top);
+      const w = Math.min(b.right, seen.right) - left;
+      const h = Math.min(b.bottom, seen.bottom) - top;
+      if (w < 1 || h < 1 || (w === b.width && h === b.height)) continue;
+      if (SAMPLES.some(([fx, fy]) => this.seenAt(left + w * fx, top + h * fy, self))) return false;
+    }
+    return true;
+  }
+
+  /** Whether `self` is what can be seen at a point of the viewport. */
+  private seenAt(x: number, y: number, self: Node[]): boolean {
+    const hit = deepElementFromPoint(this.doc, x, y);
+    if (self.some((s) => contains(s, hit))) return true;
+    // Most often the top layer paints, and looking no further is cheap.
+    if (!hit || this.paintsAt(hit, x, y)) return false;
+    return this.showsThrough(this.doc.elementsFromPoint(x, y), x, y, self) === true;
   }
 
   /**
    * Whether `self` can be seen at a point through what lies over it there,
    * such as a link stretched over its card, or an empty layer that catches
-   * clicks. Undefined when `root` has nothing there that settles it.
+   * clicks. Undefined when `there`, topmost first, has nothing that settles it.
    */
-  private showsThrough(
-    root: Document | ShadowRoot,
-    x: number,
-    y: number,
-    self: Node[],
-    within: ShadowRoot[] = [],
-  ): boolean | undefined {
-    for (const e of root.elementsFromPoint(x, y)) {
-      // In Chrome a shadow root's list has all there is at the point, what
-      // is slotted and what is around it too, in the order it is painted.
+  private showsThrough(there: Element[], x: number, y: number, self: Node[], within: ShadowRoot[] = []): boolean | undefined {
+    // What each shadow root has at the point and has not been looked at.
+    const inside = new Map<ShadowRoot, Element[]>();
+    for (const [i, e] of there.entries()) {
       const shadow = e.shadowRoot;
       if (shadow && !within.includes(shadow)) {
-        const inner = this.showsThrough(shadow, x, y, self, [...within, shadow]);
+        let left = inside.get(shadow);
+        if (!left) inside.set(shadow, (left = shadow.elementsFromPoint(x, y)));
+        // No standard says what a shadow root's list has (w3c/csswg-drafts
+        // issue 556). In Chrome it is all there is at the point, what is
+        // slotted and what is around the host too. In Firefox it is what is in
+        // the root alone, and the host stands in the outer list for each run
+        // of that between what is slotted. How long a run is cannot be told:
+        // each is taken to be one element and the last the rest, since what a
+        // card draws most often lies under what is slotted in it.
+        const more = left.every((l) => l.getRootNode() === shadow) && there.includes(e, i + 1);
+        const run = left.splice(0, more ? 1 : left.length);
+        const inner = this.showsThrough(run, x, y, self, [...within, shadow]);
         if (inner !== undefined) return inner;
+        // The host's own box is under all of them.
+        if (more) continue;
       }
       if (self.some((s) => contains(s, e))) return true;
       if (this.paintsAt(e, x, y)) return false;
@@ -870,19 +901,30 @@ class Builder {
 
   /** Whether an overflow-clipping ancestor cuts the box away entirely. */
   private clipped(el: Element, r: DOMRect): boolean {
+    const { left, top, right, bottom } = this.uncut(el, EVERYWHERE);
+    return r.right <= left || r.left >= right || r.bottom <= top || r.top >= bottom;
+  }
+
+  /** What of `area` the overflow-clipping ancestors of an element leave. */
+  private uncut(el: Element, area: Edges): Edges {
+    let { left, top, right, bottom } = area;
     const scroller = this.doc.scrollingElement;
     for (let p = flatParent(el); p && isElement(p); p = flatParent(p)) {
       if (p === scroller || p === this.doc.body) continue;
       const st = getComputedStyle(p);
       if (st.overflowX === "visible" && st.overflowY === "visible") continue;
       const c = p.getBoundingClientRect();
-      const outX = st.overflowX !== "visible" && (r.right <= c.left || r.left >= c.right);
-      const outY = st.overflowY !== "visible" && (r.bottom <= c.top || r.top >= c.bottom);
-      if (outX || outY) return true;
+      if (st.overflowX !== "visible") {
+        left = Math.max(left, c.left);
+        right = Math.min(right, c.right);
+      }
+      if (st.overflowY !== "visible") {
+        top = Math.max(top, c.top);
+        bottom = Math.min(bottom, c.bottom);
+      }
     }
-    return false;
+    return { left, top, right, bottom };
   }
-
 }
 
 /**
