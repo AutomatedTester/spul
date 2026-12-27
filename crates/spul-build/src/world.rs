@@ -9,7 +9,8 @@
 //!   workspace package counts as a whole, through its own node: a change
 //!   anywhere in it (or in the Node version the npm adapter stamps) gives
 //!   new snapshot ids, which is safe but not minimal.
-//! - `world:fixture:<name>` stands for a fixture whose response is a file.
+//! - `world:fixture:<name>` stands for a fixture whose response is a file, or
+//!   any file of a directory.
 //! - `world:table` stands for the `[world]` table itself, so a changed
 //!   device, clock, seed or inline fixture changes it.
 //!
@@ -22,20 +23,23 @@
 //!
 //! [`snapshot_inputs`]: spul_protocol::world::snapshot_inputs
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use spul_protocol::{
     tool::{ToolError, ToolResult},
-    world::{Fixture, World},
+    world::{Fault, Fixture, World},
 };
 
-use crate::npm::{imports, package_of, SOURCE_EXTENSIONS};
+use crate::aliases::Aliases;
+use crate::npm::{bare, imports, package_of, writes, SOURCE_EXTENSIONS};
 use crate::{Target, TargetKind};
 
 /// The id prefix of a snapshot's node.
 pub const SNAPSHOT: &str = "world:snapshot:";
-/// The id prefix of a file fixture's node.
+/// The id prefix of the node of a fixture that answers from files.
 pub const FIXTURE: &str = "world:fixture:";
 /// The id of the `[world]` table's node.
 pub const TABLE: &str = "world:table";
@@ -93,15 +97,23 @@ pub fn targets(root: &Path, world: &World, known: &BTreeSet<String>) -> ToolResu
         });
     }
 
-    if let Some(refused) = fixtures(world).find_map(|(name, f)| unanswerable(name, f)) {
-        return Err(refused);
+    for (name, fixture) in fixtures(world) {
+        if let Some(problem) = fixture.response.problem() {
+            return Err(internal(format!("spul.toml: fixture {name}: {problem}")));
+        }
     }
-    for (name, files) in fixture_files(world) {
+    for fault in faults(world) {
+        if let Some(problem) = fault.problem() {
+            return Err(internal(format!("spul.toml: a fault: {problem}")));
+        }
+    }
+    for (name, sources) in fixture_sources(world) {
         let mut inputs = Vec::new();
         let mut deps = Vec::new();
-        for file in files {
-            let path = root.join(&file);
-            // A file in a package's built dist/ is that package's output:
+        for source in sources {
+            let (Source::File(from) | Source::Directory(from)) = source;
+            let path = root.join(from);
+            // What is in a package's built dist/, or the dist/ itself, is that package's output:
             // gitignored, so it may not exist yet, and hashed through the
             // package's sources. (`spul ci` and `spul build` build the
             // package before the tests that use the fixture run.)
@@ -111,12 +123,22 @@ pub fn targets(root: &Path, world: &World, known: &BTreeSet<String>) -> ToolResu
                 }
                 continue;
             }
-            if !path.is_file() {
-                return Err(internal(format!(
-                    "spul.toml: the response file of fixture {name}, {file}, does not exist"
-                )));
+            match source {
+                Source::File(_) if path.is_file() => inputs.push(path),
+                Source::Directory(_) if path.is_dir() => {
+                    inputs.extend(crate::files::walk_all(&path)?);
+                }
+                Source::File(file) => {
+                    return Err(internal(format!(
+                        "spul.toml: the response file of fixture {name}, {file}, does not exist"
+                    )));
+                }
+                Source::Directory(dir) => {
+                    return Err(internal(format!(
+                        "spul.toml: the directory fixture {name} serves, {dir}, does not exist"
+                    )));
+                }
             }
-            inputs.push(path);
         }
         out.push(Target {
             id: format!("{FIXTURE}{name}"),
@@ -154,12 +176,12 @@ pub fn used_by(world: &World, target: &str) -> Vec<String> {
         }
     }
     let base: BTreeSet<&String> = world.fixtures.iter().flatten().map(|(n, _)| n).collect();
-    for (name, _) in fixture_files(world) {
+    for (name, _) in fixture_sources(world) {
         // A fixture only an override declares reaches the tests it can
         // match; one in the table reaches every test.
-        let reaches = base.contains(&name)
+        let reaches = base.contains(name)
             || world.overrides.iter().flatten().any(|o| {
-                o.fixtures.as_ref().is_some_and(|f| f.contains_key(&name))
+                o.fixtures.as_ref().is_some_and(|f| f.contains_key(name))
                     && reaches(&o.tests, target)
             });
         if reaches {
@@ -170,8 +192,8 @@ pub fn used_by(world: &World, target: &str) -> Vec<String> {
 }
 
 /// The known npm target (`npm:<name>`) whose package builds `path`: the
-/// nearest package directory above it, below the repository root, when
-/// `path` sits in its `dist/` output.
+/// nearest package directory above it whose build writes `path`, such as
+/// its `dist/`, or a file in it.
 pub(crate) fn building_package(
     root: &Path,
     path: &Path,
@@ -179,25 +201,25 @@ pub(crate) fn building_package(
 ) -> Option<String> {
     let root = normalize(root);
     let path = normalize(path);
-    let mut dir = path.parent()?;
-    while dir.starts_with(&root) && dir != root {
-        let manifest = dir.join("package.json");
-        if manifest.is_file() {
-            let text = std::fs::read_to_string(&manifest).ok()?;
-            let name = serde_json::from_str::<serde_json::Value>(&text).ok()?["name"]
-                .as_str()?
-                .to_owned();
-            let id = format!("npm:{name}");
-            let output = path
-                .strip_prefix(dir)
-                .ok()
-                .and_then(|rest| rest.components().next())
-                .is_some_and(|first| matches!(first, Component::Normal(n) if n == "dist"));
-            return (known.contains(&id) && output).then_some(id);
-        }
-        dir = dir.parent()?;
-    }
-    None
+    let above = path.ancestors().skip(1);
+    let above = above.take_while(|dir| dir.starts_with(&root));
+    // What is built can hold a manifest too, which is no package's.
+    let dir = above
+        .filter(|dir| dir.join("package.json").is_file())
+        .find(|dir| writes(&root, dir, &path))?;
+    let text = std::fs::read_to_string(dir.join("package.json")).ok()?;
+    let manifest: serde_json::Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let name = manifest["name"].as_str().filter(|name| !name.is_empty());
+    let name = name.map(str::to_owned).or_else(|| {
+        let name = dir.file_name()?;
+        Some(name.to_string_lossy().into_owned())
+    })?;
+    // One of several of its name is called by its place as well.
+    let place = dir.strip_prefix(&root).unwrap_or(dir);
+    let place = place.to_string_lossy().replace('\\', "/");
+    let ids = [format!("npm:{name}@{place}"), format!("npm:{name}")];
+    ids.into_iter().find(|id| known.contains(id))
 }
 
 /// The fixtures of the table and of its overrides.
@@ -207,23 +229,29 @@ fn fixtures(world: &World) -> impl Iterator<Item = (&String, &Fixture)> {
     world.fixtures.iter().chain(overridden).flatten()
 }
 
-/// Why the world cannot answer with this fixture, if it cannot.
-fn unanswerable(name: &str, fixture: &Fixture) -> Option<ToolError> {
-    let response = &fixture.response;
-    if let Some(problem) = response.problem() {
-        return Some(internal(format!("spul.toml: fixture {name}: {problem}")));
-    }
-    let dir = response.dir.as_ref();
-    dir.map(|_| ToolError::NotImplemented("a fixture that serves a directory"))
+/// The table's faults, then each override's list, which replaces it.
+fn faults(world: &World) -> impl Iterator<Item = &Fault> {
+    let overrides = world.overrides.iter().flatten();
+    let overridden = overrides.filter_map(|o| o.faults.as_ref());
+    world.faults.iter().chain(overridden).flatten()
 }
 
-/// Each fixture answered from a file, by name, with every file the table
-/// and its overrides give it.
-fn fixture_files(world: &World) -> BTreeMap<String, BTreeSet<String>> {
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+/// Where a fixture's answers come from, relative to `spul.toml`.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Source<'a> {
+    File(&'a str),
+    Directory(&'a str),
+}
+
+/// Each fixture answered from files, by name, with every file and directory
+/// the table and its overrides give it.
+fn fixture_sources(world: &World) -> BTreeMap<&String, BTreeSet<Source<'_>>> {
+    let mut out: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
     for (name, f) in fixtures(world) {
-        if let Some(file) = &f.response.file {
-            out.entry(name.clone()).or_default().insert(file.clone());
+        let file = f.response.file.as_deref().map(Source::File);
+        let dir = f.response.dir.as_deref().map(Source::Directory);
+        if let Some(source) = file.or(dir) {
+            out.entry(name).or_default().insert(source);
         }
     }
     out
@@ -254,46 +282,105 @@ pub fn could_match_prefix(glob: &str, prefix: &str) -> bool {
     }
 }
 
-/// Every file under `root` the `entries` reach through relative imports,
-/// themselves included, sorted, and the packages they import by name. Files
+/// Every file under `root` the `entries` reach through relative imports and
+/// the project's own aliases, themselves included, sorted, with the files that
+/// say what those aliases are, and the packages they import by name. Files
 /// outside the repository are left out, so no hash depends on where it is
 /// checked out.
 pub(crate) fn closure(
     root: &Path,
     entries: impl IntoIterator<Item = PathBuf>,
 ) -> (Vec<PathBuf>, BTreeSet<String>) {
-    let mut seen = BTreeSet::new();
-    let mut packages = BTreeSet::new();
-    let mut todo = entries
-        .into_iter()
-        .map(|e| normalize(&e))
-        .collect::<Vec<_>>();
-    while let Some(file) = todo.pop() {
-        if !seen.insert(file.clone()) {
-            continue;
-        }
-        if !is_source(&file) {
-            continue;
-        }
-        let text = std::fs::read_to_string(&file).unwrap_or_default();
-        let dir = file.parent().unwrap_or(Path::new(""));
-        for spec in imports(&text) {
-            if let Some(name) = package_of(&spec) {
-                packages.insert(name.to_string());
-            } else if spec.starts_with('.') {
-                if let Some(found) = resolve(&dir.join(&spec)).filter(|f| f.starts_with(root)) {
-                    todo.push(found);
-                }
-            }
+    Modules::new(root).closure(entries)
+}
+
+/// The modules under a root, each read once however many closures it is in.
+pub(crate) struct Modules {
+    root: PathBuf,
+    pub(crate) aliases: Aliases,
+    known: RefCell<HashMap<PathBuf, Rc<Module>>>,
+}
+
+/// What one module imports.
+#[derive(Default)]
+struct Module {
+    /// Files, with those that say what the aliases it uses are.
+    files: BTreeSet<PathBuf>,
+    packages: BTreeSet<String>,
+}
+
+impl Modules {
+    pub(crate) fn new(root: &Path) -> Modules {
+        Modules {
+            root: root.to_path_buf(),
+            aliases: Aliases::new(root),
+            known: RefCell::default(),
         }
     }
-    (seen.into_iter().collect(), packages)
+
+    /// The same as the function of this name.
+    pub(crate) fn closure(
+        &self,
+        entries: impl IntoIterator<Item = PathBuf>,
+    ) -> (Vec<PathBuf>, BTreeSet<String>) {
+        let mut todo: Vec<PathBuf> = entries.into_iter().map(|e| normalize(&e)).collect();
+        let mut seen: HashSet<PathBuf> = todo.iter().cloned().collect();
+        let mut packages = BTreeSet::new();
+        while let Some(file) = todo.pop() {
+            let module = self.module(&file);
+            for found in &module.files {
+                if !seen.contains(found) {
+                    seen.insert(found.clone());
+                    todo.push(found.clone());
+                }
+            }
+            packages.extend(module.packages.iter().cloned());
+        }
+        let mut files: Vec<PathBuf> = seen.into_iter().collect();
+        files.sort();
+        (files, packages)
+    }
+
+    fn module(&self, file: &Path) -> Rc<Module> {
+        if let Some(module) = self.known.borrow().get(file) {
+            return module.clone();
+        }
+        let module = Rc::new(self.read(file));
+        let mut known = self.known.borrow_mut();
+        known.insert(file.to_path_buf(), module.clone());
+        module
+    }
+
+    fn read(&self, file: &Path) -> Module {
+        let mut module = Module::default();
+        if !is_source(file) {
+            return module;
+        }
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        let dir = file.parent().unwrap_or(Path::new(""));
+        for spec in imports(&text) {
+            let spec = bare(&spec);
+            let named = self.aliases.paths(dir, spec);
+            if let Some(found) = named.iter().find_map(|p| resolve(p)) {
+                module.files.insert(found);
+                module.files.extend(self.aliases.said_in(dir));
+            } else if let Some(name) = package_of(spec) {
+                module.packages.insert(name.to_string());
+            } else if spec.starts_with('.') {
+                let found = resolve(&dir.join(spec));
+                module
+                    .files
+                    .extend(found.filter(|f| f.starts_with(&self.root)));
+            }
+        }
+        module
+    }
 }
 
 /// The file a relative specifier names: as written, with a source
 /// extension added, with TypeScript's `.js` for `.ts` swap, or as a
 /// directory's `index`.
-fn resolve(path: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve(path: &Path) -> Option<PathBuf> {
     let path = normalize(path);
     if path.is_file() {
         return Some(path);
@@ -549,6 +636,94 @@ mod tests {
         let page = found.iter().find(|n| n.id == "world:fixture:page").unwrap();
         assert_eq!(page.deps, vec!["npm:@x/view".to_owned()]);
         assert!(page.inputs.is_empty(), "{:?}", page.inputs);
+    }
+
+    #[test]
+    fn a_fixture_directory_is_hashed_whole() {
+        let t = tempfile::tempdir().unwrap();
+        for file in [
+            "index.html",
+            "dist/a.js",
+            "node_modules/b.js",
+            ".well-known/c",
+        ] {
+            write(t.path(), &format!("site/{file}"), "x");
+        }
+        let w = world(
+            r#"[world.fixtures.site]
+               match = { url = "http://x/*" }
+               response = { dir = "site" }"#,
+        );
+        let found = targets(t.path(), &w, &known(&[])).unwrap();
+        assert_eq!(found[0].id, "world:fixture:site");
+        assert_eq!(
+            rel(t.path(), &found[0]),
+            [
+                "site/.well-known/c",
+                "site/dist/a.js",
+                "site/index.html",
+                "site/node_modules/b.js",
+            ]
+        );
+        assert_eq!(used_by(&w, "npm:x"), ["world:fixture:site", "world:table"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_link_in_a_fixture_directory_leads_to_is_hashed_once() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "site/index.html", "x");
+        write(t.path(), "shared/logo.svg", "x");
+        let link = |to: &str, at: &str| {
+            std::os::unix::fs::symlink(t.path().join(to), t.path().join(at)).unwrap();
+        };
+        link("shared", "site/shared");
+        link("site", "shared/back");
+        let w = world(
+            r#"[world.fixtures.site]
+               match = { url = "http://x/*" }
+               response = { dir = "site" }"#,
+        );
+        let found = targets(t.path(), &w, &known(&[])).unwrap();
+        assert_eq!(
+            rel(t.path(), &found[0]),
+            ["site/index.html", "site/shared/logo.svg"]
+        );
+    }
+
+    #[test]
+    fn a_fixture_directory_a_package_builds_depends_on_that_package() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "shop/package.json", r#"{"name":"@x/shop"}"#);
+        for dir in ["shop/dist", "shop/dist/", "./shop/dist/client"] {
+            let w = world(&format!(
+                r#"[world.fixtures.shop]
+                   match = {{ url = "http://x/*" }}
+                   response = {{ dir = "{dir}", fallback = "index.html" }}"#
+            ));
+            // Not built yet, and no error.
+            let found = targets(t.path(), &w, &known(&["npm:@x/shop"])).unwrap();
+            assert_eq!(found[0].deps, ["npm:@x/shop"], "{dir}");
+            assert!(found[0].inputs.is_empty(), "{dir}");
+        }
+    }
+
+    #[test]
+    fn a_missing_fixture_directory_is_a_tool_error() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "site", "a file");
+        for dir in ["site", "gone"] {
+            let w = world(&format!(
+                r#"[world.fixtures.shop]
+                   match = {{ url = "http://x/*" }}
+                   response = {{ dir = "{dir}" }}"#
+            ));
+            let err = targets(t.path(), &w, &known(&[])).unwrap_err();
+            assert!(
+                matches!(&err, ToolError::Internal(m) if m.contains("shop") && m.contains(dir)),
+                "{err:?}"
+            );
+        }
     }
 
     #[test]

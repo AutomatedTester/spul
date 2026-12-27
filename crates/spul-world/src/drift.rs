@@ -50,6 +50,11 @@ pub enum Change {
     },
     /// The request failed: the source is gone or refused it.
     Unreachable(String),
+    /// The source wants a key, which a check does not have. That says
+    /// nothing of its shape, so it is no drift.
+    NeedsKey {
+        live: u16,
+    },
 }
 
 impl std::fmt::Display for Change {
@@ -70,6 +75,9 @@ impl std::fmt::Display for Change {
             Change::Removed { path } => write!(f, "{path} is gone"),
             Change::Added { path } => write!(f, "{path} is new"),
             Change::Unreachable(why) => write!(f, "the request failed: {why}"),
+            Change::NeedsKey { live } => {
+                write!(f, "could not be checked: it needs a key (status {live})")
+            }
         }
     }
 }
@@ -408,7 +416,7 @@ impl Shape {
     }
 }
 
-/// One entry of a tape whose response drifted.
+/// One entry of a tape whose response drifted, or that could not be checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drifted {
     pub entry: usize,
@@ -417,11 +425,18 @@ pub struct Drifted {
     pub changes: Vec<Change>,
 }
 
+impl Drifted {
+    /// Whether it only needs a key, so that nobody knows whether it drifted.
+    pub fn needs_key(&self) -> bool {
+        matches!(self.changes[..], [Change::NeedsKey { .. }])
+    }
+}
+
 /// Compares each live response with its tape entry, in order. `live` gives
 /// the response for entry `i`, or an error saying why the request failed,
 /// which counts as drift. The app's own entries (`{app}`) and those its
 /// own services gave are the code under test, not a source that drifts,
-/// and are skipped.
+/// and are skipped, as are those [`left_out`] names.
 pub fn check(
     tape: &Tape,
     mut live: impl FnMut(usize) -> Result<TapeResponse, String>,
@@ -429,9 +444,15 @@ pub fn check(
     tape.entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| has_source(entry))
+        .filter(|(_, entry)| is_sent_again(entry))
         .filter_map(|(i, entry)| {
             let changes = match live(i) {
+                Ok(TapeResponse {
+                    status: live @ (401 | 403),
+                    ..
+                }) if (200..300).contains(&entry.response.status) => {
+                    vec![Change::NeedsKey { live }]
+                }
                 Ok(response) => compare(&entry.response, &response),
                 Err(why) => vec![Change::Unreachable(why)],
             };
@@ -450,15 +471,33 @@ fn has_source(entry: &TapeEntry) -> bool {
     entry.provenance.is_none() && !crate::tape::is_app_url(&entry.request.url)
 }
 
-/// Sends each of a tape's requests to the real source through the
+/// Whether an entry's request only asks its source for something. Another,
+/// such as a `POST` to a payment or mail provider, would charge or write to
+/// someone each time the tape is checked.
+fn is_sent_again(entry: &TapeEntry) -> bool {
+    let method = entry.request.method.to_ascii_uppercase();
+    has_source(entry) && matches!(method.as_str(), "GET" | "HEAD")
+}
+
+/// The requests to an outside source that [`replay`] does not send again,
+/// each with the number of its entry: all but `GET` and `HEAD`.
+pub fn left_out(tape: &Tape) -> impl Iterator<Item = (usize, &TapeRequest)> {
+    let entries = tape.entries.iter().enumerate();
+    entries
+        .filter(|(_, entry)| has_source(entry) && !is_sent_again(entry))
+        .map(|(i, entry)| (i, &entry.request))
+}
+
+/// Sends each `GET` and `HEAD` of a tape to the real source through the
 /// browser, in `context`, and reports the entries whose responses drifted.
+/// [`left_out`] names the others.
 pub async fn replay<B: HasBidi>(
     owner: Arc<B>,
     context: &str,
     tape: &Tape,
 ) -> ToolResult<Vec<Drifted>> {
     let mut live = Vec::with_capacity(tape.entries.len());
-    for entry in tape.entries.iter().filter(|entry| has_source(entry)) {
+    for entry in tape.entries.iter().filter(|entry| is_sent_again(entry)) {
         live.push(replay_one(owner.clone(), context, &entry.request).await?);
     }
     let mut live = live.into_iter();
@@ -499,11 +538,6 @@ async fn replay_one<B: HasBidi>(
     request: &TapeRequest,
 ) -> ToolResult<Result<TapeResponse, String>> {
     let method = request.method.to_ascii_uppercase();
-    if matches!(method.as_str(), "CONNECT" | "TRACE" | "TRACK") {
-        return Ok(Err(format!(
-            "a page cannot send {method}, so it is not replayed"
-        )));
-    }
     let Some(origin) = origin(&request.url) else {
         return Ok(Err(format!(
             "{} has no origin to replay it from",
@@ -551,7 +585,6 @@ async fn replay_one<B: HasBidi>(
         gate.stop().await;
         return Err(e.into());
     }
-    let base64 = request.encoding == Some(BodyEncoding::Base64);
     // The taped headers that shape the answer, such as content-type.
     let headers: serde_json::Map<String, Value> = request
         .headers
@@ -565,19 +598,11 @@ async fn replay_one<B: HasBidi>(
             (name.clone(), Value::from(value))
         })
         .collect();
-    // GET and HEAD carry no body in a browser.
-    let body = match method.as_str() {
-        "GET" | "HEAD" => Value::Null,
-        _ => request.body.as_deref().map_or(Value::Null, Value::from),
-    };
     let expression = format!(
         "(async () => {{ \
            const init = {{method: {method}, headers: {headers}, credentials: 'omit', \
                           cache: 'no-store', redirect: 'follow', \
                           signal: AbortSignal.timeout({REPLAY_TIMEOUT_MS})}}; \
-           const body = {body}; \
-           if (body !== null) init.body = {base64} \
-             ? Uint8Array.from(atob(body), c => c.charCodeAt(0)) : body; \
            try {{ const r = await fetch({url}, init); await r.arrayBuffer(); return ''; }} \
            catch (e) {{ return String(e); }} \
          }})()",
@@ -607,12 +632,22 @@ async fn replay_one<B: HasBidi>(
     let found = report.recorded.into_iter().next();
     Ok(match found {
         Some(entry) => Ok(entry.response),
-        None => Err(fetched["result"]["value"]
-            .as_str()
-            .filter(|e| !e.is_empty())
-            .unwrap_or("no response")
-            .to_owned()),
+        None => Err(why_failed(
+            &report.failed,
+            fetched["result"]["value"].as_str(),
+        )),
     })
+}
+
+/// Why a request failed. The page is only told that it did ("Failed to
+/// fetch"), and the browser says why; but of one that took too long, the
+/// page knows why it was aborted.
+fn why_failed(browser: &[String], page: Option<&str>) -> String {
+    let aborted = ["net::ERR_ABORTED", "NS_BINDING_ABORTED"];
+    let browser = browser.iter().map(String::as_str);
+    let mut why = browser.filter(|why| !aborted.contains(why)).chain(page);
+    let why = why.find(|why| !why.is_empty());
+    why.unwrap_or("no response").to_owned()
 }
 
 #[cfg(test)]
@@ -620,6 +655,21 @@ mod tests {
     use super::*;
     use spul_protocol::world::{TapeProvenance, TapeStatus};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn the_browser_says_why_a_request_failed_and_the_page_why_it_gave_up() {
+        let failed = |why: &str| [why.to_owned()];
+        let (vague, late) = (
+            "TypeError: Failed to fetch",
+            "TimeoutError: signal timed out",
+        );
+        let reset = "net::ERR_CONNECTION_ABORTED";
+        assert_eq!(why_failed(&failed(reset), Some(vague)), reset);
+        for aborted in ["net::ERR_ABORTED", "NS_BINDING_ABORTED", ""] {
+            assert_eq!(why_failed(&failed(aborted), Some(late)), late);
+        }
+        assert_eq!(why_failed(&[], Some("")), "no response");
+    }
 
     fn response(status: u16, kind: Option<&str>, body: &str) -> TapeResponse {
         TapeResponse {
@@ -633,6 +683,32 @@ mod tests {
 
     fn json(body: &str) -> TapeResponse {
         response(200, Some("application/json; charset=utf-8"), body)
+    }
+
+    #[test]
+    fn a_source_that_wants_a_key_has_not_drifted() {
+        let entry = |status| TapeEntry {
+            request: TapeRequest {
+                method: "GET".into(),
+                url: "https://api.pay.test/v1/charges".into(),
+                headers: None,
+                body: None,
+                encoding: None,
+            },
+            response: response(status, None, ""),
+            provenance: None,
+        };
+        let tape = Tape {
+            version: 1,
+            test: "t".into(),
+            recorded_at: "2026-12-20T15:00:00Z".into(),
+            entries: vec![entry(200), entry(200), entry(404), entry(401)],
+        };
+        let now = [401, 403, 401, 401];
+        let found = check(&tape, |i| Ok(response(now[i], None, "")));
+        let found: Vec<_> = found.iter().map(|d| (d.entry, d.needs_key())).collect();
+        // One that was not there before, and one taped without a key.
+        assert_eq!(found, [(0, true), (1, true), (2, false)]);
     }
 
     #[test]
