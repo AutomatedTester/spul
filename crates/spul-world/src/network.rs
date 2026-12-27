@@ -47,7 +47,7 @@ use spul_browser::{
     browser::Browser,
 };
 use spul_protocol::{
-    timeline::AnsweredBy,
+    timeline::{AnsweredBy, FaultRef},
     tool::{ToolError, ToolResult},
     world::{
         BodyEncoding, Fixture, HeaderValue, NetworkMode, Tape, TapeEntry, TapeHeaders, TapeRequest,
@@ -56,10 +56,11 @@ use spul_protocol::{
 };
 use tokio::{
     sync::{mpsc, oneshot, Notify},
-    task::{AbortHandle, JoinHandle, JoinSet},
+    task::{JoinHandle, JoinSet},
 };
 
 use crate::{
+    faults::Applied,
     gate::{Decision, Gate, Mode},
     services::{self, Answer, PageRequest, SendError, ServiceGate, BROWSER},
     tape,
@@ -172,6 +173,8 @@ pub struct Handled {
     /// Whether a tape answered it though its body could not be read, so the
     /// two were not compared.
     pub unread: bool,
+    /// The faults it met.
+    pub faults: Vec<FaultRef>,
 }
 
 impl Handled {
@@ -454,7 +457,7 @@ async fn answered(services: &ServiceGate) -> Vec<String> {
     };
     let all = async { while of_page().next().is_some() && changes.changed().await.is_ok() {} };
     let _ = tokio::time::timeout(RESPONSE_GRACE, all).await;
-    let unheard = of_page().filter(|c| c.queued);
+    let unheard = of_page().filter(|c| c.queued && !c.given_up);
     unheard
         .map(|c| {
             format!(
@@ -644,7 +647,7 @@ impl Interceptor {
             services: services.clone(),
             answers,
             asking: JoinSet::new(),
-            asked: HashMap::new(),
+            asked: HashSet::new(),
             documents: HashSet::new(),
             state,
             progress: me.progress.clone(),
@@ -1164,6 +1167,14 @@ fn is_restore_page(params: &Value) -> bool {
     on_the_network(url) && before_query.ends_with(crate::snapshot::RESTORE_PATH)
 }
 
+/// Whether the browser asks on its own account whether the page may send a
+/// request to another origin. Only Chrome tells of it, so the world's faults
+/// are for the request itself: they would otherwise count two calls in one
+/// browser and one in the other.
+fn is_preflight(method: &str, headers: &Value) -> bool {
+    method == "OPTIONS" && header(headers, "access-control-request-method").is_some()
+}
+
 /// Whether an event's request is a navigation, of the tab or of a frame.
 fn loads_page(params: &Value) -> bool {
     params["navigation"].is_string()
@@ -1463,6 +1474,56 @@ fn from_service(request: &str, answer: Result<Answer, SendError>) -> (&'static s
     ("network.provideResponse", args)
 }
 
+/// What a page's request gets because of the faults it met.
+enum ByFault {
+    /// The browser is told this, in its turn.
+    Now(&'static str, Value),
+    /// The fault's answer, once it has been held for as long as the others
+    /// say.
+    Later,
+    /// Spul cannot do it yet: a tool error, as the test would otherwise run
+    /// without a fault it names.
+    Cannot(String),
+}
+
+/// See [`ByFault`]; `None` when its service answers it, met by faults or
+/// not. `at_service` says whether one does.
+fn by_fault(
+    (id, method): (&str, &str),
+    services: &ServiceGate,
+    faults: &Applied,
+    at_service: bool,
+    navigation: bool,
+) -> Option<ByFault> {
+    if faults.ending.is_some() {
+        return Some(ByFault::Now("network.failRequest", json!({"request": id})));
+    }
+    let cannot = |what: &str| Some(ByFault::Cannot(format!("{what} is not implemented yet")));
+    if faults.reorder.is_some() {
+        return cannot("a reorder fault on a request the browser makes");
+    }
+    if faults.held() && navigation {
+        // The page would never come, and with it nothing to move its clock.
+        return cannot("a latency fault on the document of a page");
+    }
+    if faults.answer.is_some() && faults.held() {
+        return Some(ByFault::Later);
+    }
+    if let Some(answer) = services.fault_answer(method, faults) {
+        return Some(match answer {
+            Ok(answer) => {
+                let (command, args) = from_service(id, Ok(answer));
+                ByFault::Now(command, args)
+            }
+            Err(why) => ByFault::Cannot(why),
+        });
+    }
+    if faults.held() && !at_service {
+        return cannot("a latency fault on a request that no service of the slice answers");
+    }
+    None
+}
+
 /// A response the gate gave and holds until its turn.
 struct Held {
     key: (String, u64),
@@ -1481,9 +1542,10 @@ struct Task {
     /// The slice the page is in front of.
     services: Option<Arc<ServiceGate>>,
     answers: mpsc::UnboundedSender<Answered>,
-    /// The requests at their services now, and each one's handle.
+    /// The requests at their services now, without those the
+    /// page gave up on.
     asking: JoinSet<()>,
-    asked: HashMap<(String, u64), AbortHandle>,
+    asked: HashSet<(String, u64)>,
     /// Those of them that are for a document, whose answer is not held.
     documents: HashSet<(String, u64)>,
     state: Arc<Mutex<State>>,
@@ -1732,19 +1794,40 @@ impl Task {
             self.gate.add_fixture(name, fixture);
         }
         let navigation = loads_page(params);
-        let service = self
+        // The browser's own favicon request is no part of the page.
+        let services = self
             .services
             .clone()
-            // The browser's own favicon request is no part of the page, and
-            // a built app's files stand in front of the service that is its
+            .filter(|_| !is_browser_favicon(params));
+        let from_file = self.gate.serves_file(&method, &url, navigation);
+        let faults = services
+            .as_ref()
+            .filter(|_| !is_preflight(&method, &request["headers"]))
+            .map(|s| s.page_meets(&method, &url, from_file))
+            .unwrap_or_default();
+        let service = services
+            .clone()
+            // A built app's files stand in front of the service that is its
             // API.
-            .filter(|_| !is_browser_favicon(params))
-            .filter(|_| !self.gate.serves_file(&method, &url, navigation))
+            .filter(|_| !from_file)
             .and_then(|s| s.names(&url).map(|named| (s, named)));
+        let by_fault = services
+            .as_ref()
+            .and_then(|s| by_fault((&id, &method), s, &faults, service.is_some(), navigation));
+        let service = match (&by_fault, services) {
+            (None, _) => service,
+            // The gate keeps the answer, and shows what waits for it.
+            (Some(ByFault::Later), Some(s)) => {
+                let named = s.place_of(&url);
+                Some((s, named))
+            }
+            (Some(_), _) => None,
+        };
         let (mut differs, mut unread) = (None, false);
         let decision = match &service {
             // Nothing else answers for it.
             Some(_) => Ok(Decision::Open),
+            None if by_fault.is_some() => Ok(Decision::Open),
             None if self.gate.asks_tape(&method, &url, navigation) => {
                 let key = (id.clone(), redirect_count);
                 lock(&self.state).reading.insert(key);
@@ -1757,7 +1840,22 @@ impl Task {
         };
         let favicon = is_browser_favicon(params)
             && matches!(decision, Ok(Decision::Refused | Decision::Record));
+        let told_by_fault = matches!(by_fault, Some(ByFault::Now(..)));
         let (verdict, command, args) = match decision {
+            _ if by_fault.is_some() => match by_fault {
+                Some(ByFault::Now(command, args)) => (Verdict::Answered(None), command, args),
+                Some(ByFault::Cannot(why)) => (
+                    Verdict::ToolError(why),
+                    "network.failRequest",
+                    json!({"request": id}),
+                ),
+                // Told once the gate has let it go.
+                _ => (
+                    Verdict::Answered(None),
+                    "network.continueRequest",
+                    onwards(),
+                ),
+            },
             _ if favicon => (
                 Verdict::BrowserFavicon,
                 "network.provideResponse",
@@ -1850,6 +1948,7 @@ impl Task {
             periodic,
             differs,
             unread,
+            faults: faults.refs.clone(),
         };
         // In place before the browser hears it, so a recorder that sees the
         // request's response or error finds it (see `Verdicts::of`).
@@ -1863,10 +1962,11 @@ impl Task {
             state.handled.push(handled);
             state.handled.len() - 1
         };
-        let given = matches!(
-            &lock(&self.state).handled[index].verdict,
-            Verdict::Answered(Some(AnsweredBy::Fixture { .. } | AnsweredBy::Tape { .. }))
-        );
+        let given = told_by_fault
+            || matches!(
+                &lock(&self.state).handled[index].verdict,
+                Verdict::Answered(Some(AnsweredBy::Fixture { .. } | AnsweredBy::Tape { .. }))
+            );
         // A redirect's next hop: the browser is done with the hop before
         // (Firefox reports that hop's response only after the last one).
         let continues = self
@@ -1894,6 +1994,7 @@ impl Task {
                     }
                 };
             let asked = PageRequest {
+                key: key.clone(),
                 service: named.0,
                 path: named.1,
                 redirected: redirect_count > 0,
@@ -1901,6 +2002,7 @@ impl Task {
                 body: Bytes::new(),
                 taped_as: taped.then(|| tape::to_taped(&asked.1, app.as_deref())),
                 method: asked.0,
+                faults,
             };
             self.pass_on(services, asked, request, key.clone(), index)
                 .await;
@@ -1946,6 +2048,7 @@ impl Task {
         key: (String, u64),
         index: usize,
     ) {
+        self.asked.insert(key.clone());
         let kind = asked.headers.get("content-type");
         let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
         let body = self.request_body(request, &asked.method, kind);
@@ -1965,19 +2068,15 @@ impl Task {
                 return;
             }
         }
-        let (answers, of) = (self.answers.clone(), key.clone());
+        let answers = self.answers.clone();
         let mut asking = Box::pin(async move {
-            let answer = services.ask(asked).await;
-            let _ = answers.send(Answered {
-                key: of,
-                answer,
-                index,
-            });
+            if let Some(answer) = services.ask(asked).await {
+                let _ = answers.send(Answered { key, answer, index });
+            }
         });
         // Begun here, so services are asked in the order the page asked.
         if asking.as_mut().now_or_never().is_none() {
-            let handle = self.asking.spawn(asking);
-            self.asked.insert(key, handle);
+            self.asking.spawn(asking);
         }
     }
 
@@ -2028,7 +2127,10 @@ impl Task {
     /// A service has answered: the page is given the answer in its turn, a
     /// document's own at once.
     async fn answered(&mut self, Answered { key, answer, index }: Answered) {
-        self.asked.remove(&key);
+        if !self.asked.remove(&key) {
+            // The page gave up on it.
+            return;
+        }
         if let Err(SendError::Spul(e)) = &answer {
             // One the gate or this task reports is told once.
             lock(&self.state).handled[index].verdict = Verdict::ToolError(e.clone());
@@ -2048,11 +2150,11 @@ impl Task {
         self.release().await;
     }
 
-    /// The browser gave up on a request: so does its service's caller.
+    /// The browser gave up on a request: see [`ServiceGate::ask`].
     fn give_up(&mut self, key: &(String, u64)) {
         self.documents.remove(key);
-        if let Some(asking) = self.asked.remove(key) {
-            asking.abort();
+        if let (true, Some(services)) = (self.asked.remove(key), &self.services) {
+            services.give_up(key);
         }
     }
 
