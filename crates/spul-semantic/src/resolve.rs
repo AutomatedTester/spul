@@ -1,4 +1,5 @@
-//! Locator resolution. Ambiguity is an error, never a coin toss.
+//! Locator resolution. Ambiguity is an error, never a coin toss. Hidden
+//! elements do not make a match ambiguous when one visible element matches.
 
 use spul_protocol::{
     protocol::{Candidate, Locator, Node},
@@ -8,12 +9,14 @@ use spul_protocol::{
 /// What resolving a locator against a tree produced.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resolution {
-    /// Exactly one node matched.
+    /// Exactly one node matched, or exactly one of those that matched is not
+    /// hidden.
     One(String),
     /// Nothing matched.
     None,
-    /// More than one matched. Each candidate carries the shortest locator
-    /// that would pick it alone.
+    /// More than one matched, and not exactly one of them is visible. Each
+    /// candidate, hidden or not, carries the shortest locator that would
+    /// pick it alone.
     Ambiguous(Vec<Candidate>),
 }
 
@@ -23,14 +26,21 @@ pub enum Resolution {
 /// names one, its accessible name equals the locator's name once runs of
 /// whitespace are collapsed and the ends trimmed. `within` matches any
 /// ancestor, not only the parent. A handle matches the node with that id.
+///
+/// When several nodes match, and exactly one of them does not have the state
+/// `hidden`, that one is chosen: it is the only one a person can see. A
+/// hidden node is still found when it is the only match.
 pub fn resolve(tree: &Node, locator: &Locator) -> ToolResult<Resolution> {
-    check(locator)?;
-    let mut found = Vec::new();
-    collect(tree, &mut Vec::new(), locator, &mut found);
-    Ok(match found.len() {
-        0 => Resolution::None,
-        1 => Resolution::One(found[0].0.id.clone()),
-        _ => Resolution::Ambiguous(
+    let found = matching(tree, locator)?;
+    let mut visible = found.iter().filter(|(node, _)| !hidden(node));
+    let chosen = match (visible.next(), visible.next(), found.as_slice()) {
+        (Some((node, _)), None, _) | (None, _, [(node, _)]) => Some(node),
+        _ => None,
+    };
+    Ok(match chosen {
+        Some(node) => Resolution::One(node.id.clone()),
+        None if found.is_empty() => Resolution::None,
+        None => Resolution::Ambiguous(
             found
                 .iter()
                 .map(|(node, ancestors)| Candidate {
@@ -40,6 +50,22 @@ pub fn resolve(tree: &Node, locator: &Locator) -> ToolResult<Resolution> {
                 .collect(),
         ),
     })
+}
+
+/// Every node a locator matches, hidden or not, with its ancestors, root
+/// first, in document order.
+pub fn matching<'a>(
+    tree: &'a Node,
+    locator: &Locator,
+) -> ToolResult<Vec<(&'a Node, Vec<&'a Node>)>> {
+    check(locator)?;
+    let mut found = Vec::new();
+    collect(tree, &mut Vec::new(), locator, &mut found);
+    Ok(found)
+}
+
+fn hidden(node: &Node) -> bool {
+    node.states.iter().any(|s| s == "hidden")
 }
 
 /// A locator names a role or a handle, never both, and a name needs a role.
@@ -113,38 +139,46 @@ fn describe(node: &Node) -> Locator {
     }
 }
 
-fn picks_one(tree: &Node, locator: &Locator) -> bool {
-    /// Counts matches, stopping at two.
-    fn count<'a>(node: &'a Node, ancestors: &mut Vec<&'a Node>, locator: &Locator, n: &mut u8) {
-        if *n >= 2 {
-            return;
-        }
-        if matches(node, ancestors, locator) {
-            *n += 1;
+/// Whether `locator`, which matches `target`, resolves to it: no other match
+/// is in its way. Any other match is in the way of a hidden node, and only a
+/// visible one in the way of a visible node.
+fn picks(tree: &Node, locator: &Locator, target: &Node) -> bool {
+    /// Whether a match in the way is found, stopping at the first.
+    fn rival<'a>(
+        node: &'a Node,
+        ancestors: &mut Vec<&'a Node>,
+        locator: &Locator,
+        target: &Node,
+    ) -> bool {
+        if node.id != target.id
+            && (hidden(target) || !hidden(node))
+            && matches(node, ancestors, locator)
+        {
+            return true;
         }
         ancestors.push(node);
-        for c in &node.children {
-            count(c, ancestors, locator, n);
-        }
+        let found = node
+            .children
+            .iter()
+            .any(|c| rival(c, ancestors, locator, target));
         ancestors.pop();
+        found
     }
-    let mut n = 0;
-    count(tree, &mut Vec::new(), locator, &mut n);
-    n == 1
+    !rival(tree, &mut Vec::new(), locator, target)
 }
 
 /// The shortest locator that picks `node` alone: its own role and name, then
 /// with one ancestor (nearest first), then with two, then its handle.
 fn separating(tree: &Node, node: &Node, ancestors: &[&Node]) -> Locator {
     let own = describe(node);
-    if picks_one(tree, &own) {
+    if picks(tree, &own, node) {
         return own;
     }
     let nearest_first: Vec<&Node> = ancestors.iter().rev().copied().collect();
     for (i, inner) in nearest_first.iter().enumerate() {
         let mut loc = own.clone();
         loc.within = Some(Box::new(describe(inner)));
-        if picks_one(tree, &loc) {
+        if picks(tree, &loc, node) {
             return loc;
         }
         for outer in &nearest_first[i + 1..] {
@@ -152,7 +186,7 @@ fn separating(tree: &Node, node: &Node, ancestors: &[&Node]) -> Locator {
             within.within = Some(Box::new(describe(outer)));
             let mut loc = own.clone();
             loc.within = Some(Box::new(within));
-            if picks_one(tree, &loc) {
+            if picks(tree, &loc, node) {
                 return loc;
             }
         }

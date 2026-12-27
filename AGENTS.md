@@ -62,7 +62,9 @@ CONTRIBUTING.md; change both together.
 | `crates/spul-diverge` | First divergence |
 | `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
 | `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |
-| `probe/node`, `probe/python`, `probe/conformance` | Service probes for Node.js and Python, and their shared conformance suite |
+| `examples/shop` | The end-to-end suite of a small shop that is written in every web framework Spul supports, and what each one has to do |
+| `examples/shop-<stack>`, `examples/shop/stacks/<stack>` | That shop in one framework, and what runs the suite on it |
+| `probe/node`, `probe/python`, `probe/ruby`, `probe/conformance` | Service probes for Node.js, Python and Ruby, and their shared conformance suite |
 | `crates/spul-service` | Services: starting them, warm reset, slices and template database clones |
 | `crates/spul-gaps` | Changed code no test checks: corrupting functions in a copy of the repository |
 | `crates/spul-bench`, `budgets.toml` | Speed: the budgets Spul keeps to, and what measures them |

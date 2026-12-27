@@ -107,6 +107,12 @@ pub(crate) fn key(e: &Event, origin: Option<&str>) -> Key {
                     obj.remove("id");
                 }
             }
+            // Frameworks set timers for themselves, and whether one is set
+            // before the clock moves or after is the machine's doing. What
+            // one did is among the other events.
+            Stream::Clock if obj.get("kind") == Some(&json!("advance")) => {
+                obj.remove("fired");
+            }
             // A real clock starts at whatever the wall time was; a virtual
             // one is pinned, so its start still counts.
             Stream::Clock if obj.get("mode") == Some(&json!("real")) => {
@@ -235,8 +241,8 @@ fn tree_json(root: &Node) -> Value {
 /// tree as it was.
 ///
 /// On a virtual clock (`group`), a service's event between two trees of the
-/// same moment and cause does not keep them apart: where it stands is the
-/// operating system's doing.
+/// same moment and cause does not keep them apart, and nor does its
+/// [`own_work`]: where they stand is the operating system's doing.
 fn trees(all: &[&Event], group: bool) -> Trees {
     let mut out = Trees::default();
     // Which events leave a known tree, first, so that the trees of skipped
@@ -248,7 +254,8 @@ fn trees(all: &[&Event], group: bool) -> Trees {
         .collect();
     for (i, e) in all.iter().enumerate().filter(|(i, _)| known[*i]) {
         let concurrent = |next: &Event| {
-            group && next.stream == Stream::Service && (next.t, &next.cause) == (e.t, &e.cause)
+            let same = next.stream == Stream::Service && next.cause == e.cause;
+            group && next.t == e.t && (same || own_work(next))
         };
         let next = (i + 1..all.len()).find(|&j| !concurrent(all[j]));
         if next.is_some_and(|j| known[j] && all[j].cause == e.cause) {
@@ -304,32 +311,49 @@ fn on_virtual_clock(events: &[&Event]) -> bool {
         .is_some_and(|e| e.body.get("mode") == Some(&json!("virtual")))
 }
 
+/// Whether this is a query, a job or a request that a service made by
+/// itself: no action caused it and it belongs
+/// to no trace, such as a queue's look for lost jobs or a query made while
+/// the service starts.
+fn own_work(e: &Event) -> bool {
+    let traced = e.origin.as_ref().is_some_and(|o| o.trace_id.is_some());
+    matches!(e.stream, Stream::Network | Stream::Service)
+        && causes::service(e).is_some()
+        && e.cause.is_none()
+        && !traced
+}
+
 /// Positions of events compared as a whole, in `seq` order.
 type Unit = Vec<usize>;
 
 /// Splits events into units compared as a whole. On a virtual clock, the
 /// network and service events of a block of events in a row with the same
 /// `t` and `cause` (none counts as the same) are one unit, since their order
-/// is the browser's and the operating system's; it comes first, then the block's other events one by one.
-/// Every other event is its own unit.
+/// is the browser's and the operating system's; it comes first, then the
+/// block's other events one by one. What services did by themselves
+/// ([`own_work`]) can stand anywhere in its moment, so it ends no block, and
+/// is one unit after everything else with its `t`. Every other event is its
+/// own unit.
 fn units(events: &[&Event], group: bool) -> Vec<Unit> {
     if !group {
         return (0..events.len()).map(|i| vec![i]).collect();
     }
+    let all: Unit = (0..events.len()).collect();
     let mut out = vec![];
-    let mut start = 0;
-    while start < events.len() {
-        let (t, cause) = (events[start].t, &events[start].cause);
-        let end = (start..events.len())
-            .find(|&i| events[i].t != t || events[i].cause != *cause)
-            .unwrap_or(events.len());
-        let (concurrent, other): (Unit, Unit) = (start..end)
-            .partition(|&i| matches!(events[i].stream, Stream::Network | Stream::Service));
-        if !concurrent.is_empty() {
-            out.push(concurrent);
+    for moment in all.chunk_by(|&i, &j| events[i].t == events[j].t) {
+        let (own, rest): (Unit, Unit) = moment.iter().partition(|&&i| own_work(events[i]));
+        for block in rest.chunk_by(|&i, &j| events[i].cause == events[j].cause) {
+            let (concurrent, other): (Unit, Unit) = block
+                .iter()
+                .partition(|&&i| matches!(events[i].stream, Stream::Network | Stream::Service));
+            if !concurrent.is_empty() {
+                out.push(concurrent);
+            }
+            out.extend(other.into_iter().map(|i| vec![i]));
         }
-        out.extend(other.into_iter().map(|i| vec![i]));
-        start = end;
+        if !own.is_empty() {
+            out.push(own);
+        }
     }
     out
 }
@@ -361,7 +385,8 @@ const LOOKAHEAD: usize = 8;
 /// `bytes` is left at 0; [`fit`] sets it.
 ///
 /// On a virtual clock, network and service events in a row with the same `t` and
-/// `cause` are compared as one group, in any order (see `spec/diverge.md`).
+/// `cause` are compared as one group, in any order, and so is what services
+/// did by themselves at one `t` (see `spec/diverge.md`).
 ///
 /// At the first mismatch, the difference is `changed` when the timelines
 /// line up again just after it; `extra` when this run's next few events
@@ -517,8 +542,11 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
             .map(|&i| side[i].seq)
             .max()
             .unwrap_or(u64::MAX),
-        None => units
-            .get(n)
+        // What services did by themselves stands after the rest of its
+        // moment in the walk, wherever it happened.
+        None => units[n.min(units.len())..]
+            .iter()
+            .find(|u| !(group && own_work(side[u[0]])))
             .and_then(|u| u.iter().map(|&i| side[i].seq).min())
             .unwrap_or(u64::MAX),
     };
@@ -581,15 +609,33 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
         }
         both
     };
+    // What the requests among the differences, and their answers, asked for.
+    let differing = behind.iter().map(|d| (d.run, d.baseline));
+    let requests: HashSet<(&str, &str)> = differing
+        .chain([(at_a, at_b)])
+        .flat_map(|(i, j)| [i.map(|i| a[i]), j.map(|j| b[j])])
+        .flatten()
+        .filter(|e| e.stream == Stream::Network || e.body["kind"] == "request")
+        .filter_map(line::asked)
+        .collect();
+    let request = |e: &Event, events: &[&Event]| {
+        let request = line::request_of(e, events)?;
+        (!requests.contains(&line::asked(request)?)).then(|| request.clone())
+    };
+    let asked = |at_a: Option<usize>, at_b: Option<usize>| match (at_a, at_b) {
+        (Some(i), _) => request(a[i], &a),
+        (None, j) => j.and_then(|j| request(b[j], &b)),
+    };
     let causes: Vec<Cause> = behind
         .iter()
         .map(|d| {
             let (x, y) = show(d.run, d.baseline);
             let (e, c) = (d.run.map(|i| a[i]), d.baseline.map(|j| b[j]));
+            let request = asked(d.run, d.baseline);
             let of = e.or(c).and_then(|e| e.origin.as_ref());
             Cause {
                 process: of.map_or_else(String::new, |o| o.process.clone()),
-                line: line::cause(e.zip(x.as_ref()), c.zip(y.as_ref())),
+                line: line::cause(request.as_ref(), e.zip(x.as_ref()), c.zip(y.as_ref())),
                 seq: e.map(|e| e.seq),
                 baseline_seq: c.map(|c| c.seq),
             }
@@ -598,6 +644,7 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
     let (shown_a, shown_b) = show(at_a, at_b);
     let line = line::report(
         kind,
+        asked(at_a, at_b).as_ref(),
         &run.run.id,
         &baseline.run.id,
         event.as_ref().zip(shown_a.as_ref()),

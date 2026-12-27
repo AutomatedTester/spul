@@ -2,14 +2,26 @@
 // spul.toml, mirroring spec/components.schema.json. See
 // spec/components.md.
 
+/** The harnesses Spul has, by framework. */
+export type HarnessName = "react" | "vue" | "svelte" | "angular";
+
+/** What compiles a harness page: the project's own Vite, the Angular CLI's builder, or the repository's esbuild. */
+export type Bundler = "vite" | "angular" | "esbuild";
+
 /** One component that component.mount can mount alone in a harness page. */
 export interface Component {
   /** The file that exports it, relative to spul.toml. */
   module: string;
   /** The export's name; default when absent. */
   export?: string;
-  /** A module whose mount(root, component, props) mounts it. */
-  harness: string;
+  /** What mounts it: a HarnessName, or a module (a path) whose mount(root, component, props) does. */
+  harness: HarnessName | (string & {});
+  /** For a harness Spul has: a module whose default export gives the component what the app around it would. */
+  wrapper?: string;
+  /** What compiles the harness page; found from the component's package when absent. */
+  bundler?: Bundler;
+  /** The bundler's configuration file; the one it finds when absent. */
+  config?: string;
   /** Stylesheets the harness page loads before mounting. */
   css?: string[];
   /** The test files that mount it; they run, and rerun, as the component's node. */

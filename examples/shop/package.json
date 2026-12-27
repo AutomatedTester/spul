@@ -1,0 +1,13 @@
+{
+  "name": "@spul/shop",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The end-to-end suite of a small shop that is written in every web framework Spul supports",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "node ../../e2e/src/lint.ts suite",
+    "test": "npm run lint"
+  }
+}
