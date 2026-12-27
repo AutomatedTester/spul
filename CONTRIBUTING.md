@@ -72,12 +72,23 @@ names, or else the one whose lockfile it has: `build`, then `test` (or
 `test:unit`), and `typecheck` (or `type-check` or `check-types`). Projects
 below the root that share a name with another are called by their place too, as
 `npm:app@examples/one`.
+A project with a lockfile and nothing installed gets what the lockfile says
+first, with `npm ci` or its like; installing after a later change is yours.
 `node:test`, Vitest, Jest and Angular's `ng test` report each test by name,
 Vitest and Jest as `<package>::<file> > <suite> > <test>`: Spul has them write
 a report beside what they print, whatever the script calls them through, with
 nothing to set up. Where that would take the place of a reporter with options of
 its own, or of a report the project writes, the package passes or fails as a
 whole, as with any other test script.
+
+A package's hash covers its files, less what tools write there: the
+directories frameworks are known for (`dist`, `.next`, `.nuxt`, `.output`,
+`.angular`, `.svelte-kit`, `coverage` and the like) and the directories a
+`.gitignore` names without a pattern (`/build`, `src/generated/`). Those
+count as what its build writes, so a fixture that serves one waits for the
+build. It also covers the files its imports reach elsewhere in the repository by
+path, or by an alias from `paths` in `tsconfig.json` or `imports` in
+`package.json`. Name anything else it reads as `inputs` in `spul.toml`.
 
 `spul build` skips an npm package that is as its last build from the same
 inputs left it. Those are the inputs in the build graph: a build that also
@@ -123,6 +134,13 @@ CI runs for a pull request against `trunk`. One on top of another waits its
 turn, since GitHub runs only so many jobs at once: it is tested when it is
 retargeted to `trunk` with `trunk` merged in, or when someone runs CI by hand
 on its branch (`gh workflow run ci.yml --ref <branch>`).
+
+A pull request that changes only files in `spec/` skips nearly all of it. If
+it changes a schema or an example, one job runs the tests that read them; if
+it changes only the Markdown, no tests run. The suites that drive a whole
+app run once it is on `trunk`. Types that go with a schema change are
+outside `spec/`, so a pull request that has them runs everything, and so
+does every push to `trunk`.
 
 CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
@@ -181,9 +199,11 @@ is neither a pass nor a fail.
 `spul-bench nightly` judges the files that `measure --out` wrote against the
 limits. `spul-bench ci-job` adds how long a CI run's slowest Linux job took.
 
-CI runs both: `compare` on every pull request, with its table in the job's
+CI runs both: `compare` on a pull request, with its table in the job's
 summary, and `nightly` on trunk, which keeps its results in `results.jsonl`
-on the branch `performance-results`. When you add a budget for a time, run
+on the branch `performance-results`. A pull request that touches only what no
+budget runs, such as docs or skills, is not compared: `ci.yml` lists those
+paths. When you add a budget for a time, run
 the "Speed budgets' noise" workflow on your branch to find the margin it can
 bear: it compares a commit with itself 50 times.
 

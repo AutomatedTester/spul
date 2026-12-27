@@ -52,12 +52,22 @@ async fn unopened(clock: &str, pages: &[(&str, &str)]) -> Option<App> {
     let mut toml = format!("[world]\nclock = {{ start = \"2026-01-01T00:00:00Z\"{clock} }}\n");
     for (i, (path, html)) in pages.iter().enumerate() {
         let html = format!("{SAY}{html}");
+        let url = match path.starts_with('/') {
+            true => format!("http://app.test{path}"),
+            false => (*path).to_owned(),
+        };
         toml.push_str(&format!(
-            "[world.fixtures.page{i}]\nmatch = {{ url = \"http://app.test{path}\" }}\n\
+            "[world.fixtures.page{i}]\nmatch = {{ url = \"{url}\" }}\n\
              response = {{ headers = {{ content-type = \"text/html\" }}, body = {html:?} }}\n"
         ));
     }
-    std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    std::fs::write(dir.path().join("spul.toml"), &toml).unwrap();
+    toml.push_str(
+        "[world.fixtures.none]\nmatch = { url = \"http://app.test/none\" }\nresponse = { status = 204 }\n\
+         [world.fixtures.file]\nmatch = { url = \"http://app.test/file\" }\n\
+         response = { headers = { content-type = \"text/csv\", content-disposition = \"attachment\" }, body = \"a\" }\n",
+    );
+    std::fs::write(dir.path().join("spul.toml"), &toml).unwrap();
     let engine = Wired::new(Driver::new(dir.path()), dir.path().join("timelines"))
         .unwrap()
         .with_browser(Some(options));
@@ -295,6 +305,97 @@ async fn a_page_whose_answers_set_new_timers_cannot_keep_an_action_going() {
     // Its second is over, so the next tap leaves it where it is.
     app.tap("Other").await;
     assert_eq!(app.at().await, 1000.0);
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_tap_waits_for_the_frame_it_adds_and_runs_its_soon_timers() {
+    let framed = "<script>setTimeout(() => {}, 20)</script>";
+    let page = r#"<script>
+      const add = (of) => document.body.append(Object.assign(document.createElement('iframe'), of));
+      const code = "<script>setTimeout(() => parent.say('Written ' + Date.now() % 1000), 20)<" + "/script>";
+      </script>
+      <button onclick="add({ srcdoc: code })">Write</button>
+      <button onclick="add({ src: '/framed' })">Same</button>
+      <button onclick="add({ src: 'http://other.test/framed' })">Other</button>
+      <button onclick="add({})">Empty</button>
+      <button onclick="add({ src: '/framed', sandbox: '' })">Still</button>
+      <button onclick="add({ src: '/framed' }); document.querySelector('iframe').remove()">Gone</button>
+      <button onclick="add({ src: 'http://nowhere.test/' })">Broken</button>
+      <button onclick="add({ src: '/none' })">None</button>
+      <button onclick="add({ src: '/file' })">File</button>
+      <button onclick="add({ src: 'http://other.test/within' })">Within</button>
+      <button onclick="add({ src: '/seen' })">Seen</button>
+      <button onclick="add({ src: 'http://other.test/seen' })">Seen elsewhere</button>
+      <button onclick="add({ src: '/later' })">Later</button>"#;
+    // Work that begins some tasks after the frame's load event.
+    let seen = "<p>Seen</p><script>onload = () => new IntersectionObserver((_, o) => {
+      o.disconnect();
+      setTimeout(() => {}, 20);
+      }).observe(document.querySelector('p'))</script>";
+    let later = "<script>onload = () => {
+      const { port1, port2 } = new MessageChannel();
+      let left = 3;
+      port1.onmessage = () => --left ? port2.postMessage(0) : setTimeout(() => {}, 20);
+      port2.postMessage(0);
+      }</script>";
+    let pages = [
+        ("/", page),
+        ("/framed", framed),
+        ("http://other.test/framed", framed),
+        ("/seen", seen),
+        ("http://other.test/seen", seen),
+        ("/later", later),
+        (
+            "http://other.test/within",
+            "<iframe src='http://app.test/none'></iframe>",
+        ),
+    ];
+    for (button, at) in [
+        ("Write", 20.0),
+        ("Same", 20.0),
+        ("Other", 20.0),
+        ("Seen", 20.0),
+        ("Seen elsewhere", 20.0),
+        ("Later", 20.0),
+        // A frame that says nothing, or never loads, holds nothing up.
+        ("Empty", 0.0),
+        ("Still", 0.0),
+        ("Gone", 0.0),
+        ("Broken", 0.0),
+        ("None", 0.0),
+        ("File", 0.0),
+        ("Within", 0.0),
+    ] {
+        let Some(app) = app("", &pages).await else {
+            return;
+        };
+        let done = app.tap(button).await;
+        assert_eq!(done["outcome"], "pass", "{button}: {done}");
+        assert_eq!(app.at().await, at, "{button}");
+        assert_eq!(app.says().await.len(), usize::from(button == "Write"));
+        app.end().await;
+    }
+}
+
+#[tokio::test]
+async fn a_frame_that_a_page_writes_hears_nothing_from_spul() {
+    let page = r#"<button onclick="fill()">Write</button><script>
+      function fill() {
+        const { contentDocument: d } = document.body.appendChild(document.createElement('iframe'));
+        d.open();
+        d.write("<script>addEventListener('message', (e) => parent.say(JSON.stringify(e.data)));" +
+          "setTimeout(() => parent.say('Written'), 20)<" + "/script>");
+        d.close();
+      }
+      </script>"#;
+    let Some(app) = app("", &[("/", page)]).await else {
+        return;
+    };
+    app.tap("Write").await;
+    // The page's own clock follows its frames'.
+    assert_eq!(app.says().await, ["Written at 0"]);
+    assert_eq!(app.at().await, 20.0);
     app.end().await;
 }
 

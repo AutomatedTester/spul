@@ -18,8 +18,8 @@ they use (a database, an API, a queue) from an environment variable. None is
 written in the code.
 
 This is the rung where Spul runs code it has broken on purpose.
-`spul gaps --unverified` breaks each Python, JavaScript or TypeScript
-function you changed, in a copy of the repository, and runs the tests it
+`spul gaps --unverified` breaks each Python, Ruby, JavaScript or
+TypeScript function you changed, in a copy of the repository, and runs the tests it
 reaches to see whether one notices. What it broke may be the check that stops
 a test from deleting something. The files are a copy, but the services are the
 ones your tests always use.
@@ -92,6 +92,23 @@ Do not fall back to a live address when the variable is missing: with its name
 misspelt on the command, the tests would use that address without a word. A
 `.env` file is such a fallback too, so name only services there that broken
 code may reach.
+
+## Setting up an app in a web framework
+
+`spul init` looks for the web apps in your repository and prints what each one
+needs in `spul.toml`: how its server and workers start, its Postgres database
+and the command that migrates it, or the directory its build is served from. It
+knows Next.js, Nuxt, React, Vue and Svelte with Vite, Angular, NestJS, Express,
+Django, FastAPI, Flask and Rails.
+
+```sh
+spul init --config
+```
+
+adds that to `spul.toml`, at its end, and makes the file if there is none.
+Read the comments in it: they name what your files do not settle, such as a
+variable the app cannot start without. An app that `spul.toml` names already is
+left alone, so run it again when you add one.
 
 ## Agents that work on your project
 

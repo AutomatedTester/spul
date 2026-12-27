@@ -21,6 +21,9 @@ module SpulProbe
     # Of Ruby's own library, what measures the application's time.
     MEASURES = "#{LIBRARY}benchmark.rb"
 
+    # Gems that look for work, or tidy, over and over in the background.
+    QUEUES = %w[good_job que sidekiq solid_cable solid_cache solid_queue].to_h { |name| [name, true] }.freeze
+
     # What follows a gem's name: 7.1.0, 1.7.1-x86_64-linux, or a commit.
     VERSION = /-(?:\d[\w.]*(?:-[a-z][\w-]*)?|\h{7,})\z/
 
@@ -41,16 +44,27 @@ module SpulProbe
       answer
     end
 
+    # Whether the calling thread is one a queue library works in: its frames
+    # are somewhere below.
+    def queue?
+      caller_locations(1).any? { |frame| frame.path && gems(frame.path).any? { |name| QUEUES.key?(name) } }
+    end
+
     def library?(path)
       return path != MEASURES if path.start_with?(LIBRARY)
 
+      gems(path).any? { |name| REAL_TIME.key?(name) }
+    end
+
+    # The names a file's gem may have.
+    def gems(path)
       # .../gems/puma-7.1.0/lib/..., or, for a gem from git that holds
       # several, .../bundler/gems/rails-1a2b3c/activerecord/lib/...
       _, found, inside = path.rpartition("/gems/")
-      return false if found.empty?
+      return [] if found.empty?
 
       gem, within = inside.split("/", 3)
-      REAL_TIME.key?(gem.sub(VERSION, "")) || REAL_TIME.key?(within)
+      [gem.sub(VERSION, ""), within]
     end
   end
 end

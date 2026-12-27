@@ -255,7 +255,8 @@ async fn move_to(actor: &Actor<'_>, (x, y): (f64, f64)) -> ActResult<()> {
 
 /// Asks the probe to mark an input it cannot see for itself.
 async fn mark(actor: &Actor<'_>) -> ActResult<()> {
-    let mark = serde_json::to_value(ProbeCommand::Mark).expect("a probe command serialises");
+    let mark = serde_json::to_value(ProbeCommand::Mark { reason: None })
+        .expect("a probe command serialises");
     actor.browser.probe_call(mark).await?;
     Ok(())
 }
