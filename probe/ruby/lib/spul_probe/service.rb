@@ -6,6 +6,7 @@ require_relative "connection"
 require_relative "http"
 require_relative "jobs"
 require_relative "json"
+require_relative "outside"
 require_relative "postgres"
 require_relative "seeded_random"
 require_relative "virtual_time"
@@ -125,6 +126,7 @@ module SpulProbe
         end
         ActiveJob.install
         Http.install
+        Outside.install
         Postgres.install
         Trace.install
         Process.singleton_class.prepend(Fork)
@@ -196,6 +198,9 @@ module SpulProbe
       @escapes[api] = true
       send({ type: "escaped", api:, detail: })
     end
+
+    # Reports a connection to another machine that the probe refused.
+    def blocked(host, port) = send({ type: "blocked", host:, port: })
 
     private
 
