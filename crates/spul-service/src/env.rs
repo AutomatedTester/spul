@@ -112,7 +112,7 @@ impl Environment {
     fn shared(&self, planned: &Planned, member: &Member) -> ToolResult<BTreeMap<String, String>> {
         let service = &planned.service;
         let mut vars: BTreeMap<String, String> = service.env.clone().unwrap_or_default();
-        if let Some(db) = &service.database {
+        for db in service.databases() {
             let urls = self.databases.get(db).ok_or_else(|| {
                 ToolError::Internal(format!(
                     "service {} needs database {db}, which has no URL",
