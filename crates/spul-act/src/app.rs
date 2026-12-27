@@ -1,0 +1,194 @@
+//! The app as actions, settling and the clock drive it, wherever it runs.
+//!
+//! [`App`] is what a platform has to offer: a probe that answers and
+//! reports, and [`Input`] by what it is for. How a press or a text gets to
+//! the app is the platform's: every [`BrowserSession`] is an [`App`] that
+//! sends WebDriver input.
+
+use async_trait::async_trait;
+use serde_json::{json, Value};
+use spul_browser::BrowserSession;
+use spul_protocol::{protocol::ProbeMessage, tool::ToolResult};
+
+/// One input to the app. Points are in the tree's coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    /// Get ready to press at `at`: a mouse moves there, and may change the
+    /// app by it. A platform with no pointer to move does nothing.
+    Aim { at: (f64, f64) },
+    /// Rest the pointer at `at`, as the whole of the input. A platform with
+    /// no pointer has to refuse it.
+    Hover { at: (f64, f64) },
+    /// Press and release at `at`, the point last aimed at.
+    Press { at: (f64, f64) },
+    /// Replace the text of the field that has the focus.
+    ReplaceText { text: String },
+    /// Scroll what is under `at` to bring what is `by` away from it there, or
+    /// as near as one turn or swipe can. The pipeline looks again, and asks
+    /// for the rest.
+    Scroll { at: (f64, f64), by: (f64, f64) },
+}
+
+/// A running app, on any platform.
+///
+/// Its probe takes the commands `mark`, and with a virtual clock `clock.now`
+/// and `clock.advance` (`spec/probe.md`). What ends a wait is in what it
+/// reports. For each input, `mark` and advance it first sends a `busy` whose
+/// only reason is `input` (`clock` for an advance), before any work that came
+/// of it, and an `idle` once that work is done.
+#[async_trait]
+pub trait App: Send + Sync {
+    /// Sends a command to the app's probe and returns its reply.
+    async fn probe_call(&self, command: Value) -> ToolResult<Value>;
+    /// Sends a command to the probe of every frame inside the app, one reply
+    /// each. By default there are none.
+    async fn probe_call_frames(&self, _command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
+        Ok(Vec::new())
+    }
+    /// The next message the probe sent, with the document that sent it, named
+    /// as [`document`](Self::document) does. Dropping the future must not
+    /// lose one. An app that names its documents has to name them here too:
+    /// it is how an input that landed on another one is found out.
+    async fn next_probe_message_from(&self) -> ToolResult<(Option<String>, ProbeMessage)>;
+    /// Like [`next_probe_message_from`](Self::next_probe_message_from), the
+    /// message alone.
+    async fn next_probe_message(&self) -> ToolResult<ProbeMessage> {
+        Ok(self.next_probe_message_from().await?.1)
+    }
+    /// Names the document the app shows, where one can take another's place
+    /// with a tree of its own; the tree source names it the same in
+    /// [`Look::document`](spul_semantic::Look::document). By default `None`:
+    /// there is only ever one, or the platform cannot tell.
+    async fn document(&self) -> ToolResult<Option<String>> {
+        Ok(None)
+    }
+    /// Brings the app to where a person can use it, if something hides it,
+    /// and says whether it had to.
+    async fn show(&self) -> ToolResult<bool>;
+    /// Sends one input. An input the platform has not is a tool error.
+    async fn input(&self, input: Input) -> ToolResult<()>;
+    /// How many `input` marks the probe makes for this input, asked only of
+    /// those it marks: a press, a text or a scroll. With fewer than it makes,
+    /// the wait can end before the input has: a text typed key by key, each
+    /// marked, has as many as keys.
+    fn marks(&self, input: &Input) -> usize;
+}
+
+#[async_trait]
+impl<B: BrowserSession> App for B {
+    async fn probe_call(&self, command: Value) -> ToolResult<Value> {
+        BrowserSession::probe_call(self, command).await
+    }
+    async fn probe_call_frames(&self, command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
+        BrowserSession::probe_call_frames(self, command).await
+    }
+    async fn next_probe_message(&self) -> ToolResult<ProbeMessage> {
+        BrowserSession::next_probe_message(self).await
+    }
+    async fn next_probe_message_from(&self) -> ToolResult<(Option<String>, ProbeMessage)> {
+        BrowserSession::next_probe_message_from(self).await
+    }
+    async fn document(&self) -> ToolResult<Option<String>> {
+        BrowserSession::document(self).await
+    }
+    async fn show(&self) -> ToolResult<bool> {
+        BrowserSession::show(self).await
+    }
+    async fn input(&self, input: Input) -> ToolResult<()> {
+        self.perform_input(webdriver_input(&input)).await
+    }
+    /// The web probe marks each key that goes down.
+    fn marks(&self, input: &Input) -> usize {
+        match input {
+            Input::ReplaceText { text } => {
+                let keys = replace_keys(text);
+                keys.iter().filter(|k| k["type"] == "keyDown").count()
+            }
+            _ => 1,
+        }
+    }
+}
+
+/// The BiDi `input.performActions` payload for an input.
+fn webdriver_input(input: &Input) -> Value {
+    match input {
+        Input::Aim { at: (x, y) } | Input::Hover { at: (x, y) } => {
+            pointer(vec![json!({"type": "pointerMove", "x": x, "y": y})])
+        }
+        // The mouse is there: it was aimed.
+        Input::Press { .. } => pointer(vec![
+            json!({"type": "pointerDown", "button": 0}),
+            json!({"type": "pointerUp", "button": 0}),
+        ]),
+        Input::ReplaceText { text } => {
+            json!([{"type": "key", "id": "spul-keyboard", "actions": replace_keys(text)}])
+        }
+        // The wheel takes whole pixels.
+        Input::Scroll {
+            at: (x, y),
+            by: (dx, dy),
+        } => json!([{
+            "type": "wheel",
+            "id": "spul-wheel",
+            "actions": [{
+                "type": "scroll",
+                "x": x.round() as i64,
+                "y": y.round() as i64,
+                "deltaX": dx.round() as i64,
+                "deltaY": dy.round() as i64,
+            }],
+        }]),
+    }
+}
+
+/// One payload for the mouse.
+fn pointer(actions: Vec<Value>) -> Value {
+    json!([{
+        "type": "pointer",
+        "id": "spul-mouse",
+        "parameters": {"pointerType": "mouse"},
+        "actions": actions,
+    }])
+}
+
+/// The modifier that selects all with A: Command on a Mac, else Control.
+/// The daemon launches Chrome on its own machine, so its OS is the
+/// browser's. CI runs tests/type_text.rs on macOS too.
+pub(crate) const SELECT_ALL_MODIFIER: &str = if cfg!(target_os = "macos") {
+    "\u{E03D}"
+} else {
+    "\u{E009}"
+};
+
+/// The WebDriver Backspace key.
+const BACKSPACE: &str = "\u{E003}";
+
+/// The key actions that replace a focused field's text with `text`: select
+/// all, then type over the selection, or delete it when `text` is empty.
+fn replace_keys(text: &str) -> Vec<Value> {
+    let down = |key: &str| json!({"type": "keyDown", "value": key});
+    let up = |key: &str| json!({"type": "keyUp", "value": key});
+    let mut keys = vec![
+        down(SELECT_ALL_MODIFIER),
+        down("a"),
+        up("a"),
+        up(SELECT_ALL_MODIFIER),
+    ];
+    if text.is_empty() {
+        keys.extend([down(BACKSPACE), up(BACKSPACE)]);
+    }
+    for c in text.chars() {
+        let key = webdriver_key(c);
+        keys.extend([down(&key), up(&key)]);
+    }
+    keys
+}
+
+/// The WebDriver key for a character: Enter and Tab have their own codes.
+fn webdriver_key(c: char) -> String {
+    match c {
+        '\n' => "\u{E007}".into(),
+        '\t' => "\u{E004}".into(),
+        c => c.to_string(),
+    }
+}

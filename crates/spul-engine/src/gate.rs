@@ -25,6 +25,7 @@ use spul_protocol::{
     world::{RequestMatch, Tape, TapeEntry, TapedRequests, World},
 };
 use spul_world::{
+    catcher::Catcher,
     gate::{fits, Mode},
     host::HostPattern,
     network::{Holder, Interceptor, Options, Verdict, Verdicts},
@@ -322,6 +323,12 @@ impl SessionGate {
                 .filter_map(|h| HostPattern::parse(h).ok())
                 .collect(),
         })
+    }
+
+    /// Answers the requests the browser does not hold, too: see
+    /// [`Interceptor::catch`].
+    pub(crate) fn catch(&self, catcher: &Catcher) {
+        self.interceptor.catch(catcher);
     }
 
     /// What annotates the run's network events with the gate's decisions.
