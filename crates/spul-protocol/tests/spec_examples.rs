@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{de::DeserializeOwned, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use spul_protocol::{
     performance::{BudgetResult, BudgetsConfig, Gate, Unit},
     protocol::{
@@ -522,7 +522,7 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
     let setup = format!("sha256:{}", "ab".repeat(32));
     assert_eq!(
         snapshot_inputs(&setup, None, None, None),
-        "sha256:5c5a6cf47016a691d4b7656d3535bb5beb38c663f89752bade471816cb84aae5"
+        "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115"
     );
     let device = Device {
         locale: Some("en-GB".into()),
@@ -536,10 +536,27 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
     let clock = ClockDecl {
         mode: Some(ClockMode::Virtual),
         start: Some("2026-01-01T09:00:00Z".into()),
+        soon_ms: None,
     };
     assert_eq!(
         snapshot_inputs(&setup, Some(&device), Some(&clock), Some(1234)),
-        "sha256:0659276654013dfffe4d9abb9f7a308f54f7cf163edead4023b92f2a5cbf5b81"
+        "sha256:707ce5bedc6907ccf5bcbf2e33050c5205547b6e5a50716107111ef5c98038a2"
+    );
+    // The default written out is the same clock; another value is not.
+    let soon = |ms| {
+        let clock = ClockDecl {
+            soon_ms: Some(ms),
+            ..clock.clone()
+        };
+        snapshot_inputs(&setup, Some(&device), Some(&clock), Some(1234))
+    };
+    assert_eq!(
+        soon(300),
+        "sha256:707ce5bedc6907ccf5bcbf2e33050c5205547b6e5a50716107111ef5c98038a2"
+    );
+    assert_eq!(
+        soon(0),
+        "sha256:a62e133b3164162923a61aaa0d1004eed17ef20c343ed397d7f0274533614e30"
     );
 }
 
@@ -548,7 +565,7 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
 /// language. The vectors are also in spec/world.md.
 #[test]
 fn database_inputs_fold_into_a_snapshots_inputs() {
-    use spul_protocol::world::{database_inputs, fold_databases};
+    use spul_protocol::world::{database_inputs, fold_databases, redis_inputs};
     let migrations = format!("sha256:{}", "ab".repeat(32));
     let seed = format!("sha256:{}", "cd".repeat(32));
     let checkout = database_inputs(&migrations, Some(&seed));
@@ -556,22 +573,26 @@ fn database_inputs_fold_into_a_snapshots_inputs() {
         checkout,
         "sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713"
     );
+    assert_eq!(
+        redis_inputs(),
+        "sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956"
+    );
     let audit = database_inputs(&migrations, None);
     assert_eq!(
         audit,
         "sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b"
     );
-    let inputs = "sha256:5c5a6cf47016a691d4b7656d3535bb5beb38c663f89752bade471816cb84aae5";
+    let inputs = "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115";
     assert_eq!(
         fold_databases(inputs, &[("checkout", checkout.as_str())]),
-        "sha256:6f65b9e6f6ca65eda2e9df0a9189fd4c272db5989e598c9905e3560fac46e56e"
+        "sha256:0dcfde8d1b25ce45fda31855d775c5cd61554e414a8c6ffa712e4d01366682ba"
     );
     assert_eq!(
         fold_databases(
             inputs,
             &[("checkout", checkout.as_str()), ("audit", audit.as_str())]
         ),
-        "sha256:7d9a682a6741073744dff7381a1e82ac249d5513ae456686dd29870c08d92ecb",
+        "sha256:24e8a63e3a3e004b943893868ff08c7833068aafc8f666dc75cf2b8ce18281c2",
         "databases fold in by name, whatever order they are given in"
     );
 }
@@ -689,4 +710,24 @@ fn platform_owner_and_lifecycle_names_match_the_schema() {
     let platform = &defs["Platform"]["properties"];
     assert_eq!(platform["name"]["enum"], names(&PlatformName::ALL));
     assert_eq!(platform["form"]["enum"], names(&Form::ALL));
+}
+
+#[test]
+fn a_fault_that_the_schema_refuses_is_a_problem() {
+    let problem = |answer: Value| {
+        let mut fault = json!({"kind": "answer", "match": {"url": "*"}});
+        let fields = answer.as_object().unwrap().clone();
+        fault.as_object_mut().unwrap().extend(fields);
+        serde_json::from_value::<spul_protocol::world::Fault>(fault)
+            .unwrap()
+            .problem()
+    };
+    assert_eq!(problem(json!({"status": 503, "json": null})), None);
+    for wrong in [
+        json!({"status": 199}),
+        json!({"status": 600}),
+        json!({"status": 500, "body": "", "json": null}),
+    ] {
+        assert!(problem(wrong.clone()).is_some(), "{wrong}");
+    }
 }

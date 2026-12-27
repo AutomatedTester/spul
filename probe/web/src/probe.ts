@@ -10,6 +10,14 @@ export interface ProbeGlobal {
   version?: number;
   /** Not part of the contract: how the clock and idle probes meet. */
   clock?: ClockLink;
+  /**
+   * Not part of the contract: how a page asks a frame of its own origin to
+   * report how it stands. The frame calls `answered` when it has.
+   */
+  ask?: (answered: () => void) => void;
+  /** Not part of the contract: the window's own, before the idle probe
+   * tracked the page's. The probes' tasks are not the page's work. */
+  MessageChannel?: typeof MessageChannel;
 }
 
 /** The window's own timers, before the clock probe replaced them. */
@@ -22,15 +30,24 @@ export interface NativeTimers {
  * How the clock probe and the idle probe reach each other, whichever is
  * installed first: the daemon replaces the clock's preload script each
  * time the clock moves, so on a later page it runs after the idle probe's.
- * The clock fills in `virtual`, `reasons` and `native`; the idle probe
- * fills in `changed` and `mark`.
+ * The clock fills in `virtual`, `reasons`, `soonDue`, `carry` and `native`; the
+ * idle probe fills in `changed` and `mark`.
  */
 export interface ClockLink {
   /** Whether a virtual clock runs in this document. */
   virtual: boolean;
   /** The clock's busy reasons: `timer` while a timer due now waits or runs. */
   reasons(): string[];
-  /** Tells the idle probe the clock's reasons may have changed. */
+  /** When the document's next soon timer falls due, if one waits. */
+  soonDue(): number | undefined;
+  /**
+   * For a request sent now. Call what it returns in the task that brings the
+   * answer, before the page hears of it: the timers set there are then in the
+   * chain of the timer that sent the request, if one did. Do not call it
+   * when the page cancels the request: that is no task of its own.
+   */
+  carry(): () => void;
+  /** Tells the idle probe the clock's reasons, or that, may have changed. */
   changed(): void;
   /** Reports a busy with this single reason at once. */
   mark(reason: string): void;
@@ -72,7 +89,8 @@ interface TaskWindow {
  * back-forward cache, so they are posted again when the page is shown.
  */
 export function taskQueue(win: TaskWindow): (cb: () => void) => void {
-  const Channel = win.MessageChannel ?? globalThis.MessageChannel;
+  const { __spulProbe: probe } = win as { __spulProbe?: ProbeGlobal };
+  const Channel = probe?.MessageChannel ?? win.MessageChannel ?? globalThis.MessageChannel;
   const channel = new Channel();
   const queue: Array<() => void> = [];
   channel.port1.onmessage = () => queue.shift()?.();
@@ -96,6 +114,8 @@ export function clockLink(win: object): ClockLink {
   return (probeGlobal(win).clock ??= {
     virtual: false,
     reasons: () => [],
+    soonDue: () => undefined,
+    carry: () => () => {},
     changed: () => {},
     mark: () => {},
     settled: () => {},

@@ -415,6 +415,42 @@ button "E" [focusable] {press}
 "##,
     },
     Fixture {
+        name: "a transparent checkbox or radio over the one a page draws is seen",
+        html: r##"<style>
+          label { position: relative; padding-left: 24px }
+          input { position: absolute; left: 0; width: 20px; height: 20px; margin: 0; opacity: 0 }
+          i { position: absolute; left: 0; width: 16px; height: 16px; border: 2px solid; border-radius: 50% }
+          .pseudo::before { content: ""; position: absolute; left: 0; width: 16px; height: 16px; border: 1px solid }
+        </style>
+        <label><i></i><input type="radio" name="card">Visa</label>
+        <label><i></i><input type="checkbox" checked>Gift</label>
+        <label><i></i><input type="checkbox" style="pointer-events: none">Wrap</label>
+        <div style="opacity: 0"><input type="checkbox" aria-label="Faded"></div>
+        <label style="overflow: hidden"><input type="checkbox" aria-label="Gone" style="left: -99px"></label>
+        <div style="position: relative; height: 20px"><input type="checkbox" aria-label="Covered"><b style="position: absolute; inset: 0; background: red"></b></div>
+        <label class="pseudo"><input type="checkbox">Bow</label>
+        <div style="position: relative; height: 20px"><i></i><input type="checkbox" aria-label="Under" style="pointer-events: none"><b style="position: absolute; inset: 0; background: red"></b></div>
+        <div style="position: relative; height: 40px; background: gold"><input type="checkbox" aria-label="Shown on hover"><b>Row</b></div>
+        <input aria-label="Trap">"##,
+        tree: r##"
+radio "Visa" [focusable] {press}
+text "Visa"
+checkbox "Gift" [focusable checked] {press}
+text "Gift"
+checkbox "Wrap" [focusable] {press}
+text "Wrap"
+checkbox "Faded" [hidden focusable] {press}
+checkbox "Gone" [hidden focusable] {press}
+checkbox "Covered" [hidden focusable] {press}
+checkbox "Bow" [focusable] {press}
+text "Bow"
+checkbox "Under" [hidden focusable] {press}
+checkbox "Shown on hover" [hidden focusable] {press}
+text "Row"
+textbox "Trap" = "" [hidden focusable] {type}
+"##,
+    },
+    Fixture {
         name: "transparent and zero-size elements are hidden",
         html: r##"<button style="opacity:0">Ghost</button>
        <div style="opacity:0"><button>Deep ghost</button></div>
@@ -423,6 +459,92 @@ button "E" [focusable] {press}
 button "Ghost" [hidden focusable] {press}
 button "Deep ghost" [hidden focusable] {press}
 button "Tiny" [hidden focusable] {press}
+"##,
+    },
+    Fixture {
+        name: "a button of which only an edge shows is seen",
+        html: r##"<style>
+          button { width: 156px; height: 46px; border: 0; background: navy }
+          .low { position: fixed; bottom: -34px; left: 10px }
+          .list { position: absolute; top: 0; left: 0; width: 200px; height: 60px; overflow: hidden }
+          .list button { display: block; margin-top: 52px }
+          .bar { position: fixed; bottom: 0; left: 200px; width: 200px; height: 40px; background: gold }
+          .behind { position: fixed; bottom: -20px; left: 210px }
+          .slides { position: absolute; top: 100px; left: 0; width: 156.4px; overflow: hidden; display: flex }
+          .slides button { flex: none }
+        </style>
+        <button class="low">Below the window</button>
+        <div class="list"><button>Below the list</button></div>
+        <button class="behind">Behind the bar</button><div class="bar"></div>
+        <div class="slides"><button>First slide</button><button>Next slide</button></div>"##,
+        tree: r##"
+button "Below the window" [focusable] {press}
+button "Below the list" [focusable] {press}
+button "Behind the bar" [hidden focusable] {press}
+button "First slide" [focusable] {press}
+button "Next slide" [hidden focusable] {press}
+"##,
+    },
+    Fixture {
+        name: "text under a link stretched over its card is seen",
+        html: r##"<style>
+          article { position: relative; width: 200px }
+          a::after { content: ""; position: absolute; inset: 0 }
+        </style>
+        <article><h2><a href="/tee">Tee</a></h2><p>12.50</p></article>"##,
+        tree: r##"
+article ""
+  heading "Tee"
+    link "Tee" [focusable] {press}
+  paragraph ""
+    text "12.50"
+"##,
+    },
+    Fixture {
+        name: "only what paints something hides what it covers",
+        html: r##"<style>
+          div { position: relative; width: 200px; height: 20px }
+          div > i { position: absolute; inset: 0 }
+          div > .link { inset: auto 0 0 150px; background: red }
+          .link::after { content: ""; position: absolute; inset: 0 0 0 -150px }
+          .badge::before { content: ""; position: absolute; inset: 0; background: gold }
+        </style>
+        <div><b>clear</b><i></i></div>
+        <div><b>faded</b><i style="background: red; opacity: 0"></i></div>
+        <div><b>dimmed</b><i style="background: rgb(0 0 0 / 50%)"></i></div>
+        <div><b>badged</b><i class="badge"></i></div>
+        <div><b>pictured</b><i style="background-image: linear-gradient(red, blue)"></i></div>
+        <div><b>both</b><i style="background: red"></i><i></i></div>
+        <div><b>shaded</b><i style="box-shadow: inset 0 0 0 50px red"></i></div>
+        <div><b>framed</b><i style="border: 10px solid red"></i></div>
+        <div><b>measured</b><progress aria-hidden="true" style="position: absolute; inset: 0; width: 100%"></progress></div>
+        <div><b>linked</b><i class="link"></i></div>"##,
+        tree: r##"
+text "clear"
+text "faded"
+text "dimmed" [hidden]
+text "badged" [hidden]
+text "pictured" [hidden]
+text "both" [hidden]
+text "shaded" [hidden]
+text "framed" [hidden]
+text "measured" [hidden]
+text "linked"
+"##,
+    },
+    Fixture {
+        name: "what is slotted and what is in the shadow root cover each other",
+        html: r##"<style>x-card { display: block; position: relative; width: 200px; height: 20px }</style>
+        <x-card id="over"><i style="position: absolute; inset: 0; z-index: 1; background: red"></i></x-card>
+        <x-card id="under"><b style="position: absolute; z-index: 1">slotted</b></x-card>
+        <script>
+          const layer = (z, bg) => `<i style="position: absolute; inset: 0; z-index: ${z}; background: ${bg}"></i>`;
+          over.attachShadow({ mode: "open" }).innerHTML = `<b>shadow</b><slot></slot>${layer(2, "none")}`;
+          under.attachShadow({ mode: "open" }).innerHTML = `${layer(0, "white")}<slot></slot>${layer(2, "none")}`;
+        </script>"##,
+        tree: r##"
+text "shadow" [hidden]
+text "slotted"
 "##,
     },
     Fixture {

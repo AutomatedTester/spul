@@ -55,7 +55,7 @@ whether it carries a probe and the workers that run beside it.
 | `port` | required | The port it listens on; Spul also sets `PORT`. |
 | `ready` | none | A path Spul polls with `GET` until it answers 2xx; without it, the service is ready once its port accepts connections. |
 | `env` | none | Extra environment variables. |
-| `database` | none | A key of `[databases]`; Spul sets `DATABASE_URL`. |
+| `database` | none | A key of `[databases]`, or a list of them; Spul sets the variable of each, `DATABASE_URL` or `REDIS_URL` unless it says otherwise. |
 | `probe` | `true` for `node`, `python` and `ruby`, `false` for `other` | Whether Spul loads its service probe. |
 | `periodic` | none | Work on a schedule, which settling never waits for. |
 
@@ -110,7 +110,8 @@ follows a job from the process that queues it to the one that runs it is in
 
 ### Databases
 
-A database (`Database`) is a Postgres database, built in one of two ways.
+A database (`Database`) is a Postgres or a Redis one
+([below](#redis)). A Postgres database is built in one of two ways.
 `migrations` is a directory whose files Spul applies in name order. `migrate`
 (`Migrate`) is the project's own command, for a framework that keeps its
 migrations in a form only it can read:
@@ -127,7 +128,7 @@ inputs = ["examples/shop-rails/db"]
 ```
 
 The command runs without a shell in `dir`, with `env` and with
-`DATABASE_URL` naming an empty database. It runs before any service starts,
+`DATABASE_URL`, or the database's `variable`, naming an empty database. It runs before any service starts,
 with no probe and on real time. If it exits with anything but 0, the session
 fails to start with a tool error that shows the end of its output. `inputs`
 names the files and directories that decide what it writes; Spul cannot see
@@ -160,15 +161,104 @@ server, or writes the time. A row that a migration or a command inserts may
 still take its time or random id from the real clock, and then has the same
 value in every session given that copy.
 
+#### The database's clock
+
+An app also reads the time in SQL: a column that defaults to `now()`, or a
+job queue that takes the jobs due by `now()`. In a session whose clock is
+virtual, `now()`, `transaction_timestamp()`, `statement_timestamp()` and
+`clock_timestamp()` give the session's time in every database Spul made,
+with no change to the app or its libraries:
+
+- On its own server, Spul replaces those four functions in the templates that
+  databases are made from, `template0` too. This needs Postgres 13 or later.
+  The new ones have the same names, in `pg_catalog`, and read a table there
+  with one row, `pg_catalog.spul_clock`, which every role may read, and which
+  is unlogged, so that a publication of all tables does not stop Spul setting
+  the time. While it is empty they give the real time, by calling Postgres's
+  own functions, which keep other names. A migration, a dump (the table's
+  grant is recorded as one Postgres came with) and a framework that lists an
+  app's tables see nothing new.
+- The table is empty while databases are built, and in a session with no
+  virtual clock.
+- The time is set before a session's services start, after a reset, and at
+  each stop of the clock on its way to a new time, before any timer due then
+  fires. A timer never finds the database behind it.
+- The default of a column or of a domain that is `CURRENT_TIMESTAMP` or
+  another of SQL's keywords for the time, which are no functions, is rewritten
+  to a function's call once the databases are built.
+
+These still read the real clock: the keywords in a query, in a function's
+body, in the default of a function's parameter, or in the default of a table
+made after the services started; the constants `'now'` and `'today'`; and
+`age()` of one time. Postgres itself always runs on real time, so its
+timeouts, locks and vacuum work as ever. A database that Spul did not make is
+left alone.
+
+The time a queue reads is only half of what it needs. A worker that looks for
+jobs over and over goes on doing so on real time, and the probe says which
+job is queued and which runs ([`probe.md`](probe.md)).
+
+#### Redis
+
+A Redis database holds a queue, a cache or the like, and starts empty:
+
+```toml
+[services.shop]
+start = ["node", "dist/server.js"]
+runtime = "node"
+port = 3000
+database = ["shop", "jobs", "cache"]
+
+[databases.jobs]
+engine = "redis"
+
+[databases.cache]
+engine = "redis"
+variable = "CACHE_URL"
+```
+
+- It has no `migrations`, `migrate`, `also` or `seed`.
+- A service gets its URL as `REDIS_URL`, or in `variable`, which a Postgres
+  database can have too, and which its `migrate` command then gets instead
+  of `DATABASE_URL`.
+- Each variable comes from one place. If two databases of a service, one of
+  their `also` tables, or the `env` of the service or of `migrate` set the
+  same one, that is a tool error that names both and says to give a database
+  another `variable`. A service that names no Redis database can set
+  `REDIS_URL` in its `env`. It never gets the `REDIS_URL` of the machine
+  Spul runs on, which may be a real server's.
+- Each Redis database of a session is a server of its own with no
+  persistence of its own. A reset empties it, functions and scripts too.
+- A snapshot holds each key's value (`DUMP`) and the time it had left, so a
+  restore can come at any time later and gives the key that time again. The
+  file is in the store that holds the snapshot's other data. Its inputs are
+  those of a database built from nothing ([`world.md`](world.md)). A restore
+  or a reset closes the services' connections, as for Postgres, and the URL
+  does not change.
+- What the probe records of it, and what it waits for, is in
+  [`probe.md`](probe.md), "Redis".
+- **Expiry keeps real time.** Redis ends a key's time to live by the
+  machine's clock, so `clock.advance` expires nothing. A queue library that
+  renews its lock on a job with a timer would lose it while the session's
+  clock stands still, so the probe renews it for a library it knows, as it
+  does for BullMQ. With another, a job that runs for longer in real time than
+  its lock can lose it.
+- Spul runs the `redis-server` on `PATH`, or the one that
+  `SPUL_REDIS_SERVER` names. If there is none, the session fails to start
+  with a tool error that says so. Redis has no build of its own for Windows;
+  a compatible server works there.
+
 ### What Spul sets in a service
 
 Spul starts each service in the slice with its `env` and these variables,
-which `env` cannot set (the schema rejects them there):
+which `env` cannot set. The schema rejects them there, except `REDIS_URL`
+and a name that a database's `variable` gives, which are a tool error when a
+database of the service sets them too:
 
 | Variable | Value |
 | --- | --- |
 | `PORT` | The service's `port`. |
-| `DATABASE_URL` | Its database's URL, when it names one, and beside it each variable of that database's `also`. |
+| `DATABASE_URL`, `REDIS_URL` | The URL of each database it names, in that database's `variable` where it has one, and each variable of its `also`. |
 | `SPUL_SERVICE_<NAME>_URL` | For each other service, the URL that reaches it through the world. `<NAME>` is the service's name upper-cased, with `-` read as `_`. |
 | `SPUL_PROBE_URL`, `SPUL_PROBE_TOKEN`, `SPUL_SERVICE` | For a service with a probe: where its probe connects, the token that admits it, and the service's name (`ServiceProbeEnv`, [`probe.md`](probe.md)). |
 | `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT` and `RUBYLIB` | For a service with a probe: the existing value with the probe added, so it loads before the application. |
@@ -393,7 +483,7 @@ The call answers once the whole slice has settled (`HttpSendResult`):
   or left out behind a handle when it is binary or too large;
 - `pending`: the slice settled before the service answered, because it
   waits on the virtual clock. The response is recorded on the network
-  stream when it comes, after `clock.advance`;
+  stream when it comes, once the clock has moved;
 - `failed`: the connection was refused or reset, which is the service's
   failure.
 

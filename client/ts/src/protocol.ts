@@ -86,7 +86,9 @@ export interface Bounds {
   height: number;
 }
 
-/** Find an element by meaning: a role and name, or a declared test handle. */
+/** Find an element by meaning: a role and name, or a declared test handle.
+ * When several elements match and exactly one of them is not hidden, it is
+ * that one; otherwise several matches are ambiguous. */
 export type Locator =
   | { role: string; name?: string; within?: Locator }
   | { handle: string; within?: Locator };
@@ -125,7 +127,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
@@ -181,8 +183,8 @@ export type ProbeBusyReason = (typeof BUSY_REASONS)[number];
 /** Sent by the in-page probe to the daemon on PROBE_CHANNEL. */
 export type ProbeMessage =
   | { type: "tree.diff"; diff: TreeDiff }
-  | { type: "idle"; version: number }
-  | { type: "busy"; reasons: string[] }
+  | { type: "idle"; version: number; soon_due_ms?: number }
+  | { type: "busy"; reasons: string[]; soon_due_ms?: number }
   | { type: "version"; version: number }
   | { type: "log"; level: "debug" | "info" | "warn" | "error"; text: string }
   /** A timer or time source the clock probe could not take over. */
@@ -195,8 +197,9 @@ export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
   | { type: "register"; work: string; periodic: boolean }
-  /** Marks an input the page may not have seen as one, such as a hover. */
-  | { type: "mark" }
+  /** Marks what the page may not have been told of: an input, such as a hover
+   * (the default), or a step in the tab's history. */
+  | { type: "mark"; reason?: "input" | "lifecycle" }
   /** Moves the page's virtual clock to to_ms (a Date.now value), running what falls due. */
   | { type: "clock.advance"; to_ms: number }
   | { type: "clock.now" }
@@ -230,6 +233,8 @@ export interface ProbeClockState {
 export interface ProbeClockConfig {
   now_ms: number;
   seed: number;
+  /** The world's clock.soon_ms. */
+  soon_ms?: number;
 }
 
 /** The reply each command type gets. */
@@ -320,8 +325,9 @@ export type ServiceBody =
   | { kind: "request"; phase: "received"; method: string; path: string; status?: never; duration_ms?: number }
   | { kind: "request"; phase: "answered"; method: string; path: string; status: number; duration_ms?: number }
   | { kind: "query"; database: string; statement: string; rows: number; result?: string; duration_ms?: number }
-  | { kind: "job"; phase: "queued" | "started" | "finished"; queue: string; job: string; id: string; error?: never }
-  | { kind: "job"; phase: "failed"; queue: string; job: string; id: string; error: string };
+  | { kind: "job"; phase: "queued"; queue: string; job: string; id: string; error?: never; due_ms?: number }
+  | { kind: "job"; phase: "started" | "finished" | "cancelled"; queue: string; job: string; id: string; error?: never; due_ms?: never }
+  | { kind: "job"; phase: "failed"; queue: string; job: string; id: string; error: string; due_ms?: never };
 
 /**
  * The variables Spul sets in a service that carries a probe: the daemon's
@@ -365,7 +371,7 @@ export type ServiceProbeCommand =
   | { type: "clock.advance"; id: number; to_ms: number }
   | { type: "clock.now"; id: number };
 
-export type FaultKind = "latency" | "drop" | "reorder" | "partition";
+export type FaultKind = "latency" | "drop" | "reorder" | "partition" | "answer";
 
 /** A declared fault, by its kind and its index in the test's faults list. */
 export interface FaultRef {
@@ -409,7 +415,7 @@ export interface NetworkBody {
 /** The body of an event on the clock stream. from and to are nanoseconds on the run clock. */
 export type ClockBody =
   | { kind: "start"; mode: "virtual" | "real"; wall: string; seed?: number }
-  | { kind: "advance"; from: number; to: number; reason: "duration" | "next_timer"; fired: number }
+  | { kind: "advance"; from: number; to: number; reason: "duration" | "next_timer" | "settle"; fired: number }
   | { kind: "escaped"; api: string; detail?: string };
 
 /** Spul's record, on the action stream, that a run's browser state was
@@ -491,7 +497,8 @@ export type DivergeResult = {
 );
 
 /** Which events a history assertion counts: those on stream matching every
- * field given. url and path take * as a wildcard. */
+ * field given. url and path take * as a wildcard. A network request counts
+ * once, at its first step, and each hop of a redirect is one of its own. */
 export interface EventMatcher {
   stream: Stream;
   locator?: Locator;
@@ -500,7 +507,7 @@ export interface EventMatcher {
   /** The event's origin process, such as service:pricing. */
   process?: string;
   kind?: "request" | "query" | "job";
-  phase?: "received" | "answered" | "queued" | "started" | "finished" | "failed";
+  phase?: "received" | "answered" | "queued" | "started" | "finished" | "failed" | "cancelled";
   path?: string;
   job?: string;
   database?: string;

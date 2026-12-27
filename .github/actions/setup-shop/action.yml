@@ -1,0 +1,61 @@
+# What the runner has to give a shop, beyond what Spul installs for it: its
+# language, its package manager and a running Postgres for its own tests. What
+# a shop needs is read from its files, so a new one adds nothing here unless it
+# is in a language no other is.
+name: Set up what a shop needs
+description: Installs a shop's language and package manager, and starts Postgres
+
+inputs:
+  shop:
+    description: The shop's directory, such as examples/shop-rails
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: needs
+      shell: bash
+      env:
+        SHOP: ${{ inputs.shop }}
+      run: |
+        has() { if [ -e "$SHOP/$1" ]; then echo "$2=true" >> "$GITHUB_OUTPUT"; fi; }
+        has .ruby-version ruby
+        has uv.lock uv
+        has pnpm-lock.yaml corepack
+        has yarn.lock corepack
+    # It takes the version from .ruby-version. Spul installs the gems.
+    - if: steps.needs.outputs.ruby
+      uses: ruby/setup-ruby@v1
+      with:
+        working-directory: ${{ inputs.shop }}
+    - if: steps.needs.outputs.uv
+      shell: bash
+      run: pipx install uv
+    # pnpm or Yarn, in the version that package.json names.
+    - if: steps.needs.outputs.corepack
+      shell: bash
+      run: |
+        corepack enable
+        echo "COREPACK_ENABLE_DOWNLOAD_PROMPT=0" >> "$GITHUB_ENV"
+    # The shop's own tests use a Postgres that is already there, as they do in
+    # a team's CI. The databases of the shared suite are ones Spul starts.
+    - name: Start the runner's Postgres
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then
+          powershell -Command 'Get-Service postgresql* | Set-Service -StartupType Manual -PassThru | Start-Service'
+        else
+          sudo systemctl start postgresql
+          sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'root'"
+        fi
+        # The password is the one the Windows runner's Postgres comes with.
+        {
+          echo "PGHOST=localhost"
+          echo "PGUSER=postgres"
+          echo "PGPASSWORD=root"
+        } >> "$GITHUB_ENV"
+    - name: Postgres answers
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then PATH="$(cygpath "$PGBIN"):$PATH"; fi
+        psql -c 'SELECT version()'

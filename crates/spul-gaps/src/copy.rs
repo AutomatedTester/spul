@@ -584,9 +584,12 @@ fn overwrite(at: &Path, text: &str) -> std::io::Result<()> {
 
 /// Whether other code can be what the file at `path` needs.
 fn is_code(path: &Path) -> bool {
-    path.extension()
-        .and_then(OsStr::to_str)
-        .is_some_and(|e| ["js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "py"].contains(&e))
+    path.extension().and_then(OsStr::to_str).is_some_and(|e| {
+        [
+            "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "vue", "svelte", "py",
+        ]
+        .contains(&e)
+    })
 }
 
 /// Whether `dir` is where cargo builds: it marks it as a cache.

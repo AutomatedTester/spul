@@ -162,7 +162,7 @@
       "additionalProperties": false
     },
     "Locator": {
-      "description": "Find an element by meaning: a role, a name and optionally the element it sits inside. A test handle is the escape hatch for elements with no perceivable identity.",
+      "description": "Find an element by meaning: a role, a name and optionally the element it sits inside. A test handle is the escape hatch for elements with no perceivable identity. When several elements match and exactly one of them is not hidden, it is that one; otherwise several matches are ambiguous.",
       "type": "object",
       "properties": {
         "role": { "type": "string", "minLength": 1 },
@@ -269,7 +269,14 @@
         {
           "type": "object",
           "required": ["type", "version"],
-          "properties": { "type": { "const": "idle" }, "version": { "type": "integer", "minimum": 0 } },
+          "properties": {
+            "type": { "const": "idle" },
+            "version": { "type": "integer", "minimum": 0 },
+            "soon_due_ms": {
+              "description": "When the page's next soon timer falls due, as a Date.now value; see Due soon in spec/probe.md. Absent when there is none.",
+              "type": "number"
+            }
+          },
           "additionalProperties": false
         },
         {
@@ -277,7 +284,8 @@
           "required": ["type", "reasons"],
           "properties": {
             "type": { "const": "busy" },
-            "reasons": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+            "reasons": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "soon_due_ms": { "description": "As on idle. The message is sent again when this changes.", "type": "number" }
           },
           "additionalProperties": false
         },
@@ -330,7 +338,7 @@
       "const": "__spulProbe"
     },
     "ProbeBusyReason": {
-      "description": "Busy reasons with a fixed meaning. Any other string is a free-text reason. load: a fresh probe's page has not fired its load event; a fresh probe reports it at once. input: the probe has seen an input the page has not finished handling. timer: a timer is due at or before the clock's position and has not finished running. clock: the daemon has just called clock.advance in the top-level document; each such call that does not fail produces exactly one busy whose only reason is clock, and frames never send it. lifecycle: the daemon has just sent app.lifecycle; each such event produces exactly one busy whose only reason is lifecycle, and the daemon settles on the idle after it. hydration: markup the server sent is not live yet, because the framework that will take it over has not. See spec/probe.md.",
+      "description": "Busy reasons with a fixed meaning. Any other string is a free-text reason. load: a fresh probe's page has not fired its load event; a fresh probe reports it at once. input: the probe has seen an input the page has not finished handling. timer: a timer is due at or before the clock's position and has not finished running. clock: the daemon has just called clock.advance in the top-level document; each such call that does not fail produces exactly one busy whose only reason is clock, and frames never send it. lifecycle: the daemon has just sent app.lifecycle; each such event produces exactly one busy whose only reason is lifecycle, and the daemon settles on the idle after it, or on the page that is shown in place of the marked one. hydration: markup the server sent is not live yet, because the framework that will take it over has not. See spec/probe.md.",
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
@@ -350,10 +358,10 @@
           "additionalProperties": false
         },
         {
-          "description": "Marks an input the page may not have seen as one, such as a hover: the probe reports busy with the single reason \"input\" at once, then idle or busy as usual. Replies null.",
+          "description": "Marks what the page may not have been told of: an input it may not have seen as one, such as a hover (reason input, the default), or a step in the tab's history (reason lifecycle). The probe reports busy with that single reason at once, then idle or busy as usual. Replies null.",
           "type": "object",
           "required": ["type"],
-          "properties": { "type": { "const": "mark" } },
+          "properties": { "type": { "const": "mark" }, "reason": { "enum": ["input", "lifecycle"] } },
           "additionalProperties": false
         },
         {
@@ -433,7 +441,7 @@
       "description": "What the clock probe starts from in a new document: the virtual clock's position (a Date.now value) and the random seed. The daemon writes it into the clock probe's preload function and replaces that preload script whenever the clock moves. See spec/probe.md.",
       "type": "object",
       "required": ["now_ms", "seed"],
-      "properties": { "now_ms": { "type": "number" }, "seed": { "type": "integer", "minimum": 0, "maximum": 4294967295 } },
+      "properties": { "now_ms": { "type": "number" }, "seed": { "type": "integer", "minimum": 0, "maximum": 4294967295 }, "soon_ms": { "description": "The world's clock.soon_ms. Without it the probe reports no soon timers.", "type": "integer", "minimum": 0, "maximum": 1000 } },
       "additionalProperties": false
     },
     "ServiceProbeEnv": {
@@ -637,11 +645,11 @@
       "additionalProperties": false
     },
     "Lifecycle": {
-      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
-      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over"]
+      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. back and forward: the person goes one step back or forward in the app's history, with the browser's own button or the platform's, not one the app shows; on web, with no step to go to, it fails as the app's failure (not_actionable). An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
+      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"]
     },
     "AppLifecycleParams": {
-      "description": "Sends the session's app a lifecycle event, then answers once the app has settled after the event's lifecycle busy mark, as act.perform does after an input's. url is required for open_link and payload for push, and neither is allowed otherwise. Spul records it on the action stream (timeline LifecycleBody).",
+      "description": "Sends the session's app a lifecycle event, then answers once the app has settled after the event's lifecycle busy mark, as act.perform does after an input's, or, when the event shows another page in place of the marked one, once that page has. url is required for open_link and payload for push, and neither is allowed otherwise. Spul records it on the action stream (timeline LifecycleBody).",
       "type": "object",
       "required": ["session", "event"],
       "properties": {
@@ -682,7 +690,7 @@
       "additionalProperties": false
     },
     "HttpSendResult": {
-      "description": "How the request ended, once the slice has settled. answered: the service responded; status and headers are its response's, and the body is in body when its content type is JSON (application/json or any +json) and parses, in text when it is other UTF-8 text, and left out with a handle when it is binary. A body cut to fit max_bytes keeps its first part in text (JSON is then given as text) and lists a handle for the rest. A header that came more than once is joined with \", \", except set-cookie, joined with a newline. pending: the slice settled with no response yet, because the service waits on the virtual clock; the response is recorded on the network stream when it comes, after clock.advance. failed: the connection was refused or reset (failure says which); that is the service's failure, not Spul's. seq is the request's record on the action stream (timeline HttpSentBody).",
+      "description": "How the request ended, once the slice has settled. answered: the service responded; status and headers are its response's, and the body is in body when its content type is JSON (application/json or any +json) and parses, in text when it is other UTF-8 text, and left out with a handle when it is binary. A body cut to fit max_bytes keeps its first part in text (JSON is then given as text) and lists a handle for the rest. A header that came more than once is joined with \", \", except set-cookie, joined with a newline. pending: the slice settled with no response yet, because the service waits on the virtual clock; the response is recorded on the network stream when it comes, once the clock has moved. failed: the connection was refused or reset (failure says which); that is the service's failure, not Spul's. seq is the request's record on the action stream (timeline HttpSentBody).",
       "type": "object",
       "required": ["outcome", "seq", "bytes", "handles"],
       "properties": {
@@ -851,7 +859,7 @@
       "additionalProperties": false
     },
     "EventMatcher": {
-      "description": "Which events a history assertion counts: those on stream that match every field given. locator matches an action's element; method and url a network request, matched exactly; method and path a service request, where * in path matches any run of characters. process matches the event's origin (timeline Process), such as service:pricing. kind and phase match a service event's ServiceBody, job a job's kind and database a query's database. The span stream cannot be matched (spans are sampled detail): it fails with invalid_params. A daemon that cannot yet match a field it was given fails with not_implemented rather than ignore it.",
+      "description": "Which events a history assertion counts: those on stream that match every field given. locator matches an action's element; method and url a network request, matched exactly. A network request counts once, however many steps the stream has of it (request, response, error), at the first of them; each hop of a redirect is a request of its own. method and path a service request, where * in path matches any run of characters. process matches the event's origin (timeline Process), such as service:pricing. kind and phase match a service event's ServiceBody, job a job's kind and database a query's database. The span stream cannot be matched (spans are sampled detail): it fails with invalid_params. A daemon that cannot yet match a field it was given fails with not_implemented rather than ignore it.",
       "type": "object",
       "required": ["stream"],
       "properties": {
@@ -861,7 +869,7 @@
         "url": { "type": "string" },
         "process": { "$ref": "timeline.schema.json#/$defs/Process" },
         "kind": { "enum": ["request", "query", "job"] },
-        "phase": { "enum": ["received", "answered", "queued", "started", "finished", "failed"] },
+        "phase": { "enum": ["received", "answered", "queued", "started", "finished", "failed", "cancelled"] },
         "path": { "type": "string", "pattern": "^/" },
         "job": { "type": "string", "minLength": 1 },
         "database": { "type": "string", "minLength": 1 }
@@ -1034,7 +1042,7 @@
       "additionalProperties": false
     },
     "DatabaseSnapshot": {
-      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called.",
+      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a Redis database, template names the file with its keys that restore puts back instead.",
       "type": "object",
       "required": ["name", "inputs", "template"],
       "properties": {
