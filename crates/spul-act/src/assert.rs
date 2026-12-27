@@ -392,7 +392,7 @@ mod tests {
 
     fn actor<'a>(p: &'a FakePage, t: &'a FakeTimeline) -> Actor<'a> {
         Actor {
-            browser: p,
+            app: p,
             tree: p,
             timeline: t,
             resolve: fake::resolve,

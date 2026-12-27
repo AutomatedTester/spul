@@ -1,0 +1,36 @@
+{% load static %}<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}{% endblock %} · Kettle Street Coffee</title>
+    <link rel="icon" href="{% static 'img/icon.svg' %}" type="image/svg+xml">
+    <link rel="stylesheet" href="{% static 'css/shop.css' %}">
+    {# The page's security policy allows no inline styles and no eval. #}
+    <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false}'>
+    <script src="{% static 'js/htmx-2.0.11.min.js' %}" defer></script>
+    <script src="{% static 'js/shop.js' %}" defer></script>
+  </head>
+  <body>
+    <header class="sign">
+      <div class="sign-inner">
+        <a class="name" href="{% url 'catalogue:catalogue' %}" aria-label="Kettle Street Coffee, home">Kettle Street <span>Coffee</span></a>
+        <nav aria-label="Shop">
+          {% url 'catalogue:catalogue' as catalogue %}{% url 'basket:basket' as basket_page %}{% url 'orders:orders' as orders_page %}
+          <a href="{{ catalogue }}"{% if request.path == catalogue %} aria-current="page"{% endif %}>Catalogue</a>
+          <a href="{{ basket_page }}"{% if request.path == basket_page %} aria-current="page"{% endif %}>Basket{% include "basket/count.html" %}</a>
+          <a href="{{ orders_page }}"{% if request.path == orders_page %} aria-current="page"{% endif %}>Orders</a>
+        </nav>
+      </div>
+    </header>
+    <main>
+      {% if messages %}
+        <div role="status" class="notice good">
+          {% for message in messages %}<p>{{ message }}</p>{% endfor %}
+        </div>
+      {% endif %}
+      <div id="problem" role="alert" class="notice bad" hidden></div>
+      {% block content %}{% endblock %}
+    </main>
+  </body>
+</html>

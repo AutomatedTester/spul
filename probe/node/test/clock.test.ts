@@ -5,7 +5,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { inBackground, natives, seededFloat, VirtualClock, virtualDate, type VirtualTimer } from "../src/clock.ts";
+import nodeCrypto from "node:crypto";
+import { inBackground, installRandomBytes, natives, seededFloat, seededRandom, VirtualClock, virtualDate, type VirtualTimer } from "../src/clock.ts";
 
 const START = 946684800000;
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -239,6 +240,64 @@ test("random numbers are the page's for the same seed", () => {
   assert.deepEqual([b(), b(), b()], xs);
   for (const x of xs) assert.ok(x >= 0 && x < 1);
   assert.notEqual(seededFloat(1235)(), xs[0]);
+});
+
+/** A copy of `node:crypto` whose random bytes follow the seed. */
+function seededCrypto(seed: number): typeof nodeCrypto {
+  const copy = { ...nodeCrypto };
+  installRandomBytes(seededRandom(seed), copy as unknown as Record<string, unknown>);
+  return copy;
+}
+
+test("node:crypto's random bytes and integers follow the seed, however they are asked for", async () => {
+  const draw = async (seed: number) => {
+    const crypto = seededCrypto(seed);
+    const later = <T>(ask: (cb: (e: Error | null, value: T) => void) => void) =>
+      new Promise<T>((resolve, reject) => ask((e, value) => (e ? reject(e) : resolve(value))));
+    return [
+      crypto.randomBytes(21).toString("hex"),
+      (await later<Buffer>((cb) => crypto.randomBytes(5, cb))).toString("hex"),
+      crypto.randomFillSync(Buffer.alloc(8)).toString("hex"),
+      (await later<Buffer>((cb) => crypto.randomFill(Buffer.alloc(8), cb))).toString("hex"),
+      crypto.randomInt(1_000_000),
+      await later<number>((cb) => crypto.randomInt(5, 1_000_000, cb)),
+    ];
+  };
+  const drawn = await draw(7);
+  assert.deepEqual(await draw(7), drawn);
+  assert.equal(new Set(drawn).size, drawn.length);
+  const others = await draw(8);
+  for (const [i, value] of drawn.entries()) assert.notEqual(others[i], value);
+});
+
+test("a part of a buffer is filled with random bytes and the rest left alone", async () => {
+  const { randomFill, randomFillSync } = seededCrypto(1);
+  const words = randomFillSync(new Uint16Array(6), 2, 3);
+  assert.deepEqual([...words].map((w) => w !== 0), [false, false, true, true, true, false]);
+  const view = new DataView(new ArrayBuffer(12), 4, 8);
+  await new Promise<void>((resolve) => randomFill(view, 4, 4, () => resolve()));
+  const bytes = new Uint8Array(view.buffer);
+  assert.ok(bytes.subarray(0, 8).every((b) => b === 0));
+  assert.ok(bytes.subarray(8).some((b) => b !== 0));
+  // Node.js finds the callback in any of its places.
+  const { randomFill: again } = seededCrypto(1);
+  const fill = (ask: typeof randomFill) =>
+    new Promise<string>((resolve) => ask(Buffer.alloc(8), ((_: unknown, b: Buffer) => resolve(b.toString("hex"))) as never, undefined as never));
+  assert.equal(await fill(again), seededCrypto(1).randomBytes(8).toString("hex"));
+  // Nothing to fill is answered at once.
+  const nothing = Buffer.alloc(0);
+  assert.equal(await new Promise((resolve) => randomFill(nothing, (_, filled) => resolve(filled))), nothing);
+});
+
+test("random integers stay in their range, and Node.js's own checks still apply", () => {
+  const { randomBytes, randomFillSync, randomInt } = seededCrypto(3);
+  const drawn = Array.from({ length: 200 }, () => randomInt(-2, 2));
+  assert.deepEqual([...new Set(drawn)].sort((a, b) => a - b), [-2, -1, 0, 1]);
+  assert.throws(() => randomInt(3, 3), { code: "ERR_OUT_OF_RANGE" });
+  assert.throws(() => randomBytes(-1), { code: "ERR_OUT_OF_RANGE" });
+  assert.throws(() => randomBytes(1, "no" as never), { code: "ERR_INVALID_ARG_TYPE" });
+  assert.throws(() => randomFillSync(Buffer.alloc(2), 3), { code: "ERR_OUT_OF_RANGE" });
+  assert.equal(randomBytes(0).length, 0);
 });
 
 test("a quiet timer runs as the clock passes it, and nothing else tells of it", async () => {
