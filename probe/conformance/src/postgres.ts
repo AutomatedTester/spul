@@ -50,7 +50,7 @@ function run(program: string, args: string[], stdio: "pipe" | "ignore" = "pipe")
 }
 
 /** Deletes a server's directory. Windows deletes no file that a process of the server's still has open as it ends. */
-function remove(dir: string): void {
+export function remove(dir: string): void {
   rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 20 });
 }
 
