@@ -45,6 +45,7 @@ const PLAIN: &[&str] = &[
     "vite",
     "vite-plugin-checker",
     "vite-plugin-svgr",
+    "vite-plugin-vue-devtools",
     "vite-tsconfig-paths",
     "vitest",
 ];
