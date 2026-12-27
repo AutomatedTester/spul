@@ -368,3 +368,14 @@ class TestClock:
         assert states[1] == {"now_ms": start, "fired": 0, "pending": 1, "next_due_ms": start + 1000}
         assert states[2] == {"now_ms": start + 1000, "fired": 0, "pending": 0, "next_due_ms": None}
 
+
+
+def test_every_hook_on_one_module_runs():
+    out = run(
+        """
+        _http.after_import("csv", lambda module: print("one"))
+        _http.after_import("csv", lambda module: print("two"))
+        import csv
+        """
+    )
+    assert out.split("\n") == ["one", "two"]
