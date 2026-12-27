@@ -52,13 +52,14 @@ use spul_daemon::engine::{Engine, EngineResult, KeptRun, PromoteTarget, Session,
 use spul_protocol::protocol::{GraphGapsParams, GraphGapsResult};
 use spul_protocol::{
     protocol::{
-        ActPerformParams, ActPerformResult, AppOpenParams, AppOpenResult, AssertHistoryParams,
-        AssertResult, AssertStateParams, BuildRunParams, Capability, ClockAdvanceParams,
-        ClockAdvanceResult, ClockState, ComponentMountParams, ComponentMountResult,
-        ContractCheckParams, ContractCheckResult, DivergeParams, DivergeResult, Error, ErrorKind,
-        HttpSendParams, HttpSendResult, ItemOutcome, Method, NextCall, Node, Outcome, ProbeAccess,
-        RunItem, SessionClient, SessionPromoteParams, SessionSnapshot, SnapshotInfo, SnapshotKey,
-        SnapshotRestoreParams, SnapshotSaveParams, TestRunParams, TimelineQueryParams,
+        ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
+        AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, BuildRunParams,
+        Capability, ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
+        ComponentMountResult, ContractCheckParams, ContractCheckResult, DivergeParams,
+        DivergeResult, Error, ErrorKind, HttpSendParams, HttpSendResult, ItemOutcome, Method,
+        NextCall, Node, Outcome, ProbeAccess, RunItem, SessionClient, SessionPromoteParams,
+        SessionSnapshot, SnapshotInfo, SnapshotKey, SnapshotRestoreParams, SnapshotSaveParams,
+        TestRunParams, TimelineQueryParams,
     },
     timeline::{Event, Run, RunOutcome, Stream},
     tool::{ToolError, ToolResult},
@@ -607,6 +608,14 @@ impl Engine for Wired {
         params: AppOpenParams,
     ) -> EngineResult<AppOpenResult> {
         self.browsers.open(session, params).await
+    }
+
+    async fn app_lifecycle(
+        &self,
+        session: &Session,
+        params: AppLifecycleParams,
+    ) -> EngineResult<AppLifecycleResult> {
+        self.browsers.lifecycle(session, params).await
     }
 
     async fn act(

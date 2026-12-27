@@ -606,6 +606,60 @@ fn an_install_that_fails_is_a_tool_error_not_the_code_s() {
     assert!(why.contains("the lockfile is out of date"), "{why}");
 }
 
+/// Why a build whose tools say `out` and `err` failed.
+fn reason(out: &str, err: &str) -> String {
+    let t = repo(&[
+        (
+            "package.json",
+            r#"{"name":"app","scripts":{"build":"node build.js"}}"#,
+        ),
+        (
+            "build.js",
+            &format!(
+                "process.stdout.write({out:?}); process.stderr.write({err:?}); process.exit(1);"
+            ),
+        ),
+    ]);
+    let managers = managers();
+    build(t.path(), managers.path()).reason.unwrap()
+}
+
+#[test]
+fn a_failed_build_says_what_its_tools_said_was_wrong() {
+    let coloured = "\u{1b}[96msrc/main.ts\u{1b}[0m:11 - \u{1b}[91merror\u{1b}[0m TS2322: no.\n";
+    for (out, err, why) in [
+        // Where tsc writes its errors, under what pnpm echoes.
+        (
+            "\n> app@0.0.0 build /repo\n> tsc -b\n\nsrc/a.ts(1,2): error TS2322: no.\n ELIFECYCLE  Command failed with exit code 2.\n",
+            "",
+            "src/a.ts(1,2): error TS2322: no.",
+        ),
+        (coloured, "", "src/main.ts:11 - error TS2322: no."),
+        // Vite's, after a line that only says it failed.
+        (
+            "vite v8 building\n",
+            "✗ Build failed in 124ms\nerror during build:\n[UNRESOLVED_IMPORT] Could not resolve './nope' in src/App.vue\n    at x (y.js:1:2)\n",
+            "error during build: [UNRESOLVED_IMPORT] Could not resolve './nope' in src/App.vue",
+        ),
+        // Next.js's.
+        (
+            "",
+            "\n> Build error occurred\nError: Turbopack build failed with 1 error:\n./app/page.tsx:70:1\nError: Module not found: Can't resolve './nope'\n",
+            "Error: Turbopack build failed with 1 error: ./app/page.tsx:70:1 Error: Module not found: Can't resolve './nope'",
+        ),
+        // npm's own.
+        (
+            "",
+            "npm warn old\nnpm error code EUSAGE\nnpm error\nnpm error `npm ci` can only install with a package.json and lock file in sync.\n",
+            "npm error `npm ci` can only install with a package.json and lock file in sync.",
+        ),
+        ("", "something odd\n", "something odd"),
+    ] {
+        assert_eq!(reason(out, err), format!("exited with code 1: {why}"));
+    }
+    assert_eq!(reason("> build\n", ""), "exited with code 1");
+}
+
 #[test]
 fn an_install_that_was_cut_off_starts_again() {
     let t = repo(&[
