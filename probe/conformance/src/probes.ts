@@ -18,7 +18,7 @@ export interface ProbeUnderTest {
   /** Whether the fixture answers `/query`, with a Postgres driver the probe records. */
   queries: boolean;
   /** Whether its clients all go through Spul's proxy, and it refuses other connections to other machines. */
-  outside: boolean;
+  outside?: boolean;
   /** Why this machine cannot run it, for one that may be skipped. */
   missing?: string | false;
   /** The variables that load the probe, given the service's own. */
@@ -53,7 +53,6 @@ export const python: ProbeUnderTest = {
   name: "python",
   runtime: "python",
   queries: false,
-  outside: false,
   start: [process.env.SPUL_PYTHON ?? "python3", fileURLToPath(new URL("python/app.py", fixtures))],
   load: loadPython,
 };
@@ -65,14 +64,13 @@ export const python: ProbeUnderTest = {
 const interpreter = process.platform === "win32" ? "Scripts/python.exe" : "bin/python";
 const venvPython = fileURLToPath(new URL(`../../python/.venv/${interpreter}`, import.meta.url));
 if (!existsSync(venvPython)) {
-  throw new Error(`no ${venvPython}: make the environment the aiohttp and FastAPI services run in with \`spul build py:spul-probe\`, or as probe/python/README.md says`);
+  throw new Error(`no ${venvPython}: make the environment the aiohttp, FastAPI and Django services run in with \`spul build py:spul-probe\`, or as probe/python/README.md says`);
 }
 
 export const pythonAiohttp: ProbeUnderTest = {
   name: "python (aiohttp)",
   runtime: "python",
   queries: true,
-  outside: false,
   start: [venvPython, fileURLToPath(new URL("python-aiohttp/app.py", fixtures))],
   load: loadPython,
 };
@@ -82,8 +80,16 @@ export const pythonFastapi: ProbeUnderTest = {
   name: "python (FastAPI)",
   runtime: "python",
   queries: true,
-  outside: false,
   start: [venvPython, fileURLToPath(new URL("python-fastapi/app.py", fixtures))],
+  load: loadPython,
+};
+
+/** The Python probe in a Django service behind waitress, in the same environment. */
+export const pythonDjango: ProbeUnderTest = {
+  name: "python (Django)",
+  runtime: "python",
+  queries: true,
+  start: [venvPython, fileURLToPath(new URL("python-django/app.py", fixtures))],
   load: loadPython,
 };
 
@@ -105,4 +111,4 @@ export const ruby: ProbeUnderTest = {
   },
 };
 
-export const probes: ProbeUnderTest[] = [node, python, pythonAiohttp, pythonFastapi, ruby];
+export const probes: ProbeUnderTest[] = [node, python, pythonAiohttp, pythonFastapi, pythonDjango, ruby];
