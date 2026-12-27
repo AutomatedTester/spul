@@ -14,6 +14,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from spul_probe._clock import VirtualClock, _RealTimers  # noqa: E402
 
 START = 946684800000
+#: What a loop's clock says at ``START``.
+UP = VirtualClock(START, 1, None).monotonic()
 
 
 class Hooks:
@@ -77,7 +79,7 @@ class TestLibraryTimer:
 
     def test_are_due_only_while_the_service_has_work(self):
         ran = []
-        self.lt.call(lambda: self.clock.call_at(self.lt.loop, 2.0, lambda: ran.append(1), (), None, True))
+        self.lt.call(lambda: self.clock.call_at(self.lt.loop, UP + 2.0, lambda: ran.append(1), (), None, True))
         assert self.clock.state() == {"now_ms": START, "fired": 0, "pending": 0, "next_due_ms": None}
         assert self.clock.next_due() is None
         # A held call's timeout is what ends it: advancing to the next due
@@ -94,7 +96,7 @@ class TestLibraryTimer:
     def test_wait_for_their_loop_when_it_is_not_running(self):
         stopped = asyncio.new_event_loop()
         try:
-            self.clock.call_at(stopped, 1.0, lambda: None, (), None, True)
+            self.clock.call_at(stopped, UP + 1.0, lambda: None, (), None, True)
             self.clock.advance(START + 5000)
             self.hooks.is_busy = True
             assert self.clock.next_due() == START + 1000
@@ -102,10 +104,15 @@ class TestLibraryTimer:
             stopped.close()
 
     def test_cancelled_ones_do_not_pile_up(self):
-        timers = [self.clock.call_at(self.lt.loop, 10.0 + i, lambda: None, (), None, True) for i in range(1000)]
+        timers = [self.clock.call_at(self.lt.loop, UP + 10.0 + i, lambda: None, (), None, True) for i in range(1000)]
         for timer in timers:
             timer.cancel()
         assert len(self.clock._pending) + len(getattr(self.clock, "_library", [])) < 200
+
+
+def test_the_machine_has_been_up_for_a_while():
+    # Libraries take 0 for long ago, as psycopg's pool does.
+    assert UP >= 600
 
 
 class TestVirtualClock:
@@ -119,7 +126,7 @@ class TestVirtualClock:
 
     def at(self, ms, fn):
         """Sets a timer ``ms`` after the clock's start, on the loop."""
-        return self.lt.call(lambda: self.clock.call_at(self.lt.loop, ms / 1000.0, fn, (), contextvars.copy_context()))
+        return self.lt.call(lambda: self.clock.call_at(self.lt.loop, UP + ms / 1000.0, fn, (), contextvars.copy_context()))
 
     def test_due_later_waits_for_advance_which_runs_in_due_order(self):
         ran = []
@@ -158,7 +165,7 @@ class TestVirtualClock:
         assert ran == []
         # Set and cancelled before the loop turns, as a callback would.
         self.lt.call(
-            lambda: self.clock.call_at(self.lt.loop, 0, lambda: ran.append(2), (), contextvars.copy_context()).cancel()
+            lambda: self.clock.call_at(self.lt.loop, UP, lambda: ran.append(2), (), contextvars.copy_context()).cancel()
         )
         self.lt.turn()
         assert ran == []
@@ -185,6 +192,7 @@ class TestVirtualClock:
         assert future.result(5) == START + 1000
 
     def test_released_the_clock_runs_on_and_waiting_timers_go_back_to_their_loop(self):
+        self.lt.loop.time = self.clock.monotonic  # what install does for every loop
         ran = threading.Event()
         self.at(5, ran.set)
         self.clock.release()
