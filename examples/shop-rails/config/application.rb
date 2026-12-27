@@ -38,5 +38,10 @@ module Shop
 
     # Don't generate system test files.
     config.generators.system_tests = nil
+
+    # The application draws the page that says one is not there. The other
+    # errors have files in public, which need nothing that may be broken.
+    public_files = ActionDispatch::PublicExceptions.new(Rails.public_path)
+    config.exceptions_app = ->(env) { (env["PATH_INFO"] == "/404" ? routes : public_files).call(env) }
   end
 end

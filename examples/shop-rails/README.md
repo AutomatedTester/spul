@@ -54,7 +54,9 @@ bin/jobs
 
 It runs as it does elsewhere, with these differences:
 
-- Commands in `bin` are started with Ruby: `ruby bin/rails server`.
+- Commands in `bin` are started with Ruby: `ruby bin/rails server`. `bin/setup`
+  and `bin/ci` start others themselves, so run what they do one by one:
+  `bundle install`, `ruby bin/rails db:prepare` and `ruby bin/rails server`.
 - Windows cannot fork, so Puma runs as one process (leave `WEB_CONCURRENCY`
   unset), and Solid Queue runs its workers in threads:
   `SOLID_QUEUE_SUPERVISOR_MODE=async`.
