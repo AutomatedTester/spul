@@ -25,17 +25,22 @@ below. Stop it when you are done.
 
    ```toml
    [components.quantity]
-   module = "web/src/quantity.ts"       # the file that exports it
+   module = "web/src/Quantity.tsx"      # the file that exports it
    export = "Quantity"                  # leave out for the default export
-   harness = "web/test/harness.ts"      # how to mount this project's components
+   harness = "react"                    # or "vue", "svelte" or "angular"
+   wrapper = "web/test/Providers.tsx"   # optional: what the app puts around it
    css = ["web/src/style.css"]          # optional
 
    [build.targets."component:quantity"]
    world = true                         # test it again when [world] changes
    ```
 
-   The harness is one module for the whole project. Use the one the other
-   components name. If there is none, write one, such as this for plain DOM:
+   Spul builds it with the project's own Vite or Angular CLI, or else with the
+   `esbuild` at the root. A component that needs a router, a store or a theme
+   needs a `wrapper`: a module whose default export is a component that renders
+   its children (React, Vue, Svelte), a plugin (Vue) or an `ApplicationConfig`
+   (Angular). Give it the app's own providers, not copies. Use the harness that
+   the other components name. Without a framework it is a module, such as:
 
    ```ts
    export function mount(root: HTMLElement, component: unknown, props: Record<string, unknown>): void {
@@ -43,9 +48,7 @@ below. Stop it when you are done.
    }
    ```
 
-   With a framework, call its render function, and also export `unmount(root)`
-   that calls its unmount, or old effects and timers outlive the next mount.
-   Packages, JSX and CSS imports need `esbuild` installed at the root.
+   For another framework, also export `unmount(root)` that calls its unmount.
 
 2. **Mount it.** Start a session, mount the component with props that put it in
    the state the change is about, and read what is there:
