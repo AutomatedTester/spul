@@ -22,17 +22,23 @@ use support::{eval, launch, navigate, within};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
-    sync::Semaphore,
+    sync::{Notify, Semaphore},
 };
 
 /// A service that answers with the request it was sent. `/slow` takes its
 /// time, `/cut` closes the connection, `/never` never answers and `/away`
 /// redirects.
 async fn echo() -> u16 {
+    echo_to(Arc::default()).await
+}
+
+/// The same, which adds the path of each request to `heard` as it comes.
+async fn echo_to(heard: Arc<Mutex<Vec<String>>>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((mut tcp, _)) = listener.accept().await {
+            let heard = heard.clone();
             tokio::spawn(async move {
                 let mut got = Vec::new();
                 let mut buf = [0u8; 65536];
@@ -57,6 +63,7 @@ async fn echo() -> u16 {
                 }
                 let asked = String::from_utf8_lossy(&got[..head]).into_owned();
                 let path = asked.split(' ').nth(1).unwrap_or("/").to_owned();
+                heard.lock().unwrap().push(path.clone());
                 match path.as_str() {
                     "/slow" => tokio::time::sleep(Duration::from_millis(300)).await,
                     "/cut" => return,
@@ -88,6 +95,8 @@ struct Behind {
     steps: Arc<Mutex<Vec<Step>>>,
     interceptor: Interceptor,
     port: u16,
+    /// The paths the service was asked for.
+    heard: Arc<Mutex<Vec<String>>>,
 }
 
 /// The echo service as `cart`, in the slice, behind a page of its own.
@@ -110,7 +119,8 @@ async fn behind_with(
     mode: Mode,
 ) -> Option<Behind> {
     let browser = Arc::new(launch().await?);
-    let port = echo().await;
+    let heard = Arc::default();
+    let port = echo_to(Arc::clone(&heard)).await;
     let world: World = serde_json::from_value(world).unwrap();
     let service = |port, in_slice| Service { port, in_slice };
     let gate = ServiceGate::start(
@@ -126,6 +136,7 @@ async fn behind_with(
             ]),
             code: (mode == Mode::Record).then(|| "sha256:c0de".into()),
             now_ms: Some(0.0),
+            outside: None,
         },
         observer,
     )
@@ -151,6 +162,7 @@ async fn behind_with(
         steps,
         interceptor,
         port,
+        heard,
     })
 }
 
@@ -243,6 +255,48 @@ async fn a_service_outside_the_slice_is_answered_as_any_host_is() {
     assert_eq!(b.interceptor.refused(), refused);
 }
 
+/// The app a bundler built, in front of the service that is its API.
+#[tokio::test]
+async fn a_built_app_stands_in_front_of_the_service_at_its_origin() {
+    let dist = tempfile::tempdir().unwrap();
+    let page = "<title>Shop</title>";
+    std::fs::write(dist.path().join("index.html"), page).unwrap();
+    let world = json!({"fixtures": {"shop": {
+        "match": {"url": "http://cart/*"},
+        "response": {"dir": dist.path(), "fallback": "index.html", "except": ["/api/*"]},
+    }}});
+    let Some(b) = behind(world).await else { return };
+    let title = "JSON.stringify(document.title)";
+    assert_eq!(b.eval(title).await, "Shop");
+    let deep = "http://cart/products/enamel-mug";
+    within(navigate(b.browser.bidi(), b.browser.context(), deep)).await;
+    assert_eq!(b.eval(title).await, "Shop");
+    let got = b.eval("fetch('/api/carts').then(r => r.text())").await;
+    let head = got["head"].as_str().unwrap();
+    assert!(head.starts_with("GET /api/carts "), "{head}");
+    let report = b.interceptor.stop().await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn recording_tapes_a_built_app_s_api_and_none_of_its_files() {
+    let dist = tempfile::tempdir().unwrap();
+    std::fs::write(dist.path().join("index.html"), "<title>Shop</title>").unwrap();
+    let world = json!({"fixtures": {"shop": {
+        "match": {"url": "http://cart/*"},
+        "response": {"dir": dist.path(), "fallback": "index.html", "except": ["/api/*"]},
+    }}});
+    let Some(b) = recorded(world).await else {
+        return;
+    };
+    b.eval("fetch('/api/carts').then(r => r.text())").await;
+    let report = b.interceptor.stop().await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+    let taped = b.gate.take_recorded().unwrap();
+    let taped: Vec<_> = taped.entries.iter().map(|e| &*e.request.url).collect();
+    assert_eq!(taped, ["http://cart/api/carts"]);
+}
+
 #[tokio::test]
 async fn answers_reach_the_page_in_the_order_it_asked() {
     let Some(b) = behind(json!({"polls": [{"url": "http://cart/never"}]})).await else {
@@ -266,14 +320,18 @@ async fn answers_reach_the_page_in_the_order_it_asked() {
 }
 
 /// Lets the page's requests through one permit at a time, and hears how
-/// many calls are open to the service that answers.
-struct Turns(Semaphore, Mutex<Vec<usize>>);
+/// many calls are open to the service that answers. One the page gave up on
+/// ends once it is told to.
+struct Turns(Semaphore, Mutex<Vec<usize>>, Notify);
 
 #[async_trait::async_trait]
 impl Observer for Turns {
     fn step(&self, _: Step) {}
     async fn asking(&self) {
         self.0.acquire().await.unwrap().forget();
+    }
+    async fn letting_go(&self) {
+        self.2.notified().await;
     }
     async fn answering(&self, _: &str, open: usize) {
         self.1.lock().unwrap().push(open);
@@ -283,7 +341,7 @@ impl Observer for Turns {
 #[tokio::test]
 async fn services_hear_the_page_s_requests_one_after_another() {
     // The first is the page itself.
-    let turns = Arc::new(Turns(Semaphore::new(1), Mutex::default()));
+    let turns = Arc::new(Turns(Semaphore::new(1), Mutex::default(), Notify::new()));
     let world = json!({"polls": [{"url": "http://cart/never?poll"}]});
     let Some(b) = behind_with(world, Arc::default(), turns.clone(), Mode::Replay).await else {
         return;
@@ -308,9 +366,55 @@ async fn services_hear_the_page_s_requests_one_after_another() {
     assert_eq!(report.tool_errors, Vec::<String>::new());
 }
 
+/// As a page does that has loaded something again by the time an answer comes.
+#[tokio::test]
+async fn a_service_hears_a_request_that_the_page_gave_up_on_before_its_turn() {
+    // The first is the page itself.
+    let turns = Arc::new(Turns(Semaphore::new(1), Mutex::default(), Notify::new()));
+    let Some(b) = behind_with(json!({}), Arc::default(), turns.clone(), Mode::Replay).await else {
+        return;
+    };
+    let page = "(window.its = new AbortController(),\
+                 fetch('/never?given-up', {signal: its.signal}).catch(() => {}), '1')";
+    b.eval(page).await;
+    b.until_open("http://cart/never?given-up").await;
+    b.eval("(its.abort(), '1')").await;
+    // The gate hears of this one after it hears of that.
+    b.eval("(fetch('/next'), '1')").await;
+    b.until_open("http://cart/next").await;
+    turns.0.add_permits(1);
+    within(async {
+        while !b.heard.lock().unwrap().contains(&"/never?given-up".into()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    if b.browser.kind() == BrowserKind::Firefox {
+        // As in `a_connection_a_service_cuts_fails_the_page_s_request...`.
+        eprintln!("known difference: Firefox does not say that a page aborted a held request");
+        turns.0.add_permits(1);
+        b.interceptor.stop().await;
+        return;
+    }
+    let mut open = b.gate.open_calls().into_iter();
+    assert!(open.next().unwrap().given_up);
+    // Its service is let go once the rest has settled.
+    turns.2.notify_one();
+    turns.0.add_permits(1);
+    within(async {
+        while !b.gate.open_calls().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(*b.heard.lock().unwrap(), ["/", "/never?given-up", "/next"]);
+    let report = within(b.interceptor.stop()).await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn a_request_its_service_has_not_heard_does_not_count_as_open_to_it() {
-    let turns = Arc::new(Turns(Semaphore::new(2), Mutex::default()));
+    let turns = Arc::new(Turns(Semaphore::new(2), Mutex::default(), Notify::new()));
     let Some(b) = behind_with(json!({}), Arc::default(), turns.clone(), Mode::Replay).await else {
         return;
     };

@@ -1,0 +1,15 @@
+{
+  "fixtures": {
+    "shop": {
+      "match": {
+        "url": "http://shop.test/*"
+      },
+      "response": {
+        "dir": "dist",
+        "except": [
+          "/api/*"
+        ]
+      }
+    }
+  }
+}

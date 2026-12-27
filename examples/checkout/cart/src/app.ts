@@ -1,14 +1,17 @@
 // The cart service's HTTP API. Every reply is JSON.
 //
 //   GET    /healthz                  200 once its database answers
-//   GET    /api/products             the catalogue, from pricing
+//   GET    /api/products?q=          the catalogue, from pricing, searched
+//   GET    /api/products/:slug       {product}
 //   POST   /api/carts                201 {cart}: a new, empty cart
 //   GET    /api/carts/:id            {cart}: its lines priced by pricing
+//   POST   /api/carts/:id/items      {sku, quantity}: adds to the line it has
 //   PUT    /api/carts/:id/items/:sku {quantity}: 0 removes the line
 //   PUT    /api/carts/:id/code       {code}: applies a discount code
 //   DELETE /api/carts/:id/code       removes it
 //   GET    /api/cards                the customer's saved cards
-//   POST   /api/carts/:id/checkout   {card}: 201 {order}, and the receipt is queued
+//   POST   /api/carts/:id/checkout   {card, delivery?}: 201 {order}, and the receipt is queued
+//   GET    /api/orders               {orders}: number, placed_at and total_cents, newest first
 //   GET    /api/orders/:number       {order}
 //   GET    /, /<file>.js             the web client, from Deps.web (dist/web)
 //
@@ -176,6 +179,26 @@ async function setQuantity(deps: Deps, id: string, sku: string, body: unknown): 
   return cartView(deps, id);
 }
 
+async function addItem(deps: Deps, id: string, body: unknown): Promise<Reply> {
+  const { sku, quantity } = (body ?? {}) as { sku?: unknown; quantity?: unknown };
+  const tooMany = { error: "bad_quantity", detail: "a line holds a whole number from 1 to 99" };
+  if (typeof quantity !== "number" || !Number.isInteger(quantity) || quantity < 1 || quantity > 99) return json(422, tooMany);
+  if (typeof sku !== "string") return json(422, { error: "unknown_sku", sku: null });
+  const check = await deps.pricing.quote([{ sku, quantity }], null);
+  if ("refused" in check) return refuse(check.refused);
+  await withOpenCart(deps, id, async (db, cart) => {
+    const { rowCount } = await db.query(
+      `INSERT INTO cart_items (cart_id, sku, quantity, position)
+       VALUES ($1, $2, $3, (SELECT coalesce(max(position), 0) + 1 FROM cart_items WHERE cart_id = $1))
+       ON CONFLICT (cart_id, sku) DO UPDATE SET quantity = cart_items.quantity + excluded.quantity
+       WHERE cart_items.quantity + excluded.quantity <= 99`,
+      [cart.id, sku, quantity],
+    );
+    if (rowCount === 0) throw json(422, tooMany);
+  });
+  return cartView(deps, id);
+}
+
 async function setCode(deps: Deps, id: string, body: unknown): Promise<Reply> {
   const code = (body as { code?: unknown } | undefined)?.code;
   if (typeof code !== "string" || code.trim() === "") return json(422, { error: "bad_code" });
@@ -204,9 +227,35 @@ async function cards(deps: Deps): Promise<Reply> {
   });
 }
 
+interface Delivery {
+  name: string;
+  address: string;
+  town: string;
+  postcode: string;
+}
+
+/** Where an order goes, tidied, or a refusal that names each field that is
+ * left out and a postcode that is not a full UK one. */
+function readDelivery(given: unknown): Delivery {
+  const of = (typeof given === "object" && given !== null ? given : {}) as Record<string, unknown>;
+  // Postgres keeps no NUL and no half of a surrogate pair, and no address has one.
+  const text = (field: string) => {
+    const value = of[field];
+    return typeof value === "string" && !/[\0\p{Surrogate}]/u.test(value) ? value.trim() : "";
+  };
+  const delivery: Delivery = { name: text("name"), address: text("address"), town: text("town"), postcode: text("postcode").toUpperCase() };
+  const postcode = /^([A-Z]{1,2}[0-9][A-Z0-9]?)\s*([0-9][A-Z]{2})$/.exec(delivery.postcode);
+  if (postcode) delivery.postcode = `${postcode[1]} ${postcode[2]}`;
+  const fields = Object.entries(delivery).flatMap(([field, value]) => (value === "" || (field === "postcode" && !postcode) ? [field] : []));
+  if (fields.length > 0) throw json(422, { error: "bad_delivery", fields });
+  return delivery;
+}
+
 async function checkout(deps: Deps, id: string, body: unknown): Promise<Reply> {
-  const cardId = (body as { card?: unknown } | undefined)?.card;
+  const { card: cardId, delivery: given } = (body ?? {}) as { card?: unknown; delivery?: unknown };
   const placed = await withOpenCart(deps, id, async (db, cart) => {
+    // The checkout's own web client does not ask where an order goes.
+    const delivery = given === undefined ? null : readDelivery(given);
     // The items are read under the lock, so the order holds exactly the
     // lines the cart had when it was paid for.
     const items = await lines(db, cart.id);
@@ -221,8 +270,8 @@ async function checkout(deps: Deps, id: string, body: unknown): Promise<Reply> {
     }
     const { quote } = await price(deps, items, cart.code);
     const { rows } = await db.query(
-      "INSERT INTO orders (cart_id, card_id, quote, total_cents, placed_at) VALUES ($1, $2, $3, $4, $5) RETURNING id",
-      [cart.id, card.id, JSON.stringify(quote), quote.total_cents, deps.now()],
+      "INSERT INTO orders (cart_id, card_id, quote, total_cents, placed_at, delivery) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+      [cart.id, card.id, JSON.stringify(quote), quote.total_cents, deps.now(), delivery && JSON.stringify(delivery)],
     );
     const number = Number(rows[0].id);
     const email = await deps.queue.enqueue(db, "order-email", { order: number });
@@ -241,7 +290,7 @@ async function checkout(deps: Deps, id: string, body: unknown): Promise<Reply> {
 
 async function orderView(deps: Deps, number: number): Promise<unknown> {
   const { rows } = await deps.pool.query(
-    `SELECT o.id, o.quote, o.total_cents, o.placed_at, k.brand, k.last4, cu.email,
+    `SELECT o.id, o.quote, o.total_cents, o.placed_at, o.delivery, k.brand, k.last4, cu.email,
             (SELECT status FROM jobs WHERE kind = 'order-email' AND payload ->> 'order' = o.id::text ORDER BY id DESC LIMIT 1) AS email_status
      FROM orders o JOIN cards k ON k.id = o.card_id JOIN customers cu ON cu.id = k.customer_id WHERE o.id = $1`,
     [number],
@@ -254,8 +303,17 @@ async function orderView(deps: Deps, number: number): Promise<unknown> {
     placed_at: o.placed_at.toISOString(),
     ...o.quote,
     card: { brand: o.brand, last4: o.last4 },
+    delivery: o.delivery,
     email: { to: o.email, status: email },
   };
+}
+
+async function orders(deps: Deps): Promise<Reply> {
+  const { rows } = await deps.pool.query(
+    "SELECT o.id, o.placed_at, o.total_cents FROM orders o JOIN carts c ON c.id = o.cart_id WHERE c.customer_id = $1 ORDER BY o.id DESC",
+    [CUSTOMER],
+  );
+  return json(200, { orders: rows.map((o) => ({ number: Number(o.id), placed_at: o.placed_at.toISOString(), total_cents: o.total_cents })) });
 }
 
 async function order(deps: Deps, number: string): Promise<Reply> {
@@ -318,18 +376,24 @@ async function route(deps: Deps, req: IncomingMessage): Promise<Reply> {
     await deps.pool.query("SELECT 1");
     return json(200, { ok: true });
   }
-  if (is("GET", "api", "products")) return json(200, await deps.pricing.products());
+  if (is("GET", "api", "products")) return json(200, await deps.pricing.products(url.searchParams.get("q")?.trim() ?? ""));
+  if (is("GET", "api", "products", null)) {
+    const product = await deps.pricing.product(parts[2]!);
+    return "refused" in product ? refuse(product.refused) : json(200, product.found);
+  }
   if (is("POST", "api", "carts")) {
     const { rows } = await deps.pool.query("INSERT INTO carts (customer_id, created_at) VALUES ($1, $2) RETURNING id", [CUSTOMER, deps.now()]);
     const view = await cartView(deps, String(rows[0].id));
     return json(201, view.body);
   }
   if (is("GET", "api", "carts", null)) return cartView(deps, parts[2]!);
+  if (is("POST", "api", "carts", null, "items")) return addItem(deps, parts[2]!, await readJson(req));
   if (is("PUT", "api", "carts", null, "items", null)) return setQuantity(deps, parts[2]!, parts[4]!, await readJson(req));
   if (is("PUT", "api", "carts", null, "code")) return setCode(deps, parts[2]!, await readJson(req));
   if (is("DELETE", "api", "carts", null, "code")) return removeCode(deps, parts[2]!);
   if (is("POST", "api", "carts", null, "checkout")) return checkout(deps, parts[2]!, await readJson(req));
   if (is("GET", "api", "cards")) return cards(deps);
+  if (is("GET", "api", "orders")) return orders(deps);
   if (is("GET", "api", "orders", null)) return order(deps, parts[2]!);
   if (is("GET") || is("HEAD")) return webFile(deps, "index.html");
   if ((method === "GET" || method === "HEAD") && parts.length === 1 && parts[0] !== "api") return webFile(deps, parts[0]!);

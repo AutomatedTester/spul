@@ -872,3 +872,62 @@ async fn a_snapshot_s_build_follows_the_world_of_the_test_its_tape_is_named_afte
         assert_eq!(c.outcome(&run), outcome, "{tests}");
     }
 }
+
+/// Chrome follows a redirect now and then without letting the gate hold the
+/// next request, which then goes to the real network. For a redirect to
+/// another origin that is about every second time. What the page shows then
+/// is no fault of the app, so no action or check may say that the app failed.
+#[tokio::test]
+async fn a_redirect_past_the_gate_is_a_tool_error_and_never_the_apps_failure() {
+    let Some(options) = browser() else { return };
+    let html = r#"<button onclick="load()">Load</button><p id="out">Not loaded</p><script>
+async function load() {
+  let got = 'Loaded';
+  for (let i = 0; i < 8; i++) {
+    try { await (await fetch('/moved')).text(); } catch { got = 'Failed'; }
+  }
+  document.getElementById('out').textContent = got;
+}
+</script>"#;
+    let world = page_fixture("page", "http://app.test/", html)
+        + "[world.fixtures.moved]\nmatch = { url = \"http://app.test/moved\" }\n\
+           response = { status = 302, headers = { location = \"http://new.test/\", \
+           access-control-allow-origin = \"*\" } }\n\
+           [world.fixtures.new]\nmatch = { url = \"http://new.test/\" }\n\
+           response = { headers = { access-control-allow-origin = \"*\" }, body = \"new\" }\n";
+    let repo = repo(&world);
+    let c = Client::new(repo.path(), options, false);
+    let (s, run) = c.open("@x/app::loads", "http://app.test/").await;
+    let tap = json!({"session": s, "intent": "tap", "locator": {"role": "button", "name": "Load"}});
+    let tapped = c.daemon.call(Method::ActPerform, tap).await;
+    let check = json!({"session": s, "locator": {"role": "text", "name": "Loaded"}, "expect": {"visible": true}});
+    let checked = c.daemon.call(Method::AssertState, check).await;
+    let events = c.network(&run).await;
+    let missed = steps(&events, "request", "http://new.test/").len() < 8;
+    for answer in [&tapped, &checked] {
+        match answer {
+            Ok(result) => {
+                assert!(!missed, "{result}");
+                assert_eq!(result["outcome"], "pass", "{result}");
+            }
+            Err(e) => {
+                assert_eq!(e.data.kind, ErrorKind::ToolError, "{e:?}");
+                assert!(
+                    e.message
+                        .contains("GET http://new.test/ reached the network without passing"),
+                    "{e:?}"
+                );
+            }
+        }
+    }
+    let _ = c
+        .daemon
+        .call(Method::SessionEnd, json!({"session": s}))
+        .await;
+    let outcome = if missed {
+        RunOutcome::ToolError
+    } else {
+        RunOutcome::Pass
+    };
+    assert_eq!(c.outcome(&run), outcome);
+}
