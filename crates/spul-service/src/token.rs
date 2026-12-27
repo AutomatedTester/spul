@@ -1,9 +1,11 @@
 //! The tokens that admit service probes (`SPUL_PROBE_TOKEN`): an
-//! HMAC-SHA256, under a key the daemon makes when it starts, of the session
-//! and the service, so a token admits only the probe of the service and
-//! session it was made for.
+//! HMAC-SHA256, under a key the daemon makes when it starts, of the session,
+//! the service and which of its commands was started, so a token admits only
+//! the probes of what it was made for, and says which that is.
 
 use sha2::{Digest, Sha256};
+
+use crate::plan::Member;
 
 const BLOCK: usize = 64;
 
@@ -30,15 +32,15 @@ impl TokenKey {
         TokenKey(key)
     }
 
-    /// The token for `service`'s probe in `session`, as lower-case hex.
-    pub fn sign(&self, session: &str, service: &str) -> String {
-        hex(&self.mac(session, service))
+    /// The token for `member`'s probe in `session`, as lower-case hex.
+    pub fn sign(&self, session: &str, member: &Member) -> String {
+        hex(&self.mac(session, member))
     }
 
     /// Whether `token` is the one this key signs for `session` and
-    /// `service`, compared in constant time.
-    pub fn verify(&self, token: &str, session: &str, service: &str) -> bool {
-        let expected = self.sign(session, service);
+    /// `member`, compared in constant time.
+    pub fn verify(&self, token: &str, session: &str, member: &Member) -> bool {
+        let expected = self.sign(session, member);
         expected.len() == token.len()
             && expected
                 .bytes()
@@ -47,11 +49,13 @@ impl TokenKey {
                 == 0
     }
 
-    fn mac(&self, session: &str, service: &str) -> [u8; 32] {
-        hmac(
-            &self.0,
-            format!("spul.probe.v1\n{session}\n{service}").as_bytes(),
-        )
+    fn mac(&self, session: &str, member: &Member) -> [u8; 32] {
+        let Member { service, worker } = member;
+        let message = match worker {
+            None => format!("spul.probe.v1\n{session}\n{service}"),
+            Some(worker) => format!("spul.probe.worker.v1\n{worker}\n{session}\n{service}"),
+        };
+        hmac(&self.0, message.as_bytes())
     }
 }
 

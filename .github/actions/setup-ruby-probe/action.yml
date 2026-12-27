@@ -1,5 +1,6 @@
 # Ruby and the gems of the Ruby probe's own tests, which the probes'
-# conformance suite runs. Without them the suite leaves Ruby out, unless
+# conformance suite runs, and the Ruby that the engine's test of a Ruby
+# service starts. Without them those tests leave Ruby out, unless
 # SPUL_REQUIRE_RUBY says that it is there.
 name: Set up the Ruby probe's tests
 description: Installs Ruby and the gems the Ruby probe is tested with

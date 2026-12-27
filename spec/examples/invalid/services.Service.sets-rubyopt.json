@@ -1,0 +1,11 @@
+{
+  "start": [
+    "bin/rails",
+    "server"
+  ],
+  "runtime": "ruby",
+  "port": 3000,
+  "env": {
+    "RUBYOPT": "-W0"
+  }
+}

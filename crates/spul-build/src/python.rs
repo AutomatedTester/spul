@@ -12,9 +12,16 @@
 //!   package, as uv treats it). Local projects it requires are installed
 //!   editable too. The install is skipped while what it installs is
 //!   unchanged.
+//! - A project with a `uv.lock` beside its `pyproject.toml` is uv's: `uv
+//!   sync --locked` makes its environment and installs exactly what is
+//!   locked, with the same test extras and groups. uv chooses the
+//!   interpreter (the project's `.python-version`), unless `SPUL_PYTHON`
+//!   does.
 //! - Tests run in that environment with pytest, which also runs
 //!   `unittest`-style tests; it is installed there when the project does
-//!   not require it itself. Each test case is one item.
+//!   not require it itself. A Django project (`manage.py` beside its
+//!   `pyproject.toml`) that does not require pytest is tested with
+//!   `manage.py test`. Each test case is one item.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -37,6 +44,9 @@ const PREFIX: &str = "py:";
 /// expect it.
 pub const VENV: &str = ".venv";
 
+/// In the environment, a hash of what pip installed there.
+const INSTALLED: &str = "spul-installed";
+
 /// Extras and dependency groups installed for a project's tests.
 pub const TEST_EXTRAS: &[&str] = &["test", "tests", "testing", "dev"];
 
@@ -50,10 +60,16 @@ pub const SKIP_DIRS: &[&str] = &["node_modules", "target", "dist", "build"];
 /// skipped too.
 pub const SKIP_ALWAYS: &[&str] = &["__pycache__"];
 
+/// The runner `manage.py test` is given, which reports each test.
+const DJANGO_RUNNER: &str = include_str!("django_runner.py");
+
 #[derive(Debug, Clone)]
 pub struct Python {
     root: PathBuf,
     python: OsString,
+    /// Whether `python` was asked for, which uv is then told too.
+    chosen: bool,
+    uv: OsString,
     commands: Commands,
 }
 
@@ -61,17 +77,19 @@ impl Python {
     /// The adapter for the projects under `root`, using `SPUL_PYTHON`, or
     /// else `python3` (`python` on Windows), to create environments.
     pub fn new(root: impl Into<PathBuf>) -> Python {
-        let python = std::env::var_os("SPUL_PYTHON")
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+        let asked = std::env::var_os("SPUL_PYTHON").filter(|p| !p.is_empty());
+        let chosen = asked.is_some();
+        let python =
+            asked.unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
         Python {
             root: root.into(),
             python,
+            chosen,
+            uv: "uv".into(),
             commands: Commands::default(),
         }
     }
 
-    /// Whether any project lives under the root.
     /// Whether any project lives under the root. A `pyproject.toml` that
     /// cannot be read counts, so that its error is reported, not ignored.
     pub fn has_projects(&self) -> bool {
@@ -107,7 +125,11 @@ impl BuildAdapter for Python {
 
     fn targets(&self) -> ToolResult<Vec<Target>> {
         let projects = self.projects()?;
-        let version = self.version()?;
+        // uv brings a Python of its own: there may be no other.
+        let version = match projects.iter().all(Project::locked_by_uv) {
+            true => String::new(),
+            false => self.version()?,
+        };
         let names: BTreeSet<&str> = projects.iter().map(|p| p.name.as_str()).collect();
         projects
             .iter()
@@ -127,7 +149,11 @@ impl BuildAdapter for Python {
                     },
                     inputs: inputs(&p.dir, &p.nested)?,
                     deps: deps.into_iter().collect(),
-                    stamps: vec![version.clone()],
+                    stamps: vec![if p.locked_by_uv() {
+                        self.uv_version(p)
+                    } else {
+                        version.clone()
+                    }],
                 })
             })
             .collect()
@@ -170,11 +196,13 @@ impl BuildAdapter for Python {
         })
     }
 
-    /// Every project's sources compile: `python -m compileall` over the
+    /// Each project's sources compile: `python -m compileall` over the
     /// `.py` files among its inputs.
-    fn check(&self) -> ToolResult<Vec<RunItem>> {
+    fn check_targets(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
+        let projects = self.projects()?;
         let mut items = Vec::new();
-        for p in self.projects()? {
+        for target in targets {
+            let p = find(&projects, target)?;
             let name = format!("check: python compileall {}", p.name);
             let sources: Vec<PathBuf> = inputs(&p.dir, &p.nested)?
                 .into_iter()
@@ -184,7 +212,13 @@ impl BuildAdapter for Python {
                 items.push(item(&name, ItemOutcome::Pass, None));
                 continue;
             }
-            let mut cmd = Command::new(&self.python);
+            // uv's project may need a newer Python than the one Spul has.
+            let own = p.venv_python();
+            let mut cmd = if p.locked_by_uv() && own.is_file() {
+                Command::new(own)
+            } else {
+                Command::new(&self.python)
+            };
             cmd.args(["-m", "compileall", "-q"])
                 .args(&sources)
                 .current_dir(&p.dir)
@@ -226,6 +260,8 @@ struct PyProject {
     build_system: Option<toml::Table>,
     #[serde(default, rename = "dependency-groups")]
     groups: BTreeMap<String, Vec<toml::Value>>,
+    #[serde(default)]
+    tool: toml::Table,
 }
 
 #[derive(Deserialize, Default)]
@@ -267,16 +303,21 @@ impl PyProject {
             .collect()
     }
 
+    /// The dependency groups installed for tests.
+    fn test_groups(&self) -> Vec<&str> {
+        TEST_EXTRAS
+            .iter()
+            .copied()
+            .filter(|g| self.groups.contains_key(*g))
+            .collect()
+    }
+
     /// The requirements of the dependency groups installed for tests,
     /// following `include-group`.
     fn test_group_requirements(&self) -> Vec<&str> {
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut todo: Vec<&str> = TEST_EXTRAS
-            .iter()
-            .copied()
-            .filter(|g| self.groups.contains_key(*g))
-            .collect();
+        let mut todo = self.test_groups();
         while let Some(g) = todo.pop() {
             if !seen.insert(g) {
                 continue;
@@ -336,6 +377,42 @@ impl Project {
             .into_iter()
             .filter_map(requirement_name)
             .any(|n| n == "pytest")
+    }
+
+    fn locked_by_uv(&self) -> bool {
+        self.dir.join("uv.lock").is_file()
+    }
+
+    /// Whether its tests are Django's: run by `manage.py test`, unless the
+    /// project uses pytest, whose Django plugin then finds them.
+    fn tested_by_django(&self) -> bool {
+        // Flask projects and others have a manage.py too.
+        let manage = std::fs::read_to_string(self.dir.join("manage.py"));
+        manage.is_ok_and(|text| text.contains("django")) && !self.uses_pytest()
+    }
+
+    /// Whether the project requires pytest or a plugin of it, or configures
+    /// it: its requirements may be where Spul does not look.
+    fn uses_pytest(&self) -> bool {
+        let pytest = |n: String| n == "pytest" || n.starts_with("pytest-");
+        let sets = |name: &str, section: &str| {
+            std::fs::read_to_string(self.dir.join(name))
+                .is_ok_and(|t| t.lines().any(|l| l.trim() == section))
+        };
+        // Where uv kept what is only for development before there were groups.
+        let uv = self.manifest.tool.get("uv");
+        let dev = uv.and_then(|uv| uv.get("dev-dependencies")?.as_array());
+        let dev = dev.into_iter().flatten().filter_map(|r| r.as_str());
+        self.requirements()
+            .chain(dev)
+            .filter_map(requirement_name)
+            .any(pytest)
+            || self.manifest.tool.contains_key("pytest")
+            || ["pytest.ini", ".pytest.ini", "conftest.py"]
+                .into_iter()
+                .any(|name| self.dir.join(name).is_file())
+            || sets("setup.cfg", "[tool:pytest]")
+            || sets("tox.ini", "[pytest]")
     }
 
     fn venv_python(&self) -> PathBuf {
@@ -413,16 +490,106 @@ impl Python {
         Ok(text.trim().to_lowercase())
     }
 
+    /// The version of the interpreter uv runs the project with, such as
+    /// `python 3.13.1`: the environment's, or the one it would make it with.
+    /// Without uv, building or testing the project says so, and nothing else
+    /// has to.
+    fn uv_version(&self, p: &Project) -> String {
+        let mut cmd = self.uv(p);
+        cmd.args(["python", "find", "--show-version"]);
+        if self.chosen {
+            cmd.arg(&self.python);
+        }
+        let Ok(out) = self.run_uv(p, &mut cmd) else {
+            return "no uv".to_string();
+        };
+        // None may be installed yet that fits: uv downloads one to build.
+        let version = String::from_utf8_lossy(&out.stdout);
+        match out.status.success() {
+            true => format!("python {}", version.trim()),
+            false => "python uv installs".to_string(),
+        }
+    }
+
+    fn uv(&self, p: &Project) -> Command {
+        let mut cmd = Command::new(&self.uv);
+        cmd.current_dir(&p.dir)
+            .stdin(Stdio::null())
+            // The project's own environment, whichever one Spul runs in.
+            .env_remove("VIRTUAL_ENV")
+            // Often set in CI and images; it contradicts --locked.
+            .env_remove("UV_FROZEN")
+            .env("UV_PROJECT_ENVIRONMENT", p.dir.join(VENV));
+        cmd
+    }
+
+    fn run_uv(&self, p: &Project, cmd: &mut Command) -> ToolResult<Output> {
+        run(&self.commands, cmd).map_err(|e| {
+            let lock = p.dir.join("uv.lock");
+            internal(format!(
+                "{e} (it is needed for {}: https://docs.astral.sh/uv/)",
+                lock.display()
+            ))
+        })
+    }
+
+    /// Installs what `uv.lock` holds for the project and its tests. uv
+    /// itself sees at once that there is nothing to do.
+    fn sync(&self, p: &Project) -> Result<(), NotInstalled> {
+        let mut cmd = self.uv(p);
+        cmd.args(["sync", "--locked", "--quiet"]);
+        for extra in p.manifest.test_extras() {
+            cmd.args(["--extra", extra]);
+        }
+        for group in p.manifest.test_groups() {
+            cmd.args(["--group", group]);
+        }
+        if self.chosen {
+            cmd.arg("--python").arg(&self.python);
+        }
+        // uv copies a local project that is not editable, and copies it again
+        // only when its manifest changes.
+        for name in copied(&p.dir.join("uv.lock")) {
+            cmd.arg("--reinstall-package").arg(name);
+        }
+        // pip's record of what it installed is no longer so.
+        let _ = std::fs::remove_file(p.dir.join(VENV).join(INSTALLED));
+        let out = self.run_uv(p, &mut cmd)?;
+        if !out.status.success() {
+            return Err(format!("uv sync failed: {}", failure(&out)).into());
+        }
+        if !p.declares_pytest() && !p.tested_by_django() {
+            // The sync has removed it, as it is not locked.
+            let mut cmd = self.uv(p);
+            cmd.args(["pip", "install", "--quiet", "--python"])
+                .arg(p.venv_python())
+                .arg("pytest");
+            let out = self.run_uv(p, &mut cmd)?;
+            if !out.status.success() {
+                return Err(format!("uv pip install failed: {}", failure(&out)).into());
+            }
+        }
+        Ok(())
+    }
+
     /// Creates the project's environment if it has none, and installs into
     /// it what its tests need, unless that is already installed.
     fn install(&self, projects: &[Project], p: &Project) -> Result<(), NotInstalled> {
+        if p.locked_by_uv() {
+            return self.sync(p);
+        }
         let venv = p.dir.join(VENV);
         let python = p.venv_python();
         let version = self.version()?;
         // An environment made by another interpreter, or another version,
         // is made again.
+        // So is one uv made, which has no pip.
         let made_by = std::fs::read_to_string(venv.join("pyvenv.cfg"))
             .ok()
+            .filter(|cfg| {
+                !cfg.lines()
+                    .any(|l| l.split('=').next().unwrap().trim() == "uv")
+            })
             .and_then(|cfg| {
                 cfg.lines().find_map(|l| {
                     let (k, v) = l.split_once('=')?;
@@ -459,7 +626,7 @@ impl Python {
             stamp.update(std::fs::read(m).unwrap_or_default());
         }
         let stamp = crate::graph::hex(&stamp.finalize());
-        let stamp_file = venv.join("spul-installed");
+        let stamp_file = venv.join(INSTALLED);
         if std::fs::read_to_string(&stamp_file).is_ok_and(|s| s.trim() == stamp) {
             return Ok(());
         }
@@ -504,7 +671,11 @@ impl Python {
                 }
                 Err(NotInstalled::Tool(e)) => return Err(e),
             }
-            let mut found = self.pytest(p, dep_hash)?;
+            let mut found = if p.tested_by_django() {
+                self.manage_test(p, dep_hash)?
+            } else {
+                self.pytest(p, dep_hash)?
+            };
             found.sort_by(|a, b| a.name.cmp(&b.name));
             items.extend(found);
         }
@@ -552,24 +723,59 @@ impl Python {
         if out.status.code() == Some(5) {
             return Ok(Vec::new());
         }
-        let xml = std::fs::read_to_string(&report).unwrap_or_default();
-        let mut found = if xml.trim().is_empty() {
-            Vec::new()
-        } else {
-            junit::parse_named(&xml, |case| match case.class {
-                Some(class) if !class.is_empty() => format!("{}::{class}.{}", p.name, case.name),
-                _ => format!("{}::{}", p.name, case.name),
-            })?
-        };
-        if !out.status.success() && found.iter().all(|i| i.outcome != ItemOutcome::Fail) {
-            found.push(item(
-                &format!("{PREFIX}{}", p.name),
-                ItemOutcome::Fail,
-                Some(failure(&out)),
-            ));
-        }
-        Ok(found)
+        reported(p, &report, &out)
     }
+
+    /// The project's tests as Django runs them, with the project's own test
+    /// runner under the one that reports each test.
+    fn manage_test(&self, p: &Project, dep_hash: Option<&str>) -> ToolResult<Vec<RunItem>> {
+        let dir = Scratch::new()?;
+        let runner = dir.0.join("spul_django_runner.py");
+        std::fs::write(&runner, DJANGO_RUNNER)
+            .map_err(|e| internal(format!("cannot write {}: {e}", runner.display())))?;
+        let report = dir.0.join("report.xml");
+        let path = std::env::var_os("PYTHONPATH").unwrap_or_default();
+        let path = std::iter::once(dir.0.clone())
+            .chain(std::env::split_paths(&path).filter(|d| !d.as_os_str().is_empty()));
+        let path = std::env::join_paths(path)
+            .map_err(|e| internal(format!("cannot add to PYTHONPATH: {e}")))?;
+        let mut cmd = self.in_venv(p, dep_hash);
+        cmd.args(["manage.py", "test", "--noinput"])
+            .arg("--testrunner=spul_django_runner.Runner")
+            .env("PYTHONPATH", path)
+            .env("SPUL_JUNIT", &report);
+        let out = run(&self.commands, &mut cmd)?;
+        if out.status.success() && !report.is_file() {
+            // Its test runner is one that runs tests in a way of its own.
+            return Err(internal(format!(
+                "manage.py test in {} did not report its tests",
+                p.dir.display()
+            )));
+        }
+        reported(p, &report, &out)
+    }
+}
+
+/// The items a run of `p`'s tests reported, and one for the project when the
+/// run failed and no test says so.
+fn reported(p: &Project, report: &Path, out: &Output) -> ToolResult<Vec<RunItem>> {
+    let xml = std::fs::read_to_string(report).unwrap_or_default();
+    let mut found = if xml.trim().is_empty() {
+        Vec::new()
+    } else {
+        junit::parse_named(&xml, |case| match case.class {
+            Some(class) if !class.is_empty() => format!("{}::{class}.{}", p.name, case.name),
+            _ => format!("{}::{}", p.name, case.name),
+        })?
+    };
+    if !out.status.success() && found.iter().all(|i| i.outcome != ItemOutcome::Fail) {
+        found.push(item(
+            &format!("{PREFIX}{}", p.name),
+            ItemOutcome::Fail,
+            Some(failure(out)),
+        ));
+    }
+    Ok(found)
 }
 
 /// A temporary directory, removed when dropped.
@@ -591,6 +797,27 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// The local projects a `uv.lock` has uv install a copy of.
+fn copied(lock: &Path) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Lock {
+        #[serde(default)]
+        package: Vec<Package>,
+    }
+    #[derive(Deserialize)]
+    struct Package {
+        name: String,
+        #[serde(default)]
+        source: toml::Table,
+    }
+    let text = std::fs::read_to_string(lock).unwrap_or_default();
+    // uv itself says what is wrong with one that cannot be read.
+    let lock: Lock = toml::from_str(&text).unwrap_or(Lock { package: vec![] });
+    let copied = |p: &Package| p.source.contains_key("directory");
+    let packages = lock.package.into_iter().filter(copied);
+    packages.map(|p| p.name).collect()
 }
 
 /// What pip installs for `p`'s tests, and the manifests that decide it.
@@ -681,8 +908,9 @@ fn install_args(
     } else {
         remote.extend(p.test_requirements());
     }
-    // pytest runs every project's tests, unittest-style ones included.
-    if !p.declares_pytest() {
+    // pytest runs every project's tests, unittest-style ones included, but
+    // a Django project's when it has not asked for that.
+    if !p.declares_pytest() && !p.tested_by_django() {
         remote.insert("pytest");
     }
     let is_local = |r: &&str| requirement_name(r).is_some_and(|n| by_name.contains_key(n.as_str()));
@@ -872,7 +1100,7 @@ fn failure(out: &Output) -> String {
         .collect();
     let line = lines
         .iter()
-        .find(|l| l.starts_with("ERROR") || l.contains("Error"))
+        .find(|l| l.starts_with("ERROR") || l.starts_with("error:") || l.contains("Error"))
         .or(lines.first());
     match line {
         Some(l) => format!("exited with {code}: {l}"),
@@ -1144,6 +1372,417 @@ mod tests {
         );
     }
 
+    /// uv: the one on `PATH`, or else one installed for these tests.
+    fn uv() -> &'static OsString {
+        static UV: std::sync::OnceLock<OsString> = std::sync::OnceLock::new();
+        UV.get_or_init(|| {
+            if Command::new("uv").arg("--version").output().is_ok() {
+                return "uv".into();
+            }
+            let version = "0.11.32";
+            let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+            let program = format!("uv-{version}-for-tests{}", std::env::consts::EXE_SUFFIX);
+            let uv = target.join(program);
+            if uv.is_file() {
+                return uv.into();
+            }
+            // Spul runs each test in a process of its own, some at once: each
+            // installs into a directory of its own, and the first to finish
+            // leaves the program, which needs nothing beside it, for the rest.
+            fs::create_dir_all(&target).unwrap();
+            let own = tempfile::tempdir_in(&target).unwrap();
+            let bin = own
+                .path()
+                .join(if cfg!(windows) { "Scripts" } else { "bin" });
+            let python = std::env::var_os("SPUL_PYTHON")
+                .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+            let made = Command::new(python)
+                .args(["-m", "venv"])
+                .arg(own.path())
+                .status();
+            assert!(made.unwrap().success());
+            let done = Command::new(bin.join("python"))
+                .args(["-m", "pip", "install", "--quiet"])
+                .arg(format!("uv=={version}"))
+                .status();
+            assert!(done.unwrap().success());
+            let installed = bin.join(format!("uv{}", std::env::consts::EXE_SUFFIX));
+            // Windows does not replace a program that runs.
+            if let Err(e) = fs::rename(installed, &uv) {
+                assert!(uv.is_file(), "{e}");
+            }
+            uv.into()
+        })
+    }
+
+    /// A project uv locked, whose tests see which packages are installed.
+    fn locked(manifest: &str) -> (tempfile::TempDir, Python) {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "pyproject.toml", manifest);
+        write(
+            t.path(),
+            "test_app.py",
+            "from importlib.util import find_spec\n\n\
+             def test_locked():\n    import idna\n    assert idna.__version__ == '3.9'\n\n\
+             def test_groups():\n    assert find_spec('iniconfig') and find_spec('six')\n\n\
+             def test_others():\n    assert not find_spec('attr')\n",
+        );
+        let mut py = Python::new(t.path());
+        py.uv = uv().clone();
+        lock(t.path());
+        (t, py)
+    }
+
+    fn lock(dir: &Path) {
+        let mut cmd = Command::new(uv());
+        cmd.args(["lock", "--quiet"]).current_dir(dir);
+        assert!(cmd.status().unwrap().success());
+    }
+
+    const LOCKED: &str =
+        "[project]\nname = \"app\"\nversion = \"1\"\nrequires-python = \">=3.10\"\n\
+         dependencies = [\"idna<=3.9\"]\n\
+         [project.optional-dependencies]\ntest = [\"six\"]\nweb = [\"attrs\"]\n";
+
+    #[test]
+    fn a_locked_project_is_installed_with_uv_as_it_is_locked() {
+        let manifest = format!("{LOCKED}[dependency-groups]\ntests = [\"pytest\"]\n");
+        let (t, py) = locked(&manifest);
+        let before = py.targets().unwrap();
+        assert!(
+            before[0].stamps[0].starts_with("python 3."),
+            "{:?}",
+            before[0].stamps
+        );
+        let items = py.test(&["py:app".into()]).unwrap();
+        assert_eq!(items.len(), 3, "{items:?}");
+        assert!(
+            items.iter().all(|i| i.outcome == ItemOutcome::Pass),
+            "{items:?}"
+        );
+        assert!(t.path().join("uv.lock").is_file());
+        let inputs = &before[0].inputs;
+        assert!(inputs.contains(&t.path().join("uv.lock")), "{inputs:?}");
+        assert_eq!(*inputs, py.targets().unwrap()[0].inputs);
+
+        // A requirement that is not in the lockfile yet.
+        let more = manifest.replace("idna<=3.9", "idna<=3.8");
+        write(t.path(), "pyproject.toml", &more);
+        let items = py.build(&["py:app".into()]).unwrap();
+        assert_eq!(items[0].outcome, ItemOutcome::Fail);
+        let why = items[0].reason.as_deref().unwrap();
+        assert!(why.contains("lockfile"), "{why}");
+    }
+
+    #[test]
+    fn a_locked_project_without_pytest_is_given_it_beside_what_is_locked() {
+        let (t, py) = locked(LOCKED);
+        for _ in 0..2 {
+            let items = py.test(&["py:app".into()]).unwrap();
+            assert_eq!(items.len(), 3, "{items:?}");
+            assert!(
+                items.iter().all(|i| i.outcome == ItemOutcome::Pass),
+                "{items:?}"
+            );
+        }
+        let lock = fs::read_to_string(t.path().join("uv.lock")).unwrap();
+        assert!(!lock.contains("pytest"));
+    }
+
+    #[test]
+    fn a_locked_project_is_tested_with_a_local_one_as_it_is_now() {
+        let manifest = "[project]\nname = \"app\"\nversion = \"1\"\nrequires-python = \">=3.10\"\n\
+             dependencies = [\"core\"]\n[dependency-groups]\ndev = [\"pytest\"]\n\
+             [tool.uv.sources]\ncore = { path = \"libs/core\" }\n";
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "pyproject.toml", manifest);
+        write(
+            t.path(),
+            "libs/core/pyproject.toml",
+            "[build-system]\nrequires = [\"hatchling\"]\nbuild-backend = \"hatchling.build\"\n\
+             [project]\nname = \"core\"\nversion = \"1\"\n",
+        );
+        write(t.path(), "libs/core/core/__init__.py", "ONE = 1\n");
+        write(
+            t.path(),
+            "test_app.py",
+            "import core\ndef test_one():\n    assert core.ONE == 1\n",
+        );
+        lock(t.path());
+        let mut py = Python::new(t.path());
+        py.uv = uv().clone();
+        let outcome = || py.test(&["py:app".into()]).unwrap()[0].outcome;
+        assert_eq!(outcome(), ItemOutcome::Pass);
+        write(t.path(), "libs/core/core/__init__.py", "ONE = 2\n");
+        assert_eq!(outcome(), ItemOutcome::Fail);
+    }
+
+    #[test]
+    fn a_project_moves_between_uv_and_pip() {
+        let (t, mut py) = locked(LOCKED);
+        py.python = Python::new(t.path()).python;
+        let passes = || {
+            let items = py.test(&["py:app".into()]).unwrap();
+            assert!(
+                items.len() == 3 && items.iter().all(|i| i.outcome == ItemOutcome::Pass),
+                "{items:?}"
+            );
+        };
+        let locked = fs::read(t.path().join("uv.lock")).unwrap();
+        for _ in 0..2 {
+            fs::write(t.path().join("uv.lock"), &locked).unwrap();
+            passes();
+            fs::remove_file(t.path().join("uv.lock")).unwrap();
+            // idna 3.9 is the newest that is allowed, with or without uv.
+            passes();
+        }
+    }
+
+    /// On a machine that has uv, there may be no `python3` at all.
+    #[test]
+    fn a_locked_project_needs_no_python_but_uv_s() {
+        let (_t, mut py) = locked(LOCKED);
+        py.python = "no-python".into();
+        assert!(py.targets().is_ok());
+        assert_eq!(
+            py.build(&["py:app".into()]).unwrap()[0].outcome,
+            ItemOutcome::Pass
+        );
+    }
+
+    #[test]
+    fn without_uv_only_a_locked_project_is_a_tool_error_that_says_what_to_install() {
+        let t = tempfile::tempdir().unwrap();
+        write(t.path(), "shop/pyproject.toml", LOCKED);
+        write(t.path(), "shop/uv.lock", "");
+        write(
+            t.path(),
+            "lib/pyproject.toml",
+            "[project]\nname = \"lib\"\nversion = \"1\"\n",
+        );
+        let mut py = Python::new(t.path());
+        py.uv = t.path().join("no-uv").into();
+        // The rest of the repository is there to build and test.
+        let targets = py.targets().unwrap();
+        let app = targets.iter().find(|t| t.id == "py:app").unwrap();
+        assert_eq!(app.stamps, ["no uv"]);
+        let built = py.build(&["py:lib".into()]).unwrap();
+        assert_eq!(built[0].outcome, ItemOutcome::Pass);
+        let app = ["py:app".to_string()];
+        for e in [py.build(&app).unwrap_err(), py.test(&app).unwrap_err()] {
+            let e = e.to_string();
+            assert!(e.contains("no-uv") && e.contains("uv.lock"), "{e}");
+        }
+    }
+
+    /// A Django project: settings, an app, and tests that end each way a
+    /// test can.
+    fn django() -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        let manage = r#"import os, sys
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "settings")
+from django.core.management import execute_from_command_line
+execute_from_command_line(sys.argv)
+"#;
+        let settings = r#"SECRET_KEY = "x"
+INSTALLED_APPS = ["shop"]
+DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": "db.sqlite3"}}
+TEST_RUNNER = "runner.Own"
+"#;
+        let runner = r#"import os
+from django.test.runner import DiscoverRunner
+class Own(DiscoverRunner):
+    def setup_test_environment(self, **kwargs):
+        super().setup_test_environment(**kwargs)
+        os.environ["OWN_RUNNER"] = "1"
+"#;
+        let tests = r#"import os, unittest
+from django.test import TestCase, SimpleTestCase
+from shop.models import Item
+class Items(TestCase):
+    def test_adds(self):
+        Item.objects.create(name="mug")
+        self.assertEqual(Item.objects.count(), 1)
+        self.assertEqual(os.environ["OWN_RUNNER"], "1")
+    def test_counts(self):
+        self.assertEqual(Item.objects.count(), 2)
+    def test_each(self):
+        for n in (1, 2, 3):
+            with self.subTest(n=n):
+                self.assertEqual(n, 1)
+    @unittest.skip("not yet")
+    def test_later(self): pass
+    @unittest.expectedFailure
+    def test_known(self): self.fail()
+    def test_skips_one(self):
+        with self.subTest(n=1):
+            self.skipTest("no till")
+class Unspeakable(Exception):
+    def __str__(self): raise RuntimeError
+class Errors(SimpleTestCase):
+    def test_says_nothing(self): raise Unspeakable
+class Broken(SimpleTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        raise ValueError("no such till")
+    def test_never(self): pass
+"#;
+        write(
+            r,
+            "pyproject.toml",
+            "[project]\nname = \"shop\"\ndependencies = [\"django\"]\n",
+        );
+        write(r, "manage.py", manage);
+        write(r, "settings.py", settings);
+        write(r, "runner.py", runner);
+        write(r, "shop/__init__.py", "");
+        write(
+            r,
+            "shop/models.py",
+            "from django.db import models\nclass Item(models.Model):\n    name = models.TextField()\n",
+        );
+        write(r, "shop/tests.py", tests);
+        t
+    }
+
+    #[test]
+    fn a_django_project_is_tested_with_manage_py() {
+        let t = django();
+        let py = Python::new(t.path());
+        let items = py.test(&["py:shop".into()]).unwrap();
+        let found: Vec<_> = items
+            .iter()
+            .map(|i| (i.name.as_str(), i.outcome, i.reason.as_deref()))
+            .collect();
+        use ItemOutcome::{Fail, Pass, Skipped};
+        assert_eq!(
+            found,
+            [
+                (
+                    "shop::setUpClass (shop.tests.Broken)",
+                    Fail,
+                    Some("ValueError: no such till")
+                ),
+                (
+                    "shop::shop.tests.Errors.test_says_nothing",
+                    Fail,
+                    Some("Unspeakable")
+                ),
+                ("shop::shop.tests.Items.test_adds", Pass, None),
+                (
+                    "shop::shop.tests.Items.test_counts",
+                    Fail,
+                    Some("AssertionError: 0 != 2")
+                ),
+                (
+                    "shop::shop.tests.Items.test_each",
+                    Fail,
+                    Some("AssertionError: 2 != 1")
+                ),
+                ("shop::shop.tests.Items.test_known", Pass, None),
+                (
+                    "shop::shop.tests.Items.test_later",
+                    Skipped,
+                    Some("not yet")
+                ),
+                (
+                    "shop::shop.tests.Items.test_skips_one",
+                    Skipped,
+                    Some("no till")
+                ),
+            ]
+        );
+        assert!(!has_pytest(t.path()), "it did not ask for pytest");
+
+        // One that cannot start says why, as the project's own failure.
+        write(t.path(), "settings.py", "import nowhere\n");
+        let items = py.test(&["py:shop".into()]).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name, "py:shop");
+        let why = items[0].reason.as_deref().unwrap();
+        assert!(why.contains("No module named 'nowhere'"), "{why}");
+    }
+
+    /// Runners often used make results of their own.
+    #[test]
+    fn a_django_project_s_own_runner_reports_or_is_a_tool_error() {
+        let t = django();
+        let settings = fs::read_to_string(t.path().join("settings.py")).unwrap();
+        let with = |runner: &str| settings.replace("runner.Own", runner);
+        write(
+            t.path(),
+            "pyproject.toml",
+            "[project]\nname = \"shop\"\ndependencies = [\"django\", \"unittest-xml-reporting\"]\n",
+        );
+        let theirs = with("xmlrunner.extra.djangotestrunner.XMLTestRunner");
+        write(t.path(), "settings.py", &theirs);
+        write(
+            t.path(),
+            "shop/tests.py",
+            "from django.test import SimpleTestCase\nclass T(SimpleTestCase):\n    \
+             def test_a(self): pass\n    def test_b(self): self.fail(\"no\")\n",
+        );
+        let py = Python::new(t.path());
+        let items = py.test(&["py:shop".into()]).unwrap();
+        let found: Vec<_> = items.iter().map(|i| (i.name.as_str(), i.outcome)).collect();
+        assert_eq!(
+            found,
+            [
+                ("shop::shop.tests.T.test_a", ItemOutcome::Pass),
+                ("shop::shop.tests.T.test_b", ItemOutcome::Fail),
+            ]
+        );
+
+        write(t.path(), "settings.py", &with("runner.Silent"));
+        write(
+            t.path(),
+            "runner.py",
+            "from django.test.runner import DiscoverRunner\nclass Silent(DiscoverRunner):\n    \
+             def run_tests(self, *args, **kwargs): return 0\n",
+        );
+        let e = py.test(&["py:shop".into()]).unwrap_err();
+        assert!(e.to_string().contains("did not report its tests"), "{e}");
+    }
+
+    #[test]
+    fn only_a_django_project_without_pytest_is_tested_with_manage_py() {
+        let t = django();
+        let by_django = || Python::new(t.path()).projects().unwrap()[0].tested_by_django();
+        assert!(by_django());
+        let manifest = "[project]\nname = \"shop\"\n";
+        for uses in [
+            "[dependency-groups]\ndev = [\"pytest-django\"]\n",
+            "[dependency-groups]\nqa = [\"pytest\"]\n",
+            "[tool.uv]\ndev-dependencies = [\"pytest-django\"]\n",
+            "[tool.pytest.ini_options]\npythonpath = [\".\"]\n",
+        ] {
+            write(t.path(), "pyproject.toml", &format!("{manifest}{uses}"));
+            assert!(!by_django(), "{uses}");
+        }
+        write(t.path(), "pyproject.toml", manifest);
+        for (file, text) in [("conftest.py", ""), ("setup.cfg", "[tool:pytest]\n")] {
+            assert!(by_django());
+            write(t.path(), file, text);
+            assert!(!by_django(), "{file}");
+            fs::remove_file(t.path().join(file)).unwrap();
+        }
+        write(
+            t.path(),
+            "manage.py",
+            "from flask.cli import main\nmain()\n",
+        );
+        assert!(!by_django(), "Flask's");
+    }
+
+    fn has_pytest(project: &Path) -> bool {
+        let python = Python::new(project).projects().unwrap()[0].venv_python();
+        let mut cmd = Command::new(python);
+        cmd.args(["-c", "import pytest"]).stderr(Stdio::null());
+        cmd.status().unwrap().success()
+    }
+
     #[test]
     fn a_test_sees_its_node_dependency_hash() {
         let t = tested();
@@ -1222,7 +1861,9 @@ mod tests {
         write(t.path(), "a/.venv/broken.py", "def (\n");
         write(t.path(), "b/pyproject.toml", "[project]\nname = \"b\"\n");
         write(t.path(), "b/pkg/bad.py", "def f(:\n    pass\n");
-        let items = Python::new(t.path()).check().unwrap();
+        let items = Python::new(t.path())
+            .check_targets(&["py:a".into(), "py:b".into()])
+            .unwrap();
         let got: Vec<_> = items.iter().map(|i| (i.name.as_str(), i.outcome)).collect();
         assert_eq!(
             got,
@@ -1280,7 +1921,9 @@ mod tests {
         write(t.path(), "ok.py", "x = 1\n");
         write(t.path(), "env/pyvenv.cfg", "");
         write(t.path(), "env/lib/broken.py", "def (\n");
-        let items = Python::new(t.path()).check().unwrap();
+        let items = Python::new(t.path())
+            .check_targets(&["py:a".into()])
+            .unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].outcome, ItemOutcome::Pass, "{items:?}");
     }

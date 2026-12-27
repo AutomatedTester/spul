@@ -39,6 +39,11 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           browser: ${{ matrix.browser }}
+      # For the Ruby sample: the machine's own Ruby has no Bundler.
+      - if: matrix.part == 'no app'
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
       - id: commits
         uses: ./.github/actions/speed-checkouts
         with:

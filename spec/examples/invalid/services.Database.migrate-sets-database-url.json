@@ -1,0 +1,15 @@
+{
+  "engine": "postgres",
+  "migrate": {
+    "command": [
+      "bin/rails",
+      "db:prepare"
+    ],
+    "inputs": [
+      "db"
+    ],
+    "env": {
+      "DATABASE_URL": "postgres://elsewhere/shop"
+    }
+  }
+}

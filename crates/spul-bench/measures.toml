@@ -1,8 +1,8 @@
 # How each budget in budgets.toml is measured, by its id. A new adapter adds
 # its sample project here, with a budget for it there.
 #
-# A sample keeps its pyproject.toml as pyproject.toml.sample, or this repository
-# would test it as one of its own projects.
+# A sample keeps its pyproject.toml as pyproject.toml.sample, and its Gemfile as
+# Gemfile.sample, or this repository would test it as one of its own projects.
 #
 # kind says what is done, and the unit in budgets.toml what is read off it:
 #   session  starts a session on a warm browser, straight after the last one or,
@@ -68,6 +68,14 @@ file = "price/__init__.py"
 find = "EDITION = 0"
 replace = "EDITION = {n}"
 tests = "py:sample-price"
+
+[edit-to-ruby-result]
+kind = "edit"
+sample = "ruby"
+file = "lib/sample/price.rb"
+find = "EDITION = 0"
+replace = "EDITION = {n}"
+tests = "rb:sample-price"
 
 [edit-to-api-result]
 kind = "edit"
