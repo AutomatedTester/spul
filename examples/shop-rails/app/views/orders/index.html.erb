@@ -1,0 +1,15 @@
+<h1><%= title "Orders" %></h1>
+
+<% if @orders.any? %>
+  <ul class="orders">
+    <% @orders.each do |order| %>
+      <li>
+        <%= link_to "Order #{order.number}", order_path(order) %>
+        <%= time_tag order.placed_at.to_date, format: :long %>
+        <span class="price"><%= pounds order.total_cents %></span>
+      </li>
+    <% end %>
+  </ul>
+<% else %>
+  <p class="empty">You have not ordered anything yet.</p>
+<% end %>

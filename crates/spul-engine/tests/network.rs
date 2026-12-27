@@ -895,6 +895,36 @@ async fn a_snapshot_s_build_follows_the_world_of_the_test_its_tape_is_named_afte
     }
 }
 
+/// A form without JavaScript: its request is for the next page. The gate
+/// compares its body with the taped one, and the page becomes the answer.
+#[tokio::test]
+async fn a_form_the_page_posts_itself_is_answered_with_its_body_read() {
+    let Some(options) = browser() else { return };
+    let form = r#"<form method="post" action="/save"><input name="q" value="a b">
+<button>Save</button></form>"#;
+    let dir = repo(&page_fixture("form", "http://app.test/", form));
+    let saved = json!({"status": 200, "headers": {"content-type": "text/html"},
+        "body": "<p>Saved</p>"});
+    let request = json!({"method": "POST", "url": "http://app.test/save",
+        "headers": {"content-type": FORM}, "body": "q=b"});
+    let entries = [json!({"request": request, "response": saved})];
+    let tape = json!({"version": 1, "test": "@x/app::sends", "entries": entries,
+        "recorded_at": "2026-01-01T00:00:00Z"});
+    std::fs::create_dir_all(dir.path().join("app/tapes")).unwrap();
+    std::fs::write(dir.path().join("app/tapes/sends.json"), tape.to_string()).unwrap();
+    let c = Client::new(dir.path(), options, false);
+    let (s, run) = c.open("@x/app::sends", "http://app.test/").await;
+    let tap = json!({"session": s, "intent": "tap", "locator": {"role": "button", "name": "Save"}});
+    let tapped = c.ok(Method::ActPerform, tap).await;
+    assert_eq!(tapped["outcome"], "pass", "{tapped}");
+    let seen = c.says(&s, "Saved").await;
+    assert_eq!(seen["outcome"], "pass", "{seen}");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    let differs = ("/save".to_owned(), r#"$.q is "a b", was "b""#.to_owned());
+    assert_eq!(c.differences(&run).await, [differs]);
+    assert_eq!(c.outcome(&run), RunOutcome::Pass);
+}
+
 /// Chrome follows a redirect now and then without letting the gate hold the
 /// next request. For a redirect to another origin that is about every second
 /// time. The page gets the gate's answer all the same, and nobody can tell
