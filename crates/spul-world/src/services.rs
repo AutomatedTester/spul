@@ -258,6 +258,8 @@ pub struct PageRequest {
     /// In record mode, the URL to tape the request under; `None` when the
     /// tape is not to hold it.
     pub taped_as: Option<String>,
+    /// The faults it meets (see [`ServiceGate::page_meets`]).
+    pub faults: Applied,
 }
 
 /// A service's whole answer.
@@ -617,10 +619,21 @@ impl ServiceGate {
                 Decision::Open
             })
         });
-        let answer = self.shared.forward(&asked).await;
-        self.shared.answering(&asked.to).await;
+        if let Some(ending) = call.faults.ending {
+            call.failed(&ending.to_string());
+            return Err(SendError::Service(Failure::Reset));
+        }
+        let answer = match call.given(&asked.method) {
+            Some(given) => given.map_err(Trouble::Spul),
+            None => {
+                let answer = self.shared.forward(&asked).await;
+                self.shared.answering(&asked.to).await;
+                answer
+            }
+        };
         match answer {
             Ok(answer) => {
+                call.hold(&asked).await;
                 call.answered(&answer, None);
                 Ok(answer)
             }
@@ -643,6 +656,12 @@ impl ServiceGate {
     /// `http://<service>/...`, as services know each other, or its declared
     /// port on this machine.
     pub fn names(&self, url: &str) -> Option<(String, String)> {
+        self.declared(url)
+            .filter(|(name, _)| self.shared.in_slice(name))
+    }
+
+    /// The same of any service that is declared, in the slice or not.
+    fn declared(&self, url: &str) -> Option<(String, String)> {
         let uri: hyper::Uri = url.split('#').next()?.parse().ok()?;
         if uri.scheme_str() != Some("http") {
             return None;
@@ -652,10 +671,39 @@ impl ServiceGate {
         let mut services = self.shared.options.services.iter();
         let (name, _) = services.find(|(name, service)| {
             let named = port == 80 && name.eq_ignore_ascii_case(host);
-            service.in_slice && (named || (local && service.port == port))
+            named || (local && service.port == port)
         })?;
         let path = uri.path_and_query().map_or("/", |p| p.as_str());
         Some((name.clone(), path.to_owned()))
+    }
+
+    /// The faults that a request of a page meets. `from_file` says whether a
+    /// built app's file answers it, which is then no call to the service it
+    /// stands in front of. Counts it, so ask once, in the order the page
+    /// sends them.
+    pub fn page_meets(&self, method: &str, url: &str, from_file: bool) -> Applied {
+        let (to, path) = self.place_of(url);
+        // As the page writes it, and as a service would.
+        let named = Target::service(&to).url(&path);
+        let to = if from_file { "" } else { &to };
+        let mut state = self.shared.lock();
+        state.faults.apply(BROWSER, to, method, &[url, &named])
+    }
+
+    /// The service that `url` names, or another host, and the path asked of
+    /// it.
+    pub(crate) fn place_of(&self, url: &str) -> (String, String) {
+        self.declared(url).unwrap_or_else(|| {
+            let uri = url.parse::<hyper::Uri>().unwrap_or_default();
+            let host = uri.authority().map(ToString::to_string);
+            let path = uri.path_and_query().map_or("/", |p| p.as_str());
+            (host.unwrap_or_default(), path.to_owned())
+        })
+    }
+
+    /// The answer that a request's faults give it, or why they cannot.
+    pub fn fault_answer(&self, method: &str, faults: &Applied) -> Option<Result<Answer, String>> {
+        given_by(&self.shared.lock().faults, faults, method)
     }
 
     /// Passes a page's request to its service, and gives its answer. The
@@ -677,7 +725,7 @@ impl ServiceGate {
             span_id,
             ..Origin::process(BROWSER)
         };
-        let call = Call::open(
+        let mut call = Call::open(
             &self.shared,
             BROWSER,
             &request.service,
@@ -689,6 +737,8 @@ impl ServiceGate {
             open.redirected = request.redirected;
             open.key = Some(request.key);
         }
+        call.base.faults.clone_from(&request.faults.refs);
+        call.faults = request.faults;
         let mut headers = request.headers;
         // So that answers come as text.
         headers.remove("accept-encoding");
@@ -939,15 +989,17 @@ fn check_faults(options: &Options) -> ToolResult<()> {
     for (index, fault) in options.world.faults.iter().flatten().enumerate() {
         let sides: Vec<&String> = match fault {
             Fault::Partition { between } => between.iter().collect(),
-            // Better no run than one that passes without the faults it names.
-            Fault::Answer { .. } => {
-                return Err(ToolError::NotImplemented("[world] faults: answer"));
-            }
             Fault::Latency { matches, .. }
+            | Fault::Answer { matches, .. }
             | Fault::Drop { matches, .. }
             | Fault::Reorder { matches, .. } => matches.from.iter().collect(),
         };
         let known = |side: &str| side == BROWSER || options.services.contains_key(side);
+        if let Some(problem) = fault.problem() {
+            return Err(ToolError::Internal(format!(
+                "spul.toml: fault {index} of the test's world: {problem}"
+            )));
+        }
         if let Some(side) = sides.into_iter().find(|side| !known(side)) {
             return Err(ToolError::Internal(format!(
                 "spul.toml: fault {index} of the test's world names {side:?}, which is neither \
@@ -1162,16 +1214,19 @@ impl Shared {
             }
         };
         let given = |answer: Result<Answer, String>| answer.map_err(Trouble::Spul);
-        let (answer, by) = match decision {
-            Decision::Refused => {
+        let by_fault = call.given(&asked.method).map(given);
+        let faulted = by_fault.is_some();
+        let (answer, by) = match (by_fault, decision) {
+            (Some(answer), _) => (answer, None),
+            (None, Decision::Refused) => {
                 call.refused();
                 return Err(Closed);
             }
-            Decision::Fixture { name, fixture } => (
+            (None, Decision::Fixture { name, fixture }) => (
                 given(fixture_answer(&self.options.root, &fixture)),
                 Some(AnsweredBy::Fixture { name }),
             ),
-            Decision::Tape { entry, differs } => {
+            (None, Decision::Tape { entry, differs }) => {
                 let by = AnsweredBy::Tape {
                     tape: self.options.tape_path.clone().unwrap_or_default(),
                     entry: entry as u64,
@@ -1185,11 +1240,11 @@ impl Shared {
                 let tape = self.options.tape.as_ref().expect("a tape decision has one");
                 (given(taped_answer(&tape.entries[entry])), Some(by))
             }
-            Decision::PassThrough { host } => (
+            (None, Decision::PassThrough { host }) => (
                 self.forward(&asked).await,
                 Some(AnsweredBy::PassThrough { host }),
             ),
-            Decision::Record if !in_slice && !outside => {
+            (None, Decision::Record) if !in_slice && !outside => {
                 call.tool_error(&format!(
                     "the slice does not run {}, so nothing says which code answers: record the \
                      tape in a slice that runs it",
@@ -1197,9 +1252,9 @@ impl Shared {
                 ));
                 return Err(Closed);
             }
-            Decision::Open | Decision::Record => (self.forward(&asked).await, None),
+            (None, Decision::Open | Decision::Record) => (self.forward(&asked).await, None),
         };
-        if in_slice {
+        if in_slice && !faulted {
             self.answering(&asked.to).await;
         }
         match answer {
@@ -1434,17 +1489,18 @@ impl<'a> Call<'a> {
         self.asked = true;
         let mut state = self.shared.lock();
         let from = state.open.get(&self.id).map(|c| c.from.clone());
-        // Faults are between services: a request a test sends in meets none.
-        if let Some(from) = from.filter(|from| from != EDGE) {
+        // Faults are between services: a request a test sends in meets none,
+        // and a page's has met its own (see `ServiceGate::page_meets`).
+        if let Some(from) = from.filter(|from| from != EDGE && from != BROWSER) {
             let (method, url) = (&self.base.method, &self.base.url);
-            self.faults = state.faults.apply(&from, &self.to, method, url);
+            self.faults = state.faults.apply(&from, &self.to, method, &[url]);
             self.base.faults.clone_from(&self.faults.refs);
         }
         self.shared.tell(Step {
             body: not_empty(&asked.body),
             ..self.base.clone()
         });
-        if self.faults.ending.is_some() {
+        if self.faults.ending.is_some() || self.faults.answer.is_some() {
             // It never reaches what would answer it, so it uses up no entry
             // of the tape and is not refused.
             return Ok(Decision::Open);
@@ -1457,6 +1513,11 @@ impl<'a> Call<'a> {
             state.slots.insert(self.id, (request, None));
         }
         Ok(decision)
+    }
+
+    /// The answer its faults give it, if they do.
+    fn given(&self, method: &str) -> Option<Result<Answer, String>> {
+        given_by(&self.shared.lock().faults, &self.faults, method)
     }
 
     /// Keeps the answer back for as long as the call's faults say.
@@ -1641,6 +1702,43 @@ fn trace_and_span(header: &HttpValue) -> Option<(String, String)> {
         && hex(span, 16)
         && trace.bytes().any(|b| b != b'0');
     valid.then(|| (trace.to_owned(), span.to_owned()))
+}
+
+/// The answer that one of `declared` gives a call that met `faults`.
+fn given_by(declared: &Faults, faults: &Applied, method: &str) -> Option<Result<Answer, String>> {
+    let Fault::Answer {
+        status,
+        headers,
+        body,
+        json,
+        ..
+    } = declared.get(faults.answer?)?
+    else {
+        return None;
+    };
+    let pairs = headers.iter().flatten();
+    let headers = header_map(pairs.map(|(k, v)| (k.as_str(), v.as_str())));
+    Some(headers.map(|mut headers| {
+        let body = match json {
+            Some(json) => {
+                headers
+                    .entry("content-type")
+                    .or_insert(HttpValue::from_static("application/json"));
+                json.to_string()
+            }
+            None => body.clone().unwrap_or_default(),
+        };
+        let body = if method.eq_ignore_ascii_case("HEAD") {
+            String::new()
+        } else {
+            body
+        };
+        Answer {
+            status: *status,
+            headers,
+            body: body.into(),
+        }
+    }))
 }
 
 /// `answer` as the gate gives it to the caller.

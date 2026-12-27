@@ -11,9 +11,12 @@ pub mod chromium;
 mod classic;
 pub mod counts;
 pub mod endpoint;
+mod history;
 mod input;
 mod leaving;
 pub mod record;
+
+pub use history::{HistoryStep, Traversed};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -79,6 +82,13 @@ pub trait BrowserSession: Send + Sync {
     /// before aiming at it. Chrome holds each pointer move to a hidden page
     /// for 5 seconds.
     async fn show(&self) -> ToolResult<bool>;
+    /// Goes one step back or forward in the tab's history, as the browser's
+    /// own buttons do. The page that is there afterwards is marked with a
+    /// `lifecycle` busy, or marks itself with `load` if it is another one,
+    /// so settle from either unless there was no step.
+    async fn traverse_history(&self, _step: HistoryStep) -> ToolResult<Traversed> {
+        Err(ToolError::NotImplemented("traverse_history"))
+    }
     /// Dispatches primitive input as BiDi `input.performActions` sources.
     async fn perform_input(&self, actions: Value) -> ToolResult<()>;
     /// Captures the current frame as PNG bytes.

@@ -736,7 +736,12 @@ fn escaped(differing: [Option<&Event>; 2], run: &[&Event], baseline: &[&Event]) 
             .and_then(Value::as_str)
             .map(str::to_string)
     };
-    let controlled = |e: &Event| matches!(answered_by(e).as_deref(), Some("fixture" | "tape"));
+    let by_fault = |e: &Event| {
+        let mut faults = e.body["faults"].as_array().into_iter().flatten();
+        faults.any(|f| f["kind"] == "answer")
+    };
+    let controlled =
+        |e: &Event| matches!(answered_by(e).as_deref(), Some("fixture" | "tape")) || by_fault(e);
     let from_differing = differing
         .into_iter()
         .flatten()

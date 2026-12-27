@@ -245,6 +245,7 @@ fn lines(output: &Output) -> Vec<String> {
 pub fn is_withheld(name: &str) -> bool {
     name == "PORT"
         || name == "DATABASE_URL"
+        || name == "REDIS_URL"
         || name.starts_with("SPUL_")
         // It would send past Spul's proxy what the others do not name.
         || name.eq_ignore_ascii_case("ALL_PROXY")
@@ -252,7 +253,7 @@ pub fn is_withheld(name: &str) -> bool {
 }
 
 /// Starts `planned` with `vars` added to Spul's own environment, less
-/// `PORT`, `DATABASE_URL`, `ALL_PROXY`, every `SPUL_` variable Spul itself has and
+/// `PORT`, `DATABASE_URL`, `REDIS_URL`, `ALL_PROXY`, every `SPUL_` variable Spul itself has and
 /// those that would keep its spans from Spul ([`otlp::OVERRIDES`]), and
 /// waits up to `limit` for it to be ready. A port already taken, a service
 /// that exits first or one not ready in time (which is stopped) is a tool
