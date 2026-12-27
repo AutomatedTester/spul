@@ -1,0 +1,415 @@
+"""Procrastinate's jobs, kept in Postgres and run by a worker of their own
+(``procrastinate worker``).
+
+A job is queued once the transaction that defers it commits. Its row carries
+the trace on to the worker, among its arguments, where a worker with the
+probe does not see it. The record of a job for later, or of one that failed and is to be
+tried again, says when it falls due.
+
+The worker looks for jobs on real time, and its queries for that are its own:
+they are neither work nor recorded. Whether a job is due is up to the
+database, whose clock is always the real one, so under the virtual clock the
+worker asks it with the clock's time in place of ``now()``. A periodic job is
+deferred when the clock passes its time.
+"""
+
+import asyncio
+import contextvars
+import copy
+import functools
+import re
+import threading
+import time
+
+from . import _clock, _db, _http, _jobs
+from ._imports import after_import
+
+#: The key of the trace in a job's row.
+_TRACE = "spul_traceparent"
+
+#: The run of the job that a task of the worker's is for.
+_run = contextvars.ContextVar("spul_procrastinate_run", default=None)
+
+#: Has the worker look for jobs at once, in the task that queues its periodic
+#: ones.
+_look = contextvars.ContextVar("spul_procrastinate_look", default=None)
+
+#: Whether ``JobManager.retry_job`` is what tries a job again.
+_retrying = contextvars.ContextVar("spul_procrastinate_retrying", default=False)
+
+
+def instrument(probe):
+    after_import("procrastinate.periodic", lambda module: _instrument_periodic(probe, module))
+    after_import("procrastinate.jobs", lambda module: _instrument_job(module.Job))
+    after_import("procrastinate.manager", lambda module: _instrument_manager(probe, module.JobManager))
+    after_import("procrastinate.worker", lambda module: _instrument_worker(probe, module.Worker))
+
+
+def _instrument_job(Job):
+    from_row = Job.from_row.__func__
+
+    def from_row_(cls, row):
+        args = row.get("args")
+        if not isinstance(args, dict) or _TRACE not in args:
+            return from_row(cls, row)
+        args = dict(args)
+        t = _http.parse_traceparent(args.pop(_TRACE))
+        job = from_row(cls, {**row, "args": args})
+        # Not one of the job's fields, which do not change.
+        object.__setattr__(job, "_spul_trace", t)
+        return job
+
+    Job.from_row = classmethod(from_row_)
+
+
+def _queued(probe, queue, task_name, id, due):
+    """Reporting a job never breaks the application, which has queued it."""
+    try:
+        _jobs.Job(probe, queue, task_name, str(id)).queued(due.timestamp() * 1000.0 if due is not None else None)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _instrument_manager(probe, Manager):
+    if not hasattr(Manager, "batch_defer_jobs"):
+        probe.escaped("procrastinate", "a version before 3.2, whose jobs the probe does not see")
+        return
+    batch_defer_jobs = Manager.batch_defer_jobs
+    batch_defer_jobs_async = Manager.batch_defer_jobs_async
+    defer_jobs_query_kwargs = Manager._defer_jobs_query_kwargs
+    defer_periodic_job = Manager.defer_periodic_job
+    fetch_job = Manager.fetch_job
+    retry_job = Manager.retry_job
+    retry_job_by_id = Manager.retry_job_by_id
+    retry_job_by_id_async = Manager.retry_job_by_id_async
+
+    def report(jobs):
+        for job in jobs:
+            _queued(probe, job.queue, job.task_name, job.id, job.scheduled_at)
+
+    def connection(jobs, connection=None):
+        """The application's own, which 3.8 and later queue jobs on."""
+        return connection
+
+    async def once_committed_async(self, report, connection=None):
+        django = _django(self)
+        done = functools.partial(_db.once_committed, report, connection, django)
+        if django is None:
+            done()
+        else:
+            from asgiref.sync import sync_to_async
+
+            # In the thread that queued it, which may have a transaction open.
+            await sync_to_async(done, thread_sensitive=True)()
+
+    @functools.wraps(batch_defer_jobs)
+    def batch_defer_jobs_(self, *args, **kwargs):
+        queued = batch_defer_jobs(self, *args, **kwargs)
+        _db.once_committed(functools.partial(report, queued), connection(*args, **kwargs), _django(self))
+        return queued
+
+    @functools.wraps(batch_defer_jobs_async)
+    async def batch_defer_jobs_async_(self, *args, **kwargs):
+        queued = await batch_defer_jobs_async(self, *args, **kwargs)
+        await once_committed_async(self, functools.partial(report, queued), connection(*args, **kwargs))
+        return queued
+
+    def _defer_jobs_query_kwargs(self, jobs):
+        t = _http.trace.get()
+        if t is not None:
+            jobs = [job.evolve(task_kwargs={**job.task_kwargs, _TRACE: t.header}) for job in jobs]
+        return defer_jobs_query_kwargs(self, jobs)
+
+    @functools.wraps(defer_periodic_job)
+    async def defer_periodic_job_(self, job, *args, **kwargs):
+        id = await defer_periodic_job(self, job, *args, **kwargs)
+        if id is not None:  # Not another worker's already.
+            report([job.evolve(id=id)])
+            look = _look.get()
+            if look is not None and probe.clock is not None:
+                # The database tells the worker only once it listens, and a
+                # worker may be told not to: it would look seconds from now.
+                look()
+        return id
+
+    @functools.wraps(fetch_job)
+    async def fetch_job_(self, *args, **kwargs):
+        if probe.clock is not None:
+            self = copy.copy(self)
+            self.connector = _OnClock(probe, self.connector)
+        return await fetch_job(self, *args, **kwargs)
+
+    @functools.wraps(retry_job)
+    async def retry_job_(self, job, retry_at=None, *args, **kwargs):
+        run = _run.get()
+        with _db.its_own(run is not None):
+            token = _retrying.set(True)
+            try:
+                await retry_job(self, job, retry_at, *args, **kwargs)
+            finally:
+                _retrying.reset(token)
+        if run is not None and run.job.id == job.id:
+            # This try is over, before the next one is queued.
+            run.end()
+        await again_async(self, job.id, retry_at)
+
+    def again(jobs, retry_at):
+        """A job tried again is queued, unless it was to be aborted or another
+        with its lock is queued already: then it has failed for good."""
+        for job in jobs:
+            if job.status != "failed":
+                _queued(probe, job.queue, job.task_name, job.id, retry_at)
+
+    async def again_async(self, id, retry_at):
+        with _db.its_own():
+            jobs = list(await self.list_jobs_async(id=id))
+        await once_committed_async(self, functools.partial(again, jobs, retry_at))
+
+    @functools.wraps(retry_job_by_id)
+    def retry_job_by_id_(self, job_id, retry_at, *args, **kwargs):
+        retry_job_by_id(self, job_id, retry_at, *args, **kwargs)
+        with _db.its_own():
+            jobs = list(self.list_jobs(id=job_id))
+        _db.once_committed(functools.partial(again, jobs, retry_at), django=_django(self))
+
+    @functools.wraps(retry_job_by_id_async)
+    async def retry_job_by_id_async_(self, job_id, retry_at, *args, **kwargs):
+        await retry_job_by_id_async(self, job_id, retry_at, *args, **kwargs)
+        if not _retrying.get():
+            await again_async(self, job_id, retry_at)
+
+    Manager.batch_defer_jobs = batch_defer_jobs_
+    Manager.batch_defer_jobs_async = batch_defer_jobs_async_
+    Manager._defer_jobs_query_kwargs = _defer_jobs_query_kwargs
+    Manager.defer_periodic_job = defer_periodic_job_
+    Manager.fetch_job = fetch_job_
+    Manager.retry_job = retry_job_
+    Manager.retry_job_by_id = retry_job_by_id_
+    Manager.retry_job_by_id_async = retry_job_by_id_async_
+
+
+def _django(manager):
+    """The alias of the Django connection that ``manager`` queues jobs on, if
+    it does: the application's own, and perhaps in a transaction."""
+    connector = manager.connector
+    if type(connector).__module__.startswith("procrastinate.contrib.django."):
+        return getattr(connector, "alias", "default")
+    return None
+
+
+#: The function that finds a job that is due.
+_FETCH = re.compile(r"\b(procrastinate_fetch_job\w*)\(")
+
+
+class _OnClock:
+    """A connector that finds the jobs that are due by the virtual clock. The
+    function that finds them reads the database's clock, so each connection
+    has a copy of it for itself, which reads the time it is told."""
+
+    def __init__(self, probe, connector):
+        self._probe = probe
+        self._connector = connector
+
+    async def execute_query_one_async(self, query, **arguments):
+        name = _FETCH.search(query)
+        if name is None or not hasattr(self._connector, "_get_cursor"):
+            self._probe.escaped("procrastinate", "finds the jobs that are due by the database's clock")
+            return await self._connector.execute_query_one_async(query, **arguments)
+        import psycopg
+        from procrastinate.psycopg_connector import wrap_exceptions
+
+        name = name.group(1)
+        now = str(self._probe.clock.now / 1000.0)
+        arguments = self._connector._wrap_json(arguments)
+        async with wrap_exceptions(), self._connector._get_cursor() as cursor:
+            connection = cursor.connection
+            async with connection.transaction():
+                await cursor.execute(
+                    "SELECT set_config('spul.now', to_timestamp(%s::float8)::text, true), to_regproc(%s) AS copy",
+                    (now, "pg_temp." + name),
+                )
+                # Asked each time: a pool may reset its connections, or put
+                # another server's behind them.
+                if (await cursor.fetchone())["copy"] is None:
+                    try:
+                        async with connection.transaction():
+                            await self._copy(cursor, name)
+                    except psycopg.Error:
+                        # A role may not be allowed temporary objects.
+                        self._probe.escaped("procrastinate", "may not make a temporary function to find jobs with")
+                        name = None
+                if name is not None:
+                    query = _FETCH.sub(r"pg_temp.\1(", query)
+                await cursor.execute(query, arguments)
+                return await cursor.fetchone()
+
+    async def _copy(self, cursor, name):
+        await cursor.execute("SELECT pg_get_functiondef(to_regproc(%s)::oid) AS source", (name,))
+        source = (await cursor.fetchone())["source"]
+        source = re.sub(r"^(CREATE OR REPLACE FUNCTION )[^(]+", r"\1pg_temp." + name, source, count=1)
+        await cursor.execute(re.sub(r"(?i)\bnow\(\)", "current_setting('spul.now')::timestamptz", source))
+
+
+class _Run:
+    """One try of a job."""
+
+    def __init__(self, probe, job):
+        self.job = job
+        self.error = None
+        self._running = None
+        try:
+            running = _jobs.Job(probe, job.queue, job.task_name, str(job.id)).run()
+            running.__enter__()
+            self._running = running
+        except Exception:  # noqa: BLE001 - reporting a job never stops it
+            pass
+
+    def end(self):
+        running, self._running = self._running, None
+        if running is not None:
+            error = self.error
+            running.__exit__(type(error) if error else None, error, None)
+
+
+def _instrument_periodic(probe, module):
+    Deferrer = module.PeriodicDeferrer
+    margin = getattr(module, "MARGIN", 0.5)  # How long after its time it queues a job.
+    get_next_tick = Deferrer.get_next_tick
+    wait = Deferrer.wait
+    worker = Deferrer.worker
+
+    def get_next_tick_(self, at):
+        next_tick = get_next_tick(self, at)
+        self._spul_next = at + next_tick
+        return next_tick
+
+    async def wait_(self, next_tick):
+        # It worked that out before it queued jobs, and the clock may have
+        # moved since: then the next time is nearer, or past.
+        next_tick = self._spul_next - time.time()
+        if probe.clock is None:
+            return await wait(self, next_tick)
+        loop = asyncio.get_running_loop()
+        # The clock can also move between that and the start of the wait,
+        # which would then end as much too late: what the clock passed ends it.
+        waiting = asyncio.ensure_future(wait(self, next_tick))
+        with self._spul_lock:
+            if self._spul_next + margin <= time.time():
+                self._spul_to_come()
+                waiting.cancel()
+            else:
+                self._spul_end()
+                self._spul_wake = lambda: loop.call_soon_threadsafe(waiting.cancel)
+        try:
+            await asyncio.wait({waiting})
+        finally:
+            with self._spul_lock:
+                self._spul_wake = None
+            waiting.cancel()
+        if not waiting.cancelled():
+            waiting.result()
+
+    async def worker_(self):
+        self._spul_lock = threading.Lock()
+        self._spul_end = lambda: None
+        self._spul_wake = None  # While it waits, what ends that.
+        clock = probe.clock
+
+        def to_come():
+            """What the clock passed is work until it is queued."""
+            self._spul_end()
+            self._spul_end = probe.work.add({"kind": "other", "id": "procrastinate periodic jobs"})
+
+        self._spul_to_come = to_come
+
+        def passed():
+            """The clock has moved."""
+            with self._spul_lock:
+                if self._spul_wake is None or self._spul_next + margin > time.time():
+                    return
+                to_come()
+                try:
+                    self._spul_wake()
+                except RuntimeError:
+                    pass  # The loop has closed.
+
+        if clock is not None:
+            clock.moved.append(passed)
+        try:
+            return await worker(self)
+        finally:
+            if clock is not None:
+                clock.moved.remove(passed)
+            self._spul_end()
+
+    Deferrer.get_next_tick = get_next_tick_
+    Deferrer.wait = wait_
+    Deferrer.worker = worker_
+
+
+def _instrument_worker(probe, Worker):
+    run = Worker.run
+    log_job_outcome = Worker._log_job_outcome
+    periodic_deferrer = Worker._periodic_deferrer
+    persist_job_status = Worker._persist_job_status
+    process_job = Worker._process_job
+
+    async def run_(self):
+        loop = asyncio.get_running_loop()
+
+        def look():
+            """The clock has moved: a job may have fallen due."""
+            try:
+                loop.call_soon_threadsafe(self._new_job_event.set)
+            except RuntimeError:
+                pass  # The loop has closed.
+
+        clock = probe.clock
+        if clock is not None:
+            clock.moved.append(look)
+        token = _clock.own_time.set(True)
+        try:
+            with _db.its_own():
+                return await run(self)
+        finally:
+            _clock.own_time.reset(token)
+            if clock is not None:
+                clock.moved.remove(look)
+
+    async def _periodic_deferrer(self):
+        _clock.own_time.set(False)
+        _look.set(self._new_job_event.set)
+        with _db.its_own(False):
+            return await periodic_deferrer(self)
+
+    async def _process_job(self, context):
+        job = context.job
+        # In a task of its own, so nothing here is to be put back.
+        _http.trace.set(getattr(job, "_spul_trace", None))
+        _clock.own_time.set(False)
+        this = _Run(probe, job)
+        _run.set(this)
+        try:
+            with _db.its_own(False):
+                return await process_job(self, context)
+        except BaseException as e:
+            this.error = this.error or e
+            raise
+        finally:
+            this.end()
+
+    def _log_job_outcome(self, *args, **kwargs):
+        this, error = _run.get(), kwargs.get("exc_info")
+        if this is not None and isinstance(error, BaseException):
+            this.error = error
+        return log_job_outcome(self, *args, **kwargs)
+
+    async def _persist_job_status(self, *args, **kwargs):
+        with _db.its_own():
+            return await persist_job_status(self, *args, **kwargs)
+
+    Worker.run = run_
+    Worker._periodic_deferrer = _periodic_deferrer
+    Worker._process_job = _process_job
+    Worker._log_job_outcome = _log_job_outcome
+    Worker._persist_job_status = _persist_job_status

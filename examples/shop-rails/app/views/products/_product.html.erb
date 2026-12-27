@@ -1,0 +1,5 @@
+<li class="product-card">
+  <%= image_tag "products/#{product.slug}.svg", alt: "", width: 160, height: 160 %>
+  <%= link_to product.name, product_path(product) %>
+  <p class="price"><%= pounds product.price_cents %></p>
+</li>

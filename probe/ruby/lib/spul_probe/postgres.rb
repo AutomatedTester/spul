@@ -29,13 +29,7 @@ module SpulProbe
     end
 
     # Runs the block with its queries neither work nor recorded.
-    def quietly
-      before = Thread.current[QUIET]
-      Thread.current[QUIET] = true
-      yield
-    ensure
-      Thread.current[QUIET] = before
-    end
+    def quietly(&) = Work.holding(QUIET, true, &)
 
     # Whether this is a queue library's own query, which it runs on real time,
     # another number of times in each run: neither a request's nor a job's, nor
@@ -176,12 +170,7 @@ module SpulProbe
       def log(sql, name = "SQL", ...)
         # One may begin the application's transaction on its way, which is not
         # Active Record's own.
-        thread = Thread.current
-        before = thread[SCHEMA]
-        thread[SCHEMA] = name == "SCHEMA"
-        super
-      ensure
-        thread[SCHEMA] = before
+        Work.holding(SCHEMA, name == "SCHEMA") { super }
       end
     end
 

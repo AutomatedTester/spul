@@ -33,11 +33,14 @@ module SpulProbe
     def self.in(trace)
       before = Fiber[KEY]
       trace &&= new(trace.header, trace.trace_id, trace.span_id)
-      Fiber[KEY] = trace
-      yield
-    ensure
-      trace&.over = true
-      Fiber[KEY] = before
+      # An interrupt before here has nothing to put back.
+      begin
+        Fiber[KEY] = trace
+        yield
+      ensure
+        Fiber[KEY] = before
+        trace&.over = true
+      end
     end
 
     # Concurrent Ruby's thread pools, which Rails uses too: a task runs in the

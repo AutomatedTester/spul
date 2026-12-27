@@ -1,0 +1,23 @@
+<article class="product">
+  <%= image_tag "products/#{@product.slug}.svg", alt: "", width: 320, height: 320 %>
+
+  <div>
+    <h1><%= title @product.name %></h1>
+    <p class="price"><%= pounds @product.price_cents %></p>
+    <p><%= @product.description %></p>
+
+    <%= form_with model: @item, url: basket_items_path, method: :post, class: "add-to-basket", html: { novalidate: true } do |form| %>
+      <%= form.hidden_field :product_id %>
+      <div class="field">
+        <%= form.label :quantity, "Quantity" %>
+        <%= form.number_field :quantity, in: BasketItem::QUANTITIES,
+              value: params.dig(:basket_item, :quantity) || @item.quantity,
+              aria: ({ invalid: true, describedby: "quantity_error" } if @item.errors.any?) %>
+      </div>
+      <%= form.button "Add to basket", class: "primary", data: { turbo_submits_with: "Adding…" } %>
+      <% if @item.errors.any? %>
+        <p id="quantity_error" class="field__error"><%= @item.errors[:quantity].first %></p>
+      <% end %>
+    <% end %>
+  </div>
+</article>
