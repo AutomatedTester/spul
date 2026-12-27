@@ -1,9 +1,9 @@
 # What a Windows job needs before it runs Spul, as setup/ is for Linux: the
-# toolchain, the npm packages and `spul` itself, built with cargo. The runner
-# has the browsers and Postgres; Spul and its tests are told where through the
-# environment.
+# toolchain, the npm packages, Firefox and `spul` itself, built with cargo. The
+# runner has Chrome, the drivers and Postgres; Spul and its tests are told
+# where through the environment.
 name: Set up Spul on Windows
-description: Installs the toolchain and the npm packages, and builds spul
+description: Installs the toolchain, the npm packages and Firefox, and builds spul
 
 inputs:
   browser:
@@ -36,11 +36,20 @@ runs:
     - name: Install the npm packages
       shell: bash
       run: npm ci && npm ci --prefix crates/spul-browser/tests/wdio
+    # The runner has a Firefox too, but an older one: 162.0 sometimes starts
+    # with a first tab that has no id, which 162.0.2 has not been seen to do.
+    - name: Install Firefox
+      if: inputs.browser == 'firefox'
+      id: firefox
+      uses: browser-actions/setup-firefox@v1
+      with:
+        firefox-version: latest
     # Git Bash keeps the case of the runner's variables, which here are
     # not in capitals as they are on Linux and macOS.
     - name: Tell Spul and its tests what they run with
       env:
         BROWSER: ${{ inputs.browser }}
+        FIREFOX_PATH: ${{ steps.firefox.outputs.firefox-path }}
       shell: bash
       run: |
         {
@@ -50,7 +59,7 @@ runs:
             echo 'CHROME_BIN=C:\Program Files\Google\Chrome\Application\chrome.exe'
             echo "CHROMEDRIVER_PATH=$ChromeWebDriver\\chromedriver.exe"
           else
-            echo 'SPUL_FIREFOX=C:\Program Files\Mozilla Firefox\firefox.exe'
+            echo "SPUL_FIREFOX=$FIREFOX_PATH"
             echo "SPUL_GECKODRIVER=$GeckoWebDriver\\geckodriver.exe"
           fi
           echo "SPUL_BIN=$GITHUB_WORKSPACE\\target\\stage0\\spul.exe"
