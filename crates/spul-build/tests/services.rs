@@ -203,6 +203,8 @@ fn a_change_to_a_service_reaches_the_tests_that_run_it() {
         "app/cart/dist/built.js",
         "app/cart/node_modules/pg/index.js",
         "app/cart/.cache/x",
+        "app/cart/next-env.d.ts",
+        "app/cart/src/tsconfig.tsbuildinfo",
         "lib/tapes/a.json",
         "pricing/pricing.egg-info/PKG-INFO",
         "pricing/build/lib/app.py",
