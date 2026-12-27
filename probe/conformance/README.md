@@ -13,8 +13,11 @@ A new probe adds an entry there and a fixture that answers the paths in
 The aiohttp, FastAPI and Django services run in the Python probe's environment,
 `probe/python/.venv` (see `probe/python/README.md`).
 
+The suite runs on the apps in `samples/` too, which are written with the frameworks
+teams use ([samples/README.md](samples/README.md)).
+
 ```sh
-npm run build -w probe/node
+npm run build -w probe/node -w @spul/sample-express -w @spul/sample-nest
 spul build py:spul-probe
 npm test -w probe/conformance
 ```

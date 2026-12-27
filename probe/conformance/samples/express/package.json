@@ -1,0 +1,32 @@
+{
+  "name": "@spul/sample-express",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A returns API on Express 5, node-postgres and axios: a sample the service probe is checked in",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "migrate": "node-pg-migrate up --migrations-dir migrations",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "axios": "^1.23.0",
+    "express": "^5.3.0",
+    "helmet": "^9.0.0",
+    "node-pg-migrate": "^9.0.1",
+    "p-retry": "^9.0.0",
+    "pg": "^8.23.1",
+    "pino": "^10.4.0",
+    "pino-http": "^11.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/pg": "^8.23.1",
+    "@types/supertest": "^7.0.0",
+    "supertest": "^7.3.2"
+  }
+}

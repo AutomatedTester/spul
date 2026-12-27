@@ -268,7 +268,9 @@ for (const probe of probes) {
         const res = await service.get("/query", { traceparent: TRACEPARENT });
         assert.deepEqual([res.status, JSON.parse(res.body)], [200, { selected: 2, updated: 2 }], res.body);
         await conn.waitFor((m) => m.type === "record" && (m as RecordMessage).body.phase === "answered", "the answered record");
+        // A library may ask the database about itself as the service starts.
         const records = conn.records();
+        records.splice(0, records.findIndex((r) => r.body.phase === "received"));
         assert.deepEqual(
           records.map((r) => r.body.kind === "query" ? "query" : r.body.phase),
           ["received", "query", "query", "answered"],
