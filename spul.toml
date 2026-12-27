@@ -320,3 +320,7 @@ migrations = "examples/checkout/db/cart/migrations"
 [databases.pricing]
 engine = "postgres"
 migrations = "examples/checkout/db/pricing/migrations"
+
+# The shop in Django. Its own tests use a Postgres that is already running.
+[build.targets."py:shop-django"]
+env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]

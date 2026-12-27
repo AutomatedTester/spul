@@ -1,0 +1,20 @@
+{% load money %}<!doctype html>
+<html lang="en-GB">
+  <body style="margin: 0; padding: 24px; font: 16px/1.5 Arial, sans-serif; color: #14213d">
+    <h1 style="font-size: 22px; color: #12399c">Order {{ order.number }}</h1>
+    <p>Hello {{ order.customer.name }}, thank you for your order, placed on {{ order.placed_at|date:"j F Y" }}.</p>
+    <table cellpadding="6" style="border-collapse: collapse">
+      {% for item in items %}
+        <tr><td>{{ item.quantity }} × {{ item.name }}</td><td align="right">{{ item.total|pounds }}</td></tr>
+      {% endfor %}
+      <tr><td style="border-top: 2px solid #12399c">Subtotal</td><td align="right" style="border-top: 2px solid #12399c">{{ order.subtotal|pounds }}</td></tr>
+      {% if order.discount %}
+        <tr><td>Discount {{ order.discount_code }} ({{ order.discount_percent }}%)</td><td align="right">−{{ order.discount|pounds }}</td></tr>
+      {% endif %}
+      <tr><td>VAT</td><td align="right">{{ order.vat|pounds }}</td></tr>
+      <tr><td><strong>Total</strong></td><td align="right"><strong>{{ order.total|pounds }}</strong></td></tr>
+    </table>
+    <p>Paid with {{ order.paid_with }}. It is on its way to {{ order.name }}, {{ order.address }}, {{ order.town }}, {{ order.postcode }}.</p>
+    <p>Kettle Street Coffee</p>
+  </body>
+</html>
