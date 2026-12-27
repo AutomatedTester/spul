@@ -57,8 +57,9 @@ export function remove(dir: string): void {
       rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 20 });
       return;
     } catch (error) {
-      // `maxRetries` does not cover a directory inside it that a process runs in.
-      if ((error as NodeJS.ErrnoException).code !== "EBUSY" || Date.now() > deadline) throw error;
+      // `maxRetries` does not cover a directory inside it that a process runs
+      // in: EBUSY or, from Node.js 24 on, EPERM.
+      if (!windows || Date.now() > deadline) throw error;
     }
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
