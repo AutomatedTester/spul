@@ -1,0 +1,178 @@
+"""The conformance suite's service in Python on FastAPI: the same paths as
+every fixture (see fixtures/README.md), served by uvicorn, with calls made
+by ``httpx.AsyncClient`` and, for ``via=http``, by ``http.client`` in a
+plain ``def`` that FastAPI runs on a worker thread, and queries made by
+``asyncpg``. It knows nothing of Spul beyond the optional ``spul_probe``
+module.
+"""
+
+import asyncio
+import contextlib
+import http.client
+import os
+import random
+import socket
+import time
+from contextlib import asynccontextmanager
+from typing import Annotated
+from urllib.parse import urlsplit
+
+import asyncpg
+import httpx
+import uvicorn
+from fastapi import Body, FastAPI, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import PlainTextResponse
+
+try:
+    from spul_probe import declare, job
+except ImportError:
+
+    def declare(id, detail=None):
+        return lambda: None
+
+    class job:
+        def __init__(self, queue, job, id):
+            pass
+
+        def queued(self):
+            pass
+
+        def run(self):
+            return contextlib.nullcontext()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with httpx.AsyncClient() as client:
+        app.state.client = client
+        app.state.pool = None
+        if "DATABASE_URL" in os.environ:
+            app.state.pool = await asyncpg.create_pool(os.environ["DATABASE_URL"])
+        yield
+        if app.state.pool is not None:
+            await app.state.pool.close()
+
+
+app = FastAPI(lifespan=lifespan, default_response_class=PlainTextResponse)
+declared = {}
+
+
+def low_level_get(target: str) -> bytes:
+    parts = urlsplit(target)
+    conn = http.client.HTTPConnection(parts.hostname, parts.port)
+    conn.request("GET", parts.path or "/")
+    body = conn.getresponse().read()
+    conn.close()
+    return body
+
+
+async def call(target: str, via: str | None) -> Response:
+    if via == "http":
+        return Response(await run_in_threadpool(low_level_get, target))
+    return Response((await app.state.client.get(target)).content)
+
+
+@app.get("/hello")
+def hello():
+    return "hello"
+
+
+@app.get("/pid")
+async def pid():
+    return str(os.getpid())
+
+
+@app.get("/status")
+async def status(code: int):
+    return PlainTextResponse("status", status_code=code)
+
+
+@app.get("/later")
+async def later(ms: int = 0):
+    await asyncio.sleep(ms / 1000)
+    return f"later {ms}"
+
+
+@app.get("/now")
+async def now():
+    body = f'{{"now": {time.time() * 1000}, "monotonic": {time.monotonic() * 1000}}}'
+    return Response(body, media_type="application/json")
+
+
+@app.get("/random")
+async def rand():
+    return Response(f'{{"random": {random.random()}}}', media_type="application/json")
+
+
+@app.get("/call")
+async def get_call(url: str = "", via: str | None = None):
+    return await call(url, via)
+
+
+@app.post("/call")
+async def post_call(target: Annotated[bytes, Body(media_type="text/plain")], via: str | None = None):
+    return await call(target.decode(), via)
+
+
+async def run_job(j, ms: int, fail: bool):
+    await asyncio.sleep(ms / 1000)
+    with contextlib.suppress(RuntimeError):
+        async with j.run():
+            if fail:
+                raise RuntimeError("boom")
+
+
+jobs = set()
+
+
+@app.get("/job", status_code=202)
+async def queue_job(id: str, ms: int = 0, fail: bool = False):
+    j = job("jobs", "send-receipt", id)
+    j.queued()
+    task = asyncio.create_task(run_job(j, ms, fail))
+    jobs.add(task)
+    task.add_done_callback(jobs.discard)
+    return "queued"
+
+
+@app.get("/declare")
+async def declare_work(id: str):
+    declared[id] = declare(id)
+    return "declared"
+
+
+@app.get("/end")
+async def end_work(id: str):
+    declared.pop(id, lambda: None)()
+    return "ended"
+
+
+@app.get("/query")
+async def query():
+    selected = await app.state.pool.fetch(
+        """SELECT id, name
+             FROM items
+            WHERE id > $1""",
+        1,
+    )
+    status = await app.state.pool.execute(
+        """UPDATE items
+              SET name = name
+            WHERE id <= $1""",
+        2,
+    )
+    body = f'{{"selected": {len(selected)}, "updated": {status.split()[-1]}}}'
+    return Response(body, media_type="application/json")
+
+
+@app.get("/sleep")
+async def sleep(s: float):
+    await app.state.pool.fetchval("SELECT pg_sleep($1)", s)
+    return "slept"
+
+
+if __name__ == "__main__":
+    listening = socket.create_server(("127.0.0.1", int(os.environ.get("PORT", "0"))))
+    print("listening %d" % listening.getsockname()[1], flush=True)
+    uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[listening])

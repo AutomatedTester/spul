@@ -263,6 +263,8 @@ impl Opening {
             held: None,
             queued: false,
             redirected: false,
+            key: None,
+            given_up: false,
         };
         state.tunnels.insert(id, open);
         drop(state);

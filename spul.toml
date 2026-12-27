@@ -74,7 +74,7 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
-# The service probe conformance suite runs its aiohttp service in the
+# The service probe conformance suite runs its aiohttp and FastAPI services in the
 # Python probe's environment (probe/python/.venv), and the Ruby probe's own
 # tests.
 [build.targets."npm:@spul/probe-conformance"]
