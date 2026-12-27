@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Something went wrong{% endblock %}
+{% block content %}
+  <h1>Sorry</h1>
+  <div role="alert" class="notice bad"><p>Something went wrong. Try again in a moment.</p></div>
+  {% if again %}
+    <button type="button" data-reload>Try again</button>
+  {% endif %}
+{% endblock %}

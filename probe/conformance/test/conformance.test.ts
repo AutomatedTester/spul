@@ -435,11 +435,13 @@ for (const probe of probes) {
       test("random numbers follow the seed", async (t) => {
         const draw = async (seed: number) => {
           const { service } = await launch(t, probe, { seed });
-          return (JSON.parse((await service.get("/random")).body) as { random: number }).random;
+          return JSON.parse((await service.get("/random")).body) as Record<string, unknown>;
         };
         const a = await draw(7);
-        assert.equal(await draw(7), a);
-        assert.notEqual(await draw(8), a);
+        assert.deepEqual(await draw(7), a);
+        // Each way the runtime has to draw one, where the fixture has several.
+        const other = await draw(8);
+        for (const [how, value] of Object.entries(a)) assert.notEqual(other[how], value, how);
       });
     });
 

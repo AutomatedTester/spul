@@ -28,3 +28,8 @@ class Product(models.Model):
 
     def get_absolute_url(self):
         return reverse("catalogue:product", args=[self.slug])
+
+    @property
+    def picture(self):
+        """The templates that may draw it: its own, or one for any product."""
+        return [f"catalogue/pictures/{self.slug}.svg", "catalogue/pictures/any.svg"]
