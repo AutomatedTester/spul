@@ -1,0 +1,31 @@
+diff --git a/examples/shop-vue/src/components/BasketLine.vue b/examples/shop-vue/src/components/BasketLine.vue
+--- a/examples/shop-vue/src/components/BasketLine.vue
++++ b/examples/shop-vue/src/components/BasketLine.vue
+@@ -4,16 +4,25 @@ import type { QuoteLine } from '@/api/types'
+ import { MAX_QUANTITY } from '@/queries/basket'
+ import { formatMoney } from '@/utils/format'
+ 
+-defineProps<{ line: QuoteLine }>()
++const props = defineProps<{ line: QuoteLine }>()
+ const emit = defineEmits<{ change: [by: number]; remove: [] }>()
+ const id = useId()
++
++function left() {
++  return MAX_QUANTITY - props.line.quantity
++}
++
++function each() {
++  return formatMoney(props.line.unit_cents)
++}
+ </script>
+ 
+ <template>
+   <div class="line" role="group" :aria-labelledby="id">
+     <h2 :id="id">{{ line.name }}</h2>
+     <p class="price">{{ formatMoney(line.line_cents) }}</p>
+-    <p class="each">{{ line.quantity }} × {{ formatMoney(line.unit_cents) }}</p>
++    <p class="each">{{ line.quantity }} × {{ each() }}</p>
++    <p v-if="left() < 5">Only {{ left() }} more to a basket</p>
+     <div class="actions">
+       <button type="button" class="step" aria-label="One fewer" @click="emit('change', -1)">
+         <span aria-hidden="true">−</span>
