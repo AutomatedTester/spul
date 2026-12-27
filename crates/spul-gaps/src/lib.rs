@@ -8,6 +8,7 @@
 //!
 //! Only functions are corrupted, in Python, Ruby, JavaScript and TypeScript:
 //! not code outside functions, and not constructors, which come out as unknown.
+//! A Vue or Svelte component counts as a function that shows its template.
 //! Rust is not corrupted yet, and a caller can say so with [`is_rust`].
 //!
 //! The copy is what makes this safe, and what can make it wrong: a test
@@ -176,9 +177,9 @@ pub fn check(
         .map(|file| std::fs::read_to_string(root.join(&file.path)))
         .collect();
     for (file, source) in changed.iter().zip(&sources) {
-        let Some(language) = Language::of(&file.path).filter(|_| !is_test(&file.path)) else {
+        if !corrupt::can_read(&file.path) || is_test(&file.path) {
             continue;
-        };
+        }
         // Cheapest first, as `reached` is.
         let nodes: Vec<&Reached> = reached
             .iter()
@@ -214,7 +215,7 @@ pub fn check(
                 continue;
             }
         };
-        let Some(found) = corrupt::functions(language, source, &file.lines) else {
+        let Some(found) = corrupt::functions_of(&file.path, source, &file.lines) else {
             say("the file", 1, true, unknown("a file does not parse"));
             continue;
         };
@@ -255,6 +256,12 @@ pub fn check(
                     }
                 }
             });
+            let verdict = match verdict {
+                Verdict::Unnoticed { .. } if function.only_shown => {
+                    unknown("no test reads what the component shows, and its script does more")
+                }
+                verdict => verdict,
+            };
             say(&function.name, function.line, returns, verdict);
         }
         if let Some(line) = found.outside {

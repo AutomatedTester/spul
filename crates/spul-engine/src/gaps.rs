@@ -36,7 +36,7 @@ use spul_build::{
 };
 use spul_daemon::engine::EngineResult;
 use spul_diverge::baseline::{self, Git};
-use spul_gaps::{corrupt::Language, Verdict};
+use spul_gaps::{corrupt::can_read, Verdict};
 use spul_protocol::{
     protocol::{
         Capability, Error, ErrorKind, GapFinding, GapList, GraphGapsParams, GraphGapsResult,
@@ -194,7 +194,7 @@ fn unverified(
     let mut unreached = Vec::new();
     for file in &edits.files {
         let path = file.to_string_lossy().into_owned();
-        let is_code = spul_gaps::is_rust(&path) || Language::of(&path).is_some();
+        let is_code = spul_gaps::is_rust(&path) || can_read(&path);
         if reaches(&path).is_none() {
             if is_code && !spul_gaps::is_test(&path) && root.join(file).is_file() {
                 unreached.push(path);
@@ -203,7 +203,7 @@ fn unverified(
         }
         if spul_gaps::is_rust(&path) {
             rust.push(path);
-        } else if Language::of(&path).is_some() {
+        } else if can_read(&path) {
             let lines = git::changed_lines(root, base, &path)?;
             changed.push(spul_gaps::Changed { path, lines });
         }

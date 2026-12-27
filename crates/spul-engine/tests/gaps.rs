@@ -890,6 +890,7 @@ async fn changed_code_that_no_test_reaches_is_unverified_and_lost_lines_are_a_ch
     );
     write(".gitignore", "/target\n");
     write("scripts/seed.py", "print(1)\n");
+    write("parts/Line.vue", "<template><p>1</p></template>\n");
     write("shop/test.js", "import \"./main.js\";\n");
     let whole = "export function tax(n) {\n  // over 0\n  if (n < 0) throw n;\n\n  return n;\n}\n";
     write("shop/main.js", whole);
@@ -901,6 +902,7 @@ async fn changed_code_that_no_test_reaches_is_unverified_and_lost_lines_are_a_ch
         &whole.replace("  if (n < 0) throw n;\n", ""),
     );
     write("scripts/seed.py", "print(2)\n");
+    write("parts/Line.vue", "<template><p>2</p></template>\n");
     let engine = Wired::for_repo(d).unwrap();
     let all = TestRunParams {
         selection: Selection::All,
@@ -919,7 +921,7 @@ async fn changed_code_that_no_test_reaches_is_unverified_and_lost_lines_are_a_ch
         lines(&found),
         [
             "when tax (shop/main.js:1) does nothing, the 1 test that runs still passes",
-            "scripts/seed.py changed, and no target with tests here reads it",
+            "parts/Line.vue and 1 more changed, and no target with tests here reads them",
         ]
     );
 }
