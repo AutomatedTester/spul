@@ -151,6 +151,23 @@ test("released, the clock hands its waiting timers to real time and runs new one
   assert.deepEqual(ran.sort(), ["new", "waiting"]);
 });
 
+test("released as it moves, the clock leaves a library's polling no further off than its delay", async () => {
+  const { c } = clock();
+  const own = natives();
+  let ran = 0;
+  const twice = new Promise<string>((resolve) => {
+    const poll = () => {
+      if (++ran === 2) resolve("polled again");
+      else inBackground(() => c.setTimeout(poll, 10));
+    };
+    inBackground(() => c.setTimeout(poll, 10));
+  });
+  c.setTimeout(() => c.release(), 15);
+  await c.advance(START + 3_600_000);
+  const late = new Promise<string>((resolve) => own.setTimeout(() => resolve("an hour off"), 2000).unref());
+  assert.equal(await Promise.race([twice, late]), "polled again");
+});
+
 test("a callback that throws is reported, and later timers still run", async () => {
   const { c, errors } = clock();
   let ran = false;
@@ -258,7 +275,7 @@ test("a timeout that a library sets again each time runs at the first and the la
   assert.deepEqual(ran, [100, 1000, 1100, 1200]);
 });
 
-test("a timeout that a library sets once, or for the service, is on time however far the clock moves", async () => {
+test("a timeout set by none of a library's own, and one of the service's, is on time however far the clock moves", async () => {
   const { c } = clock();
   const ran: string[] = [];
   const at = (what: string) => () => ran.push(`${what}@${c.now - START}`);
