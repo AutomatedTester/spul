@@ -415,6 +415,42 @@ button "E" [focusable] {press}
 "##,
     },
     Fixture {
+        name: "a transparent checkbox or radio over the one a page draws is seen",
+        html: r##"<style>
+          label { position: relative; padding-left: 24px }
+          input { position: absolute; left: 0; width: 20px; height: 20px; margin: 0; opacity: 0 }
+          i { position: absolute; left: 0; width: 16px; height: 16px; border: 2px solid; border-radius: 50% }
+          .pseudo::before { content: ""; position: absolute; left: 0; width: 16px; height: 16px; border: 1px solid }
+        </style>
+        <label><i></i><input type="radio" name="card">Visa</label>
+        <label><i></i><input type="checkbox" checked>Gift</label>
+        <label><i></i><input type="checkbox" style="pointer-events: none">Wrap</label>
+        <div style="opacity: 0"><input type="checkbox" aria-label="Faded"></div>
+        <label style="overflow: hidden"><input type="checkbox" aria-label="Gone" style="left: -99px"></label>
+        <div style="position: relative; height: 20px"><input type="checkbox" aria-label="Covered"><b style="position: absolute; inset: 0; background: red"></b></div>
+        <label class="pseudo"><input type="checkbox">Bow</label>
+        <div style="position: relative; height: 20px"><i></i><input type="checkbox" aria-label="Under" style="pointer-events: none"><b style="position: absolute; inset: 0; background: red"></b></div>
+        <div style="position: relative; height: 40px; background: gold"><input type="checkbox" aria-label="Shown on hover"><b>Row</b></div>
+        <input aria-label="Trap">"##,
+        tree: r##"
+radio "Visa" [focusable] {press}
+text "Visa"
+checkbox "Gift" [focusable checked] {press}
+text "Gift"
+checkbox "Wrap" [focusable] {press}
+text "Wrap"
+checkbox "Faded" [hidden focusable] {press}
+checkbox "Gone" [hidden focusable] {press}
+checkbox "Covered" [hidden focusable] {press}
+checkbox "Bow" [focusable] {press}
+text "Bow"
+checkbox "Under" [hidden focusable] {press}
+checkbox "Shown on hover" [hidden focusable] {press}
+text "Row"
+textbox "Trap" = "" [hidden focusable] {type}
+"##,
+    },
+    Fixture {
         name: "transparent and zero-size elements are hidden",
         html: r##"<button style="opacity:0">Ghost</button>
        <div style="opacity:0"><button>Deep ghost</button></div>
