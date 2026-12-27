@@ -1309,8 +1309,10 @@ fn is_probe_message_from(event: &BidiEvent, user_context: &str) -> bool {
         && user_context_of(&event.params["source"]) == user_context
 }
 
-/// How long a driver or browser may take to say it is listening.
-const SERVER_STARTUP: Duration = Duration::from_secs(30);
+/// How long a driver or browser may take to say it is listening. One that
+/// exits before that is reported at once, so only one that hangs takes this
+/// long. A busy machine can stand still for more than 30 seconds.
+const SERVER_STARTUP: Duration = Duration::from_secs(60);
 
 /// How long Firefox may take to exit once closed, before it is killed.
 const FIREFOX_EXIT: Duration = Duration::from_secs(10);
