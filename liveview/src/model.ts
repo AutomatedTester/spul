@@ -447,7 +447,7 @@ function summarizeNetwork(b: Record<string, unknown>): string {
       return `${what} refused: no fixture, tape or pass-through answers it`;
     default: {
       const by = b["answered_by"] as AnsweredBy | undefined;
-      return `${what} ${String(b["status"])}${b["duration_ms"] === undefined ? "" : ` (${String(b["duration_ms"])} ms)`}${by ? ` from ${describeAnswer(by)}` : ""}`;
+      return `${what} ${String(b["status"])}${b["duration_ms"] === undefined ? "" : ` (${String(b["duration_ms"])} ms)`}${by ? ` from ${describeAnswer(by)}` : answeredByFault(b) ? " from a fault" : ""}`;
     }
   }
 }
@@ -457,6 +457,13 @@ export type AnsweredBy =
   | { kind: "fixture"; name: string }
   | { kind: "tape"; tape: string; entry: number }
   | { kind: "pass_through"; host: string };
+
+/** Whether one of the world's faults gave this response: it names no
+ * answered_by, as no fixture, tape or host did. */
+function answeredByFault(b: Record<string, unknown>): boolean {
+  const faults = (b["faults"] ?? []) as { kind: string }[];
+  return b["phase"] === "response" && faults.some((f) => f.kind === "answer");
+}
 
 export function describeAnswer(by: AnsweredBy): string {
   switch (by.kind) {
@@ -482,6 +489,8 @@ export interface Exchange {
   duration_ms?: number;
   error?: string;
   answeredBy?: AnsweredBy;
+  /** One of the world's faults answered it. */
+  byFault?: boolean;
   periodic: boolean;
   /** The service that sent it; absent when the client did. */
   sentBy?: string;
@@ -509,6 +518,7 @@ export function exchangesAt(events: readonly TimelineEvent[], seq: number): Exch
     if (typeof b["duration_ms"] === "number") step.duration_ms = b["duration_ms"];
     if (typeof b["error"] === "string") step.error = b["error"];
     if (b["answered_by"] !== undefined) step.answeredBy = b["answered_by"] as AnsweredBy;
+    if (answeredByFault(b)) step.byFault = true;
     // Map.set on an existing key keeps its first-seen position.
     byId.set(id, step);
   }

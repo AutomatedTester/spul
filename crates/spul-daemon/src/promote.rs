@@ -9,7 +9,7 @@ use spul_protocol::protocol::{Error, ErrorKind, Locator, Method, SessionClient};
 
 /// One call the session made that a fork or a promoted test repeats: a
 /// call that changes the app or its world, or an assertion, that passed;
-/// or a `component.mount` that failed after opening its harness page,
+/// or a `component.mount` or `app.lifecycle` that failed as the app's failure,
 /// which only a fork replays.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
@@ -19,9 +19,10 @@ pub struct Step {
     /// engine could tell: `session.fork` replays steps that end at or
     /// before its point.
     pub end: Option<u64>,
-    /// The call failed (`not_actionable`) but still changed the page: a
-    /// fork replays it whichever way it goes now, and a session holding
-    /// one cannot be promoted, since its test could not repeat it.
+    /// The call failed (`not_actionable`), and a fork replays it whichever
+    /// way it goes now. A `component.mount` still changed the page, so a
+    /// session holding one cannot be promoted: its test could not repeat it.
+    /// An `app.lifecycle` changed nothing, and its test leaves it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
 }

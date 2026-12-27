@@ -9,7 +9,7 @@ use common::{run, Log};
 use serde_json::{json, Value};
 use spul_diverge::{compare, compare_with, Options, Side};
 use spul_protocol::{
-    protocol::{DivergeOutcome, DivergeResult, DivergenceKind},
+    protocol::{DivergeOutcome, DivergeResult, DivergenceKind, FrameRef},
     timeline::{Origin, RunOutcome, Stream},
 };
 
@@ -643,4 +643,298 @@ fn the_line_says_a_cause_that_happened_twice_only_once() {
         first.line
     );
     assert_eq!(first.line.matches(", because ").count(), 2);
+}
+
+/// A step of a request that the pricing service is asked.
+fn asked(t: &mut Trace, phase: &str, method: &str, path: &str) {
+    let body = json!({"kind": "request", "phase": phase, "method": method, "path": path});
+    t.push("service:pricing", Stream::Service, body);
+}
+
+/// Gives every event of the run the span of its action, as each request
+/// that an action makes has.
+fn in_one_span(t: &mut Trace) {
+    for e in &mut t.log.events {
+        if let Some(origin) = &mut e.origin {
+            origin.span_id = Some(format!("{}-span", t.log.run));
+        }
+    }
+}
+
+/// A shop whose one server answers the page: only its query differs.
+fn basket(run: &str, statement: &str, rows: u64, total: &str) -> Trace {
+    let mut t = Trace::new(run);
+    t.tap("Apply");
+    asked(&mut t, "received", "POST", "/basket");
+    asked(&mut t, "received", "GET", "/logo.svg");
+    asked(&mut t, "answered", "GET", "/logo.svg");
+    t.query(statement, rows);
+    asked(&mut t, "answered", "POST", "/basket");
+    t.screen(total);
+    in_one_span(&mut t);
+    t
+}
+
+#[test]
+fn a_query_says_which_request_it_was_for() {
+    let a = basket("r9", RULES, 2, "Total £42.00");
+    let z = basket("r7", RULES, 1, "Total £40.00");
+    let causes = check(&a, &z).first.unwrap().causes.unwrap();
+    assert_eq!(causes.len(), 1, "{causes:?}");
+    assert_eq!(
+        causes[0].line,
+        format!("service:pricing's query {RULES} while it answered POST /basket: rows is 2, was 1")
+    );
+}
+
+#[test]
+fn a_request_among_the_causes_is_not_said_again_by_its_query() {
+    let build = |run: &str, rows: u64, body: &str, total: &str| {
+        let mut t = basket(run, RULES, rows, total);
+        let screen = t.log.events.pop().unwrap();
+        t.answer("browser", "POST", "http://pricing/basket", body);
+        t.push("browser", Stream::Tree, screen.body);
+        in_one_span(&mut t);
+        t
+    };
+    let a = build("r9", 2, "sha256:a", "Total £42.00");
+    let z = build("r7", 1, "sha256:b", "Total £40.00");
+    let causes = check(&a, &z).first.unwrap().causes.unwrap();
+    assert_eq!(causes.len(), 2, "{causes:?}");
+    assert_eq!(
+        causes[1].line,
+        format!("service:pricing's query {RULES}: rows is 2, was 1")
+    );
+}
+
+#[test]
+fn a_long_text_is_shown_where_it_differs() {
+    let ordered = |by: &str| {
+        let columns =
+            r#""discounts"."id", "discounts"."code", "discounts"."minimum", "discounts"."percent""#;
+        format!(
+            r#"SELECT {columns} FROM "discounts" WHERE "discounts"."code" = $1 ORDER BY "discounts"."minimum" {by} LIMIT $2"#
+        )
+    };
+    let a = basket("r9", &ordered("ASC"), 1, "Total £42.00");
+    let z = basket("r7", &ordered("DESC"), 1, "Total £40.00");
+    let causes = check(&a, &z).first.unwrap().causes.unwrap();
+    let line = &causes[0].line;
+    assert!(
+        line.contains("while it answered POST /basket: statement is \"…")
+            && line.contains("ASC LIMIT $2\", was \"…")
+            && line.ends_with("DESC LIMIT $2\""),
+        "{line}"
+    );
+
+    // The screen can be the same: then the query is what differs first.
+    let z = basket("r7", &ordered("DESC"), 1, "Total £42.00");
+    let line = check(&a, &z).first.unwrap().line;
+    assert!(
+        line.starts_with("event 5 (service): service:pricing's query SELECT ")
+            && line.contains("… while it answered POST /basket: statement is \"…")
+            && line.contains("ASC LIMIT $2\"; the baseline r7 had \"…")
+            && line.ends_with("DESC LIMIT $2\" at event 5"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_text_with_many_quotes_is_shown_where_it_differs() {
+    let ordered = |by: &str| {
+        format!(r#"SELECT "a"."b","a"."c","a"."d","a"."e","a"."f","a"."g","a"."h" {by}"#)
+    };
+    let a = basket("r9", &ordered("ASC"), 1, "Total £42.00");
+    let z = basket("r7", &ordered("DESC"), 1, "Total £40.00");
+    let line = check(&a, &z).first.unwrap().line;
+    assert!(line.contains(" ASC\", was "), "{line}");
+    assert!(line.ends_with(" DESC\""), "{line}");
+}
+
+#[test]
+fn a_query_made_while_two_requests_are_answered_names_neither() {
+    let build = |run: &str, rows: u64, total: &str| {
+        let mut t = Trace::new(run);
+        t.tap("Apply");
+        asked(&mut t, "received", "POST", "/basket");
+        asked(&mut t, "received", "GET", "/banner");
+        t.query(RULES, rows);
+        asked(&mut t, "answered", "GET", "/banner");
+        asked(&mut t, "answered", "POST", "/basket");
+        t.screen(total);
+        in_one_span(&mut t);
+        t
+    };
+    let a = build("r9", 2, "Total £42.00");
+    let z = build("r7", 1, "Total £40.00");
+    let causes = check(&a, &z).first.unwrap().causes.unwrap();
+    assert_eq!(
+        causes[0].line,
+        format!("service:pricing's query {RULES}: rows is 2, was 1")
+    );
+}
+
+#[test]
+fn another_request_that_differs_does_not_silence_a_query() {
+    let build = |run: &str, rows: u64, body: &str, total: &str| {
+        let mut t = basket(run, RULES, rows, total);
+        let screen = t.log.events.pop().unwrap();
+        t.answer("browser", "GET", "http://pricing/banner", body);
+        t.push("browser", Stream::Tree, screen.body);
+        in_one_span(&mut t);
+        t
+    };
+    let a = build("r9", 2, "sha256:a", "Total £42.00");
+    let z = build("r7", 1, "sha256:b", "Total £40.00");
+    let line = check(&a, &z).first.unwrap().line;
+    assert!(line.contains(" while it answered POST /basket: "), "{line}");
+}
+
+#[test]
+fn two_requests_that_differ_in_their_query_are_told_apart() {
+    let build = |run: &str, rows: u64, total: &str| {
+        let mut t = Trace::new(run);
+        t.tap("Apply");
+        asked(&mut t, "received", "GET", "/items?page=1");
+        asked(&mut t, "received", "GET", "/items?page=2");
+        asked(&mut t, "answered", "GET", "/items?page=2");
+        t.query(RULES, rows);
+        asked(&mut t, "answered", "GET", "/items?page=1");
+        t.screen(total);
+        in_one_span(&mut t);
+        t
+    };
+    let a = build("r9", 2, "Total £42.00");
+    let z = build("r7", 1, "Total £40.00");
+    let line = check(&a, &z).first.unwrap().line;
+    assert!(
+        line.contains(" while it answered GET /items?page=1: "),
+        "{line}"
+    );
+}
+
+/// A service's own work, such as a queue's look for lost jobs, which no
+/// action asked for.
+fn background(t: &mut Trace, statement: &str, rows: u64) {
+    t.query(statement, rows);
+    let e = t.log.events.last_mut().unwrap();
+    e.cause = None;
+    e.origin = Some(Origin::process("service:pricing"));
+}
+
+/// One tap, with a service's own query standing after as many of the four
+/// other events as `at` says.
+fn tap_with_background(run: &str, at: usize, statement: &str, total: &str) -> Trace {
+    let mut t = Trace::new(run);
+    t.tap("Apply");
+    for step in 0..=4 {
+        if step == at {
+            background(&mut t, statement, 0);
+        }
+        match step {
+            0 => t.query("SELECT 1", 1),
+            1 => t.query("SELECT 2", 1),
+            2 => t.screen("Working"),
+            3 => t.screen(total),
+            _ => &mut t,
+        };
+    }
+    t
+}
+
+const LOST_JOBS: &str = "SELECT id FROM jobs WHERE lost";
+
+#[test]
+fn a_services_own_work_can_stand_anywhere_in_a_moment() {
+    let a = tap_with_background("r9", 1, LOST_JOBS, "40");
+    for at in 0..=4 {
+        let z = tap_with_background("r7", at, LOST_JOBS, "40");
+        let result = check(&a, &z);
+        assert_eq!(result.outcome, DivergeOutcome::Same, "{at}: {result:?}");
+    }
+}
+
+#[test]
+fn what_an_action_did_is_reported_before_a_services_own_work() {
+    // Nothing but the screen and the service's own query differ, so no trace
+    // leads from the one to the other.
+    let build = |run: &str, own: &str, total: &str| {
+        let mut t = Trace::new(run);
+        t.tap("Apply");
+        background(&mut t, own, 0);
+        t.screen(total);
+        t
+    };
+    let a = build("r9", "SELECT id FROM jobs", "42");
+    let z = build("r7", LOST_JOBS, "40");
+    let first = check(&a, &z).first.expect("a divergence");
+    assert_eq!(first.process.as_deref(), Some("browser"), "{first:?}");
+}
+
+#[test]
+fn a_services_own_call_keeps_no_two_trees_apart() {
+    let build = |run: &str, early: bool| {
+        let mut t = Trace::new(run);
+        t.tap("Apply");
+        for screen in ["Working", "40"] {
+            if (screen == "Working") == early {
+                t.answer("service:pricing", "GET", "http://hook.test/", "sha256:a");
+                let e = t.log.events.last_mut().unwrap();
+                e.cause = None;
+                e.origin = Some(Origin::process("service:pricing"));
+            }
+            t.screen(screen);
+        }
+        t
+    };
+    let result = check(&build("r9", false), &build("r7", true));
+    assert_eq!(result.outcome, DivergeOutcome::Same, "{result:?}");
+}
+
+#[test]
+fn a_services_own_work_does_not_move_the_frames() {
+    let build = |run: &str, last: bool| {
+        let mut t = Trace::new(run);
+        t.tap("Apply");
+        background(&mut t, LOST_JOBS, 0);
+        t.push("spul", Stream::Frame, json!({"blob": "sha256:early"}));
+        t.query("SELECT 1", 1);
+        t.screen("40");
+        t.push("spul", Stream::Frame, json!({"blob": "sha256:late"}));
+        if last {
+            t.push("browser", Stream::Log, json!({"text": "done"}));
+        }
+        t
+    };
+    let first = check(&build("r9", false), &build("r7", true))
+        .first
+        .unwrap();
+    let blob = |f: Option<FrameRef>| f.map(|f| f.blob);
+    assert_eq!(
+        blob(first.frames.before).as_deref(),
+        Some("sha256:late"),
+        "{:?}",
+        first.line
+    );
+    assert_eq!(blob(first.frames.after), None);
+}
+
+#[test]
+fn a_services_own_work_still_counts() {
+    let a = tap_with_background("r9", 0, "SELECT id FROM jobs", "40");
+    let z = tap_with_background("r7", 3, LOST_JOBS, "40");
+    let first = check(&a, &z).first.expect("a divergence");
+    assert_eq!(first.process.as_deref(), Some("service:pricing"));
+    assert_eq!(first.event.map(|e| e.seq), Some(2));
+
+    // At another moment, it is another event.
+    let mut a = Trace::new("r9");
+    a.tap("Apply").screen("40");
+    background(&mut a, LOST_JOBS, 0);
+    a.tap("Pay").screen("Paid");
+    let mut z = Trace::new("r7");
+    z.tap("Apply").screen("40");
+    z.tap("Pay").screen("Paid");
+    background(&mut z, LOST_JOBS, 0);
+    assert_eq!(check(&a, &z).outcome, DivergeOutcome::Diverged);
 }

@@ -289,12 +289,9 @@ test("a transaction that was cut off is forgotten", async (t) => {
 both("a cluster's commands are recorded, and not how it finds its nodes", async (t, file) => {
   if ("missing" in found) return;
   const dir = mkdtempSync(join(tmpdir(), "spul-cluster-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cluster = await startRedis(found.program, "--cluster-enabled", "yes", "--databases", "1", "--cluster-port", String(await freePort()), "--cluster-announce-ip", "127.0.0.1", "--cluster-config-file", join(dir, "nodes.conf"));
-  // Windows removes no file that the server still has open.
-  t.after(async () => {
-    await cluster.stop();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  t.after(() => cluster.stop());
   const { port } = new URL(cluster.url(0));
   await command(Number(port), "CLUSTER ADDSLOTSRANGE 0 16383");
   while (!(await command(Number(port), "CLUSTER INFO")).includes("cluster_state:ok")) await new Promise((resolve) => setTimeout(resolve, 20));

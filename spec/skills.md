@@ -216,6 +216,33 @@ made is not touched, even if an earlier run wrote it.
 - **`--check`** writes nothing, lists what would change and exits 1 if
   anything would. An error is still 2.
 
+### Web frameworks
+
+`spul init` also looks for the web apps in the repository and says which
+framework each is written in: Next.js, Nuxt, React, Vue or Svelte with Vite,
+Angular, NestJS, Express, Django, FastAPI, Flask or Rails. It reads the
+project's own files alone, and runs nothing. For an app that `spul.toml` does
+not name, it prints the tables to add:
+
+| App | Tables |
+| --- | --- |
+| One a server renders or answers for | A service with its start command and workers, the Postgres database it uses with the command that migrates it, and a slice of the services found, unless `[world]` runs a slice already, which a comment then says to add them to |
+| A build that a static host serves | A fixture with `dir` ([world.md](world.md)), whose `except` is what the project's development server sends to a back end |
+
+`spul.toml` names an app when a service, or the command that builds a
+database, runs in its directory, or a fixture serves a directory in it.
+
+- **What it cannot tell** is a comment in those tables, such as a variable the
+  project's `.env.example` asks for. It never writes that file's values.
+- **An app it cannot tell how to run** is named in the output, with the
+  reason, and gets no tables.
+- **`spul.toml` is not touched**, unless `--config` is given. Then the tables
+  are added at the end of the file, or a missing file is created. Every byte
+  already in it stays as it was. A file that would not be valid with them is
+  an error, as above. Without `--config`, one that cannot be read is said to
+  be, and is no error.
+- **`--check`** counts these tables as a change only with `--config`.
+
 ## Changing it
 
 The reference forms, the shapes, the options and what `spul init` may touch

@@ -131,7 +131,7 @@
       "additionalProperties": false
     },
     "NetworkBody": {
-      "description": "One step of one request, on the network stream. request pairs the steps of one request. phase request: the browser sent it. response: it was answered, by answered_by when the world is gated. error: it failed in the browser or on the network. refused: the world is gated and nothing declared answers it, which fails the test by name. Times are on the run clock.",
+      "description": "One step of one request, on the network stream. request pairs the steps of one request. phase request: the browser sent it. response: it was answered, by answered_by when the world is gated, or without it by the answer fault that faults lists. error: it failed in the browser or on the network. refused: the world is gated and nothing declared answers it, which fails the test by name. Times are on the run clock.",
       "type": "object",
       "required": ["phase", "request", "method", "url"],
       "properties": {
@@ -175,7 +175,7 @@
       "description": "The declared fault (world.schema.json Fault) the world applied to this call: its kind and its index in the test's faults list, after overrides.",
       "type": "object",
       "required": ["kind", "index"],
-      "properties": { "kind": { "enum": ["latency", "drop", "reorder", "partition"] }, "index": { "type": "integer", "minimum": 0 } },
+      "properties": { "kind": { "enum": ["latency", "drop", "reorder", "partition", "answer"] }, "index": { "type": "integer", "minimum": 0 } },
       "additionalProperties": false
     },
     "AnsweredBy": {
