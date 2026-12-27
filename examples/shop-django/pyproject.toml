@@ -7,6 +7,8 @@ dependencies = [
   "django>=6.1,<6.2",
   "django-anymail>=15.3",
   "django-environ>=0.14",
+  "django-htmx>=1.29",
+  "django-localflavor>=5.1",
   "django-tasks-db>=0.13",
   "gunicorn>=27 ; sys_platform != 'win32'",
   "psycopg[binary]>=3.3",

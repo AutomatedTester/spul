@@ -6,7 +6,7 @@
 //! These need that browser (see `LaunchOptions::try_from_env`). Without it
 //! a test says so and passes, unless `SPUL_REQUIRE_BROWSER` is set, as in CI.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::{json, Value};
 use spul_browser::browser::LaunchOptions;
@@ -20,6 +20,7 @@ use spul_protocol::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    sync::Notify,
 };
 
 /// A single-page app: each screen asks the server for its name, and says so
@@ -64,18 +65,20 @@ const GUARDED: &str = "<!doctype html><title>Guarded</title>\
     <button onclick=\"history.pushState(null, '', '/guarded?on')\">On</button>\
     <script>addEventListener('popstate', () => location.replace('/slow/Login'))</script>";
 
-/// Loads its second screen again by itself, later than Spul waits for.
+/// Loads its second screen again by itself, once the server says so, which
+/// no wait of Spul's is for (see `Restless`).
 const RESTLESS: &str = "<!doctype html><title>Restless</title><h1></h1>\
     <button onclick=\"history.pushState(null, '', '/restless?on'); show()\">On</button>\
     <script>\
+    const reloaded = performance.getEntriesByType('navigation')[0].type === 'reload';\
     const show = async () => {\
       await fetch('/slow/name');\
       document.querySelector('h1').textContent = location.search ? 'Second' : 'First';\
+      if (reloaded) fetch('/restless/again');\
     };\
     addEventListener('popstate', show);\
     show();\
-    if (performance.getEntriesByType('navigation')[0].type !== 'reload')\
-      setTimeout(() => location.reload(), 5500);\
+    if (!reloaded) new EventSource('/restless/turn').onmessage = () => location.reload();\
     </script>";
 
 /// A frame of its own history, busy enough to hear of a step late.
@@ -98,10 +101,22 @@ const SCREENS: &str = "<!doctype html><title>Screens</title><script>\
 /// while to come, also when it is gone back to: a page with an `unload`
 /// handler is not put aside to be shown again.
 async fn serve() -> u16 {
+    serve_with(Arc::default()).await
+}
+
+/// When the page of `RESTLESS` is to load again, and when it has.
+#[derive(Default)]
+struct Restless {
+    turn: Notify,
+    again: Notify,
+}
+
+async fn serve_with(restless: Arc<Restless>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         while let Ok((mut tcp, _)) = listener.accept().await {
+            let restless = restless.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let n = tcp.read(&mut buf).await.unwrap_or(0);
@@ -110,6 +125,17 @@ async fn serve() -> u16 {
                 let (path, query) = url.split_once('?').unwrap_or((url, ""));
                 let mut parts = path.trim_start_matches('/').split('/');
                 let (what, title) = (parts.next().unwrap(), parts.next().unwrap_or_default());
+                match (what, title) {
+                    ("restless", "turn") => {
+                        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+                        let _ = tcp.write_all(head.as_bytes()).await;
+                        restless.turn.notified().await;
+                        let _ = tcp.write_all(b"data: turn\n\n").await;
+                        return;
+                    }
+                    ("restless", "again") => restless.again.notify_one(),
+                    _ => {}
+                }
                 let html = match what {
                     "app" => APP.to_owned(),
                     "stubborn" => STUBBORN.to_owned(),
@@ -416,12 +442,18 @@ async fn a_page_that_loaded_again_by_itself_does_not_pass_for_the_step() {
     let Some(app) = App::start().await else {
         return;
     };
-    let port = serve().await;
+    let restless = Arc::new(Restless::default());
+    let port = serve_with(restless.clone()).await;
     app.open(&format!("http://127.0.0.1:{port}/restless")).await;
     app.tap("button", "On").await;
     app.shows("Second").await;
-    // Until the page has loaded again, behind the test's back.
-    tokio::time::sleep(Duration::from_secs(9)).await;
+    // The page loads again, behind the test's back.
+    restless.turn.notify_one();
+    let again = tokio::time::timeout(Duration::from_secs(60), restless.again.notified());
+    again.await.expect("the page did not load again");
+    // And until it has told Spul that it is idle. Too short a time here could
+    // only hide the fault this looks for.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     app.goes("back", "First").await;
     assert_eq!(app.end().await, RunOutcome::Pass);
 }

@@ -1,0 +1,5 @@
+<div class="field">
+  <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+  {{ field }}
+  {% for error in field.errors %}<p class="error"{% if forloop.first %} id="{{ field.auto_id }}_error"{% endif %}>{{ error }}</p>{% endfor %}
+</div>
