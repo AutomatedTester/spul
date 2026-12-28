@@ -110,8 +110,11 @@ def end_work():
 def queue_job():
     queued = job("jobs", "send-receipt", request.args["id"]) if job else None
     fail = "fail" in request.args
+    cancel = "cancel" in request.args
 
     def run():
+        if queued and cancel:
+            return queued.cancelled()
         with contextlib.suppress(RuntimeError), queued.run() if queued else contextlib.nullcontext():
             if fail:
                 raise RuntimeError("boom")
