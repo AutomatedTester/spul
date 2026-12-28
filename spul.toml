@@ -193,11 +193,12 @@ inputs = [
   "crates/spul-build/tests/samples", "probe/conformance/fixtures/bullmq",
   "probe/conformance/fixtures/pg-boss", "probe/ruby/lib",
 ]
-deps = ["npm:@spul/probe-node"]
+# A Python service in these tests runs in the Python probe's environment.
+deps = ["npm:@spul/probe-node", "py:spul-probe"]
 env = [
   "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
   "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
-  "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
+  "SPUL_REQUIRE_CELERY", "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
 ]
 
 # The [components] table names the components a test can mount alone in a

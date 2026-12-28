@@ -131,6 +131,9 @@ jobs:
           # the checkout's own tests play a sample both ways.
           SPUL_SKILL_REPLAYS: ${{ startsWith(matrix.part, 'skills') && '0' || '' }}
           NODE_OPTIONS: ${{ matrix.node }}
+          # Building the Python probe, which spul-engine depends on, installs
+          # Celery, so a test that needs it fails rather than skips.
+          SPUL_REQUIRE_CELERY: ${{ startsWith(matrix.part, 'Rust engine') && '1' || '' }}
       - name: Keep the run's timelines
         if: always()
         uses: actions/upload-artifact@v4
