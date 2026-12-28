@@ -1,6 +1,7 @@
 // @live spul-daemon: a real Spul daemon runs the shop and drives it in a browser.
 // A pricing bug on a server, seen in the browser: Spul says which query is
-// behind the wrong total. The bug is each stack's own (../README.md).
+// behind the wrong total, or where that query first went wrong. The bug is
+// each stack's own (../README.md).
 import assert from "node:assert/strict";
 import { expect } from "../../../client/ts/src/index.ts";
 import type { Bug } from "./bug.ts";
