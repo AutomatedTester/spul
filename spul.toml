@@ -55,9 +55,77 @@ env = [
 ]
 
 # The end-to-end suite that each framework's shop runs. It uses e2e's
-# helpers and its lint.
+# helpers and its lint, and checks that the changes in its untested directory
+# still fit the shops' files.
 [build.targets."npm:@spul/shop"]
-inputs = ["e2e/src"]
+inputs = [
+  "e2e/src",
+  "examples/shop-django/basket/models.py",
+  "examples/shop-rails/app/models/basket.rb",
+  "examples/shop-react/src/pages/BasketPage.tsx",
+  "examples/shop-vue/src/components/BasketLine.vue",
+]
+
+# The React shop: the suite on the single-page app's production build
+# (examples/shop-react), in front of the checkout's services.
+[build.targets."npm:@spul/shop-react"]
+inputs = ["e2e/src", "examples/shop/suite"]
+deps = ["cargo:spul", "npm:shop-react", "npm:@spul/client", "py:checkout-pricing", "npm:@spul/probe-node", "py:spul-probe"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
+  "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
+
+# The Angular shop: the suite on the single-page app's production build
+# (examples/shop-angular), in front of the checkout's services.
+[build.targets."npm:@spul/shop-angular"]
+inputs = ["e2e/src", "examples/shop/suite"]
+deps = ["cargo:spul", "npm:@spul/client", "npm:shop-angular", "py:checkout-pricing", "npm:@spul/probe-node", "py:spul-probe"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
+  "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
+
+# The Vue shop: the suite on the single-page app's production build
+# (examples/shop-vue), in front of the checkout's services.
+[build.targets."npm:@spul/shop-vue"]
+inputs = ["e2e/src", "examples/shop/suite"]
+deps = ["cargo:spul", "npm:shop-vue", "npm:@spul/client", "py:checkout-pricing", "npm:@spul/probe-node", "py:spul-probe"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
+  "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
+
+# The Nuxt shop: the suite on its production build (examples/shop-nuxt).
+[build.targets."npm:@spul/shop-nuxt"]
+inputs = ["e2e/src", "examples/shop/suite"]
+deps = ["cargo:spul", "npm:shop-nuxt", "npm:@spul/client", "npm:@spul/probe-node"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
+
+# The Next.js shop: the suite on its production build (examples/shop-next).
+[build.targets."npm:@spul/shop-next"]
+inputs = ["e2e/src", "examples/shop/suite"]
+deps = ["cargo:spul", "npm:shop-next", "npm:@spul/client", "npm:@spul/probe-node"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
 
 # The scenarios that play each skill in skills/ on a copy of the checkout, its
 # suite, client and probes included, with e2e's helpers.
@@ -74,10 +142,17 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
-# The service probe conformance suite runs its aiohttp, FastAPI and Django services in the
-# Python probe's environment (probe/python/.venv), and the samples as built.
+# The service probe conformance suite runs its aiohttp, FastAPI and Django
+# services in the Python probe's environment (probe/python/.venv), the samples
+# as built, and its Ruby service with the gems of the Ruby probe's tests.
 [build.targets."npm:@spul/probe-conformance"]
+inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
 deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:sample-flask"]
+env = ["SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
+
+# The Ruby probe's own tests start a Postgres server.
+[build.targets."rb:ruby"]
+env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 
 # Its test measures the spul binary, with a browser too where there is one, and
 # runs the outcome badge's tests with it.
@@ -106,14 +181,24 @@ env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 [build.targets."cargo:spul-world"]
 env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
 
-# Its Postgres tests start a server of their own.
+# Its Postgres and Redis tests start servers of their own.
 [build.targets."cargo:spul-service"]
-env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
+env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS"]
 
-# Its slice tests start services with the Node.js probe, as built.
+# Its slice tests start services with the Node.js probe, as built, two of
+# them the conformance suite's shops on pg-boss and BullMQ. Its component tests mount the
+# samples of spul-build's, and its Ruby test loads the probe into a service.
 [build.targets."cargo:spul-engine"]
+inputs = [
+  "crates/spul-build/tests/samples", "probe/conformance/fixtures/bullmq",
+  "probe/conformance/fixtures/pg-boss", "probe/ruby/lib",
+]
 deps = ["npm:@spul/probe-node"]
-env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+env = [
+  "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+  "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
+  "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
+]
 
 # The [components] table names the components a test can mount alone in a
 # real browser, with props (spec/components.md). Each is a node of the build
@@ -277,6 +362,68 @@ slice = "checkout"
 tests = "@spul/checkout::API: with pricing cut off*"
 faults = [{ kind = "partition", between = ["cart", "pricing"] }]
 
+# The React shop is files that a static host serves, with the cart answering
+# /api on the same origin. So here the build answers on the cart's.
+[[world.overrides]]
+tests = "@spul/shop-react::*"
+slice = "checkout"
+
+[world.overrides.fixtures.shop-react]
+match = { url = "http://cart/*" }
+response = { dir = "examples/shop-react/dist", fallback = "index.html", except = ["/api/*"] }
+
+# Answers held back until the test moves its clock.
+[[world.overrides]]
+tests = "@spul/shop-react::a new quantity is shown at once, and undone when it is refused"
+faults = [
+  { kind = "answer", match = { method = "PUT", url = "http://cart/api/carts/*/items/*", from = "browser" }, status = 502, json = { error = "pricing_unavailable" } },
+  { kind = "latency", match = { method = "PUT", url = "http://cart/api/carts/*/items/*", from = "browser" }, ms = 2000 },
+]
+
+[[world.overrides]]
+tests = "@spul/shop-react::the answer to an earlier search does not replace a later one's"
+faults = [{ kind = "latency", match = { url = "http://pricing/products?q=mug", from = "cart" }, ms = 2000 }]
+
+# The Angular shop is files that a static host serves, with the cart answering
+# /api on the same origin. So here the build answers on the cart's.
+[[world.overrides]]
+tests = "@spul/shop-angular::*"
+slice = "checkout"
+
+[world.overrides.fixtures.shop-angular]
+match = { url = "http://cart/*" }
+response = { dir = "examples/shop-angular/dist/shop-angular/browser", fallback = "index.html", except = ["/api/*"] }
+
+# The Vue shop's build is files that a static host serves, with the cart
+# answering /api on the same origin. The app routes in the page, so an address
+# with no file of its own gets the page.
+[[world.overrides]]
+tests = "@spul/shop-vue::*"
+slice = "checkout"
+
+[world.overrides.fixtures.shop-vue]
+match = { url = "http://cart/*" }
+response = { dir = "examples/shop-vue/dist", fallback = "index.html", except = ["/api/*"] }
+
+# The Nuxt shop runs whole. Only the mail provider is somebody else's.
+[[world.overrides]]
+tests = "@spul/shop-nuxt::*"
+slice = "shop-nuxt"
+
+[world.overrides.fixtures.shop-nuxt-mail]
+match = { method = "POST", url = "https://mail.example.com/send" }
+response = { status = 202 }
+
+# The Next.js shop runs whole, with its worker. Only the mail provider is
+# somebody else's.
+[[world.overrides]]
+tests = "@spul/shop-next::*"
+slice = "shop-next"
+
+[world.overrides.fixtures.shop-next-mail]
+match = { method = "POST", url = "https://api.resend.com/emails" }
+response = { status = 200, json = { id = "receipt" } }
+
 # The [services], [slices] and [databases] tables declare the services
 # behind a client, in any language: how Spul starts each one, what it runs
 # on, its port, its database, its declared periodic work and whether it
@@ -407,3 +554,104 @@ tests = "@spul/samples::*while the carrier is down"
 [world.overrides.fixtures.parcel-label]
 match = { method = "POST", url = "https://api.parcels.example/v1/labels" }
 response = { status = 503, json = { error = "maintenance" } }
+
+# The shop in Rails. Its own tests use a Postgres that is already running.
+[build.targets."rb:shop-rails"]
+env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
+# The shop in Nuxt: one server, which also sends the receipts, and its
+# database, migrated by its own command.
+[services.shop-nuxt]
+start = ["node", ".output/server/index.mjs"]
+dir = "examples/shop-nuxt"
+runtime = "node"
+port = 4011
+database = "shop-nuxt"
+ready = "/healthz"
+env = { NODE_ENV = "production", NUXT_MAIL_URL = "https://mail.example.com/send" }
+
+[slices.shop-nuxt]
+services = ["shop-nuxt"]
+
+[databases.shop-nuxt]
+engine = "postgres"
+
+[databases.shop-nuxt.migrate]
+command = ["node", "node_modules/drizzle-kit/bin.cjs", "migrate"]
+dir = "examples/shop-nuxt"
+inputs = ["examples/shop-nuxt/drizzle.config.ts", "examples/shop-nuxt/server/database", "examples/shop-nuxt/pnpm-lock.yaml"]
+
+# The shop in Next.js: its web server, the worker that sends its receipts and
+# its database, migrated by its own command.
+[services.shop-next]
+start = ["node", "node_modules/next/dist/bin/next", "start"]
+dir = "examples/shop-next"
+runtime = "node"
+port = 4010
+database = "shop-next"
+workers = [["node", "--import", "tsx", "src/worker.ts"]]
+env = { NODE_ENV = "production", SITE_URL = "http://shop-next", MAIL_TO = "", RESEND_API_KEY = "re_test", MAIL_FROM = "Shop <orders@shop.example>" }
+
+[slices.shop-next]
+services = ["shop-next"]
+
+[databases.shop-next]
+engine = "postgres"
+
+[databases.shop-next.migrate]
+command = ["node", "--import", "tsx", "src/db/migrate.ts"]
+dir = "examples/shop-next"
+inputs = ["examples/shop-next/drizzle", "examples/shop-next/src/db", "examples/shop-next/src/jobs", "examples/shop-next/pnpm-lock.yaml"]
+
+# The shop in Django. Its own tests use a Postgres that is already running.
+[build.targets."py:shop-django"]
+env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
+# The shop in FastAPI. Its own tests use a Postgres that is already running.
+[build.targets."py:shop-fastapi"]
+env = ["DATABASE_URL", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
+# The suite runs on it as it runs in production, but in one process: it
+# serves the pages that the React shop builds, and a worker beside it sends
+# the receipts.
+[build.targets."npm:@spul/shop-fastapi"]
+deps = ["cargo:spul", "py:shop-fastapi", "npm:shop-react", "py:spul-probe", "npm:@spul/client"]
+inputs = ["examples/shop/suite", "e2e/src"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_PYTHON",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
+
+[[world.overrides]]
+tests = "@spul/shop-fastapi::*"
+slice = "shop-fastapi"
+
+# Resend, which sends the receipts.
+[world.overrides.fixtures.resend]
+match = { method = "POST", url = "https://api.resend.com/emails" }
+response = { status = 200, json = { id = "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" } }
+
+[services.shop-fastapi]
+start = [".venv/bin/python", "-m", "fastapi", "run"]
+workers = [[".venv/bin/python", "-m", "procrastinate", "--app", "app.jobs.jobs", "worker"]]
+dir = "examples/shop-fastapi"
+runtime = "python"
+port = 4013
+database = "shop-fastapi"
+ready = "/healthz"
+env = { RESEND_API_KEY = "for-tests-alone" }
+
+[slices.shop-fastapi]
+services = ["shop-fastapi"]
+
+[databases.shop-fastapi]
+engine = "postgres"
+
+[databases.shop-fastapi.migrate]
+command = [".venv/bin/python", "-m", "alembic", "upgrade", "heads"]
+dir = "examples/shop-fastapi"
+inputs = [
+  "examples/shop-fastapi/migrations", "examples/shop-fastapi/pyproject.toml", "examples/shop-fastapi/uv.lock",
+]

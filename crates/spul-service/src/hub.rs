@@ -159,6 +159,8 @@ struct Session {
     /// The waiting jobs of processes that have gone, by service: a worker
     /// still has them to run.
     left: Vec<(String, u64, ServiceWork)>,
+    /// The names of its databases, by the address of the server of each.
+    databases: BTreeMap<String, String>,
 }
 
 /// What the records so far say of a job, in any process.
@@ -422,9 +424,18 @@ impl Hub {
                 processes: BTreeMap::new(),
                 jobs: BTreeMap::new(),
                 left: Vec::new(),
+                databases: BTreeMap::new(),
             },
         );
         self.notify();
+    }
+
+    /// Gives the databases of `session` that a probe knows only by their
+    /// server's address, `host:port`, the names they have in `spul.toml`.
+    pub fn name_databases(&self, session: &str, names: BTreeMap<String, String>) {
+        if let Some(session) = self.lock().sessions.get_mut(session) {
+            session.databases = names;
+        }
     }
 
     /// Closes `session`: its probes are disconnected.
@@ -855,7 +866,7 @@ impl Hub {
             session: session.clone(),
             clock: s.clock.clock,
             now_ms: s.clock.now_ms,
-            seed: seed_for(s.clock.seed, member.worker),
+            seed: seed_for(s.clock.seed, &member),
             periodic: s.services[&service].periodic.clone(),
         };
         Ok((
@@ -1006,7 +1017,14 @@ impl Hub {
                 drop(state);
                 self.notify();
             }
-            ServiceProbeMessage::Record { origin, body } => {
+            ServiceProbeMessage::Record { origin, mut body } => {
+                if let ServiceBody::Query { database, .. } = &mut body {
+                    let state = self.lock();
+                    let names = state.sessions.get(session).map(|s| &s.databases);
+                    if let Some(name) = names.and_then(|names| names.get(database)) {
+                        *database = name.clone();
+                    }
+                }
                 if origin.process == format!("service:{service}") {
                     self.count(session, service, pid, &body);
                     event(HubEvent::Record {
@@ -1057,14 +1075,21 @@ impl Hub {
     }
 }
 
-/// The seed one process of a service draws its random numbers from. Its
-/// workers each have their own: with the same one, a worker would make the
-/// ids that the service's start makes.
-fn seed_for(world: u32, worker: Option<usize>) -> u32 {
-    // An odd number, so that no two workers share a seed.
+/// The seed `member` draws its random numbers from. Each service and each of
+/// its workers has its own: with the same one, two of them would make the
+/// same ids. Tapes hold ids made from it, so it has to be the same in every
+/// build of Spul and on every machine.
+fn seed_for(world: u32, member: &Member) -> u32 {
+    // The 32-bit FNV-1a hash.
+    let service = member.service.bytes().fold(0x811C_9DC5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    // An odd number, so that no two workers of a service share a seed.
     const APART: u32 = 0x9E37_79B9;
-    let nth = worker.map_or(0, |worker| worker as u32 + 1);
-    world.wrapping_add(nth.wrapping_mul(APART))
+    let nth = member.worker.map_or(0, |worker| worker as u32 + 1);
+    world
+        .wrapping_add(service)
+        .wrapping_add(nth.wrapping_mul(APART))
 }
 
 async fn next_text<S>(source: &mut S) -> Option<String>

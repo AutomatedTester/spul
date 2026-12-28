@@ -14,7 +14,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-from spul_probe._clock import VirtualClock  # noqa: E402
+from spul_probe._clock import VirtualClock, _RealTimers  # noqa: E402
 
 START = 946684800000
 #: What a loop's clock says at ``START``.
@@ -365,3 +365,23 @@ class TestSleep:
         assert self.ran[0][1] >= 30
         self.clock.sleep(0.001)
         assert self.clock.state()["pending"] == 0
+
+
+
+def test_a_real_timer_that_is_cancelled_is_let_go():
+    # A database driver sets one or more for each query, with a timeout of
+    # minutes: kept until then, they would pile up.
+    timers = _RealTimers()
+    loop = asyncio.new_event_loop()
+    try:
+        kept = timers.call_later(loop, 60, lambda: None, (), None)
+        for _ in range(5000):
+            timers.call_later(loop, 60, lambda: None, (), None).cancel()
+        assert len(timers._heap) < 200
+        assert kept in [timer for _, _, timer in timers._heap]
+        ran = []
+        timers.call_later(loop, 0.01, lambda: (ran.append(True), loop.stop()), (), None)
+        loop.run_forever()
+        assert ran == [True]
+    finally:
+        loop.close()

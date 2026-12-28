@@ -4,14 +4,24 @@ import {
   IdleTracker,
   frameSender,
   WHEEL_SCROLL_FRAMES,
+  LATE_CHECKS,
   installIdle,
+  startIdle,
+  viewReports,
   MOVING_MS,
   nextFrame,
+  AWAIT_FRAMES,
+  PRELOAD_FRAMES,
+  RUN_FRAMES,
   registerIdleHandlers,
   SETTING_OFF_MS,
+  TASK_CHECK_MS,
+  TASK_CHECKS,
+  TASK_HOPS,
   type ProbeHandlers,
   type IdleMessage,
 } from "../src/idle.ts";
+import { taskQueue } from "../src/probe.ts";
 
 /** Lets queued microtasks (the tracker's re-check) run. */
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -91,6 +101,7 @@ test("declared periodic work is ignored, one-off registered work is not", async 
 function fakeWindow() {
   const listeners = new Map<string, Array<(e?: unknown) => void>>();
   const timers = new Map<number, () => void>();
+  const delays = new Map<number, number | undefined>();
   const frames = new Map<number, () => void>();
   let nextId = 1;
   let resolveFetch: (r: unknown) => void = () => {};
@@ -108,9 +119,10 @@ function fakeWindow() {
       new Promise((resolve) => {
         resolveFetch = resolve;
       }),
-    setTimeout: (cb: () => void, _ms?: number) => {
+    setTimeout: (cb: () => void, ms?: number) => {
       const id = nextId++;
       timers.set(id, cb);
+      delays.set(id, ms);
       return id;
     },
     clearTimeout: (id: number) => {
@@ -136,6 +148,12 @@ function fakeWindow() {
       const cb = timers.get(id);
       timers.delete(id);
       cb?.();
+    },
+    /** Runs the timers set for so long that still wait. */
+    runTimersOf: (ms: number) => {
+      for (const [id, cb] of [...timers]) {
+        if (delays.get(id) === ms && timers.delete(id)) cb();
+      }
     },
     runFrames: () => {
       const due = [...frames.values()];
@@ -914,6 +932,23 @@ test("a frame reports its pending work to the top-level probe, never on the chan
   assert.ok(frame.posted.every(([, origin]) => origin === "*"));
 });
 
+test("what a frame's probe says goes on by way of the top-level probe", () => {
+  const top = installed();
+  const frame = installedFrame();
+  const said = { type: "hydration.unknown", framework: "solid", detail: "no sign" } as const;
+  const warning = { type: "log", level: "warn", text: "dead controls" } as const;
+  const before = top.sent.length;
+  for (const message of [said, warning]) {
+    frame.posted.length = 0;
+    frame.t.say(message);
+    let stopped = false;
+    top.fire("message", { data: frame.data()[0], stopImmediatePropagation: () => (stopped = true) });
+    assert.ok(stopped, "the page's own message listeners do not see it");
+  }
+  assert.deepEqual(top.sent.slice(before), [said, warning]);
+  top.fire("message", { data: { spulSays: 1 }, stopImmediatePropagation: () => assert.fail() });
+});
+
 test("an input in a frame reports the frame's state after the mark, even when quiet", async () => {
   const frame = installedFrame();
   await tick();
@@ -972,19 +1007,48 @@ test("a frame that is removed while busy no longer keeps the page busy", async (
   assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
 });
 
+test("a frame posts when its next soon timer is due with its reasons, and the top reports the earliest", async () => {
+  const posted: unknown[] = [];
+  const send = frameSender({ postMessage: (d) => void posted.push(d) });
+  send({ type: "busy", reasons: ["fetch GET /a"], soon_due_ms: 120 });
+  send({ type: "idle", version: 1, soon_due_ms: 120 });
+  send({ type: "idle", version: 1 });
+  assert.deepEqual(posted, [
+    { spulFrame: ["fetch GET /a"], soon_due_ms: 120 },
+    { spulFrame: [], soon_due_ms: 120 },
+    { spulFrame: [] },
+  ]);
+
+  const top = installed();
+  const a = { closed: false };
+  const b = { closed: false };
+  top.fire("message", { data: { spulFrame: ["fetch GET /a"], soon_due_ms: 120 }, source: a });
+  top.fire("message", { data: { spulFrame: [], soon_due_ms: 110 }, source: b });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["frame fetch GET /a"], soon_due_ms: 110 });
+  top.fire("message", { data: { spulFrame: [], soon_due_ms: 120 }, source: a });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1, soon_due_ms: 110 });
+  // A frame that is removed takes its timers with it.
+  b.closed = true;
+  top.fire("message", { data: { spulFrame: [] }, source: a });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
 test("a frame's load and navigation end when its iframe element has loaded", async () => {
   // A frame whose own scripts cannot run (sandbox without allow-scripts), or
   // that navigated to a page the probe never reaches, says nothing more.
-  const top = installed();
+  const top = withFrames([]);
   const source = { closed: false };
   top.fire("message", { data: { spulFrame: ["load", "timer 5ms"] }, source });
   await tick();
   assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["frame load", "frame timer 5ms"] });
-  top.fire("load", { target: { contentWindow: source } });
+  top.loaded({ contentWindow: source });
   await tick();
   assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["frame timer 5ms"] });
   top.fire("message", { data: { spulFrame: ["navigation"] }, source });
-  top.fire("load", { target: { contentWindow: source } });
+  top.loaded({ contentWindow: source });
   await tick();
   assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
 });
@@ -992,10 +1056,218 @@ test("a frame's load and navigation end when its iframe element has loaded", asy
 test("a frame that left its page for one the probe never reaches holds nothing of the old page", async () => {
   // Leaving the page reports what the old page still had pending; an error
   // page or a PDF never reports again.
-  const top = installed();
+  const top = withFrames([]);
   const source = { closed: false };
   top.fire("message", { data: { spulFrame: ["timer 1000ms", "navigation"] }, source });
-  top.fire("load", { target: { contentWindow: source } });
+  top.loaded({ contentWindow: source });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
+interface FakeFrame {
+  contentWindow: { closed: boolean } | null;
+  src?: string;
+  loading?: string;
+  sandbox?: { contains: (token: string) => boolean };
+  hasAttribute?: (name: string) => boolean;
+}
+
+/** A top window whose document holds these iframe elements. */
+function withFrames(iframes: FakeFrame[], readyState?: string) {
+  const w = fakeWindow();
+  const loads: Array<(e?: unknown) => void> = [];
+  Object.assign(w.win.document, {
+    readyState,
+    getElementsByTagName: () => iframes.map((f) => ({ src: "", ...f })),
+    addEventListener: (type: string, cb: (e?: unknown) => void) => {
+      if (type === "load") loads.push(cb);
+    },
+  });
+  const { t, sent } = tracker();
+  installIdle(w.win as never, t);
+  return { ...w, t, sent, loaded: (target: unknown) => loads.forEach((cb) => cb({ target })) };
+}
+
+test("a frame that was just added is busy until it has loaded, named by its URL", async () => {
+  const frame = { contentWindow: { closed: false }, src: "http://app.test/pay" };
+  const iframes: FakeFrame[] = [];
+  const top = withFrames(iframes);
+  iframes.push(frame);
+  top.t.input();
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["iframe http://app.test/pay"] });
+  // Firefox shows a blank page in it first, which has nothing to wait for.
+  top.fire("message", { data: { spulFrame: [] }, source: frame.contentWindow });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["iframe http://app.test/pay"] });
+  top.loaded(frame);
+  top.fire("message", { data: { spulAnswer: true }, source: frame.contentWindow });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a frame that has loaded is asked how it stands, however long its answer takes", async () => {
+  const asked: unknown[] = [];
+  const contentWindow = { closed: false, postMessage: (data: unknown) => void asked.push(data) };
+  const top = withFrames([{ contentWindow }]);
+  top.t.recheck();
+  await tick();
+  top.loaded({ contentWindow });
+  assert.deepEqual(asked, [{ spulAsk: true }]);
+  for (let i = 0; i < 20; i++) await frames(top, 1);
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["iframe about:blank"] });
+  const says = (data: unknown) => top.fire("message", { data, source: contentWindow });
+  says({ spulFrame: [], soon_due_ms: 20 });
+  says({ spulAnswer: true });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1, soon_due_ms: 20 });
+});
+
+test("a frame with no probe, which cannot answer, is waited for only so long", async () => {
+  const frame = { contentWindow: { closed: false } };
+  const top = withFrames([frame]);
+  top.t.recheck();
+  await tick();
+  top.loaded(frame);
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["iframe about:blank"] });
+  top.runTimersOf(500);
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a frame that is asked looks a few times, says how it stands, then answers", async () => {
+  const frame = installedFrame();
+  await tick();
+  frame.posted.length = 0;
+  const answers: unknown[] = [];
+  let stopped = false;
+  frame.fire("message", {
+    data: { spulAsk: true },
+    source: {
+      postMessage: (data: unknown) => {
+        assert.deepEqual(frame.data().at(-1), { spulFrame: ["timer 10ms"] });
+        answers.push(data);
+      },
+    },
+    stopImmediatePropagation: () => (stopped = true),
+  });
+  assert.ok(stopped, "the page's own message listeners do not see the question");
+  // An observer's work, say, which begins tasks after the frame has loaded.
+  frame.win.setTimeout(() => {}, 10);
+  await tick();
+  assert.deepEqual(answers, [{ spulAnswer: true }]);
+});
+
+test("a frame of the page's own origin is asked without a message, which it could hear", async () => {
+  let answer: (() => void) | undefined;
+  const contentWindow = {
+    closed: false,
+    postMessage: () => assert.fail(),
+    __spulProbe: { handlers: {}, ask: (answered: () => void) => void (answer = answered) },
+  };
+  const top = withFrames([{ contentWindow }]);
+  top.t.recheck();
+  await tick();
+  top.loaded({ contentWindow });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["iframe about:blank"] });
+  answer!();
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a frame that may run no scripts is not asked", async () => {
+  const contentWindow = { closed: false, postMessage: () => assert.fail() };
+  const top = withFrames([{ contentWindow, sandbox: { contains: () => false }, hasAttribute: () => true }]);
+  top.t.recheck();
+  await tick();
+  top.loaded({ contentWindow });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("what a frame reports as it loads is heard before the page is idle", async () => {
+  const frame = { contentWindow: { closed: false } };
+  const top = withFrames([frame]);
+  top.fire("message", { data: { spulFrame: ["load"] }, source: frame.contentWindow });
+  await tick();
+  const before = top.sent.length;
+  top.loaded(frame);
+  // The frame looks a task later, and its post is a task of its own.
+  queueMicrotask(() =>
+    top.fire("message", {
+      data: { spulFrame: [], soon_due_ms: 20 },
+      source: frame.contentWindow,
+    }),
+  );
+  queueMicrotask(() =>
+    top.fire("message", { data: { spulAnswer: true }, source: frame.contentWindow }),
+  );
+  await tick();
+  const idle = top.sent.slice(before).filter((m) => m.type === "idle");
+  assert.deepEqual(idle, [{ type: "idle", version: 1, soon_due_ms: 20 }]);
+});
+
+test("a frame that no page is coming for is not waited for", async () => {
+  const file = { contentWindow: { closed: false }, src: "http://app.test/receipt.csv" };
+  const page = { contentWindow: { closed: false }, src: "http://app.test/pay" };
+  const top = withFrames([file, page]);
+  top.t.staying("http://app.test/receipt.csv");
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["iframe http://app.test/pay"] });
+});
+
+test("a frame that never loads is waited for only so long, and one for another program not at all", async () => {
+  const stopped = { contentWindow: { closed: false }, src: "http://app.test/pay" };
+  const launch = { contentWindow: { closed: false }, src: "myapp://open" };
+  const top = withFrames([stopped, launch]);
+  top.t.recheck();
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["iframe http://app.test/pay"] });
+  const says = (reasons: string[]) =>
+    top.fire("message", { data: { spulFrame: reasons }, source: stopped.contentWindow });
+  says(["load"]);
+  top.runTimer(1);
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+  // Its work still counts, and so does its next page once one has loaded.
+  says(["load", "fetch GET /a"]);
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["frame fetch GET /a"] });
+  top.loaded(stopped);
+  says(["load"]);
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["frame load"] });
+});
+
+test("a frame that left its page for one that never speaks up is waited for only so long", async () => {
+  const top = withFrames([]);
+  const source = { closed: false };
+  top.fire("message", { data: { spulFrame: ["navigation"] }, source });
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["frame navigation"] });
+  top.runTimer(1);
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a frame that is removed before it loads, or that may never load, is not waited for", async () => {
+  const lazy = { contentWindow: { closed: false }, loading: "lazy" };
+  const removed = { contentWindow: { closed: false } };
+  const iframes = [lazy, removed];
+  const top = withFrames(iframes);
+  top.t.recheck();
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["iframe about:blank"] });
+  iframes.pop();
+  top.runFrames();
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("the frames of a page that had loaded before the probe came are not waited for", async () => {
+  const top = withFrames([{ contentWindow: { closed: false } }], "complete");
   await tick();
   assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
 });
@@ -1012,6 +1284,8 @@ test("the mark command marks an input the page may not have seen, and replies nu
   const { t, sent } = tracker();
   const probe = { handlers: {} as Record<string, (c: unknown) => unknown> };
   registerIdleHandlers(probe, t);
+  assert.equal(probe.handlers["mark"]!({ type: "mark", reason: "lifecycle" }), null);
+  assert.deepEqual(sent.splice(0), [{ type: "busy", reasons: ["lifecycle"] }]);
   assert.equal(probe.handlers["mark"]!({ type: "mark" }), null);
   assert.deepEqual(sent, [{ type: "busy", reasons: ["input"] }]);
   await tick();
@@ -1123,4 +1397,718 @@ test("a hidden page waits for no frame or animation of its own", async () => {
   document.hidden = true;
   looks.splice(0).forEach((look) => look());
   assert.equal(t.idle, true);
+});
+
+/**
+ * A page that has loaded, what imports its modules again, and what the
+ * browser says to it of the scripts it fetched, in this order.
+ */
+function withCode(...fetched: string[]) {
+  const w = fakeWindow();
+  const entries = () =>
+    fetched.map((name, at) => ({ name, startTime: at, initiatorType: "script" }));
+  Object.assign(w.win, { performance: { getEntriesByType: entries } });
+  let added: (changes: unknown[]) => void = () => {};
+  const MutationObserver = class {
+    constructor(tell: typeof added) {
+      added = tell;
+    }
+    observe() {}
+  };
+  Object.assign(w.win, { MutationObserver });
+  /** Adds an element to the page. */
+  const add = (element: object) => added([{ addedNodes: [element], removedNodes: [] }]);
+  const remove = (element: object) => added([{ addedNodes: [], removedNodes: [element] }]);
+  const heard = new Map<string, (e: unknown) => void>();
+  Object.assign(w.win.document, {
+    addEventListener: (type: string, cb: (e: unknown) => void) => {
+      const before = heard.get(type);
+      heard.set(type, (e) => (before?.(e), cb(e)));
+    },
+  });
+  const say = (type: string, target: object) => heard.get(type)!({ type, target });
+
+  Object.assign(w.win.document, { readyState: "complete" });
+  const { t, sent } = tracker();
+  const imported: string[] = [];
+  const runs = new Map<string, () => void>();
+  const code = installIdle(w.win as never, t, (url) => {
+    imported.push(url);
+    return new Promise((run) => runs.set(url, () => run(null)));
+  });
+  const frames = async (n: number) => {
+    for (; n > 0; n--) {
+      w.runFrames();
+      await tick();
+    }
+  };
+  return { win: w.win, fire: w.fire, add, remove, say, fetched, sent, code, imported, runs, frames };
+}
+
+const QUIET = { type: "idle", version: 1 };
+
+test("an import is busy from when the daemon tells of it, at once, until it has run", async () => {
+  const p = withCode();
+  await tick();
+  p.code.started("http://app.test/page.js", true);
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["import GET http://app.test/page.js"] });
+  p.code.ended("http://app.test/page.js", true);
+  await p.frames(RUN_FRAMES + 2);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  p.runs.get("http://app.test/page.js")!();
+  await p.frames(1);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("a module is imported again only once all that was asked for has come", async () => {
+  const p = withCode();
+  p.code.started("/page.js", true);
+  p.code.ended("/page.js", true);
+  p.code.started("/part.js", false);
+  await p.frames(10);
+  assert.deepEqual(p.imported, []);
+  p.code.ended("/part.js", true);
+  await p.frames(RUN_FRAMES);
+  assert.deepEqual(p.imported, ["/page.js"]);
+});
+
+test("nothing is imported again when something it may need has failed", async () => {
+  const p = withCode();
+  p.code.started("/page.js", true);
+  p.code.started("/part.js", false);
+  p.code.ended("/page.js", true);
+  p.code.ended("/part.js", false);
+  await p.frames(10);
+  assert.deepEqual(p.imported, []);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("nothing is imported again before the daemon tells of all that was fetched", async () => {
+  const p = withCode("/before.js", "/page.js#1", "/part.js#2");
+  // What a page puts in its place is not asked.
+  Object.assign(p.win, { performance: {} });
+  p.code.started("/page.js#1", true);
+  p.code.ended("/page.js#1", true);
+  await p.frames(10);
+  assert.deepEqual(p.imported, []);
+  p.code.started("/part.js#2", false);
+  p.code.ended("/part.js#2", false);
+  await p.frames(10);
+  assert.deepEqual(p.imported, []);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("what failed for one import and is fetched for the next is waited for again", async () => {
+  const p = withCode("/one.js", "/part.js");
+  for (const url of ["/one.js", "/part.js"]) p.code.started(url, url === "/one.js");
+  p.code.ended("/one.js", true);
+  p.code.ended("/part.js", false);
+  await p.frames(10);
+  p.fetched.push("/two.js", "/part.js");
+  p.code.started("/two.js", true);
+  p.code.ended("/two.js", true);
+  await p.frames(10);
+  assert.deepEqual(p.imported, []);
+  p.code.started("/part.js", false);
+  p.code.ended("/part.js", true);
+  await p.frames(10);
+  assert.deepEqual(p.imported, ["/two.js"]);
+});
+
+test("a script the daemon never tells of holds an import up only for a while", async () => {
+  const p = withCode("/page.js", "/worker.js");
+  p.code.started("/page.js", true);
+  p.code.ended("/page.js", true);
+  await p.frames(AWAIT_FRAMES + RUN_FRAMES);
+  assert.deepEqual(p.imported, ["/page.js"]);
+});
+
+/** The link with which Vite's build preloads a chunk that it then imports. */
+const viteLink = (href: string) => ({
+  localName: "link",
+  rel: "modulepreload",
+  as: "script",
+  crossOrigin: "anonymous",
+  href,
+});
+
+test("a chunk that Vite's build preloads is imported again, as it imports it", async () => {
+  const p = withCode();
+  const link = viteLink("/page.js");
+  p.add(link);
+  p.code.started("/page.js", false);
+  p.code.ended("/page.js", true);
+  p.say("load", link);
+  await p.frames(RUN_FRAMES + 2);
+  assert.deepEqual(p.imported, ["/page.js"]);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  p.runs.get("/page.js")!();
+  await p.frames(1);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("such a chunk is pending from when its link is added, however late the daemon says so", async () => {
+  const p = withCode();
+  const link = viteLink("/page.js");
+  p.add(link);
+  await p.frames(10);
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["preload GET /page.js"] });
+  // It has come, and the daemon has yet to say that it was asked for. The
+  // browser may have no room left to list what it fetched.
+  p.say("load", link);
+  await p.frames(10);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  p.code.started("/page.js", false);
+  await p.frames(10);
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["import GET /page.js"] });
+  p.code.ended("/page.js", true);
+  await p.frames(RUN_FRAMES);
+  assert.deepEqual(p.imported, ["/page.js"]);
+  p.runs.get("/page.js")!();
+  await p.frames(1);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("such a chunk is only an import once the daemon has told of it", async () => {
+  // One whose answer waits for the clock must not hold the page up.
+  const p = withCode();
+  p.add(viteLink("/page.js"));
+  await p.frames(2);
+  p.code.started("/page.js", false);
+  await p.frames(1);
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["import GET /page.js"] });
+});
+
+test("a link for such a chunk is let go once it is there, taken out or silent", async () => {
+  // The HTML named this one: nothing is asked for, so the daemon says nothing.
+  const p = withCode("/entry.js");
+  const there = viteLink("/entry.js");
+  p.add(there);
+  p.say("load", there);
+  await p.frames(RUN_FRAMES + 2);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+  const gone = viteLink("/gone.js");
+  p.add(gone);
+  await p.frames(2);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  p.remove(gone);
+  await p.frames(RUN_FRAMES + 2);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+  // Told of nothing by either.
+  p.add(viteLink("/silent.js"));
+  await p.frames(PRELOAD_FRAMES - 1);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  await p.frames(RUN_FRAMES + 3);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+  // The daemon never says that this one was asked for.
+  const untold = viteLink("/untold.js");
+  p.add(untold);
+  p.fetched.push("/untold.js");
+  p.say("load", untold);
+  await p.frames(AWAIT_FRAMES - 1);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  await p.frames(RUN_FRAMES + 3);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("such a chunk waits for the style sheets added with it, as Vite does", async () => {
+  for (const ends of ["load", "error", "removed"]) {
+    const p = withCode();
+    const sheet = { ...viteLink("/page.css"), rel: "stylesheet", as: "" };
+    const link = viteLink("/page.js");
+    p.add(link);
+    p.add(sheet);
+    p.code.started("/page.js", false);
+    p.code.ended("/page.js", true);
+    p.say("load", link);
+    // It can wait for more sheets, that the daemon does not tell of.
+    await p.frames(AWAIT_FRAMES * 2);
+    assert.deepEqual(p.imported, []);
+    assert.notDeepEqual(p.sent.at(-1), QUIET);
+    if (ends === "removed") p.remove(sheet);
+    else p.say(ends, sheet);
+    await p.frames(RUN_FRAMES + 2);
+    // Without its sheet the page never imports it.
+    assert.deepEqual(p.imported, ends === "load" ? ["/page.js"] : [], ends);
+    await p.frames(RUN_FRAMES + 2);
+    if (ends !== "load") assert.deepEqual(p.sent.at(-1), QUIET, ends);
+  }
+});
+
+test("a chunk of the first page, whose link is there before the load event, is waited for once", async () => {
+  for (const heard of [true, false]) {
+    const p = withCode();
+    const document = p.win.document as object;
+    const link = viteLink("/page.js");
+    const all = (names: string) => (/link/.test(names) ? [link] : []);
+    Object.assign(document, { querySelectorAll: all });
+    p.add(link);
+    if (heard) p.code.started("/page.js", false);
+    p.fire("load", { target: document });
+    await p.frames(2);
+    assert.notDeepEqual(p.sent.at(-1), QUIET);
+    if (!heard) p.code.started("/page.js", false);
+    p.say("load", link);
+    p.code.ended("/page.js", true);
+    await p.frames(AWAIT_FRAMES + RUN_FRAMES);
+    assert.deepEqual(p.imported, ["/page.js"]);
+    p.runs.get("/page.js")!();
+    await p.frames(2);
+    assert.deepEqual(p.sent.at(-1), QUIET, `heard before the load event: ${heard}`);
+  }
+});
+
+test("what the HTML preloads is waited for once the page has loaded", async () => {
+  const link = (more: object = {}) => ({
+    localName: "link",
+    rel: "modulepreload",
+    href: "/page.js",
+    ...more,
+  });
+  const page = async (links: object[]) => {
+    const p = withCode();
+    const document = p.win.document as object;
+    Object.assign(document, { querySelectorAll: () => links });
+    Object.assign(p.win, { matchMedia: (query: string) => ({ matches: query !== "print" }) });
+    await p.frames(2);
+    return { ...p, load: () => p.fire("load", { target: document }) };
+  };
+  for (const ends of ["load", "error", "removed", undefined]) {
+    const [late, there] = [link(), link()];
+    const p = await page([late, there, link({ media: "print" }), link({ type: "text/x" })]);
+    p.say("load", there);
+    p.load();
+    await p.frames(AWAIT_FRAMES);
+    const busy = { type: "busy", reasons: ["preload GET /page.js"] };
+    assert.deepEqual(p.sent.at(-1), busy);
+    if (ends === "removed") p.remove(late);
+    else if (ends) p.say(ends, late);
+    else await p.frames(PRELOAD_FRAMES);
+    await p.frames(2);
+    assert.deepEqual(p.sent.at(-1), QUIET, ends);
+  }
+  const p = await page([]);
+  p.load();
+  await p.frames(2);
+  assert.notEqual(p.sent.at(-1)?.type, "busy");
+});
+
+test("a module that a page only preloads is not imported", async () => {
+  const p = withCode();
+  p.add({ ...viteLink("/next.js"), as: "", crossOrigin: null });
+  p.code.started("/next.js", false);
+  p.code.ended("/next.js", true);
+  await p.frames(AWAIT_FRAMES);
+  assert.deepEqual(p.imported, []);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("one that failed does not end the wait for the others", async () => {
+  const p = withCode();
+  p.code.started("/gone.js", true);
+  p.code.started("/page.js", true);
+  p.code.ended("/gone.js", false);
+  await p.frames(AWAIT_FRAMES * 2);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+});
+
+test("code that awaits what never comes is let go", async () => {
+  const p = withCode();
+  p.code.started("/page.js", true);
+  p.code.ended("/page.js", true);
+  await p.frames(AWAIT_FRAMES - 1);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  await p.frames(RUN_FRAMES + 3);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+/** A window whose MessageChannels deliver when told to. */
+function withChannels() {
+  const queue: Array<() => void> = [];
+  class Port {
+    peer!: Port;
+    onmessage: ((e: unknown) => void) | null = null;
+    #started = false;
+    readonly #listeners: Array<(e: unknown) => void> = [];
+    addEventListener(_type: string, cb: (e: unknown) => void): void {
+      this.#listeners.push(cb);
+    }
+    start(): void {
+      this.#started = true;
+    }
+    close(): void {}
+    postMessage(data: unknown): void {
+      queue.push(() => this.peer.#receive({ data }));
+    }
+    #receive(e: unknown): void {
+      if (!this.#started && !this.onmessage) return;
+      for (const cb of [...this.#listeners, ...(this.onmessage ? [this.onmessage] : [])]) cb(e);
+    }
+  }
+  class Channel {
+    port1 = new Port();
+    port2 = new Port();
+    constructor() {
+      this.port1.peer = this.port2;
+      this.port2.peer = this.port1;
+    }
+  }
+  const w = fakeWindow();
+  w.win["MessageChannel"] = Channel;
+  const looks: Array<() => void> = [];
+  const { setTimeout } = w.win;
+  w.win.setTimeout = (cb, ms) => {
+    if (ms === TASK_CHECK_MS) looks.push(cb);
+    return setTimeout(cb, ms);
+  };
+  const listening: string[] = [];
+  const { addEventListener } = w.win;
+  w.win.addEventListener = (type, cb) => {
+    listening.push(type);
+    addEventListener(type, cb);
+  };
+  const { t, sent } = tracker();
+  installIdle(w.win as never, t);
+  const settle = async (state: () => string) => {
+    await tick();
+    return state();
+  };
+  return {
+    fire: w.fire,
+    listening,
+    Channel: w.win["MessageChannel"] as typeof Channel,
+    Native: Channel,
+    /** Delivers this many messages, or all there are: the probe's own count. */
+    deliver: async (count = Infinity) => {
+      for (let i = 0; i < count && queue.length > 0; i++) queue.shift()!();
+      await tick();
+    },
+    /** Loses what is on its way, as a port that was sent away does. */
+    lose: () => queue.splice(0),
+    look: async () => {
+      looks.splice(0).forEach((cb) => cb());
+      await tick();
+    },
+    /** What the page is waiting for, as last reported. */
+    state: () =>
+      settle(() => {
+        const last = sent.at(-1);
+        return last?.type === "busy" ? last.reasons.join() : "idle";
+      }),
+    sent,
+  };
+}
+
+test("a task a page posts itself on a MessageChannel is busy until it has run and posted no other", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  let more = 2;
+  // As React's scheduler does: each task posts the next while work is left.
+  port1.onmessage = () => {
+    if (--more > 0) port2.postMessage(null);
+  };
+  port2.postMessage(null);
+  assert.equal(await p.state(), "task");
+  await p.deliver(1);
+  assert.equal(p.sent.length, 1, "the first task posted a second");
+  await p.deliver();
+  assert.deepEqual(p.sent, [
+    { type: "busy", reasons: ["task"] },
+    { type: "idle", version: 1 },
+  ]);
+});
+
+test("a port that was started is waited for as one with a handler is", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  port1.addEventListener("message", () => {});
+  port1.start();
+  port2.postMessage(null);
+  assert.equal(await p.state(), "task");
+  await p.deliver();
+  assert.equal(await p.state(), "idle");
+});
+
+test("a port that nothing here listens to, as one sent to a worker, is not waited for", async () => {
+  const p = withChannels();
+  const { port2 } = new p.Channel();
+  port2.postMessage("to a worker");
+  await p.state();
+  assert.ok(!p.sent.some((m) => m.type === "busy"));
+});
+
+test("closing either port ends the wait", async () => {
+  for (const port of ["port1", "port2"] as const) {
+    const p = withChannels();
+    const channel = new p.Channel();
+    channel.port1.onmessage = () => {};
+    channel.port2.postMessage(null);
+    assert.equal(await p.state(), "task");
+    channel[port].close();
+    assert.equal(await p.state(), "idle", port);
+  }
+});
+
+test("messages that do not arrive are let go at the second look, until one does", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  port1.onmessage = () => {};
+  port2.postMessage(null);
+  p.lose();
+  await p.look();
+  assert.equal(await p.state(), "task");
+  await p.look();
+  assert.equal(await p.state(), "idle");
+  port2.postMessage(null);
+  assert.equal(await p.state(), "idle");
+  await p.deliver();
+  port2.postMessage(null);
+  assert.equal(await p.state(), "task");
+});
+
+test("tasks that go on and on are background work until they fall quiet", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  let more = true;
+  port1.onmessage = () => {
+    if (more) port2.postMessage(null);
+  };
+  port2.postMessage(null);
+  // After each message the probe posts a task of its own, to look again.
+  await p.deliver(2 * TASK_HOPS + 1);
+  assert.equal(await p.state(), "idle");
+  await p.deliver(10);
+  assert.equal(await p.state(), "idle");
+  more = false;
+  await p.deliver();
+  port2.postMessage(null);
+  assert.equal(await p.state(), "task");
+});
+
+test("a new channel for each task makes no difference to when they are background work", async () => {
+  const p = withChannels();
+  const again = () => {
+    const { port1, port2 } = new p.Channel();
+    port1.onmessage = again;
+    port2.postMessage(null);
+  };
+  again();
+  assert.equal(await p.state(), "task");
+  await p.deliver(2 * TASK_HOPS + 1);
+  assert.equal(await p.state(), "idle");
+});
+
+test("slow tasks that go on and on are background work after a few looks", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  port1.onmessage = () => port2.postMessage(null);
+  port2.postMessage(null);
+  for (let i = 0; i < TASK_CHECKS; i++) {
+    assert.equal(await p.state(), "task");
+    await p.deliver(2);
+    await p.look();
+  }
+  assert.equal(await p.state(), "idle");
+});
+
+test("many messages posted at once are waited for to the last", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  port1.onmessage = () => {};
+  const many = 2 * TASK_HOPS;
+  for (let i = 0; i < many; i++) port2.postMessage(null);
+  await p.deliver(many - 1);
+  assert.equal(await p.state(), "task");
+  await p.deliver();
+  assert.equal(await p.state(), "idle");
+});
+
+test("a page shown again from the back-forward cache waits only for what it posts from then on", async () => {
+  const p = withChannels();
+  const { port1, port2 } = new p.Channel();
+  port1.onmessage = () => {};
+  port2.postMessage("before");
+  p.fire("pageshow", { persisted: true });
+  assert.equal(await p.state(), "idle");
+  // A browser that kept the old message delivers it after all.
+  port2.postMessage("after");
+  assert.equal(await p.state(), "task");
+  await p.deliver();
+  assert.equal(await p.state(), "idle");
+});
+
+test("a channel leaves nothing behind on the window, and looks like the page's own", () => {
+  const p = withChannels();
+  const before = p.listening.length;
+  const channel = new p.Channel();
+  assert.equal(p.listening.length, before);
+  assert.ok(channel instanceof p.Channel);
+  assert.ok(channel instanceof p.Native);
+  assert.ok(!Object.keys(channel.port1).includes("postMessage"));
+  assert.equal(channel.port1.postMessage.name, "postMessage");
+});
+
+test("the clock probe's tasks are not the page's, whichever probe came first", async () => {
+  const p = withChannels();
+  const win = { MessageChannel: p.Channel, __spulProbe: { handlers: {}, MessageChannel: p.Native } };
+  let ran = false;
+  taskQueue(win as never)(() => (ran = true));
+  await p.state();
+  assert.ok(!p.sent.some((m) => m.type === "busy"));
+  await p.deliver();
+  assert.ok(ran);
+});
+
+test("a page that observes what is in view waits for the reports of a frame", () => {
+  const observers: Array<{ report: () => void; of: unknown[] }> = [];
+  class Observer {
+    #own: { report: () => void; of: unknown[] };
+    constructor(report: () => void) {
+      this.#own = { report, of: [] };
+      observers.push(this.#own);
+    }
+    observe(element: unknown) {
+      this.#own.of.push(element);
+    }
+    disconnect() {
+      this.#own.of = [];
+    }
+  }
+  const root = {};
+  const timers: Array<() => void> = [];
+  const win = { IntersectionObserver: Observer, document: { documentElement: root } };
+  const observed = viewReports(win as never, (cb) => timers.push(cb), () => told++);
+  let [told, begun] = [0, 0];
+  const see = (then: () => void) => observed(then, () => begun++);
+  const ran: string[] = [];
+
+  // Nothing is observed yet, so there is nothing to wait for.
+  see(() => ran.push("unused"));
+  assert.deepEqual([ran.splice(0), observers.length], [["unused"], 0]);
+
+  const link = {};
+  new Observer(() => {}).observe(link);
+  assert.deepEqual([observers[0]!.of, told], [[link], 1]);
+  see(() => ran.push("seen"));
+  assert.equal(ran.length, 0);
+  assert.deepEqual(observers[1]!.of, [root]);
+  observers[1]!.report();
+  assert.deepEqual([ran.splice(0), observers[1]!.of], [["seen"], []]);
+  timers.splice(0).forEach((cb) => cb());
+  assert.equal(ran.length, 0);
+
+  // One that is never told anything, and a page that is hidden.
+  see(() => ran.push("never"));
+  assert.equal(ran.length, 0);
+  timers.splice(0).forEach((cb) => cb());
+  assert.deepEqual([ran.splice(0), observers[2]!.of], [["never"], []]);
+  Object.assign(win.document, { hidden: true });
+  see(() => ran.push("hidden"));
+  assert.deepEqual([ran, observers.length], [["hidden"], 3]);
+  assert.equal(begun, 2);
+});
+
+test("a check asks what is in view in its own frame, not before", async (t) => {
+  const w = fakeWindow();
+  const asked: Array<() => void> = [];
+  class Observer {
+    #report: () => void;
+    constructor(report: () => void) {
+      this.#report = report;
+    }
+    observe() {
+      asked.push(this.#report);
+    }
+    disconnect() {}
+  }
+  const channels: MessageChannel[] = [];
+  const Native = globalThis.MessageChannel;
+  globalThis.MessageChannel = class extends Native {
+    constructor() {
+      super();
+      channels.push(this);
+    }
+  };
+  t.after(() => {
+    globalThis.MessageChannel = Native;
+    channels.forEach((c) => c.port1.close());
+  });
+  Object.assign(w.win, { IntersectionObserver: Observer });
+  Object.assign(w.win.document, { documentElement: {}, readyState: "complete" });
+  const sent: IdleMessage[] = [];
+  startIdle(w.win as never, (m) => sent.push(m), () => 1);
+  // The page's first link is there only after the check was asked for.
+  new Observer(() => {}).observe();
+  w.runFrames();
+  await tick();
+  assert.equal(asked.length, 2);
+  assert.notEqual(sent.at(-1)?.type, "idle");
+  asked[1]!();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(sent.at(-1)?.type, "idle");
+});
+
+test("what changes after the frame of a check has a frame of its own before idle", () => {
+  const checks: Array<{ look: () => void; begins: () => void }> = [];
+  const sent: IdleMessage[] = [];
+  const t = new IdleTracker(
+    (m) => sent.push(m),
+    () => 1,
+    (look, begins) => checks.push({ look, begins }),
+  );
+  const next = () => checks.shift()!;
+  t.input();
+  const pressed = t.begin("pointer pressed");
+  const check = next();
+  check.begins();
+  // Released, and clicked, between the frame and the look after it.
+  pressed();
+  check.look();
+  assert.equal(sent.length, 1);
+  // Before a frame is soon enough, and what is pending is said at once.
+  t.recheck();
+  const second = next();
+  second.begins();
+  second.look();
+  assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+  t.recheck();
+  const third = next();
+  third.begins();
+  t.begin("fetch");
+  third.look();
+  assert.deepEqual(sent.at(-1), { type: "busy", reasons: ["fetch"] });
+  assert.equal(checks.length, 0);
+});
+
+test("a page that observes again at each report is idle all the same", () => {
+  const checks: Array<() => void> = [];
+  const sent: IdleMessage[] = [];
+  const t: IdleTracker = new IdleTracker(
+    (m) => sent.push(m),
+    () => 1,
+    (look, begins) => checks.push(() => (begins(), t.observes(), look())),
+  );
+  t.input();
+  for (let i = 0; i < LATE_CHECKS; i++) checks.shift()!();
+  assert.equal(sent.length, 1);
+  checks.shift()!();
+  assert.deepEqual([sent.at(-1), checks.length], [{ type: "idle", version: 1 }, 0]);
+});
+
+test("a check whose frame begins nothing waits for no other", () => {
+  const checks: Array<() => void> = [];
+  const sent: IdleMessage[] = [];
+  const t = new IdleTracker((m) => sent.push(m), () => 1, (look) => checks.push(look));
+  t.input();
+  const render = t.begin("render");
+  render();
+  checks.shift()!();
+  assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+  // The first thing the page ever observes, after the frame.
+  t.input();
+  t.observes();
+  checks.shift()!();
+  assert.equal(sent.at(-1)!.type, "busy");
+  checks.shift()!();
+  assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
 });

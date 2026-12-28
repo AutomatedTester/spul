@@ -17,7 +17,8 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
   whenever it changes.
 - **Records.** Each request, when received and when answered, and each
   query run through `pg` (`Client` and `Pool`), once answered, with its
-  statement, database, rows and duration. A query is work while it runs.
+  statement, database, rows and duration. A query is work while it runs, and
+  so is opening a connection.
   `pg` is patched when the service loads it, by `require` or by `import`
   (an `import` only from Node.js 22.15, which has `module.registerHooks`).
 - **The trace.** A request's `traceparent` is kept in an
@@ -38,7 +39,9 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
   `process.hrtime`, `process.uptime`, `setTimeout`, `setInterval`,
   `setImmediate` (also in `node:timers` and `timers/promises`), and
   `Math.random`, `crypto.getRandomValues` and `crypto.randomUUID`, seeded
-  with the page's generator. Timers that Node.js's bundled libraries set
+  with the page's generator. `randomBytes`, `randomFill`, `randomFillSync`
+  and `randomInt` of `node:crypto` are seeded too, from a generator of
+  their own. Timers that Node.js's bundled libraries set
   for themselves, such as fetch's, stay on real time, as do those of `pg`. A worker thread's
   clock, `AbortSignal.timeout` and `timers/promises`' `setInterval` are
   reported as `escaped`. If the daemon goes away, the clock is handed to
@@ -100,14 +103,15 @@ deleted, resumed or retried:
   for good is followed to its dead letter queue.
 - Workers look for jobs every 50 ms of real time, whatever `pollingInterval`
   says. pg-boss's maintenance and heartbeats run as the clock passes them, but
-  no session waits for them, and its own statements are not recorded.
+  no session waits for them, and a move of hours runs each at the first and the
+  last of its times only. What it asks of the database for itself is not
+  recorded, through a pool of its own or the application's.
 - Job ids are seeded, except those `upsert`, `flow` and schedules make.
 
-pg-boss bundled into the application's own files, as the build of a Next.js
-or Nuxt server does, is followed too, with the trace in the statement that
-adds the job. Not yet followed: `schedule` (cron), and a `flow`'s jobs after
-its first. A dead letter's job that another process works may be recorded
-started before it is recorded queued.
+pg-boss bundled into the application's own files, as a build of Next.js or
+Nuxt has it, is followed too. Not yet followed: `schedule` (cron), and the
+jobs of a `flow` until they start. A dead letter's job that another
+process works may be recorded started before it is recorded queued.
 
 Jobs that go through [BullMQ](https://bullmq.io) (tested with 5.81 and 6.9,
 on `ioredis`) need none of it either:
@@ -128,8 +132,31 @@ Not yet followed: a queue that is paused (its jobs stay work), a processor in
 a worker thread (`useWorkerThreads`), and flows over a client other than
 `ioredis`.
 
-Not yet: `pg` cursors and streams,
-and `http2` servers.
+The commands a service sends to Redis with
+[ioredis](https://github.com/redis/ioredis) (tested with 5.11 and 6.2) or
+[node-redis](https://github.com/redis/node-redis) (`redis`, with 5.12 and 6.4)
+are recorded as queries: `HSET cart:1`, with the keys and never a value.
+
+- Each command of a pipeline is one, and of a transaction once it has happened.
+  A script made with `defineCommand`, or given as one of `scripts`, goes by its
+  name: `EVALSHA admit visits:ada`. What Redis answers with an error is not
+  recorded.
+- A read that waits (`BLPOP`, `XREAD` with `BLOCK` and the like) is not work,
+  and its timeout is on the session's clock, as are those that `ioredis` itself
+  puts on such a read (`commandTimeout`, `blockingTimeout`). So nothing tells
+  Spul that another process is about to take what was pushed to a list or
+  published: if those are your jobs, report them with `job`.
+- To end a read, the probe opens a connection for a moment, with the client's
+  own options, and asks `CLIENT LIST` or `ID`, and `CLIENT UNBLOCK`: a user of
+  Redis that may not ask that waits on, with a warning.
+- What BullMQ asks, also on a connection that it shares with the service, is
+  left out, as is what the client asks to set up its connection.
+- A command given to node-redis's `sendCommand` as it is has its keys recorded
+  if it is a common one, or a script. node-redis's subscriptions are not
+  recorded.
+
+Not yet: `pg` cursors and streams, older clients for Redis (`redis` before 5),
+either client bundled into the application's own files, and `http2` servers.
 
 ```sh
 npm run build -w probe/node     # dist/probe.js, what Spul loads

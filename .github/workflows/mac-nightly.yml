@@ -1,0 +1,74 @@
+# Tests spul-act in real Chrome on a Mac, each night on trunk. Typing selects a
+# field's text with Command+A on a Mac and Control+A everywhere else, and CI's
+# Linux and Windows jobs only prove the Control path.
+#
+# Mac runners are scarce: a job can wait for one for over an hour, and only a
+# few run at once for the whole account. So no pull request and no push takes
+# one. After a change to typing, run this by hand on its branch:
+# gh workflow run mac-nightly.yml --ref <branch>
+name: Mac
+
+on:
+  schedule:
+    - cron: "43 4 * * *" # nightly, 04:43 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  act:
+    name: Spul tests spul-act on macOS (Command+A typing)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      # The runner's own Google Chrome and its matching chromedriver. The
+      # Chromium build setup-chrome installs on macOS cannot start its
+      # sandboxed helpers (their Mach port lookups are denied), so every
+      # page hangs.
+      - name: Use the runner's Google Chrome and chromedriver
+        id: chrome
+        run: |
+          chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          driver="$CHROMEWEBDRIVER/chromedriver"
+          "$chrome" --version
+          "$driver" --version
+          echo "chrome-path=$chrome" >> "$GITHUB_OUTPUT"
+          echo "chromedriver-path=$driver" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Its tests render pages with React.
+      - run: npm ci
+      - name: "Stage 0: build spul with cargo"
+        run: cargo build --release -p spul
+      - name: "Stage 1: spul tests spul-act in real Chrome"
+        run: |
+          rm -rf target/spul
+          ./target/release/spul test --filter spul-act
+        env:
+          SPUL_BIN: ${{ github.workspace }}/target/release/spul
+          SPUL_BROWSER: chrome
+          SPUL_REQUIRE_BROWSER: "1"
+          SPUL_CHROME: ${{ steps.chrome.outputs.chrome-path }}
+          SPUL_CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
+      - name: Keep the run's timelines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-timelines-macos-act
+          path: target/spul/timelines
+          retention-days: 7

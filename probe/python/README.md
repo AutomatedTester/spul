@@ -42,12 +42,13 @@ probes"; `probe/conformance` checks it.
   `random` module and `uuid.uuid4`, seeded (a forked worker reseeds from
   the seed and which fork it is). `time.localtime`, `gmtime`, `ctime` and
   `strftime` read it when given no time. Timers aiohttp, httpx,
-  asyncpg, psycopg and Procrastinate set for themselves (keep-alive,
+  asyncpg and Procrastinate set for themselves (keep-alive,
   timeouts, the next periodic job) run on the virtual clock but are not work and
   not counted as pending, so the service is never waiting on them. What
   uvicorn, gunicorn and waitress time for themselves (whether a worker is
-  alive, when to look for a signal to stop) keeps real time. So does
-  zuvloop, reported as `escaped`. A thread that sleeps (`time.sleep`) or waits to run a
+  alive, when to look for a signal to stop) keeps real time. So do
+  psycopg's waits for its server and its pools, and zuvloop, reported as
+  `escaped`. A thread that sleeps (`time.sleep`) or waits to run a
   `threading.Timer` waits for the clock as well. The clock wakes them and the
   loops' timers one at a time, in due order, and lets each go as far as it
   can: a thread until it sleeps again, ends, or has waited 10 ms for

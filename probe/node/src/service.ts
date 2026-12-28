@@ -12,13 +12,15 @@ import timers from "node:timers";
 import timersPromises from "node:timers/promises";
 import workerThreads from "node:worker_threads";
 import nodeCrypto from "node:crypto";
-import { installClock, installRandom, natives, seededRandom, uuidFrom, VirtualClock, whose, type ClockState, type Natives } from "./clock.ts";
+import { bytesRandom, installClock, installRandom, installRandomBytes, natives, seededRandom, uuidFrom, VirtualClock, whose, type ClockState, type Natives } from "./clock.ts";
 import { instrumentClient, instrumentFetch, instrumentServer, type HttpProbe, type RequestBody, type Trace } from "./http.ts";
 import { onModule } from "./modules.ts";
 import { idleJob, jobs, jobSteps, type Job, type JobBody, type JobProbe } from "./jobs.ts";
 import { hearWorkers, installOutside, outsideOf, tellMain, type Blocked, type Outside } from "./outside.ts";
 import { instrumentPg, type QueryBody, type QueryProbe } from "./pg.ts";
-import { followSandbox, instrumentBullmq, type BullModules } from "./bullmq.ts";
+import { followQueueKeys, followSandbox, instrumentBullmq, type BullModules } from "./bullmq.ts";
+import { instrumentIoredis, type RedisModules } from "./ioredis.ts";
+import { instrumentNodeRedis, type NodeRedisModules } from "./node-redis.ts";
 import { findPgBoss } from "./pgboss-bundled.ts";
 import { instrumentPgBoss, type Asking, type PgBossModules } from "./pgboss.ts";
 import { connect as wsConnect, type Socket } from "./ws.ts";
@@ -228,6 +230,7 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     });
     installClock(clock, own.Date, timers as unknown as Record<string, unknown>);
     installRandom(clock.next, globalThis.crypto, nodeCrypto as unknown as Record<string, unknown>);
+    installRandomBytes(bytesRandom(welcome.seed), nodeCrypto as unknown as Record<string, unknown>);
     installTimerPromises(clock, escaped);
     installEscapes(escaped);
     syncBuiltinESMExports();
@@ -262,11 +265,13 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
   instrumentFetch(globalThis as { fetch?: typeof fetch }, httpProbe);
   syncBuiltinESMExports();
   const asking = new AsyncLocalStorage<Asking | undefined>();
-  // pg-boss names the connections it opens for itself.
+  // pg-boss names the connections it opens for itself, also a version that is
+  // not followed.
   const pgBossOwn = (client: { connectionParameters?: { application_name?: unknown } }) =>
     /^pgboss(:|$)/.test(String(client.connectionParameters?.application_name));
   const quiet = (client: object) => (asking.getStore() ?? (pgBossOwn(client) ? "pg-boss" : "application")) === "pg-boss";
-  onModule("pg", (pg: { Client: { prototype: object } }) => instrumentPg(pg, { ...httpProbe, quiet }));
+  const unasked = <T>(open: () => T) => asking.run(undefined, open);
+  onModule("pg", (pg: Parameters<typeof instrumentPg>[0]) => instrumentPg(pg, { ...httpProbe, quiet, unasked }));
   const steps = jobSteps(jobProbe);
   // A generator of its own, so that a job sent does not change what the
   // application draws next.
@@ -284,7 +289,25 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     instrumentPgBoss(modules, bossProbe);
   });
   findPgBoss(bossProbe, managers);
-  onModule("bullmq", (bullmq: BullModules) => instrumentBullmq(bullmq, { ...jobProbe, steps, clock, own }));
+  // The start of every key of a queue that this process has opened.
+  const queues = new Set<string>();
+  onModule("bullmq", (bullmq: BullModules) => {
+    instrumentBullmq(bullmq, { ...jobProbe, steps, clock, own });
+    followQueueKeys(bullmq, queues);
+  });
+  const quietKey = (key: string) => queues.size > 0 && [...queues].some((start) => key.startsWith(start));
+  const redisProbe = { ...httpProbe, clock, own, quiet: quietKey };
+  onModule("ioredis", (ioredis: RedisModules) => instrumentIoredis(ioredis, redisProbe));
+  onModule("@redis/client", (_: object, load) => {
+    const file = <T>(name: string) => load<T>(`./lib/client/${name}.js`);
+    const { default: Client } = file<{ default: NodeRedisModules["Client"] }>("index");
+    const { default: Queue } = file<{ default: NodeRedisModules["Queue"] }>("commands-queue");
+    const { BasicCommandParser: Parser } = file<{ BasicCommandParser: NodeRedisModules["Parser"] }>("parser");
+    const { RedisClientPool: Pool } = file<{ RedisClientPool?: { prototype: object } }>("pool");
+    const { default: Cluster } = load<{ default: { prototype: object } }>("./lib/cluster/index.js");
+    const { ErrorReply } = load<{ ErrorReply: NodeRedisModules["ErrorReply"] }>("./lib/errors.js");
+    instrumentNodeRedis({ Client, Queue, Parser, Cluster, ErrorReply, ...(Pool && { Pool }) }, redisProbe);
+  });
   followSandbox(httpProbe.trace);
 
   // Commands, one at a time, in the order they came.

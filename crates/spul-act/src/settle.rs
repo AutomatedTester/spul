@@ -2,14 +2,13 @@
 
 use std::time::Duration;
 
-use spul_browser::BrowserSession;
 use spul_protocol::protocol::{
-    Error, ErrorKind, LogLevel, Method, NextCall, ProbeMessage, BUSY_CLOCK,
+    Error, ErrorKind, LogLevel, Method, NextCall, ProbeMessage, BUSY_CLOCK, BUSY_LIFECYCLE,
 };
 
 use spul_timeline::TimelineWriter;
 
-use crate::ActResult;
+use crate::{ActResult, App};
 
 /// Which idle signal ends the wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,10 +26,14 @@ pub enum SettleFrom {
     /// `busy` whose only reason is `clock` before it runs anything, so the
     /// first `idle` after that mark ends the wait.
     Clock,
+    /// After a lifecycle event. Its mark is a `busy` whose only reason is
+    /// `lifecycle`, or the `load` of a page that is shown in place of the one
+    /// there was.
+    Lifecycle,
 }
 
 /// What the app reported while it settled.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settled {
     /// The tree version the probe reported with its idle signal.
     pub version: u64,
@@ -40,28 +43,41 @@ pub struct Settled {
     /// afresh, so its tree has nothing to do with the last one's ids.
     pub navigated: bool,
     /// The documents that sent the marks counted, in order: the page each
-    /// input landed on. Empty if the browser session cannot tell.
+    /// input landed on. Empty if the app cannot tell.
     pub marked_by: Vec<String>,
     /// Time sources the clock probe reported it could not take over, as
     /// `(api, detail)`, for the caller to record (see
     /// [`record_escapes`](crate::record_escapes)).
     pub escaped: Vec<(String, Option<String>)>,
+    /// When the page's next soon timer falls due, a `Date.now` value: see
+    /// [`Soon`](crate::Soon).
+    pub soon_due_ms: Option<f64>,
+}
+
+impl Settled {
+    /// Takes in how the app settled again, after the clock moved. The marks
+    /// counted stay those of the input.
+    pub(crate) fn follow(&mut self, next: Settled) {
+        self.version = next.version;
+        self.logs.extend(next.logs);
+        self.navigated |= next.navigated;
+        self.escaped.extend(next.escaped);
+        self.soon_due_ms = next.soon_due_ms;
+    }
 }
 
 /// Reads probe messages until the app is idle. If it is still busy at the
 /// ceiling, fails with `not_idle` naming what was pending.
 ///
 /// The wait ends by dropping the `next_probe_message_from` future at the
-/// ceiling, so the browser session must not lose a message when that
+/// ceiling, so the app must not lose a message when that
 /// future is dropped (a `tokio::sync::mpsc` receiver is safe).
-pub async fn settle(
-    browser: &dyn BrowserSession,
-    from: SettleFrom,
-    ceiling: Duration,
-) -> ActResult<Settled> {
+pub async fn settle(app: &dyn App, from: SettleFrom, ceiling: Duration) -> ActResult<Settled> {
     let mut escaped = Vec::new();
-    let mut settled = settle_with(browser, from, ceiling, &mut |api, detail| {
-        escaped.push((api, detail));
+    let mut settled = settle_with(app, from, ceiling, None, &mut |unsure| {
+        if let Unsure::Clock(api, detail) = unsure {
+            escaped.push((api, detail));
+        }
         Ok(())
     })
     .await?;
@@ -72,47 +88,82 @@ pub async fn settle(
 /// Like [`settle`], but records each time source the clock probe reports
 /// escaping as it arrives, so none is lost when the app never settles
 /// (the probe reports each kind only once). `Settled::escaped` is empty.
+/// Declares a framework whose hydration the probe cannot follow as well.
 pub async fn settle_recording(
-    browser: &dyn BrowserSession,
+    app: &dyn App,
     from: SettleFrom,
     ceiling: Duration,
     timeline: &dyn TimelineWriter,
 ) -> ActResult<Settled> {
-    settle_with(browser, from, ceiling, &mut |api, detail| {
-        crate::record_escapes(timeline, &[(api, detail)])
+    settle_or_soon(app, from, ceiling, timeline, None).await
+}
+
+/// Like [`settle_recording`], but also ends once the page waits for its
+/// hydration alone and a soon timer that falls due `within` these times,
+/// after the first and up to the second: that timer may be what the
+/// hydration waits for.
+pub(crate) async fn settle_or_soon(
+    app: &dyn App,
+    from: SettleFrom,
+    ceiling: Duration,
+    timeline: &dyn TimelineWriter,
+    within: Option<(f64, f64)>,
+) -> ActResult<Settled> {
+    settle_with(app, from, ceiling, within, &mut |unsure| match unsure {
+        Unsure::Clock(api, detail) => crate::record_escapes(timeline, &[(api, detail)]),
+        Unsure::Hydration(framework) => {
+            Ok(timeline.declare_nondeterminism(&format!("hydration: {framework}"))?)
+        }
     })
     .await
 }
 
+/// What the probe could not follow in the page, so that runs may differ.
+enum Unsure {
+    /// A time source it could not take over, and more on it.
+    Clock(String, Option<String>),
+    /// When this framework has hydrated the page.
+    Hydration(String),
+}
+
 async fn settle_with(
-    browser: &dyn BrowserSession,
+    app: &dyn App,
     from: SettleFrom,
     ceiling: Duration,
-    on_escape: &mut (dyn FnMut(String, Option<String>) -> ActResult<()> + Send),
+    within: Option<(f64, f64)>,
+    on_unsure: &mut (dyn FnMut(Unsure) -> ActResult<()> + Send),
 ) -> ActResult<Settled> {
     let deadline = tokio::time::Instant::now() + ceiling;
     // Marks still to see before an idle counts: the inputs sent, or the
     // new page's load.
     let mut marks_left = match from {
         SettleFrom::Input { inputs } => inputs,
-        SettleFrom::Load | SettleFrom::Clock => 1,
+        SettleFrom::Load | SettleFrom::Clock | SettleFrom::Lifecycle => 1,
     };
     let mut pending: Vec<String> = Vec::new();
     let mut logs = Vec::new();
     let mut navigated = false;
     let mut marked_by = Vec::new();
+    let mut seen = 0;
     loop {
         let (document, message) =
-            match tokio::time::timeout_at(deadline, browser.next_probe_message_from()).await {
+            match tokio::time::timeout_at(deadline, app.next_probe_message_from()).await {
                 Ok(message) => message?,
                 Err(_) => return Err(not_idle(ceiling, &pending)),
             };
         match message {
-            ProbeMessage::Busy { reasons, .. } => {
+            ProbeMessage::Busy {
+                reasons,
+                soon_due_ms,
+            } => {
                 let marks = match from {
                     SettleFrom::Input { .. } => reasons.len() == 1 && reasons[0] == INPUT,
                     SettleFrom::Load => reasons.iter().any(|r| r == LOAD),
                     SettleFrom::Clock => reasons.len() == 1 && reasons[0] == BUSY_CLOCK,
+                    SettleFrom::Lifecycle => {
+                        reasons.iter().any(|r| r == LOAD)
+                            || (reasons.len() == 1 && reasons[0] == BUSY_LIFECYCLE)
+                    }
                 };
                 if marks {
                     if marks_left > 0 {
@@ -123,30 +174,46 @@ async fn settle_with(
                 if marks_left == 0 && reasons.iter().any(|r| r == LOAD) {
                     navigated = true;
                 }
+                let soon = soon_due_ms.zip(within);
+                let soon = soon.is_some_and(|(due, (after, by))| due > after && due <= by);
+                if marks_left == 0 && soon && reasons.iter().all(|r| is_hydration(r)) {
+                    return Ok(Settled {
+                        version: seen,
+                        logs,
+                        navigated,
+                        marked_by,
+                        escaped: Vec::new(),
+                        soon_due_ms,
+                    });
+                }
                 pending = reasons;
             }
-            ProbeMessage::Idle { version, .. } if marks_left == 0 => {
+            ProbeMessage::Idle {
+                version,
+                soon_due_ms,
+            } if marks_left == 0 => {
                 return Ok(Settled {
                     version,
                     logs,
                     navigated,
                     marked_by,
                     escaped: Vec::new(),
+                    soon_due_ms,
                 });
             }
             ProbeMessage::Idle { .. } => pending.clear(),
             ProbeMessage::Log { level, text } => logs.push((level, text)),
-            ProbeMessage::ClockEscaped { api, detail } => on_escape(api, detail)?,
-            // No probe sends it yet: until one does, and the run declares
-            // it, the log says so.
+            ProbeMessage::ClockEscaped { api, detail } => on_unsure(Unsure::Clock(api, detail))?,
             ProbeMessage::HydrationUnknown { framework, detail } => {
                 let why = detail.map(|d| format!(": {d}")).unwrap_or_default();
                 logs.push((
                     LogLevel::Warn,
                     format!("cannot tell when {framework} has hydrated the page{why}"),
                 ));
+                on_unsure(Unsure::Hydration(framework))?;
             }
-            ProbeMessage::TreeDiff { .. } | ProbeMessage::Version { .. } => {}
+            ProbeMessage::TreeDiff { diff } => seen = diff.to_version,
+            ProbeMessage::Version { version } => seen = version,
         }
     }
 }
@@ -157,6 +224,12 @@ const INPUT: &str = "input";
 
 /// The busy reason a fresh probe starts with, until the page's load event.
 const LOAD: &str = "load";
+
+/// Whether a busy reason is markup, the page's or a frame's, that its
+/// framework has yet to make live.
+fn is_hydration(reason: &str) -> bool {
+    reason.trim_start_matches("frame ") == "hydration"
+}
 
 /// The error for an app that never went idle.
 fn not_idle(ceiling: Duration, pending: &[String]) -> Error {
@@ -321,6 +394,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn after_a_lifecycle_event_its_mark_or_a_new_page_ends_the_wait() {
+        let idle = |version| ProbeMessage::Idle {
+            version,
+            soon_due_ms: None,
+        };
+        // The page that is there was told, after work of its own.
+        let p = page_saying(vec![
+            busy(&["timer"]),
+            idle(3),
+            busy(&["lifecycle"]),
+            busy(&["fetch GET /api/basket"]),
+            idle(4),
+        ]);
+        let s = settle(&p, SettleFrom::Lifecycle, SHORT).await.unwrap();
+        assert_eq!((s.version, s.navigated), (4, false));
+
+        // Another came in its place.
+        let p = page_saying(vec![idle(3), busy(&["load"]), idle(1)]);
+        let s = settle(&p, SettleFrom::Lifecycle, SHORT).await.unwrap();
+        assert_eq!((s.version, s.navigated), (1, true));
+    }
+
+    #[tokio::test]
     async fn after_a_load_signals_left_over_from_the_last_page_are_ignored() {
         // The old page went busy and idle again after the last settle; the
         // new page's probe starts busy with "load".
@@ -416,6 +512,26 @@ mod tests {
             s.escaped,
             vec![("Worker".to_string(), Some("/w.js".to_string()))]
         );
+    }
+
+    #[tokio::test]
+    async fn hydration_it_cannot_follow_is_logged_and_declared() {
+        let p = page_saying(vec![
+            busy(&["load"]),
+            ProbeMessage::HydrationUnknown {
+                framework: "solid".into(),
+                detail: None,
+            },
+            ProbeMessage::Idle {
+                version: 2,
+                soon_due_ms: None,
+            },
+        ]);
+        let t = crate::fake::FakeTimeline::default();
+        let s = settle_recording(&p, SettleFrom::Load, SHORT, &t).await;
+        let logs = s.unwrap().logs;
+        assert!(logs[0].1.contains("solid"), "{logs:?}");
+        assert_eq!(t.declared(), ["hydration: solid"]);
     }
 
     #[tokio::test]

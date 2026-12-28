@@ -40,7 +40,7 @@ use tokio_tungstenite::{
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use spul_protocol::tool::ToolResult;
+use spul_protocol::{timeline::Stream, tool::ToolResult};
 use spul_timeline::TimelineWriter;
 use tokio::{
     net::TcpListener,
@@ -52,7 +52,10 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
     bidi::{BidiClient, BidiError, BidiEvent},
-    browser::{internal, start_bidi_server, BidiServer, BrowserGuard, LaunchOptions},
+    browser::{
+        first_tab, internal, start_bidi_server, with_a_named_tab, BidiServer, BrowserGuard,
+        BrowserKind, LaunchOptions, SESSION_START,
+    },
     classic::{json_response, session_id, Body, Classic},
     record::{self, Recorder},
 };
@@ -71,8 +74,6 @@ const CHANGES_SCREEN: [&str; 4] = [
     "input.performActions",
 ];
 
-/// How long the browser may take to start a session.
-const SESSION_START: Duration = Duration::from_secs(60);
 /// How long a frame may take; an open dialog can stall a screenshot.
 const FRAME: Duration = Duration::from_secs(5);
 /// How long ending an abandoned session may take before the browser is killed.
@@ -514,28 +515,31 @@ struct Session {
     server: BidiServer,
 }
 
-impl Session {
-    async fn start(
-        options: &LaunchOptions,
-        timelines: &Timelines,
-        new: &Command,
-        to_client: &mpsc::UnboundedSender<Message>,
-    ) -> Result<Self, Failed> {
-        let writer = timelines()?;
-        writer.declare_nondeterminism("wall-clock")?;
-        writer.declare_nondeterminism("no-probe")?;
-        let server = start_bidi_server(options).await?;
+/// A browser that has answered `session.new`, before the client hears of it.
+struct Started {
+    bidi: Arc<BidiClient>,
+    /// What it tells the client, and the recorder, from before it was asked.
+    events: broadcast::Receiver<BidiEvent>,
+    recorded: broadcast::Receiver<BidiEvent>,
+    /// The answer.
+    result: Result<Value, BidiError>,
+    // Field order matters: the browser is stopped before its driver.
+    browser: BrowserGuard,
+    server: BidiServer,
+}
+
+impl Started {
+    /// Starts a browser and passes `new` on to it. `None`, with the browser
+    /// stopped again, for a Firefox whose tab has no id: see [`first_tab`].
+    async fn once(options: &LaunchOptions, new: &Command) -> Result<Option<Self>, Failed> {
+        let mut server = start_bidi_server(options).await?;
         let bidi = Arc::new(BidiClient::connect(&server.url).await?);
         let events = bidi.events();
-        let recorder = Arc::new(Recorder::start(bidi.events(), writer));
+        let recorded = bidi.events();
 
         let mut params = new.params.clone();
         options.apply(&mut params["capabilities"]);
         server.keep_profile(&mut params["capabilities"]);
-        recorder.set_cause(Some(cause(new.id))).await;
-        recorder
-            .action(json!({"source": "bidi", "command": new.method, "id": new.id, "params": new.params}))
-            .await?;
         let result = timeout(SESSION_START, bidi.command_unbounded("session.new", params))
             .await
             .unwrap_or_else(|_| {
@@ -546,8 +550,65 @@ impl Session {
             });
         let browser =
             BrowserGuard::for_session_on(&server, result.as_ref().unwrap_or(&Value::Null));
-        recorder.action(reply_body(new.id, &result)).await?;
+        // Only Firefox does this, so no other browser is asked. What else may
+        // be wrong with the tab is for the client to see.
+        let named = options.browser != BrowserKind::Firefox
+            || result.is_err()
+            || !matches!(first_tab(&bidi, options.browser).await, Ok(None));
+        if !named {
+            browser.stop().await;
+            server.stop().await;
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            bidi,
+            events,
+            recorded,
+            result,
+            browser,
+            server,
+        }))
+    }
+}
+
+impl Session {
+    async fn start(
+        options: &LaunchOptions,
+        timelines: &Timelines,
+        new: &Command,
+        to_client: &mpsc::UnboundedSender<Message>,
+    ) -> Result<Self, Failed> {
+        let writer = timelines()?;
+        writer.declare_nondeterminism("wall-clock")?;
+        writer.declare_nondeterminism("no-probe")?;
+        // The client asks once and is answered once, however many browsers
+        // that takes, so this is recorded here and not for each browser.
+        let by = cause(new.id);
+        let record = |body| writer.append(Stream::Action, Some(&by), body);
+        record(
+            json!({"source": "bidi", "command": new.method, "id": new.id, "params": new.params}),
+        )?;
+        let started = with_a_named_tab(options.browser, || Started::once(options, new)).await;
+        if let Err(Failed::Tool(e)) = &started {
+            record(reply_body(
+                new.id,
+                &Err(BidiError::Transport(e.to_string())),
+            ))?;
+        }
+        // The server comes first here: what comes last is dropped first, and
+        // that has to be the browser.
+        let Started {
+            server,
+            browser,
+            bidi,
+            events,
+            recorded,
+            result,
+        } = started?;
+        record(reply_body(new.id, &result))?;
         let mut result = result?;
+        let recorder = Recorder::start(recorded, writer);
+        recorder.set_cause(Some(by)).await;
         timeout(SESSION_START, subscribe_spul(&bidi))
             .await
             .unwrap_or_else(|_| Err(BidiError::Transport("subscribing took too long".into())))?;
@@ -569,7 +630,7 @@ impl Session {
         ));
         Ok(Self {
             bidi,
-            recorder,
+            recorder: Arc::new(recorder),
             subscriptions,
             replies,
             forward,

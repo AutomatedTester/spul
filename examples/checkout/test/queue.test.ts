@@ -141,7 +141,8 @@ test("jobs left running by a crash are queued again on start", { skip }, async (
     [NOW],
   );
   const { queue: q, ran } = queue();
-  await q.start();
+  await q.recover();
+  await q.kick();
   assert.deepEqual(ran, [{ to: "sam" }]);
   assert.deepEqual(await statuses(), [{ status: "done", attempts: 2, last_error: null }]);
 });
@@ -213,7 +214,8 @@ test("jobs a crash left running are reported queued again on start", { skip }, a
   );
   const [id] = await ids();
   const { queue: q, reported } = queue();
-  await q.start();
+  await q.recover();
+  await q.kick();
   assert.deepEqual(reported.slice(0, 2), [`queued jobs say-hello ${id}`, `started jobs say-hello ${id}`]);
 });
 
@@ -224,6 +226,7 @@ test("jobs still queued at start, as a crash after their commit leaves them, are
   );
   const [id] = await ids();
   const { queue: q, reported } = queue();
-  await q.start();
+  await q.recover();
+  await q.kick();
   assert.deepEqual(reported.slice(0, 2), [`queued jobs say-hello ${id}`, `started jobs say-hello ${id}`]);
 });

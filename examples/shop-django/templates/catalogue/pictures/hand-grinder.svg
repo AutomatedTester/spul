@@ -1,0 +1,8 @@
+<svg aria-hidden="true" viewBox="0 0 120 120" fill="none" stroke="#12399c" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+  <path d="M42 44h36v50a8 8 0 0 1-8 8H50a8 8 0 0 1-8-8z" fill="#fff"/>
+  <path d="M42 70h36" />
+  <path d="M46 44c0-12 28-12 28 0" fill="#ffc53d"/>
+  <path d="M60 35V22h34v8"/>
+  <circle cx="94" cy="36" r="6" fill="#12399c"/>
+  <path d="M50 82h20" stroke="#ffc53d"/>
+</svg>

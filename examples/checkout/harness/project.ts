@@ -69,6 +69,7 @@ function directory(): string {
 export class Project {
   readonly dir: string;
   readonly #children: ChildProcess[] = [];
+  readonly #installed = new Set<string>();
   #client: SpulClient | undefined;
   #url: string | undefined;
 
@@ -125,6 +126,19 @@ export class Project {
     for (const workspace of WORKSPACES) {
       const { name } = JSON.parse(this.read(`${workspace}/package.json`)) as { name: string };
       this.#place(`node_modules/${name}`, (to) => link(join(this.dir, workspace), to));
+    }
+  }
+
+  /** Puts copies of installed packages in place of their links, as the
+   * project's own bundler is to read them: a page is built only from what is
+   * in its repository. */
+  install(...names: string[]): void {
+    for (const name of names) {
+      this.#installed.add(name);
+      this.#place(`node_modules/${name}`, (to) => {
+        rmSync(to, { recursive: true, force: true });
+        cpSync(join(repo, "node_modules", name), to, { recursive: true, dereference: true });
+      });
     }
   }
 
@@ -220,6 +234,7 @@ export class Project {
       const modules = join(this.dir, "node_modules");
       cpSync(this.dir, copy.dir, { recursive: true, verbatimSymlinks: true, filter: (from) => from !== modules });
       copy.#modules();
+      copy.install(...this.#installed);
     });
   }
 
@@ -262,7 +277,7 @@ export function config(text: string): string {
   let skipping = false;
   const kept = tables.filter((table) => {
     if (table.startsWith("[world.overrides.")) return !skipping;
-    skipping = table.startsWith("[[world.overrides]]") && table.includes('"@spul/e2e::');
+    skipping = table.startsWith("[[world.overrides]]") && !table.includes('"@spul/checkout::');
     return !skipping && !LEFT_OUT.test(table);
   });
   return kept.join("").replace('"cargo:spul", ', "");

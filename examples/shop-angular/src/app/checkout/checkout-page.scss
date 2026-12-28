@@ -1,0 +1,36 @@
+fieldset {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  margin: 0 0 2rem;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  margin-bottom: 1rem;
+  padding: 0;
+  font: var(--mat-sys-title-large);
+}
+
+.short {
+  max-width: 14rem;
+}
+
+mat-radio-group {
+  display: grid;
+}
+
+mat-card-content {
+  display: grid;
+  gap: 1.5rem;
+  padding: 1.25rem;
+}
+
+.declined {
+  margin: 0;
+  padding: 1rem;
+  border-radius: var(--mat-sys-corner-medium);
+  background: var(--mat-sys-error-container);
+  color: var(--mat-sys-on-error-container);
+}

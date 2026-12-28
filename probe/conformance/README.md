@@ -10,14 +10,10 @@ match `spec/protocol.schema.json`.
 A new probe adds an entry there and a fixture that answers the paths in
 `fixtures/README.md`.
 
-`outside: true` there says that a probe sends every client's requests to
-other machines to Spul's proxy and refuses the rest. `test/outside.test.ts`
-then checks it, with a stand-in for the proxy (`src/outside.ts`).
-
 The aiohttp, FastAPI and Django services run in the Python probe's environment,
 `probe/python/.venv` (see `probe/python/README.md`).
 
-It runs on the apps in `samples/` too, which are written with the frameworks
+The suite runs on the apps in `samples/` too, which are written with the frameworks
 teams use ([samples/README.md](samples/README.md)).
 
 ```sh
@@ -25,3 +21,13 @@ npm run build -w probe/node -w @spul/sample-express -w @spul/sample-nest
 spul build py:spul-probe
 npm test -w probe/conformance
 ```
+
+The Ruby service's checks
+need Ruby 3.3 or later (`SPUL_RUBY` picks which) and `bundle install` in
+`probe/ruby`. Without them they are skipped, or fail with
+`SPUL_REQUIRE_RUBY=1`.
+
+`outside: true` in `src/probes.ts` says that a probe sends every client's
+requests to other machines to Spul's proxy and refuses the rest.
+`test/outside.test.ts` then checks it, with a stand-in for the proxy
+(`src/outside.ts`).

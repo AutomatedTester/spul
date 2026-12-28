@@ -16,7 +16,8 @@
 //!   the project knows nothing of. Another framework's tests are one item
 //!   together.
 //! - A Rails application whose test database is not there yet has it made,
-//!   with `bin/rails db:create`.
+//!   with `bin/rails db:create`, and on Windows its tables too, with
+//!   `bin/rails db:test:prepare`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -179,10 +180,12 @@ impl BuildAdapter for Ruby {
         })
     }
 
-    /// Every project's Ruby files parse.
-    fn check(&self) -> ToolResult<Vec<RunItem>> {
+    /// Each project's Ruby files parse.
+    fn check_targets(&self, targets: &[String]) -> ToolResult<Vec<RunItem>> {
+        let projects = self.projects()?;
         let mut items = Vec::new();
-        for p in self.projects()? {
+        for target in targets {
+            let p = find(&projects, target)?;
             let name = format!("check: ruby syntax {}", p.name);
             let sources: Vec<String> = p
                 .files
@@ -194,7 +197,7 @@ impl BuildAdapter for Ruby {
                 items.push(item(&name, ItemOutcome::Pass, None));
                 continue;
             }
-            let mut cmd = self.ruby(&p);
+            let mut cmd = self.ruby(p);
             cmd.args(["-W0", "-Eutf-8", "-e", PARSE]);
             let out = match self.run(&mut cmd, Some(sources.join("\n").as_bytes())) {
                 Ok(out) => out,
@@ -543,10 +546,16 @@ impl Ruby {
     ) -> ToolResult<Vec<RunItem>> {
         let (mut out, mut reported) = self.run_tests(p, suite, dep_hash)?;
         // No test ran, so this is no second try at one.
-        if p.is_rails() && !out.status.success() && reported.items.is_empty() && no_database(&out) {
-            let made = self.run(self.ruby(p).args(["bin/rails", "db:create"]), None)?;
+        let mut done = Vec::new();
+        while p.is_rails() && !out.status.success() && reported.items.is_empty() {
+            let Some(task) = missing(&said(&out), cfg!(windows)).filter(|t| !done.contains(t))
+            else {
+                break;
+            };
+            done.push(task);
+            let made = self.run(self.ruby(p).args(["bin/rails", task]), None)?;
             if !made.status.success() {
-                let why = format!("bin/rails db:create failed: {}", failure(&made));
+                let why = format!("bin/rails {task} failed: {}", failure(&made));
                 return Ok(vec![item(&p.target(), ItemOutcome::Fail, Some(why))]);
             }
             (out, reported) = self.run_tests(p, suite, dep_hash)?;
@@ -725,11 +734,34 @@ fn no_bundler(out: &Output) -> bool {
     String::from_utf8_lossy(&out.stderr).contains("-- bundle (LoadError)")
 }
 
-/// Whether a Rails application stopped because its database is not made.
-fn no_database(out: &Output) -> bool {
+/// All that a command said.
+fn said(out: &Output) -> String {
     [&out.stderr, &out.stdout]
-        .iter()
-        .any(|text| String::from_utf8_lossy(text).contains("ActiveRecord::NoDatabaseError"))
+        .map(|text| String::from_utf8_lossy(text))
+        .join("\n")
+}
+
+/// The task that makes what a Rails application's tests, which `said` this,
+/// miss of their database.
+///
+/// Where a migration is pending, Rails itself empties the test database and
+/// makes its tables again, but not on Windows: it runs `bin/rails` as a
+/// program, which a script is not there. Nor does it learn there that Postgres
+/// has no such database, only that the connection was closed. It says that in
+/// one of two ways, by whether the message names the application's host.
+fn missing(said: &str, windows: bool) -> Option<&'static str> {
+    let closed = [
+        "ActiveRecord::ConnectionNotEstablished",
+        "ActiveRecord::DatabaseConnectionError",
+    ];
+    let closed = windows && closed.iter().any(|error| said.contains(error));
+    if closed || said.contains("ActiveRecord::NoDatabaseError") {
+        Some("db:create")
+    } else if windows && said.contains("Migrations are pending") {
+        Some("db:test:prepare")
+    } else {
+        None
+    }
 }
 
 /// A temporary directory, removed when dropped.
@@ -809,12 +841,18 @@ pub(crate) fn is_application(dir: &Path) -> bool {
     dir.join("config.ru").is_file() || dir.join("config/application.rb").is_file()
 }
 
-/// Whether `path`, below the project or application at `at`, is what its
-/// tools write there and not its code.
-pub(crate) fn is_written(at: &Path, path: &Path) -> bool {
-    let is = |p: &str| path == at.join(p);
-    path == at.join("vendor/bundle")
-        || (is_application(at) && APPLICATION_WRITES.iter().any(|p| is(p)))
+/// Whether the directory `path` is what an application or Bundler writes, and
+/// not code.
+pub(crate) fn is_written(path: &Path) -> bool {
+    // Where `p` is, if `path` is it.
+    let place = |p: &str| {
+        let at = path.ancestors().nth(Path::new(p).components().count());
+        at.filter(|at| path == at.join(p))
+    };
+    place("vendor/bundle").is_some_and(|at| at.join(GEMFILE).is_file())
+        || APPLICATION_WRITES
+            .iter()
+            .any(|p| place(p).is_some_and(is_application))
 }
 
 /// The name of the one gemspec in `dir`.
@@ -857,18 +895,12 @@ fn written(project: &Path, path: &Path) -> bool {
         true => SKIP_DIRS,
         false => files::SKIP_DIRS,
     };
-    // Those of an application are up to three directories down in it.
-    let mut around = path.ancestors().skip(1);
     name.starts_with('.')
         || name == "node_modules"
         || files::SKIP_ALWAYS.contains(&name.as_ref())
         || path.join("pyvenv.cfg").is_file()
         || (path.parent() == Some(project) && at_top.contains(&name.as_ref()))
-        || around
-            .by_ref()
-            .take(3)
-            .take_while(|at| at.starts_with(project))
-            .any(|at| is_written(at, path))
+        || is_written(path)
 }
 
 /// Whether running the tests writes the file `path` of `project`.
@@ -1025,6 +1057,25 @@ mod tests {
         let p = root.join(p);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, c).unwrap();
+    }
+
+    #[test]
+    fn what_a_database_misses_is_read_from_what_rails_said() {
+        let none = "shop_test (ActiveRecord::NoDatabaseError)";
+        let closed = "server closed the connection (ActiveRecord::ConnectionNotEstablished)";
+        let host =
+            "connecting with your hostname: localhost. (ActiveRecord::DatabaseConnectionError)";
+        let pending = "Migrations are pending. To resolve this issue, run:";
+        for (said, elsewhere, on_windows) in [
+            (none, Some("db:create"), Some("db:create")),
+            (closed, None, Some("db:create")),
+            (host, None, Some("db:create")),
+            (pending, None, Some("db:test:prepare")),
+            ("1 runs, 1 failures", None, None),
+        ] {
+            assert_eq!(missing(said, false), elsewhere, "{said}");
+            assert_eq!(missing(said, true), on_windows, "{said}");
+        }
     }
 
     fn rel(root: &Path, p: &Path) -> String {
@@ -1264,7 +1315,8 @@ mod tests {
         assert_eq!(built[0].outcome, ItemOutcome::ToolError);
         let why = built[0].reason.as_deref().unwrap();
         assert!(why.contains("spul-no-such-ruby"), "{why}");
-        assert_eq!(ruby.check().unwrap()[0].outcome, ItemOutcome::ToolError);
+        let checked = ruby.check_targets(&["rb:ios".into()]).unwrap();
+        assert_eq!(checked[0].outcome, ItemOutcome::ToolError);
         // It has no tests, so it needs nothing installed to run them.
         assert_eq!(ruby.test(&["rb:ios".into()]).unwrap(), []);
     }

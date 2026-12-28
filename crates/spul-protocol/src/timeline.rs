@@ -208,6 +208,7 @@ pub enum FaultKind {
     Drop,
     Reorder,
     Partition,
+    Answer,
 }
 
 /// What answered a request in a gated world.

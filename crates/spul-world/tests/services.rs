@@ -741,6 +741,66 @@ async fn a_partition_and_a_drop_end_a_call_before_it_reaches_its_service() {
 }
 
 #[tokio::test]
+async fn a_fault_s_answer_is_held_back_and_uses_up_no_tape_entry() {
+    let answer = json!({"kind": "answer", "match": {"url": "*"}, "status": 503,
+                        "headers": {"retry-after": "5"}, "body": "full", "times": 1});
+    let late = json!({"kind": "latency", "ms": 250, "match": {"url": "*"}});
+    let (gate, steps, got) = faulty(json!([answer, late])).await;
+    let task = held(&gate, "/quote").await;
+    assert!(got.lock().unwrap().is_empty(), "its service never had it");
+    gate.set_now(1250.0);
+    assert!(gate.release_due(1250.0));
+    let said = task.await.unwrap();
+    assert!(said.starts_with("HTTP/1.1 503"), "{said}");
+    assert!(
+        said.contains("retry-after: 5") && said.ends_with("full"),
+        "{said}"
+    );
+    let step = steps.lock().unwrap()[1].clone();
+    assert_eq!((step.status, step.faults.len()), (Some(503), 2));
+    assert!(step.answered_by.is_none());
+
+    // One that the browser asks, which nothing answers but the fault.
+    let on_page = json!({"kind": "answer", "status": 200, "json": {"a": 1},
+                         "match": {"url": "https://else.test/*", "from": "browser"}});
+    let (gate, _, _) = faulty(json!([on_page])).await;
+    let met = gate.page_meets("GET", "https://else.test/a", false);
+    let given = gate.fault_answer("GET", &met).unwrap().unwrap();
+    assert_eq!(given.headers["content-type"], "application/json");
+    assert_eq!(&given.body[..], b"{\"a\":1}");
+    let head = gate.fault_answer("HEAD", &met).unwrap().unwrap();
+    assert!(head.body.is_empty());
+    let other = gate.page_meets("GET", "http://pricing/a", false);
+    assert!(other.refs.is_empty());
+}
+
+#[tokio::test]
+async fn a_page_s_request_meets_a_fault_by_either_name_of_its_service() {
+    let split = json!({"kind": "partition", "between": ["browser", PRICING]});
+    let (parted, _, _) = faulty(json!([split])).await;
+    let ended = |url: &str, file| parted.page_meets("GET", url, file).ending.is_some();
+    assert!(ended("http://pricing/a", false));
+    assert!(!ended("http://pricing/a.js", true), "a file of a built app");
+
+    let (port, _) = service("{}").await;
+    let live = Service {
+        port,
+        in_slice: true,
+    };
+    for url in [
+        format!("http://127.0.0.1:{port}/a"),
+        "http://pricing/a".into(),
+    ] {
+        let drop = json!([{"kind": "drop", "times": 1, "match": {"url": url}}]);
+        let (gate, _) = gate(with_faults(drop), Mode::Replay, None, live).await;
+        gate.begin_faults();
+        let asked = format!("http://127.0.0.1:{port}/a");
+        assert!(gate.page_meets("GET", &asked, false).ending.is_some());
+        assert!(gate.page_meets("GET", &asked, false).ending.is_none());
+    }
+}
+
+#[tokio::test]
 async fn a_late_answer_waits_for_the_virtual_clock() {
     let slow = json!([{"kind": "latency", "ms": 250, "match": {"url": "*"}}]);
     let (gate, steps, got) = faulty(slow).await;

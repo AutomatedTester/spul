@@ -18,6 +18,7 @@ import contextvars
 import copy
 import functools
 import re
+import threading
 import time
 
 from . import _clock, _db, _http, _jobs
@@ -29,6 +30,9 @@ _TRACE = "spul_traceparent"
 #: The run of the job that a task of the worker's is for.
 _run = contextvars.ContextVar("spul_procrastinate_run", default=None)
 
+#: Has the worker look for jobs at once, in the task that queues its periodic
+#: ones.
+_look = contextvars.ContextVar("spul_procrastinate_look", default=None)
 
 #: Whether ``JobManager.retry_job`` is what tries a job again.
 _retrying = contextvars.ContextVar("spul_procrastinate_retrying", default=False)
@@ -121,6 +125,11 @@ def _instrument_manager(probe, Manager):
         id = await defer_periodic_job(self, job, *args, **kwargs)
         if id is not None:  # Not another worker's already.
             report([job.evolve(id=id)])
+            look = _look.get()
+            if look is not None and probe.clock is not None:
+                # The database tells the worker only once it listens, and a
+                # worker may be told not to: it would look seconds from now.
+                look()
         return id
 
     @functools.wraps(fetch_job)
@@ -278,24 +287,51 @@ def _instrument_periodic(probe, module):
         # It worked that out before it queued jobs, and the clock may have
         # moved since: then the next time is nearer, or past.
         next_tick = self._spul_next - time.time()
-        self._spul_waiting = True
-        if next_tick > 0:
-            self._spul_end()
+        if probe.clock is None:
+            return await wait(self, next_tick)
+        loop = asyncio.get_running_loop()
+        # The clock can also move between that and the start of the wait,
+        # which would then end as much too late: what the clock passed ends it.
+        waiting = asyncio.ensure_future(wait(self, next_tick))
+        with self._spul_lock:
+            if self._spul_next + margin <= time.time():
+                self._spul_to_come()
+                waiting.cancel()
+            else:
+                self._spul_end()
+                self._spul_wake = lambda: loop.call_soon_threadsafe(waiting.cancel)
         try:
-            await wait(self, next_tick)
+            await asyncio.wait({waiting})
         finally:
-            self._spul_waiting = False
+            with self._spul_lock:
+                self._spul_wake = None
+            waiting.cancel()
+        if not waiting.cancelled():
+            waiting.result()
 
     async def worker_(self):
+        self._spul_lock = threading.Lock()
         self._spul_end = lambda: None
-        self._spul_waiting = False
+        self._spul_wake = None  # While it waits, what ends that.
         clock = probe.clock
 
+        def to_come():
+            """What the clock passed is work until it is queued."""
+            self._spul_end()
+            self._spul_end = probe.work.add({"kind": "other", "id": "procrastinate periodic jobs"})
+
+        self._spul_to_come = to_come
+
         def passed():
-            """The clock has moved: what it passed is work until it is queued."""
-            if self._spul_waiting and self._spul_next + margin <= time.time():
-                self._spul_end()
-                self._spul_end = probe.work.add({"kind": "other", "id": "procrastinate periodic jobs"})
+            """The clock has moved."""
+            with self._spul_lock:
+                if self._spul_wake is None or self._spul_next + margin > time.time():
+                    return
+                to_come()
+                try:
+                    self._spul_wake()
+                except RuntimeError:
+                    pass  # The loop has closed.
 
         if clock is not None:
             clock.moved.append(passed)
@@ -342,6 +378,7 @@ def _instrument_worker(probe, Worker):
 
     async def _periodic_deferrer(self):
         _clock.own_time.set(False)
+        _look.set(self._new_job_event.set)
         with _db.its_own(False):
             return await periodic_deferrer(self)
 

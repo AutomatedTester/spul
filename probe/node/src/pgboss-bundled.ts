@@ -7,6 +7,9 @@
 // done another way: the trace is put in the statement that adds a job, and
 // taken from the row that a claim gives.
 //
+// `PgBoss` itself is found so too, wherever it is: all it does starts at its
+// methods, so what is asked of a database from there on is its own asking.
+//
 // Everything here runs in constructors of the service's own classes too, so
 // nothing may be thrown, nor anything that is the service's be changed.
 
@@ -48,8 +51,10 @@ export function findPgBoss(probe: BossProbe, known: WeakSet<object>): void {
     if (making && DATABASE.every((name) => own(proto, name))) setUpDatabase(made, probe.own);
     // Each kind once, and what it extends: the service can extend `PgBoss`.
     for (let at: object | null = proto; at && at !== EventEmitter.prototype && !seen.has(at); at = Object.getPrototypeOf(at) as object | null) {
-      if (isBoss(at) && own(at, "schedule")) bosses.add(at);
-      else if (isBoss(at) && !known.has(at)) {
+      if (isBoss(at) && own(at, "schedule")) {
+        bosses.add(at);
+        askApart(at, probe.asking);
+      } else if (isBoss(at) && !known.has(at)) {
         known.add(at);
         instrumentPgBoss({ Manager: { prototype: at }, isOwnClock: (clock) => ours.has(clock), carried, traceOf: (job) => traces.get(job), follows }, probe);
         found.add(at);
@@ -142,6 +147,30 @@ function setUpDatabase(db: { clock?: PgBossClock }, real: BossProbe["own"]): voi
       clearInterval: (handle) => real.clearInterval(handle as NodeJS.Timeout),
     };
   });
+}
+
+type Call = (this: unknown, ...args: unknown[]) => unknown;
+
+/**
+ * Has all that starts at a method of `PgBoss` be its own asking, also what it
+ * goes on to do by itself, but not the application's functions that it calls:
+ * those it is given, and those that listen for its events.
+ */
+function askApart(proto: object, asking: BossProbe["asking"]): void {
+  const theirs = (arg: unknown): unknown =>
+    typeof arg === "function" ? (...args: unknown[]) => asking.run("application", () => (arg as Call)(...args)) : arg;
+  const methods = proto as Record<string, Call>;
+  for (const name of Object.getOwnPropertyNames(proto)) {
+    const method = own(proto, name)!.value as Call | undefined;
+    if (name === "constructor" || typeof method !== "function") continue;
+    methods[name] = function (...args) {
+      return asking.run("pg-boss", () => method.apply(this, args.map(theirs)));
+    };
+  }
+  const emit = methods["emit"]!;
+  methods["emit"] = function (...args) {
+    return asking.run("application", () => emit.apply(this, args));
+  };
 }
 
 /** Has what a part sets as it starts count as pg-boss's own. */

@@ -632,12 +632,22 @@ async fn replay_one<B: HasBidi>(
     let found = report.recorded.into_iter().next();
     Ok(match found {
         Some(entry) => Ok(entry.response),
-        None => Err(fetched["result"]["value"]
-            .as_str()
-            .filter(|e| !e.is_empty())
-            .unwrap_or("no response")
-            .to_owned()),
+        None => Err(why_failed(
+            &report.failed,
+            fetched["result"]["value"].as_str(),
+        )),
     })
+}
+
+/// Why a request failed. The page is only told that it did ("Failed to
+/// fetch"), and the browser says why; but of one that took too long, the
+/// page knows why it was aborted.
+fn why_failed(browser: &[String], page: Option<&str>) -> String {
+    let aborted = ["net::ERR_ABORTED", "NS_BINDING_ABORTED"];
+    let browser = browser.iter().map(String::as_str);
+    let mut why = browser.filter(|why| !aborted.contains(why)).chain(page);
+    let why = why.find(|why| !why.is_empty());
+    why.unwrap_or("no response").to_owned()
 }
 
 #[cfg(test)]
@@ -645,6 +655,21 @@ mod tests {
     use super::*;
     use spul_protocol::world::{TapeProvenance, TapeStatus};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn the_browser_says_why_a_request_failed_and_the_page_why_it_gave_up() {
+        let failed = |why: &str| [why.to_owned()];
+        let (vague, late) = (
+            "TypeError: Failed to fetch",
+            "TimeoutError: signal timed out",
+        );
+        let reset = "net::ERR_CONNECTION_ABORTED";
+        assert_eq!(why_failed(&failed(reset), Some(vague)), reset);
+        for aborted in ["net::ERR_ABORTED", "NS_BINDING_ABORTED", ""] {
+            assert_eq!(why_failed(&failed(aborted), Some(late)), late);
+        }
+        assert_eq!(why_failed(&[], Some("")), "no response");
+    }
 
     fn response(status: u16, kind: Option<&str>, body: &str) -> TapeResponse {
         TapeResponse {

@@ -36,10 +36,11 @@ export function returnsSuite(stack: string): void {
     return reply as unknown as Reply;
   }
 
-  /** The steps of the requests that asked the carrier for a label. */
-  async function booked(session: Session, phase: NetworkBody["phase"]): Promise<NetworkBody[]> {
+  /** What the carrier answered each time it was asked for a label. */
+  async function carrierSaid(session: Session): Promise<Array<number | undefined>> {
     const { events } = await session.timeline({ streams: ["network"] });
-    return events.map((e) => e.body as unknown as NetworkBody).filter((b) => b.url === LABELS && b.phase === phase);
+    const answers = events.map((e) => e.body as unknown as NetworkBody).filter((b) => b.url === LABELS && b.phase === "response");
+    return answers.map((b) => b.status);
   }
 
   test(`${stack}: a return is stored, and its parcel booked with the carrier`, async (session) => {
@@ -55,7 +56,7 @@ export function returnsSuite(stack: string): void {
       received_at: null,
     });
 
-    assert.equal((await booked(session, "request")).length, 1);
+    await session.history.once({ stream: "network", url: LABELS });
     assert.deepEqual((await ask(session, "GET", "/returns/1")).body, created.body);
     assert.deepEqual((await ask(session, "GET", "/returns?order=1001")).body, { returns: [created.body] });
     assert.deepEqual((await ask(session, "GET", "/returns")).body, { returns: [created.body] });
@@ -129,9 +130,6 @@ export function returnsSuite(stack: string): void {
     assert.deepEqual([body.status, body.label_url], ["label_pending", null]);
     assert.equal((await ask(session, "POST", "/returns/1/received")).status, 409);
     assert.equal(await answer("/returns/1/label"), 502);
-    assert.deepEqual(
-      (await booked(session, "response")).map((b) => b.status),
-      Array(6).fill(503),
-    );
+    assert.deepEqual(await carrierSaid(session), Array(6).fill(503));
   });
 }

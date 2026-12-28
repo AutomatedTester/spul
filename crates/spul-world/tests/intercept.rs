@@ -844,6 +844,115 @@ async fn record_mode_tapes_request_bodies() {
     assert_eq!(bodies, expected);
 }
 
+/// Posts a form into a frame, its fields encoded as `encoding` says: a request
+/// of the page's own, whose body no script sees. Done once the frame has
+/// loaded the answer.
+fn post_form(action: &str, encoding: &str, fields: &str) -> String {
+    format!(
+        "(async () => {{\
+           const frame = document.createElement('iframe'); frame.name = 'f';\
+           const form = document.createElement('form');\
+           Object.assign(form, {{action: {action:?}, method: 'post', target: 'f', \
+             enctype: {encoding:?}, acceptCharset: 'utf-8', innerHTML: {fields:?}}});\
+           document.body.append(frame, form);\
+           const file = form.querySelector('[type=file]');\
+           if (file) {{\
+             const data = new DataTransfer();\
+             data.items.add(new File([new Uint8Array([0, 255])], 'b.bin'));\
+             file.files = data.files;\
+           }}\
+           const loaded = new Promise(done => frame.onload = done);\
+           form.submit(); await loaded; frame.remove(); form.remove();\
+           return 'done';\
+         }})()"
+    )
+}
+
+/// However a form encodes its fields, a tape keeps them, also when a redirect
+/// answers it. In replay the body is read again, before the answer.
+#[tokio::test]
+async fn the_bodies_of_forms_are_taped_and_compared() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let (origin, _) = serve().await;
+    let url_encoded = "application/x-www-form-urlencoded";
+    let field = "<input name=q value='caf\u{e9} b'>";
+    let forms = [
+        ("fields", url_encoded, field),
+        ("text", "text/plain", field),
+        ("empty", url_encoded, ""),
+        ("redirect", url_encoded, field),
+    ];
+    let mut tape = None;
+    for mode in [Mode::Record, Mode::Replay] {
+        let gate = Interceptor::start(browser.clone(), options(World::default(), mode, tape));
+        let gate = within(gate).await.unwrap();
+        within(browser.navigate(&format!("{origin}/")))
+            .await
+            .unwrap();
+        for (path, encoding, fields) in forms {
+            let script = post_form(&format!("{origin}/{path}"), encoding, fields);
+            assert_eq!(eval(&browser, &script).await["value"], "done", "{path}");
+        }
+        let report = within(gate.stop()).await;
+        assert!(report.tool_errors.is_empty(), "{:?}", report.tool_errors);
+        let posts: Vec<_> = report
+            .handled
+            .iter()
+            .filter(|h| h.method == "POST")
+            .map(|h| (&h.differs, h.unread))
+            .collect();
+        assert_eq!(posts, vec![(&None, false); 4]);
+        if mode == Mode::Replay {
+            break;
+        }
+        let bodies: Vec<_> = report
+            .recorded
+            .iter()
+            .filter(|e| e.request.method == "POST")
+            .map(|e| e.request.body.as_deref().unwrap_or_default())
+            .collect();
+        let encoded = "q=caf%C3%A9+b";
+        assert_eq!(bodies, [encoded, "q=caf\u{e9} b\r\n", "", encoded]);
+        tape = Some(Tape {
+            version: 1,
+            test: "t".into(),
+            recorded_at: "2026-12-25T15:00:00Z".into(),
+            entries: report.recorded,
+        });
+    }
+}
+
+/// Chrome leaves the file out of a form's body. The run says so, and does not
+/// pass that off as what the page sent.
+#[tokio::test]
+async fn a_form_with_a_file_is_taped_whole_or_not_at_all() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let (origin, _) = serve().await;
+    let gate = Interceptor::start(
+        browser.clone(),
+        options(World::default(), Mode::Record, None),
+    );
+    let gate = within(gate).await.unwrap();
+    within(browser.navigate(&format!("{origin}/")))
+        .await
+        .unwrap();
+    let fields = "<input name=q value=a><input type=file name=f>";
+    let script = post_form(&format!("{origin}/file"), "multipart/form-data", fields);
+    assert_eq!(eval(&browser, &script).await["value"], "done");
+    let report = within(gate.stop()).await;
+    let told = report.tool_errors.iter().any(|e| e.contains("/file: "));
+    // The file's bytes are no text, so with them the body is not either.
+    let whole = report
+        .recorded
+        .iter()
+        .any(|e| e.request.encoding == Some(BodyEncoding::Base64));
+    assert!(told != whole, "{report:?}");
+}
+
 /// The browser can tell the page a response is done before it reports the
 /// response completed; a response still arriving when the gate stops is
 /// taped, not lost.
@@ -1120,6 +1229,54 @@ async fn a_dropped_interceptor_stops_gating() {
         .await
         .unwrap();
     assert_eq!(page_text(&browser).await, "served");
+}
+
+#[tokio::test]
+async fn an_image_the_page_has_already_is_not_asked_of_the_gate() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let logo = FixtureResponse {
+        headers: Some(BTreeMap::from([(
+            "content-type".into(),
+            "image/svg+xml".into(),
+        )])),
+        body: Some("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>".into()),
+        ..Default::default()
+    };
+    let world = World {
+        fixtures: Some(BTreeMap::from([
+            (
+                "page".into(),
+                fixture("http://app.test/", html("<img src=/logo.svg alt=logo>")),
+            ),
+            ("logo".into(), fixture("http://app.test/logo.svg", logo)),
+        ])),
+        ..Default::default()
+    };
+    let gate = within(Interceptor::start(
+        browser.clone(),
+        options(world, Mode::Replay, None),
+    ))
+    .await
+    .unwrap();
+    within(browser.navigate("http://app.test/")).await.unwrap();
+    // Firefox reports the second as a request, which nothing holds.
+    for n in 0..2 {
+        let show = format!(
+            "new Promise((done) => {{\
+                   const i = document.images[{n}] ?? document.body.appendChild(new Image());\
+                   i.onload = () => done('shown'); i.onerror = () => done('broken');\
+                   if (!i.src) i.src = '/logo.svg'; else if (i.complete) done('shown');\
+                 }})"
+        );
+        assert_eq!(eval(&browser, &show).await["value"], "shown");
+    }
+    let report = within(gate.stop()).await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+    let asked = app(&report.handled);
+    let logos = asked.iter().filter(|h| h.url.ends_with("logo.svg"));
+    assert_eq!(logos.count(), 1, "{asked:?}");
 }
 
 #[tokio::test]
