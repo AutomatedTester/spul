@@ -356,6 +356,10 @@ const LANE_CEILING: Duration = Duration::from_secs(5);
 /// time, so once it has told of a request that was made after the page's, it
 /// has told of the page's.
 ///
+/// A way around <https://bugzilla.mozilla.org/show_bug.cgi?id=2111362>. Once
+/// Firefox tells of a request as the page makes it, this can go, and
+/// [`Round::Browser`] asks the cookie store in Firefox too.
+///
 /// The browser's first tab makes that request, so no page sees it. Spul stops
 /// it as Firefox tells of it, and leaves it out of the events that anyone
 /// else hears: no recording has it, and no gate answers it.
