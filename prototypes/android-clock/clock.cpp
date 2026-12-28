@@ -317,6 +317,10 @@ static void put(JNIEnv *env, const char *of, const char *name, const char *sig, 
 }
 
 extern "C" JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *jvm, char *, void *) {
+  // Android attaches the agent twice as the app starts, from two linker
+  // namespaces, so each copy has variables of its own. One clock is enough.
+  if (getenv("SPUL_CLOCK")) return JNI_OK;
+  setenv("SPUL_CLOCK", "1", 1);
   vm = jvm;
   JNIEnv *env;
   if (vm->GetEnv((void **)&env, JNI_VERSION_1_6)) return JNI_ERR;
