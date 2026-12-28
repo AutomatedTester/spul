@@ -257,6 +257,27 @@ async fn a_page_a_soon_timer_opens_starts_where_the_clock_is() {
 }
 
 #[tokio::test]
+async fn typing_waits_out_a_debounce_that_is_an_interval_cleared_when_it_runs() {
+    // As RxJS's debounceTime does, in any Angular search box.
+    let page = r#"<label>Name <input oninput="
+        clearInterval(window.wait);
+        window.wait = setInterval(() => {
+          clearInterval(window.wait);
+          say('Checked ' + this.value);
+        }, 30);
+      "></label><script>setInterval(() => {}, 250)</script>"#;
+    let Some(app) = app("", &[("/", page)]).await else {
+        return;
+    };
+    // One that goes on running is waited for once, and never again.
+    assert_eq!(app.at().await, 250.0);
+    app.act("type", "textbox", "Name", Some("Sam")).await;
+    assert_eq!(app.says().await, ["Checked Sam at 280"]);
+    assert_eq!(app.at().await, 280.0);
+    app.end().await;
+}
+
+#[tokio::test]
 async fn typing_waits_out_a_short_debounce_and_leaves_a_long_one_to_the_clock() {
     let page = r#"<label>Name <input oninput="
         clearTimeout(window.short); clearTimeout(window.long);
