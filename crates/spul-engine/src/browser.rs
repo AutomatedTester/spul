@@ -691,10 +691,10 @@ pub(crate) struct Browsers {
     /// Set by [`Browsers::shutdown`], under the `idle` lock: no session
     /// starts after it, and no browser is kept warm.
     stopping: tokio::sync::watch::Sender<bool>,
-    /// Read by a native app's start and by every session's end while they
-    /// run. [`Browsers::shutdown`] writes it last, to wait for them: their
-    /// session is not among the live ones, so nothing else would end their
-    /// app before the process exits.
+    /// Read by the start and the end of a native app's session while they
+    /// run. [`Browsers::shutdown`] writes it last, to wait for them: the
+    /// session is not among the live ones then, so nothing else would end
+    /// its app before the process exits.
     underway: tokio::sync::RwLock<()>,
     launches: Launches,
 }
@@ -930,7 +930,7 @@ impl Browsers {
     /// Stops for good: starts no more sessions, ends each session still
     /// running as a tool error, and closes every browser, so none outlives
     /// the process with its profile. Gives up native apps that are starting,
-    /// and waits for sessions that are ending already.
+    /// and waits for those that are closing already.
     pub(crate) async fn shutdown(&self) {
         let idle = {
             let mut idle = self.idle.lock().expect("idle browsers lock");
@@ -1337,11 +1337,12 @@ impl Browsers {
         let starting = within(START_CEILING, "starting the native app", apps.start());
         let app = self.unless_stopping(starting).await?;
         let place = Place::Native(app);
-        run.commit = commit.await.ok().flatten();
         let clock = run_on(session_clock, &mut run);
         let started_at = run.started_at.clone();
         let mut writer = None;
         let result = async {
+            let commit = async { EngineResult::Ok(commit.await.ok().flatten()) };
+            run.commit = self.unless_stopping(commit).await?;
             if let (Some(clock), Place::Native(app)) = (&clock, &place) {
                 let app = Restarts(app.as_ref());
                 self.unless_stopping(app.start_with(&clock.probe_config()))
@@ -1420,7 +1421,10 @@ impl Browsers {
     }
 
     pub(crate) async fn end(&self, session: &Session) -> EngineResult<()> {
-        let _underway = self.underway.read().await;
+        let _underway = match self.is_native(session) {
+            true => Some(self.underway.read().await),
+            false => None,
+        };
         let Some(live) = self
             .live
             .lock()
