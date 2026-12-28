@@ -28,15 +28,8 @@ const phase = async (name, parallel, load, ms) => {
   hogs.forEach((h) => h.kill());
   console.log(name, JSON.stringify(tally));
 };
-const NO_CLASSIFIER = [
-  'user_pref("network.proxy.type", 0);',
-  'user_pref("privacy.trackingprotection.annotate_channels", false);',
-  'user_pref("privacy.trackingprotection.enabled", false);',
-  'user_pref("privacy.trackingprotection.pbmode.enabled", false);',
-  'user_pref("network.cookie.cookieBehavior", 0);',
-].join("\n");
-for (let round = 0; round < 3; round++) {
-  for (const [name, prefs, off] of [["lane", "", ""], ["before", "", "1"], ["unsorted", NO_CLASSIFIER, "1"]]) {
+for (let round = 0; round < 4; round++) {
+  for (const [name, prefs, off] of [["lane", "", ""], ["before", "", "1"]]) {
     process.env.X_PREFS = prefs;
     if (off) process.env.X_NOLANE = off; else delete process.env.X_NOLANE;
     await phase(`${name}-four-${round}`, 4, 0, 90_000);
