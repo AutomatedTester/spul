@@ -39,6 +39,9 @@ def build(gradle):
 
 def start_emulator(image):
     run(tool("sdkmanager"), "--install", "emulator", "platform-tools", image, input="y\n" * 20, timeout=900)
+    # The two tools do not agree on where virtual devices are kept, unless told.
+    os.environ["ANDROID_AVD_HOME"] = str(OUT / "avd")
+    (OUT / "avd").mkdir()
     run(tool("avdmanager"), "create", "avd", "--force", "-n", "spul-clock", "-k", image, input="no\n")
     log = open(OUT / "emulator.log", "w")
     emulator = subprocess.Popen([str(SDK / "emulator/emulator"), "-avd", "spul-clock", "-no-window", "-no-audio", "-no-boot-anim",
