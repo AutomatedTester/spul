@@ -97,7 +97,8 @@ workers = [["bin/jobs"]]
 
 A worker belongs to its service: it runs in the service's `dir` with the
 service's variables, except `PORT`, since it listens on nothing. Workers
-start once the service is ready. Each has a `SPUL_PROBE_TOKEN` of its own, by
+start once every service of the slice is ready, so one may ask any of them as
+soon as it runs; no service may need a worker to become ready. Each has a `SPUL_PROBE_TOKEN` of its own, by
 which the daemon knows which worker a probe is in, and a session starts once
 a probe has connected with each, or, without a probe, once each runs. That
 probe may be a launcher's, such as `npm`'s, with the worker itself still to
