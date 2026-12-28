@@ -14,6 +14,7 @@ deferred when the clock passes its time.
 """
 
 import asyncio
+import contextlib
 import contextvars
 import copy
 import functools
@@ -210,55 +211,78 @@ def _instrument_manager(probe, Manager):
 
     def is_cancelled(before, after, delete_job):
         """Whether a job was taken off its queue: one that runs, or has run
-        since, was only asked to stop."""
+        since, was only asked to stop. Not if the database would not say."""
         if after is None:
+            return False
+        if not after:
             return delete_job and before.status == "todo"
-        return after.status == "cancelled"
+        return after[0].status == "cancelled"
 
     def cancelled(job):
-        """In the trace it was queued in, whoever cancels it."""
-        t = getattr(job, "_spul_trace", None)
-        token = _http.trace.set(t) if t is not None else None
+        """In the trace it was queued in, if any, whoever cancels it."""
+        token = _http.trace.set(getattr(job, "_spul_trace", None))
         try:
             _jobs.Job(probe, job.queue, job.task_name, str(job.id)).cancelled()
         except Exception:  # noqa: BLE001 - reporting a job never breaks the application
             pass
         finally:
-            if token is not None:
-                _http.trace.reset(token)
+            _http.trace.reset(token)
 
     def find(self, id, connection):
-        """The job as its row has it, on the application's own connection if
-        it cancels it there."""
+        """The job, if there is one, as its row has it, or None if that
+        cannot be told. Asked where the application cancels it, which may be
+        in its transaction: in a savepoint, so as not to break that."""
+        django = _django(self)
         try:
             with _db.its_own():
-                return next(iter(_on(self, connection).list_jobs(id=id)), None)
+                if django is not None:
+                    from django.db import transaction
+
+                    with transaction.atomic(using=django):
+                        return list(self.list_jobs(id=id))
+                if connection is None:
+                    return list(self.list_jobs(id=id))
+                if getattr(connection, "_pipeline", None) is not None:
+                    return None  # It would be told of the application's errors.
+                with getattr(connection, "transaction", contextlib.nullcontext)():
+                    return list(_on(self, connection).list_jobs(id=id))
         except Exception:  # noqa: BLE001
             return None
 
     async def find_async(self, id, connection):
+        if _django(self) is not None:
+            from asgiref.sync import sync_to_async
+
+            return await sync_to_async(find, thread_sensitive=True)(self, id, connection)
         try:
             with _db.its_own():
-                return next(iter(await _on(self, connection).list_jobs_async(id=id)), None)
+                if connection is None:
+                    return list(await self.list_jobs_async(id=id))
+                if getattr(connection, "_pipeline", None) is not None:
+                    return None
+                async with getattr(connection, "transaction", contextlib.nullcontext)():
+                    return list(await _on(self, connection).list_jobs_async(id=id))
         except Exception:  # noqa: BLE001
             return None
 
     @functools.wraps(cancel_job_by_id)
-    def cancel_job_by_id_(self, job_id, abort=False, delete_job=False, *args, **kwargs):
-        on = connection(job_id, *args, **kwargs)
-        job = find(self, job_id, on)  # Before, as it may be deleted.
-        done = cancel_job_by_id(self, job_id, abort, delete_job, *args, **kwargs)
-        if done and job is not None and (not abort or is_cancelled(job, find(self, job_id, on), delete_job)):
-            _db.once_committed(functools.partial(cancelled, job), on, _django(self))
+    def cancel_job_by_id_(self, job_id, abort=False, delete_job=False, *own, **kwargs):
+        # The application's own, which 3.10 and later cancel jobs on.
+        on = own[0] if own else kwargs.get("connection")
+        before = find(self, job_id, on)  # Before, as it may be deleted.
+        done = cancel_job_by_id(self, job_id, abort, delete_job, *own, **kwargs)
+        if done and before and (not abort or is_cancelled(before[0], find(self, job_id, on), delete_job)):
+            _db.once_committed(functools.partial(cancelled, before[0]), on, _django(self))
         return done
 
     @functools.wraps(cancel_job_by_id_async)
-    async def cancel_job_by_id_async_(self, job_id, abort=False, delete_job=False, *args, **kwargs):
-        on = connection(job_id, *args, **kwargs)
-        job = await find_async(self, job_id, on)
-        done = await cancel_job_by_id_async(self, job_id, abort, delete_job, *args, **kwargs)
-        if done and job is not None and (not abort or is_cancelled(job, await find_async(self, job_id, on), delete_job)):
-            await once_committed_async(self, functools.partial(cancelled, job), on)
+    async def cancel_job_by_id_async_(self, job_id, abort=False, delete_job=False, *own, **kwargs):
+        # The application's own, which 3.10 and later cancel jobs on.
+        on = own[0] if own else kwargs.get("connection")
+        before = await find_async(self, job_id, on)
+        done = await cancel_job_by_id_async(self, job_id, abort, delete_job, *own, **kwargs)
+        if done and before and (not abort or is_cancelled(before[0], await find_async(self, job_id, on), delete_job)):
+            await once_committed_async(self, functools.partial(cancelled, before[0]), on)
         return done
 
     Manager.cancel_job_by_id = cancel_job_by_id_
@@ -344,7 +368,7 @@ class _OnClock:
                 # another server's behind them.
                 if (await cursor.fetchone())["copy"] is None:
                     try:
-                        async with connection.transaction():
+                        async with getattr(connection, "transaction", contextlib.nullcontext)():
                             await self._copy(cursor, name)
                     except psycopg.Error:
                         # A role may not be allowed temporary objects.

@@ -99,6 +99,15 @@ async def app(scope, receive, send):
                 jobs.job_manager.cancel_job_by_id(int(id), connection=connection)
                 if how == "undone":
                     connection.rollback()
+        elif how == "async":
+            async with await psycopg.AsyncConnection.connect(URL) as connection:
+                await cancel(int(id), abort=True, connection=connection)
+        elif how == "blind":
+            # The probe cannot read the row, in a transaction that goes on.
+            with psycopg.connect(URL) as connection:
+                connection.execute("ALTER TABLE procrastinate_jobs RENAME COLUMN lock_mode TO mode")
+                assert jobs.job_manager.cancel_job_by_id(int(id), connection=connection)
+                connection.execute("ALTER TABLE procrastinate_jobs RENAME COLUMN mode TO lock_mode")
         elif how == "own":
             with jobs.with_connector(SyncPsycopgConnector(conninfo=URL)).open() as own:
                 own.job_manager.cancel_job_by_id(int(id))
@@ -299,10 +308,10 @@ def test_a_job_that_is_cancelled_is_no_longer_work(tmp_path, port):  # noqa: F81
         async with Shop(tmp_path, port, "--queues", "default") as shop:
             web = shop.daemon.processes[0]
             queued, cancelled = [("web", phase, None, TRACE_ID) for phase in ("queued", "cancelled")]
-            for id, how in enumerate(["plain", "delete", "abort", "both", "sync", "own"], 1):
+            for id, how in enumerate(["plain", "delete", "abort", "both", "sync", "async", "own"], 1):
                 await shop.order("kept")
                 await until(lambda: shop.jobs()[-1:] == [queued], "the record of a queued job")
-                assert web.work() == ["kept %d" % id]
+                await until(lambda: web.work() == ["kept %d" % id], "only the job to be work")
                 # By a request of its own, in no trace: the job's is the record's.
                 await shop.order("cancel-%s-%d" % (how, id), traceparent=None)
                 await until(lambda: shop.jobs()[-1:] == [cancelled], "the record of a job cancelled by " + how)
@@ -313,19 +322,105 @@ def test_a_job_that_is_cancelled_is_no_longer_work(tmp_path, port):  # noqa: F81
             await shop.order("cancel-plain-99")
             # Queued and cancelled in one transaction.
             await shop.order("changed-mind")
-            await until(lambda: len(shop.jobs()) == 14, "both records")
-            assert shop.jobs() == [queued, cancelled] * 7
+            await until(lambda: len(shop.jobs()) == 16, "both records")
+            assert shop.jobs() == [queued, cancelled] * 8
             # What was rolled back did not happen.
             await shop.order("kept")
-            await shop.order("cancel-undone-8")
-            assert web.work() == ["kept 8"]
+            await shop.order("cancel-undone-9")
+            await until(lambda: web.work() == ["kept 9"], "only the job to be work")
             # The worker cancels what the web process queued, in the trace it was queued in.
-            await shop.order("call-off-8", traceparent=None)
-            await until(lambda: len(shop.jobs()) == 16, "the worker's record")
-            assert shop.jobs()[14:] == [queued, ("worker", "cancelled", None, TRACE_ID)]
+            await shop.order("call-off-9", traceparent=None)
+            await until(lambda: len(shop.jobs()) == 18, "the worker's record")
+            assert shop.jobs()[16:] == [queued, ("worker", "cancelled", None, TRACE_ID)]
+            # A job in no trace is not given that of the request that cancels it.
+            await shop.order("kept", traceparent=None)
+            await shop.order("cancel-plain-11")
+            await until(lambda: len(shop.jobs()) == 20, "both records")
+            assert shop.jobs()[17:19] == [("web", "queued", None, None), ("web", "cancelled", None, None)]
+            # The probe's own look at the row does not break the application.
+            await shop.order("kept")
+            await shop.order("cancel-blind-12")
             # What cancelling asks of the database for the probe is not the application's.
             asked = [m["body"]["statement"] for m in shop.records() if m["body"]["kind"] == "query"]
             assert not [statement for statement in asked if "scheduled_at" in statement and "SELECT id" in statement]
+
+    asyncio.run(main())
+
+
+DJANGO = """
+import os
+import django
+from django.conf import settings
+from django.db.backends.postgresql.psycopg_any import is_psycopg3
+from psycopg.conninfo import conninfo_to_dict
+
+assert is_psycopg3
+url = conninfo_to_dict(os.environ["DATABASE_URL"])
+database = {"ENGINE": "django.db.backends.postgresql", "NAME": url["dbname"], "USER": url["user"], "HOST": url["host"], "PORT": url["port"]}
+settings.configure(DATABASES={"default": database}, INSTALLED_APPS=["procrastinate.contrib.django"], USE_TZ=True)
+django.setup()
+
+from asgiref.sync import sync_to_async
+from django.db import connection, transaction
+from procrastinate.contrib.django import app as shop
+
+jobs = shop.with_connector(shop.connector.get_worker_connector())
+
+@shop.task(queue="kept", name="app.send_receipt")
+def send_receipt(order):
+    pass
+
+def cancel(how, id):
+    if how == "sync":
+        shop.job_manager.cancel_job_by_id(id, delete_job=True)
+        return
+    with transaction.atomic():
+        if how == "blind":
+            connection.cursor().execute("ALTER TABLE procrastinate_jobs RENAME COLUMN lock_mode TO mode")
+        assert shop.job_manager.cancel_job_by_id(id)
+        if how == "blind":
+            connection.cursor().execute("ALTER TABLE procrastinate_jobs RENAME COLUMN mode TO lock_mode")
+        if how == "undone":
+            transaction.set_rollback(True)
+
+async def app(scope, receive, send):
+    if scope["type"] == "lifespan":
+        await receive()
+        await send({"type": "lifespan.startup.complete"})
+        await receive()
+        await send({"type": "lifespan.shutdown.complete"})
+        return
+    name = scope["path"][1:]
+    if name == "kept":
+        await send_receipt.defer_async(order=name)
+    else:
+        how, id = name.split("-")
+        if how == "async":
+            await shop.job_manager.cancel_job_by_id_async(int(id), abort=True)
+        else:
+            await sync_to_async(cancel)(how, int(id))
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"ordered"})
+"""
+
+
+@needs("django")
+def test_a_job_cancelled_on_djangos_connection_is_no_longer_work(tmp_path, port):  # noqa: F811
+    async def main():
+        async with Shop(tmp_path, port, "--queues", "default", app=DJANGO) as shop:
+            web = shop.daemon.processes[0]
+            queued, cancelled = [("web", phase, None, TRACE_ID) for phase in ("queued", "cancelled")]
+            for id, how in enumerate(["sync", "async", "block"], 1):
+                await shop.order("kept")
+                await shop.order("%s-%d" % (how, id))
+                await until(lambda: len(shop.jobs()) == 2 * id, "the record of a job cancelled by " + how)
+                assert shop.jobs() == [queued, cancelled] * id, how
+            await until(lambda: web.work() == [], "the web process to be idle")
+            await shop.order("kept")
+            await shop.order("undone-4")
+            await shop.order("blind-4")
+            assert shop.jobs()[6:] == [queued]
+            assert shop.sql(shop.url, "SELECT status::text FROM procrastinate_jobs WHERE id = 4") == [("cancelled",)]
 
     asyncio.run(main())
 

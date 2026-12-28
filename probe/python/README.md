@@ -136,7 +136,8 @@ functions; otherwise the database's clock decides, which is reported as
 `escaped`, as is a Procrastinate before 3.2. The worker's own queries, and
 its look for new jobs every few seconds, are neither work nor recorded. A job
 deferred in a savepoint that is rolled back, in a transaction that commits,
-is recorded as queued though it never runs. A worker that runs without the
+is recorded as queued though it never runs, and one cancelled so as cancelled
+though it does. A worker that runs without the
 probe hands the trace to the job as one more argument, `spul_traceparent`,
 which it does not know: give the probe to both sides.
 
