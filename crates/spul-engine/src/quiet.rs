@@ -2,9 +2,30 @@
 
 use std::time::Duration;
 
-/// Ends once this time has passed.
+use tokio::time::{sleep, Instant};
+
+/// How much of the time is watched at once.
+const STEP: Duration = Duration::from_millis(100);
+
+/// The most that is made up for, on a machine that never keeps up.
+const MOST: Duration = Duration::from_secs(20);
+
+/// Ends once this time has passed in which the machine ran. While it stands
+/// still, as a busy host's virtual machines do for seconds, the services do
+/// too, so that says nothing about them.
 pub(crate) async fn passes(time: Duration) {
-    tokio::time::sleep(time).await;
+    let began = Instant::now();
+    let mut left = time;
+    while !left.is_zero() {
+        let step = left.min(STEP);
+        let from = Instant::now();
+        sleep(step).await;
+        // Woken this late, it stood still.
+        let late = from.elapsed() > step + STEP;
+        if !late || began.elapsed() > time + MOST {
+            left -= step;
+        }
+    }
 }
 
 #[cfg(test)]
