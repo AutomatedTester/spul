@@ -445,9 +445,10 @@ impl Lane {
     /// Opens the lane's page, which Spul answers for itself.
     async fn show_page(&self, bidi: &BidiClient) -> ToolResult<()> {
         let (tell, told) = oneshot::channel();
-        let mut laps = self.laps.lock().expect("laps lock");
-        laps.waiting.insert(LANE_PAGE.to_owned(), tell);
-        drop(laps);
+        {
+            let mut laps = self.laps.lock().expect("laps lock");
+            laps.waiting.insert(LANE_PAGE.to_owned(), tell);
+        }
         let opened = bidi.command(
             "browsingContext.navigate",
             json!({"context": self.tab, "url": LANE_PAGE, "wait": "complete"}),
