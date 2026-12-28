@@ -32,6 +32,12 @@
 // sets off until the next page's probe takes over, or the daemon says that
 // no page is coming. A fetch stays pending until
 // its body is read. A wheel stays pending until the scroll it starts ends.
+// A body read as a stream is pending while the page waits for the next part
+// of it, but one can go on for ever: a page is not held by a stream once it
+// has been silent for STREAM_SILENCE_MS or has gone on for STREAM_MS, nor by
+// the events it listens for (`text/event-stream`, asked for with GET). What
+// takes in a stream without a call the page makes, such as `new Response` of
+// one, is not seen.
 //
 // Code the page loads on demand is pending until it has run or failed
 // (`trackCode`). The daemon says when it is asked for and when it has come
@@ -1436,7 +1442,7 @@ export function installIdle(
         return fetch.call(win, input, init).then(
           (r) => {
             joinChain();
-            trackBody(r, what, signal, tracker, clock);
+            trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout });
             end();
             return r;
           },
@@ -1998,20 +2004,43 @@ function scrollableBy(win: IdleWindow, event: unknown): ScrollBox[] {
 
 const BODY_READERS = ["json", "text", "arrayBuffer", "blob", "formData", "bytes"];
 
+/** How long a stream can send nothing before the page stops waiting for it. */
+export const STREAM_SILENCE_MS = 2000;
+
+/**
+ * How long a stream can go on before the page stops waiting for it. Settling
+ * itself gives up after ten seconds, unless told otherwise.
+ */
+export const STREAM_MS = 8000;
+
+/** An answer whose body is followed. */
+interface Answer {
+  /** The method and URL of its request. */
+  what: string;
+  signal: AbortSignal | null | undefined;
+  tracker: IdleTracker;
+  clock: ClockLink;
+  // Neither is tracked work.
+  setTimeout: (cb: () => void, ms: number) => number;
+  clearTimeout: (id: number) => void;
+}
+
+type Method = (...args: unknown[]) => unknown;
+
+/** Puts another method in the place of one of an object's own or inherited. */
+function replace(of: object, name: PropertyKey, by: (native: Method) => Method): void {
+  const native = (of as Record<PropertyKey, unknown>)[name];
+  if (typeof native !== "function") return;
+  const value = by((...args) => Reflect.apply(native, of, args));
+  Object.defineProperty(of, name, { value, configurable: true, writable: true });
+}
+
 /** Keeps a response pending while the app reads its body. */
-function trackBody(
-  response: unknown,
-  what: string,
-  signal: AbortSignal | null | undefined,
-  tracker: IdleTracker,
-  clock: ClockLink,
-): void {
+function trackBody(response: unknown, answer: Answer): void {
   if (typeof response !== "object" || response === null) return;
-  const r = response as Record<string, unknown>;
+  const { what, signal, tracker, clock } = answer;
   for (const name of BODY_READERS) {
-    const read = r[name];
-    if (typeof read !== "function") continue;
-    r[name] = (...args: unknown[]) => {
+    replace(response, name, (read) => (...args) => {
       const end = tracker.begin(`read ${what}`);
       const joinChain = clock.carry();
       const isRead = () => {
@@ -2019,15 +2048,115 @@ function trackBody(
         end();
       };
       try {
-        const reading = (read as (...a: unknown[]) => Promise<unknown>).apply(response, args);
+        const reading = read(...args) as Promise<unknown>;
         reading.then(isRead, isRead);
         return reading;
       } catch (e) {
         end();
         throw e;
       }
-    };
+    });
   }
+  replace(response, "clone", (clone) => () => {
+    const copy = clone();
+    trackBody(copy, answer);
+    return copy;
+  });
+  const r = response as { headers?: Headers; body?: unknown };
+  const events = /^text\/event-stream\b/i.test(r.headers?.get("content-type") ?? "");
+  if (!("body" in r) || (events && what.startsWith("GET "))) return;
+  // Asked for only when the page does, as that is what makes it a stream.
+  let stream: unknown;
+  Object.defineProperty(r, "body", {
+    get: () => {
+      if (stream === undefined) {
+        stream = Reflect.get(Object.getPrototypeOf(r), "body", r);
+        trackStream(stream, answer);
+      }
+      return stream;
+    },
+    configurable: true,
+  });
+}
+
+/**
+ * Keeps the page busy while it waits for the next part of a stream, in any
+ * way that it reads one itself.
+ */
+function trackStream(stream: unknown, answer: Answer): void {
+  if (typeof stream !== "object" || stream === null) return;
+  const { what, signal, tracker, clock, setTimeout, clearTimeout } = answer;
+  /** Ends the wait for each part, or for the whole of it. */
+  const waits = new Set<() => void>();
+  let endless = false;
+  let longest: number | undefined;
+  const isEndless = () => {
+    endless = true;
+    for (const end of waits) end();
+  };
+  const isOver = () => {
+    if (longest !== undefined) clearTimeout(longest);
+    longest = undefined;
+  };
+  /** Waits for a promise that `ask` makes, for at most `ms`. */
+  const waited = (ask: () => Promise<unknown>, ms: number): Promise<unknown> => {
+    const asked = ask();
+    if (endless) return asked;
+    longest ??= setTimeout(isEndless, STREAM_MS);
+    const joinChain = clock.carry();
+    const silent = setTimeout(isEndless, ms);
+    const work = tracker.begin(`read ${what}`);
+    const end = () => {
+      if (!waits.delete(end)) return;
+      clearTimeout(silent);
+      work();
+    };
+    waits.add(end);
+    const has = () => {
+      if (!signal?.aborted) joinChain();
+      end();
+    };
+    asked.then(
+      (part) => {
+        has();
+        if ((part as { done?: boolean } | undefined)?.done !== false) isOver();
+      },
+      () => {
+        has();
+        isOver();
+      },
+    );
+    return asked;
+  };
+  const each = (read: Method): Method => (...args) =>
+    waited(() => read(...args) as Promise<unknown>, STREAM_SILENCE_MS);
+  replace(stream, "getReader", (native) => (...args) => {
+    const reader = native(...args) as object;
+    replace(reader, "read", each);
+    return reader;
+  });
+  for (const name of ["values", Symbol.asyncIterator]) {
+    replace(stream, name, (native) => (...args) => {
+      const parts = native(...args) as object;
+      replace(parts, "next", each);
+      return parts;
+    });
+  }
+  // What comes of it is read in turn.
+  replace(stream, "pipeThrough", (native) => (...args) => {
+    const after = native(...args);
+    trackStream(after, answer);
+    return after;
+  });
+  replace(stream, "tee", (native) => () => {
+    const both = native() as unknown[];
+    for (const one of both) trackStream(one, answer);
+    return both;
+  });
+  // The parts are not seen, only the end.
+  replace(stream, "pipeTo", (native) => (...args) =>
+    waited(() => native(...args) as Promise<unknown>, STREAM_MS),
+  );
 }
 
 function describeRequest(input: unknown, init?: { method?: string }): string {
