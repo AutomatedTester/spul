@@ -136,12 +136,16 @@ env = [
 ]
 
 # The service probe conformance suite runs its aiohttp, FastAPI and Django
-# services in the Python probe's environment (probe/python/.venv), and the Ruby
-# probe's own tests.
+# services in the Python probe's environment (probe/python/.venv), and its Ruby
+# service with the gems of the Ruby probe's tests.
 [build.targets."npm:@spul/probe-conformance"]
-inputs = ["probe/ruby"]
+inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
 deps = ["py:spul-probe"]
 env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
+
+# The Ruby probe's own tests start a Postgres server.
+[build.targets."rb:ruby"]
+env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 
 # Its test measures the spul binary, with a browser too where there is one, and
 # runs the outcome badge's tests with it.
