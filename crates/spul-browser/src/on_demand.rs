@@ -343,7 +343,8 @@ pub(crate) enum Round {
 /// which no machine has. None gets as far as the network.
 const LANE: &str = "http://192.0.2.1/";
 
-/// How long Firefox may take over a [`Lane`]'s request.
+/// How long Firefox may take over a [`Lane`]'s request. After that the page's
+/// word counts, though it may have asked for something not told of yet.
 const LANE_CEILING: Duration = Duration::from_secs(5);
 
 /// The way that Firefox's requests take, one after the other.
