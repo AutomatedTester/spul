@@ -1,9 +1,10 @@
 # The shop of examples/shop in each web framework, one job for each and each
 # browser: `spul ci` builds the shop, runs its own tests and then the shared
 # end-to-end suite on it. A shop is any examples/shop-<stack>, so a new one is
-# tested with no change here (docs/frameworks.md needs its row). ci.yml calls this for every pull request, on
-# Linux in both browsers and on Windows in Chrome. Firefox on Windows takes
-# far longer to start, so it runs each night.
+# tested with no change here, but docs/frameworks.md needs a row for it. ci.yml
+# calls this for every pull request, on Linux in both browsers and on Windows
+# in Chrome. Firefox on Windows takes far longer to start, so it runs each
+# night.
 name: Shops
 
 on:
