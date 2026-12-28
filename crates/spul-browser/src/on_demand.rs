@@ -470,7 +470,9 @@ impl Lane {
                     let _ = told.await;
                 }
             };
+            let begun = std::time::Instant::now();
             let _ = tokio::time::timeout(LANE_CEILING, heard).await;
+            eprintln!("TRACE lane {:?}", begun.elapsed());
             let _ = reply.send(Ok(Value::Null));
         });
         awaited

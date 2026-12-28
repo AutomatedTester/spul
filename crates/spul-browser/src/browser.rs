@@ -1811,7 +1811,7 @@ impl Driving<'_> {
     /// Asks the browser something that it answers once it has told of the
     /// requests that the page made before.
     fn ask_browser(&self) -> Awaited {
-        match self.lane {
+        match self.lane.filter(|_| std::env::var_os("X_NOLANE").is_none()) {
             Some(lane) => lane.ask(self.bidi),
             None => self.bidi.send(
                 "storage.getCookies",
