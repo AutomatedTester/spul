@@ -170,6 +170,10 @@ What a shop needs from the machine, such as Ruby or pnpm, it reads from the
 shop's files (`.github/actions/setup-shop`). A Postgres is running for the
 shop's own tests, with `PGHOST`, `PGUSER` and `PGPASSWORD` saying how to reach
 it.
+The table in [docs/frameworks.md](docs/frameworks.md) has to say what these jobs
+tested, and the last job of a run fails when it does not. It prints the table
+to put there after a framework moves to a new minor version. A new shop needs
+an entry in `examples/shop/scripts/frameworks.ts` first.
 
 ### Speed budgets
 

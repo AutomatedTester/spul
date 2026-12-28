@@ -153,7 +153,11 @@ jobs:
           printf "[profile.spul]\ndefault-filter = '%s'\n" "$TESTS" > .config/nextest.toml
       - name: "Stage 1: spul builds and tests its part"
         # A failing test's line names its first divergence from its baseline.
-        run: ./target/release/spul ci --filter "$FILTER"
+        # Named, bash also fails when the first command of a pipe does.
+        shell: bash
+        run: |
+          mkdir -p target/spul
+          ./target/release/spul ci --filter "$FILTER" | tee target/spul/ci.txt
         env:
           FILTER: ${{ matrix.filter }}
           # The skills parts play each skill whole. The plays with a step cut
@@ -161,6 +165,12 @@ jobs:
           # the checkout's own tests play a sample both ways.
           SPUL_SKILL_REPLAYS: ${{ startsWith(matrix.part, 'skills') && '0' || '' }}
           NODE_OPTIONS: ${{ matrix.node }}
+      # This part tests the server samples, which have no browser.
+      - if: matrix.part == 'spul ci' && matrix.browser == 'chrome'
+        uses: ./.github/actions/frameworks-ran
+        with:
+          log: target/spul/ci.txt
+          browser: ${{ matrix.browser }}
       - name: Keep the run's timelines
         if: always()
         uses: actions/upload-artifact@v4
@@ -373,3 +383,16 @@ jobs:
     uses: ./.github/workflows/windows.yml
     with:
       browser: chrome
+
+  # Only a run in which they all passed can say what the table may claim.
+  frameworks:
+    name: The table of supported frameworks says what ran
+    needs: [spul, shops, windows]
+    if: ${{ !cancelled() && needs.spul.result == 'success' && needs.shops.result == 'success' && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/frameworks-table
+        with:
+          when: change
