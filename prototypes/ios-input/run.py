@@ -89,11 +89,20 @@ def main():
         simctl("bootstatus", device, "-b", timeout=900)
         simctl("install", device, OUT / "TapApp.app")
         env = os.environ | {"TEST_RUNNER_OUT": str(OUT), "TEST_RUNNER_BUNDLE": BUNDLE, "TEST_RUNNER_CLOCK": str(OUT / "clock.dylib")}
-        try:
-            run("xcodebuild", "test", "-project", HERE / "Host.xcodeproj", "-scheme", "Host",
-                "-destination", f"platform=iOS Simulator,id={device}", "-derivedDataPath", OUT / "derived", env=env, timeout=1500)
-        except (RuntimeError, subprocess.TimeoutExpired) as e:
-            print("the test agent:", repr(e)[:2000], flush=True)
+        common = ["-project", HERE / "Host.xcodeproj", "-scheme", "Host", "-destination", f"platform=iOS Simulator,id={device}",
+                  "-derivedDataPath", OUT / "derived"]
+        for step in ("build-for-testing", "test-without-building"):
+            log = OUT / f"{step}.log"
+            print("+ xcodebuild", step, flush=True)
+            with open(log, "w") as f:
+                try:
+                    code = subprocess.run(["xcodebuild", step, *map(str, common)], env=env, timeout=1200, stdout=f, stderr=subprocess.STDOUT).returncode
+                except subprocess.TimeoutExpired:
+                    code = "no end after 20 minutes"
+            if code:
+                said = [l for l in log.read_text(errors="replace").splitlines() if "rror" in l or "ailed" in l or "FAILED" in l or "imed out" in l]
+                print(f"{step}: {code}", *[l[:400] for l in said[-30:]], sep="\n", flush=True)
+                break
     finally:
         if not lent:
             simctl("delete", device)
