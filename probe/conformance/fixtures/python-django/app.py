@@ -6,7 +6,6 @@ database connection, which is ``psycopg``. It knows nothing of Spul beyond
 the optional ``spul_probe`` module.
 """
 
-import asyncio
 import contextlib
 import os
 import random
@@ -70,10 +69,6 @@ settings.configure(
     TIME_ZONE="UTC",
 )
 
-# What waits, waits in a loop of its own, as in a service that mixes threads
-# and asyncio.
-loop = asyncio.new_event_loop()
-threading.Thread(target=loop.run_forever, daemon=True).start()
 declared = {}
 
 
@@ -101,7 +96,7 @@ def status(request):
 
 def later(request):
     ms = request.GET.get("ms", "0")
-    asyncio.run_coroutine_threadsafe(asyncio.sleep(int(ms) / 1000), loop).result()
+    time.sleep(int(ms) / 1000)
     return text(f"later {ms}")
 
 
@@ -125,8 +120,7 @@ def connect(request):
     return text(body, status=status)
 
 
-async def run_job(j, ms, fail):
-    await asyncio.sleep(ms / 1000)
+def run_job(j, fail):
     with contextlib.suppress(RuntimeError), j.run():
         if fail:
             raise RuntimeError("boom")
@@ -135,7 +129,7 @@ async def run_job(j, ms, fail):
 def queue_job(request):
     j = job("jobs", "send-receipt", request.GET["id"])
     j.queued()
-    asyncio.run_coroutine_threadsafe(run_job(j, int(request.GET.get("ms", "0")), request.GET.get("fail")), loop)
+    threading.Timer(int(request.GET.get("ms", "0")) / 1000, run_job, [j, request.GET.get("fail")]).start()
     return text("queued", status=202)
 
 

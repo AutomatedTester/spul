@@ -1219,6 +1219,116 @@ fn a_vite_that_is_not_installed_is_a_tool_error() {
     assert!(e.contains("installed"), "{e}");
 }
 
+/// Moves what is installed for the project in `dir` away, and returns an npm
+/// that installs by putting it back, or fails where there is a `broken`.
+fn uninstalled(dir: &Path) -> tempfile::TempDir {
+    let bin = tempfile::tempdir().unwrap();
+    fs::rename(dir.join("node_modules"), dir.join("kept")).unwrap();
+    write(dir, "package-lock.json", "{}");
+    write(
+        bin.path(),
+        "npm.mjs",
+        "import { appendFileSync, existsSync, renameSync } from \"node:fs\";\n\
+         import { join } from \"node:path\";\n\
+         const asked = process.argv.slice(2).join(\" \");\n\
+         appendFileSync(join(import.meta.dirname, \"asked\"), `${asked}\\n`);\n\
+         if (existsSync(\"broken\")) throw new Error(\"no such version\");\n\
+         renameSync(\"kept\", \"node_modules\");\n",
+    );
+    if cfg!(windows) {
+        write(bin.path(), "npm.cmd", "@node \"%~dp0npm.mjs\" %*\r\n");
+    } else {
+        let run = "#!/bin/sh\nexec node \"$(dirname \"$0\")/npm.mjs\" \"$@\"\n";
+        write(bin.path(), "npm", run);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let runs = fs::Permissions::from_mode(0o755);
+            fs::set_permissions(bin.path().join("npm"), runs).unwrap();
+        }
+    }
+    bin
+}
+
+#[test]
+fn a_components_package_is_installed_before_its_page_is_built() {
+    let t = card("react", "ProductCard.tsx", None);
+    let bin = uninstalled(&t.path().join("shop"));
+    let components = Components::new(t.path()).with_managers_in(bin.path());
+    for _ in 0..2 {
+        let built = components.build(&[CARD.to_string()]).unwrap();
+        assert_eq!(built[0].outcome, ItemOutcome::Pass, "{built:?}");
+    }
+    // Once: after that, what is installed is the person's to change.
+    let asked = fs::read_to_string(bin.path().join("asked")).unwrap();
+    assert_eq!(asked, "ci\n");
+}
+
+#[test]
+fn testing_a_component_installs_its_package_too() {
+    let t = card("react", "ProductCard.tsx", None);
+    let toml = fs::read_to_string(t.path().join("spul.toml")).unwrap();
+    write(
+        t.path(),
+        "spul.toml",
+        &(toml + "tests = [\"card.test.js\"]\n"),
+    );
+    let test = "require(\"node:test\").test(\"runs\", () => {});\n";
+    write(t.path(), "card.test.js", test);
+    let bin = uninstalled(&t.path().join("shop"));
+    let components = Components::new(t.path()).with_managers_in(bin.path());
+    let tested = components.test(&[CARD.to_string()]).unwrap();
+    assert_eq!(tested[0].outcome, ItemOutcome::Pass, "{tested:?}");
+}
+
+#[test]
+fn a_component_in_the_root_of_a_workspace_has_the_workspace_installed() {
+    let t = card("react", "ProductCard.tsx", None);
+    let shop = t.path().join("shop");
+    let package = fs::read_to_string(shop.join("package.json")).unwrap();
+    let workspace = package.replacen('{', r#"{"workspaces": ["ui"], "#, 1);
+    write(&shop, "package.json", &workspace);
+    write(&shop, "ui/package.json", r#"{"name": "ui"}"#);
+    let bin = uninstalled(&shop);
+    let components = Components::new(t.path()).with_managers_in(bin.path());
+    let built = components.build(&[CARD.to_string()]).unwrap();
+    assert_eq!(built[0].outcome, ItemOutcome::Pass, "{built:?}");
+}
+
+#[test]
+fn with_esbuild_the_repositorys_packages_are_installed() {
+    let t = bundled_repo();
+    let r = t.path();
+    let package = r#"{"name": "all", "devDependencies": {"esbuild": "*", "shout": "1"}}"#;
+    write(r, "package.json", package);
+    // The component is in a package of its own, which needs nothing.
+    write(r, "web/package.json", r#"{"name": "web"}"#);
+    write(r, "web/package-lock.json", "{}");
+    let bin = uninstalled(r);
+    let components = Components::new(r).with_managers_in(bin.path());
+    let built = components.build(&["component:badge".to_string()]).unwrap();
+    assert_eq!(built[0].outcome, ItemOutcome::Pass, "{built:?}");
+}
+
+#[test]
+fn an_install_that_fails_is_a_tool_error_of_that_component_alone() {
+    let t = card("react", "ProductCard.tsx", None);
+    let toml = fs::read_to_string(t.path().join("spul.toml")).unwrap();
+    let badge = "\n[components.badge]\nmodule = \"badge.js\"\nharness = \"mount.js\"\n";
+    write(t.path(), "spul.toml", &(toml + badge));
+    write(t.path(), "badge.js", "export default 1;\n");
+    write(t.path(), "mount.js", "export const mount = () => {};\n");
+    let bin = uninstalled(&t.path().join("shop"));
+    write(t.path(), "shop/broken", "");
+    let components = Components::new(t.path()).with_managers_in(bin.path());
+    let both = [CARD.to_string(), "component:badge".to_string()];
+    let built = components.build(&both).unwrap();
+    assert_eq!(built[0].outcome, ItemOutcome::ToolError, "{built:?}");
+    let why = built[0].reason.as_deref().unwrap();
+    assert!(why.contains("no such version"), "{why}");
+    assert_eq!(built[1].outcome, ItemOutcome::Pass, "{built:?}");
+}
+
 #[test]
 fn with_esbuild_a_page_uses_spuls_harness_and_a_wrapper() {
     let t = card("react", "ProductCard.tsx", Some("Providers.tsx"));
