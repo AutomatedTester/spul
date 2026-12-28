@@ -18,5 +18,5 @@ jobs:
         with: { browser: firefox }
       - run: |
           cargo test -p spul-act --test on_demand --no-run
-          B=$(ls -t target/debug/deps/on_demand-*.exe | head -1)
+          B=$(find target/debug -name "on_demand-*.exe" | head -1); test -n "$B"
           seq 240 | xargs -P 6 -I{} sh -c "$B an_import_that_brings_no_module --nocapture 2>&1 | grep -E 'LATE|FINE|panicked|left|right' | cut -c1-900" || true
