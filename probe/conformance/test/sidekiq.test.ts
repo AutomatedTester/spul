@@ -5,7 +5,7 @@
 import { after, before, test as nodeTest, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
+import { FakeDaemon, type Connection, type Message, type RecordMessage, type WorkMessage } from "../src/daemon.ts";
 import { ruby, type ProbeUnderTest } from "../src/probes.ts";
 import { findRedis, startRedis, type Redis } from "../src/redis.ts";
 import { Service, unlessFailed } from "../src/service.ts";
@@ -126,6 +126,26 @@ test("a job is queued in its request's trace, and runs in it", async (t) => {
   await idle(conn);
   assert.equal(conn.lastWork()!.next_due_ms, null, "Sidekiq's own timers are not reported");
   assert.deepEqual(conn.records().filter((r) => r.body.kind !== "job"), [], "nor is what it asks for itself");
+});
+
+test("a job is work before Redis has it, so that no worker can be ahead of the record", async (t) => {
+  const { web, post } = await shop(t);
+  const [, job] = await post("/reminders/all", { emails: ["ada@example.com", "bo@example.com"] });
+  const at = (wanted: (m: Message) => boolean) => web.messages.findIndex(wanted);
+  const work = at((m) => m.type === "work" && (m as WorkMessage).items.some((it) => it.queued === true && it.id === `mail ${job}`));
+  const queued = at((m) => m.type === "record" && (m as RecordMessage).body.phase === "queued");
+  // The first record there is, which is the other job's.
+  assert.ok(work >= 0 && work < queued, `${work} ${queued}`);
+  // Once each, from then on.
+  assert.deepEqual(web.lastWork()!.items.filter((it) => it.id === `mail ${job}`).length, 1);
+});
+
+test("a job that Redis does not take is no longer work", async (t) => {
+  const { web, post } = await shop(t);
+  await assert.rejects(post("/unreachable"));
+  assert.ok(web.messages.some((m) => m.type === "work" && (m as WorkMessage).items.some((it) => it.queued === true)), "until then it was");
+  await idle(web);
+  assert.deepEqual(steps(web), []);
 });
 
 test("a job that another one queues runs in the same trace", async (t) => {

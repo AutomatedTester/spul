@@ -28,6 +28,10 @@ ROUTES = {
   "/films" => ->(films:) { FilmsJob.perform_async(films) },
   "/held" => ->(hours: 0) { HeldJob.perform_in(hours * 3600) },
   "/parcels" => ->(hours:) { ParcelJob.perform_in(hours * 3600) },
+  "/unreachable" => lambda {
+    nowhere = Sidekiq::RedisConnection.create(url: "redis://127.0.0.1:1", size: 1)
+    Sidekiq::Client.new(pool: nowhere).push("class" => ReceiptJob, "args" => ["ada@example.com"])
+  },
   "/inventories" => -> { InventoryJob.perform_async },
   "/cards" => ->(email:) { CardJob.perform_later(email).job_id },
   "/letters" => ->(email:, hours: nil) { (hours ? LetterJob.set(wait: hours * 3600) : LetterJob).perform_later(email).then { |job| [job.job_id, job.provider_job_id] } },
