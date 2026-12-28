@@ -20,6 +20,7 @@ import { hearWorkers, installOutside, outsideOf, tellMain, type Blocked, type Ou
 import { instrumentPg, type QueryBody, type QueryProbe } from "./pg.ts";
 import { followQueueKeys, followSandbox, instrumentBullmq, type BullModules } from "./bullmq.ts";
 import { instrumentIoredis, type RedisModules } from "./ioredis.ts";
+import { instrumentNodeRedis, type NodeRedisModules } from "./node-redis.ts";
 import { findPgBoss } from "./pgboss-bundled.ts";
 import { instrumentPgBoss, type Asking, type PgBossModules } from "./pgboss.ts";
 import { connect as wsConnect, type Socket } from "./ws.ts";
@@ -295,7 +296,18 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     followQueueKeys(bullmq, queues);
   });
   const quietKey = (key: string) => queues.size > 0 && [...queues].some((start) => key.startsWith(start));
-  onModule("ioredis", (ioredis: RedisModules) => instrumentIoredis(ioredis, { ...httpProbe, clock, own, quiet: quietKey }));
+  const redisProbe = { ...httpProbe, clock, own, quiet: quietKey };
+  onModule("ioredis", (ioredis: RedisModules) => instrumentIoredis(ioredis, redisProbe));
+  onModule("@redis/client", (_: object, load) => {
+    const file = <T>(name: string) => load<T>(`./lib/client/${name}.js`);
+    const { default: Client } = file<{ default: NodeRedisModules["Client"] }>("index");
+    const { default: Queue } = file<{ default: NodeRedisModules["Queue"] }>("commands-queue");
+    const { BasicCommandParser: Parser } = file<{ BasicCommandParser: NodeRedisModules["Parser"] }>("parser");
+    const { RedisClientPool: Pool } = file<{ RedisClientPool?: { prototype: object } }>("pool");
+    const { default: Cluster } = load<{ default: { prototype: object } }>("./lib/cluster/index.js");
+    const { ErrorReply } = load<{ ErrorReply: NodeRedisModules["ErrorReply"] }>("./lib/errors.js");
+    instrumentNodeRedis({ Client, Queue, Parser, Cluster, ErrorReply, ...(Pool && { Pool }) }, redisProbe);
+  });
   followSandbox(httpProbe.trace);
 
   // Commands, one at a time, in the order they came.
