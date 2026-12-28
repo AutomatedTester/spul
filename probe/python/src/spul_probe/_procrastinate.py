@@ -14,6 +14,8 @@ deferred when the clock passes its time.
 """
 
 import asyncio
+import concurrent.futures
+import contextlib
 import contextvars
 import copy
 import functools
@@ -36,6 +38,43 @@ _look = contextvars.ContextVar("spul_procrastinate_look", default=None)
 
 #: Whether ``JobManager.retry_job`` is what tries a job again.
 _retrying = contextvars.ContextVar("spul_procrastinate_retrying", default=False)
+
+
+#: The calls under way in this process that queue jobs: each is done once it
+#: has reported them.
+_queuing = set()
+
+#: How long a job waits, in real seconds, for the calls that may have queued
+#: it: one of them may be waiting for another transaction.
+_QUEUING_S = 5.0
+
+
+@contextlib.contextmanager
+def _reports():
+    """Around a call that queues jobs and reports them."""
+    done = concurrent.futures.Future()
+    done.set_running_or_notify_cancel()  # Not for a job that waits to cancel.
+    _queuing.add(done)
+    try:
+        yield
+    finally:
+        _queuing.discard(done)
+        done.set_result(None)
+
+
+async def _until_reported(job):
+    """The worker can be given a job that this process queued before the call
+    that queued it is back. Its start is not to be recorded before it is said
+    to be queued, as it would then seem to be queued once more, for ever."""
+    key = (job.queue, str(job.id))
+    waiting = [asyncio.wrap_future(done) for done in tuple(_queuing)]
+    deadline = _clock._real_monotonic() + _QUEUING_S
+    while waiting and key not in _jobs._queued:
+        left = deadline - _clock._real_monotonic()
+        if left <= 0:
+            break
+        # The worker's own time is real, and so is this.
+        _, waiting = await asyncio.wait(waiting, timeout=left, return_when=asyncio.FIRST_COMPLETED)
 
 
 def instrument(probe):
@@ -104,14 +143,16 @@ def _instrument_manager(probe, Manager):
 
     @functools.wraps(batch_defer_jobs)
     def batch_defer_jobs_(self, *args, **kwargs):
-        queued = batch_defer_jobs(self, *args, **kwargs)
-        _db.once_committed(functools.partial(report, queued), connection(*args, **kwargs), _django(self))
+        with _reports():
+            queued = batch_defer_jobs(self, *args, **kwargs)
+            _db.once_committed(functools.partial(report, queued), connection(*args, **kwargs), _django(self))
         return queued
 
     @functools.wraps(batch_defer_jobs_async)
     async def batch_defer_jobs_async_(self, *args, **kwargs):
-        queued = await batch_defer_jobs_async(self, *args, **kwargs)
-        await once_committed_async(self, functools.partial(report, queued), connection(*args, **kwargs))
+        with _reports():
+            queued = await batch_defer_jobs_async(self, *args, **kwargs)
+            await once_committed_async(self, functools.partial(report, queued), connection(*args, **kwargs))
         return queued
 
     def _defer_jobs_query_kwargs(self, jobs):
@@ -122,14 +163,15 @@ def _instrument_manager(probe, Manager):
 
     @functools.wraps(defer_periodic_job)
     async def defer_periodic_job_(self, job, *args, **kwargs):
-        id = await defer_periodic_job(self, job, *args, **kwargs)
-        if id is not None:  # Not another worker's already.
-            report([job.evolve(id=id)])
-            look = _look.get()
-            if look is not None and probe.clock is not None:
-                # The database tells the worker only once it listens, and a
-                # worker may be told not to: it would look seconds from now.
-                look()
+        with _reports():
+            id = await defer_periodic_job(self, job, *args, **kwargs)
+            if id is not None:  # Not another worker's already.
+                report([job.evolve(id=id)])
+        look = _look.get()
+        if id is not None and look is not None and probe.clock is not None:
+            # The database tells the worker only once it listens, and a
+            # worker may be told not to: it would look seconds from now.
+            look()
         return id
 
     @functools.wraps(fetch_job)
@@ -142,16 +184,17 @@ def _instrument_manager(probe, Manager):
     @functools.wraps(retry_job)
     async def retry_job_(self, job, retry_at=None, *args, **kwargs):
         run = _run.get()
-        with _db.its_own(run is not None):
-            token = _retrying.set(True)
-            try:
-                await retry_job(self, job, retry_at, *args, **kwargs)
-            finally:
-                _retrying.reset(token)
-        if run is not None and run.job.id == job.id:
-            # This try is over, before the next one is queued.
-            run.end()
-        await again_async(self, job.id, retry_at)
+        with _reports():
+            with _db.its_own(run is not None):
+                token = _retrying.set(True)
+                try:
+                    await retry_job(self, job, retry_at, *args, **kwargs)
+                finally:
+                    _retrying.reset(token)
+            if run is not None and run.job.id == job.id:
+                # This try is over, before the next one is queued.
+                run.end()
+            await again_async(self, job.id, retry_at)
 
     def again(jobs, retry_at):
         """A job tried again is queued, unless it was to be aborted or another
@@ -167,16 +210,18 @@ def _instrument_manager(probe, Manager):
 
     @functools.wraps(retry_job_by_id)
     def retry_job_by_id_(self, job_id, retry_at, *args, **kwargs):
-        retry_job_by_id(self, job_id, retry_at, *args, **kwargs)
-        with _db.its_own():
-            jobs = list(self.list_jobs(id=job_id))
-        _db.once_committed(functools.partial(again, jobs, retry_at), django=_django(self))
+        with _reports():
+            retry_job_by_id(self, job_id, retry_at, *args, **kwargs)
+            with _db.its_own():
+                jobs = list(self.list_jobs(id=job_id))
+            _db.once_committed(functools.partial(again, jobs, retry_at), django=_django(self))
 
     @functools.wraps(retry_job_by_id_async)
     async def retry_job_by_id_async_(self, job_id, retry_at, *args, **kwargs):
-        await retry_job_by_id_async(self, job_id, retry_at, *args, **kwargs)
-        if not _retrying.get():
-            await again_async(self, job_id, retry_at)
+        with _reports():
+            await retry_job_by_id_async(self, job_id, retry_at, *args, **kwargs)
+            if not _retrying.get():
+                await again_async(self, job_id, retry_at)
 
     Manager.batch_defer_jobs = batch_defer_jobs_
     Manager.batch_defer_jobs_async = batch_defer_jobs_async_
@@ -384,6 +429,7 @@ def _instrument_worker(probe, Worker):
 
     async def _process_job(self, context):
         job = context.job
+        await _until_reported(job)
         # In a task of its own, so nothing here is to be put back.
         _http.trace.set(getattr(job, "_spul_trace", None))
         _clock.own_time.set(False)
