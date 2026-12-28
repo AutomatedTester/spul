@@ -46,11 +46,20 @@ probes"; `probe/conformance` checks it.
   timeouts, the next periodic job) run on the virtual clock but are not work and
   not counted as pending, so the service is never waiting on them. What
   uvicorn, gunicorn and waitress time for themselves (whether a worker is
-  alive, when to look for a signal to stop) keeps real time, and so do psycopg's
-  waits for its server and its pools. `time.sleep`,
-  `threading.Timer` and zuvloop keep real time and are reported as `escaped`. The standard
-  library's timed waits (`queue`, `subprocess`, `selectors`,
-  `socketserver`, `concurrent.futures`) keep real time, so they still end;
+  alive, when to look for a signal to stop) keeps real time. So do
+  psycopg's waits for its server and its pools, and zuvloop, reported as
+  `escaped`. A thread that sleeps (`time.sleep`) or waits to run a
+  `threading.Timer` waits for the clock as well. The clock wakes them and the
+  loops' timers one at a time, in due order, and lets each go as far as it
+  can: a thread until it sleeps again, ends, or has waited 10 ms for
+  something else, such as a query, and so for the threads it hands work to. An
+  event loop whose thread sleeps runs its timers once it wakes. A service that
+  sleeps while it starts, or at its exit joins a thread that sleeps, waits for
+  the clock there too. The sleeps of the standard library, of the servers
+  and of the libraries above keep real time, and so do those of a
+  service patched by gevent or eventlet, which are theirs. The standard
+  library's timed waits (`queue`, `threading.Event`, `subprocess`,
+  `selectors`, `socketserver`, `concurrent.futures`) keep real time, so they still end;
   an application's own loop that waits for `time.monotonic()` to pass a
   deadline does not, as nothing moves the clock but the daemon. If the
   daemon goes away, the clock is handed to real time.

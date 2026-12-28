@@ -1363,6 +1363,55 @@ async fn a_bullmq_job_runs_before_its_request_settles_or_when_the_clock_gets_the
 }
 
 #[tokio::test]
+async fn a_shops_own_commands_to_redis_are_recorded_and_wait_by_the_clock() {
+    let dir = shop_on_bullmq();
+    let config = dir.path().join("spul.toml");
+    let toml = std::fs::read_to_string(&config).unwrap();
+    let toml = toml.replace("fixtures/bullmq", "fixtures/redis");
+    let toml: Vec<&str> = toml.lines().filter(|l| !l.contains("workers")).collect();
+    std::fs::write(&config, toml.join("\n")).unwrap();
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => return cannot_run_redis(&e),
+        };
+        api.post("/carts", json!({"cart": 1, "items": {"cup": 2}}))
+            .await;
+        api.post("/checkout", json!({"cart": 1})).await;
+        api.post("/parcels/wait", json!({"seconds": 90})).await;
+        let params = json!({"ms": 90_000});
+        api.call(Method::ClockAdvance, params).await.unwrap();
+        let events = api.events(Stream::Service);
+        let asked = events.iter().filter(|e| e.body["kind"] == "query");
+        let asked: Vec<_> = asked
+            .map(|e| {
+                let [database, statement] = ["database", "statement"].map(|it| &e.body[it]);
+                format!("{database} {statement} {}", e.body["rows"]).replace('"', "")
+            })
+            .collect();
+        let wanted = [
+            "jobs HSET cart:1 1",
+            "jobs HGETALL cart:1 2",
+            "jobs WATCH cart:1 1",
+            "jobs RPUSH orders 1",
+            "jobs DEL cart:1 1",
+            "jobs BLPOP parcels 0",
+        ];
+        assert_eq!(asked, wanted);
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+        let run = api.store.run_info(&api.run).unwrap();
+        runs.push((run, api.store.events(&api.run, &Query::default()).unwrap()));
+    }
+    let side = |i: usize| spul_diverge::Side {
+        run: &runs[i].0,
+        events: &runs[i].1,
+    };
+    let result = spul_diverge::compare(side(0), side(1));
+    assert!(result.first.is_none(), "{result:?}");
+}
+
+#[tokio::test]
 async fn a_service_has_databases_on_postgres_and_redis_at_once() {
     let bin = std::env::var_os("SPUL_POSTGRES_BIN").unwrap_or_default();
     let psql = Path::new(&bin).join("psql");
