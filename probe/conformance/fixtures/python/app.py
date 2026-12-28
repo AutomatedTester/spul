@@ -34,6 +34,9 @@ except ImportError:
         def queued(self):
             pass
 
+        def cancelled(self):
+            pass
+
         def run(self):
             return contextlib.nullcontext()
 
@@ -51,8 +54,10 @@ def call(target, via):
         return res.read()
 
 
-async def run_job(j, ms, fail):
+async def run_job(j, ms, fail, cancel):
     await asyncio.sleep(ms / 1000)
+    if cancel:
+        return j.cancelled()
     try:
         with j.run():
             if fail:
@@ -100,7 +105,7 @@ class Handler(BaseHTTPRequestHandler):
             j = job("jobs", "send-receipt", q["id"])
             j.queued()
             self.answer(202, "queued")
-            asyncio.run_coroutine_threadsafe(run_job(j, int(q.get("ms", "0")), q.get("fail")), loop)
+            asyncio.run_coroutine_threadsafe(run_job(j, int(q.get("ms", "0")), q.get("fail"), q.get("cancel")), loop)
             return
         if path == "/declare":
             declared[q["id"]] = declare(q["id"])

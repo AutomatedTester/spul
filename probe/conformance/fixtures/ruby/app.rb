@@ -28,12 +28,14 @@ def call(target, via)
   end
 end
 
-def queue_job(id, seconds, fail)
+def queue_job(id, seconds, fail, cancel)
   job = defined?(SpulProbe) ? SpulProbe.job("jobs", "send-receipt", id) : nil
   work = -> { raise "boom" if fail }
   job&.queued
   Thread.new do
     sleep seconds
+    next job&.cancelled if cancel
+
     job ? job.run(&work) : work.call
   rescue RuntimeError
     nil
@@ -86,7 +88,7 @@ app = lambda do |env|
       DECLARED.delete(params["id"])&.call
       "ended"
     when "/job"
-      queue_job(params["id"], params["ms"].to_i / 1000.0, params["fail"])
+      queue_job(params["id"], params["ms"].to_i / 1000.0, params["fail"], params["cancel"])
       next [202, {}, ["queued"]]
     when "/query" then query
     when "/sleep"

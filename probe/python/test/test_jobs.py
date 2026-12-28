@@ -86,8 +86,36 @@ def test_without_spul_job_does_nothing():
 
     j = spul_probe.job("jobs", "send-receipt", "7")
     j.queued()
+    j.cancelled()
     with j.run():
         pass
+
+
+def test_a_job_that_is_cancelled_is_work_no_more_and_is_recorded_in_its_trace(probe):
+    token = _http.trace.set(TRACE)
+    _jobs.Job(probe, "jobs", "send-receipt", "7").queued()
+    _http.trace.reset(token)
+    _jobs.Job(probe, "jobs", "send-receipt", "7").cancelled()
+    assert probe.work.items() == []
+    assert probe.records == [
+        (dict(JOB, phase="queued"), TRACE.trace_id),
+        (dict(JOB, phase="cancelled"), TRACE.trace_id),
+    ]
+
+
+def test_a_job_queued_in_another_process_can_be_cancelled(probe):
+    token = _http.trace.set(TRACE)
+    _jobs.Job(probe, "jobs", "send-receipt", "7").cancelled()
+    _http.trace.reset(token)
+    assert probe.records == [(dict(JOB, phase="cancelled"), TRACE.trace_id)]
+
+
+def test_a_job_queued_again_after_it_was_cancelled_is_work_again(probe):
+    for _ in range(2):
+        _jobs.Job(probe, "jobs", "send-receipt", "7").queued()
+        assert len(probe.work.items()) == 1
+        _jobs.Job(probe, "jobs", "send-receipt", "7").cancelled()
+    assert probe.work.items() == []
 
 
 def test_a_job_queued_again_while_it_runs_here_is_recorded_but_is_not_work(probe):
