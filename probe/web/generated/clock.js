@@ -107,6 +107,8 @@ var __spulClock = (() => {
     #kicked = false;
     /** Bumped by each timer run, so a stale nesting reset does nothing. */
     #runs = 0;
+    /** The periods of the intervals that were cleared in this task after they had run. */
+    #stopped = [];
     /** The frame whose callbacks are running, so they can cancel each other. */
     #runningFrame;
     constructor(nowMs, hooks, soonMs = 0) {
@@ -129,9 +131,12 @@ var __spulClock = (() => {
       const delay = clampDelay(ms, nesting);
       const id = this.#nextId++;
       const chain = { start: this.#chain?.start ?? this.#now };
-      const short = !period && delay <= this.#soonMs;
+      const again = period ? this.#stopped.indexOf(delay) : -1;
+      if (again >= 0) this.#stopped.splice(again, 1);
+      const short = delay <= this.#soonMs && again < 0;
       const timer = { id, due: this.#now + delay, seq: this.#seq++, nesting, chain, short, idle, run };
       if (period) timer.period = delay;
+      if (again >= 0) timer.ran = true;
       this.#timers.set(id, timer);
       if (timer.due <= this.#now) this.#kick();
       else if (isSoon(timer)) this.#hooks.changed();
@@ -142,6 +147,10 @@ var __spulClock = (() => {
       const timer = this.#timers.get(Number(id));
       if (!timer || timer.idle !== idle) return;
       this.#timers.delete(timer.id);
+      if (timer.ran && timer.period !== void 0) {
+        this.#stopped.push(timer.period);
+        if (this.#stopped.length === 1) this.#hooks.task(() => this.#stopped = []);
+      }
       if (timer.due <= this.#now || isSoon(timer)) this.#hooks.changed();
     }
     /** Asks for the next animation frame. Returns the request's id. */
@@ -268,6 +277,10 @@ var __spulClock = (() => {
         timer.seq = this.#seq++;
       }
       const chained = timer.short || timer.period !== void 0;
+      if (timer.period !== void 0) {
+        timer.short = false;
+        timer.ran = true;
+      }
       this.#call(timer.nesting, chained ? timer.chain : void 0, timer.run);
     }
     /**
