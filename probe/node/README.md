@@ -133,25 +133,30 @@ a worker thread (`useWorkerThreads`), and flows over a client other than
 `ioredis`.
 
 The commands a service sends to Redis with
-[ioredis](https://github.com/redis/ioredis) (tested with 5.11 and 6.2) are
-recorded as queries: `HSET cart:1`, with the keys and never a value.
+[ioredis](https://github.com/redis/ioredis) (tested with 5.11 and 6.2) or
+[node-redis](https://github.com/redis/node-redis) (`redis`, with 5.12 and 6.4)
+are recorded as queries: `HSET cart:1`, with the keys and never a value.
 
 - Each command of a pipeline is one, and of a transaction once it has happened.
-  A script made with `defineCommand` goes by its name: `EVALSHA admit
-  visits:ada`. What Redis answers with an error is not recorded.
+  A script made with `defineCommand`, or given as one of `scripts`, goes by its
+  name: `EVALSHA admit visits:ada`. What Redis answers with an error is not
+  recorded.
 - A read that waits (`BLPOP`, `XREAD` with `BLOCK` and the like) is not work,
   and its timeout is on the session's clock, as are those that `ioredis` itself
-  puts on such a read (`commandTimeout`, `blockingTimeout`). So nothing tells Spul that
-  another process is about to take what was pushed to a list or published: if
-  those are your jobs, report them with `job`.
+  puts on such a read (`commandTimeout`, `blockingTimeout`). So nothing tells
+  Spul that another process is about to take what was pushed to a list or
+  published: if those are your jobs, report them with `job`.
 - To end a read, the probe opens a connection for a moment, with the client's
-  own options, and asks `CLIENT LIST` and `CLIENT UNBLOCK`: a user of Redis
-  that may not ask that waits on, with a warning.
+  own options, and asks `CLIENT LIST` or `ID`, and `CLIENT UNBLOCK`: a user of
+  Redis that may not ask that waits on, with a warning.
 - What BullMQ asks, also on a connection that it shares with the service, is
   left out, as is what the client asks to set up its connection.
+- A command given to node-redis's `sendCommand` as it is has its keys recorded
+  if it is a common one, or a script. node-redis's subscriptions are not
+  recorded.
 
-Not yet: `pg` cursors and streams, other clients for Redis than `ioredis`,
-`ioredis` bundled into the application's own files, and `http2` servers.
+Not yet: `pg` cursors and streams, older clients for Redis (`redis` before 5),
+either client bundled into the application's own files, and `http2` servers.
 
 ```sh
 npm run build -w probe/node     # dist/probe.js, what Spul loads

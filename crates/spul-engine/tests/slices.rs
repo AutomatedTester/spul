@@ -1367,7 +1367,9 @@ async fn a_shops_own_commands_to_redis_are_recorded_and_wait_by_the_clock() {
     let dir = shop_on_bullmq();
     let config = dir.path().join("spul.toml");
     let toml = std::fs::read_to_string(&config).unwrap();
-    let toml = toml.replace("fixtures/bullmq", "fixtures/redis");
+    let toml = toml
+        .replace("fixtures/bullmq", "fixtures/redis")
+        .replace("web.mjs", "ioredis.mjs");
     let toml: Vec<&str> = toml.lines().filter(|l| !l.contains("workers")).collect();
     std::fs::write(&config, toml.join("\n")).unwrap();
     let mut runs = Vec::new();
