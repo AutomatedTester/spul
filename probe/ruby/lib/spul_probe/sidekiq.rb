@@ -84,9 +84,17 @@ module SpulProbe
         payloads.each { |payload| payload[TRACE] = now.header if now && !wrapped?(payload) }
         # Read first, as Sidekiq may take the time out of what it is given.
         times = payloads.map { |payload| payload["at"] }
-        jobs.queuing(payloads.map { |payload| payload["jid"] }) do
+        telling(jobs, payloads, times) do
           yield.tap { payloads.zip(times) { |payload, at| queued(payload, at) } }
         end
+      end
+
+      # Around a call that gives Redis jobs, to run at these times or at once,
+      # and tells of them.
+      def telling(jobs, payloads, times = [])
+        soon = payloads.zip(times).reject { |_, at| at && due(at) - jobs.now >= 1 }
+        soon = soon.map { |payload, _| [job(payload), trace(payload) || Trace.current] }
+        jobs.queuing(payloads.map { |payload| payload["jid"] }, soon) { yield }
       end
 
       # Notes that jobs were taken off, given as Sidekiq keeps them. One that
@@ -238,7 +246,9 @@ module SpulProbe
     # Jobs that had not ended when their worker had to stop, put back to start anew.
     module Requeue
       def bulk_requeue(works, ...)
-        super.tap { works.each { |work| (payload = Sidekiq.read(work.job)) && Sidekiq.queued(payload) } if Sidekiq.probe }
+        jobs = Sidekiq.probe&.jobs or return super
+        payloads = works.filter_map { |work| Sidekiq.read(work.job) }
+        Sidekiq.telling(jobs, payloads) { super.tap { payloads.each { |payload| Sidekiq.queued(payload) } } }
       end
     end
 

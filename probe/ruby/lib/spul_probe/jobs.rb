@@ -18,10 +18,14 @@ module SpulProbe
     # keeps that to itself (Active Job's retry_on does).
     Run = Struct.new(:job, :error)
 
+    # A job waiting. `end_work` ends its work, and `told` is whether it was
+    # said to be queued.
+    Waiting = Struct.new(:end_work, :trace, :told)
+
     def initialize(probe)
       @probe = probe
       @lock = Mutex.new
-      # [queue, id] => [what ends its work, its trace], until it starts here.
+      # [queue, id] => a Waiting, until it starts here.
       # One that starts in another process stays: the daemon, which hears of
       # both, stops counting it.
       @waiting = {}
@@ -31,19 +35,27 @@ module SpulProbe
       @told = ConditionVariable.new
     end
 
-    # Around a call that gives a queue the jobs with these ids and then tells
-    # of it, for a worker in the same process: it can be handed one in between.
-    def queuing(ids)
+    # Around a call that gives a queue jobs and then tells of it. A worker can
+    # be handed one in between: one in this process waits by its id, and for
+    # one in another the daemon does, as `jobs`, those that can run at once and
+    # their traces, are work already.
+    def queuing(ids, jobs)
+      announced = {}
       begin
         @lock.synchronize { ids.each { |id| @queuing[id] += 1 } }
+        Work.uninterrupted { jobs.each { |job, trace| announced[job.key] = wait(job, trace, told: false) } }
         yield
       ensure
+        Work.uninterrupted { announced.each { |key, waiting| never_queued(key, waiting) } }
         @lock.synchronize do
           ids.each { |id| @queuing.delete(id) if (@queuing[id] -= 1) < 1 }
           @told.broadcast
         end
       end
     end
+
+    # The service's time, in milliseconds since 1970.
+    def now = @probe.wall
 
     # Waits until whoever queues the job with this id has told of it.
     def await_queued(id)
@@ -63,8 +75,8 @@ module SpulProbe
     def cancelled(job)
       Work.uninterrupted do
         waiting = @lock.synchronize { @waiting.delete(job.key) }
-        record(job, "cancelled", Trace.current || waiting&.last)
-        waiting&.first&.call
+        record(job, "cancelled", Trace.current || waiting&.trace)
+        waiting&.end_work&.call
       end
     end
 
@@ -100,7 +112,7 @@ module SpulProbe
       if later
         wait_until(at, job, trace)
       elsif again?(job) || !@lock.synchronize { @running.key?(job.key) }
-        wait(job, trace)
+        wait(job, trace) unless announced?(job)
       end
       record(job, "queued", trace, **(later ? { due_ms: at } : {}))
     end
@@ -120,11 +132,11 @@ module SpulProbe
         @running[job.key] += 1
         @waiting.delete(job.key)
       end
-      trace ||= waiting ? waiting.last : Trace.current
+      trace ||= waiting ? waiting.trace : Trace.current
       # It is work before it stops waiting, so the service is never idle in
       # between.
       finish = add(job, trace)
-      waiting&.first&.call
+      waiting&.end_work&.call
       record(job, "started", trace)
       [finish, trace]
     end
@@ -145,13 +157,29 @@ module SpulProbe
     # queues is to run again.
     def again?(job) = Thread.current[RUNNING]&.job&.key == job.key
 
-    def wait(job, trace)
-      waits(job, add(job, trace, queued: true), trace)
+    def wait(job, trace, told: true)
+      waits(job, add(job, trace, queued: true), trace, told:)
     end
 
-    def waits(job, finish, trace)
-      before = @lock.synchronize { @waiting[job.key].tap { @waiting[job.key] = [finish, trace] } }
-      before&.first&.call
+    def waits(job, end_work, trace, told: true)
+      waiting = Waiting.new(end_work, trace, told)
+      before = @lock.synchronize { @waiting[job.key].tap { @waiting[job.key] = waiting } }
+      before&.end_work&.call
+      waiting
+    end
+
+    # Whether the job is work already, as one that is being queued. Now it is.
+    def announced?(job)
+      @lock.synchronize do
+        waiting = @waiting[job.key]
+        waiting.told = true if waiting && !waiting.told
+      end
+    end
+
+    # The queue did not take it, or it runs here already.
+    def never_queued(key, waiting)
+      @lock.synchronize { @waiting.delete(key) if !waiting.told && @waiting[key].equal?(waiting) }
+      waiting.end_work.call unless waiting.told
     end
 
     def add(job, trace, **rest)
