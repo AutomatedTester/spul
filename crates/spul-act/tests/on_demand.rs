@@ -1176,7 +1176,7 @@ async fn an_import_that_brings_no_module_is_asked_for_once() {
                 "<script>go.onclick = () => {\
                    const other = location.href.replace('127.0.0.1', 'localhost');\
                    const url = window.sheet ? '/sheet.css' : other + 'elsewhere.js';\
-                   import(url).catch(() => log.push('failed'));\
+                   const t0 = Date.now(); import(url).catch(() => {log.push('failed'); window.took = `${t0 % 1e6} to ${Date.now() % 1e6}`});\
                  }</script>"
             ),
         ),
@@ -1186,6 +1186,9 @@ async fn an_import_that_brings_no_module_is_asked_for_once() {
     let Some((browser, site, log)) = pressed("", FILES).await else {
         return;
     };
+    eprintln!("TRACE read {log:?}");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    eprintln!("TRACE took {}", read(&browser, "window.took").await);
     assert_eq!(log, "failed");
     read(&browser, "window.sheet = true").await;
     press(&browser).await;

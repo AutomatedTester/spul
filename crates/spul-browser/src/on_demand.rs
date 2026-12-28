@@ -132,6 +132,14 @@ fn is_called(params: &Value, quiet: bool) -> bool {
     }
 }
 
+fn trace(event: &BidiEvent) {
+    use std::io::Write as _;
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as f64 / 1000.0 % 1e6;
+    let p = &event.params;
+    let what = if event.method == "script.message" { p["data"].to_string() } else { format!("{} st={} t={}", p["request"]["url"], p["response"]["status"], p["timestamp"].as_f64().unwrap_or(0.0) % 1e6) };
+    let _ = writeln!(std::io::stderr(), "TRACE {at:.1} {} {}", event.method, what.chars().take(260).collect::<String>());
+}
+
 /// Whether an event is a page's word that it is idle.
 fn is_idle(event: &BidiEvent) -> bool {
     event.method == "script.message"
@@ -232,6 +240,7 @@ impl Imports {
         let user_context = user_context.to_owned();
         let tap = bidi.events_where(move |event| {
             let mut pages = hearing.lock().expect("pages lock");
+            trace(event);
             let event = match event.method.as_str() {
                 CHROME_REQUEST => match in_bidi_words(&event.params) {
                     Some(params) => Cow::Owned(BidiEvent {
@@ -245,6 +254,7 @@ impl Imports {
                 _ => Cow::Borrowed(event),
             };
             if let Some(heard) = pages.hear(&event, &user_context) {
+                eprintln!("TRACE   tell {}", heard.command);
                 let _ = tx.send(heard);
             }
             false
