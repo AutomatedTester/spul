@@ -2312,8 +2312,29 @@ mod tests {
             caps,
             json!({"alwaysMatch": {"moz:firefoxOptions": {
                 "args": ["-private", "-headless", "-safe-mode"],
-                "binary": "/opt/firefox"
+                "binary": "/opt/firefox",
+                "prefs": {
+                    "network.protocol-handler.external-default": false,
+                    "network.protocol-handler.external.mailto": false
+                }
             }}})
+        );
+    }
+
+    #[test]
+    fn a_clients_own_firefox_settings_stay() {
+        let mail = "network.protocol-handler.external.mailto";
+        let mut caps = json!({"alwaysMatch": {"moz:firefoxOptions": {
+            "prefs": {"intl.accept_languages": "fr", mail: true}
+        }}});
+        firefox().apply_for_driver(&mut caps);
+        assert_eq!(
+            caps["alwaysMatch"]["moz:firefoxOptions"]["prefs"],
+            json!({
+                "intl.accept_languages": "fr",
+                "network.protocol-handler.external-default": false,
+                mail: true
+            })
         );
     }
 
