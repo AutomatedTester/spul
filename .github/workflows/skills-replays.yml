@@ -13,6 +13,11 @@ on:
     - cron: "13 4 * * *" # nightly, 04:13 UTC
   workflow_dispatch:
   workflow_call:
+    inputs:
+      spul:
+        description: The run's artifact that holds spul for Linux. Without one, it is built here
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -35,6 +40,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           browser: chrome
+          spul: ${{ inputs.spul }}
       - name: Play the skills with a step cut out, and whole each night
         run: ./target/release/spul ci --filter npm:@spul/skill-scenarios
         env:

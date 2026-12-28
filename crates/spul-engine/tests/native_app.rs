@@ -16,8 +16,10 @@ use spul_build::driver::Driver;
 use spul_daemon::{Daemon, Dispatch};
 use spul_engine::{NativeApp, NativeApps, Wired};
 use spul_protocol::{
-    protocol::{Bounds, Error, ErrorKind, LogLevel, Method, Node, Owner, ProbeMessage},
-    timeline::RunOutcome,
+    protocol::{
+        Bounds, Error, ErrorKind, LogLevel, Method, Node, Owner, ProbeClockConfig, ProbeMessage,
+    },
+    timeline::{Run, RunOutcome},
     tool::{ToolError, ToolResult},
 };
 use spul_semantic::{Look, TreeSource};
@@ -35,6 +37,15 @@ struct Phone {
     stays: Option<String>,
     /// Whether closing it never ends.
     hangs: bool,
+    /// The clock it is to start with, when that is not the phone's own.
+    clock: Option<ProbeClockConfig>,
+    /// Why its clock cannot be set.
+    timeless: Option<String>,
+    now_ms: f64,
+    /// Its timers: when each is due, and what it says then.
+    timers: Vec<(f64, &'static str)>,
+    /// When the timer set by a press is due, which is soon.
+    soon_due_ms: Option<f64>,
 }
 
 impl Phone {
@@ -50,6 +61,27 @@ impl Phone {
             soon_due_ms: None,
         };
         self.messages.extend([(busy, None), (idle, says)]);
+    }
+
+    /// Moves the app's clock, and gives what its probe answers to that.
+    fn at(&mut self, to_ms: Option<f64>) -> Value {
+        let mut fired = 0;
+        if let Some(to_ms) = to_ms {
+            self.now_ms = to_ms;
+            let due = |t: &&(f64, &str)| t.0 <= to_ms;
+            let says = self.timers.iter().find(due).map(|t| t.1);
+            fired = self.timers.iter().filter(due).count();
+            self.timers.retain(|t| t.0 > to_ms);
+            self.soon_due_ms = self.soon_due_ms.filter(|due| *due > to_ms);
+            self.report("clock", says);
+        }
+        let due = self.timers.iter().map(|t| t.0);
+        json!({
+            "now_ms": self.now_ms,
+            "fired": fired,
+            "pending": self.timers.len(),
+            "next_due_ms": due.reduce(f64::min),
+        })
     }
 
     fn version(&self) -> u64 {
@@ -98,7 +130,20 @@ impl NativeApp for Fake {
         };
         phone.messages.push_back((log, None));
         phone.report("load", Some("Your basket"));
+        if let Some(clock) = &phone.clock {
+            let now_ms = clock.now_ms;
+            phone.now_ms = now_ms;
+            phone.timers = vec![(now_ms + 30_000.0, "The offer has ended")];
+        }
         Ok(())
+    }
+    async fn start_clock(&self, config: &ProbeClockConfig) -> ToolResult<()> {
+        let mut phone = self.phone();
+        phone.clock = Some(config.clone());
+        phone
+            .timeless
+            .clone()
+            .map_or(Ok(()), |why| Err(ToolError::Internal(why)))
     }
     async fn capture_frame(&self) -> ToolResult<Vec<u8>> {
         // It takes a while, as one of a phone does.
@@ -122,9 +167,16 @@ impl NativeApp for Fake {
 #[async_trait]
 impl App for Fake {
     async fn probe_call(&self, command: Value) -> ToolResult<Value> {
-        assert_eq!(command["type"], "mark", "{command}");
-        self.phone().report("input", None);
-        Ok(Value::Null)
+        let mut phone = self.phone();
+        match command["type"].as_str() {
+            Some("mark") => {
+                phone.report("input", None);
+                Ok(Value::Null)
+            }
+            Some("clock.now") => Ok(phone.at(None)),
+            Some("clock.advance") => Ok(phone.at(command["to_ms"].as_f64())),
+            _ => panic!("no handler for {command}"),
+        }
     }
     async fn next_probe_message_from(&self) -> ToolResult<(Option<String>, ProbeMessage)> {
         let next = self.phone().messages.pop_front();
@@ -133,8 +185,13 @@ impl App for Fake {
         };
         let mut phone = self.phone();
         phone.said.extend(says.map(str::to_owned));
-        if let ProbeMessage::Idle { version, .. } = &mut message {
+        if let ProbeMessage::Idle {
+            version,
+            soon_due_ms,
+        } = &mut message
+        {
             *version = phone.version();
+            *soon_due_ms = phone.soon_due_ms;
         }
         Ok((None, message))
     }
@@ -145,7 +202,12 @@ impl App for Fake {
         if let Input::Press { .. } = input {
             let mut phone = self.phone();
             phone.log.push("press".into());
-            phone.report("input", Some("Paid"));
+            // On a clock it pays a moment later.
+            let soon = phone.clock.as_ref().and_then(|c| c.soon_ms);
+            let soon = soon.map(|ms| phone.now_ms + f64::from(ms));
+            phone.soon_due_ms = soon;
+            phone.timers.extend(soon.map(|due| (due, "Paid")));
+            phone.report("input", soon.is_none().then_some("Paid"));
         }
         Ok(())
     }
@@ -258,8 +320,15 @@ impl Client {
     }
 
     fn outcome(&self, run: &str) -> RunOutcome {
-        let store = spul_timeline::Store::open(self.dir.path().join("timelines")).unwrap();
-        store.run_info(run).unwrap().outcome
+        self.info(run).outcome
+    }
+
+    fn info(&self, run: &str) -> Run {
+        self.store().run_info(run).unwrap()
+    }
+
+    fn store(&self) -> spul_timeline::Store {
+        spul_timeline::Store::open(self.dir.path().join("timelines")).unwrap()
     }
 }
 
@@ -329,7 +398,6 @@ async fn what_only_a_browser_has_is_not_implemented_and_never_a_pass() {
         ),
         (Method::SnapshotRestore, json!({"id": "sha256:00"})),
         (Method::ComponentMount, json!({"component": "Pay"})),
-        (Method::ClockAdvance, json!({"ms": 1000})),
         (
             Method::HttpSend,
             json!({"method": "GET", "service": "pricing", "path": "/quote"}),
@@ -356,15 +424,167 @@ async fn what_only_a_browser_has_is_not_implemented_and_never_a_pass() {
     }
 }
 
-/// Nothing holds the app to a world yet: its requests would reach the real
-/// network, on the real clock, in a run that says otherwise.
+/// Nothing holds the app to these parts of a world yet: its requests would
+/// reach the real network, say, in a run that says otherwise.
 #[tokio::test]
-async fn a_session_with_a_world_does_not_start() {
-    let c = Client::new("[world]\nseed = 7\n");
+async fn a_world_the_app_would_not_be_held_to_starts_no_session() {
+    let worlds = [
+        ("seed = 7", "network"),
+        ("network = \"gated\"", "network"),
+        ("network = \"open\"\nslice = \"shop\"", "slice"),
+        (
+            "network = \"open\"\ndevice = { locale = \"en-GB\" }",
+            "device",
+        ),
+        (
+            "network = \"open\"\nfaults = [{ kind = \"drop\", match = { url = \"*\" } }]",
+            "faults",
+        ),
+    ];
+    for (world, named) in worlds {
+        let c = Client::new(&format!("[world]\n{world}\n"));
+        let error = c.call(Method::SessionNew, json!({})).await.unwrap_err();
+        assert_eq!(error.data.kind, ErrorKind::NotImplemented, "{error:?}");
+        assert!(error.message.contains(named), "{named}: {error:?}");
+        assert!(error.message.contains("native app"), "{error:?}");
+        assert_eq!(c.phone.log(), [""; 0]);
+    }
+}
+
+/// A world that leaves the network alone, on a virtual clock.
+const ON_A_CLOCK: &str = "[world]\nnetwork = \"open\"\nseed = 7\n";
+
+#[tokio::test]
+async fn time_in_the_app_moves_only_when_the_clock_does() {
+    let c = Client::new(ON_A_CLOCK);
+    let (s, run) = c.opened().await;
+    let now = c.ok(Method::ClockNow, json!({"session": s})).await;
+    assert_eq!((&now["mode"], &now["t"]), (&json!("virtual"), &json!(0)));
+    assert_eq!(now["next_due"], 30_000_000_000u64, "{now}");
+
+    let by = json!({"session": s, "ms": 10_000});
+    let moved = c.ok(Method::ClockAdvance, by).await;
+    assert_eq!((&moved["fired"], &moved["pending"]), (&json!(0), &json!(1)));
+    assert_eq!(c.check(&s, "Your basket").await["outcome"], "pass");
+    let next = json!({"session": s, "to": "next_timer"});
+    let moved = c.ok(Method::ClockAdvance, next).await;
+    assert_eq!(moved["to"], 30_000_000_000u64, "{moved}");
+    assert_eq!(moved["fired"], 1, "{moved}");
+    assert_eq!(c.check(&s, "The offer has ended").await["outcome"], "pass");
+    c.end(&s).await.unwrap();
+
+    let events = c.ok(Method::TimelineQuery, json!({"run": run})).await;
+    let events = events["events"].as_array().unwrap();
+    let clock = events.iter().filter(|e| e["stream"] == "clock");
+    let kinds: Vec<&Value> = clock.map(|e| &e["body"]["kind"]).collect();
+    assert_eq!(kinds, ["start", "advance", "advance"]);
+    // Events have the clock's time, and only the network is the world's own.
+    assert_eq!(events.last().unwrap()["t"], 30_000_000_000u64);
+    let info = c.info(&run);
+    assert_eq!(info.outcome, RunOutcome::Pass);
+    assert_eq!(
+        info.nondeterminism,
+        ["network: a native app's is not gated"]
+    );
+}
+
+#[tokio::test]
+async fn an_action_runs_the_timers_that_are_soon() {
+    let c = Client::new(ON_A_CLOCK);
+    let (s, run) = c.opened().await;
+    let pay = json!({"role": "button", "name": "Pay"});
+    let tap = json!({"session": s, "intent": "tap", "locator": pay});
+    let tapped = c.ok(Method::ActPerform, tap).await;
+    assert!(tapped["diff"].to_string().contains("Paid"), "{tapped}");
+    // Opened again, it would start where that left the clock.
+    let (now, starts) = {
+        let phone = c.phone.phone();
+        (phone.now_ms, phone.clock.clone().unwrap())
+    };
+    assert_eq!(starts.now_ms, now);
+    c.end(&s).await.unwrap();
+
+    let events = c.ok(Method::TimelineQuery, json!({"run": run})).await;
+    let events = events["events"].as_array().unwrap();
+    let moved = events.iter().find(|e| e["body"]["kind"] == "advance");
+    assert_eq!(moved.unwrap()["body"]["reason"], "settle", "{events:?}");
+}
+
+#[tokio::test]
+async fn an_app_opened_again_starts_where_the_clock_is() {
+    let c = Client::new(ON_A_CLOCK);
+    let (s, _) = c.opened().await;
+    let first = c.phone.phone().clock.clone().unwrap();
+    assert_eq!(first.seed, 7);
+    let by = json!({"session": s, "ms": 10_000});
+    c.ok(Method::ClockAdvance, by).await;
+    let again = json!({"session": s, "url": "checkout://basket"});
+    c.ok(Method::AppOpen, again).await;
+
+    assert_eq!(c.phone.phone().now_ms, first.now_ms + 10_000.0);
+    let now = c.ok(Method::ClockNow, json!({"session": s})).await;
+    assert_eq!(now["next_due"], 40_000_000_000u64, "{now}");
+    c.end(&s).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_real_clock_is_not_moved() {
+    for (world, said) in [
+        ("", false),
+        (
+            "[world]\nnetwork = \"open\"\nclock = { mode = \"real\" }\n",
+            true,
+        ),
+    ] {
+        let c = Client::new(world);
+        let (s, run) = c.opened().await;
+        let by = json!({"session": s, "ms": 1000});
+        let error = c.call(Method::ClockAdvance, by).await.unwrap_err();
+        assert_eq!(error.data.kind, ErrorKind::InvalidParams, "{error:?}");
+        assert!(error.message.contains("network = "), "{error:?}");
+        assert_eq!(c.phone.phone().clock, None);
+        c.end(&s).await.unwrap();
+        let events = c.ok(Method::TimelineQuery, json!({"run": run})).await;
+        let events = events["events"].as_array().unwrap();
+        let real = events.iter().any(|e| e["body"]["mode"] == "real");
+        assert_eq!(real, said, "{events:?}");
+    }
+}
+
+/// The app that is open has moved, but would start at the wrong time.
+#[tokio::test]
+async fn an_advance_the_next_start_does_not_hear_of_is_a_tool_error() {
+    let c = Client::new(ON_A_CLOCK);
+    let (s, run) = c.opened().await;
+    c.phone.phone().timeless = Some("the phone is gone".into());
+    let by = json!({"session": s, "ms": 1000});
+    let error = c.call(Method::ClockAdvance, by).await.unwrap_err();
+    assert!(error.message.contains("the phone is gone"), "{error:?}");
+    c.end(&s).await.unwrap();
+    assert_eq!(c.outcome(&run), RunOutcome::ToolError);
+}
+
+/// Its test would need the real network, and nobody knows for what.
+#[tokio::test]
+async fn a_session_of_a_native_app_is_not_promoted() {
+    for world in ["", ON_A_CLOCK] {
+        let c = Client::new(world);
+        let (s, _) = c.opened().await;
+        let params = json!({"session": s, "name": "pays", "language": "typescript"});
+        let error = c.call(Method::SessionPromote, params).await.unwrap_err();
+        assert_eq!(error.data.kind, ErrorKind::NotImplemented, "{error:?}");
+        assert!(error.message.contains("native app"), "{error:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_whose_clock_cannot_be_set_is_closed_and_leaves_no_run() {
+    let c = Client::new(ON_A_CLOCK);
+    c.phone.phone().timeless = Some("its clock is its own".into());
     let error = c.call(Method::SessionNew, json!({})).await.unwrap_err();
-    assert_eq!(error.data.kind, ErrorKind::NotImplemented, "{error:?}");
-    assert!(error.message.contains("[world]"), "{error:?}");
-    assert_eq!(c.phone.log(), [""; 0]);
+    assert!(error.message.contains("its clock is its own"), "{error:?}");
+    assert_eq!(c.phone.log(), ["start", "close"]);
+    assert!(c.store().runs().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -396,8 +616,7 @@ async fn an_app_that_does_not_start_leaves_no_run() {
     c.phone.phone().broken = Some("no phone is free".into());
     let error = c.call(Method::SessionNew, json!({})).await.unwrap_err();
     assert!(error.message.contains("no phone is free"), "{error:?}");
-    let store = spul_timeline::Store::open(c.dir.path().join("timelines")).unwrap();
-    assert!(store.runs().unwrap().is_empty());
+    assert!(c.store().runs().unwrap().is_empty());
 }
 
 #[tokio::test]

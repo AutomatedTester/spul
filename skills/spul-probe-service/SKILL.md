@@ -11,7 +11,7 @@ inputs can differ. Spul loads the probe when it starts the service, here
 
 | Runtime | Requests served | Queries | Jobs |
 | --- | --- | --- | --- |
-| Node.js 20.6 or later; 22.15 for queries and jobs of a service that uses `import` | `http` and `https`, and so Next.js, Nuxt, Express and NestJS | `pg`, ioredis (not in a bundle) | pg-boss, BullMQ |
+| Node.js 20.6 or later; 22.15 for queries and jobs of a service that uses `import` | `http` and `https`, and so Next.js, Nuxt, Express and NestJS | `pg`; ioredis and node-redis (not in a bundle) | pg-boss, BullMQ |
 | Python 3.10 or later | uvicorn, gunicorn and waitress, and so Django, FastAPI and Flask; aiohttp; `http.server` | asyncpg, psycopg 3 | Django's tasks in its database, Procrastinate |
 | Ruby 3.3 or later | Puma, and so Rails | `pg` | Active Job's, on Solid Queue and others |
 
@@ -137,7 +137,7 @@ and the job must still run: branch on Python's import, or `defined?(SpulProbe)`.
 Queue and run a job in the same service, `workers` included, by the same queue,
 kind and id. One never run keeps tests waiting. So say when one is for later,
 with `queued({ due })`, Ruby's `queued(at: time)` or Python's `queued(ms)`, in
-milliseconds since 1970. For one taken off, call `cancelled()`; Python has none.
+milliseconds since 1970. For one taken off its queue, call `cancelled()`.
 
 ## Never
 

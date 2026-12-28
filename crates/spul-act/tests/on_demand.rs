@@ -17,7 +17,8 @@ use std::{
 use serde_json::{json, Value};
 use spul_act::{settle, SettleFrom};
 use spul_browser::{
-    browser::{Browser, LaunchOptions},
+    bidi::BidiClient,
+    browser::{Browser, BrowserKind, LaunchOptions, Tab},
     BrowserSession,
 };
 use tokio::{
@@ -117,14 +118,14 @@ impl Site {
     }
 }
 
-/// A browser with the idle probe in every document, as the daemon's preload
-/// installs it.
-async fn launch() -> Option<Browser> {
+/// A browser's tab with the idle probe in every document, as the daemon's
+/// preload installs it.
+async fn launch() -> Option<Tab> {
     launch_through(None).await
 }
 
-/// The same, through the SOCKS proxy at this port of this machine.
-async fn launch_through(proxy: Option<u16>) -> Option<Browser> {
+/// The same, through this proxy.
+async fn launch_through(proxy: Option<Value>) -> Option<Tab> {
     let mut options = match LaunchOptions::try_from_env() {
         Ok(options) => options,
         Err(missing) => {
@@ -136,15 +137,16 @@ async fn launch_through(proxy: Option<u16>) -> Option<Browser> {
             return None;
         }
     };
-    options.socks_proxy = proxy.map(|port| format!("127.0.0.1:{port}"));
-    let browser = within(Browser::launch(&options)).await.unwrap();
+    options.proxy = proxy;
+    let browser = Arc::new(within(Browser::launch(&options)).await.unwrap());
+    let browser = within(browser.isolated()).await.unwrap();
     let probe =
         format!("(send) => {{\n{IDLE_PROBE}\n__spulIdle.startIdle(window, send, () => 1);\n}}");
     within(browser.add_preload_script(&probe)).await.unwrap();
     Some(browser)
 }
 
-async fn open(browser: &Browser, site: &Site) {
+async fn open(browser: &Tab, site: &Site) {
     within(browser.navigate(&site.url)).await.unwrap();
     within(settle(browser, SettleFrom::Load, CEILING))
         .await
@@ -152,7 +154,7 @@ async fn open(browser: &Browser, site: &Site) {
 }
 
 /// Presses the button, which fills the top left corner, and settles.
-async fn press(browser: &Browser) {
+async fn press(browser: &Tab) {
     let press = json!([{
         "type": "pointer", "id": "spul-mouse",
         "parameters": {"pointerType": "mouse"},
@@ -170,7 +172,7 @@ async fn press(browser: &Browser) {
 
 /// Waits until the page has logged this many things. What a worker does is
 /// not the page's to wait for, and a busy machine starts one slowly.
-async fn logged(browser: &Browser, site: &Site, count: usize) {
+async fn logged(browser: &Tab, site: &Site, count: usize) {
     let until = Instant::now() + Duration::from_secs(30);
     while read(browser, &format!("log.length >= {count}")).await != "true" {
         if Instant::now() > until {
@@ -183,7 +185,7 @@ async fn logged(browser: &Browser, site: &Site, count: usize) {
 }
 
 /// What a JavaScript expression gives in the page, as text, now.
-async fn read(browser: &Browser, expression: &str) -> String {
+async fn read(browser: &Tab, expression: &str) -> String {
     let result = within(browser.bidi().command(
         "script.evaluate",
         json!({
@@ -240,7 +242,7 @@ async fn far_away(delay: Duration) -> u16 {
 async fn pressed(
     headers: &'static str,
     files: &'static [(&'static str, &'static str)],
-) -> Option<(Browser, Site, String)> {
+) -> Option<(Tab, Site, String)> {
     let browser = launch().await?;
     let site = Site::serve(headers, files).await;
     open(&browser, &site).await;
@@ -249,7 +251,10 @@ async fn pressed(
     Some((browser, site, log))
 }
 
-async fn close(browser: Browser) {
+async fn close(tab: Tab) {
+    let browser = tab.browser().clone();
+    within(tab.close()).await.unwrap();
+    let browser = Arc::into_inner(browser).unwrap();
     within(browser.close()).await.unwrap();
 }
 
@@ -1067,7 +1072,10 @@ async fn an_import_in_a_frame_is_waited_for() {
 #[tokio::test]
 async fn an_import_is_waited_for_while_the_browser_connects() {
     let port = far_away(Duration::from_millis(100)).await;
-    let Some(browser) = launch_through(Some(port)).await else {
+    let proxy = json!({
+        "proxyType": "manual", "socksProxy": format!("127.0.0.1:{port}"), "socksVersion": 5,
+    });
+    let Some(browser) = launch_through(Some(proxy)).await else {
         return;
     };
     let mut site = Site::serve(
@@ -1088,6 +1096,112 @@ async fn an_import_is_waited_for_while_the_browser_connects() {
     open(&browser, &site).await;
     press(&browser).await;
     assert_eq!(read(&browser, "log").await, "shared,page,shown");
+    close(browser).await;
+}
+
+#[tokio::test]
+async fn an_import_is_waited_for_while_the_browser_looks_up_its_proxy() {
+    let port = far_away(Duration::ZERO).await;
+    // A script is told the host alone. This one's server lets no other origin
+    // have its module.
+    let script = format!(
+        "function FindProxyForURL(url, host) {{\
+           const until = Date.now() + (host == 'far.test' ? 400 : 0);\
+           while (Date.now() < until);\
+           return 'SOCKS5 127.0.0.1:{port}';\
+         }}"
+    );
+    let encoded: String = script.bytes().map(|b| format!("%{b:02x}")).collect();
+    let proxy = json!({
+        "proxyType": "pac",
+        "proxyAutoconfigUrl": format!("data:application/x-ns-proxy-autoconfig,{encoded}"),
+    });
+    let Some(browser) = launch_through(Some(proxy)).await else {
+        return;
+    };
+    let mut site = Site::serve(
+        "",
+        &[
+            (
+                "/",
+                page!(
+                    "<script>go.onclick = () =>\
+                       import(location.href.replace('shop', 'far') + 'page.js')\
+                         .catch(() => log.push('failed'));</script>"
+                ),
+            ),
+            ("/page.js", "log.push('page');"),
+        ],
+    )
+    .await;
+    site.url = site.url.replace("127.0.0.1", "shop.test");
+    let mut told = browser.browser().bidi().events_where(|event| {
+        let url = event.params["request"]["url"].as_str();
+        url.is_some_and(|url| !url.contains(".test:"))
+    });
+    open(&browser, &site).await;
+    press(&browser).await;
+    assert_eq!(read(&browser, "log").await, "failed");
+    assert_eq!(site.asked("/page.js"), 1);
+    // What Spul itself asks for on the way is no part of what happened.
+    let others = std::iter::from_fn(|| told.try_recv().ok());
+    assert_eq!(others.collect::<Vec<_>>(), []);
+    close(browser).await;
+}
+
+/// Changes a setting of a Firefox that runs, which only a script of its own
+/// can.
+async fn set_firefox(bidi: &BidiClient, name: &str, value: &str) {
+    let tree = json!({"moz:scope": "chrome"});
+    let tree = within(bidi.command("browsingContext.getTree", tree)).await;
+    let set = json!({
+        "functionDeclaration": "(name, value) => Services.prefs.setStringPref(name, value)",
+        "arguments": [{"type": "string", "value": name}, {"type": "string", "value": value}],
+        "target": {"context": tree.unwrap()["contexts"][0]["context"]},
+        "awaitPromise": false,
+    });
+    let set = within(bidi.command("script.callFunction", set)).await;
+    assert_eq!(set.unwrap()["type"], "success");
+}
+
+/// Firefox looks each request up in its lists of trackers, one after the
+/// other. So many lists take it some hundred ms, as a few do on a busy machine.
+#[tokio::test]
+async fn an_import_is_waited_for_while_firefox_looks_for_trackers() {
+    // For whichever Firefox starts from now on: the others make no use of it.
+    std::env::set_var("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1");
+    let Some(browser) = launch().await else {
+        return;
+    };
+    if browser.browser().kind() != BrowserKind::Firefox {
+        return close(browser).await;
+    }
+    let site = Site::serve(
+        "",
+        &[
+            (
+                "/",
+                page!(
+                    "<script>go.onclick = () =>\
+                       import(location.href.replace('127.0.0.1', 'localhost') + 'page.js')\
+                         .catch(() => log.push('failed'));</script>"
+                ),
+            ),
+            ("/page.js", "log.push('page');"),
+        ],
+    )
+    .await;
+    open(&browser, &site).await;
+    let lists: Vec<_> = (0..4000).map(|n| format!("n{n}-track-simple")).collect();
+    let bidi = browser.browser().bidi();
+    set_firefox(
+        bidi,
+        "urlclassifier.trackingAnnotationTable",
+        &lists.join(","),
+    )
+    .await;
+    press(&browser).await;
+    assert_eq!(read(&browser, "log").await, "failed");
     close(browser).await;
 }
 
