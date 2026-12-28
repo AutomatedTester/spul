@@ -54,6 +54,9 @@ export interface Start {
 /** How often Redis is started, when something else takes its port each time. */
 const TRIES = 5;
 
+/** What Redis says when it cannot have a port. The system's own reason, which comes with it, differs. */
+const TAKEN = /listening socket|failed listening on port|in use/i;
+
 /**
  * Starts a server. Its port is free when chosen but could be taken before the
  * server has it, so one that finds it in use is started again on another.
@@ -64,7 +67,7 @@ export async function startRedis(program: string, { more = async () => [], port:
     const child = spawn(program, ["--port", String(port), "--bind", "127.0.0.1", "--save", "", "--appendonly", "no", "--databases", "256", ...(await more())], { cwd: tmpdir() });
     const failed = await started(child);
     if (failed === undefined) return { url: (database) => `redis://127.0.0.1:${port}/${database}`, stop: () => void child.kill() };
-    if (tries === TRIES || !failed.includes("in use")) throw new Error(`Redis did not start:\n${failed}`);
+    if (tries === TRIES || !TAKEN.test(failed)) throw new Error(`Redis did not start:\n${failed}`);
   }
 }
 

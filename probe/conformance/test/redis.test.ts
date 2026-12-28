@@ -5,12 +5,13 @@
 
 import { after, before, test as nodeTest, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
 import { node, type ProbeUnderTest } from "../src/probes.ts";
+import { remove } from "../src/postgres.ts";
 import { command, findRedis, freePort, startRedis, type Redis } from "../src/redis.ts";
 import { Service, unlessFailed } from "../src/service.ts";
 
@@ -288,11 +289,13 @@ test("a transaction that was cut off is forgotten", async (t) => {
 both("a cluster's commands are recorded, and not how it finds its nodes", async (t, file) => {
   if ("missing" in found) return;
   const dir = mkdtempSync(join(tmpdir(), "spul-cluster-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const cluster = await startRedis(found.program, {
     more: async () => ["--cluster-enabled", "yes", "--databases", "1", "--cluster-port", String(await freePort()), "--cluster-announce-ip", "127.0.0.1", "--cluster-config-file", join(dir, "nodes.conf")],
   });
-  t.after(() => cluster.stop());
+  t.after(() => {
+    cluster.stop();
+    remove(dir);
+  });
   const { port } = new URL(cluster.url(0));
   await command(Number(port), "CLUSTER ADDSLOTSRANGE 0 16383");
   while (!(await command(Number(port), "CLUSTER INFO")).includes("cluster_state:ok")) await new Promise((resolve) => setTimeout(resolve, 20));
