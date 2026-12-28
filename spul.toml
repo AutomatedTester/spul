@@ -450,9 +450,56 @@ migrations = "examples/checkout/db/cart/migrations"
 engine = "postgres"
 migrations = "examples/checkout/db/pricing/migrations"
 
-# The shop in Rails. Its own tests use a Postgres that is already running.
+# The shop in Rails (examples/shop-rails). Its own tests use a Postgres that
+# is already running.
 [build.targets."rb:shop-rails"]
 env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
+# The shared suite runs on its production build, with its jobs in a process
+# of their own and Postmark answered here.
+[build.targets."npm:@spul/shop-rails"]
+inputs = ["probe/ruby/lib", "e2e/src", "examples/shop/suite"]
+deps = ["cargo:spul", "rb:shop-rails", "npm:@spul/client"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
+  "SPUL_PROBE_RUBY", "SPUL_RUBY",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
+
+[[world.overrides]]
+tests = "@spul/shop-rails::*"
+slice = "shop-rails"
+
+[world.overrides.fixtures.postmark]
+match = { method = "POST", url = "https://api.postmarkapp.com/email" }
+response = { json = { ErrorCode = 0, Message = "OK", MessageID = "b7bc2f4a-e38e-4336-af7d-e6c392c2f817", SubmittedAt = "2026-01-01T09:00:00Z", To = "sam@example.com" } }
+
+# Commands name Ruby, and the jobs run in threads of one process, so that both
+# work on Windows too: it runs no script by its first line, and cannot fork.
+[services.shop-rails]
+start = ["ruby", "bin/rails", "server"]
+dir = "examples/shop-rails"
+runtime = "ruby"
+port = 4014
+database = "shop-rails"
+ready = "/up"
+env = { RAILS_ENV = "production", SECRET_KEY_BASE_DUMMY = "1", SHOP_SSL = "false", POSTMARK_API_TOKEN = "none", SOLID_QUEUE_SUPERVISOR_MODE = "async" }
+workers = [["ruby", "bin/jobs"]]
+
+[slices.shop-rails]
+services = ["shop-rails"]
+
+[databases.shop-rails]
+engine = "postgres"
+also = { CACHE_DATABASE_URL = "cache", QUEUE_DATABASE_URL = "queue" }
+
+[databases.shop-rails.migrate]
+command = ["ruby", "bin/rails", "db:prepare"]
+dir = "examples/shop-rails"
+env = { RAILS_ENV = "production", SECRET_KEY_BASE_DUMMY = "1" }
+inputs = ["examples/shop-rails/db", "examples/shop-rails/app/models", "examples/shop-rails/config", "examples/shop-rails/Gemfile.lock"]
 
 # The shop in Nuxt: one server, which also sends the receipts, and its
 # database, migrated by its own command.
