@@ -16,6 +16,10 @@ on:
         description: Which places to test in, change's or night's
         type: string
         default: change
+      spul:
+        description: The run's artifact that holds spul for Linux. Without one, each job builds it
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -70,6 +74,7 @@ jobs:
         uses: ./.github/actions/setup
         with:
           browser: ${{ matrix.place.browser }}
+          spul: ${{ inputs.spul }}
       - if: matrix.place.os == 'windows'
         uses: ./.github/actions/setup-windows
         with:

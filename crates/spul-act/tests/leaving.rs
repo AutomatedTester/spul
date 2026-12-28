@@ -12,7 +12,7 @@ use std::{sync::Arc, time::Duration};
 use serde_json::{json, Value};
 use spul_act::{settle, Actor, SettleFrom};
 use spul_browser::{
-    browser::{Browser, LaunchOptions},
+    browser::{Browser, BrowserKind, LaunchOptions},
     BrowserSession,
 };
 use spul_protocol::{
@@ -113,6 +113,12 @@ async fn serve() -> String {
                         "location: mailto:shop@a.test\r\n",
                         String::new(),
                     ),
+                    // Chrome refuses to start a program for this one.
+                    "program" => (
+                        "302 Found",
+                        "location: vnd.ms.radio:shop\r\n",
+                        String::new(),
+                    ),
                     _ => ("200 OK", "", home()),
                 };
                 let reply = format!(
@@ -131,7 +137,8 @@ async fn serve() -> String {
 fn home() -> String {
     let mut html = "<!doctype html><title>Home</title>\
                     <a href='/file/60'>Download</a> <a href='/nothing/60'>Ping</a>\
-                    <a href='/mail/60'>Mail</a> <a href='data:text/html,x'>Blocked</a>\
+                    <a href='/mail/60'>Mail</a> <a href='/program/60'>Program</a>\
+                    <a href='data:text/html,x'>Blocked</a>\
                     <a href='/refused'>Refused</a> <a href='/routed'>Routed</a>\
                     <a href='/called'>Called</a>\
                     <form action='/receipt/60' target=_blank><button>New tab</button></form>\
@@ -391,6 +398,7 @@ async fn an_action_whose_navigation_brings_no_page_settles_where_it_is() {
         ("link", "Download"),
         ("link", "Ping"),
         ("link", "Mail"),
+        ("link", "Program"),
         ("link", "Blocked"),
         ("link", "Refused"),
         ("link", "Routed"),
@@ -398,6 +406,11 @@ async fn an_action_whose_navigation_brings_no_page_settles_where_it_is() {
         ("button", "New tab"),
         ("button", "Nowhere"),
     ] {
+        // Chrome would open the mail program of whoever runs the test. Spul
+        // starts Firefox so that it does not.
+        if name == "Mail" && app.browser.kind() == BrowserKind::Chrome {
+            continue;
+        }
         app.open().await;
         let page = app.act(Intent::Tap, role, name, None).await;
         if name == "Refused" && page != "Home" {

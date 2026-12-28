@@ -55,7 +55,7 @@ use crate::{
     bidi::{Awaited, BidiClient, BidiEvent},
     history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
-    on_demand::{self, Imports, News, Round},
+    on_demand::{self, Imports, Lane, News, Round},
     BrowserSession,
 };
 
@@ -232,9 +232,9 @@ pub struct LaunchOptions {
     pub binary: Option<PathBuf>,
     /// Extra browser arguments, after the ones Spul always passes.
     pub args: Vec<String>,
-    /// The SOCKS 5 proxy, `host:port`, that the browser of its own session
-    /// goes through, if any.
-    pub socks_proxy: Option<String>,
+    /// The proxy that the browser of its own session goes through, if not
+    /// the machine's: a proxy configuration as WebDriver has it.
+    pub proxy: Option<Value>,
 }
 
 impl LaunchOptions {
@@ -245,7 +245,7 @@ impl LaunchOptions {
             driver: Some(chromedriver.into()),
             binary: None,
             args: Vec::new(),
-            socks_proxy: None,
+            proxy: None,
         }
     }
 
@@ -256,7 +256,7 @@ impl LaunchOptions {
             driver: None,
             binary: Some(binary.into()),
             args: Vec::new(),
-            socks_proxy: None,
+            proxy: None,
         }
     }
 
@@ -317,7 +317,7 @@ impl LaunchOptions {
                 )?),
                 binary: var("SPUL_CHROME").map(PathBuf::from),
                 args: args("SPUL_CHROME_ARGS"),
-                socks_proxy: None,
+                proxy: None,
             },
             BrowserKind::Firefox => Self {
                 browser,
@@ -327,7 +327,7 @@ impl LaunchOptions {
                         .ok_or("no Firefox: set SPUL_FIREFOX to a Firefox binary")?,
                 ),
                 args: args("SPUL_FIREFOX_ARGS"),
-                socks_proxy: None,
+                proxy: None,
             },
         })
     }
@@ -360,16 +360,15 @@ impl LaunchOptions {
                 }
             }
         }
-        if let Some(proxy) = &self.socks_proxy {
-            capabilities["alwaysMatch"]["proxy"] = json!({
-                "proxyType": "manual", "socksProxy": proxy, "socksVersion": 5,
-            });
+        if let Some(proxy) = &self.proxy {
+            capabilities["alwaysMatch"]["proxy"] = proxy.clone();
         }
     }
 
     /// Adds Spul's browser settings to the capabilities of a classic new
     /// session sent to chromedriver or geckodriver: headless, the extra
-    /// arguments, and Spul's binary.
+    /// arguments, Spul's binary, and for Firefox the settings that keep it
+    /// from starting other programs.
     pub(crate) fn apply_for_driver(&self, capabilities: &mut Value) {
         self.add_settings(capabilities, &[]);
     }
@@ -421,6 +420,17 @@ impl LaunchOptions {
             args.extend(more.iter().map(|a| json!(a)));
             args.extend(self.args.iter().map(|a| json!(a)));
         }
+        if self.browser == BrowserKind::Firefox {
+            if !options["prefs"].is_object() {
+                options["prefs"] = json!({});
+            }
+            for name in FIREFOX_STARTS_NO_PROGRAMS {
+                // A client that sets one itself means it.
+                if options["prefs"].get(name).is_none() {
+                    options["prefs"][name] = json!(false);
+                }
+            }
+        }
         // Spul's configured browser wins: the browser belongs to the
         // daemon, and a client should not choose what program it runs.
         if let Some(binary) = &self.binary {
@@ -456,6 +466,9 @@ pub struct Browser {
     /// Which frame input goes to.
     input: crate::input::Router,
     history: History,
+    /// Tells when the requests that its tabs have made are known. Firefox's
+    /// alone.
+    lane: Option<Lane>,
     // Field order matters: the browser is stopped before its driver.
     browser: BrowserGuard,
     server: BidiServer,
@@ -870,6 +883,15 @@ impl Browser {
         )
         .await?;
         watch_for_tabs(&bidi, DEFAULT_USER_CONTEXT).await?;
+        let history = History::of(options.browser);
+        let lane = match options.browser {
+            BrowserKind::Firefox => {
+                let lane = Lane::open(&bidi, &context).await?;
+                history.app_comes_next(&bidi, &context).await?;
+                Some(lane)
+            }
+            BrowserKind::Chrome => None,
+        };
         Ok(Some(Self {
             kind: options.browser,
             pid,
@@ -881,7 +903,8 @@ impl Browser {
             imports,
             opened,
             input,
-            history: History::of(options.browser),
+            history,
+            lane,
             browser,
             server,
         }))
@@ -1128,6 +1151,7 @@ impl Tab {
             opened: &self.opened,
             input: &self.input,
             history: &self.history,
+            lane: self.browser.lane.as_ref(),
             kind: self.browser.kind,
         }
     }
@@ -1466,14 +1490,33 @@ pub(crate) async fn start_bidi_server(options: &LaunchOptions) -> ToolResult<Bid
     }
 }
 
-/// What Spul sets in Firefox's profile for a session of its own. One that a
-/// WebDriver client starts by geckodriver has the client's settings.
+/// What Spul sets in Firefox's profile for a session of its own, with
+/// [`FIREFOX_STARTS_NO_PROGRAMS`]. One that a WebDriver client starts by
+/// geckodriver has only those, and the client's own.
 ///
 /// Firefox asks for a page's icon to show it on the tab, at a time of its own
 /// after the page has loaded, so one run would have the request and the next
 /// not. BiDi tells it apart from the page's requests only by its path, and
 /// only when that is `/favicon.ico`. No one sees the tab, so there is no icon.
 const FIREFOX_PREFS: &str = "user_pref(\"browser.chrome.site_icons\", false);\n";
+
+/// The settings that keep Firefox from handing a link to another program, as
+/// it does with `mailto:`, which opens the mail program of whoever runs the
+/// tests. The page stays as it was, as it does when a program opens. `mailto:`
+/// is named because Firefox has a setting for it that wins over the default.
+const FIREFOX_STARTS_NO_PROGRAMS: [&str; 2] = [
+    "network.protocol-handler.external-default",
+    "network.protocol-handler.external.mailto",
+];
+
+/// The `user.js` of the profile that [`start_firefox`] makes.
+fn firefox_user_js() -> String {
+    let mut prefs = FIREFOX_PREFS.to_owned();
+    for name in FIREFOX_STARTS_NO_PROGRAMS {
+        prefs += &format!("user_pref(\"{name}\", false);\n");
+    }
+    prefs
+}
 
 /// Starts headless Firefox in a fresh profile with its BiDi server on a
 /// port it picks, and waits until it says where it is listening.
@@ -1484,7 +1527,7 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
         .ok_or_else(|| internal("no Firefox: set SPUL_FIREFOX to a Firefox binary"))?;
     let mut profile = Profile::new("spul-firefox-")
         .map_err(|e| internal(format!("cannot make a Firefox profile: {e}")))?;
-    std::fs::write(profile.path().join("user.js"), FIREFOX_PREFS)
+    std::fs::write(profile.path().join("user.js"), firefox_user_js())
         .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
     let mut process = Command::new(binary)
         .arg("-headless")
@@ -1697,6 +1740,9 @@ struct Driving<'a> {
     /// Which frame input goes to.
     input: &'a crate::input::Router,
     history: &'a History,
+    /// The browser's lane, unless this is the tab that uses it: that one
+    /// asks the cookie store, as in Chrome.
+    lane: Option<&'a Lane>,
     kind: BrowserKind,
 }
 
@@ -1797,6 +1843,21 @@ impl Driving<'_> {
         self.bidi.send("script.callFunction", self.noop())
     }
 
+    /// Asks the browser something that it answers once it has told of the
+    /// requests that the page made before.
+    fn ask_browser(&self) -> Awaited {
+        match self.lane {
+            Some(lane) => lane.ask(self.bidi),
+            None => self.bidi.send(
+                "storage.getCookies",
+                json!({
+                    "filter": {"name": "spul"},
+                    "partition": {"type": "context", "context": self.context},
+                }),
+            ),
+        }
+    }
+
     /// A call that only finds out that the page answers.
     fn noop(&self) -> Value {
         json!({
@@ -1850,10 +1911,7 @@ impl Driving<'_> {
                     let asked = match imports.next_round() {
                         None => break imports.take_held(),
                         Some(Round::Page) => self.ask_page(),
-                        Some(Round::Store) => self.bidi.send("storage.getCookies", json!({
-                            "filter": {"name": "spul"},
-                            "partition": {"type": "context", "context": self.context},
-                        })),
+                        Some(Round::Browser) => self.ask_browser(),
                     };
                     imports.asking(asked);
                 }
@@ -2095,6 +2153,7 @@ impl Browser {
             opened: &self.opened,
             input: &self.input,
             history: &self.history,
+            lane: None,
             kind: self.kind,
         }
     }
@@ -2312,8 +2371,29 @@ mod tests {
             caps,
             json!({"alwaysMatch": {"moz:firefoxOptions": {
                 "args": ["-private", "-headless", "-safe-mode"],
-                "binary": "/opt/firefox"
+                "binary": "/opt/firefox",
+                "prefs": {
+                    "network.protocol-handler.external-default": false,
+                    "network.protocol-handler.external.mailto": false
+                }
             }}})
+        );
+    }
+
+    #[test]
+    fn a_clients_own_firefox_settings_stay() {
+        let mail = "network.protocol-handler.external.mailto";
+        let mut caps = json!({"alwaysMatch": {"moz:firefoxOptions": {
+            "prefs": {"intl.accept_languages": "fr", mail: true}
+        }}});
+        firefox().apply_for_driver(&mut caps);
+        assert_eq!(
+            caps["alwaysMatch"]["moz:firefoxOptions"]["prefs"],
+            json!({
+                "intl.accept_languages": "fr",
+                "network.protocol-handler.external-default": false,
+                mail: true
+            })
         );
     }
 
