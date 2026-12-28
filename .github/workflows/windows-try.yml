@@ -19,4 +19,11 @@ jobs:
       - run: |
           cargo test -p spul-act --test on_demand --no-run
           B=$(find target/debug -name "on_demand-*.exe" | head -1); test -n "$B"
-          seq 240 | xargs -P 6 -I{} sh -c "$B an_import_that_brings_no_module --nocapture 2>&1 | grep -E 'LATE|FINE|panicked|left|right' | cut -c1-900" || true
+          run() { seq 72 | TRY_WAY=$2 TRY_PREFS="$3" xargs -P 6 -I{} sh -c "$B an_import_that_brings_no_module --nocapture 2>&1 | grep pressed" | python try/m.py "$1"; }
+          for i in 1 2; do
+            run cross cross ""
+            run same same ""
+            run reversed reversed ""
+            run samelocal samelocal ""
+            run cross-noclassifier cross 'user_pref("privacy.trackingprotection.annotate_channels", false);;user_pref("privacy.trackingprotection.enabled", false);;user_pref("privacy.trackingprotection.pbmode.enabled", false);;user_pref("privacy.trackingprotection.cryptomining.enabled", false);;user_pref("privacy.trackingprotection.fingerprinting.enabled", false);;user_pref("privacy.trackingprotection.socialtracking.enabled", false);;user_pref("privacy.trackingprotection.emailtracking.enabled", false);;user_pref("browser.safebrowsing.malware.enabled", false);;user_pref("browser.safebrowsing.phishing.enabled", false);;'
+          done

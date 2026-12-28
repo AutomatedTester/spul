@@ -105,7 +105,7 @@ impl Site {
             }
         });
         Site {
-            url: format!("http://{addr}/"),
+            url: format!("http://{addr}/").replace("127.0.0.1", &std::env::var("PAGE_AT").unwrap_or("127.0.0.1".into())),
             asked,
         }
     }
@@ -1174,16 +1174,26 @@ async fn an_import_that_brings_no_module_is_asked_for_once() {
             "/",
             page!(
                 "<script>go.onclick = () => {\
-                   const other = location.href.replace('127.0.0.1', 'localhost');\
-                   const url = window.sheet ? '/sheet.css' : other + 'elsewhere.js';\
+                   const other = location.href.replace('FROM', 'TO');\
+                   const url = window.sheet ? '/sheet.css' : other + 'elsewhere.js?400';\
                    window.at = performance.now(); import(url).catch(() => { log.push('failed'); (window.dbg ??= []).push('REJECTED @' + performance.now()); });\
                  }</script>"
             ),
         ),
         ("/sheet.css", "a { color: red }"),
-        ("/elsewhere.js", "log.push('ran');"),
+        ("/elsewhere.js", "log.push('failed'); throw 1;"),
     ];
-    let Some((browser, site, log)) = pressed("", FILES).await else {
+    let way = std::env::var("TRY_WAY").unwrap_or_default();
+    let (page_at, from, to) = match way.as_str() {
+        "same" => ("127.0.0.1", "none", "none"),
+        "reversed" => ("localhost", "localhost", "127.0.0.1"),
+        "samelocal" => ("localhost", "none", "none"),
+        _ => ("127.0.0.1", "127.0.0.1", "localhost"),
+    };
+    let page: &'static str = FILES[0].1.replace("FROM", from).replace("TO", to).leak();
+    let files: &'static [(&'static str, &'static str)] = vec![("/", page), FILES[1], FILES[2]].leak();
+    std::env::set_var("PAGE_AT", page_at);
+    let Some((browser, site, log)) = pressed("", files).await else {
         return;
     };
     {
