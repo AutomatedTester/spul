@@ -8,8 +8,8 @@ HERE = Path(__file__).parent.resolve()
 OUT = HERE / "out"
 BUNDLE = "dev.spul.prototype.input"
 TARGET = f"{platform.machine()}-apple-ios26.0-simulator"
-WAYS = ["real time, direct", "clock stopped, direct", "clock stopped, only s",
-        "clock stopped, tap, not waiting", "real time, tap", "clock stopped, tap"]
+WAYS = ["real time, direct", "clock stopped, direct", "clock stopped, only s", "clock stopped, only sh",
+        "clock stopped, only sg", "clock stopped, only shcg", "clock stopped, clock runs", "clock stopped, clock runs, only s"]
 
 
 def run(*command, env=None, timeout=600):

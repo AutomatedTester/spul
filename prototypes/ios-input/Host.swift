@@ -7,6 +7,7 @@ final class Host: XCTestCase {
     let env = ProcessInfo.processInfo.environment
     var notes = URL(fileURLWithPath: "/dev/null")
     var clock = false
+    var runs = false
     var moved = 0.0
 
     func seen(_ name: String) -> [String: Any]? {
@@ -30,6 +31,15 @@ final class Host: XCTestCase {
     }
     /// How a touch landed: at once, or only once the app's clock had moved.
     @MainActor func landed(_ name: String, from: Date) -> [String: Any] {
+        if runs {  // the clock keeps pace with the real one until it lands
+            let start = moved, limit = ["text field", "typed"].contains(name) ? 8.0 : 3.5
+            while Date().timeIntervalSince(from) < limit {
+                let now = Date().timeIntervalSince(from)
+                if now > moved - start { step(now - (moved - start)) }
+                if until(0.01, { self.seen(name) != nil }) { return ["landed": "at once", "ms": Date().timeIntervalSince(from) * 1000] }
+            }
+            return ["landed": "never"]
+        }
         // The first keyboard takes seconds to come up.
         if until(["text field", "typed"].contains(name) ? 8 : 3, { self.seen(name) != nil }) {
             return ["landed": "at once", "ms": Date().timeIntervalSince(from) * 1000]
@@ -48,7 +58,8 @@ final class Host: XCTestCase {
         let out = URL(fileURLWithPath: env["OUT"]!)
         var all: [String: Any] = ["waits": spul_waits(true)]
         for screen in ["uikit", "swiftui"] {
-            for (clock, way) in [(false, "direct"), (true, "direct"), (true, "only s"), (true, "tap, not waiting"), (false, "tap"), (true, "tap")] {
+            for (clock, way) in [(false, "direct"), (true, "direct"), (true, "only s"), (true, "only sh"), (true, "only sg"), (true, "only shcg"),
+                                 (true, "clock runs"), (true, "clock runs, only s")] {
                 let key = "\(screen), \(clock ? "clock stopped" : "real time"), \(way)"
                 all[key] = run(screen, clock, way, out)
                 try JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys]).write(to: out.appendingPathComponent("host.json"))
@@ -58,6 +69,7 @@ final class Host: XCTestCase {
 
     @MainActor func run(_ screen: String, _ clock: Bool, _ way: String, _ out: URL) -> [String: Any] {
         self.clock = clock
+        runs = way.hasPrefix("clock runs")
         moved = 0
         notes = out.appendingPathComponent("\(screen)-\(clock)-\(way).notes")
         try? Data().write(to: notes)
@@ -66,7 +78,7 @@ final class Host: XCTestCase {
         app.launchEnvironment = ["SCREEN": screen, "NOTES": notes.path]
         if clock {
             app.launchEnvironment["DYLD_INSERT_LIBRARIES"] = env["CLOCK"]!
-            if way.hasPrefix("only") { app.launchEnvironment["SPUL_TRY"] = String(way.last!) }
+            if way.contains("only ") { app.launchEnvironment["SPUL_TRY"] = way.components(separatedBy: "only ")[1] }
             app.launchEnvironment["SPUL_SITES"] = out.appendingPathComponent("\(screen)-\(way).sites").path
             app.launchEnvironment["SPUL_PORT"] = "\(spul_listen())"
         }
@@ -82,7 +94,7 @@ final class Host: XCTestCase {
         row["ready_after_s_of_its_clock"] = moved
 
         // Waiting can take minutes, so that way tries one button only.
-        let brief = way == "tap" || way.hasPrefix("only")
+        let brief = way == "tap"
         for name in brief ? ["button"] : Self.cases {
             guard let at = places[name] else { continue }
             var said: [String: Any] = [:]
@@ -102,7 +114,7 @@ final class Host: XCTestCase {
             }
             row[name] = said
         }
-        if way == "direct", seen("text field") != nil {
+        if seen("text field") != nil {
             from = Date()
             var refused: String?, taken = false
             spul_type("mug") { e in DispatchQueue.main.async { refused = e; taken = true } }

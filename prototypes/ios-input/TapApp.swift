@@ -17,6 +17,17 @@ func note(_ name: String, _ more: [String: Any] = [:]) {
 var places: [String: [Double]] = [:]
 func place(_ name: String, _ r: CGRect) { places[name] = [r.midX, r.midY] }
 
+/// Says when each touch reached the app, by the touch and by the clock.
+class Window: UIWindow {
+    override func sendEvent(_ event: UIEvent) {
+        for t in event.allTouches ?? [] where t.phase == .began || t.phase == .ended || t.phase == .cancelled {
+            note("touch", ["phase": t.phase.rawValue, "stamp": t.timestamp - began, "event": event.timestamp - began,
+                           "gestures": (t.gestureRecognizers ?? []).map { "\(type(of: $0)) \($0.state.rawValue)" }])
+        }
+        super.sendEvent(event)
+    }
+}
+
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate {}
 
@@ -24,7 +35,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {}
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
-        window = UIWindow(windowScene: scene as! UIWindowScene)
+        window = Window(windowScene: scene as! UIWindowScene)
         window!.rootViewController = env["SCREEN"] == "swiftui" ? UIHostingController(rootView: Things()) : Controls()
         window!.makeKeyAndVisible()
     }

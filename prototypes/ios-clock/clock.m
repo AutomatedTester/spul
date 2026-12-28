@@ -92,12 +92,15 @@ static NSString *image(void *pc) {
 }
 static void tally(NSMutableDictionary *d, NSString *what, void *pc) {
   NSString *key = [NSString stringWithFormat:@"%@ < %@", what, image(pc)];
+  Dl_info info;
+  if (in(pc, &uikit, 1) && dladdr(pc, &info) && info.dli_sname) key = [key stringByAppendingFormat:@" %s", info.dli_sname];
   os_unfair_lock_lock(&lock);
   d[key] = @([d[key] intValue] + 1);
   os_unfair_lock_unlock(&lock);
 }
 #define PC __builtin_return_address(0)
-#define MONO (on && !in(PC, real_mono, n_mono))
+static bool gestures(void *pc);
+#define MONO (on && !in(PC, real_mono, n_mono) && !gestures(PC))
 #define WALL (on && !in(PC, real_wall, n_wall))
 
 // ---- reading it
@@ -110,6 +113,16 @@ static bool schedules(void *pc) {
   return name && (!strncmp(name, "schedulerMode", 13) || !strncmp(name, "schedulerStep", 13) ||
                   !strncmp(name, "_UIQOSProcessing", 16) || !strncmp(name, "_UIUpdateScheduler", 18));
 }
+// Whether this is one of UIKit's gesture recognisers (g keeps them, and the
+// timers they set, on real time).
+static bool try_g;
+static bool gestures(void *pc) {
+  uintptr_t p = (uintptr_t)pc;
+  if (!try_g || p < uikit.from || p >= uikit.to) return false;
+  Dl_info info;
+  const char *name = dladdr(pc, &info) ? info.dli_sname : NULL;
+  return name && (strstr(name, "Gesture") || strstr(name, "Recognizer"));
+}
 // Whether this is UIKit's scheduler, which keeps the real time.
 static bool scheduler_reads(void *pc) {
   uintptr_t p = (uintptr_t)pc;
@@ -118,11 +131,11 @@ static bool scheduler_reads(void *pc) {
     uintptr_t was = 0;
     if (sites[i].pc == p || atomic_compare_exchange_strong(&sites[i].pc, &was, p) || was == p) {
       sites[i].n++;
-      if (!sites[i].schedules) sites[i].schedules = schedules(pc) ? 1 : 2;
-      return try_s && sites[i].schedules == 1;
+      if (!sites[i].schedules) sites[i].schedules = schedules(pc) ? 1 : gestures(pc) ? 3 : 2;
+      return (try_s && sites[i].schedules == 1) || sites[i].schedules == 3;
     }
   }
-  return try_s && schedules(pc);
+  return (try_s && schedules(pc)) || gestures(pc);
 }
 static void say_sites(void) {
   FILE *f = getenv("SPUL_SITES") ? fopen(getenv("SPUL_SITES"), "w") : NULL;
@@ -346,14 +359,14 @@ static bool timer_fired(void) {
 }
 static void my_add_timer(CFRunLoopRef loop, CFRunLoopTimerRef t, CFRunLoopMode mode) {
   CFRunLoopAddTimer(loop, t, mode);
-  if (on && !draws(PC)) hold_timer(loop, t, PC);
+  if (on && !draws(PC) && !gestures(PC)) hold_timer(loop, t, PC);
   static _Atomic int shown;
   if (on && draws(PC) && shown++ < 2)
     fprintf(stderr, "TRACE a timer of QuartzCore\n%s\n", [[NSThread callStackSymbols] componentsJoinedByString:@"\n"].UTF8String);
 }
 static void my_set_fire(CFRunLoopTimerRef t, CFAbsoluteTime at) {
   CFRunLoopTimerSetNextFireDate(t, at);
-  if (on && !draws(PC)) hold_timer(CFRunLoopGetMain(), t, PC);
+  if (on && !draws(PC) && !gestures(PC)) hold_timer(CFRunLoopGetMain(), t, PC);
 }
 static void my_invalidate(CFRunLoopTimerRef t) { drop((__bridge id)t); CFRunLoopTimerInvalidate(t); }
 INTERPOSE(my_add_timer, CFRunLoopAddTimer)
@@ -503,7 +516,7 @@ __attribute__((constructor)) static void start(void) {
     int (*cycle)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "_UIUpdateCycleEnabled");
     fprintf(stderr, "UIKit's update cycle: %d\n", cycle ? cycle() : -1);
     const char *try = getenv("SPUL_TRY") ?: "shc";
-    try_h = strchr(try, 'h'); try_c = strchr(try, 'c'); try_s = strchr(try, 's');
+    try_h = strchr(try, 'h'); try_c = strchr(try, 'c'); try_s = strchr(try, 's'); try_g = strchr(try, 'g');
     on = true;
     pthread_t t;
     if (try_c) pthread_create(&t, NULL, stand_still, NULL);
