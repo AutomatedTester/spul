@@ -220,6 +220,72 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
 ]
 
+# The shops' order summaries, each mounted alone. They don't depend on their
+# shop's package, so that a change elsewhere in the shop doesn't run their
+# tests, but for React's and Next.js's, which use Tailwind: it looks for class
+# names in all their files.
+[components.shop-react-order-summary]
+module = "examples/shop-react/src/components/Totals.tsx"
+export = "Totals"
+harness = "react"
+css = ["examples/shop-react/src/index.css"]
+tests = ["examples/shop/stacks/react/order-summary.component.ts"]
+
+[components.shop-vue-order-summary]
+module = "examples/shop-vue/src/components/OrderSummary.vue"
+harness = "vue"
+tests = ["examples/shop/stacks/vue/order-summary.component.ts"]
+
+[components.shop-angular-order-summary]
+module = "examples/shop-angular/src/app/shared/order-summary.ts"
+export = "OrderSummary"
+harness = "angular"
+tests = ["examples/shop/stacks/angular/order-summary.component.ts"]
+
+[components.shop-next-order-summary]
+module = "examples/shop-next/src/components/order-summary.tsx"
+export = "OrderSummary"
+harness = "react"
+bundler = "vite"
+config = "examples/shop-next/vitest.config.ts"
+tests = ["examples/shop/stacks/next/order-summary.component.ts"]
+
+[build.targets."component:shop-react-order-summary"]
+deps = ["cargo:spul"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
+]
+
+[build.targets."component:shop-vue-order-summary"]
+deps = ["cargo:spul"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
+]
+
+[build.targets."component:shop-angular-order-summary"]
+deps = ["cargo:spul"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
+]
+
+[build.targets."component:shop-next-order-summary"]
+deps = ["cargo:spul"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
+]
+
 # The [world] table declares the world each test runs in: fixtures, tapes,
 # pass-through hosts, periodic polls, the clock, the random seed, device
 # settings and snapshots, with per-test overrides. spec/world.md says what

@@ -68,13 +68,16 @@ export class ConformanceController {
 
   @Get('job')
   @HttpCode(202)
-  job(@Query('id') id: string, @Query('ms') ms?: number, @Query('fail') fail?: string): string {
+  job(@Query('id') id: string, @Query('ms') ms?: number, @Query('fail') fail?: string, @Query('cancel') cancel?: string): string {
     const job = this.service.probe?.job('jobs', 'send-receipt', id);
     job?.queued();
     const work = async () => {
       if (fail) throw new Error('boom');
     };
-    setTimeout(() => void (job ? job.run(work) : work()).catch(() => {}), ms ?? 0);
+    setTimeout(() => {
+      if (cancel) job?.cancelled();
+      else (job ? job.run(work) : work()).catch(() => {});
+    }, ms ?? 0);
     return 'queued';
   }
 
