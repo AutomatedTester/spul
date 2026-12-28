@@ -1,0 +1,11 @@
+{% load money %}
+<table class="summary" aria-label="Order summary">
+  <tbody>
+    <tr><th scope="row">Subtotal</th><td>{{ quote.subtotal|pounds }}</td></tr>
+    {% if quote.discount %}
+      <tr><th scope="row">Discount {{ quote.discount_code }} ({{ quote.discount_percent }}%)</th><td>−{{ quote.discount|pounds }}</td></tr>
+    {% endif %}
+    <tr><th scope="row">VAT</th><td>{{ quote.vat|pounds }}</td></tr>
+    <tr class="total"><th scope="row">Total</th><td>{{ quote.total|pounds }}</td></tr>
+  </tbody>
+</table>

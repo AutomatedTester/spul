@@ -11,13 +11,15 @@
 //! response's shape drifted from its tape's ([`drift`]).
 //!
 //! The parts that drive a test's BiDi user context: its device
-//! ([`device`]) and the snapshots of its browser state ([`snapshot`]).
+//! ([`device`]), the snapshots of its browser state ([`snapshot`]) and the
+//! proxy that catches the requests its browser does not hold ([`catcher`]).
 //!
 //! The part between services: the gate each of their calls to one another
 //! passes through ([`services`]), and the faults it injects ([`faults`]).
 
 pub mod authority;
 mod built;
+pub mod catcher;
 pub mod device;
 pub mod drift;
 pub mod faults;

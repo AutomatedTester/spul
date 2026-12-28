@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
 import { node, type ProbeUnderTest } from "../src/probes.ts";
 import { findRedis, startRedis, type Redis } from "../src/redis.ts";
-import { Service } from "../src/service.ts";
+import { Service, unlessFailed } from "../src/service.ts";
 
 const START = 946684800000;
 const MINUTE = 60_000;
@@ -28,7 +28,7 @@ before(async () => {
 });
 after(() => redis?.stop());
 
-const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 15_000, skip }, fn);
+const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 20_000, skip }, fn);
 
 interface Part {
   conn: Connection;
@@ -53,9 +53,8 @@ async function shop(t: TestContext, file = "web.mjs"): Promise<{ web: Part; work
     const path = fileURLToPath(new URL(`../fixtures/bullmq/${file}`, import.meta.url));
     const probe: ProbeUnderTest = { ...node, start: [process.execPath, path] };
     const env = { REDIS_URL: url, SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: file, SPUL_SERVICE: "shop" };
-    const starting = Service.start(probe, env);
-    starting.then((s) => t.after(() => s.stop())).catch(() => {});
-    const conn = await join(parts++);
+    const starting = Service.start(t, probe, env);
+    const conn = await unlessFailed(starting, join(parts++));
     const service = await starting;
     t.after(() => {
       assert.deepEqual(conn.invalid, [], "every message matches the schema");

@@ -17,6 +17,8 @@ export interface ProbeUnderTest {
   start: string[];
   /** Whether the fixture answers `/query`, with a Postgres driver the probe records. */
   queries: boolean;
+  /** Whether its clients all go through Spul's proxy, and it refuses other connections to other machines. */
+  outside?: boolean;
   /** Why this machine cannot run it, for one that may be skipped. */
   missing?: string | false;
   /** The variables that load the probe, given the service's own. */
@@ -30,6 +32,7 @@ export const node: ProbeUnderTest = {
   name: "node",
   runtime: "node",
   queries: true,
+  outside: true,
   start: [process.execPath, fileURLToPath(new URL("node/app.mjs", fixtures))],
   load(env) {
     const probe = import.meta.resolve("@spul/probe-node/probe");
@@ -95,6 +98,7 @@ export const ruby: ProbeUnderTest = {
   name: "ruby",
   runtime: "ruby",
   queries: true,
+  outside: true,
   missing: missingRuby(),
   start: [interpreterOfRuby, fileURLToPath(new URL("ruby/app.rb", fixtures))],
   load(env) {

@@ -347,10 +347,9 @@ class TestClock:
             print(asyncio.run_coroutine_threadsafe(get("/hello"), loop).result(10))
             states.append(clock.state())
             pending = asyncio.run_coroutine_threadsafe(get("/later"), loop)
-            import time
             deadline = _clock._real_monotonic() + 10
             while clock.state()["next_due_ms"] is None and _clock._real_monotonic() < deadline:
-                time.sleep(0.01)
+                _clock._real_sleep(0.01)
             states.append(clock.state())
             clock.advance(START + 1000)
             print(pending.result(10))

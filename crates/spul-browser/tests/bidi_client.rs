@@ -1,10 +1,10 @@
 //! The BiDi client against a scripted fake remote end.
 
-use std::{future::Future, time::Duration};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use spul_browser::bidi::{BidiClient, BidiError, BidiEvent};
+use spul_browser::bidi::{BidiClient, BidiError, BidiEvent, Correct};
 use tokio::{
     net::{TcpListener, TcpStream},
     task::JoinHandle,
@@ -204,6 +204,48 @@ async fn events_reach_every_subscriber() {
     };
     assert_eq!(within(one.recv()).await.unwrap(), expected);
     assert_eq!(within(two.recv()).await.unwrap(), expected);
+    drop(client);
+    fake.done().await;
+}
+
+/// A correction sees each event before anyone else does, and what is
+/// announced comes in its place among them. Neither outlives its owner.
+#[tokio::test]
+async fn events_are_corrected_and_announced_to_every_subscriber() {
+    let fake = fake(|mut peer| async move {
+        for _ in 0..2 {
+            let command = peer.recv().await;
+            for n in 0..3 {
+                peer.send(json!({"type": "event", "method": "a.b", "params": {"n": n}}))
+                    .await;
+            }
+            peer.send(json!({"type": "success", "id": command["id"], "result": {}}))
+                .await;
+        }
+    })
+    .await;
+    let client = within(BidiClient::connect(&fake.url)).await.unwrap();
+    let mut all = client.events();
+    let mut some = client.events_where(|e| e.method == "a.b");
+    let correct: Arc<Correct> = Arc::new(|event| {
+        let n = event.params["n"].as_u64().unwrap();
+        event.params["n"] = json!(n + 10);
+        n != 1
+    });
+    client.correct(&correct);
+    within(client.command("x", json!({}))).await.unwrap();
+    client.announce(|| {
+        vec![BidiEvent {
+            method: "a.b".into(),
+            params: json!({"n": 99}),
+        }]
+    });
+    drop(correct);
+    within(client.command("x", json!({}))).await.unwrap();
+    for expected in [10, 12, 99, 0, 1, 2] {
+        assert_eq!(within(all.recv()).await.unwrap().params["n"], expected);
+        assert_eq!(within(some.recv()).await.unwrap().params["n"], expected);
+    }
     drop(client);
     fake.done().await;
 }
