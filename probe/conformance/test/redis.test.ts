@@ -289,7 +289,9 @@ both("a cluster's commands are recorded, and not how it finds its nodes", async 
   if ("missing" in found) return;
   const dir = mkdtempSync(join(tmpdir(), "spul-cluster-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const cluster = await startRedis(found.program, "--cluster-enabled", "yes", "--databases", "1", "--cluster-port", String(await freePort()), "--cluster-announce-ip", "127.0.0.1", "--cluster-config-file", join(dir, "nodes.conf"));
+  const cluster = await startRedis(found.program, {
+    more: async () => ["--cluster-enabled", "yes", "--databases", "1", "--cluster-port", String(await freePort()), "--cluster-announce-ip", "127.0.0.1", "--cluster-config-file", join(dir, "nodes.conf")],
+  });
   t.after(() => cluster.stop());
   const { port } = new URL(cluster.url(0));
   await command(Number(port), "CLUSTER ADDSLOTSRANGE 0 16383");

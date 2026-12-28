@@ -56,9 +56,16 @@ export function freePort(): Promise<number> {
   });
 }
 
-export async function startRedis(program: string, ...more: string[]): Promise<Redis> {
-  const port = await freePort();
-  const child = spawn(program, ["--port", String(port), "--bind", "127.0.0.1", "--save", "", "--appendonly", "no", "--databases", "256", ...more], { cwd: tmpdir() });
+export interface Start {
+  /** More of its arguments, asked for at each try. */
+  more?: () => Promise<string[]>;
+  /** Where its port comes from. */
+  port?: () => Promise<number>;
+}
+
+export async function startRedis(program: string, { more = async () => [], port: next = freePort }: Start = {}): Promise<Redis> {
+  const port = await next();
+  const child = spawn(program, ["--port", String(port), "--bind", "127.0.0.1", "--save", "", "--appendonly", "no", "--databases", "256", ...(await more())], { cwd: tmpdir() });
   let said = "";
   child.stdout.on("data", (chunk) => (said += chunk));
   child.stderr.on("data", (chunk) => (said += chunk));
