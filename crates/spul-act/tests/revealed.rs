@@ -56,6 +56,8 @@ impl TimelineWriter for Discard {
         Ok(())
     }
 }
+/// The ceiling an action settles within.
+const CEILING: Duration = Duration::from_secs(30);
 
 async fn within<T>(f: impl Future<Output = T>) -> T {
     timeout(Duration::from_secs(60), f)
@@ -119,15 +121,12 @@ async fn a_tap_stays_on_the_element_it_chose_when_scrolling_reveals_another() {
     .await
     .unwrap();
     within(browser.navigate(&serve().await)).await.unwrap();
-    within(settle(
-        browser.as_ref(),
-        SettleFrom::Load,
-        Duration::from_secs(30),
-    ))
-    .await
-    .unwrap();
+    within(settle(browser.as_ref(), SettleFrom::Load, CEILING))
+        .await
+        .unwrap();
 
-    let actor = Actor::new(browser.as_ref(), &tree, &Discard);
+    let mut actor = Actor::new(browser.as_ref(), &tree, &Discard);
+    actor.config.idle_ceiling = CEILING;
     let basket = ActPerformParams {
         session: "s".into(),
         intent: Intent::Tap,

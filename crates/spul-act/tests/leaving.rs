@@ -216,7 +216,8 @@ impl<S: BrowserSession + 'static> App<S> {
     /// Performs an action, which must pass, and says which page it settled
     /// on.
     async fn act(&self, intent: Intent, role: &str, name: &str, text: Option<&str>) -> String {
-        let actor = Actor::new(self.browser.as_ref(), &self.tree, &Discard);
+        let mut actor = Actor::new(self.browser.as_ref(), &self.tree, &Discard);
+        actor.config.idle_ceiling = CEILING;
         within(actor.perform(&ActPerformParams {
             session: "s".into(),
             intent,

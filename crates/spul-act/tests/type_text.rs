@@ -114,7 +114,8 @@ async fn close(browser: Arc<Chromium>, tree: WebTree) {
 
 /// Types `text` into the field with this role and name.
 async fn type_into(browser: &Chromium, tree: &WebTree, role: &str, name: &str, text: &str) {
-    let actor = Actor::new(browser, tree, &Discard);
+    let mut actor = Actor::new(browser, tree, &Discard);
+    actor.config.idle_ceiling = CEILING;
     within(actor.perform(&ActPerformParams {
         session: "s".into(),
         intent: Intent::Type,
