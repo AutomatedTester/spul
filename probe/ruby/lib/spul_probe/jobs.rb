@@ -11,6 +11,9 @@ module SpulProbe
     # Where a thread keeps the job it is running.
     RUNNING = :spul_job
 
+    # How long a job that is to start waits, at most, to be said to be queued.
+    PATIENCE_S = 1.0
+
     # A job running. `error` is what went wrong in it, where what runs it
     # keeps that to itself (Active Job's retry_on does).
     Run = Struct.new(:job, :error)
@@ -23,6 +26,33 @@ module SpulProbe
       # both, stops counting it.
       @waiting = {}
       @running = Hash.new(0)
+      # The ids of the jobs being given to a queue right now.
+      @queuing = Hash.new(0)
+      @told = ConditionVariable.new
+    end
+
+    # Around a call that gives a queue the jobs with these ids and then tells
+    # of it, for a worker in the same process: it can be handed one in between.
+    def queuing(ids)
+      begin
+        @lock.synchronize { ids.each { |id| @queuing[id] += 1 } }
+        yield
+      ensure
+        @lock.synchronize do
+          ids.each { |id| @queuing.delete(id) if (@queuing[id] -= 1) < 1 }
+          @told.broadcast
+        end
+      end
+    end
+
+    # Waits until whoever queues the job with this id has told of it.
+    def await_queued(id)
+      ends = Clock.real_monotonic + PATIENCE_S
+      @lock.synchronize do
+        while @queuing.key?(id) && (left = ends - Clock.real_monotonic).positive?
+          @told.wait(@lock, left)
+        end
+      end
     end
 
     # Queued to run now, or not before `at`, in milliseconds since 1970. It

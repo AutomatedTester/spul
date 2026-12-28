@@ -22,7 +22,10 @@ module SpulProbe
       def enqueuing(jobs)
         Work.holding(ENQUEUING, jobs) do
           result = yield
-          jobs.each { |job| queued(job, table: TABLES.include?(job.class.queue_adapter_name.to_s)) }
+          jobs.each do |job|
+            adapter = job.class.queue_adapter_name.to_s
+            queued(job, table: TABLES.include?(adapter)) unless Sidekiq.tells?(adapter)
+          end
           result
         end
       end

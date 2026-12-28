@@ -26,18 +26,22 @@ module SpulProbe
       # How long a poller waits that would wait `time`, and that looks every
       # `interval` when it has nothing to do. A longer wait is not for jobs: a
       # worker with no room for one is woken when it has.
-      def nap(time, interval, now = Clock.real_monotonic)
+      def nap(time, interval = time, now = Clock.real_monotonic)
         moved_at = @moved_at
         return time if !moved_at || now - moved_at >= A_WHILE_S || time > interval
 
         [time, OFTEN_S].min
       end
 
+      def add(poller) = @lock.synchronize { @polling << poller }
+
+      def remove(poller) = @lock.synchronize { @polling.delete_if { |one| one.equal?(poller) } }
+
       def during(poller)
-        @lock.synchronize { @polling << poller }
+        add(poller)
         yield
       ensure
-        @lock.synchronize { @polling.delete_if { |one| one.equal?(poller) } }
+        remove(poller)
       end
 
       # The parent's pollers do not run in a forked child.
