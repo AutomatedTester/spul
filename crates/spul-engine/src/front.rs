@@ -343,8 +343,9 @@ impl BrowserSession for Front<'_> {
 impl Beside for Front<'_> {
     async fn settle(&self) -> ActResult<()> {
         self.slice.settle().await?;
-        // The clock moves next. What the page was answered until now is on
-        // the timeline before it does, at the time it was answered.
+        // The clock moves next, or an action is recorded. What the page was
+        // answered until now is on the timeline first, at the time it was
+        // answered.
         self.holder.delivered().await;
         self.recorder.set_cause(None).await;
         Ok(())
