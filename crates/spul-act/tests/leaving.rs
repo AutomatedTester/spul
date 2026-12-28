@@ -108,9 +108,12 @@ async fn serve() -> String {
                         "Paid".to_owned(),
                     ),
                     "nothing" => ("204 No Content", "", String::new()),
-                    "mail" => (
+                    // A link for another program, as `mailto:` is, but one
+                    // that Chrome and Firefox both refuse to start: the test
+                    // must not open the mail program of whoever runs it.
+                    "program" => (
                         "302 Found",
-                        "location: mailto:shop@a.test\r\n",
+                        "location: vnd.ms.radio:shop\r\n",
                         String::new(),
                     ),
                     _ => ("200 OK", "", home()),
@@ -131,7 +134,7 @@ async fn serve() -> String {
 fn home() -> String {
     let mut html = "<!doctype html><title>Home</title>\
                     <a href='/file/60'>Download</a> <a href='/nothing/60'>Ping</a>\
-                    <a href='/mail/60'>Mail</a> <a href='data:text/html,x'>Blocked</a>\
+                    <a href='/program/60'>Program</a> <a href='data:text/html,x'>Blocked</a>\
                     <a href='/refused'>Refused</a> <a href='/routed'>Routed</a>\
                     <a href='/called'>Called</a>\
                     <form action='/receipt/60' target=_blank><button>New tab</button></form>\
@@ -390,7 +393,7 @@ async fn an_action_whose_navigation_brings_no_page_settles_where_it_is() {
     for (role, name) in [
         ("link", "Download"),
         ("link", "Ping"),
-        ("link", "Mail"),
+        ("link", "Program"),
         ("link", "Blocked"),
         ("link", "Refused"),
         ("link", "Routed"),
