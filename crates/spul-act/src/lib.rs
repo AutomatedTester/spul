@@ -82,6 +82,10 @@ pub struct Actor<'a> {
     /// The virtual clock, whose soon timers each wait runs; `None` when
     /// time is real.
     pub soon: Option<&'a Soon<'a>>,
+    /// What runs beside the app, such as the services behind it. What an
+    /// action sets going there before it is recorded ends first too; after
+    /// the action, the caller waits for it.
+    pub beside: Option<&'a dyn Beside>,
 }
 
 impl<'a> Actor<'a> {
@@ -99,12 +103,18 @@ impl<'a> Actor<'a> {
             resolve: spul_semantic::resolve,
             config: ActConfig::default(),
             soon: None,
+            beside: None,
         }
     }
 
     /// The same actor on a virtual clock.
     pub fn on_clock(self, soon: Option<&'a Soon<'a>>) -> Self {
         Actor { soon, ..self }
+    }
+
+    /// The same actor, with `beside` running beside its app.
+    pub fn with(self, beside: Option<&'a dyn Beside>) -> Self {
+        Actor { beside, ..self }
     }
 
     /// Settles after `inputs` marks, which `cause` led to.

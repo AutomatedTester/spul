@@ -401,6 +401,7 @@ mod tests {
                 max_attempts: 3,
             },
             soon: None,
+            beside: None,
         }
     }
 

@@ -2663,6 +2663,47 @@ async fn a_page_that_waits_for_a_service_that_waits_for_the_clock_still_runs_its
     api.end().await;
 }
 
+/// A list further down asks for more as it comes into view. The shop answers
+/// that at once, and goes on asking pricing.
+#[tokio::test]
+async fn what_a_scroll_to_the_target_set_going_ends_before_the_action_is_recorded() {
+    for world in [BOTH, TIMED] {
+        let dir = repo(world, "");
+        let page = APP
+            .replace(
+                "<button onclick=\"load('/asks.js')\">Data</button>",
+                "<div style=\"height: 3000px\"></div><button>Far</button><script>
+new IntersectionObserver(([far]) => { if (far.isIntersecting) fetch('/more'); })
+  .observe(document.querySelector('button:last-of-type'));
+</script>",
+            )
+            .replace(
+                "        if self.path == \"/work\":",
+                "        if self.path == \"/more\":
+            # Asked before this answers, so that it is under way by then.
+            url = urllib.parse.urlsplit(os.environ[\"SPUL_SERVICE_PRICING_URL\"])
+            asked = http.client.HTTPConnection(url.netloc)
+            asked.request(\"GET\", \"/work\")
+            threading.Thread(target=lambda: asked.getresponse().read()).start()
+            return self.answer(200, {})
+        if self.path == \"/work\":",
+            );
+        assert_eq!(page.matches("/more").count(), 2);
+        std::fs::write(dir.path().join("app.py"), page).unwrap();
+        let Some(api) = behind(dir.path()).await else {
+            return;
+        };
+        api.tap("Far").await;
+        let tapped = api.events(Stream::Action).pop().unwrap().seq;
+        let services = api.events(Stream::Service);
+        let last = services.last().unwrap();
+        assert_eq!(last.body["path"], "/work", "{last:?}");
+        assert_eq!(last.body["phase"], "answered", "{last:?}");
+        assert!(last.seq < tapped, "{} after {tapped}: {last:?}", last.seq);
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
 /// The second request waits for the first at the gate, and the page gives up
 /// on it at the first one's answer.
 #[tokio::test]
