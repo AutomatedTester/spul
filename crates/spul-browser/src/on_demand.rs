@@ -377,9 +377,9 @@ const LANE_CEILING: Duration = Duration::from_secs(5);
 /// Firefox tells of a request as the page makes it, this can go, and
 /// [`Round::Browser`] asks the cookie store in Firefox too.
 ///
-/// The browser's first tab shows that page, so no other sees the request. Spul stops
-/// it as Firefox tells of it, and leaves it out of the events that anyone
-/// else hears: no recording has it, and no gate answers it.
+/// The browser's first tab shows that page, so no other sees the request.
+/// Spul stops it as Firefox tells of it, and leaves it out of the events that
+/// anyone else hears: no recording has it, and no gate answers it.
 pub(crate) struct Lane {
     /// The browser's first tab.
     tab: String,
@@ -400,16 +400,18 @@ struct Laps {
     count: u64,
     /// Who waits for which, by its URL.
     waiting: HashMap<String, oneshot::Sender<()>>,
-    /// Those that Firefox has told of and holds, by their ids.
-    held: Vec<String>,
+    /// Those that Firefox has told of and holds, by their ids, and whether
+    /// each is for the lane's page.
+    held: Vec<(String, bool)>,
 }
 
 impl Laps {
     /// Firefox has told of a request.
     fn told(&mut self, request: &Value) {
         let text = |key: &str| request[key].as_str().unwrap_or_default().to_owned();
-        self.held.push(text("request"));
-        if let Some(waits) = self.waiting.remove(&text("url")) {
+        let url = text("url");
+        self.held.push((text("request"), url == LANE_PAGE));
+        if let Some(waits) = self.waiting.remove(&url) {
             let _ = waits.send(());
         }
     }
@@ -452,39 +454,52 @@ impl Lane {
         Ok(lane)
     }
 
-    /// Opens the lane's page, which Spul answers for itself.
+    /// Opens the lane's page, which Spul answers for itself. Without it
+    /// Firefox can be behind with a page's request once it has told of the
+    /// lane's. That is no reason to have no browser: one that takes too long
+    /// over it gets the page when the lane is next used.
     async fn show_page(&self, bidi: &BidiClient) -> ToolResult<()> {
         let (tell, told) = oneshot::channel();
-        let mut laps = self.laps.lock().expect("laps lock");
-        laps.waiting.insert(LANE_PAGE.to_owned(), tell);
-        drop(laps);
+        {
+            let mut laps = self.laps.lock().expect("laps lock");
+            laps.waiting.insert(LANE_PAGE.to_owned(), tell);
+        }
         let opened = bidi.command(
             "browsingContext.navigate",
             json!({"context": self.tab, "url": LANE_PAGE, "wait": "complete"}),
         );
-        let answered = async {
-            // Dropped only with the lane: the navigation fails first.
-            let _ = told.await;
-            let held = std::mem::take(&mut self.laps.lock().expect("laps lock").held);
-            for request in held {
-                bidi.send_and_forget(
-                    "network.provideResponse",
-                    json!({
-                        "request": request,
-                        "statusCode": 200,
-                        "reasonPhrase": "OK",
-                        "headers": [
-                            {"name": "content-type", "value": {"type": "string", "value": "text/html"}},
-                        ],
-                        "body": {"type": "string", "value": "<!doctype html><title>Spul</title>"},
-                    }),
-                );
-            }
-            std::future::pending::<()>().await;
+        let opened = async {
+            tokio::join!(opened, async {
+                if told.await.is_ok() {
+                    self.answer_held(bidi);
+                }
+            })
         };
-        tokio::select! {
-            opened = opened => opened.map(drop).map_err(Into::into),
-            () = answered => unreachable!("it only answers"),
+        match tokio::time::timeout(LANE_CEILING, opened).await {
+            Ok((opened, ())) => opened.map(drop).map_err(Into::into),
+            Err(_) => Ok(()),
+        }
+    }
+
+    /// Gives the lane's page to whoever asked for it, and nothing to the rest.
+    fn answer_held(&self, bidi: &BidiClient) {
+        let held = std::mem::take(&mut self.laps.lock().expect("laps lock").held);
+        for (request, for_page) in held {
+            if !for_page {
+                bidi.send_and_forget("network.failRequest", json!({"request": request}));
+                continue;
+            }
+            let html = json!({"type": "string", "value": "text/html"});
+            bidi.send_and_forget(
+                "network.provideResponse",
+                json!({
+                    "request": request,
+                    "statusCode": 200,
+                    "reasonPhrase": "OK",
+                    "headers": [{"name": "content-type", "value": html}],
+                    "body": {"type": "string", "value": "<!doctype html><title>Spul</title>"},
+                }),
+            );
         }
     }
 
@@ -492,17 +507,15 @@ impl Lane {
     /// tells of it. If it cannot, or never does, that ends all the same.
     pub(crate) fn ask(&self, bidi: &BidiClient) -> Awaited {
         let (tell, told) = oneshot::channel();
-        let (url, held) = {
+        self.answer_held(bidi);
+        let url = {
             let mut laps = self.laps.lock().expect("laps lock");
             laps.waiting.retain(|_, waits| !waits.is_closed());
             laps.count += 1;
             let url = format!("{LANE}{}", laps.count);
             laps.waiting.insert(url.clone(), tell);
-            (url, std::mem::take(&mut laps.held))
+            url
         };
-        for request in held {
-            bidi.send_and_forget("network.failRequest", json!({"request": request}));
-        }
         let made = bidi.send(
             "script.callFunction",
             json!({

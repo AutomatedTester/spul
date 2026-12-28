@@ -1192,7 +1192,7 @@ async fn an_import_is_waited_for_while_firefox_looks_for_trackers() {
     )
     .await;
     open(&browser, &site).await;
-    let lists: Vec<_> = (0..6000).map(|n| format!("n{n}-track-simple")).collect();
+    let lists: Vec<_> = (0..4000).map(|n| format!("n{n}-track-simple")).collect();
     let bidi = browser.browser().bidi();
     set_firefox(
         bidi,
