@@ -18,14 +18,13 @@ limit = 2000
 margin = 0.15
 blocks = false
 
-# Half a second more than the others: that is what Vite's own build takes.
 [budgets.edit-to-vite-component-result]
 measures = "Save a React component to its tests' results, built with Vite, warm daemon"
 sample = "shop-react"
 on = ["chrome", "firefox"]
 unit = "ms"
 gate = "compared"
-limit = 2500
+limit = 2000
 blocks = false
 
 [budgets.edit-to-npm-result]
