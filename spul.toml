@@ -599,6 +599,59 @@ inputs = ["examples/shop-next/drizzle", "examples/shop-next/src/db", "examples/s
 [build.targets."py:shop-django"]
 env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
 
+# The suite runs on it as it runs in production: its static files collected,
+# gunicorn in front, and a worker beside it that sends the receipts.
+[build.targets."npm:@spul/shop-django"]
+deps = ["cargo:spul", "py:shop-django", "py:spul-probe", "npm:@spul/client"]
+inputs = ["examples/shop/suite", "e2e/src"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_PYTHON",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
+
+[[world.overrides]]
+tests = "@spul/shop-django::*"
+slice = "shop-django"
+
+# Postmark, which sends the receipts.
+[world.overrides.fixtures.postmark]
+match = { method = "POST", url = "https://api.postmarkapp.com/email" }
+response = { status = 200, json = { ErrorCode = 0, Message = "OK", MessageID = "b7bc2f4a-e38e-4336-af7d-e6c392c2f817", SubmittedAt = "2026-01-01T09:00:00Z", To = "sam@example.com" } }
+
+[services.shop-django]
+start = [".venv/bin/python", "../shop/stacks/django/serve.py"]
+workers = [[".venv/bin/python", "manage.py", "db_worker"]]
+dir = "examples/shop-django"
+runtime = "python"
+port = 4012
+database = "shop-django"
+ready = "/"
+
+[services.shop-django.env]
+ALLOWED_HOSTS = "shop-django,localhost"
+DEBUG = "false"
+SHOP_HTTPS = "false"
+SECRET_KEY = "for-tests-alone"
+POSTMARK_SERVER_TOKEN = "for-tests-alone"
+
+[slices.shop-django]
+services = ["shop-django"]
+
+[databases.shop-django]
+engine = "postgres"
+
+[databases.shop-django.migrate]
+command = [".venv/bin/python", "manage.py", "migrate"]
+dir = "examples/shop-django"
+env = { DEBUG = "false", SECRET_KEY = "for-tests-alone", POSTMARK_SERVER_TOKEN = "for-tests-alone" }
+inputs = [
+  "examples/shop-django/basket/migrations", "examples/shop-django/catalogue/migrations",
+  "examples/shop-django/customers/migrations", "examples/shop-django/orders/migrations",
+  "examples/shop-django/config/settings.py", "examples/shop-django/uv.lock",
+]
+
 # The shop in FastAPI. Its own tests use a Postgres that is already running.
 [build.targets."py:shop-fastapi"]
 env = ["DATABASE_URL", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
