@@ -148,7 +148,7 @@ env = [
 [build.targets."npm:@spul/probe-conformance"]
 inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
 deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest"]
-env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
+env = ["SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
 
 # The Ruby probe's own tests start a Postgres server.
 [build.targets."rb:ruby"]
