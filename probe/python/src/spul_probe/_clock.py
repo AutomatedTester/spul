@@ -26,6 +26,7 @@ moves only when the daemon sends ``clock.advance``. See spec/probe.md,
 
 import asyncio
 import asyncio.base_events
+import contextvars
 import datetime as _datetime
 import gc
 import sys
@@ -44,27 +45,48 @@ _real_module = types.ModuleType("time", _time.__doc__)
 _real_module.__dict__.update(vars(_time))
 _real_time = _time.time
 _real_monotonic = _time.monotonic
+
+#: What ``time.monotonic`` says when the clock starts. No machine has been up
+#: for no time at all, and libraries take 0 for long ago: psycopg's pool does
+#: not keep a connection made at 0.
+UPTIME_S = 1000
 _real_call_at = asyncio.base_events.BaseEventLoop.call_at
 
 #: Libraries whose own timers (keep-alive, timeouts) the service does not
 #: wait on: a timer set from their code is the library's, not the service's.
-LIBRARIES = ("aiohttp", "aiohappyeyeballs", "asyncpg", "gunicorn", "httpcore", "httpx", "uvicorn", "websockets")
+LIBRARIES = ("aiohttp", "aiohappyeyeballs", "asyncpg", "gunicorn", "httpcore", "httpx", "procrastinate", "psycopg", "psycopg_pool", "uvicorn", "websockets")
 
-#: Modules of web servers that keep the real clock, since what they time is
-#: themselves and other processes: whether a worker is still alive, and when
-#: to look again for a signal to stop.
+#: Modules that keep the real clock, since what they time is themselves and
+#: other processes: whether a web server's worker is still alive, when to look
+#: again for a signal to stop, how long a database takes
+#: to answer, how old a pooled connection is.
 SERVERS = (
     "aiohttp.worker",
     "django.utils.autoreload",
+    "django_tasks_db.management.commands.db_worker",
     "gunicorn.arbiter",
     "gunicorn.workers.base",
     "gunicorn.workers.gasgi",
     "gunicorn.workers.gthread",
     "gunicorn.workers.workertmp",
+    "psycopg.connection",
+    "psycopg.connection_async",
+    "psycopg.waiting",
+    "psycopg_pool._acompat",
+    "psycopg_pool.base",
+    "psycopg_pool.null_pool_async",
+    "psycopg_pool.pool",
+    "psycopg_pool.pool_async",
+    "psycopg_pool.sched",
+    "psycopg_pool.sched_async",
     "uvicorn.server",
     "waitress.channel",
     "waitress.server",
 )
+
+#: Whether a library runs something of its own that keeps real time, such as
+#: a worker that looks for jobs: every timer set in it then does.
+own_time = contextvars.ContextVar("spul_own_time", default=False)
 
 #: What sets a timer on behalf of the code that called it: who that was
 #: decides whose timer it is.
@@ -82,7 +104,7 @@ def _runtime_call_at(loop, when, callback, *args, context=None):
 
 class _Timer(asyncio.TimerHandle):
     """An asyncio timer on the virtual clock. ``_when`` is in loop time
-    (seconds since the clock started); ``due`` in ``Date.now`` milliseconds."""
+    (``time.monotonic``'s); ``due`` in ``Date.now`` milliseconds."""
 
     def __init__(self, clock, due, seq, when, callback, args, loop, context, internal=False):
         super().__init__(when, callback, args, loop, context)
@@ -118,6 +140,9 @@ class VirtualClock:
         self.seed = seed
         #: For ``uuid.uuid4``, apart from the ``random`` module's own stream.
         self.random = _random.Random(seed)
+        #: Called once ``clock.advance`` has moved the clock, before the
+        #: daemon hears what is left to do.
+        self.moved = []
         #: For the timers of ``SERVERS``.
         self.real_timers = _RealTimers()
 
@@ -137,8 +162,9 @@ class VirtualClock:
         return self._released_at is not None
 
     def monotonic(self):
-        """Seconds since the clock started: ``time.monotonic`` and the loop's."""
-        return (self.now - self.start) / 1000.0
+        """``time.monotonic`` and the loop's: ``UPTIME_S`` when the clock
+        starts."""
+        return (self.now - self.start) / 1000.0 + UPTIME_S
 
     def _busy(self):
         busy = getattr(self._hooks, "busy", None)
@@ -200,7 +226,7 @@ class VirtualClock:
         if self.released:
             return _runtime_call_at(loop, when, callback, *args, context=context)
         with self._lock:
-            due = self.start + when * 1000.0
+            due = self.start + (when - UPTIME_S) * 1000.0
             timer = _Timer(self, due, next(self._seq), when, callback, args, loop, context, internal)
             now = due <= self._now
             if not now:
@@ -290,6 +316,8 @@ class VirtualClock:
             with self._lock:
                 for timer in waiting:
                     heapq.heappush(self._library, (timer.due, timer.seq, timer))
+        for moved in list(self.moved):
+            moved()
         self._hooks.changed()
         return self.state(fired)
 
@@ -433,8 +461,14 @@ class _RealTimer(asyncio.TimerHandle):
     out in real time: the loop's own timers follow its clock, which is the
     virtual one."""
 
+    #: Those that hold it until it is due.
+    timers = None
+
     def cancel(self):
+        was = self._cancelled
         asyncio.Handle.cancel(self)
+        if not was and self.timers is not None:
+            self.timers._cancelled(self)
 
 
 class _RealTimers:
@@ -443,11 +477,27 @@ class _RealTimers:
     def __init__(self):
         self._changed = threading.Condition()
         self._heap = []
+        #: How many of the heap's are cancelled.
+        self._dead = 0
         self._seq = itertools.count()
         self._thread = None
 
+    def _cancelled(self, timer):
+        """Lets go of the cancelled once they are most of the heap: a database
+        driver sets a timer of minutes for each query, and cancels it."""
+        with self._changed:
+            if timer.timers is None:
+                return  # It fell due just now.
+            timer.timers = None
+            self._dead += 1
+            if self._dead > 64 and self._dead * 2 > len(self._heap):
+                self._heap = [entry for entry in self._heap if entry[2].timers is not None]
+                heapq.heapify(self._heap)
+                self._dead = 0
+
     def call_later(self, loop, delay, callback, args, context):
         timer = _RealTimer(loop.time() + delay, callback, args, loop, context)
+        timer.timers = self
         with self._changed:
             heapq.heappush(self._heap, (_real_monotonic() + delay, next(self._seq), timer))
             if self._thread is None:
@@ -462,6 +512,10 @@ class _RealTimers:
                 while not self._heap or self._heap[0][0] > _real_monotonic():
                     self._changed.wait(self._heap[0][0] - _real_monotonic() if self._heap else None)
                 timer = heapq.heappop(self._heap)[2]
+                if timer.timers is None:
+                    self._dead -= 1
+                    continue
+                timer.timers = None
             try:
                 timer._loop.call_soon_threadsafe(self._fire, timer)
             except RuntimeError:
@@ -482,7 +536,7 @@ def _install_loop(clock, Loop):
         if self.is_closed():
             raise RuntimeError("Event loop is closed")
         setter = _setter(self)
-        if setter in SERVERS and not clock.released:
+        if (own_time.get() or setter in SERVERS) and not clock.released:
             return clock.real_timers.call_later(self, when - clock.monotonic(), callback, args, context)
         return clock.call_at(self, when, callback, args, context, setter.split(".", 1)[0] in LIBRARIES)
 
@@ -511,6 +565,8 @@ def _keep_real_time(module):
     """Gives a server's module the runtime's own ``time``."""
     if getattr(module, "time", None) is _time:
         module.time = _real_module
+    if getattr(module, "monotonic", None) is _time.monotonic:
+        module.monotonic = _real_monotonic
 
 
 def _keep_dates(server, clock):
@@ -528,7 +584,7 @@ def install(clock, escaped):
     _time.time = lambda: clock.now / 1000.0
     _time.time_ns = lambda: int(round(clock.now * 1_000_000))
     _time.monotonic = clock.monotonic
-    _time.monotonic_ns = lambda: int(round((clock.now - clock.start) * 1_000_000))
+    _time.monotonic_ns = lambda: int(round((clock.now - clock.start) * 1_000_000)) + UPTIME_S * 1_000_000_000
     _time.perf_counter = clock.monotonic
     _time.perf_counter_ns = _time.monotonic_ns
 
@@ -566,7 +622,8 @@ def install(clock, escaped):
 
     threading.Timer.start = timer_start
 
-    for name in SERVERS:
+    # psycopg waits for its server in ``psycopg.waiting``, or in C.
+    for name in SERVERS + ("psycopg_binary._psycopg", "psycopg_c._psycopg"):
         after_import(name, _keep_real_time)
     # The time uvicorn answers with is the service's, not the server's own.
     after_import("uvicorn.server", lambda server: _keep_dates(server, clock))

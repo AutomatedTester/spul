@@ -51,9 +51,10 @@ module SpulProbe
       run = Run.new(job)
       finish = nil
       Work.uninterrupted { finish, trace = started(job, trace) }
-      Trace.in(trace) { running(run) { yield } }
+      Trace.in(trace) { Work.holding(RUNNING, run) { yield } }
     rescue Exception => e
-      run.error = e
+      # None yet, if this came before it was made.
+      run&.error = e
       raise
     ensure
       Work.uninterrupted { ended(job, run.error, trace, finish) } if finish
@@ -121,15 +122,6 @@ module SpulProbe
     def waits(job, finish, trace)
       before = @lock.synchronize { @waiting[job.key].tap { @waiting[job.key] = [finish, trace] } }
       before&.first&.call
-    end
-
-    def running(run)
-      thread = Thread.current
-      before = thread[RUNNING]
-      thread[RUNNING] = run
-      yield
-    ensure
-      thread[RUNNING] = before
     end
 
     def add(job, trace, **rest)

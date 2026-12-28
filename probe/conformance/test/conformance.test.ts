@@ -9,7 +9,7 @@ import { createServer, type IncomingHttpHeaders } from "node:http";
 import { Connection, FakeDaemon, type Message, type RecordMessage, type Welcome, type WorkMessage } from "../src/daemon.ts";
 import { findPostgres, startPostgres, type Postgres } from "../src/postgres.ts";
 import { probes, type ProbeUnderTest } from "../src/probes.ts";
-import { Service } from "../src/service.ts";
+import { Service, unlessFailed } from "../src/service.ts";
 
 /** Each check fails on its own when it hangs, rather than holding up the rest. */
 const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 20_000 }, fn);
@@ -48,15 +48,14 @@ interface Launched {
 async function launch(t: TestContext, probe: ProbeUnderTest, welcome: Welcome = {}, env: Record<string, string> = {}): Promise<Launched> {
   const daemon = await FakeDaemon.start();
   t.after(() => daemon.stop());
-  const starting = Service.start(probe, {
+  const starting = Service.start(t, probe, {
     ...env,
     SPUL_PROBE_URL: daemon.url,
     SPUL_PROBE_TOKEN: "token-1",
     SPUL_SERVICE: "cart",
   });
-  starting.then((s) => t.after(() => s.stop())).catch(() => {});
-  const conn = await daemon.connection();
-  const hello = await conn.waitFor((m) => m.type === "hello", "hello");
+  const conn = await unlessFailed(starting, daemon.connection());
+  const hello = await unlessFailed(starting, conn.waitFor((m) => m.type === "hello", "hello"));
   conn.welcome(welcome);
   const service = await starting;
   t.after(() => assert.deepEqual(conn.invalid, [], "every message matches the schema"));
@@ -128,9 +127,8 @@ for (const probe of probes) {
       test("answers a command the daemon sends right after welcome", async (t) => {
         const daemon = await FakeDaemon.start();
         t.after(() => daemon.stop());
-        const starting = Service.start(probe, { SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: "t", SPUL_SERVICE: "cart" });
-        starting.then((s) => t.after(() => s.stop())).catch(() => {});
-        const conn = await daemon.connection();
+        const starting = Service.start(t, probe, { SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: "t", SPUL_SERVICE: "cart" });
+        const conn = await unlessFailed(starting, daemon.connection());
         await conn.waitFor((m) => m.type === "hello", "hello");
         conn.welcome({ now_ms: START });
         const reply = await conn.command({ type: "clock.now" });
@@ -142,8 +140,7 @@ for (const probe of probes) {
       });
 
       test("leaves the service running unchanged without its variables", async (t) => {
-        const service = await Service.start(probe, {});
-        t.after(() => service.stop());
+        const service = await Service.start(t, probe, {});
         assert.deepEqual(await service.get("/hello"), { status: 200, body: "hello" });
       });
 
@@ -151,20 +148,18 @@ for (const probe of probes) {
         const daemon = await FakeDaemon.start();
         const url = daemon.url;
         await daemon.stop();
-        const service = await Service.start(probe, { SPUL_PROBE_URL: url, SPUL_PROBE_TOKEN: "t", SPUL_SERVICE: "cart" });
-        t.after(() => service.stop());
+        const service = await Service.start(t, probe, { SPUL_PROBE_URL: url, SPUL_PROBE_TOKEN: "t", SPUL_SERVICE: "cart" });
         assert.deepEqual(await service.get("/hello"), { status: 200, body: "hello" });
       });
 
       test("leaves the service running unchanged when the daemon refuses it", async (t) => {
         const daemon = await FakeDaemon.start();
         t.after(() => daemon.stop());
-        const starting = Service.start(probe, { SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: "wrong", SPUL_SERVICE: "cart" });
-        const conn = await daemon.connection();
+        const starting = Service.start(t, probe, { SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: "wrong", SPUL_SERVICE: "cart" });
+        const conn = await unlessFailed(starting, daemon.connection());
         await conn.waitFor((m) => m.type === "hello", "hello");
         conn.close("the token is wrong");
         const service = await starting;
-        t.after(() => service.stop());
         assert.deepEqual(await service.get("/hello"), { status: 200, body: "hello" });
         assert.equal(conn.messages.length, 1, "nothing after hello");
       });
@@ -435,11 +430,13 @@ for (const probe of probes) {
       test("random numbers follow the seed", async (t) => {
         const draw = async (seed: number) => {
           const { service } = await launch(t, probe, { seed });
-          return (JSON.parse((await service.get("/random")).body) as { random: number }).random;
+          return JSON.parse((await service.get("/random")).body) as Record<string, unknown>;
         };
         const a = await draw(7);
-        assert.equal(await draw(7), a);
-        assert.notEqual(await draw(8), a);
+        assert.deepEqual(await draw(7), a);
+        // Each way the runtime has to draw one, where the fixture has several.
+        const other = await draw(8);
+        for (const [how, value] of Object.entries(a)) assert.notEqual(other[how], value, how);
       });
     });
 

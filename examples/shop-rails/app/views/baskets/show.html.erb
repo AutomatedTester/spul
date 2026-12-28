@@ -1,0 +1,17 @@
+<h1><%= title "Basket" %></h1>
+
+<% if (items = current_basket.items.includes(:product)).any? %>
+  <div class="columns">
+    <div class="basket">
+      <%= render partial: "baskets/item", collection: items %>
+    </div>
+
+    <section aria-label="Your total">
+      <%= render "shared/summary", quote: current_basket.quote %>
+      <%= render "baskets/discount", basket: current_basket %>
+      <%= link_to "Check out", checkout_path, class: "button primary" %>
+    </section>
+  </div>
+<% else %>
+  <p class="empty">Your basket is empty.</p>
+<% end %>

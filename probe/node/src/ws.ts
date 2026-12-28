@@ -4,9 +4,12 @@
 // or a package (the service may not have one), and it runs on Node.js 20.6,
 // which has no global WebSocket.
 
-import { createHash, randomBytes } from "node:crypto";
+import nodeCrypto, { createHash } from "node:crypto";
 import net from "node:net";
 import tls from "node:tls";
+
+/** The runtime's own, kept from before a virtual clock seeds `node:crypto`. */
+const randomBytes = nodeCrypto.randomBytes;
 
 /** One open connection. */
 export interface Socket {

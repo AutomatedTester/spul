@@ -4,9 +4,15 @@ import {
   IdleTracker,
   frameSender,
   WHEEL_SCROLL_FRAMES,
+  LATE_CHECKS,
   installIdle,
+  startIdle,
+  viewReports,
   MOVING_MS,
   nextFrame,
+  AWAIT_FRAMES,
+  PRELOAD_FRAMES,
+  RUN_FRAMES,
   registerIdleHandlers,
   SETTING_OFF_MS,
   TASK_CHECK_MS,
@@ -1376,6 +1382,329 @@ test("a hidden page waits for no frame or animation of its own", async () => {
   assert.equal(t.idle, true);
 });
 
+/**
+ * A page that has loaded, what imports its modules again, and what the
+ * browser says to it of the scripts it fetched, in this order.
+ */
+function withCode(...fetched: string[]) {
+  const w = fakeWindow();
+  const entries = () =>
+    fetched.map((name, at) => ({ name, startTime: at, initiatorType: "script" }));
+  Object.assign(w.win, { performance: { getEntriesByType: entries } });
+  let added: (changes: unknown[]) => void = () => {};
+  const MutationObserver = class {
+    constructor(tell: typeof added) {
+      added = tell;
+    }
+    observe() {}
+  };
+  Object.assign(w.win, { MutationObserver });
+  /** Adds an element to the page. */
+  const add = (element: object) => added([{ addedNodes: [element], removedNodes: [] }]);
+  const remove = (element: object) => added([{ addedNodes: [], removedNodes: [element] }]);
+  const heard = new Map<string, (e: unknown) => void>();
+  Object.assign(w.win.document, {
+    addEventListener: (type: string, cb: (e: unknown) => void) => {
+      const before = heard.get(type);
+      heard.set(type, (e) => (before?.(e), cb(e)));
+    },
+  });
+  const say = (type: string, target: object) => heard.get(type)!({ type, target });
+
+  Object.assign(w.win.document, { readyState: "complete" });
+  const { t, sent } = tracker();
+  const imported: string[] = [];
+  const runs = new Map<string, () => void>();
+  const code = installIdle(w.win as never, t, (url) => {
+    imported.push(url);
+    return new Promise((run) => runs.set(url, () => run(null)));
+  });
+  const frames = async (n: number) => {
+    for (; n > 0; n--) {
+      w.runFrames();
+      await tick();
+    }
+  };
+  return { win: w.win, fire: w.fire, add, remove, say, fetched, sent, code, imported, runs, frames };
+}
+
+const QUIET = { type: "idle", version: 1 };
+
+test("an import is busy from when the daemon tells of it, at once, until it has run", async () => {
+  const p = withCode();
+  await tick();
+  p.code.started("http://app.test/page.js", true);
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["import GET http://app.test/page.js"] });
+  p.code.ended("http://app.test/page.js", true);
+  await p.frames(RUN_FRAMES + 2);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  p.runs.get("http://app.test/page.js")!();
+  await p.frames(1);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("a module is imported again only once all that was asked for has come", async () => {
+  const p = withCode();
+  p.code.started("/page.js", true);
+  p.code.ended("/page.js", true);
+  p.code.started("/part.js", false);
+  await p.frames(10);
+  assert.deepEqual(p.imported, []);
+  p.code.ended("/part.js", true);
+  await p.frames(RUN_FRAMES);
+  assert.deepEqual(p.imported, ["/page.js"]);
+});
+
+test("nothing is imported again when something it may need has failed", async () => {
+  const p = withCode();
+  p.code.started("/page.js", true);
+  p.code.started("/part.js", false);
+  p.code.ended("/page.js", true);
+  p.code.ended("/part.js", false);
+  await p.frames(10);
+  assert.deepEqual(p.imported, []);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("nothing is imported again before the daemon tells of all that was fetched", async () => {
+  const p = withCode("/before.js", "/page.js#1", "/part.js#2");
+  // What a page puts in its place is not asked.
+  Object.assign(p.win, { performance: {} });
+  p.code.started("/page.js#1", true);
+  p.code.ended("/page.js#1", true);
+  await p.frames(10);
+  assert.deepEqual(p.imported, []);
+  p.code.started("/part.js#2", false);
+  p.code.ended("/part.js#2", false);
+  await p.frames(10);
+  assert.deepEqual(p.imported, []);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("what failed for one import and is fetched for the next is waited for again", async () => {
+  const p = withCode("/one.js", "/part.js");
+  for (const url of ["/one.js", "/part.js"]) p.code.started(url, url === "/one.js");
+  p.code.ended("/one.js", true);
+  p.code.ended("/part.js", false);
+  await p.frames(10);
+  p.fetched.push("/two.js", "/part.js");
+  p.code.started("/two.js", true);
+  p.code.ended("/two.js", true);
+  await p.frames(10);
+  assert.deepEqual(p.imported, []);
+  p.code.started("/part.js", false);
+  p.code.ended("/part.js", true);
+  await p.frames(10);
+  assert.deepEqual(p.imported, ["/two.js"]);
+});
+
+test("a script the daemon never tells of holds an import up only for a while", async () => {
+  const p = withCode("/page.js", "/worker.js");
+  p.code.started("/page.js", true);
+  p.code.ended("/page.js", true);
+  await p.frames(AWAIT_FRAMES + RUN_FRAMES);
+  assert.deepEqual(p.imported, ["/page.js"]);
+});
+
+/** The link with which Vite's build preloads a chunk that it then imports. */
+const viteLink = (href: string) => ({
+  localName: "link",
+  rel: "modulepreload",
+  as: "script",
+  crossOrigin: "anonymous",
+  href,
+});
+
+test("a chunk that Vite's build preloads is imported again, as it imports it", async () => {
+  const p = withCode();
+  const link = viteLink("/page.js");
+  p.add(link);
+  p.code.started("/page.js", false);
+  p.code.ended("/page.js", true);
+  p.say("load", link);
+  await p.frames(RUN_FRAMES + 2);
+  assert.deepEqual(p.imported, ["/page.js"]);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  p.runs.get("/page.js")!();
+  await p.frames(1);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("such a chunk is pending from when its link is added, however late the daemon says so", async () => {
+  const p = withCode();
+  const link = viteLink("/page.js");
+  p.add(link);
+  await p.frames(10);
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["preload GET /page.js"] });
+  // It has come, and the daemon has yet to say that it was asked for. The
+  // browser may have no room left to list what it fetched.
+  p.say("load", link);
+  await p.frames(10);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  p.code.started("/page.js", false);
+  await p.frames(10);
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["import GET /page.js"] });
+  p.code.ended("/page.js", true);
+  await p.frames(RUN_FRAMES);
+  assert.deepEqual(p.imported, ["/page.js"]);
+  p.runs.get("/page.js")!();
+  await p.frames(1);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("such a chunk is only an import once the daemon has told of it", async () => {
+  // One whose answer waits for the clock must not hold the page up.
+  const p = withCode();
+  p.add(viteLink("/page.js"));
+  await p.frames(2);
+  p.code.started("/page.js", false);
+  await p.frames(1);
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["import GET /page.js"] });
+});
+
+test("a link for such a chunk is let go once it is there, taken out or silent", async () => {
+  // The HTML named this one: nothing is asked for, so the daemon says nothing.
+  const p = withCode("/entry.js");
+  const there = viteLink("/entry.js");
+  p.add(there);
+  p.say("load", there);
+  await p.frames(RUN_FRAMES + 2);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+  const gone = viteLink("/gone.js");
+  p.add(gone);
+  await p.frames(2);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  p.remove(gone);
+  await p.frames(RUN_FRAMES + 2);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+  // Told of nothing by either.
+  p.add(viteLink("/silent.js"));
+  await p.frames(PRELOAD_FRAMES - 1);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  await p.frames(RUN_FRAMES + 3);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+  // The daemon never says that this one was asked for.
+  const untold = viteLink("/untold.js");
+  p.add(untold);
+  p.fetched.push("/untold.js");
+  p.say("load", untold);
+  await p.frames(AWAIT_FRAMES - 1);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  await p.frames(RUN_FRAMES + 3);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("such a chunk waits for the style sheets added with it, as Vite does", async () => {
+  for (const ends of ["load", "error", "removed"]) {
+    const p = withCode();
+    const sheet = { ...viteLink("/page.css"), rel: "stylesheet", as: "" };
+    const link = viteLink("/page.js");
+    p.add(link);
+    p.add(sheet);
+    p.code.started("/page.js", false);
+    p.code.ended("/page.js", true);
+    p.say("load", link);
+    // It can wait for more sheets, that the daemon does not tell of.
+    await p.frames(AWAIT_FRAMES * 2);
+    assert.deepEqual(p.imported, []);
+    assert.notDeepEqual(p.sent.at(-1), QUIET);
+    if (ends === "removed") p.remove(sheet);
+    else p.say(ends, sheet);
+    await p.frames(RUN_FRAMES + 2);
+    // Without its sheet the page never imports it.
+    assert.deepEqual(p.imported, ends === "load" ? ["/page.js"] : [], ends);
+    await p.frames(RUN_FRAMES + 2);
+    if (ends !== "load") assert.deepEqual(p.sent.at(-1), QUIET, ends);
+  }
+});
+
+test("a chunk of the first page, whose link is there before the load event, is waited for once", async () => {
+  for (const heard of [true, false]) {
+    const p = withCode();
+    const document = p.win.document as object;
+    const link = viteLink("/page.js");
+    const all = (names: string) => (/link/.test(names) ? [link] : []);
+    Object.assign(document, { querySelectorAll: all });
+    p.add(link);
+    if (heard) p.code.started("/page.js", false);
+    p.fire("load", { target: document });
+    await p.frames(2);
+    assert.notDeepEqual(p.sent.at(-1), QUIET);
+    if (!heard) p.code.started("/page.js", false);
+    p.say("load", link);
+    p.code.ended("/page.js", true);
+    await p.frames(AWAIT_FRAMES + RUN_FRAMES);
+    assert.deepEqual(p.imported, ["/page.js"]);
+    p.runs.get("/page.js")!();
+    await p.frames(2);
+    assert.deepEqual(p.sent.at(-1), QUIET, `heard before the load event: ${heard}`);
+  }
+});
+
+test("what the HTML preloads is waited for once the page has loaded", async () => {
+  const link = (more: object = {}) => ({
+    localName: "link",
+    rel: "modulepreload",
+    href: "/page.js",
+    ...more,
+  });
+  const page = async (links: object[]) => {
+    const p = withCode();
+    const document = p.win.document as object;
+    Object.assign(document, { querySelectorAll: () => links });
+    Object.assign(p.win, { matchMedia: (query: string) => ({ matches: query !== "print" }) });
+    await p.frames(2);
+    return { ...p, load: () => p.fire("load", { target: document }) };
+  };
+  for (const ends of ["load", "error", "removed", undefined]) {
+    const [late, there] = [link(), link()];
+    const p = await page([late, there, link({ media: "print" }), link({ type: "text/x" })]);
+    p.say("load", there);
+    p.load();
+    await p.frames(AWAIT_FRAMES);
+    const busy = { type: "busy", reasons: ["preload GET /page.js"] };
+    assert.deepEqual(p.sent.at(-1), busy);
+    if (ends === "removed") p.remove(late);
+    else if (ends) p.say(ends, late);
+    else await p.frames(PRELOAD_FRAMES);
+    await p.frames(2);
+    assert.deepEqual(p.sent.at(-1), QUIET, ends);
+  }
+  const p = await page([]);
+  p.load();
+  await p.frames(2);
+  assert.notEqual(p.sent.at(-1)?.type, "busy");
+});
+
+test("a module that a page only preloads is not imported", async () => {
+  const p = withCode();
+  p.add({ ...viteLink("/next.js"), as: "", crossOrigin: null });
+  p.code.started("/next.js", false);
+  p.code.ended("/next.js", true);
+  await p.frames(AWAIT_FRAMES);
+  assert.deepEqual(p.imported, []);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
+test("one that failed does not end the wait for the others", async () => {
+  const p = withCode();
+  p.code.started("/gone.js", true);
+  p.code.started("/page.js", true);
+  p.code.ended("/gone.js", false);
+  await p.frames(AWAIT_FRAMES * 2);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+});
+
+test("code that awaits what never comes is let go", async () => {
+  const p = withCode();
+  p.code.started("/page.js", true);
+  p.code.ended("/page.js", true);
+  await p.frames(AWAIT_FRAMES - 1);
+  assert.notDeepEqual(p.sent.at(-1), QUIET);
+  await p.frames(RUN_FRAMES + 3);
+  assert.deepEqual(p.sent.at(-1), QUIET);
+});
+
 /** A window whose MessageChannels deliver when told to. */
 function withChannels() {
   const queue: Array<() => void> = [];
@@ -1611,4 +1940,158 @@ test("the clock probe's tasks are not the page's, whichever probe came first", a
   assert.ok(!p.sent.some((m) => m.type === "busy"));
   await p.deliver();
   assert.ok(ran);
+});
+
+test("a page that observes what is in view waits for the reports of a frame", () => {
+  const observers: Array<{ report: () => void; of: unknown[] }> = [];
+  class Observer {
+    #own: { report: () => void; of: unknown[] };
+    constructor(report: () => void) {
+      this.#own = { report, of: [] };
+      observers.push(this.#own);
+    }
+    observe(element: unknown) {
+      this.#own.of.push(element);
+    }
+    disconnect() {
+      this.#own.of = [];
+    }
+  }
+  const root = {};
+  const timers: Array<() => void> = [];
+  const win = { IntersectionObserver: Observer, document: { documentElement: root } };
+  const observed = viewReports(win as never, (cb) => timers.push(cb), () => told++);
+  let [told, begun] = [0, 0];
+  const see = (then: () => void) => observed(then, () => begun++);
+  const ran: string[] = [];
+
+  // Nothing is observed yet, so there is nothing to wait for.
+  see(() => ran.push("unused"));
+  assert.deepEqual([ran.splice(0), observers.length], [["unused"], 0]);
+
+  const link = {};
+  new Observer(() => {}).observe(link);
+  assert.deepEqual([observers[0]!.of, told], [[link], 1]);
+  see(() => ran.push("seen"));
+  assert.equal(ran.length, 0);
+  assert.deepEqual(observers[1]!.of, [root]);
+  observers[1]!.report();
+  assert.deepEqual([ran.splice(0), observers[1]!.of], [["seen"], []]);
+  timers.splice(0).forEach((cb) => cb());
+  assert.equal(ran.length, 0);
+
+  // One that is never told anything, and a page that is hidden.
+  see(() => ran.push("never"));
+  assert.equal(ran.length, 0);
+  timers.splice(0).forEach((cb) => cb());
+  assert.deepEqual([ran.splice(0), observers[2]!.of], [["never"], []]);
+  Object.assign(win.document, { hidden: true });
+  see(() => ran.push("hidden"));
+  assert.deepEqual([ran, observers.length], [["hidden"], 3]);
+  assert.equal(begun, 2);
+});
+
+test("a check asks what is in view in its own frame, not before", async (t) => {
+  const w = fakeWindow();
+  const asked: Array<() => void> = [];
+  class Observer {
+    #report: () => void;
+    constructor(report: () => void) {
+      this.#report = report;
+    }
+    observe() {
+      asked.push(this.#report);
+    }
+    disconnect() {}
+  }
+  const channels: MessageChannel[] = [];
+  const Native = globalThis.MessageChannel;
+  globalThis.MessageChannel = class extends Native {
+    constructor() {
+      super();
+      channels.push(this);
+    }
+  };
+  t.after(() => {
+    globalThis.MessageChannel = Native;
+    channels.forEach((c) => c.port1.close());
+  });
+  Object.assign(w.win, { IntersectionObserver: Observer });
+  Object.assign(w.win.document, { documentElement: {}, readyState: "complete" });
+  const sent: IdleMessage[] = [];
+  startIdle(w.win as never, (m) => sent.push(m), () => 1);
+  // The page's first link is there only after the check was asked for.
+  new Observer(() => {}).observe();
+  w.runFrames();
+  await tick();
+  assert.equal(asked.length, 2);
+  assert.notEqual(sent.at(-1)?.type, "idle");
+  asked[1]!();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(sent.at(-1)?.type, "idle");
+});
+
+test("what changes after the frame of a check has a frame of its own before idle", () => {
+  const checks: Array<{ look: () => void; begins: () => void }> = [];
+  const sent: IdleMessage[] = [];
+  const t = new IdleTracker(
+    (m) => sent.push(m),
+    () => 1,
+    (look, begins) => checks.push({ look, begins }),
+  );
+  const next = () => checks.shift()!;
+  t.input();
+  const pressed = t.begin("pointer pressed");
+  const check = next();
+  check.begins();
+  // Released, and clicked, between the frame and the look after it.
+  pressed();
+  check.look();
+  assert.equal(sent.length, 1);
+  // Before a frame is soon enough, and what is pending is said at once.
+  t.recheck();
+  const second = next();
+  second.begins();
+  second.look();
+  assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+  t.recheck();
+  const third = next();
+  third.begins();
+  t.begin("fetch");
+  third.look();
+  assert.deepEqual(sent.at(-1), { type: "busy", reasons: ["fetch"] });
+  assert.equal(checks.length, 0);
+});
+
+test("a page that observes again at each report is idle all the same", () => {
+  const checks: Array<() => void> = [];
+  const sent: IdleMessage[] = [];
+  const t: IdleTracker = new IdleTracker(
+    (m) => sent.push(m),
+    () => 1,
+    (look, begins) => checks.push(() => (begins(), t.observes(), look())),
+  );
+  t.input();
+  for (let i = 0; i < LATE_CHECKS; i++) checks.shift()!();
+  assert.equal(sent.length, 1);
+  checks.shift()!();
+  assert.deepEqual([sent.at(-1), checks.length], [{ type: "idle", version: 1 }, 0]);
+});
+
+test("a check whose frame begins nothing waits for no other", () => {
+  const checks: Array<() => void> = [];
+  const sent: IdleMessage[] = [];
+  const t = new IdleTracker((m) => sent.push(m), () => 1, (look) => checks.push(look));
+  t.input();
+  const render = t.begin("render");
+  render();
+  checks.shift()!();
+  assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+  // The first thing the page ever observes, after the frame.
+  t.input();
+  t.observes();
+  checks.shift()!();
+  assert.equal(sent.at(-1)!.type, "busy");
+  checks.shift()!();
+  assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
 });
