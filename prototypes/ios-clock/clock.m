@@ -33,10 +33,12 @@
 
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static bool on;
-// Ways to let touches in while the clock stands still, tried one by one: h, the
-// time of each touch is the clock's; c, frames are drawn; r, UIKit reads real
-// time (only to find out what stops them).
-static bool try_h, try_c, try_r;
+// What lets touches in while the clock stands still, each to be tried alone:
+// s, UIKit's update scheduler keeps the real time. It hands out touches between
+// the screen's own frames, and on a clock that stands still it asks the time over
+// and over, for a moment that never comes. h, the time of each touch is the
+// clock's. c, frames are drawn.
+static bool try_s, try_h, try_c;
 static _Atomic bool moving;
 static mach_timebase_info_data_t base;
 static uint64_t abs0, cont0, wall0;     // where the clock started: ticks, ticks, ns
@@ -101,15 +103,26 @@ static void tally(NSMutableDictionary *d, NSString *what, void *pc) {
 // ---- reading it
 
 // Which places in UIKit read a clock, to be looked up later.
-static struct { _Atomic uintptr_t pc; _Atomic int n; } sites[256];
-static bool uikit_reads(void *pc) {
+static struct { _Atomic uintptr_t pc; _Atomic int n, schedules; } sites[256];
+static bool schedules(void *pc) {
+  Dl_info info;
+  const char *name = dladdr(pc, &info) ? info.dli_sname : NULL;
+  return name && (!strncmp(name, "schedulerMode", 13) || !strncmp(name, "schedulerStep", 13) ||
+                  !strncmp(name, "_UIQOSProcessing", 16) || !strncmp(name, "_UIUpdateScheduler", 18));
+}
+// Whether this is UIKit's scheduler, which keeps the real time.
+static bool scheduler_reads(void *pc) {
   uintptr_t p = (uintptr_t)pc;
   if (p < uikit.from || p >= uikit.to) return false;
   for (size_t i = p / 4 % 256, k = 0; k < 256; k++, i = (i + 1) % 256) {
     uintptr_t was = 0;
-    if (sites[i].pc == p || atomic_compare_exchange_strong(&sites[i].pc, &was, p) || was == p) { sites[i].n++; break; }
+    if (sites[i].pc == p || atomic_compare_exchange_strong(&sites[i].pc, &was, p) || was == p) {
+      sites[i].n++;
+      if (!sites[i].schedules) sites[i].schedules = schedules(pc) ? 1 : 2;
+      return try_s && sites[i].schedules == 1;
+    }
   }
-  return true;
+  return try_s && schedules(pc);
 }
 static void say_sites(void) {
   FILE *f = getenv("SPUL_SITES") ? fopen(getenv("SPUL_SITES"), "w") : NULL;
@@ -125,7 +138,7 @@ static void say_sites(void) {
   }
   fclose(f);
 }
-#define REALLY (uikit_reads(PC) && try_r)
+#define REALLY scheduler_reads(PC)
 
 static uint64_t my_abs(void) { return MONO && !REALLY ? v_abs() : mach_absolute_time(); }
 static uint64_t my_cont(void) { return MONO ? v_cont() : mach_continuous_time(); }
@@ -489,8 +502,8 @@ __attribute__((constructor)) static void start(void) {
     screen_starts();
     int (*cycle)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "_UIUpdateCycleEnabled");
     fprintf(stderr, "UIKit's update cycle: %d\n", cycle ? cycle() : -1);
-    const char *try = getenv("SPUL_TRY") ?: "hc";
-    try_h = strchr(try, 'h'); try_c = strchr(try, 'c'); try_r = strchr(try, 'r');
+    const char *try = getenv("SPUL_TRY") ?: "shc";
+    try_h = strchr(try, 'h'); try_c = strchr(try, 'c'); try_s = strchr(try, 's');
     on = true;
     pthread_t t;
     if (try_c) pthread_create(&t, NULL, stand_still, NULL);

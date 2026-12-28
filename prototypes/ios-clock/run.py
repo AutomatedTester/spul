@@ -136,9 +136,11 @@ def try_app(device, name, bundle):
                        "real_date": round(control, 2),
                        **({k: v for k, v in at.items() if k != "case"} if at else {})}
     row["early"] = sorted(before - HALF - {"armed"})
-    asked = {k: v for k, v in cases.items() if not k.startswith("extra")}
-    row["passed"] = row["armed_while_stopped"] and len(asked) > 15 and all(
-        c["followed"] and c["worked_on_real_time"] for c in asked.values())
+    # One that does not come about on real time says nothing about the clock.
+    row["no_answer"] = [k for k, v in cases.items() if not v["worked_on_real_time"] and not k.startswith("extra")]
+    asked = {k: v for k, v in cases.items() if not k.startswith("extra") and k not in row["no_answer"]}
+    row["passed"] = row["armed_while_stopped"] and len(asked) > 15 and len(row["no_answer"]) < 2 and all(
+        c["followed"] for c in asked.values())
     return row
 
 

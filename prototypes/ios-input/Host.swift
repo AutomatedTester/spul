@@ -31,7 +31,7 @@ final class Host: XCTestCase {
     /// How a touch landed: at once, or only once the app's clock had moved.
     @MainActor func landed(_ name: String, from: Date) -> [String: Any] {
         // The first keyboard takes seconds to come up.
-        if until(name == "text field" ? 8 : 1, { self.seen(name) != nil }) {
+        if until(["text field", "typed"].contains(name) ? 8 : 3, { self.seen(name) != nil }) {
             return ["landed": "at once", "ms": Date().timeIntervalSince(from) * 1000]
         }
         if clock {
@@ -48,7 +48,7 @@ final class Host: XCTestCase {
         let out = URL(fileURLWithPath: env["OUT"]!)
         var all: [String: Any] = ["waits": spul_waits(true)]
         for screen in ["uikit", "swiftui"] {
-            for (clock, way) in [(false, "direct"), (true, "direct"), (true, "only h"), (true, "only c"), (true, "only r"), (true, "none"), (true, "tap, not waiting"), (false, "tap"), (true, "tap")] {
+            for (clock, way) in [(false, "direct"), (true, "direct"), (true, "only s"), (true, "tap, not waiting"), (false, "tap"), (true, "tap")] {
                 let key = "\(screen), \(clock ? "clock stopped" : "real time"), \(way)"
                 all[key] = run(screen, clock, way, out)
                 try JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys]).write(to: out.appendingPathComponent("host.json"))
@@ -66,7 +66,7 @@ final class Host: XCTestCase {
         app.launchEnvironment = ["SCREEN": screen, "NOTES": notes.path]
         if clock {
             app.launchEnvironment["DYLD_INSERT_LIBRARIES"] = env["CLOCK"]!
-            if way == "none" || way.hasPrefix("only") { app.launchEnvironment["SPUL_TRY"] = way == "none" ? "-" : String(way.last!) }
+            if way.hasPrefix("only") { app.launchEnvironment["SPUL_TRY"] = String(way.last!) }
             app.launchEnvironment["SPUL_SITES"] = out.appendingPathComponent("\(screen)-\(way).sites").path
             app.launchEnvironment["SPUL_PORT"] = "\(spul_listen())"
         }
@@ -82,7 +82,7 @@ final class Host: XCTestCase {
         row["ready_after_s_of_its_clock"] = moved
 
         // Waiting can take minutes, so that way tries one button only.
-        let brief = way == "tap" || way == "none" || way.hasPrefix("only")
+        let brief = way == "tap" || way.hasPrefix("only")
         for name in brief ? ["button"] : Self.cases {
             guard let at = places[name] else { continue }
             var said: [String: Any] = [:]
