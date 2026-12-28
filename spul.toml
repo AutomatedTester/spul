@@ -372,6 +372,18 @@ slice = "checkout"
 match = { url = "http://cart/*" }
 response = { dir = "examples/shop-react/dist", fallback = "index.html", except = ["/api/*"] }
 
+# Answers held back until the test moves its clock.
+[[world.overrides]]
+tests = "@spul/shop-react::a new quantity is shown at once, and undone when it is refused"
+faults = [
+  { kind = "answer", match = { method = "PUT", url = "http://cart/api/carts/*/items/*", from = "browser" }, status = 502, json = { error = "pricing_unavailable" } },
+  { kind = "latency", match = { method = "PUT", url = "http://cart/api/carts/*/items/*", from = "browser" }, ms = 2000 },
+]
+
+[[world.overrides]]
+tests = "@spul/shop-react::the answer to an earlier search does not replace a later one's"
+faults = [{ kind = "latency", match = { url = "http://pricing/products?q=mug", from = "cart" }, ms = 2000 }]
+
 # The Angular shop is files that a static host serves, with the cart answering
 # /api on the same origin. So here the build answers on the cart's.
 [[world.overrides]]
