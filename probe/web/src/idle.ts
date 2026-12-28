@@ -539,6 +539,7 @@ function trackCode(
 ): Code {
   const doc = win.document;
   const asked = new Set<Asked>();
+  const dbg = (what: string) => ((win as any).dbg ??= []).push(what + " @" + performance.now());
   /** The URLs imported again. Once is enough: from then on it can only fail. */
   const again = new Set<string>();
   /** The URLs the daemon has told of, and how many times. */
@@ -575,7 +576,7 @@ function trackCode(
   const isCalled = ({ url, called }: Asked) =>
     bundled.has(bare(url)!) || (called && !named.has(bare(url)!));
   const isOver = (code: Asked) => {
-    if (asked.delete(code)) code.end();
+    if (asked.delete(code)) { dbg("over " + code.url); code.end(); }
     if (asked.size === 0) inline = false;
   };
   /** Whether an import map gives a URL another one. */
@@ -790,6 +791,7 @@ function trackCode(
 
   return {
     started(url, called) {
+      dbg("started " + url + " " + called);
       const file = bare(url)!;
       told.set(file, (told.get(file) ?? 0) + 1);
       called &&= !(inline && isGecko(win));
@@ -801,6 +803,7 @@ function trackCode(
       tracker.flush();
     },
     ended(url, loaded) {
+      dbg("ended " + url + " " + loaded);
       const code = [...asked].find((one) => !one.there && one.url === url);
       if (!code) return;
       if (!loaded) for (const other of asked) other.broken = true;

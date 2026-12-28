@@ -1176,7 +1176,7 @@ async fn an_import_that_brings_no_module_is_asked_for_once() {
                 "<script>go.onclick = () => {\
                    const other = location.href.replace('127.0.0.1', 'localhost');\
                    const url = window.sheet ? '/sheet.css' : other + 'elsewhere.js';\
-                   import(url).catch(() => log.push('failed'));\
+                   window.at = performance.now(); import(url).catch(() => { log.push('failed'); (window.dbg ??= []).push('REJECTED @' + performance.now()); });\
                  }</script>"
             ),
         ),
@@ -1186,6 +1186,16 @@ async fn an_import_that_brings_no_module_is_asked_for_once() {
     let Some((browser, site, log)) = pressed("", FILES).await else {
         return;
     };
+    {
+        let first = log.clone();
+        let mut now = log.clone();
+        while now.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            now = read(&browser, "log").await;
+        }
+        let all = read(&browser, "'pressed @' + at + ' ' + JSON.stringify(dbg) + ' ' + JSON.stringify(performance.getEntriesByType('resource').filter(e => e.name.includes('elsewhere')).map(e => [e.startTime, e.responseEnd]))").await;
+        println!("{} {all}", if first.is_empty() { "LATE" } else { "FINE" });
+    }
     assert_eq!(log, "failed");
     read(&browser, "window.sheet = true").await;
     press(&browser).await;

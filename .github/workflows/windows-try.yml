@@ -1,0 +1,22 @@
+# Throwaway: never merged. When a refused import is told to the page.
+name: Windows try
+on:
+  push:
+    branches: [claude/project-thread-kjbvg5-try]
+permissions:
+  contents: read
+jobs:
+  act:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-windows
+        with: { browser: firefox }
+      - run: |
+          cargo test -p spul-act --test on_demand --no-run
+          B=$(ls -t target/debug/deps/on_demand-*.exe | head -1)
+          seq 240 | xargs -P 6 -I{} sh -c "$B an_import_that_brings_no_module --nocapture 2>&1 | grep -E 'LATE|FINE|panicked|left|right' | cut -c1-900" || true

@@ -542,6 +542,7 @@ var __spulIdle = (() => {
   function trackCode(win, tracker, later, load) {
     const doc = win.document;
     const asked = /* @__PURE__ */ new Set();
+    const dbg = (what) => (win.dbg ??= []).push(what + " @" + performance.now());
     const again = /* @__PURE__ */ new Set();
     const told = /* @__PURE__ */ new Map();
     const timings = win.performance?.getEntriesByType?.bind(win.performance);
@@ -562,7 +563,10 @@ var __spulIdle = (() => {
     };
     const isCalled = ({ url, called }) => bundled.has(bare(url)) || called && !named.has(bare(url));
     const isOver = (code) => {
-      if (asked.delete(code)) code.end();
+      if (asked.delete(code)) {
+        dbg("over " + code.url);
+        code.end();
+      }
       if (asked.size === 0) inline = false;
     };
     const isMapped = (url) => Array.from(doc?.querySelectorAll?.("script[type=importmap]") ?? []).some((map) => {
@@ -735,6 +739,7 @@ var __spulIdle = (() => {
     }
     return {
       started(url, called) {
+        dbg("started " + url + " " + called);
         const file = bare(url);
         told.set(file, (told.get(file) ?? 0) + 1);
         called &&= !(inline && isGecko(win));
@@ -744,6 +749,7 @@ var __spulIdle = (() => {
         tracker.flush();
       },
       ended(url, loaded) {
+        dbg("ended " + url + " " + loaded);
         const code = [...asked].find((one) => !one.there && one.url === url);
         if (!code) return;
         if (!loaded) for (const other2 of asked) other2.broken = true;
