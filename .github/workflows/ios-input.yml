@@ -1,0 +1,39 @@
+# A throwaway experiment (prototypes/ios-input), on its own branch only.
+# It takes one Mac at a time: they are few, and CI needs them too.
+name: iOS input
+
+on:
+  push:
+    branches: [claude/ios-probe-prototype]
+    paths: [prototypes/ios-input/**]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-input
+  cancel-in-progress: true
+
+jobs:
+  input:
+    name: A touch with the clock stopped (iOS ${{ matrix.ios }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - { ios: 27, runner: xcode-27 }
+          - { ios: 26, runner: macos-26 }
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 prototypes/ios-input/run.py ${{ matrix.ios }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-input-${{ matrix.ios }}
+          path: |
+            prototypes/ios-input/results.json
+            prototypes/ios-input/out/*.notes
+          if-no-files-found: ignore
