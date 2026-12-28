@@ -108,6 +108,18 @@ class ActiveJobTest < Minitest::Test
         assert_equal 2, jobs.wait_for("started").size
       end
     end
+
+    define_method(:"test_a_queue_looks_for_jobs_as_soon_as_the_clock_has_moved_#{mode}") do
+      # By itself it would look again long after `wait_for` has given up.
+      running(mode, "EVERY" => "600") do |act, _web, jobs|
+        act.call("NoteJob.set(wait: 10.minutes).perform_later")
+        # Both are up, so what they find next is the clock's doing.
+        act.call("Thread.pass until SolidQueue::Process.where(kind: %w[Dispatcher Worker]).count == 2")
+        jobs.peers.dup.each { |p| p.advance(600_000) }
+        jobs.wait_for("finished")
+        assert_equal %w[started finished], steps(jobs, "NoteJob")
+      end
+    end
   end
 
   def test_a_job_is_due_exactly_when_its_queue_can_find_it

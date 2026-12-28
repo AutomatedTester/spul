@@ -203,6 +203,8 @@ fn a_change_to_a_service_reaches_the_tests_that_run_it() {
         "app/cart/dist/built.js",
         "app/cart/node_modules/pg/index.js",
         "app/cart/.cache/x",
+        "app/cart/next-env.d.ts",
+        "app/cart/src/tsconfig.tsbuildinfo",
         "lib/tapes/a.json",
         "pricing/pricing.egg-info/PKG-INFO",
         "pricing/build/lib/app.py",
@@ -318,6 +320,51 @@ fn the_hash_of_migrations_alone_is_what_tapes_were_recorded_from() {
         hash,
         "sha256:a67b92eeaa0df94c98cbce7a98578e9f55ebd18bc15551e7a1cf748bbee0561d"
     );
+}
+
+/// The hash of a service depends on the variables that carry its databases,
+/// and a Redis database, which starts empty, on nothing.
+#[test]
+fn the_variable_of_a_database_reaches_the_services_on_it() {
+    let hashes = |more: &str, databases: &str| {
+        let dir = repo();
+        let toml = TOML
+            .replace(
+                "migrations = \"app/db\"",
+                &format!("migrations = \"app/db\"{more}"),
+            )
+            .replace("database = \"cart\"", databases);
+        write(
+            dir.path(),
+            "spul.toml",
+            &format!("{toml}\n[databases.jobs]\nengine = \"redis\"\n"),
+        );
+        let graph = graph(dir.path()).unwrap();
+        ["database:cart", "database:jobs", "service:cart"]
+            .map(|id| graph.node_of(id).unwrap().hash.clone())
+    };
+    let one = "database = \"cart\"";
+    let before = hashes("", one);
+    let renamed = hashes("\nvariable = \"SHOP_URL\"", one);
+    assert_eq!(before[..2], renamed[..2]);
+    assert_ne!(before[2], renamed[2]);
+    let queued = hashes("", "database = [\"cart\", \"jobs\"]");
+    assert_eq!(before[..2], queued[..2]);
+    assert_ne!(before[2], queued[2]);
+}
+
+#[test]
+fn the_variable_of_a_database_reaches_the_command_that_builds_it() {
+    let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\"] }";
+    let hash = |more: &str| {
+        let dir = repo();
+        let toml = TOML.replace("migrations = \"app/db\"", &format!("{built}{more}"));
+        write(dir.path(), "spul.toml", &toml);
+        let graph = graph(dir.path()).unwrap();
+        graph.node_of("database:cart").unwrap().hash.clone()
+    };
+    assert_eq!(hash(""), hash(""));
+    assert_ne!(hash(""), hash("\nvariable = \"SHOP_URL\""));
 }
 
 #[test]

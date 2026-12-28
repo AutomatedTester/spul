@@ -1,0 +1,17 @@
+<div class="discount">
+  <% if basket.discount_code_in_database && basket.errors.none? %>
+    <p>
+      <% if basket.discount %>
+        <%= basket.discount_code %> applied.
+      <% else %>
+        <%= basket.discount_code %> needs a subtotal of <%= pounds Discount.minimum_for(basket.discount_code) %> or more.
+      <% end %>
+    </p>
+    <%= button_to "Remove #{basket.discount_code}", basket_discount_path, method: :delete %>
+  <% else %>
+    <%= form_with model: basket, url: basket_discount_path, method: :post, class: "discount__form" do |form| %>
+      <%= labelled_text_field form, :discount_code, "Discount code", autocomplete: "off" %>
+      <%= form.button "Apply" %>
+    <% end %>
+  <% end %>
+</div>
