@@ -168,7 +168,9 @@ what is special to a stack go in a second file beside it.
 `suite/pricing-bug.ts` is for a shop with a database of its own. It runs the
 shop as it is and once more with one line of it wrong, in a copy of the
 repository, and expects Spul to say which query is behind the wrong discount,
-and which request asked it. The stack's `bug.e2e.ts` says which line.
+and which request asked it. The stack's `bug.e2e.ts` says which line. Where the
+shop makes that query before a code is given, as the Rails one does, Spul names
+it there: that is where the two runs first differ.
 
 `slow-scripts/proxy.ts` holds back a shop's scripts, as a slow line does. It
 runs as a service in front of the shop, so a stack whose server draws the
