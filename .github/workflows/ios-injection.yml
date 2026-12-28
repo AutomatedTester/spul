@@ -5,6 +5,7 @@ name: iOS injection
 on:
   push:
     branches: [claude/ios-probe-prototype]
+    paths: [prototypes/ios-injection/**]
 
 permissions:
   contents: read

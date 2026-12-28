@@ -1,0 +1,432 @@
+// The stand-in for a clock probe: time in the app stands still, and moves only
+// when the Mac says so. What the app reads is virtual. Its timers wait in a
+// queue here. What the system does inside itself stays on real time.
+#import <CoreFoundation/CoreFoundation.h>
+#import <Foundation/Foundation.h>
+#import <QuartzCore/QuartzCore.h>
+#import <TargetConditionals.h>
+#import <arpa/inet.h>
+#import <dlfcn.h>
+#import <mach-o/dyld.h>
+#import <mach-o/getsect.h>
+#import <mach/mach_time.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+#import <os/lock.h>
+#import <pthread.h>
+#import <sys/socket.h>
+#import <sys/time.h>
+#import <time.h>
+#import <unistd.h>
+#if TARGET_OS_IPHONE
+#import <UIKit/UIKit.h>
+#endif
+
+#define INTERPOSE(ours, theirs)                                                    \
+  __attribute__((used, section("__DATA,__interpose"))) static struct {             \
+    const void *a, *b;                                                             \
+  } interpose_##theirs = {(const void *)(unsigned long)&ours,                      \
+                          (const void *)(unsigned long)&theirs};
+
+// ---- where the clock is
+
+static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+static bool on;
+static mach_timebase_info_data_t base;
+static uint64_t abs0, cont0, wall0;     // where the clock started: ticks, ticks, ns
+static _Atomic uint64_t moved;          // how far it has moved since, in ns
+static NSMutableDictionary<NSString *, NSNumber *> *escaped, *held_for;
+
+static uint64_t ticks(uint64_t ns) { return (uint64_t)((__uint128_t)ns * base.denom / base.numer); }
+static uint64_t nanos(uint64_t t) { return (uint64_t)((__uint128_t)t * base.numer / base.denom); }
+static uint64_t v_abs(void) { return abs0 + ticks(moved); }
+static uint64_t v_cont(void) { return cont0 + ticks(moved); }
+static uint64_t v_wall(void) { return wall0 + moved; }
+
+// The images whose own reads stay real: they wait in the kernel, or draw in
+// another process, and neither knows of our clock. Their timers stay real too.
+static const char *REAL_MONO[] = {"libdispatch.dylib", "CoreFoundation", "libsystem_", "QuartzCore",
+                                  "libxpc.dylib", "BackBoardServices", "FrontBoardServices", "RunningBoardServices",
+                                  "BoardServices", "LaunchServices", "libapp_launch_measurement.dylib",
+                                  "libobjc.A.dylib", "libdyld.dylib", "IOKit", "Metal", "RenderBox"};
+static const char *REAL_WALL[] = {"libdispatch.dylib", "libsystem_", "libxpc.dylib"};
+typedef struct { uintptr_t from, to; } Range;
+static Range real_mono[128], real_wall[64];
+static int n_mono, n_wall;
+
+static void add_image(const struct mach_header *h, intptr_t slide) {
+  Dl_info info;
+  if (!dladdr(h, &info) || !info.dli_fname) return;
+  const char *name = strrchr(info.dli_fname, '/');
+  name = name ? name + 1 : info.dli_fname;
+  unsigned long size = 0;
+  uint8_t *text = getsegmentdata((const struct mach_header_64 *)h, "__TEXT", &size);
+  Range r = {(uintptr_t)text, (uintptr_t)text + size};
+  for (size_t i = 0; i < sizeof REAL_MONO / sizeof *REAL_MONO; i++)
+    if (!strncmp(name, REAL_MONO[i], strlen(REAL_MONO[i])) && n_mono < 128) { real_mono[n_mono++] = r; break; }
+  for (size_t i = 0; i < sizeof REAL_WALL / sizeof *REAL_WALL; i++)
+    if (!strncmp(name, REAL_WALL[i], strlen(REAL_WALL[i])) && n_wall < 64) { real_wall[n_wall++] = r; break; }
+}
+static bool in(void *pc, Range *r, int n) {
+  uintptr_t p = (uintptr_t)pc;
+  for (int i = 0; i < n; i++) if (p >= r[i].from && p < r[i].to) return true;
+  return false;
+}
+static NSString *image(void *pc) {
+  Dl_info info;
+  if (!dladdr(pc, &info) || !info.dli_fname) return @"?";
+  return @(info.dli_fname).lastPathComponent;
+}
+static void tally(NSMutableDictionary *d, NSString *what, void *pc) {
+  NSString *key = [NSString stringWithFormat:@"%@ < %@", what, image(pc)];
+  os_unfair_lock_lock(&lock);
+  d[key] = @([d[key] intValue] + 1);
+  os_unfair_lock_unlock(&lock);
+}
+#define PC __builtin_return_address(0)
+#define MONO (on && !in(PC, real_mono, n_mono))
+#define WALL (on && !in(PC, real_wall, n_wall))
+
+// ---- reading it
+
+static uint64_t my_abs(void) { return MONO ? v_abs() : mach_absolute_time(); }
+static uint64_t my_cont(void) { return MONO ? v_cont() : mach_continuous_time(); }
+static uint64_t my_approx(void) { return MONO ? v_abs() : mach_approximate_time(); }
+static CFTimeInterval my_media(void) { return on ? nanos(v_abs()) / 1e9 : CACurrentMediaTime(); }
+static int my_gettimeofday(struct timeval *tv, void *tz) {
+  if (!WALL || !tv) return gettimeofday(tv, tz);
+  uint64_t ns = v_wall();
+  *tv = (struct timeval){ns / NSEC_PER_SEC, (int)(ns % NSEC_PER_SEC / 1000)};
+  return 0;
+}
+static time_t my_time(time_t *out) {
+  if (!WALL) return time(out);
+  time_t t = v_wall() / NSEC_PER_SEC;
+  if (out) *out = t;
+  return t;
+}
+static bool v_clock(clockid_t id, bool wall, bool mono, uint64_t *ns) {
+  switch (id) {
+    case CLOCK_REALTIME: *ns = v_wall(); return wall;
+    case CLOCK_MONOTONIC: case CLOCK_MONOTONIC_RAW: case CLOCK_MONOTONIC_RAW_APPROX: *ns = nanos(v_cont()); return mono;
+    case CLOCK_UPTIME_RAW: case CLOCK_UPTIME_RAW_APPROX: *ns = nanos(v_abs()); return mono;
+    default: return false;  // processor time is no clock of the app's
+  }
+}
+static int my_clock_gettime(clockid_t id, struct timespec *ts) {
+  uint64_t ns;
+  if (!on || !v_clock(id, WALL, MONO, &ns)) return clock_gettime(id, ts);
+  *ts = (struct timespec){ns / NSEC_PER_SEC, ns % NSEC_PER_SEC};
+  return 0;
+}
+static uint64_t my_clock_ns(clockid_t id) {
+  uint64_t ns;
+  return on && v_clock(id, WALL, MONO, &ns) ? ns : clock_gettime_nsec_np(id);
+}
+static CFAbsoluteTime my_cf_now(void) {
+  return on ? v_wall() / 1e9 - kCFAbsoluteTimeIntervalSince1970 : CFAbsoluteTimeGetCurrent();
+}
+INTERPOSE(my_abs, mach_absolute_time)
+INTERPOSE(my_cont, mach_continuous_time)
+INTERPOSE(my_approx, mach_approximate_time)
+INTERPOSE(my_media, CACurrentMediaTime)
+INTERPOSE(my_gettimeofday, gettimeofday)
+INTERPOSE(my_time, time)
+INTERPOSE(my_clock_gettime, clock_gettime)
+INTERPOSE(my_clock_ns, clock_gettime_nsec_np)
+INTERPOSE(my_cf_now, CFAbsoluteTimeGetCurrent)
+
+// ---- its timers
+
+@interface SpulTimer : NSObject
+@property uint64_t due, every, seq;  // ns since the start
+@property(strong) id of;             // the source or run loop timer, if it is one
+@property(copy) void (^fire)(void);
+@end
+@implementation SpulTimer
+@end
+static NSMutableArray<SpulTimer *> *timers;
+static uint64_t seq;
+
+static void hold(uint64_t due, uint64_t every, id of, void (^fire)(void)) {
+  SpulTimer *t = [SpulTimer new];
+  t.due = due; t.every = every; t.of = of; t.fire = fire;
+  os_unfair_lock_lock(&lock);
+  t.seq = seq++;
+  if (of) [timers filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SpulTimer *o, id b) { return o.of != of; }]];
+  [timers addObject:t];
+  os_unfair_lock_unlock(&lock);
+}
+static void drop(id of) {
+  os_unfair_lock_lock(&lock);
+  [timers filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SpulTimer *o, id b) { return o.of != of; }]];
+  os_unfair_lock_unlock(&lock);
+}
+
+// A dispatch_time_t says which clock it is on in its top bits.
+#define MONO_BIT (1ull << 63)
+#define WALL_BITS (3ull << 62)
+static dispatch_time_t my_dispatch_time(dispatch_time_t when, int64_t delta) {
+  if (!MONO) return dispatch_time(when, delta);
+  if (when == DISPATCH_TIME_NOW) when = v_abs();
+  else if (when == DISPATCH_WALLTIME_NOW) when = (dispatch_time_t)-(int64_t)v_wall();
+  else if (when == MONO_BIT) when = v_cont() | MONO_BIT;
+  return dispatch_time(when, delta);
+}
+static dispatch_time_t my_dispatch_walltime(const struct timespec *ts, int64_t delta) {
+  if (!on || ts) return dispatch_walltime(ts, delta);
+  uint64_t ns = v_wall();
+  struct timespec now = {ns / NSEC_PER_SEC, ns % NSEC_PER_SEC};
+  return dispatch_walltime(&now, delta);
+}
+// When a dispatch time is, in ns since the start. Not for DISPATCH_TIME_FOREVER.
+static uint64_t since_start(dispatch_time_t when) {
+  int64_t ns;
+  if (when == DISPATCH_TIME_NOW || when == DISPATCH_WALLTIME_NOW || when == MONO_BIT) return moved;
+  if ((when & WALL_BITS) == WALL_BITS) ns = -(int64_t)when - (int64_t)wall0;
+  else if (when & MONO_BIT) ns = (int64_t)nanos(when & ~MONO_BIT) - (int64_t)nanos(cont0);
+  else ns = (int64_t)nanos(when) - (int64_t)nanos(abs0);
+  return ns < 0 ? 0 : (uint64_t)ns;
+}
+static void my_after(dispatch_time_t when, dispatch_queue_t q, dispatch_block_t block) {
+  if (!MONO || when == DISPATCH_TIME_FOREVER) return dispatch_after(when, q, block);
+  uint64_t due = since_start(when);
+  if (due <= moved) return dispatch_async(q, block);
+  tally(held_for, @"dispatch_after", PC);
+  hold(due, 0, nil, ^{ dispatch_async(q, block); });
+}
+static void my_after_f(dispatch_time_t when, dispatch_queue_t q, void *ctx, dispatch_function_t f) {
+  if (!MONO || when == DISPATCH_TIME_FOREVER) return dispatch_after_f(when, q, ctx, f);
+  uint64_t due = since_start(when);
+  if (due <= moved) return dispatch_async_f(q, ctx, f);
+  tally(held_for, @"dispatch_after_f", PC);
+  hold(due, 0, nil, ^{ dispatch_async_f(q, ctx, f); });
+}
+static void my_set_timer(dispatch_source_t s, dispatch_time_t start, uint64_t every, uint64_t leeway) {
+  if (!MONO) return dispatch_source_set_timer(s, start, every, leeway);
+  if (start == DISPATCH_TIME_FOREVER) {
+    drop(s);
+    return dispatch_source_set_timer(s, start, every, leeway);
+  }
+  tally(held_for, @"dispatch_source_set_timer", PC);
+  dispatch_source_set_timer(s, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+  __weak dispatch_source_t weak = s;
+  hold(since_start(start), every == DISPATCH_TIME_FOREVER ? 0 : every, s, ^{
+    dispatch_source_t s = weak;
+    if (s && !dispatch_source_testcancel(s)) dispatch_source_set_timer(s, DISPATCH_TIME_NOW, DISPATCH_TIME_FOREVER, 0);
+  });
+}
+INTERPOSE(my_dispatch_time, dispatch_time)
+INTERPOSE(my_dispatch_walltime, dispatch_walltime)
+INTERPOSE(my_after, dispatch_after)
+INTERPOSE(my_after_f, dispatch_after_f)
+INTERPOSE(my_set_timer, dispatch_source_set_timer)
+
+// A wait with a limit holds a thread, so it stays real; its limit is on our
+// clock, so it is put on the real one.
+static dispatch_time_t real_limit(dispatch_time_t when, NSString *what, void *pc) {
+  if (!on || in(pc, real_mono, n_mono) || when == DISPATCH_TIME_FOREVER || when == DISPATCH_TIME_NOW) return when;
+  tally(escaped, what, pc);
+  uint64_t due = since_start(when);
+  return dispatch_time(DISPATCH_TIME_NOW, due > moved ? (int64_t)(due - moved) : 0);
+}
+static long my_sem_wait(dispatch_semaphore_t s, dispatch_time_t w) { return dispatch_semaphore_wait(s, real_limit(w, @"dispatch_semaphore_wait", PC)); }
+static long my_group_wait(dispatch_group_t g, dispatch_time_t w) { return dispatch_group_wait(g, real_limit(w, @"dispatch_group_wait", PC)); }
+static long my_block_wait(dispatch_block_t b, dispatch_time_t w) { return dispatch_block_wait(b, real_limit(w, @"dispatch_block_wait", PC)); }
+INTERPOSE(my_sem_wait, dispatch_semaphore_wait)
+INTERPOSE(my_group_wait, dispatch_group_wait)
+INTERPOSE(my_block_wait, dispatch_block_wait)
+
+static int my_nanosleep(const struct timespec *a, struct timespec *b) { if (on) tally(escaped, @"nanosleep", PC); return nanosleep(a, b); }
+static int my_usleep(useconds_t us) { if (on) tally(escaped, @"usleep", PC); return usleep(us); }
+static unsigned my_sleep(unsigned s) { if (on) tally(escaped, @"sleep", PC); return sleep(s); }
+INTERPOSE(my_nanosleep, nanosleep)
+INTERPOSE(my_usleep, usleep)
+INTERPOSE(my_sleep, sleep)
+
+// Run loop timers. They wait at a date that never comes until we make them due,
+// and then their own run loop fires them.
+#define NEVER 4e9  // CoreFoundation holds later dates to about this
+static id due_now;
+static CFAbsoluteTime due_date;
+static void hold_timer(CFRunLoopRef loop, CFRunLoopTimerRef t, void *pc) {
+  CFAbsoluteTime at = CFRunLoopTimerGetNextFireDate(t);
+  if (!CFRunLoopTimerIsValid(t) || at >= 3e9) return;
+  tally(held_for, @"run loop timer", pc);
+  double ns = (at + kCFAbsoluteTimeIntervalSince1970) * 1e9 - (double)wall0;
+  double every = CFRunLoopTimerGetInterval(t) * 1e9;
+  // The date is a double, good to about 100 ns.
+  uint64_t due = ns < 0 ? 0 : (uint64_t)(ns + 500) / 1000 * 1000;
+  CFRunLoopTimerSetNextFireDate(t, NEVER);
+  id timer = (__bridge id)t, l = (__bridge id)loop;
+  hold(due, every > 0 ? (uint64_t)every : 0, timer, ^{
+    CFRunLoopTimerRef t = (__bridge CFRunLoopTimerRef)timer;
+    if (!CFRunLoopTimerIsValid(t)) return;
+    CFRunLoopTimerSetNextFireDate(t, my_cf_now());
+    CFRunLoopWakeUp((__bridge CFRunLoopRef)l);
+    os_unfair_lock_lock(&lock);
+    due_now = timer;
+    due_date = CFRunLoopTimerGetNextFireDate(t);
+    os_unfair_lock_unlock(&lock);
+  });
+}
+// Whether the run loop timer made due last has fired. One that repeats is then
+// put off again.
+static bool timer_fired(void) {
+  os_unfair_lock_lock(&lock);
+  id timer = due_now;
+  os_unfair_lock_unlock(&lock);
+  CFRunLoopTimerRef t = (__bridge CFRunLoopTimerRef)timer;
+  if (!timer) return true;
+  if (CFRunLoopTimerIsValid(t)) {
+    CFAbsoluteTime at = CFRunLoopTimerGetNextFireDate(t);
+    if (at == due_date) return false;
+    if (at < NEVER) CFRunLoopTimerSetNextFireDate(t, NEVER);
+  }
+  due_now = nil;
+  return true;
+}
+static void my_add_timer(CFRunLoopRef loop, CFRunLoopTimerRef t, CFRunLoopMode mode) {
+  CFRunLoopAddTimer(loop, t, mode);
+  if (on) hold_timer(loop, t, PC);
+}
+static void my_set_fire(CFRunLoopTimerRef t, CFAbsoluteTime at) {
+  CFRunLoopTimerSetNextFireDate(t, at);
+  if (on) hold_timer(CFRunLoopGetMain(), t, PC);
+}
+static void my_invalidate(CFRunLoopTimerRef t) { drop((__bridge id)t); CFRunLoopTimerInvalidate(t); }
+INTERPOSE(my_add_timer, CFRunLoopAddTimer)
+INTERPOSE(my_set_fire, CFRunLoopTimerSetNextFireDate)
+INTERPOSE(my_invalidate, CFRunLoopTimerInvalidate)
+
+// Calls inside CoreFoundation do not pass through the above, so the timers and
+// dates it makes for Objective-C are caught at their methods.
+static void swap(Class c, SEL s, id (^with)(IMP old)) {
+  Method m = class_getInstanceMethod(c, s);
+  if (!m) { NSLog(@"spul clock: no %@", NSStringFromSelector(s)); return; }
+  method_setImplementation(m, imp_implementationWithBlock(with(method_getImplementation(m))));
+}
+static void catch_objc(void) {
+  Class timer = object_getClass(NSTimer.class), date = object_getClass(NSDate.class);
+  swap(timer, @selector(scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:), ^id(IMP old) {
+    return ^(id c, NSTimeInterval i, id t, SEL s, id u, BOOL r) {
+      id made = ((id(*)(id, SEL, NSTimeInterval, id, SEL, id, BOOL))old)(c, @selector(scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:), i, t, s, u, r);
+      hold_timer(CFRunLoopGetCurrent(), (__bridge CFRunLoopTimerRef)made, PC);
+      return made; }; });
+  swap(timer, @selector(scheduledTimerWithTimeInterval:repeats:block:), ^id(IMP old) {
+    return ^(id c, NSTimeInterval i, BOOL r, id b) {
+      id made = ((id(*)(id, SEL, NSTimeInterval, BOOL, id))old)(c, @selector(scheduledTimerWithTimeInterval:repeats:block:), i, r, b);
+      hold_timer(CFRunLoopGetCurrent(), (__bridge CFRunLoopTimerRef)made, PC);
+      return made; }; });
+  swap(timer, @selector(scheduledTimerWithTimeInterval:invocation:repeats:), ^id(IMP old) {
+    return ^(id c, NSTimeInterval i, id v, BOOL r) {
+      id made = ((id(*)(id, SEL, NSTimeInterval, id, BOOL))old)(c, @selector(scheduledTimerWithTimeInterval:invocation:repeats:), i, v, r);
+      hold_timer(CFRunLoopGetCurrent(), (__bridge CFRunLoopTimerRef)made, PC);
+      return made; }; });
+  swap(date, @selector(timeIntervalSinceReferenceDate), ^id(IMP old) { return ^NSTimeInterval(id c) { return my_cf_now(); }; });
+  swap(date, @selector(date), ^id(IMP old) { return ^(id c) { return [c dateWithTimeIntervalSinceReferenceDate:my_cf_now()]; }; });
+}
+
+// ---- moving it
+
+#if TARGET_OS_IPHONE
+#include "screen.m"
+#else
+static uint64_t next_frame(void) { return UINT64_MAX; }
+static void draw_frame(void) {}
+static void screen_starts(void) {}
+static void screen_moved(void) {}
+#endif
+
+// Lets what a timer began on the main thread and on others come to rest.
+static void rest(void) {
+  bool fired = false;
+  for (int i = 0; i < 3 || (!fired && i < 200); i++) {
+    dispatch_sync(dispatch_get_main_queue(), ^{ CFRunLoopWakeUp(CFRunLoopGetMain()); });
+    usleep(2000);
+    fired = timer_fired();
+  }
+  if (!fired) {  // its run loop is not running in a mode the timer is in
+    tally(escaped, @"a timer that did not fire", (void *)rest);
+    due_now = nil;
+  }
+}
+static int advance_to(uint64_t to) {
+  int fired = 0;
+  for (;;) {
+    os_unfair_lock_lock(&lock);
+    SpulTimer *next = nil;
+    for (SpulTimer *t in timers)
+      if (t.due <= to && (!next || t.due < next.due || (t.due == next.due && t.seq < next.seq))) next = t;
+    if (next && next.every) next.due += next.every;
+    else if (next) [timers removeObject:next];
+    uint64_t due = next ? next.due - next.every : UINT64_MAX;
+    os_unfair_lock_unlock(&lock);
+    uint64_t frame = next_frame();
+    if (frame <= to && frame < due) {
+      if (next && next.every) next.due -= next.every;
+      else if (next) { os_unfair_lock_lock(&lock); [timers addObject:next]; os_unfair_lock_unlock(&lock); }
+      if (frame > moved) moved = frame;
+      dispatch_sync(dispatch_get_main_queue(), ^{ screen_moved(); draw_frame(); });
+      continue;
+    }
+    if (!next) break;
+    if (due > moved) moved = due;
+    dispatch_sync(dispatch_get_main_queue(), ^{ screen_moved(); next.fire(); });
+    fired++;
+    rest();
+  }
+  moved = to;
+  dispatch_sync(dispatch_get_main_queue(), ^{ screen_moved(); });
+  rest();
+  return fired;
+}
+
+static void *listen_to_mac(void *unused) {
+  @autoreleasepool {
+    const char *port = getenv("SPUL_PORT");
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons((uint16_t)atoi(port ?: "0"))};
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (connect(s, (struct sockaddr *)&to, sizeof to)) { NSLog(@"spul clock: cannot connect"); return NULL; }
+    FILE *f = fdopen(s, "r+");
+    setvbuf(f, NULL, _IONBF, 0);
+    char line[256];
+    while (fgets(line, sizeof line, f)) @autoreleasepool {
+      int fired = 0;
+      if (!strncmp(line, "to ", 3)) fired = advance_to(strtoull(line + 3, NULL, 10));
+      bool frames = next_frame() != UINT64_MAX;
+      os_unfair_lock_lock(&lock);
+      NSMutableArray *dues = [NSMutableArray array];
+      [timers filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SpulTimer *t, id b) {
+        return ![t.of isKindOfClass:NSTimer.class] || [t.of isValid]; }]];
+      for (SpulTimer *t in timers) [dues addObject:@(t.due / 1e9)];
+      NSDictionary *state = @{@"moved_s": @(moved / 1e9), @"fired": @(fired), @"pending": dues,
+                              @"escaped": [escaped copy], @"held": [held_for copy], @"frames": @(frames)};
+      os_unfair_lock_unlock(&lock);
+      NSMutableData *d = [[NSJSONSerialization dataWithJSONObject:state options:0 error:nil] mutableCopy];
+      [d appendBytes:"\n" length:1];
+      write(s, d.bytes, d.length);
+    }
+  }
+  return NULL;
+}
+
+__attribute__((constructor)) static void start(void) {
+  if (!getenv("SPUL_PORT")) return;
+  @autoreleasepool {
+    timers = [NSMutableArray array];
+    escaped = [NSMutableDictionary dictionary];
+    held_for = [NSMutableDictionary dictionary];
+    mach_timebase_info(&base);
+    _dyld_register_func_for_add_image(add_image);
+    abs0 = mach_absolute_time();
+    cont0 = mach_continuous_time();
+    wall0 = clock_gettime_nsec_np(CLOCK_REALTIME) / 1000 * 1000;
+    catch_objc();
+    screen_starts();
+    on = true;
+    pthread_t t;
+    pthread_create(&t, NULL, listen_to_mac, NULL);
+  }
+}
