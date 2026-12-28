@@ -1,0 +1,44 @@
+# A throwaway experiment (prototypes/android-clock), on its own branch only.
+name: Android clock
+
+on:
+  push:
+    branches: [claude/android-clock-prototype]
+    paths: [prototypes/android-clock/**]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-clock
+  cancel-in-progress: true
+
+jobs:
+  clock:
+    name: A clock in an app (${{ matrix.api }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        api: ["android-36", "android-37.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let the emulator use the machine's virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Get Gradle
+        run: |
+          curl -sSfLo "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.11.1-bin.zip
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+      - run: JAVA_HOME="$JAVA_HOME_17_X64" python3 prototypes/android-clock/run.py "system-images;${{ matrix.api }};google_apis;x86_64" "$RUNNER_TEMP/gradle-8.11.1/bin/gradle"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.api }}
+          path: |
+            prototypes/android-clock/results.json
+            prototypes/android-clock/out/*.txt
+            prototypes/android-clock/out/*.log
+          if-no-files-found: ignore
