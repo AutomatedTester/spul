@@ -130,14 +130,14 @@ jobs:
         run: ./target/release/spul ci --filter "$FILTER"
         env:
           FILTER: ${{ matrix.filter }}
+          # The Python probe was built above, so a test that needs Celery
+          # fails rather than skips.
+          SPUL_REQUIRE_CELERY: ${{ startsWith(matrix.part, 'Rust engine') && '1' || '' }}
           # The skills parts play each skill whole. The plays with a step cut
           # out have a job of their own, below. No other part leaves any out:
           # the checkout's own tests play a sample both ways.
           SPUL_SKILL_REPLAYS: ${{ startsWith(matrix.part, 'skills') && '0' || '' }}
           NODE_OPTIONS: ${{ matrix.node }}
-          # The Python probe was built above, so a test that needs Celery
-          # fails rather than skips.
-          SPUL_REQUIRE_CELERY: ${{ startsWith(matrix.part, 'Rust engine') && '1' || '' }}
       - name: Keep the run's timelines
         if: always()
         uses: actions/upload-artifact@v4
