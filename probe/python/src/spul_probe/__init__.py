@@ -22,8 +22,9 @@ def declare(id, detail=None):
 
 def job(queue, job, id):
     """A job on a queue the service runs, such as a row in a jobs table.
-    Call ``queued()`` once it is queued, and run it inside
-    ``with job(...).run():`` (or ``async with``): the job is work while
+    Call ``queued()`` once it is queued, or ``cancelled()`` once it is taken
+    off the queue, and run it inside ``with job(...).run():`` (or
+    ``async with``): the job is work while
     queued and while running, recorded at each step, and runs in the trace
     it was queued in."""
     _jobs.check(queue, job, id)

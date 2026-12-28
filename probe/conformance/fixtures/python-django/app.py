@@ -41,6 +41,9 @@ except ImportError:
         def queued(self):
             pass
 
+        def cancelled(self):
+            pass
+
         def run(self):
             return contextlib.nullcontext()
 
@@ -120,7 +123,9 @@ def connect(request):
     return text(body, status=status)
 
 
-def run_job(j, fail):
+def run_job(j, fail, cancel):
+    if cancel:
+        return j.cancelled()
     with contextlib.suppress(RuntimeError), j.run():
         if fail:
             raise RuntimeError("boom")
@@ -129,7 +134,8 @@ def run_job(j, fail):
 def queue_job(request):
     j = job("jobs", "send-receipt", request.GET["id"])
     j.queued()
-    threading.Timer(int(request.GET.get("ms", "0")) / 1000, run_job, [j, request.GET.get("fail")]).start()
+    q = request.GET
+    threading.Timer(int(q.get("ms", "0")) / 1000, run_job, [j, q.get("fail"), q.get("cancel")]).start()
     return text("queued", status=202)
 
 
