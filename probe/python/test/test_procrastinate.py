@@ -289,6 +289,86 @@ def test_a_periodic_job_runs_when_the_clock_passes_its_time(tmp_path, port):  # 
     asyncio.run(main())
 
 
+def test_a_job_that_the_worker_queues_and_runs_at_once_is_queued_first(tmp_path, port):  # noqa: F811
+    # The worker may have run a job before the call that queued it is back.
+    slow_answers = """
+    import asyncio, re, threading
+
+    class SlowAnswers(PsycopgConnector):
+        async def _late(self, ask, query, arguments):
+            answer = await ask(query, **arguments)
+            if re.search("procrastinate_defer|procrastinate_retry", query):
+                await asyncio.to_thread(threading.Event().wait, 0.7)
+            return answer
+
+        async def execute_query_one_async(self, query, **arguments):
+            return await self._late(super().execute_query_one_async, query, arguments)
+
+        async def execute_query_all_async(self, query, **arguments):
+            return await self._late(super().execute_query_all_async, query, arguments)
+
+        async def execute_query_async(self, query, **arguments):
+            return await self._late(super().execute_query_async, query, arguments)
+
+    jobs.connector = jobs.job_manager.connector = SlowAnswers(conninfo=URL)
+
+    @jobs.task(name="app.again", retry=RetryStrategy(max_attempts=1, wait=0))
+    async def give_up(order):
+        await tidy.defer_async(timestamp=1)
+        raise RuntimeError("no")
+
+    @jobs.task(name="app.pays")
+    def slow_commit(order):
+        with psycopg.connect(URL) as connection:
+            tidy.configure(connection=connection).defer(timestamp=2)
+
+    slow.defer_async = slow_commit.defer_async
+
+    from psycopg import generators
+    execute = generators.execute
+
+    def late_commit(pgconn):
+        results = yield from execute(pgconn)
+        if results[-1].command_status == b"COMMIT" and threading.current_thread() is not threading.main_thread():
+            threading.Event().wait(0.7)
+        return results
+
+    generators.execute = late_commit
+    """
+
+    async def main():
+        async with Shop(tmp_path, port, "--concurrency=4", app=APP + textwrap.dedent(slow_answers)) as shop:
+            worker = shop.daemon.processes[1]
+            await shop.order("sent")
+            await until(lambda: len(shop.jobs()) == 3, "the worker to run")
+            await shop.daemon.advance(START + 31 * MINUTES)
+            await shop.tidied(1)
+            await until(lambda: worker.work() == [], "the worker to be idle")
+            assert [phase for _, phase, _, _ in shop.jobs("app.tidy")] == ["queued", "started", "finished"]
+            # Nor may its next try start before it is queued. A new job has the
+            # worker look for others at that moment.
+            await shop.order("give-up")
+            for _ in range(10):
+                await shop.order("sent")
+                await asyncio.sleep(0.2)
+            await until(lambda: len(shop.jobs("app.again")) == 6, "both tries")
+            await shop.tidied(3)
+            await until(lambda: worker.work() == [], "the worker to be idle")
+            tries = [phase for who, phase, _, _ in shop.jobs("app.again") if who == "worker"]
+            assert tries == ["started", "failed", "queued", "started", "failed"]
+            # Or what a job queues on a connection of its own.
+            await shop.order("slow")
+            await shop.tidied(4)
+            await until(lambda: worker.work() == [], "the worker to be idle")
+            steps = {}
+            for m in shop.records([1]):
+                if m["body"].get("job") == "app.tidy":
+                    steps.setdefault(m["body"]["id"], []).append(m["body"]["phase"])
+            assert list(steps.values()) == [["queued", "started", "finished"]] * 4
+
+    asyncio.run(main())
+
+
 def test_a_clock_that_moves_as_the_worker_begins_to_wait_is_not_missed(tmp_path, port):  # noqa: F811
     # It has worked out how long to wait, and the clock moves before it does:
     # a log handler that takes its time keeps it there.

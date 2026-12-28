@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "noEmit": true, "rootDir": "../.." },
-  "include": ["scripts", "suite", "stacks/*/*.ts", "test"]
+  "include": ["scripts", "slow-scripts", "suite", "stacks/*/*.ts", "test"]
 }

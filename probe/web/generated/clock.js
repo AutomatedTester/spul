@@ -387,6 +387,7 @@ var __spulClock = (() => {
     const link = clockLink(win);
     link.native ??= {
       setTimeout: win.setTimeout.bind(win),
+      clearTimeout: win.clearTimeout.bind(win),
       requestAnimationFrame: win.requestAnimationFrame.bind(win)
     };
     const report = (e) => {

@@ -26,6 +26,7 @@ mod gaps;
 mod gate;
 mod git;
 mod kept;
+mod native;
 mod promote;
 mod shared;
 mod slice;
@@ -37,6 +38,7 @@ pub mod view;
 pub mod world;
 
 pub use browser::{clock_preload_script, idle_preload_script, Launches, CLOCK_PROBE, IDLE_PROBE};
+pub use native::{NativeApp, NativeApps};
 
 use std::{
     collections::HashSet,
@@ -231,6 +233,15 @@ impl Wired {
     pub fn with_browser(self, options: Option<spul_browser::browser::LaunchOptions>) -> Wired {
         Wired {
             browsers: self.browsers.with_options(options),
+            ..self
+        }
+    }
+
+    /// Gives each session an app of `apps` in place of a browser. What only
+    /// a browser has is then not implemented, and nor is a `[world]`.
+    pub fn with_native_apps(self, apps: Arc<dyn NativeApps>) -> Wired {
+        Wired {
+            browsers: self.browsers.with_native_apps(apps),
             ..self
         }
     }
@@ -874,12 +885,14 @@ impl Engine for Wired {
     ) -> EngineResult<GraphGapsResult> {
         let (driver, store, root) = (self.driver.clone(), self.store.clone(), self.root.clone());
         let world = self.world.now()?;
-        let (browser, ceiling) = (self.browsers.options(), ceiling.to_vec());
+        let (browser, native) = (self.browsers.options(), self.browsers.native_apps());
+        let ceiling = ceiling.to_vec();
         let asking = self.asking.clone();
         tokio::task::spawn_blocking(move || {
             let _asking = asking.read();
             let beside = beside::Beside {
                 browser,
+                native,
                 ceiling: &ceiling,
             };
             let recorded = gaps::Recorded { store: &store };

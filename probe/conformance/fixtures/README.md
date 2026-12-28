@@ -34,6 +34,7 @@ only) and the Ruby one does not use its own yet, so they do not answer
 what it signed for `api.mail.test`, with its key, and one that signed
 nothing. They are for these tests alone. `node/clients.mjs` is another service,
 which asks other machines through the clients that Node.js libraries bring.
+`python/clients.py` is what the Python fixtures share.
 
 The samples answer the same paths from `conformance/` in each
 ([../samples/README.md](../samples/README.md)).

@@ -523,6 +523,7 @@ export function installClockOn(
   // The idle probe, if it comes later, looks again on real frames.
   link.native ??= {
     setTimeout: win.setTimeout.bind(win) as NativeTimers["setTimeout"],
+    clearTimeout: win.clearTimeout.bind(win) as NativeTimers["clearTimeout"],
     requestAnimationFrame: win.requestAnimationFrame.bind(win),
   };
   const report = (e: unknown) => {
