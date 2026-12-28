@@ -107,7 +107,7 @@ env = [
 
 # The Nuxt shop: the suite on its production build (examples/shop-nuxt).
 [build.targets."npm:@spul/shop-nuxt"]
-inputs = ["e2e/src", "examples/shop/suite"]
+inputs = ["e2e/src", "examples/shop/suite", "examples/shop/slow-scripts"]
 deps = ["cargo:spul", "npm:shop-nuxt", "npm:@spul/client", "npm:@spul/probe-node"]
 world = true
 env = [
@@ -118,7 +118,7 @@ env = [
 
 # The Next.js shop: the suite on its production build (examples/shop-next).
 [build.targets."npm:@spul/shop-next"]
-inputs = ["e2e/src", "examples/shop/suite"]
+inputs = ["e2e/src", "examples/shop/suite", "examples/shop/slow-scripts"]
 deps = ["cargo:spul", "npm:shop-next", "npm:@spul/client", "npm:@spul/probe-node"]
 world = true
 env = [
@@ -480,6 +480,11 @@ slice = "shop-nuxt"
 match = { method = "POST", url = "https://mail.example.com/send" }
 response = { status = 202 }
 
+# The same shop behind a proxy that holds its scripts.
+[[world.overrides]]
+tests = "@spul/shop-nuxt::* scripts are slow *"
+slice = "shop-nuxt-slow"
+
 # The Next.js shop runs whole, with its worker. Only the mail provider is
 # somebody else's.
 [[world.overrides]]
@@ -489,6 +494,11 @@ slice = "shop-next"
 [world.overrides.fixtures.shop-next-mail]
 match = { method = "POST", url = "https://api.resend.com/emails" }
 response = { status = 200, json = { id = "receipt" } }
+
+# The same shop behind that proxy.
+[[world.overrides]]
+tests = "@spul/shop-next::slow scripts: *"
+slice = "shop-next-slow"
 
 # The [services], [slices] and [databases] tables declare the services
 # behind a client, in any language: how Spul starts each one, what it runs
@@ -528,9 +538,56 @@ migrations = "examples/checkout/db/cart/migrations"
 engine = "postgres"
 migrations = "examples/checkout/db/pricing/migrations"
 
-# The shop in Rails. Its own tests use a Postgres that is already running.
+# The shop in Rails (examples/shop-rails). Its own tests use a Postgres that
+# is already running.
 [build.targets."rb:shop-rails"]
 env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
+# The shared suite runs on its production build, with its jobs in a process
+# of their own and Postmark answered here.
+[build.targets."npm:@spul/shop-rails"]
+inputs = ["probe/ruby/lib", "e2e/src", "examples/shop/suite"]
+deps = ["cargo:spul", "rb:shop-rails", "npm:@spul/client"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
+  "SPUL_PROBE_RUBY", "SPUL_RUBY",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
+
+[[world.overrides]]
+tests = "@spul/shop-rails::*"
+slice = "shop-rails"
+
+[world.overrides.fixtures.postmark]
+match = { method = "POST", url = "https://api.postmarkapp.com/email" }
+response = { json = { ErrorCode = 0, Message = "OK", MessageID = "b7bc2f4a-e38e-4336-af7d-e6c392c2f817", SubmittedAt = "2026-01-01T09:00:00Z", To = "sam@example.com" } }
+
+# Commands name Ruby, and the jobs run in threads of one process, so that both
+# work on Windows too: it runs no script by its first line, and cannot fork.
+[services.shop-rails]
+start = ["ruby", "bin/rails", "server"]
+dir = "examples/shop-rails"
+runtime = "ruby"
+port = 4014
+database = "shop-rails"
+ready = "/up"
+env = { RAILS_ENV = "production", SECRET_KEY_BASE_DUMMY = "1", SHOP_SSL = "false", POSTMARK_API_TOKEN = "none", SOLID_QUEUE_SUPERVISOR_MODE = "async" }
+workers = [["ruby", "bin/jobs"]]
+
+[slices.shop-rails]
+services = ["shop-rails"]
+
+[databases.shop-rails]
+engine = "postgres"
+also = { CACHE_DATABASE_URL = "cache", QUEUE_DATABASE_URL = "queue" }
+
+[databases.shop-rails.migrate]
+command = ["ruby", "bin/rails", "db:prepare"]
+dir = "examples/shop-rails"
+env = { RAILS_ENV = "production", SECRET_KEY_BASE_DUMMY = "1" }
+inputs = ["examples/shop-rails/db", "examples/shop-rails/app/models", "examples/shop-rails/config", "examples/shop-rails/Gemfile.lock"]
 
 # The shop in Nuxt: one server, which also sends the receipts, and its
 # database, migrated by its own command.
@@ -545,6 +602,18 @@ env = { NODE_ENV = "production", NUXT_MAIL_URL = "https://mail.example.com/send"
 
 [slices.shop-nuxt]
 services = ["shop-nuxt"]
+
+# A proxy in front of the Nuxt shop that holds each of its scripts for a
+# moment. It has no probe, so that is real time.
+[services.shop-nuxt-slow]
+start = ["node", "proxy.ts"]
+dir = "examples/shop/slow-scripts"
+runtime = "other"
+port = 4031
+env = { SHOP = "shop-nuxt" }
+
+[slices.shop-nuxt-slow]
+services = ["shop-nuxt", "shop-nuxt-slow"]
 
 [databases.shop-nuxt]
 engine = "postgres"
@@ -567,6 +636,17 @@ env = { NODE_ENV = "production", SITE_URL = "http://shop-next", MAIL_TO = "", RE
 
 [slices.shop-next]
 services = ["shop-next"]
+
+# The same proxy in front of the Next.js shop.
+[services.shop-next-slow]
+start = ["node", "proxy.ts"]
+dir = "examples/shop/slow-scripts"
+runtime = "other"
+port = 4030
+env = { SHOP = "shop-next" }
+
+[slices.shop-next-slow]
+services = ["shop-next", "shop-next-slow"]
 
 [databases.shop-next]
 engine = "postgres"

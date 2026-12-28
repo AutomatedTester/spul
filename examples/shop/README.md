@@ -170,6 +170,10 @@ shop as it is and once more with one line of it wrong, in a copy of the
 repository, and expects Spul to say which query is behind the wrong discount,
 and which request asked it. The stack's `bug.e2e.ts` says which line.
 
+`slow-scripts/proxy.ts` holds back a shop's scripts, as a slow line does. It
+runs as a service in front of the shop, so a stack whose server draws the
+pages can test the first tap on one that is not live yet.
+
 `components/order-summary.ts` tests one component of a shop alone: what an
 order comes to, mounted in a real browser. The shop's own bundler builds it, or
 Vite for Next.js, as for that shop's own component tests.

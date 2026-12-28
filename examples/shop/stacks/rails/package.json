@@ -1,0 +1,13 @@
+{
+  "name": "@spul/shop-rails",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The shop's end-to-end suite on the Rails shop",
+  "type": "module",
+  "scripts": {
+    "build": "node assets.ts",
+    "lint": "node ../../../../e2e/src/lint.ts shop.e2e.ts",
+    "test": "npm run lint && node ../../../../e2e/src/run-suite.ts --test-timeout=300000 --test-force-exit \"*.e2e.ts\""
+  }
+}

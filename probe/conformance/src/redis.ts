@@ -45,14 +45,19 @@ export function command(port: number, text: string): Promise<string> {
   });
 }
 
-export async function startRedis(program: string, ...more: string[]): Promise<Redis> {
-  const port = await new Promise<number>((resolve, reject) => {
+/** A port that nothing listens on. */
+export function freePort(): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
     const server = createServer().once("error", reject);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       server.close(() => (typeof address === "object" && address ? resolve(address.port) : reject(new Error("no port"))));
     });
   });
+}
+
+export async function startRedis(program: string, ...more: string[]): Promise<Redis> {
+  const port = await freePort();
   const child = spawn(program, ["--port", String(port), "--bind", "127.0.0.1", "--save", "", "--appendonly", "no", "--databases", "256", ...more], { cwd: tmpdir() });
   let said = "";
   child.stdout.on("data", (chunk) => (said += chunk));
