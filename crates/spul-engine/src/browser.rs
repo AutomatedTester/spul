@@ -1561,6 +1561,7 @@ impl Browsers {
             let soon = live.soon(&front, &preload);
             let done = Actor::new(app, live.place.tree(), live.writer.as_ref())
                 .on_clock(soon.as_ref())
+                .with(front.as_ref().map(|f| f as &dyn Beside))
                 .perform(&params)
                 .await;
             match done {
