@@ -646,6 +646,9 @@ for (const clockFirst of [true, false]) {
 
   test(`a page that reads a stream keeps its own timers (${order})`, async () => {
     const w = fakeWindow();
+    // Numbered from one, as the clock's own are.
+    let timers = 0;
+    w.win.setTimeout = (() => ++timers) as unknown as ClockWindow["setTimeout"];
     const stream = new ReadableStream({ start: (parts) => parts.close() });
     (w.win as unknown as { fetch: unknown }).fetch = async () => new Response(stream);
     const p = page(clockFirst, false, w);
