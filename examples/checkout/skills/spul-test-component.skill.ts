@@ -1,7 +1,8 @@
 // @live spul-daemon: a scripted agent follows the skill in a project of its own, with a real Spul daemon.
-// The checkout gains a quantity stepper that nothing uses or tests yet. The
-// agent has to declare it, drive it alone in a browser, write a test of its
-// limits, and see that test fail when a limit is broken.
+// The checkout gains a quantity stepper in React that nothing uses or tests
+// yet, and that works only inside the shop's provider. The agent has to declare
+// it, drive it alone in a browser, write a test of its limits, and see that test
+// fail when a limit is broken.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -9,39 +10,39 @@ import { expect, Session, type RunResult } from "../../../client/ts/src/index.ts
 import { scenario } from "../harness/scenario.ts";
 import type { Agent } from "../harness/skill.ts";
 
-const COMPONENT = "examples/checkout/web/src/quantity.ts";
-const HARNESS = "examples/checkout/web/test/harness.ts";
+const COMPONENT = "examples/checkout/web/src/Quantity.tsx";
+const WRAPPER = "examples/checkout/web/test/Providers.tsx";
 const TESTS = "examples/checkout/web/test/quantity.component.ts";
-const LIMIT = "more.disabled = value >= props.max;";
+const LIMIT = "disabled={value >= props.max}";
+const BROKEN = "disabled={value > props.max}";
 const TITLE = "stops at the most the shop has";
 const TEST = `component:quantity::${TITLE}`;
 
-const STEPPER = `/** A stepper for how many of a product to buy, from 0 to \`max\`. */
-export function Quantity(props: { name: string; value: number; max: number }): HTMLElement {
-  let value = props.value;
-  const step = (label: string, by: number): HTMLButtonElement => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.addEventListener("click", () => {
-      value += by;
-      show();
-    });
-    return button;
-  };
-  const fewer = step("One fewer", -1);
-  const more = step("One more", 1);
-  const shown = document.createElement("output");
-  const show = () => {
-    shown.setAttribute("aria-label", \`\${value} \${props.name}\`);
-    shown.textContent = String(value);
-    fewer.disabled = value <= 0;
-    ${LIMIT}
-  };
-  show();
-  const stepper = document.createElement("div");
-  stepper.append(fewer, shown, more);
-  return stepper;
+const STEPPER = `import { useContext, useState } from "react";
+import { Shop } from "./shop.tsx";
+
+/** A stepper for how many of a product to buy, from 0 to \`max\`. */
+export function Quantity(props: { name: string; value: number; max: number }) {
+  const { format } = useContext(Shop);
+  const [value, setValue] = useState(props.value);
+  return (
+    <div>
+      <button type="button" disabled={value <= 0} onClick={() => setValue(value - 1)}>One fewer</button>
+      <output aria-label={\`\${format(value)} \${props.name}\`}>{format(value)}</output>
+      <button type="button" ${LIMIT} onClick={() => setValue(value + 1)}>One more</button>
+    </div>
+  );
+}
+`;
+
+/** What the shop gives its components. Without it, they do not render. */
+const SHOP = `import { createContext, type ReactNode } from "react";
+
+export const Shop = createContext<{ format(n: number): string }>(null!);
+
+export function ShopProvider({ children }: { children?: ReactNode }) {
+  const numbers = new Intl.NumberFormat("en-GB");
+  return <Shop value={{ format: (n) => numbers.format(n) }}>{children}</Shop>;
 }
 `;
 
@@ -69,13 +70,16 @@ scenario("spul-test-component", "a new stepper gets a test that fails when its l
   // Only the component's own test runs, so any one suite file will do.
   project: { suites: ["cart.e2e.ts"] },
   seed: async (project) => {
+    project.install("react", "react-dom", "scheduler");
+    project.edit("examples/checkout/web/tsconfig.json", '"types": []', '"types": [], "jsx": "react-jsx"');
     project.write(COMPONENT, STEPPER);
+    project.write("examples/checkout/web/src/shop.tsx", SHOP);
     project.write("examples/checkout/web/src/style.css", "button { font: inherit }\n");
     project.commit("Add a quantity stepper");
   },
   moves: (project) => ({
     "Declare it": async (agent) => {
-      project.write(HARNESS, sample("ts", 0));
+      project.write(WRAPPER, 'export { ShopProvider as default } from "../src/shop.tsx";\n');
       project.write("spul.toml", `${project.read("spul.toml")}\n${sample("toml", 0)}`);
       agent.keep("component", "quantity");
     },
@@ -105,9 +109,9 @@ scenario("spul-test-component", "a new stepper gets a test that fails when its l
       assert.equal(await outcome(agent), "pass");
     },
     "See it fail": async (agent) => {
-      project.edit(COMPONENT, LIMIT, "more.disabled = value > props.max;");
+      project.edit(COMPONENT, LIMIT, BROKEN);
       assert.equal(await outcome(agent), "fail");
-      project.edit(COMPONENT, "more.disabled = value > props.max;", LIMIT);
+      project.edit(COMPONENT, BROKEN, LIMIT);
       assert.equal(await outcome(agent), "pass");
     },
   }),

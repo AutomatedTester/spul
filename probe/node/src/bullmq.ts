@@ -104,6 +104,7 @@ export interface BullModules {
   FlowProducer: { prototype: object };
   JobScheduler?: { prototype: object };
   LockManager?: { prototype: object };
+  QueueKeys?: { prototype: object };
 }
 
 /** A job that runs, or ran, in this process. */
@@ -212,6 +213,18 @@ function carrierOf(options: Options | undefined): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/** Adds the start of each queue's keys to `starts`, once something is to use them. */
+export function followQueueKeys({ QueueKeys }: BullModules, starts: Set<string>): void {
+  const proto = QueueKeys?.prototype as { getQueueQualifiedName?: (name: string) => string } | undefined;
+  const named = proto?.getQueueQualifiedName;
+  if (!proto || !named) throw new Error("this version names its keys another way");
+  proto.getQueueQualifiedName = function (name) {
+    const key = named.call(this, name);
+    starts.add(`${key}:`);
+    return key;
+  };
 }
 
 /** Patches BullMQ's classes. Throws when this version has not got them. */

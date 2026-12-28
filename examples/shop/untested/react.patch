@@ -1,0 +1,30 @@
+diff --git a/examples/shop-react/src/pages/BasketPage.tsx b/examples/shop-react/src/pages/BasketPage.tsx
+--- a/examples/shop-react/src/pages/BasketPage.tsx
++++ b/examples/shop-react/src/pages/BasketPage.tsx
+@@ -101,6 +101,14 @@ function FullBasket({ basket }: { basket: Basket }) {
+   )
+ }
+ 
++function left(quantity: number) {
++  return 99 - quantity
++}
++
++function oneFewer(quantity: number) {
++  return quantity - 1
++}
++
+ interface LineProps {
+   line: QuoteLine
+   /** How many to show: the line's own quantity, or the one asked for. */
+@@ -120,9 +128,10 @@ function Line({ line, quantity, isBusy, onChange }: LineProps) {
+         <p className="text-pine-700">
+           {quantity} × {formatMoney(line.unit_cents)}
+         </p>
++        {left(quantity) < 5 && <p>Room for {left(quantity)} more</p>}
+       </div>
+       <div className="flex gap-2">
+-        <Button look="quiet" aria-label="One fewer" isBusy={isBusy} onClick={() => onChange(quantity - 1)}>
++        <Button look="quiet" aria-label="One fewer" isBusy={isBusy} onClick={() => onChange(oneFewer(quantity))}>
+           −
+         </Button>
+         <Button
