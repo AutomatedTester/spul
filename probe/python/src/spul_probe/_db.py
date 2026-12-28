@@ -26,7 +26,7 @@ import functools
 import re
 import sys
 
-from . import _http
+from . import _http, _jobs
 from ._imports import after_import
 
 #: Whether a library is running a query of its own.
@@ -265,11 +265,14 @@ def _instrument_psycopg_connection(module):
     @functools.wraps(exec_command)
     def _exec_command(self, *args, **kwargs):
         result = None
-        try:
-            result = yield from exec_command(self, *args, **kwargs)
-            return result
-        finally:
-            _ended(self, result)
+        # This may be what commits the jobs that wait for it.
+        waits = "_spul_committed" in self.__dict__
+        with _jobs.queuing() if waits else contextlib.nullcontext():
+            try:
+                result = yield from exec_command(self, *args, **kwargs)
+                return result
+            finally:
+                _ended(self, result)
 
     BaseConnection._exec_command = _exec_command
 

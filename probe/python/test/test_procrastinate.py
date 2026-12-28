@@ -316,6 +316,24 @@ def test_a_job_that_the_worker_queues_and_runs_at_once_is_queued_first(tmp_path,
     async def give_up(order):
         await tidy.defer_async(timestamp=1)
         raise RuntimeError("no")
+
+    @jobs.task(name="app.pays")
+    def slow_commit(order):
+        with psycopg.connect(URL) as connection:
+            tidy.configure(connection=connection).defer(timestamp=2)
+
+    slow.defer_async = slow_commit.defer_async
+
+    from psycopg import generators
+    execute = generators.execute
+
+    def late_commit(pgconn):
+        results = yield from execute(pgconn)
+        if results[-1].command_status == b"COMMIT" and threading.current_thread() is not threading.main_thread():
+            threading.Event().wait(0.7)
+        return results
+
+    generators.execute = late_commit
     """
 
     async def main():
@@ -327,18 +345,26 @@ def test_a_job_that_the_worker_queues_and_runs_at_once_is_queued_first(tmp_path,
             await shop.tidied(1)
             await until(lambda: worker.work() == [], "the worker to be idle")
             assert [phase for _, phase, _, _ in shop.jobs("app.tidy")] == ["queued", "started", "finished"]
-            # Nor may its next try start before it is queued.
+            # Nor may its next try start before it is queued. A new job has the
+            # worker look for others at that moment.
             await shop.order("give-up")
+            for _ in range(10):
+                await shop.order("sent")
+                await asyncio.sleep(0.2)
             await until(lambda: len(shop.jobs("app.again")) == 6, "both tries")
             await shop.tidied(3)
             await until(lambda: worker.work() == [], "the worker to be idle")
             tries = [phase for who, phase, _, _ in shop.jobs("app.again") if who == "worker"]
             assert tries == ["started", "failed", "queued", "started", "failed"]
+            # Or what a job queues on a connection of its own.
+            await shop.order("slow")
+            await shop.tidied(4)
+            await until(lambda: worker.work() == [], "the worker to be idle")
             steps = {}
             for m in shop.records([1]):
                 if m["body"].get("job") == "app.tidy":
                     steps.setdefault(m["body"]["id"], []).append(m["body"]["phase"])
-            assert list(steps.values()) == [["queued", "started", "finished"]] * 3
+            assert list(steps.values()) == [["queued", "started", "finished"]] * 4
 
     asyncio.run(main())
 
