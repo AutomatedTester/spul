@@ -23,6 +23,7 @@ export interface ProbeGlobal {
 /** The window's own timers, before the clock probe replaced them. */
 export interface NativeTimers {
   setTimeout: (cb: () => void, ms?: number) => number;
+  clearTimeout: (id: number | undefined) => void;
   requestAnimationFrame: (cb: (t: number) => void) => number;
 }
 

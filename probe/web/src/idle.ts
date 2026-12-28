@@ -32,6 +32,13 @@
 // sets off until the next page's probe takes over, or the daemon says that
 // no page is coming. A fetch stays pending until
 // its body is read. A wheel stays pending until the scroll it starts ends.
+// A body read as a stream is pending while the page waits for the next part
+// of it, but one can go on for ever: a page is not held by a stream once it
+// has been silent for STREAM_SILENCE_MS or has gone on for STREAM_MS, nor by
+// the events it listens for (`text/event-stream`, asked for with GET). Of a
+// stream piped through another, only what comes out is seen. Two gaps remain:
+// what takes in a stream without a call the page makes, such as `new Response`
+// of one, and what a clone of a response has read.
 //
 // Code the page loads on demand is pending until it has run or failed
 // (`trackCode`). The daemon says when it is asked for and when it has come
@@ -41,6 +48,9 @@
 // a frame that shows the last change. Two gaps remain: what a frame's own
 // observer starts once the top brings the frame into view, and what comes
 // into view because an observer changed the layout, if it started nothing.
+//
+// A page that a server rendered is pending until its framework has made it
+// live (src/hydration.ts).
 //
 // Work re-armed from its own callback (a polling setTimeout, an animation
 // loop) counts as periodic, so it cannot keep the page busy forever. So do
@@ -53,11 +63,18 @@
 // a timer due now waits or runs, or clock.advance runs what fell due. When
 // the next soon timer falls due goes with each report but the marks.
 
+import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
+
+/** What the probe says that is no state of the page's. */
+type Said =
+  | { type: "log"; level: "warn"; text: string }
+  | { type: "hydration.unknown"; framework: string; detail: string };
 
 export type IdleMessage =
   | { type: "busy"; reasons: string[]; soon_due_ms?: number }
-  | { type: "idle"; version: number; soon_due_ms?: number };
+  | { type: "idle"; version: number; soon_due_ms?: number }
+  | Said;
 
 /** The busy reason the daemon waits on after an input. */
 export const INPUT = "input";
@@ -185,6 +202,11 @@ export class IdleTracker {
       leaving.end();
       this.#leaving.delete(leaving);
     }
+  }
+
+  /** Says something that is no state of the page's. */
+  say(message: Said): void {
+    this.#send(message);
   }
 
   /** App-declared work. Periodic work is ignored. */
@@ -584,6 +606,9 @@ function trackCode(
     else later(() => after(frames - 1, then));
   };
 
+  // Hydration may be waiting for the code, and gives up only without any.
+  const other = (reason: string) => !reason.startsWith(IMPORT) && reason !== HYDRATION;
+
   /**
    * Whether the browser has fetched a script since some code came that the
    * daemon has yet to tell of: what the code needs, it may be, and failed.
@@ -609,8 +634,8 @@ function trackCode(
     let quiet = 0;
     const look = () => {
       if (!asked.has(code)) return;
-      const coming = [...asked].some((other) => !other.there);
-      quiet = coming || tracker.pending((reason) => !reason.startsWith(IMPORT)) ? 0 : quiet + 1;
+      const coming = [...asked].some((one) => !one.there);
+      quiet = coming || tracker.pending(other) ? 0 : quiet + 1;
       if (quiet >= frames) isOver(code);
       else later(look);
     };
@@ -1168,6 +1193,33 @@ function frameState(data: unknown): FrameState | undefined {
   return { reasons: reasons as string[], due: typeof due === "number" ? due : undefined };
 }
 
+/** What a frame's probe says that is no work of the frame's. */
+function frameSays(data: unknown): Said | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const said = (data as Record<string, unknown>)["spulSays"] as Partial<Said> | undefined;
+  if (said?.type === "log" && typeof said.text === "string") {
+    return { type: "log", level: "warn", text: said.text };
+  }
+  return said?.type === "hydration.unknown" && typeof said.framework === "string"
+    ? { type: said.type, framework: said.framework, detail: String(said.detail) }
+    : undefined;
+}
+
+/** In the top window: passes on what its frames say. */
+function hearFrames(win: IdleWindow, tracker: IdleTracker): void {
+  win.addEventListener(
+    "message",
+    (e?: unknown) => {
+      const event = e as { data?: unknown; stopImmediatePropagation?: () => void } | undefined;
+      const said = frameSays(event?.data);
+      if (!said) return;
+      event?.stopImmediatePropagation?.();
+      tracker.say(said);
+    },
+    { capture: true },
+  );
+}
+
 /** The top window, as a frame sees it: only postMessage is reachable. */
 export interface TopWindow {
   postMessage(data: unknown, origin: string): void;
@@ -1183,6 +1235,10 @@ export interface TopWindow {
  */
 export function frameSender(top: TopWindow): (m: IdleMessage) => void {
   return (m) => {
+    if (m.type !== "busy" && m.type !== "idle") {
+      top.postMessage({ spulSays: m }, "*");
+      return;
+    }
     const mark = m.type === "busy" && m.reasons.length === 1 && m.reasons[0] === INPUT;
     const soon = m.soon_due_ms === undefined ? {} : { soon_due_ms: m.soon_due_ms };
     top.postMessage(
@@ -1387,7 +1443,7 @@ export function installIdle(
         return fetch.call(win, input, init).then(
           (r) => {
             joinChain();
-            trackBody(r, what, signal, tracker, clock);
+            trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout });
             end();
             return r;
           },
@@ -1445,7 +1501,7 @@ export function installIdle(
   }
 
   const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
-  const clearTimeout = win.clearTimeout.bind(win);
+  const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
   // Looks again after the next frame, untracked. Chrome runs no animation
   // frames in a hidden page, nor in a hidden cross-origin frame, so a frame
   // and a hidden page use a short timer instead.
@@ -1473,6 +1529,18 @@ export function installIdle(
       return running ? ["animation"] : [];
     });
   }
+  // A frame may show what is no HTML page.
+  if (typeof target.document?.getElementById === "function") {
+    trackHydration(target, {
+      pending: (which) => tracker.pending(which),
+      addCheck: (check) => tracker.addCheck(check),
+      recheck: () => tracker.recheck(),
+      later,
+      warn: (text) => tracker.say({ type: "log", level: "warn", text }),
+      unknown: (framework, detail) => tracker.say({ type: "hydration.unknown", framework, detail }),
+    });
+  }
+  if (!isChild) hearFrames(win, tracker);
   const code = trackCode(win, tracker, later, load);
   installInputs(win, tracker, isChild, later, setTimeout);
   return code;
@@ -1937,20 +2005,43 @@ function scrollableBy(win: IdleWindow, event: unknown): ScrollBox[] {
 
 const BODY_READERS = ["json", "text", "arrayBuffer", "blob", "formData", "bytes"];
 
+/** How long a stream can send nothing before the page stops waiting for it. */
+export const STREAM_SILENCE_MS = 2000;
+
+/**
+ * How long a stream can go on before the page stops waiting for it. Settling
+ * itself gives up after ten seconds, unless told otherwise.
+ */
+export const STREAM_MS = 5000;
+
+/** An answer whose body is followed. */
+interface Answer {
+  /** The method and URL of its request. */
+  what: string;
+  signal: AbortSignal | null | undefined;
+  tracker: IdleTracker;
+  clock: ClockLink;
+  // Neither is tracked work.
+  setTimeout: (cb: () => void, ms: number) => number;
+  clearTimeout: (id: number | undefined) => void;
+}
+
+type Method = (...args: unknown[]) => unknown;
+
+/** Puts another method in the place of one of an object's own or inherited. */
+function replace(of: object, name: PropertyKey, by: (native: Method) => Method): void {
+  const native = (of as Record<PropertyKey, unknown>)[name];
+  if (typeof native !== "function") return;
+  const value = by((...args) => Reflect.apply(native, of, args));
+  Object.defineProperty(of, name, { value, configurable: true, writable: true });
+}
+
 /** Keeps a response pending while the app reads its body. */
-function trackBody(
-  response: unknown,
-  what: string,
-  signal: AbortSignal | null | undefined,
-  tracker: IdleTracker,
-  clock: ClockLink,
-): void {
+function trackBody(response: unknown, answer: Answer): void {
   if (typeof response !== "object" || response === null) return;
-  const r = response as Record<string, unknown>;
+  const { what, signal, tracker, clock } = answer;
   for (const name of BODY_READERS) {
-    const read = r[name];
-    if (typeof read !== "function") continue;
-    r[name] = (...args: unknown[]) => {
+    replace(response, name, (read) => (...args) => {
       const end = tracker.begin(`read ${what}`);
       const joinChain = clock.carry();
       const isRead = () => {
@@ -1958,15 +2049,120 @@ function trackBody(
         end();
       };
       try {
-        const reading = (read as (...a: unknown[]) => Promise<unknown>).apply(response, args);
+        const reading = read(...args) as Promise<unknown>;
         reading.then(isRead, isRead);
         return reading;
       } catch (e) {
         end();
         throw e;
       }
-    };
+    });
   }
+  const r = response as { headers?: Headers; body?: unknown };
+  const events = /^text\/event-stream\b/i.test(r.headers?.get("content-type") ?? "");
+  if (!("body" in r) || (events && what.startsWith("GET "))) return;
+  // Asked for only when the page does, as that is what makes it a stream, and
+  // each time, as a response that has been cloned has another.
+  let stream: unknown;
+  Object.defineProperty(r, "body", {
+    get: () => {
+      const now = Reflect.get(Object.getPrototypeOf(r), "body", r) as unknown;
+      if (now !== stream) trackStream(now, answer);
+      return (stream = now);
+    },
+    configurable: true,
+  });
+}
+
+/**
+ * Keeps the page busy while it waits for the next part of a stream, in any
+ * way that it reads one itself.
+ */
+function trackStream(stream: unknown, answer: Answer): void {
+  if (typeof stream !== "object" || stream === null) return;
+  const { what, signal, tracker, clock, setTimeout, clearTimeout } = answer;
+  /** Ends what the page waits for: a part each, or the whole of it. */
+  const waits = new Set<() => void>();
+  let endless = false;
+  let cancelled = false;
+  let silence: number | undefined;
+  let longest: number | undefined;
+  const isEndless = () => {
+    endless = true;
+    for (const end of waits) end();
+  };
+  const isOver = () => {
+    clearTimeout(silence);
+    clearTimeout(longest);
+    longest = undefined;
+  };
+  const listen = () => {
+    clearTimeout(silence);
+    if (waits.size > 0 && !endless) silence = setTimeout(isEndless, STREAM_SILENCE_MS);
+  };
+  /** Waits for what `asked` brings: the next part, unless it is `whole`. */
+  const waited = (asked: Promise<unknown>, whole = false): Promise<unknown> => {
+    if (endless) return asked;
+    longest ??= setTimeout(isEndless, STREAM_MS);
+    const joinChain = clock.carry();
+    const work = tracker.begin(`read ${what}`);
+    const end = () => {
+      if (waits.delete(end)) work();
+    };
+    waits.add(end);
+    if (!whole && waits.size === 1) listen();
+    const has = (more: boolean) => {
+      // What the page cancels is no task of its own.
+      if (!signal?.aborted && !cancelled) joinChain();
+      end();
+      if (more) listen();
+      else isOver();
+    };
+    // The page is given what follows, so that a failure it does not handle
+    // is still reported.
+    return asked.then(
+      (part) => {
+        has(!whole && (part as { done?: boolean }).done === false);
+        return part;
+      },
+      (e: unknown) => {
+        has(false);
+        throw e;
+      },
+    );
+  };
+  const each = (read: Method): Method => (...args) => waited(read(...args) as Promise<unknown>);
+  replace(stream, "getReader", (native) => (...args) => {
+    const reader = native(...args) as object;
+    replace(reader, "read", each);
+    replace(reader, "cancel", (cancel) => (...why) => {
+      cancelled = true;
+      return cancel(...why);
+    });
+    return reader;
+  });
+  for (const name of ["values", Symbol.asyncIterator]) {
+    replace(stream, name, (native) => (...args) => {
+      const parts = native(...args) as object;
+      replace(parts, "next", each);
+      return parts;
+    });
+  }
+  // What comes of it is read in turn.
+  replace(stream, "pipeThrough", (native) => (...args) => {
+    const after = native(...args);
+    trackStream(after, answer);
+    return after;
+  });
+  replace(stream, "tee", (native) => () => {
+    const both = native() as unknown[];
+    for (const one of both) trackStream(one, answer);
+    return both;
+  });
+  // The parts are not seen, only the end.
+  replace(stream, "pipeTo", (native) => (...args) =>
+    waited(native(...args) as Promise<unknown>, true),
+  );
 }
 
 function describeRequest(input: unknown, init?: { method?: string }): string {

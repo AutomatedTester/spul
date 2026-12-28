@@ -91,13 +91,22 @@ pub async fn endpoint_with(config: EndpointConfig) -> Option<(Endpoint, Arc<Fake
     if cfg!(windows) && options.browser == BrowserKind::Chrome {
         options.args.push("--remote-debugging-pipe".to_owned());
     }
+    Some(endpoint_of(options, config).await)
+}
+
+/// Starts a BiDi endpoint for the browser of these options, and gives the fake
+/// timeline its sessions record into.
+pub async fn endpoint_of(
+    options: LaunchOptions,
+    config: EndpointConfig,
+) -> (Endpoint, Arc<FakeTimeline>) {
     let timeline = Arc::new(FakeTimeline::default());
     let shared = timeline.clone();
     let timelines: Timelines = Arc::new(move || Ok(shared.clone() as Arc<dyn TimelineWriter>));
     let endpoint = Endpoint::bind_with("127.0.0.1:0", options, timelines, config)
         .await
         .unwrap();
-    Some((endpoint, timeline))
+    (endpoint, timeline)
 }
 
 /// One appended event, as the fake timeline saw it.

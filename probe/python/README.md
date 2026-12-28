@@ -30,7 +30,7 @@ probes"; `probe/conformance` checks it.
   pool or a prepared statement, as SQLAlchemy does) or psycopg 3 runs
   (`execute`, `executemany`, sync and async, so Django's too), once answered,
   with its statement, database, rows and duration; a query is work while it
-  runs.
+  runs, and so is opening a connection.
 - **The trace.** A request's `traceparent` is kept in a `ContextVar` while
   it is served and added to every `http.client`, httpx or aiohttp call made
   meanwhile that has none of its own. aiohttp is instrumented when it is
