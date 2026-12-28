@@ -80,10 +80,11 @@ env = [
 ]
 
 # The Angular shop: the suite on the single-page app's production build
-# (examples/shop-angular), in front of the checkout's services.
+# (examples/shop-angular), in front of the checkout's services. And its help
+# page, in an app that goes by zone.js (examples/shop/stacks/angular/zone).
 [build.targets."npm:@spul/shop-angular"]
 inputs = ["e2e/src", "examples/shop/suite"]
-deps = ["cargo:spul", "npm:@spul/client", "npm:shop-angular", "py:checkout-pricing", "npm:@spul/probe-node", "py:spul-probe"]
+deps = ["cargo:spul", "npm:@spul/client", "npm:shop-angular", "npm:shop-angular-zone", "py:checkout-pricing", "npm:@spul/probe-node", "py:spul-probe"]
 world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
@@ -459,6 +460,11 @@ slice = "checkout"
 [world.overrides.fixtures.shop-angular]
 match = { url = "http://cart/*" }
 response = { dir = "examples/shop-angular/dist/shop-angular/browser", fallback = "index.html", except = ["/api/*"] }
+
+# Its help page is files alone, with no service behind them.
+[world.overrides.fixtures.shop-angular-zone]
+match = { url = "http://shop-angular-help/*" }
+response = { dir = "examples/shop/stacks/angular/zone/dist/shop-angular-zone/browser" }
 
 # The Vue shop's build is files that a static host serves, with the cart
 # answering /api on the same origin. The app routes in the page, so an address
