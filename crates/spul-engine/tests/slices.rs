@@ -1497,13 +1497,19 @@ asyncio.run(work())
 const DJANGO: &str = r#"
 import os, subprocess, sys
 from celery import Celery
+from celery.schedules import crontab
 from django.http import HttpResponse
 from django.urls import path
 
 DEBUG, SECRET_KEY, ALLOWED_HOSTS, ROOT_URLCONF, USE_TZ = True, "x", ["*"], "site_app", True
 
 app = Celery("shop", broker=os.environ["REDIS_URL"], backend=os.environ["REDIS_URL"])
+app.conf.beat_schedule = {"report": {"task": "report", "schedule": crontab(hour=4, minute=0)}}
 sent = app.backend.client
+
+@app.task(name="report")
+def report():
+    sent.rpush("sent", "report")
 
 @app.task(name="receipt", bind=True)
 def receipt(self, email):
@@ -1552,19 +1558,23 @@ fn python_with_celery() -> Option<String> {
     None
 }
 
-#[tokio::test]
-async fn a_tap_settles_once_its_celery_task_has_run_and_a_retry_waits_for_the_clock() {
-    let Some(python) = python_with_celery() else {
-        return;
-    };
+/// That site with these Celery commands beside it, or `None` where there is
+/// no Celery.
+fn django_with(commands: &[&str]) -> Option<tempfile::TempDir> {
+    let python = python_with_celery()?;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("site_app.py"), DJANGO).unwrap();
     let port = free_port();
+    let celery = |command: &&str| {
+        let args: String = command.split(' ').map(|a| format!(", \"{a}\"")).collect();
+        format!("['{python}', \"-m\", \"celery\", \"-A\", \"site_app\"{args}]")
+    };
+    let workers: Vec<_> = commands.iter().map(celery).collect();
     let toml = format!(
         r#"
 [services.shop]
 start = ['{python}', "-m", "django", "runserver", "--noreload", "127.0.0.1:{port}"]
-workers = [['{python}', "-m", "celery", "-A", "site_app", "worker", "--concurrency=2"]]
+workers = [{}]
 runtime = "python"
 port = {port}
 database = "jobs"
@@ -1578,9 +1588,18 @@ services = ["shop"]
 
 [world]
 slice = "shop"
-"#
+"#,
+        workers.join(", ")
     );
     std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    Some(dir)
+}
+
+#[tokio::test]
+async fn a_tap_settles_once_its_celery_task_has_run_and_a_retry_waits_for_the_clock() {
+    let Some(dir) = django_with(&["worker --concurrency=2"]) else {
+        return;
+    };
     match start(dir.path()).await {
         Ok(api) => api.end().await,
         Err(e) => return cannot_run_redis(&e),
@@ -1622,6 +1641,52 @@ slice = "shop"
     let run = api.end().await;
     assert_eq!(run.outcome, RunOutcome::Pass);
     assert_eq!(run.nondeterminism, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_task_of_celery_s_schedule_runs_in_the_move_of_the_clock_that_passes_its_time() {
+    let Some(dir) = django_with(&["worker --concurrency=2", "beat"]) else {
+        return;
+    };
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => return cannot_run_redis(&e),
+        };
+        let clock = api.call(Method::ClockNow, json!({})).await.unwrap();
+        assert!(clock["next_due"].is_null(), "{clock:#}");
+        let hours = 3_600_000;
+        // The world begins at midnight.
+        api.advance(3 * hours).await;
+        assert_eq!(on_queues(&api), []);
+        api.advance(2 * hours).await;
+        assert_eq!(on_queues(&api).len(), 3, "it has run by now");
+        api.advance(24 * hours).await;
+        let day = 24 * 3600;
+        let step = |step: &str, at: u64| (format!("{step} celery"), at);
+        let nightly = |at| {
+            [
+                step("finished", at),
+                step("queued", at),
+                step("started", at),
+            ]
+        };
+        // Beat and the worker each say what they did, over connections of
+        // their own, so either can be heard first.
+        let mut steps = on_queues(&api);
+        steps.sort_by_key(|(step, at)| (*at, step.clone()));
+        assert_eq!(steps, [nightly(0), nightly(day)].concat());
+        let run = api.end().await;
+        assert_eq!(run.outcome, RunOutcome::Pass);
+        runs.push((run.clone(), api.events(Stream::Service)));
+    }
+    let side = |i: usize| spul_diverge::Side {
+        run: &runs[i].0,
+        events: &runs[i].1,
+    };
+    let result = spul_diverge::compare(side(0), side(1));
+    assert!(result.first.is_none(), "{result:?}");
 }
 
 /// A repository whose pricing service has a worker, and a table that goes on
