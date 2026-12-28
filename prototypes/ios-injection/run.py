@@ -1,14 +1,14 @@
 """Builds the apps and the probe, launches them in simulators, and says
 whether the probe loaded. README.md says what counts as an answer."""
 
-import json, os, plistlib, queue, secrets, shutil, socketserver
+import json, os, platform, plistlib, queue, secrets, shutil, socketserver
 import subprocess, sys, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).parent
 OUT = HERE / "out"
 APPS = {"SwiftUIApp": "dev.spul.prototype.swiftui", "UIKitApp": "dev.spul.prototype.uikit"}
-TARGET = "arm64-apple-ios26.0-simulator"
+TARGET = f"{platform.machine()}-apple-ios26.0-simulator"
 CEILING = 90  # seconds for a launched app to report
 SILENCE = 10  # seconds in which an app with no probe must say nothing
 

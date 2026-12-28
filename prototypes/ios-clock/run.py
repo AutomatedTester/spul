@@ -1,13 +1,13 @@
 """Runs the apps in a simulator on real time and then on a virtual clock, and
 says which of the ways they use time followed it. README.md says how."""
 
-import json, os, plistlib, shutil, socket, subprocess, sys, time
+import json, os, platform, plistlib, shutil, socket, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).parent
 OUT = HERE / "out"
 APPS = {"UIKitApp": "dev.spul.prototype.clock.uikit", "SwiftUIApp": "dev.spul.prototype.clock.swiftui"}
-TARGET = "arm64-apple-ios26.0-simulator"
+TARGET = f"{platform.machine()}-apple-ios26.0-simulator"
 # When each case is due, as a part of the whole.
 HALF = {"UIView.animate, half way", "withAnimation, half way"}
 STILL = 3  # real seconds in which a stopped clock must run nothing

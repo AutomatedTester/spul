@@ -1,7 +1,7 @@
 """Reads each checkout screen from inside the app and by Apple's test agent,
 and says how the trees differ. README.md says how."""
 
-import json, os, plistlib, shutil, socket, subprocess, sys, time
+import json, os, platform, plistlib, shutil, socket, subprocess, sys, time
 from pathlib import Path
 
 import trees
@@ -10,7 +10,7 @@ HERE = Path(__file__).parent.resolve()
 OUT = HERE / "out"
 APPS = {"SwiftUIApp": "dev.spul.prototype.tree.swiftui", "UIKitApp": "dev.spul.prototype.tree.uikit"}
 SCREENS = ["empty", "cart", "code refused", "code applied", "card chosen", "card expired", "confirmed"]
-TARGET = "arm64-apple-ios26.0-simulator"
+TARGET = f"{platform.machine()}-apple-ios26.0-simulator"
 
 
 def run(*command, env=None, timeout=600):

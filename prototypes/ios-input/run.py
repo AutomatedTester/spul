@@ -1,13 +1,13 @@
 """Touches an app whose clock stands still, and says when each touch landed.
 README.md says how."""
 
-import json, os, plistlib, shutil, subprocess, sys
+import json, os, platform, plistlib, shutil, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).parent.resolve()
 OUT = HERE / "out"
 BUNDLE = "dev.spul.prototype.input"
-TARGET = "arm64-apple-ios26.0-simulator"
+TARGET = f"{platform.machine()}-apple-ios26.0-simulator"
 WAYS = ["real time, direct", "clock stopped, direct", "clock stopped, tap, not waiting", "real time, tap", "clock stopped, tap"]
 
 
