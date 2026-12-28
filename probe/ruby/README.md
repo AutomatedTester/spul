@@ -124,9 +124,10 @@ the clock has moved, instead of every few seconds. And it takes a number below
 1,000,000,000, which is September 2001, for how long to wait, while the clock
 starts in 2000: the probe has it take a time for a time.
 
-Its tests need Redis, which has no build for Windows, so there Sidekiq has not
-been tried. Neither have Sidekiq Pro and Enterprise. What a service asks of
-Redis for itself is not recorded.
+Its tests run on Sidekiq 8.1; 8.0, 7.3 and 7.0 were tried by hand. They need
+Redis, which has no build for Windows, so there Sidekiq has not been tried.
+Neither have Sidekiq Pro and Enterprise. What a service asks of Redis for
+itself is not recorded.
 
 Once the clock has moved, Solid Queue's dispatcher and workers look for jobs
 at once, and then every 50 ms for five seconds of real time, whatever their

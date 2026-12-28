@@ -20,11 +20,12 @@ module SpulProbe
     class << self
       # Hands these jobs to their queue, which is what the block does.
       def enqueuing(jobs)
-        Work.holding(ENQUEUING, jobs) do
+        # What tells of one by itself takes it out.
+        handed = jobs.dup
+        Work.holding(ENQUEUING, handed) do
           result = yield
-          jobs.each do |job|
-            adapter = job.class.queue_adapter_name.to_s
-            queued(job, table: TABLES.include?(adapter)) unless Sidekiq.tells?(adapter)
+          handed.each do |job|
+            queued(job, table: TABLES.include?(job.class.queue_adapter_name.to_s)) unless Sidekiq.takes?(job.class)
           end
           result
         end
@@ -91,6 +92,9 @@ module SpulProbe
         return super unless probe&.connected?
 
         job = Job.new(data["queue_name"] || "default", data["job_class"], data["job_id"])
+        # Sidekiq's worker has told of it by now.
+        return super if Thread.current[Jobs::RUNNING]&.job&.key == job.key
+
         probe.jobs.run(job, trace: Trace.parse(data[TRACE])) { super }
       end
     end

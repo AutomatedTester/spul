@@ -23,7 +23,8 @@ module SpulProbe
     # The sets a job waits in. In the third, "dead", it no longer does.
     WAITING = %w[schedule retry].freeze
 
-    # Where a thread keeps that it moves jobs that are due to their queues.
+    # Where a thread keeps that it moves jobs that are due to their queues, and
+    # the id of the one it moves.
     MOVING = :spul_sidekiq_moving
     # Where it keeps the retries of the job it runs, to be told once that has ended.
     RETRIES = :spul_sidekiq_retries
@@ -35,9 +36,11 @@ module SpulProbe
         found if found&.connected?
       end
 
-      # Whether it is this that tells of the jobs Active Job gives to Sidekiq.
-      def tells?(adapter)
-        adapter == "sidekiq" && defined?(::Sidekiq::Client) && ::Sidekiq::Client.private_method_defined?(:raw_push)
+      # Whether what a class of Active Job's queues goes to Sidekiq, so that
+      # `raw_push` tells of it, or that Sidekiq did not take it.
+      def takes?(jobs)
+        # By name, as to name the class itself would load it.
+        jobs.queue_adapter.class.ancestors.any? { |one| one.name == "ActiveJob::QueueAdapters::SidekiqAdapter" }
       end
 
       def wrapped?(payload) = WRAPPERS.include?(payload["class"].to_s) && payload["args"]&.first.is_a?(Hash)
@@ -57,11 +60,22 @@ module SpulProbe
         Trace.parse(wrapped?(payload) ? payload["args"].first[ActiveJob::TRACE] : payload[TRACE])
       end
 
+      # The first whole millisecond in which Sidekiq finds a job due at `at`,
+      # in seconds since 1970. It compares floats, and the one Ruby makes of a
+      # time is not always the nearest.
+      def due(at)
+        ms = (at * 1000).floor - 1
+        ms += 1 while Time.at(ms / 1000r).to_f < at
+        ms
+      end
+
       # Notes that a job is on its queue, or is to be at `at`, in seconds since 1970.
       def queued(payload, at = nil)
         to = probe&.jobs or return
         found = job(payload)
-        Trace.in(trace(payload) || Trace.current) { to.queued(found, at: at && Job.due(at)) }
+        # Active Job need not tell of it, whatever adapter gave it to Sidekiq.
+        Thread.current[ActiveJob::ENQUEUING]&.delete_if { |one| one.job_id == found.id } if wrapped?(payload)
+        Trace.in(trace(payload) || Trace.current) { to.queued(found, at: at && due(at)) }
       end
 
       # Gives jobs to Sidekiq, which is what the block does.
@@ -106,8 +120,7 @@ module SpulProbe
         jobs.await_queued(payload["jid"])
         retries = []
         Work.holding(RETRIES, retries) do
-          # Active Job tells of its own.
-          wrapped?(payload) ? yield : follow(jobs, payload, queue) { yield }
+          follow(jobs, payload, queue) { yield }
         end
       ensure
         retries&.each { |retried, at| queued(retried, at) }
@@ -133,10 +146,13 @@ module SpulProbe
 
     module Client
       # One that the application's middleware stops as it comes due is lost.
+      # Others that it queues meanwhile are like any.
       def push(item)
-        super.tap do |id|
-          Sidekiq.cancelled([::Sidekiq.dump_json(item)]) if id.nil? && Thread.current[MOVING]
-        end
+        return super unless Thread.current[MOVING] == true
+
+        id = Work.holding(MOVING, item["jid"]) { super }
+        Sidekiq.cancelled([::Sidekiq.dump_json(item)]) if id.nil?
+        id
       end
 
       private
@@ -145,7 +161,8 @@ module SpulProbe
         jobs = Sidekiq.probe&.jobs
         # One that has come due was told of when it was queued. Sidekiq's
         # testing modes have no queue.
-        return super if !jobs || Thread.current[MOVING] || (defined?(::Sidekiq::Testing) && ::Sidekiq::Testing.enabled?)
+        return super if !jobs || (defined?(::Sidekiq::Testing) && ::Sidekiq::Testing.enabled?)
+        return super if payloads.all? { |payload| payload["jid"] == Thread.current[MOVING] }
 
         Sidekiq.pushing(jobs, payloads) { super }
       end
@@ -216,6 +233,13 @@ module SpulProbe
 
       # What it draws at its own pace is not to change what the jobs draw.
       def rand(...) = (@spul_random ||= Random.new(0)).rand(...)
+    end
+
+    # Jobs that had not ended when their worker had to stop, put back to start anew.
+    module Requeue
+      def bulk_requeue(works, ...)
+        super.tap { works.each { |work| (payload = Sidekiq.read(work.job)) && Sidekiq.queued(payload) } if Sidekiq.probe }
+      end
     end
 
     # Which queue it looks in first, where some have more weight, it draws
@@ -337,10 +361,10 @@ module SpulProbe
 
     # What Sidekiq has, and what goes before it. Under a virtual clock there is more.
     ALWAYS = {
-      "Client" => Client, "Processor" => Processor, "JobRetry" => JobRetry, "Scheduled::Enq" => Enq, "Queue" => Queue,
-      "JobRecord" => JobRecord, "SortedEntry" => SortedEntry, "SortedSet" => SortedSet, "JobSet" => JobSet
+      "Client" => Client, "Processor" => Processor, "JobRetry" => JobRetry, "Scheduled::Enq" => Enq, "BasicFetch" => Requeue,
+      "Queue" => Queue, "JobRecord" => JobRecord, "SortedEntry" => SortedEntry, "SortedSet" => SortedSet, "JobSet" => JobSet
     }.freeze
-    ON_A_CLOCK = { "BasicFetch" => Fetch, "Scheduled::Poller" => Poller, "Job::Setter" => Setter }.freeze
+    ON_A_CLOCK = { "Scheduled::Poller" => Poller, "Job::Setter" => Setter }.freeze
 
     def self.install(clock)
       (clock ? ALWAYS.merge(ON_A_CLOCK) : ALWAYS).each do |name, ours|
@@ -348,6 +372,7 @@ module SpulProbe
       end
       return unless clock
 
+      Constants.on("Sidekiq::BasicFetch") { |fetch| Wrapping.wrap(fetch, Fetch) }
       Constants.on("Sidekiq::Client") { |client| Wrapping.wrap(client.singleton_class, ToQueue) }
       Constants.on("Sidekiq::Job") { |job| Wrapping.wrap(job.singleton_class, Included) }
     end
