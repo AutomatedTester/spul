@@ -1,6 +1,6 @@
 """The conformance suite's service in Python on FastAPI: the same paths as
 every fixture (see fixtures/README.md), served by uvicorn, with calls made
-by ``httpx.AsyncClient`` and, for ``via=http``, by ``http.client`` in a
+by ``httpx.AsyncClient`` and, for ``via``, by ``http.client`` in a
 plain ``def`` that FastAPI runs on a worker thread, and queries made by
 ``psycopg``'s async pool. It knows nothing of Spul beyond the optional ``spul_probe``
 module.
@@ -8,7 +8,6 @@ module.
 
 import asyncio
 import contextlib
-import http.client
 import os
 import random
 import socket
@@ -16,7 +15,6 @@ import sys
 import time
 from contextlib import asynccontextmanager
 from typing import Annotated
-from urllib.parse import urlsplit
 
 import httpx
 import psycopg_pool
@@ -24,6 +22,10 @@ import uvicorn
 from fastapi import Body, FastAPI, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
+
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "python"))
+
+import clients  # noqa: E402
 
 try:
     from spul_probe import declare, job
@@ -60,18 +62,9 @@ app = FastAPI(lifespan=lifespan, default_response_class=PlainTextResponse)
 declared = {}
 
 
-def low_level_get(target: str) -> bytes:
-    parts = urlsplit(target)
-    conn = http.client.HTTPConnection(parts.hostname, parts.port)
-    conn.request("GET", parts.path or "/")
-    body = conn.getresponse().read()
-    conn.close()
-    return body
-
-
 async def call(target: str, via: str | None) -> Response:
-    if via == "http":
-        return Response(await run_in_threadpool(low_level_get, target))
+    if via:
+        return Response(await run_in_threadpool(clients.get, target, via))
     return Response((await app.state.client.get(target)).content)
 
 
@@ -115,6 +108,16 @@ async def get_call(url: str = "", via: str | None = None):
 @app.post("/call")
 async def post_call(target: Annotated[bytes, Body(media_type="text/plain")], via: str | None = None):
     return await call(target.decode(), via)
+
+
+@app.get("/connect")
+async def connect(host: str, port: int):
+    try:
+        _, writer = await asyncio.open_connection(host, port)
+    except OSError as e:
+        return PlainTextResponse(str(e), status_code=502)
+    writer.close()
+    return "connected"
 
 
 async def run_job(j, ms: int, fail: bool):

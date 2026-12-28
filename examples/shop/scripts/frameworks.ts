@@ -207,9 +207,10 @@ function print(rows: Row[]): string {
   const order = Object.keys(projects);
   const sorted = rows.toSorted((a, b) => order.indexOf(a.project) - order.indexOf(b.project) || Number(a.previous) - Number(b.previous));
   const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
-  const tables = kinds.map((kind) => {
+  const tables = kinds.flatMap((kind) => {
     const all = [...columns, ...places[kind].map(title)];
     const mine = sorted.filter((r) => kindOf(r.project) === kind);
+    if (!mine.length) return [];
     const cells = mine.map((r) => [projects[r.project]!.framework, r.version + (r.previous ? PREVIOUS : ""), r.with, r.tests, ...places[kind].map((p) => r.places[p]!)]);
     return [all, all.map(() => "---"), ...cells].map(line).join("\n");
   });

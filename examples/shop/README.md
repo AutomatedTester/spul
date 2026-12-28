@@ -165,6 +165,15 @@ is files with no service of its own: its `url` is the cart's, `http://cart/`,
 and a fixture answers with the build for every address but `/api/*`. Tests of
 what is special to a stack go in a second file beside it.
 
+`suite/pricing-bug.ts` is for a shop with a database of its own. It runs the
+shop as it is and once more with one line of it wrong, in a copy of the
+repository, and expects Spul to say which query is behind the wrong discount,
+and which request asked it. The stack's `bug.e2e.ts` says which line.
+
+`slow-scripts/proxy.ts` holds back a shop's scripts, as a slow line does. It
+runs as a service in front of the shop, so a stack whose server draws the
+pages can test the first tap on one that is not live yet.
+
 The rules are the e2e suite's (`AGENTS.md`). No test here asks which stack it
 is on, and none may be skipped for one.
 

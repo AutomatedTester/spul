@@ -5,6 +5,8 @@
 # and at most 2 answers that were still unclear after more samples. One with no
 # margin has not had them.
 # A limit on a time is where it has to get to, met today or not.
+# The limit on memory is for a browser running alone, as it is each night. In a
+# comparison it shares pages with the other side's, and both read lower.
 
 [budgets.edit-to-component-result]
 measures = "Save a component to its tests' results, warm daemon"
@@ -82,7 +84,7 @@ sample = "checkout"
 on = ["chrome", "firefox"]
 unit = "bytes"
 gate = "compared"
-limit = { chrome = 650000000, firefox = 720000000 }
+limit = { chrome = 750000000, firefox = 950000000 }
 margin = 0.07
 blocks = false
 
@@ -154,4 +156,4 @@ blocks = false
 measures = "Script the web probe adds to a page"
 unit = "bytes"
 gate = "exact"
-limit = 154012
+limit = 167643

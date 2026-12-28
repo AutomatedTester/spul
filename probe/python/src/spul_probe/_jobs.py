@@ -5,6 +5,8 @@ daemon sees that it did), and while it runs; each step is recorded in the
 trace the job was queued in, which the job also runs in, so the calls it
 makes carry that trace on."""
 
+import concurrent.futures
+import contextlib
 import threading
 import time
 
@@ -18,16 +20,45 @@ _queued = {}
 #: no work. Once its runs end, ``queued()`` is new work: a failed job
 #: queued again for a retry.
 _running = {}
+#: The calls under way that queue jobs and have yet to report them.
+_queuing = set()
 
 
 def reset():
     """Forgets the jobs queued so far: a forked child's are not its own.
     Called in the child after a fork, where the lock may have been held by
     a thread that is not there, so it is made anew rather than taken."""
-    global _lock, _queued, _running
+    global _lock, _queued, _running, _queuing
     _lock = threading.Lock()
     _queued = {}
     _running = {}
+    _queuing = set()
+
+
+@contextlib.contextmanager
+def queuing():
+    """Around a call that queues jobs and then reports them, for a worker in
+    the same process: a job can be handed to it in between."""
+    done = concurrent.futures.Future()
+    done.set_running_or_notify_cancel()  # Not for who waits for it to cancel.
+    with _lock:
+        _queuing.add(done)
+    try:
+        yield
+    finally:
+        with _lock:
+            _queuing.discard(done)
+        done.set_result(None)
+
+
+def queuing_now():
+    with _lock:
+        return list(_queuing)
+
+
+def forget_queuing(calls):
+    with _lock:
+        _queuing.difference_update(calls)
 
 
 def check(queue, job, id):

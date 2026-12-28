@@ -9,8 +9,7 @@ import { projects, record, suiteRan, update, type Ran } from "../scripts/framewo
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const EMPTY = readFileSync(join(root, "docs/frameworks.md"), "utf8")
   .replaceAll("\r\n", "\n")
-  .replace(/^\| (?!Framework \||--- \|)[^\n]*\n/gm, "")
-  .replace(/\nOn Windows:[^]*?(?=\n<!-- The end)/, "");
+  .replace(/(?<=do not edit\. -->)[^]*(?=<!-- The end)/, "\n\n\n\n");
 
 function repository(files: Record<string, string>, run: (dir: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "spul-frameworks-"));
@@ -124,7 +123,13 @@ test("what works in another way on Windows is named under the table", () => {
   assert.doesNotMatch(update(EMPTY, [django("linux chrome")], "change"), /On Windows:/);
 });
 
-test("without any record, only tables without a row are right", () => {
+test("a kind of project that was not tested has no table", () => {
+  const doc = update(EMPTY, [next("linux chrome")], "change");
+  assert.equal(doc.match(/^\| Framework \|/gm)?.length, 1);
+  assert.match(doc, /\| Linux, Chrome \|/);
+});
+
+test("without any record, only a document without a row is right", () => {
   assert.equal(update(EMPTY, [], "change"), EMPTY);
   assert.notEqual(update(update(EMPTY, [next("linux chrome")], "change"), [], "change"), update(EMPTY, [next("linux chrome")], "change"));
 });

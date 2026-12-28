@@ -50,19 +50,27 @@ jobs:
       matrix:
         include:
           # Everything but the parts below, and the static checks.
-          - { browser: chrome, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!shop-" }
-          - { browser: firefox, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!shop-" }
-          - { browser: chrome, part: skills, filter: "npm:@spul/skill-scenarios" }
-          - { browser: firefox, part: skills, filter: "npm:@spul/skill-scenarios" }
-          # These two take about as long as each other.
-          - { browser: chrome, part: Rust engine act and browser, filter: "cargo:spul-engine,cargo:spul-act,cargo:spul-browser" }
-          - { browser: chrome, part: Rust rest, filter: "cargo:,!cargo:spul-engine,!cargo:spul-act,!cargo:spul-browser" }
+          - { browser: chrome, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-" }
+          - { browser: firefox, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-" }
+          - { browser: chrome, part: checkout, filter: "npm:@spul/checkout" }
+          - { browser: firefox, part: checkout, filter: "npm:@spul/checkout" }
+          # The scenarios play one at a time, so two machines share the files.
+          - { browser: chrome, part: skills 1, filter: "npm:@spul/skill-scenarios", node: "--test-shard=1/2" }
+          - { browser: chrome, part: skills 2, filter: "npm:@spul/skill-scenarios", node: "--test-shard=2/2" }
+          - { browser: firefox, part: skills 1, filter: "npm:@spul/skill-scenarios", node: "--test-shard=1/2" }
+          - { browser: firefox, part: skills 2, filter: "npm:@spul/skill-scenarios", node: "--test-shard=2/2" }
+          - { browser: chrome, part: Rust engine, filter: "cargo:spul-engine" }
+          - { browser: chrome, part: "Rust build, gaps and bench", filter: "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench" }
+          - { browser: chrome, part: Rust rest, filter: "cargo:,!cargo:spul-engine,!cargo:spul-build,!cargo:spul-gaps,!cargo:spul-bench" }
           # Firefox takes three times as long to start as Chrome, and most
-          # browser tests start one. These three take about as long as each
-          # other.
-          - { browser: firefox, part: Rust engine, filter: "cargo:spul-engine" }
+          # browser tests start one. So spul-engine's tests are shared out by
+          # file, with the second part the rest of them, and spul-act and
+          # spul-browser have a part of their own.
+          - { browser: firefox, part: Rust engine 1, filter: "cargo:spul-engine", tests: "binary(=slices) | binary(=components) | binary(=snapshots)" }
+          - { browser: firefox, part: Rust engine 2, filter: "cargo:spul-engine", tests: "not (binary(=slices) | binary(=components) | binary(=snapshots))" }
           - { browser: firefox, part: Rust act and browser, filter: "cargo:spul-act,cargo:spul-browser" }
-          - { browser: firefox, part: Rust rest, filter: "cargo:,!cargo:spul-engine,!cargo:spul-act,!cargo:spul-browser" }
+          - { browser: firefox, part: "Rust build, gaps and bench", filter: "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench" }
+          - { browser: firefox, part: Rust rest, filter: "cargo:,!cargo:spul-engine,!cargo:spul-act,!cargo:spul-browser,!cargo:spul-build,!cargo:spul-gaps,!cargo:spul-bench" }
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
@@ -70,7 +78,7 @@ jobs:
           browser: ${{ matrix.browser }}
           save-cache: ${{ matrix.part == 'spul ci' && matrix.browser == 'chrome' }}
       # The Bundler adapter's tests: the machine's own Ruby has no Bundler.
-      - if: matrix.part == 'Rust rest'
+      - if: startsWith(matrix.part, 'Rust build')
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
@@ -78,7 +86,7 @@ jobs:
         uses: ./.github/actions/setup-ruby-probe
       # The tests that build and mount an Angular component, in spul-build and
       # spul-engine. It is a project of its own, too big for every job.
-      - if: startsWith(matrix.part, 'Rust') && matrix.part != 'Rust act and browser' && hashFiles('crates/spul-build/tests/samples/angular/package-lock.json') != ''
+      - if: (startsWith(matrix.part, 'Rust engine') || startsWith(matrix.part, 'Rust build')) && hashFiles('crates/spul-build/tests/samples/angular/package-lock.json') != ''
         run: npm ci --prefix crates/spul-build/tests/samples/angular
       # The skills and the block in AGENTS.md that agents working here read
       # are what this spul writes. Its --check keeps, and passes, a file
@@ -98,12 +106,21 @@ jobs:
       # baseline needs. The other parts' tests record theirs in repositories
       # of their own, so they have none to keep.
       - name: Restore earlier runs' timelines
-        if: matrix.part == 'spul ci'
+        if: matrix.part == 'spul ci' || matrix.part == 'checkout'
         uses: actions/cache@v4
         with:
           path: target/spul/timelines
-          key: spul-timelines-${{ matrix.browser }}-${{ github.sha }}
-          restore-keys: spul-timelines-${{ matrix.browser }}-
+          key: spul-timelines-${{ matrix.browser }}-${{ matrix.part }}-${{ github.sha }}
+          restore-keys: spul-timelines-${{ matrix.browser }}-${{ matrix.part }}-
+      # Spul runs a crate's tests together, so nextest leaves out what the
+      # crate's other part has: Spul's own nextest settings add to these.
+      - name: Keep to this part's test files
+        if: matrix.tests
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          mkdir -p .config
+          printf "[profile.spul]\ndefault-filter = '%s'\n" "$TESTS" > .config/nextest.toml
       - name: "Stage 1: spul builds and tests its part"
         # A failing test's line names its first divergence from its baseline.
         # Named, bash also fails when the first command of a pipe does.
@@ -113,10 +130,11 @@ jobs:
           ./target/release/spul ci --filter "$FILTER" | tee target/spul/ci.txt
         env:
           FILTER: ${{ matrix.filter }}
-          # The skills part plays each skill whole. The plays with a step cut
+          # The skills parts play each skill whole. The plays with a step cut
           # out have a job of their own, below. No other part leaves any out:
           # the checkout's own tests play a sample both ways.
-          SPUL_SKILL_REPLAYS: ${{ matrix.part == 'skills' && '0' || '' }}
+          SPUL_SKILL_REPLAYS: ${{ startsWith(matrix.part, 'skills') && '0' || '' }}
+          NODE_OPTIONS: ${{ matrix.node }}
       # This part tests the server samples, which have no browser.
       - if: matrix.part == 'spul ci' && matrix.browser == 'chrome'
         uses: ./.github/actions/frameworks-ran
@@ -192,7 +210,8 @@ jobs:
           # Firefox is the slowest, so two machines share it.
           - { part: firefox 1, browser: firefox, budgets: "--on firefox --part 1/2" }
           - { part: firefox 2, browser: firefox, budgets: "--on firefox --part 2/2" }
-          - { part: no app, browser: chrome, budgets: "--no-app" }
+          - { part: no app 1, browser: chrome, budgets: "--no-app --part 1/2" }
+          - { part: no app 2, browser: chrome, budgets: "--no-app --part 2/2" }
     steps:
       # The merge of the pull request into its base, whose first parent is
       # the base: the pull request's own changes are all that differs.
@@ -203,7 +222,7 @@ jobs:
         with:
           browser: ${{ matrix.browser }}
       # For the Ruby sample: the machine's own Ruby has no Bundler.
-      - if: matrix.part == 'no app'
+      - if: startsWith(matrix.part, 'no app')
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
