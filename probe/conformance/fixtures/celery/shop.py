@@ -1,0 +1,57 @@
+"""The shop's Celery app and its tasks, as its web server and its worker both
+know them."""
+
+import os
+import subprocess
+import sys
+import time
+
+from celery import Celery
+
+app = Celery("shop", broker=os.environ["REDIS_URL"], backend=os.environ["REDIS_URL"])
+app.conf.task_routes = {"mail.*": {"queue": "mail"}}
+app.conf.broker_connection_retry_on_startup = True
+
+
+class Down(Exception):
+    pass
+
+
+@app.task(name="mail.receipt", bind=True, max_retries=1)
+def receipt(self, email):
+    if email.startswith("bounces"):
+        raise ValueError("the mailbox does not exist")
+    if email.startswith("full"):
+        raise self.retry(exc=Down("the mailbox is full"), countdown=600)
+    return {"sent": email, "at": time.time(), "headers": sorted(k for k in vars(self.request) if k.startswith("spul"))}
+
+
+@app.task(name="mail.flaky", autoretry_for=(Down,), retry_backoff=60, retry_jitter=False, max_retries=2)
+def flaky():
+    raise Down("no answer")
+
+
+@app.task(name="orders.pick")
+def pick(part):
+    return part
+
+
+@app.task(name="orders.pack")
+def pack(parts):
+    return parts
+
+
+@app.task(name="orders.handed", bind=True)
+def handed(self):
+    raise self.replace(pick.s("another"))
+
+
+@app.task(name="orders.film")
+def film(seconds):
+    """Another program makes it, in real time."""
+    subprocess.run([sys.executable, "-SE", "-c", "import time; time.sleep(%s)" % seconds], check=True)
+
+
+@app.task(name="orders.nested")
+def nested():
+    receipt.delay("ada@example.com")

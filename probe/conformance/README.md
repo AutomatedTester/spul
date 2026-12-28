@@ -28,3 +28,8 @@ need Ruby 3.3 or later (`SPUL_RUBY` picks which) and `bundle install` in
 requests to other machines to Spul's proxy and refuses the rest.
 `test/outside.test.ts` then checks it, with a stand-in for the proxy
 (`src/outside.ts`).
+
+`test/celery.test.ts` checks the Python probe with a web server and a worker on
+Celery (`fixtures/celery`), in the Python probe's environment. It needs a
+Redis server, as the BullMQ checks do, and does not run on Windows, which
+Celery does not support.
