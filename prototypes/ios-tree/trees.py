@@ -18,7 +18,8 @@ def role(traits, cls, field):
     if "Switch" in cls or traits >> 53 & 1:
         return "switch"
     for bit, name in ((BUTTON, "button"), (IMAGE, "image"), (STATIC, "text"), (HEADER, "text")):
-        if traits & bit:
+        # Apple calls the box around a table's heading "other", though it is a header.
+        if traits & bit and not (bit == HEADER and "HeaderFooterView" in cls):
             return name
     return "other"
 
