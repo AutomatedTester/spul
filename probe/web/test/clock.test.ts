@@ -242,10 +242,28 @@ test("a timer due at most soon_ms after it was set is soon, until it runs or is 
   assert.equal(clock.state().next_due_ms, START + 51);
 });
 
-test("a timer due now and an interval are not soon", () => {
+test("a timer due now is not soon", () => {
   const { win, clock } = installed(SOON);
   win.setTimeout(() => {}, 0);
-  win.setInterval(() => {}, 5);
+  assert.equal(clock.soonDue(), undefined);
+});
+
+test("an interval is soon until it has run once, unless it is long", async () => {
+  const { win, clock } = installed(SOON);
+  win.setInterval(() => {}, 51);
+  assert.equal(clock.soonDue(), undefined);
+  // RxJS waits once in this way.
+  let waited = 0;
+  const id = win.setInterval(() => {
+    waited++;
+    win.clearInterval(id);
+  }, 30);
+  win.setInterval(() => {}, 20);
+  assert.equal(clock.soonDue(), START + 20);
+  await clock.advance(START + 20);
+  assert.equal(clock.soonDue(), START + 30);
+  await clock.advance(START + 30);
+  assert.equal(waited, 1);
   assert.equal(clock.soonDue(), undefined);
 });
 

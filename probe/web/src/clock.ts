@@ -22,7 +22,8 @@
 //   says when, and the daemon moves the clock there before it takes the page
 //   for settled. What such a timer's callback sets makes a chain with it, in
 //   which timers are soon for a second in all and frames for `soon_ms`. So
-//   does what is set by the answer to a request that the callback sent.
+//   does what is set by the answer to a request that the callback sent. An
+//   interval is soon until it has run once.
 // - Web animations and CSS animations and transitions are paused as soon as
 //   the probe sees them running, then moved with the clock. An animation
 //   the page pauses itself is still moved: a known gap.
@@ -135,7 +136,7 @@ interface Timer {
   /** HTML's timer nesting level. */
   nesting: number;
   chain: Chain;
-  /** Whether it falls due so soon after it was set that it can be soon. */
+  /** Whether it falls due so soon after it was set that it can be soon. An interval that has run is not. */
   short: boolean;
   /** Set for an interval: its period. */
   period?: number;
@@ -225,7 +226,7 @@ export class VirtualClock {
     const id = this.#nextId++;
     // Frames that a timer asks for are no chain with those before it.
     const chain = { start: this.#chain?.start ?? this.#now };
-    const short = !period && delay <= this.#soonMs;
+    const short = delay <= this.#soonMs;
     const timer: Timer = { id, due: this.#now + delay, seq: this.#seq++, nesting, chain, short, idle, run };
     if (period) timer.period = delay;
     this.#timers.set(id, timer);
@@ -377,6 +378,8 @@ export class VirtualClock {
     // Past its end a chain goes on, as an interval's does: one that never
     // stops is not sought out again. A timer too long to be soon was in none.
     const chained = timer.short || timer.period !== undefined;
+    // A library that waits once with an interval clears it as it runs.
+    if (timer.period !== undefined) timer.short = false;
     this.#call(timer.nesting, chained ? timer.chain : undefined, timer.run);
   }
 

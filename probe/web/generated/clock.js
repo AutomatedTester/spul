@@ -129,7 +129,7 @@ var __spulClock = (() => {
       const delay = clampDelay(ms, nesting);
       const id = this.#nextId++;
       const chain = { start: this.#chain?.start ?? this.#now };
-      const short = !period && delay <= this.#soonMs;
+      const short = delay <= this.#soonMs;
       const timer = { id, due: this.#now + delay, seq: this.#seq++, nesting, chain, short, idle, run };
       if (period) timer.period = delay;
       this.#timers.set(id, timer);
@@ -268,6 +268,7 @@ var __spulClock = (() => {
         timer.seq = this.#seq++;
       }
       const chained = timer.short || timer.period !== void 0;
+      if (timer.period !== void 0) timer.short = false;
       this.#call(timer.nesting, chained ? timer.chain : void 0, timer.run);
     }
     /**
