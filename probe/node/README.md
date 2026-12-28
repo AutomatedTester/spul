@@ -24,6 +24,17 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
 - **The trace.** A request's `traceparent` is kept in an
   `AsyncLocalStorage` while it is served and added to every call made
   meanwhile that has none of its own.
+- **Other machines.** Where Spul's proxy answers for them (`HTTPS_PROXY`,
+  without `SPUL_OUTSIDE=open`), it is asked by clients that do not heed the
+  variables too: one with an agent, a dispatcher or a list of trusted
+  certificates of its own, and any on a Node.js before 22.21. A TCP connection
+  that is neither TLS nor made by an `http` agent is refused with
+  `ECONNREFUSED` and sent as `blocked`, and so is TLS to the ports of mail and
+  FTP. The name of another machine has an address of its own that is nobody's
+  (`dns.lookup`, `resolve4`), so a client that looks it up first is refused by
+  name, whatever the machine can look up. Connections to this machine are left alone. Worker threads do the
+  same, but for one made from text (`eval: true`) before Node.js 22.12. A UDP
+  message is not seen.
 - **The clock.** Under a virtual clock: `Date`, `performance.now`,
   `process.hrtime`, `process.uptime`, `setTimeout`, `setInterval`,
   `setImmediate` (also in `node:timers` and `timers/promises`), and
@@ -121,8 +132,26 @@ Not yet followed: a queue that is paused (its jobs stay work), a processor in
 a worker thread (`useWorkerThreads`), and flows over a client other than
 `ioredis`.
 
-Not yet: `pg` cursors and streams,
-and `http2` servers.
+The commands a service sends to Redis with
+[ioredis](https://github.com/redis/ioredis) (tested with 5.11 and 6.2) are
+recorded as queries: `HSET cart:1`, with the keys and never a value.
+
+- Each command of a pipeline is one, and of a transaction once it has happened.
+  A script made with `defineCommand` goes by its name: `EVALSHA admit
+  visits:ada`. What Redis answers with an error is not recorded.
+- A read that waits (`BLPOP`, `XREAD` with `BLOCK` and the like) is not work,
+  and its timeout is on the session's clock, as are those that `ioredis` itself
+  puts on such a read (`commandTimeout`, `blockingTimeout`). So nothing tells Spul that
+  another process is about to take what was pushed to a list or published: if
+  those are your jobs, report them with `job`.
+- To end a read, the probe opens a connection for a moment, with the client's
+  own options, and asks `CLIENT LIST` and `CLIENT UNBLOCK`: a user of Redis
+  that may not ask that waits on, with a warning.
+- What BullMQ asks, also on a connection that it shares with the service, is
+  left out, as is what the client asks to set up its connection.
+
+Not yet: `pg` cursors and streams, other clients for Redis than `ioredis`,
+`ioredis` bundled into the application's own files, and `http2` servers.
 
 ```sh
 npm run build -w probe/node     # dist/probe.js, what Spul loads

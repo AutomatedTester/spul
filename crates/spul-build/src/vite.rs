@@ -45,6 +45,7 @@ const PLAIN: &[&str] = &[
     "vite",
     "vite-plugin-checker",
     "vite-plugin-svgr",
+    "vite-plugin-vue-devtools",
     "vite-tsconfig-paths",
     "vitest",
 ];
@@ -980,9 +981,12 @@ mod tests {
         for plain in [
             "import vue from '@vitejs/plugin-vue';",
             "import path from 'path';",
+            // What create-vue sets up: it does nothing in a build.
+            "import vueDevTools from 'vite-plugin-vue-devtools';",
         ] {
             let config = format!("import './build/alias';\n{plain}");
-            let manifest = r#"{"devDependencies": {"vite": "8", "@vitejs/plugin-vue": "6"}}"#;
+            let manifest = r#"{"devDependencies": {"vite": "8", "@vitejs/plugin-vue": "6",
+                "vite-plugin-vue-devtools": "8"}}"#;
             let files = [
                 ("shop/vite.config.ts", &*config),
                 ("shop/package.json", manifest),

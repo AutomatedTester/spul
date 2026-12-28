@@ -8,6 +8,6 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "lint": "node ../../e2e/src/lint.ts suite",
-    "test": "npm run lint"
+    "test": "npm run lint && node --test \"test/**/*.test.ts\""
   }
 }

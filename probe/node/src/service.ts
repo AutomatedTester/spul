@@ -16,8 +16,10 @@ import { bytesRandom, installClock, installRandom, installRandomBytes, natives, 
 import { instrumentClient, instrumentFetch, instrumentServer, type HttpProbe, type RequestBody, type Trace } from "./http.ts";
 import { onModule } from "./modules.ts";
 import { idleJob, jobs, jobSteps, type Job, type JobBody, type JobProbe } from "./jobs.ts";
+import { hearWorkers, installOutside, outsideOf, tellMain, type Blocked, type Outside } from "./outside.ts";
 import { instrumentPg, type QueryBody, type QueryProbe } from "./pg.ts";
-import { followSandbox, instrumentBullmq, type BullModules } from "./bullmq.ts";
+import { followQueueKeys, followSandbox, instrumentBullmq, type BullModules } from "./bullmq.ts";
+import { instrumentIoredis, type RedisModules } from "./ioredis.ts";
 import { findPgBoss } from "./pgboss-bundled.ts";
 import { instrumentPgBoss, type Asking, type PgBossModules } from "./pgboss.ts";
 import { connect as wsConnect, type Socket } from "./ws.ts";
@@ -93,8 +95,16 @@ export async function start(options: StartOptions): Promise<Probe | undefined> {
   if (!url || !token || !service) return undefined;
   // A worker thread shares its process's pid, and Node.js runs --import in
   // it too; the main thread's probe is the process's, and covers its
-  // workers (their clocks are reported as escaped).
-  if (!workerThreads.isMainThread) return undefined;
+  // workers (their clocks are reported as escaped). What a worker asks of
+  // other machines goes the way the main thread's does.
+  const outside = outsideOf(options.env);
+  if (!workerThreads.isMainThread) {
+    if (outside) {
+      installOutside(outside, tellMain());
+      syncBuiltinESMExports();
+    }
+    return undefined;
+  }
   const own = options.natives ?? natives();
   // Node.js loads fetch's HTTP client on first use; load it now, so the
   // timers it keeps for itself are the runtime's, not the virtual clock's.
@@ -120,7 +130,7 @@ export async function start(options: StartOptions): Promise<Probe | undefined> {
     return undefined;
   }
   try {
-    return install(socket, welcome, service, own);
+    return install(socket, welcome, service, own, outside);
   } catch (e) {
     // The service runs on without the probe rather than fail to start.
     socket.close();
@@ -175,7 +185,7 @@ function handshake(socket: Socket, own: Natives, hello: object): Promise<Welcome
   });
 }
 
-function install(socket: Socket, welcome: Welcome, service: string, own: Natives): Probe {
+function install(socket: Socket, welcome: Welcome, service: string, own: Natives, outside: Outside | undefined): Probe {
   let open = !socket.closed;
   const send = (message: object) => {
     if (open) socket.send(JSON.stringify(message));
@@ -225,6 +235,12 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     syncBuiltinESMExports();
   }
 
+  if (outside) {
+    const blocked: Blocked = (host, port) => send({ type: "blocked", host, port });
+    installOutside(outside, blocked);
+    hearWorkers(blocked);
+  }
+
   const process_ = `service:${service}`;
   const now = clock ? () => clock.now : () => performance.now();
   const httpProbe: HttpProbe & QueryProbe & Pick<JobProbe, "record"> = {
@@ -272,7 +288,14 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     instrumentPgBoss(modules, bossProbe);
   });
   findPgBoss(bossProbe, managers);
-  onModule("bullmq", (bullmq: BullModules) => instrumentBullmq(bullmq, { ...jobProbe, steps, clock, own }));
+  // The start of every key of a queue that this process has opened.
+  const queues = new Set<string>();
+  onModule("bullmq", (bullmq: BullModules) => {
+    instrumentBullmq(bullmq, { ...jobProbe, steps, clock, own });
+    followQueueKeys(bullmq, queues);
+  });
+  const quietKey = (key: string) => queues.size > 0 && [...queues].some((start) => key.startsWith(start));
+  onModule("ioredis", (ioredis: RedisModules) => instrumentIoredis(ioredis, { ...httpProbe, clock, own, quiet: quietKey }));
   followSandbox(httpProbe.trace);
 
   // Commands, one at a time, in the order they came.

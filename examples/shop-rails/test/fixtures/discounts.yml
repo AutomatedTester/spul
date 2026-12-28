@@ -1,0 +1,14 @@
+welcome:
+  code: WELCOME10
+  minimum_subtotal_cents: 0
+  percent: 10
+
+bulk:
+  code: BULK
+  minimum_subtotal_cents: 5000
+  percent: 5
+
+big_bulk:
+  code: BULK
+  minimum_subtotal_cents: 10000
+  percent: 10

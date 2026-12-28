@@ -41,18 +41,42 @@ probes"; `probe/conformance` checks it.
   timers (`asyncio.sleep`, `call_later`, `call_at`, timeouts), uvloop's too, and the
   `random` module and `uuid.uuid4`, seeded (a forked worker reseeds from
   the seed and which fork it is). `time.localtime`, `gmtime`, `ctime` and
-  `strftime` read it when given no time. Timers aiohttp, httpx
-  and asyncpg set for themselves (keep-alive, timeouts) run on the virtual clock but are not work and
+  `strftime` read it when given no time. Timers aiohttp, httpx,
+  asyncpg and Procrastinate set for themselves (keep-alive,
+  timeouts, the next periodic job) run on the virtual clock but are not work and
   not counted as pending, so the service is never waiting on them. What
   uvicorn, gunicorn and waitress time for themselves (whether a worker is
-  alive, when to look for a signal to stop) keeps real time, and so do psycopg's
-  waits for its server and its pools. `time.sleep`,
-  `threading.Timer` and zuvloop keep real time and are reported as `escaped`. The standard
-  library's timed waits (`queue`, `subprocess`, `selectors`,
-  `socketserver`, `concurrent.futures`) keep real time, so they still end;
+  alive, when to look for a signal to stop) keeps real time. So do
+  psycopg's waits for its server and its pools, and zuvloop, reported as
+  `escaped`. A thread that sleeps (`time.sleep`) or waits to run a
+  `threading.Timer` waits for the clock as well. The clock wakes them and the
+  loops' timers one at a time, in due order, and lets each go as far as it
+  can: a thread until it sleeps again, ends, or has waited 10 ms for
+  something else, such as a query, and so for the threads it hands work to. An
+  event loop whose thread sleeps runs its timers once it wakes. A service that
+  sleeps while it starts, or at its exit joins a thread that sleeps, waits for
+  the clock there too. The sleeps of the standard library, of the servers
+  and of the libraries above keep real time, and so do those of a
+  service patched by gevent or eventlet, which are theirs. The standard
+  library's timed waits (`queue`, `threading.Event`, `subprocess`,
+  `selectors`, `socketserver`, `concurrent.futures`) keep real time, so they still end;
   an application's own loop that waits for `time.monotonic()` to pass a
   deadline does not, as nothing moves the clock but the daemon. If the
   daemon goes away, the clock is handed to real time.
+- **Other machines.** Where Spul's proxy answers for them (`HTTPS_PROXY`,
+  without `SPUL_OUTSIDE=open`), it is asked by clients that do not follow the
+  variables too: `http.client`, urllib3 and so requests, httpx, and aiohttp,
+  also with proxy settings of their own (httpx from 0.24). A client that uses
+  Python's `ssl` with certificates of its own, as Stripe's library does,
+  trusts the proxy's as well. Any other TCP
+  connection from Python code to another machine, such as mail by SMTP, fails
+  as one that nobody answers (`ConnectionRefusedError`), and is sent as
+  `blocked`, also on gevent and eventlet. So is looking up a name with a port
+  to connect to, before a name server is asked. A name looked up by itself is
+  asked for, and reported as `escaped`. This machine is left alone: loopback, its own addresses, and the
+  names its hosts file gives those. A connection that a C library makes
+  itself is not seen, as gRPC's, pycurl's, and libpq's to an address or from
+  psycopg 2, and nor is a UDP message.
 
 An application declares work the probe cannot see with `declare`:
 
@@ -81,10 +105,37 @@ async with job("jobs", "order-email", str(id)).run():   # or with
     await send_email(payload)
 ```
 
+A job for later, such as one tried again in ten minutes, is
+`queued(due)`, with when it falls due in milliseconds since 1970.
+
 Without Spul, `job` only runs the job. A job can be queued in one process of
 the service and run in another, such as one of its `workers`: give both the
 same queue, kind and id. It then runs in the worker's own trace, since nothing
 carries the first one's to it.
+
+Tasks of Django's own (`django.tasks`), kept in the database by
+django-tasks-db, are reported without a call: queued once the transaction
+that enqueues them commits, and run by `manage.py db_worker` in the trace
+they were queued in, which the probe keeps in the task's row beside its
+arguments. A task with a `run_after` is recorded with when it falls due, and
+is not work until then. The worker's own queries are not recorded.
+
+Jobs of Procrastinate's are reported without a call too: queued once the
+transaction that defers them commits, also on the application's own psycopg
+connection or Django's, and run by `procrastinate worker` in the trace they
+were queued in, which the probe keeps in the job's row beside its arguments.
+Procrastinate asks the database which jobs are due, and a database keeps real
+time. Under the virtual clock each of the worker's connections therefore asks
+with a temporary copy of Procrastinate's function that reads the probe's
+clock, so a job tried again in ten minutes runs once the clock has moved ten
+minutes. That needs `PsycopgConnector` and a role that may make temporary
+functions; otherwise the database's clock decides, which is reported as
+`escaped`, as is a Procrastinate before 3.2. The worker's own queries, and
+its look for new jobs every few seconds, are neither work nor recorded. A job
+deferred in a savepoint that is rolled back, in a transaction that commits,
+is recorded as queued though it never runs. A worker that runs without the
+probe hands the trace to the job as one more argument, `spul_traceparent`,
+which it does not know: give the probe to both sides.
 
 Not yet: other ASGI and WSGI servers (hypercorn, daphne, uWSGI), asyncpg's
 `executemany`, cursors and `copy_*`, psycopg's server-side cursors,
@@ -93,8 +144,8 @@ pipelines the application opens, `stream` and `copy`, and psycopg 2.
 It is a standard Python package (`pyproject.toml`), built and tested the
 way a Python project is. The probe itself needs only the standard
 library; the `test` extra adds pytest and the libraries it instruments
-(aiohttp, asyncpg, httpx, psycopg, and the web servers), which its
-tests use (those of `test_postgres.py` also need a Postgres server's programs,
+(aiohttp, asyncpg, django-tasks-db, httpx, procrastinate, psycopg, requests, stripe, gevent, eventlet, and the web servers),
+which its tests use (those of `test_postgres.py` also need a Postgres server's programs,
 and a user other than root):
 
 ```sh
