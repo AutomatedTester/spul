@@ -16,5 +16,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: node try/late.mjs 'C:\Program Files\Mozilla Firefox\firefox.exe' 60 6
-      - run: node try/late.mjs 'C:\Program Files\Mozilla Firefox\firefox.exe' 15 1
+      - run: |
+          for i in 1 2; do
+            node try/first.mjs 'C:\Program Files\Mozilla Firefox\firefox.exe' 120 6
+            node try/first.mjs 'C:\Program Files\Mozilla Firefox\firefox.exe' 120 6 warm
+          done
