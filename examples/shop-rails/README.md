@@ -50,6 +50,10 @@ bin/jobs
 | `SHOP_SSL` | `false` where the shop is reached over plain HTTP. Otherwise it redirects to HTTPS, and its cookies need it. |
 | `PORT` | 3000 if not set. |
 
+Once the assets are precompiled, Rails serves those everywhere, in development
+and in the tests too, and no longer what you change. `bin/rails assets:clobber`
+removes them.
+
 ## On Windows
 
 It runs as it does elsewhere, with these differences:

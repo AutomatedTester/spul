@@ -1,38 +1,32 @@
 ---
 name: spul-probe-service
-description: Give a service its Spul probe, so that runs record what it does and tests wait until it is done. Use when a run says a service has no probe, when Spul refuses a check because nothing records what a service does, or when you add a Node.js or Python service to spul.toml.
+description: Give a service its Spul probe, so that runs record what it does and tests wait until it is done. Use when a run says a service has no probe, when Spul refuses a check because nothing records what a service does, or when you add a Node.js, Python or Ruby service or web framework to spul.toml.
 ---
 
 # Give a service its probe
 
-Without a probe, Spul sees only a service's traffic: not its queries, its
-jobs or when it is done, and its clock is the real one. So checks on it are
-refused, and two runs on the same inputs can differ. Spul loads the probe
-when it starts the service, whose code does not change. Here it is `pricing`.
+Without a probe, Spul refuses checks on a service, and two runs on the same
+inputs can differ. Spul loads the probe when it starts the service, here
+`pricing`. It puts the service on the test's clock, and records:
 
-The service must be in `[services]` in `spul.toml`. What its probe sees:
-
-| Runtime | Clock and random numbers | Requests served | Queries |
+| Runtime | Requests served | Queries | Jobs |
 | --- | --- | --- | --- |
-| Node.js 20.6 or later | yes | `http` and `https`, and so Express and the like | `pg` |
-| Python 3.10 or later | yes | aiohttp, `http.server`, `wsgiref`; not ASGI servers or gunicorn | asyncpg |
-| any other | no probe | | |
-
-What it does not see, check on the `network` stream, and tell the person.
+| Node.js 20.6 or later; 22.15 for queries and jobs of a service that uses `import` | `http` and `https`, and so Next.js, Nuxt, Express and NestJS | `pg`, ioredis (not in a bundle) | pg-boss, BullMQ |
+| Python 3.10 or later | uvicorn, gunicorn and waitress, and so Django, FastAPI and Flask; aiohttp; `http.server` | asyncpg, psycopg 3 | Django's tasks in its database, Procrastinate |
+| Ruby 3.3 or later | Puma, and so Rails | `pg` | Active Job's, on Solid Queue and others |
 
 {{only cli}}
 A session lives as long as its daemon. Start one with `{{command up}}` in the
-background, and add `--daemon` with the address it prints to every command
-below. Start it again after a change to `[world]` or to an environment
-variable: it reads both once.
+background, and add `--daemon` with its address to every command below. Start
+it again after a change to `[world]` or an environment variable.
 {{end}}
 
 ## Steps
 
 1. **See what is missing.** Find a slice in `[slices]` that lists the
    service, and a test whose world names that slice (`slice` in
-   `[[world.overrides]]`). Start a session for that test with no browser,
-   and ask for something the service did:
+   `[[world.overrides]]`). A new service has neither: go to step 2. Start a
+   session for that test with no browser, and ask what the service did:
 
    ```text
    {{call session.new {"test": "<test>", "client": "none"}}}
@@ -40,22 +34,33 @@ variable: it reads both once.
    {{call session.end {"session": "<session>"}}}
    ```
 
-   `{{value ErrorKind invalid_params}}` with "runs without a probe" is what
-   this skill fixes. If the check is answered with a pass or a fail, the
-   service has its probe already: go to step 4.
+   `{{value ErrorKind invalid_params}}` with "runs without a probe" is what this
+   skill fixes. With a pass or a fail, it has its probe already: go to step 4.
 
-2. **Turn the probe on.** In `spul.toml`, under `[services.pricing]`, set
-   `runtime` to what the service runs on, and take out `probe = false`:
+2. **Turn the probe on.** In `spul.toml`, set the service's `runtime`, and
+   take out `probe = false`, but ask first if a comment says why it is off. For
+   a new one, `{{command init --check}}` prints the tables that it can tell:
 
    ```toml
-   runtime = "python" # or "node"; "other" has no probe
+   [services.pricing]
+   start = ["python", "-m", "pricing"] # run in dir, without a shell
+   dir = "services/pricing"
+   runtime = "python" # or "node" or "ruby"; "other" has no probe
+   port = 4002 # Spul sets PORT to it
+
+   [slices.shop]
+   services = ["pricing"]
+
+   [[world.overrides]] # the tests that run on it
+   tests = "<test>"
+   slice = "shop"
    ```
 
-   If a comment says why it is off, ask before you change it.
+   A job runner goes in `workers`, such as `[["bin/jobs"]]`, a database in
+   `[databases]`. If the project had no `[world]`, its tests now reach no other
+   host without a fixture or a tape: tell the person.
 
-3. **Prove that it records.** Start a new session, which reads `[services]`
-   again. Send a request that reaches the service, either to it or to one
-   that calls it, then ask again:
+3. **Prove that it records.** In a new session, send it a request and ask again:
 
    ```text
    {{call session.new {"test": "<test>", "client": "none"}}}
@@ -64,9 +69,10 @@ variable: it reads both once.
    {{call session.end {"session": "<session>"}}}
    ```
 
-   `{{field assert.history outcome}}` must be `{{value Outcome pass}}`. If it is
-   not, look for its server in the table above. If the session does not start,
-   see "When the probe does not load".
+   `{{field assert.history outcome}}` must be `{{value Outcome pass}}`. If not, and its
+   server is not in the table above, the probe cannot see its requests: check
+   on the `network` stream, and tell the person. If no session starts, see
+   "When the probe does not load".
 
 4. **Look for what the probe cannot see.** Read what that session recorded,
    by the `{{field session.new run}}` its first reply gave:
@@ -75,12 +81,11 @@ variable: it reads both once.
    {{call timeline.query {"run": "<run>", "streams": ["service", "clock"]}}}
    ```
 
-   - A `clock` event of kind `escaped` names what stays on real time. Tell
-     the person.
-   - A job from a queue, or a message the service waits on, is missing until
-     the service's code reports it. See "Work the probe cannot see".
-   - Work on a schedule needs a name in `periodic` in `spul.toml`, and the
-     service has to declare it under that name. Then no test waits for it.
+   - A `clock` event `escaped` names what stays on real time. Tell the person.
+   - Any other queue's job, or a message it waits on, is missing until the
+     service reports it. See "Work the probe cannot see".
+   - No test waits for work on a schedule that the service declares by a name
+     in its `periodic = [{ name = "stock-feed", every_ms = 60000 }]`.
 
 5. **Check that its answers are the same.** The service now runs on the
    test's clock and seeded random numbers:
@@ -89,10 +94,8 @@ variable: it reads both once.
    {{call contract.check {"service": "pricing", "direction": "receiver"}}}
    ```
 
-   `{{field contract.check findings}}` must be empty. A finding is an answer in
-   another shape than the recorded one: fix the cause its
-   `{{field contract.check findings.line}}` names. If no tape holds an answer
-   of the service's, there is nothing to check: say so and go on.
+   `{{field contract.check findings}}` must be empty. Fix what its
+   `{{field contract.check findings.line}}` names. With no tape of it, say so and go on.
 
 6. **Run the tests it reaches.**
 
@@ -102,26 +105,21 @@ variable: it reads both once.
 
    Every item must be `{{value test.run items.outcome pass}}` or
    `{{value test.run items.outcome skipped}}`. A first difference from an
-   earlier run is what the probe now records, no regression. How a service is started is part of what its tapes were
-   recorded from, so tapes that hold its answers are now stale. They still
-   replay. Say so, and use `{{skill spul-refresh-tapes}}` if the person wants
-   them recorded again.
+   earlier run is what the probe now records, no regression. Tapes with the
+   service's answers are now stale, because it is started differently. They
+   still replay. Say so, and use `{{skill spul-refresh-tapes}}` if the person asks.
 
 ## When the probe does not load
 
 | Spul says | Why | Do |
 | --- | --- | --- |
-| "its probe never connected" | The start command drops the variable that loads the probe: `NODE_OPTIONS` for Node.js, `PYTHONPATH` for Python. `python -E` does, and so does a script that sets it again | Change `start`, or have the script add to the variable |
-| the same, and `start` is fine | `SPUL_PROBE_PYTHON` names a directory with no probe | Correct it or unset it |
-| "needs the Node.js probe" or "needs the Python probe" | Spul cannot find its probe | Set `SPUL_PROBE_NODE` to the built `dist/probe.js`, or `SPUL_PROBE_PYTHON` to the directory that holds `spul_probe` |
-| "exited (…) before it was ready" | The service failed, and its output is in the message. If that says the probe's file was not found, `SPUL_PROBE_NODE` is wrong | Fix that first |
-
-Those two variables are read where Spul starts, not from the service's `env`.
+| "its probe never connected" | The start command drops the variable that loads the probe: `NODE_OPTIONS` for Node.js, `PYTHONPATH` for Python, `RUBYOPT` for Ruby. `python -E` does, and so does a script that sets it again | Change `start`, or have the script add to the variable. If `start` is fine, correct or unset `SPUL_PROBE_PYTHON` |
+| "needs the Node.js probe", or the Python or Ruby one | Spul cannot find its probe | Set `SPUL_PROBE_NODE` to the built `dist/probe.js`, or `SPUL_PROBE_PYTHON` or `SPUL_PROBE_RUBY` to the directory that holds `spul_probe`, where Spul starts and not in the service's `env` |
+| "exited (…) before it was ready" or "as the session started" | The service or a worker failed, and its output is in the message. If that says the probe was not found, `SPUL_PROBE_NODE` or `SPUL_PROBE_RUBY` is wrong | Fix that first |
 
 ## Work the probe cannot see
 
-The service says when such work starts and ends. In Node.js, with no package
-to install:
+The service says when such work starts and ends. In Node.js:
 
 ```ts
 const spul = globalThis.__spulService; // undefined without Spul
@@ -132,18 +130,21 @@ const done = spul?.declare("stock-feed"); // any other work
 done?.(); // when it ends
 ```
 
-Python has the same two in `spul_probe`, with `async with job(...).run():`.
-There the module exists only under Spul, so import it in a `try` with a
-fallback that does nothing. In both, call `queued()` only where the same
-process runs the job. Otherwise the service never settles.
+Python has the same in the module `spul_probe`, with `async with job(...).run():`,
+and Ruby in `SpulProbe`, with `job(...).run { }`. Without Spul they don't exist,
+and the job must still run: branch on Python's import, or `defined?(SpulProbe)`.
+
+Queue and run a job in the same service, `workers` included, by the same queue,
+kind and id. One never run keeps tests waiting. So say when one is for later,
+with `queued({ due })`, Ruby's `queued(at: time)` or Python's `queued(ms)`, in
+milliseconds since 1970. For one taken off, call `cancelled()`; Python has none.
 
 ## Never
 
-- Set `probe = false` to get past an error.
+- Set `probe = false` to get past an error, though Spul's message offers it.
 - Add a sleep or a retry because a service is slow to settle. Declare its work.
 - Read a `{{value ErrorKind tool_error}}` as a pass or a fail of the service.
 
 ## Done when
 
-The check of step 3 passes, step 5 has no findings and the tests pass. In your
-report, name what escaped and which tapes are stale.
+Steps 3, 5 and 6 pass. Report what escaped and which tapes are stale.
