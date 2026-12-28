@@ -349,9 +349,11 @@ pub(crate) enum Round {
     Page,
 }
 
-/// Where a [`Lane`]'s requests are for: an address kept for documentation,
-/// which no machine has. None gets as far as the network.
-const LANE: &str = "http://192.0.2.1/";
+/// Where a [`Lane`]'s page is, and what that asks for. These addresses are
+/// kept for documentation, and no machine has them. Nothing gets as far as the
+/// network.
+const LANE_PAGE: &str = "http://192.0.2.1/";
+const LANE: &str = "http://198.51.100.1/";
 
 /// How long Firefox may take over a [`Lane`]'s request. After that the page's
 /// word counts, though it may have asked for something not told of yet.
@@ -360,17 +362,22 @@ const LANE_CEILING: Duration = Duration::from_secs(5);
 /// The way that Firefox's requests take, one after the other.
 ///
 /// Firefox tells of a request only once it knows which proxy it goes
-/// through, and looks that up apart from everything else that it does: it
-/// asks the system, or runs the script of a proxy's settings. That can take
-/// longer than any number of its other answers. But it looks up one at a
-/// time, so once it has told of a request that was made after the page's, it
-/// has told of the page's.
+/// through, and whether it is for a tracker. It looks up each on a thread of
+/// its own: it asks the system for the proxy, or runs the script of its
+/// settings, and reads its lists of trackers. That can take longer than any
+/// number of its other answers. But it looks up one request at a time, so
+/// once it has told of a request that was made after the page's, it has told of
+/// the page's.
+///
+/// It only looks for trackers in what a page of the web asks for, and in more
+/// lists when that is from another site. So the request is made by a page with
+/// an address, for another.
 ///
 /// A way around <https://bugzilla.mozilla.org/show_bug.cgi?id=2111362>. Once
 /// Firefox tells of a request as the page makes it, this can go, and
 /// [`Round::Browser`] asks the cookie store in Firefox too.
 ///
-/// The browser's first tab makes that request, so no page sees it. Spul stops
+/// The browser's first tab shows that page, so no other sees the request. Spul stops
 /// it as Firefox tells of it, and leaves it out of the events that anyone
 /// else hears: no recording has it, and no gate answers it.
 pub(crate) struct Lane {
@@ -416,7 +423,8 @@ impl Lane {
         let leaves_out: Arc<Correct> = Arc::new(move |event| {
             let request = &event.params["request"];
             let url = request["url"].as_str().unwrap_or_default();
-            let its = url.starts_with(LANE) && event.params["context"] == *of;
+            let its = [LANE, LANE_PAGE].iter().any(|at| url.starts_with(at))
+                && event.params["context"] == *of;
             if its && event.method == REQUEST {
                 heard.lock().expect("laps lock").told(request);
             }
@@ -428,15 +436,56 @@ impl Lane {
             json!({
                 "phases": ["beforeRequestSent"],
                 "contexts": [tab],
-                "urlPatterns": [{"type": "pattern", "protocol": "http", "hostname": "192.0.2.1"}],
+                "urlPatterns": [
+                    {"type": "pattern", "protocol": "http", "hostname": "192.0.2.1"},
+                    {"type": "pattern", "protocol": "http", "hostname": "198.51.100.1"},
+                ],
             }),
         )
         .await?;
-        Ok(Lane {
+        let lane = Lane {
             tab: tab.to_owned(),
             laps,
             _leaves_out: leaves_out,
-        })
+        };
+        lane.show_page(bidi).await?;
+        Ok(lane)
+    }
+
+    /// Opens the lane's page, which Spul answers for itself.
+    async fn show_page(&self, bidi: &BidiClient) -> ToolResult<()> {
+        let (tell, told) = oneshot::channel();
+        let mut laps = self.laps.lock().expect("laps lock");
+        laps.waiting.insert(LANE_PAGE.to_owned(), tell);
+        drop(laps);
+        let opened = bidi.command(
+            "browsingContext.navigate",
+            json!({"context": self.tab, "url": LANE_PAGE, "wait": "complete"}),
+        );
+        let answered = async {
+            // Dropped only with the lane: the navigation fails first.
+            let _ = told.await;
+            let held = std::mem::take(&mut self.laps.lock().expect("laps lock").held);
+            for request in held {
+                bidi.send_and_forget(
+                    "network.provideResponse",
+                    json!({
+                        "request": request,
+                        "statusCode": 200,
+                        "reasonPhrase": "OK",
+                        "headers": [
+                            {"name": "content-type", "value": {"type": "string", "value": "text/html"}},
+                        ],
+                        "body": {"type": "string", "value": "<!doctype html><title>Spul</title>"},
+                    }),
+                );
+            }
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            opened = opened => opened.map(drop).map_err(Into::into),
+            () = answered => unreachable!("it only answers"),
+        }
     }
 
     /// Has the first tab make a request, and gives what waits until Firefox

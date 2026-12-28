@@ -17,7 +17,8 @@ use std::{
 use serde_json::{json, Value};
 use spul_act::{settle, SettleFrom};
 use spul_browser::{
-    browser::{Browser, LaunchOptions, Tab},
+    bidi::BidiClient,
+    browser::{Browser, BrowserKind, LaunchOptions, Tab},
     BrowserSession,
 };
 use tokio::{
@@ -1145,6 +1146,62 @@ async fn an_import_is_waited_for_while_the_browser_looks_up_its_proxy() {
     // What Spul itself asks for on the way is no part of what happened.
     let others = std::iter::from_fn(|| told.try_recv().ok());
     assert_eq!(others.collect::<Vec<_>>(), []);
+    close(browser).await;
+}
+
+/// Changes a setting of a Firefox that runs, which only a script of its own
+/// can.
+async fn set_firefox(bidi: &BidiClient, name: &str, value: &str) {
+    let tree = json!({"moz:scope": "chrome"});
+    let tree = within(bidi.command("browsingContext.getTree", tree)).await;
+    let set = json!({
+        "functionDeclaration": "(name, value) => Services.prefs.setStringPref(name, value)",
+        "arguments": [{"type": "string", "value": name}, {"type": "string", "value": value}],
+        "target": {"context": tree.unwrap()["contexts"][0]["context"]},
+        "awaitPromise": false,
+    });
+    let set = within(bidi.command("script.callFunction", set)).await;
+    assert_eq!(set.unwrap()["type"], "success");
+}
+
+/// Firefox looks each request up in its lists of trackers, one after the
+/// other. So many lists take it some hundred ms, as a few do on a busy machine.
+#[tokio::test]
+async fn an_import_is_waited_for_while_firefox_looks_for_trackers() {
+    // For whichever Firefox starts from now on: the others make no use of it.
+    std::env::set_var("MOZ_REMOTE_ALLOW_SYSTEM_ACCESS", "1");
+    let Some(browser) = launch().await else {
+        return;
+    };
+    if browser.browser().kind() != BrowserKind::Firefox {
+        return close(browser).await;
+    }
+    let site = Site::serve(
+        "",
+        &[
+            (
+                "/",
+                page!(
+                    "<script>go.onclick = () =>\
+                       import(location.href.replace('127.0.0.1', 'localhost') + 'page.js')\
+                         .catch(() => log.push('failed'));</script>"
+                ),
+            ),
+            ("/page.js", "log.push('page');"),
+        ],
+    )
+    .await;
+    open(&browser, &site).await;
+    let lists: Vec<_> = (0..6000).map(|n| format!("n{n}-track-simple")).collect();
+    let bidi = browser.browser().bidi();
+    set_firefox(
+        bidi,
+        "urlclassifier.trackingAnnotationTable",
+        &lists.join(","),
+    )
+    .await;
+    press(&browser).await;
+    assert_eq!(read(&browser, "log").await, "failed");
     close(browser).await;
 }
 
