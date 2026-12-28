@@ -719,13 +719,19 @@ const REPORTER: &str = r#"import { junit } from "node:test/reporters";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
+import { inspect } from "node:util";
 const DIR = __DIR__;
+// Anything can be thrown, also what is no text and can't be made into it.
+const text = (thrown) => {
+  const said = [thrown, thrown?.message].find((t) => typeof t === "string" && t) ?? inspect(thrown);
+  return said.replace(/\s*\n\s*/g, " ");
+};
 async function* withReasons(source) {
   for await (const event of source) {
     const error = event.type === "test:fail" ? event.data.details?.error : undefined;
     if (error?.failureType === "hookFailed" && error.cause) {
       // Tests that one hook failed can share its error.
-      const why = `: ${error.cause.message || error.cause}`;
+      const why = `: ${text(error.cause)}`;
       if (!error.message.endsWith(why)) error.message += why;
     }
     yield event;
@@ -1223,7 +1229,11 @@ mod tests {
             "packages/a/test/b.test.mjs",
             "import { beforeEach, describe, test } from 'node:test';\n\
              describe('Y', () => {\n\
-               beforeEach(() => { throw 'no database'; });\n\
+               beforeEach(() => { throw 'no database\\n  at all'; });\n\
+               test('inside', () => {});\n\
+             });\n\
+             describe('Z', () => {\n\
+               beforeEach(() => { throw Symbol('odd'); });\n\
                test('inside', () => {});\n\
              });\n",
         );
@@ -1237,7 +1247,11 @@ mod tests {
         }
         assert_eq!(
             why("@x/a::Y > inside"),
-            "failed running beforeEach hook: no database"
+            "failed running beforeEach hook: no database at all"
+        );
+        assert_eq!(
+            why("@x/a::Z > inside"),
+            "failed running beforeEach hook: Symbol(odd)"
         );
     }
 
