@@ -871,8 +871,13 @@ impl Browser {
         )
         .await?;
         watch_for_tabs(&bidi, DEFAULT_USER_CONTEXT).await?;
+        let history = History::of(options.browser);
         let lane = match options.browser {
-            BrowserKind::Firefox => Some(Lane::open(&bidi, &context).await?),
+            BrowserKind::Firefox => {
+                let lane = Lane::open(&bidi, &context).await?;
+                history.app_comes_next(&bidi, &context).await?;
+                Some(lane)
+            }
             BrowserKind::Chrome => None,
         };
         Ok(Some(Self {
@@ -886,7 +891,7 @@ impl Browser {
             imports,
             opened,
             input,
-            history: History::of(options.browser),
+            history,
             lane,
             browser,
             server,
