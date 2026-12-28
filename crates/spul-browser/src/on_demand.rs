@@ -11,7 +11,8 @@
 //! page is to say that it is idle: by a millisecond, or by ten on a busy
 //! machine. So the word of a page that has asked for any code is kept
 //! ([`Imports::hold`]) until the page has answered a call that asks nothing,
-//! then the browser's cookie store, which is where requests go too, and then
+//! then the browser: Chrome's cookie store, which is where requests go too, or
+//! Firefox once it has told of a request made since ([`Lane`]). And then
 //! the page once more if any was told something in the meantime. It has said
 //! more by then, if there was more. These round trips are not among [`counts`](crate::counts), as
 //! how often a page goes quiet on its way varies from run to run.
@@ -20,15 +21,16 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use futures_util::{stream::FuturesUnordered, StreamExt as _};
 use serde_json::{json, Value};
-use spul_protocol::protocol::ProbeCommand;
-use tokio::sync::mpsc;
+use spul_protocol::{protocol::ProbeCommand, tool::ToolResult};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    bidi::{Awaited, BidiClient, BidiEvent},
+    bidi::{Awaited, BidiClient, BidiEvent, Correct},
     browser::{message_type, user_context_of, BrowserKind, PROBE_CHANNEL, REALM_CREATED},
 };
 
@@ -224,8 +226,8 @@ pub(crate) struct Imports {
     /// The page's word that it is idle, until all it asked for before that
     /// has been told: it may yet say otherwise.
     held: Option<BidiEvent>,
-    /// Whether the cookie store has been asked for since.
-    past_store: bool,
+    /// Whether the browser has been asked since.
+    past_browser: bool,
     /// Whether a page has been told something since the last time that the
     /// one Spul drives was asked, or had not replied by then: a frame tells
     /// that one of its work.
@@ -265,7 +267,7 @@ impl Imports {
             _tap: tap,
             telling: FuturesUnordered::new(),
             held: None,
-            past_store: false,
+            past_browser: false,
             told_more: false,
         }
     }
@@ -312,7 +314,7 @@ impl Imports {
     /// or drops it: it has said something else since.
     pub(crate) fn hold(&mut self, idle: Option<BidiEvent>) {
         self.held = idle;
-        self.past_store = false;
+        self.past_browser = false;
         // The page is asked now, but what a frame says once it is told can
         // come to the page after that.
         self.told_more = !self.told();
@@ -320,8 +322,8 @@ impl Imports {
 
     /// What to ask next while it is kept, or `None` once its word counts.
     pub(crate) fn next_round(&mut self) -> Option<Round> {
-        if !std::mem::replace(&mut self.past_store, true) {
-            Some(Round::Store)
+        if !std::mem::replace(&mut self.past_browser, true) {
+            Some(Round::Browser)
         } else if std::mem::take(&mut self.told_more) {
             Some(Round::Page)
         } else {
@@ -341,10 +343,138 @@ impl Imports {
 /// Who is asked next, while the page's word that it is idle is kept.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Round {
-    /// The browser's cookie store.
-    Store,
+    /// The browser itself: its cookie store, or its [`Lane`].
+    Browser,
     /// The page that Spul drives.
     Page,
+}
+
+/// Where a [`Lane`]'s requests are for: an address kept for documentation,
+/// which no machine has. None gets as far as the network.
+const LANE: &str = "http://192.0.2.1/";
+
+/// How long Firefox may take over a [`Lane`]'s request. After that the page's
+/// word counts, though it may have asked for something not told of yet.
+const LANE_CEILING: Duration = Duration::from_secs(5);
+
+/// The way that Firefox's requests take, one after the other.
+///
+/// Firefox tells of a request only once it knows which proxy it goes
+/// through, and looks that up apart from everything else that it does: it
+/// asks the system, or runs the script of a proxy's settings. That can take
+/// longer than any number of its other answers. But it looks up one at a
+/// time, so once it has told of a request that was made after the page's, it
+/// has told of the page's.
+///
+/// A way around <https://bugzilla.mozilla.org/show_bug.cgi?id=2111362>. Once
+/// Firefox tells of a request as the page makes it, this can go, and
+/// [`Round::Browser`] asks the cookie store in Firefox too.
+///
+/// The browser's first tab makes that request, so no page sees it. Spul stops
+/// it as Firefox tells of it, and leaves it out of the events that anyone
+/// else hears: no recording has it, and no gate answers it.
+pub(crate) struct Lane {
+    /// The browser's first tab.
+    tab: String,
+    laps: Arc<Mutex<Laps>>,
+    _leaves_out: Arc<Correct>,
+}
+
+impl std::fmt::Debug for Lane {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Lane { tab, laps, .. } = self;
+        let mut f = f.debug_struct("Lane");
+        f.field("tab", tab).field("laps", laps).finish()
+    }
+}
+
+#[derive(Debug, Default)]
+struct Laps {
+    count: u64,
+    /// Who waits for which, by its URL.
+    waiting: HashMap<String, oneshot::Sender<()>>,
+    /// Those that Firefox has told of and holds, by their ids.
+    held: Vec<String>,
+}
+
+impl Laps {
+    /// Firefox has told of a request.
+    fn told(&mut self, request: &Value) {
+        let text = |key: &str| request[key].as_str().unwrap_or_default().to_owned();
+        self.held.push(text("request"));
+        if let Some(waits) = self.waiting.remove(&text("url")) {
+            let _ = waits.send(());
+        }
+    }
+}
+
+impl Lane {
+    /// The lane that `tab` uses, whose requests have to be told of.
+    pub(crate) async fn open(bidi: &BidiClient, tab: &str) -> ToolResult<Self> {
+        let laps = Arc::new(Mutex::new(Laps::default()));
+        let (heard, of) = (laps.clone(), tab.to_owned());
+        let leaves_out: Arc<Correct> = Arc::new(move |event| {
+            let request = &event.params["request"];
+            let url = request["url"].as_str().unwrap_or_default();
+            let its = url.starts_with(LANE) && event.params["context"] == *of;
+            if its && event.method == REQUEST {
+                heard.lock().expect("laps lock").told(request);
+            }
+            !its
+        });
+        bidi.correct(&leaves_out);
+        bidi.command(
+            "network.addIntercept",
+            json!({
+                "phases": ["beforeRequestSent"],
+                "contexts": [tab],
+                "urlPatterns": [{"type": "pattern", "protocol": "http", "hostname": "192.0.2.1"}],
+            }),
+        )
+        .await?;
+        Ok(Lane {
+            tab: tab.to_owned(),
+            laps,
+            _leaves_out: leaves_out,
+        })
+    }
+
+    /// Has the first tab make a request, and gives what waits until Firefox
+    /// tells of it. If it cannot, or never does, that ends all the same.
+    pub(crate) fn ask(&self, bidi: &BidiClient) -> Awaited {
+        let (tell, told) = oneshot::channel();
+        let (url, held) = {
+            let mut laps = self.laps.lock().expect("laps lock");
+            laps.waiting.retain(|_, waits| !waits.is_closed());
+            laps.count += 1;
+            let url = format!("{LANE}{}", laps.count);
+            laps.waiting.insert(url.clone(), tell);
+            (url, std::mem::take(&mut laps.held))
+        };
+        for request in held {
+            bidi.send_and_forget("network.failRequest", json!({"request": request}));
+        }
+        let made = bidi.send(
+            "script.callFunction",
+            json!({
+                "functionDeclaration": "(url) => void fetch(url, {mode: 'no-cors'}).catch(() => {})",
+                "arguments": [{"type": "string", "value": url}],
+                "target": {"context": self.tab},
+                "awaitPromise": false,
+            }),
+        );
+        let (reply, awaited) = oneshot::channel();
+        tokio::spawn(async move {
+            let heard = async {
+                if matches!(made.await, Ok(Ok(_))) {
+                    let _ = told.await;
+                }
+            };
+            let _ = tokio::time::timeout(LANE_CEILING, heard).await;
+            let _ = reply.send(Ok(Value::Null));
+        });
+        awaited
+    }
 }
 
 /// The pages of a user context.
@@ -569,7 +699,7 @@ mod tests {
             _tap: tap,
             telling: FuturesUnordered::new(),
             held: None,
-            past_store: false,
+            past_browser: false,
             told_more: false,
         };
         let idle = || Some(event("script.message", Value::Null));
@@ -580,14 +710,14 @@ mod tests {
         while !imports.told() {
             imports.progress().await;
         }
-        assert_eq!(imports.next_round(), Some(Round::Store));
+        assert_eq!(imports.next_round(), Some(Round::Browser));
         assert_eq!(imports.next_round(), Some(Round::Page));
         assert_eq!(imports.next_round(), None);
         // A frame that had replied by then had reported.
         imports.telling(tokio::sync::oneshot::channel().1);
         imports.progress().await;
         imports.hold(idle());
-        assert_eq!(imports.next_round(), Some(Round::Store));
+        assert_eq!(imports.next_round(), Some(Round::Browser));
         assert_eq!(imports.next_round(), None);
     }
 
