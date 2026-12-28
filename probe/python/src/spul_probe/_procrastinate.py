@@ -100,6 +100,8 @@ def _instrument_manager(probe, Manager):
     retry_job = Manager.retry_job
     retry_job_by_id = Manager.retry_job_by_id
     retry_job_by_id_async = Manager.retry_job_by_id_async
+    cancel_job_by_id = Manager.cancel_job_by_id
+    cancel_job_by_id_async = Manager.cancel_job_by_id_async
 
     def report(jobs):
         for job in jobs:
@@ -206,6 +208,61 @@ def _instrument_manager(probe, Manager):
             if not _retrying.get():
                 await again_async(self, job_id, retry_at)
 
+    def is_cancelled(before, after, delete_job):
+        """Whether a job was taken off its queue: one that runs, or has run
+        since, was only asked to stop."""
+        if after is None:
+            return delete_job and before.status == "todo"
+        return after.status == "cancelled"
+
+    def cancelled(job):
+        """In the trace it was queued in, whoever cancels it."""
+        t = getattr(job, "_spul_trace", None)
+        token = _http.trace.set(t) if t is not None else None
+        try:
+            _jobs.Job(probe, job.queue, job.task_name, str(job.id)).cancelled()
+        except Exception:  # noqa: BLE001 - reporting a job never breaks the application
+            pass
+        finally:
+            if token is not None:
+                _http.trace.reset(token)
+
+    def find(self, id, connection):
+        """The job as its row has it, on the application's own connection if
+        it cancels it there."""
+        try:
+            with _db.its_own():
+                return next(iter(_on(self, connection).list_jobs(id=id)), None)
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def find_async(self, id, connection):
+        try:
+            with _db.its_own():
+                return next(iter(await _on(self, connection).list_jobs_async(id=id)), None)
+        except Exception:  # noqa: BLE001
+            return None
+
+    @functools.wraps(cancel_job_by_id)
+    def cancel_job_by_id_(self, job_id, abort=False, delete_job=False, *args, **kwargs):
+        on = connection(job_id, *args, **kwargs)
+        job = find(self, job_id, on)  # Before, as it may be deleted.
+        done = cancel_job_by_id(self, job_id, abort, delete_job, *args, **kwargs)
+        if done and job is not None and (not abort or is_cancelled(job, find(self, job_id, on), delete_job)):
+            _db.once_committed(functools.partial(cancelled, job), on, _django(self))
+        return done
+
+    @functools.wraps(cancel_job_by_id_async)
+    async def cancel_job_by_id_async_(self, job_id, abort=False, delete_job=False, *args, **kwargs):
+        on = connection(job_id, *args, **kwargs)
+        job = await find_async(self, job_id, on)
+        done = await cancel_job_by_id_async(self, job_id, abort, delete_job, *args, **kwargs)
+        if done and job is not None and (not abort or is_cancelled(job, await find_async(self, job_id, on), delete_job)):
+            await once_committed_async(self, functools.partial(cancelled, job), on)
+        return done
+
+    Manager.cancel_job_by_id = cancel_job_by_id_
+    Manager.cancel_job_by_id_async = cancel_job_by_id_async_
     Manager.batch_defer_jobs = batch_defer_jobs_
     Manager.batch_defer_jobs_async = batch_defer_jobs_async_
     Manager._defer_jobs_query_kwargs = _defer_jobs_query_kwargs
@@ -223,6 +280,33 @@ def _django(manager):
     if type(connector).__module__.startswith("procrastinate.contrib.django."):
         return getattr(connector, "alias", "default")
     return None
+
+
+def _on(manager, connection):
+    """``manager``, asking on ``connection`` if the application gave one."""
+    if connection is None:
+        return manager
+    manager = copy.copy(manager)
+    manager.connector = _OnConnection(manager.connector, connection)
+    return manager
+
+
+class _OnConnection:
+    """A connector that asks on the application's own connection."""
+
+    def __init__(self, connector, connection):
+        self._connector = connector
+        self._connection = connection
+
+    def get_sync_connector(self):
+        return self
+
+    def execute_query_all(self, query, **arguments):
+        connector = self._connector.get_sync_connector()
+        return connector.execute_query_all_with_connection(self._connection, query, **arguments)
+
+    async def execute_query_all_async(self, query, **arguments):
+        return await self._connector.execute_query_all_async_with_connection(self._connection, query, **arguments)
 
 
 #: The function that finds a job that is due.

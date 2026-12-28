@@ -125,7 +125,8 @@ is not work until then. The worker's own queries are not recorded.
 Jobs of Procrastinate's are reported without a call too: queued once the
 transaction that defers them commits, also on the application's own psycopg
 connection or Django's, and run by `procrastinate worker` in the trace they
-were queued in, which the probe keeps in the job's row beside its arguments.
+were queued in, which the probe keeps in the job's row beside its arguments. One
+that `cancel_job_by_id` takes off its queue is recorded as `cancelled`.
 Procrastinate asks the database which jobs are due, and a database keeps real
 time. Under the virtual clock each of the worker's connections therefore asks
 with a temporary copy of Procrastinate's function that reads the probe's
