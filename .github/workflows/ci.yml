@@ -12,7 +12,7 @@
 #
 # A pull request that changes only files in spec/ needs next to none of this:
 # its schemas and examples get one job, and its prose, which nothing reads,
-# gets none. A push to trunk still runs everything.
+# none but the build. A push to trunk still runs everything.
 name: CI
 
 on:
@@ -37,12 +37,36 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # The release build of spul that the Linux jobs run, so that each of them
+  # does not spend two minutes on it. It waits for nothing, so that a long
+  # queue for machines is waited in once, by this and `changes` side by side.
+  build:
+    name: Build spul
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      # The cache of the other Linux jobs (.github/actions/setup).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spul
+          save-if: false
+      - run: cargo build --release -p spul
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spul-linux
+          path: target/release/spul
+          retention-days: 7
+          if-no-files-found: error
+
   spul:
     name: Spul builds and tests Spul (${{ matrix.part }}, ${{ matrix.browser }})
-    needs: changes
+    needs: [changes, build]
     # Not knowing what a pull request touches is a reason to test it all. A
     # push to trunk skips `changes`, so it tests it all too.
-    if: ${{ !cancelled() && needs.changes.outputs.spec_only != 'true' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.spec_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -77,6 +101,9 @@ jobs:
         with:
           browser: ${{ matrix.browser }}
           save-cache: ${{ matrix.part == 'spul ci' && matrix.browser == 'chrome' }}
+          # The job that saves the cache builds spul itself, so that the cache
+          # has what a release build needs.
+          spul: ${{ !(matrix.part == 'spul ci' && matrix.browser == 'chrome') && 'spul-linux' || '' }}
       # The Bundler adapter's tests: the machine's own Ruby has no Bundler.
       - if: startsWith(matrix.part, 'Rust build')
         uses: ruby/setup-ruby@v1
@@ -155,8 +182,8 @@ jobs:
   # is left out by name.
   spec:
     name: The spec's schemas and examples
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.spec_only == 'true' && needs.changes.outputs.schemas == 'true' }}
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.spec_only == 'true' && needs.changes.outputs.schemas == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -164,6 +191,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           browser: chrome
+          spul: spul-linux
       - uses: ./.github/actions/setup-ruby-probe
       - name: Spul tests what reads the spec
         run: ./target/release/spul ci --filter "$FILTER"
@@ -187,9 +215,9 @@ jobs:
   # `blocks = false`. The nightly run on trunk is speed-nightly.yml.
   speed:
     name: Spul keeps to its speed budgets (${{ matrix.part }})
-    needs: changes
+    needs: [changes, build]
     # Not knowing what a pull request touches is a reason to measure it.
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.speed != 'false' && needs.changes.outputs.spec_only != 'true' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'pull_request' && needs.changes.outputs.speed != 'false' && needs.changes.outputs.spec_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -211,6 +239,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           browser: ${{ matrix.browser }}
+          spul: spul-linux
       # For the Ruby sample: the machine's own Ruby has no Bundler.
       - if: startsWith(matrix.part, 'no app')
         uses: ruby/setup-ruby@v1
@@ -321,15 +350,19 @@ jobs:
   # The same job runs each night on trunk.
   replays:
     name: Skills without a step
-    needs: changes
+    needs: [changes, build]
     if: needs.changes.outputs.skills == 'true'
     uses: ./.github/workflows/skills-replays.yml
+    with:
+      spul: spul-linux
 
   shops:
     name: Shops
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.spec_only != 'true' }}
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.spec_only != 'true' }}
     uses: ./.github/workflows/shops.yml
+    with:
+      spul: spul-linux
 
   windows:
     name: Spul on Windows
