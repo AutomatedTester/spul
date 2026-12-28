@@ -272,8 +272,14 @@ the animations the page drives, `Math.random` and
     that asks for a frame in each frame is not sought out again after that.
     A frame that a timer asks for begins a new chain of frames, within the
     second of the timer's own chain.
-  - `setInterval` is not soon. What its callbacks set is one chain, which
-    began when the interval was set.
+  - An interval's first run is soon as a timer's is, since a library may wait
+    once with `setInterval` and clear it then: RxJS does, and so does each
+    Angular search box that waits until the typing stops. Its later runs are
+    not soon, so a page that polls is not followed. One that is cleared after
+    it has run, and set again with the same period in the same task, goes on
+    as the same interval: React does so for each change that an effect with
+    an interval depends on. What an interval's callbacks set is one chain,
+    which began when the interval was set.
   - The probe gets `soon_ms` in its `ProbeClockConfig` and reports when the
     earliest pending soon timer falls due as `soon_due_ms`, on `idle` and
     on `busy`, and sends the message again when that changes. The marks

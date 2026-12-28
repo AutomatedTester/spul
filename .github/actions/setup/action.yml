@@ -1,8 +1,8 @@
 # What a Linux job needs before it runs Spul: the toolchain, a browser, the
-# npm packages and `spul` itself, built with cargo. It tells Spul and its
-# tests where the browser is through the environment.
+# npm packages and `spul` itself, built with cargo here or by an earlier job.
+# It tells Spul and its tests where the browser is through the environment.
 name: Set up Spul and a browser
-description: Installs the toolchain, a browser and the npm packages, and builds spul
+description: Installs the toolchain, a browser and the npm packages, and builds or fetches spul
 
 inputs:
   browser:
@@ -11,6 +11,9 @@ inputs:
   save-cache:
     description: Whether this job saves the Rust cache, which every job restores
     default: "false"
+  spul:
+    description: The run's artifact that holds spul, a release build of this commit. Without one, it is built here
+    default: ""
 
 runs:
   using: composite
@@ -74,8 +77,19 @@ runs:
         npm ci
         npm ci --prefix crates/spul-browser/tests/wdio
     - name: "Stage 0: build spul with cargo"
+      if: inputs.spul == ''
       shell: bash
       run: cargo build --release -p spul
+    - name: "Stage 0: take the spul that an earlier job built"
+      if: inputs.spul != ''
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.spul }}
+        path: target/release
+    # An artifact does not keep that a file is a program.
+    - if: inputs.spul != ''
+      shell: bash
+      run: chmod +x target/release/spul
     # The program alone: Spul starts a server for each session. The package
     # starts one of its own, which nothing uses.
     - name: Install Redis

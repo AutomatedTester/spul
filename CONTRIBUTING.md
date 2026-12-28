@@ -147,9 +147,10 @@ CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
 skills' scenarios, the checkout's tests, and everything else.
 `.github/workflows/ci.yml` lists the parts. A job should take no more than ten
-minutes, so split one that gets close. The plays of a skill with a step cut
-out have a job that runs for a pull request that touches the skills or their
-scenarios, and each night.
+minutes, so split one that gets close. On Linux one job builds `spul` for the
+others, except those that measure its speed and the one that saves the Rust
+cache. The plays of a skill with a step cut out have a job that runs for a
+pull request that touches the skills or their scenarios, and each night.
 `.github/workflows/mac-nightly.yml` runs `spul test --filter spul-act` in real
 Chrome on a Mac, because typing selects a field's text with Command+A there. Mac
 runners are scarce, so it runs only each night on `trunk`: after a change to
@@ -169,6 +170,10 @@ What a shop needs from the machine, such as Ruby or pnpm, it reads from the
 shop's files (`.github/actions/setup-shop`). A Postgres is running for the
 shop's own tests, with `PGHOST`, `PGUSER` and `PGPASSWORD` saying how to reach
 it.
+The table in [docs/frameworks.md](docs/frameworks.md) has to say what these jobs
+tested, and the last job of a run fails when it does not. It prints the table
+to put there after a framework moves to a new minor version. A new shop needs
+an entry in `examples/shop/scripts/frameworks.ts` first.
 
 ### Speed budgets
 
