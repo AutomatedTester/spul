@@ -78,7 +78,7 @@ jobs:
           browser: ${{ matrix.browser }}
           save-cache: ${{ matrix.part == 'spul ci' && matrix.browser == 'chrome' }}
       # The Bundler adapter's tests: the machine's own Ruby has no Bundler.
-      - if: startsWith(matrix.part, 'Rust build') || matrix.part == 'Rust rest'
+      - if: startsWith(matrix.part, 'Rust build')
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
@@ -86,7 +86,7 @@ jobs:
         uses: ./.github/actions/setup-ruby-probe
       # The tests that build and mount an Angular component, in spul-build and
       # spul-engine. It is a project of its own, too big for every job.
-      - if: startsWith(matrix.part, 'Rust') && matrix.part != 'Rust act and browser' && hashFiles('crates/spul-build/tests/samples/angular/package-lock.json') != ''
+      - if: (startsWith(matrix.part, 'Rust engine') || startsWith(matrix.part, 'Rust build')) && hashFiles('crates/spul-build/tests/samples/angular/package-lock.json') != ''
         run: npm ci --prefix crates/spul-build/tests/samples/angular
       # The skills and the block in AGENTS.md that agents working here read
       # are what this spul writes. Its --check keeps, and passes, a file
