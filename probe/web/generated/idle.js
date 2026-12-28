@@ -1183,7 +1183,7 @@ var __spulIdle = (() => {
       };
     }
     const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
-    const clearTimeout = win.clearTimeout.bind(win);
+    const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
     const frame = nextFrame(win, raf, setTimeout);
     const later = (cb) => isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
     if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
@@ -1530,7 +1530,7 @@ var __spulIdle = (() => {
   }
   var BODY_READERS = ["json", "text", "arrayBuffer", "blob", "formData", "bytes"];
   var STREAM_SILENCE_MS = 2e3;
-  var STREAM_MS = 8e3;
+  var STREAM_MS = 5e3;
   function replace(of, name, by) {
     const native = of[name];
     if (typeof native !== "function") return;
@@ -1558,22 +1558,15 @@ var __spulIdle = (() => {
         }
       });
     }
-    replace(response, "clone", (clone) => () => {
-      const copy = clone();
-      trackBody(copy, answer);
-      return copy;
-    });
     const r = response;
     const events = /^text\/event-stream\b/i.test(r.headers?.get("content-type") ?? "");
     if (!("body" in r) || events && what.startsWith("GET ")) return;
     let stream;
     Object.defineProperty(r, "body", {
       get: () => {
-        if (stream === void 0) {
-          stream = Reflect.get(Object.getPrototypeOf(r), "body", r);
-          trackStream(stream, answer);
-        }
-        return stream;
+        const now = Reflect.get(Object.getPrototypeOf(r), "body", r);
+        if (now !== stream) trackStream(now, answer);
+        return stream = now;
       },
       configurable: true
     });
@@ -1583,48 +1576,57 @@ var __spulIdle = (() => {
     const { what, signal, tracker, clock, setTimeout, clearTimeout } = answer;
     const waits = /* @__PURE__ */ new Set();
     let endless = false;
+    let cancelled2 = false;
+    let silence;
     let longest;
     const isEndless = () => {
       endless = true;
       for (const end of waits) end();
     };
     const isOver = () => {
-      if (longest !== void 0) clearTimeout(longest);
+      clearTimeout(silence);
+      clearTimeout(longest);
       longest = void 0;
     };
-    const waited = (ask, ms) => {
-      const asked = ask();
+    const listen = () => {
+      clearTimeout(silence);
+      if (waits.size > 0 && !endless) silence = setTimeout(isEndless, STREAM_SILENCE_MS);
+    };
+    const waited = (asked, whole = false) => {
       if (endless) return asked;
       longest ??= setTimeout(isEndless, STREAM_MS);
       const joinChain = clock.carry();
-      const silent = setTimeout(isEndless, ms);
       const work = tracker.begin(`read ${what}`);
       const end = () => {
-        if (!waits.delete(end)) return;
-        clearTimeout(silent);
-        work();
+        if (waits.delete(end)) work();
       };
       waits.add(end);
-      const has = () => {
-        if (!signal?.aborted) joinChain();
+      if (!whole && waits.size === 1) listen();
+      const has = (more) => {
+        if (!signal?.aborted && !cancelled2) joinChain();
         end();
+        if (more) listen();
+        else isOver();
       };
-      asked.then(
+      return asked.then(
         (part) => {
-          has();
-          if (part?.done !== false) isOver();
+          has(!whole && part.done === false);
+          return part;
         },
-        () => {
-          has();
-          isOver();
+        (e) => {
+          has(false);
+          throw e;
         }
       );
-      return asked;
     };
-    const each = (read) => (...args) => waited(() => read(...args), STREAM_SILENCE_MS);
+    const each = (read) => (...args) => waited(read(...args));
     replace(stream, "getReader", (native) => (...args) => {
       const reader = native(...args);
       replace(reader, "read", each);
+      replace(reader, "cancel", (cancel) => (...why) => {
+        cancelled2 = true;
+        return cancel(...why);
+      });
       return reader;
     });
     for (const name of ["values", Symbol.asyncIterator]) {
@@ -1647,7 +1649,7 @@ var __spulIdle = (() => {
     replace(
       stream,
       "pipeTo",
-      (native) => (...args) => waited(() => native(...args), STREAM_MS)
+      (native) => (...args) => waited(native(...args), true)
     );
   }
   function describeRequest(input, init) {

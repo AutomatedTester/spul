@@ -35,9 +35,10 @@
 // A body read as a stream is pending while the page waits for the next part
 // of it, but one can go on for ever: a page is not held by a stream once it
 // has been silent for STREAM_SILENCE_MS or has gone on for STREAM_MS, nor by
-// the events it listens for (`text/event-stream`, asked for with GET). What
-// takes in a stream without a call the page makes, such as `new Response` of
-// one, is not seen.
+// the events it listens for (`text/event-stream`, asked for with GET). Of a
+// stream piped through another, only what comes out is seen. Two gaps remain:
+// what takes in a stream without a call the page makes, such as `new Response`
+// of one, and what a clone of a response has read.
 //
 // Code the page loads on demand is pending until it has run or failed
 // (`trackCode`). The daemon says when it is asked for and when it has come
@@ -1500,7 +1501,7 @@ export function installIdle(
   }
 
   const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
-  const clearTimeout = win.clearTimeout.bind(win);
+  const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
   // Looks again after the next frame, untracked. Chrome runs no animation
   // frames in a hidden page, nor in a hidden cross-origin frame, so a frame
   // and a hidden page use a short timer instead.
@@ -2011,7 +2012,7 @@ export const STREAM_SILENCE_MS = 2000;
  * How long a stream can go on before the page stops waiting for it. Settling
  * itself gives up after ten seconds, unless told otherwise.
  */
-export const STREAM_MS = 8000;
+export const STREAM_MS = 5000;
 
 /** An answer whose body is followed. */
 interface Answer {
@@ -2022,7 +2023,7 @@ interface Answer {
   clock: ClockLink;
   // Neither is tracked work.
   setTimeout: (cb: () => void, ms: number) => number;
-  clearTimeout: (id: number) => void;
+  clearTimeout: (id: number | undefined) => void;
 }
 
 type Method = (...args: unknown[]) => unknown;
@@ -2057,23 +2058,17 @@ function trackBody(response: unknown, answer: Answer): void {
       }
     });
   }
-  replace(response, "clone", (clone) => () => {
-    const copy = clone();
-    trackBody(copy, answer);
-    return copy;
-  });
   const r = response as { headers?: Headers; body?: unknown };
   const events = /^text\/event-stream\b/i.test(r.headers?.get("content-type") ?? "");
   if (!("body" in r) || (events && what.startsWith("GET "))) return;
-  // Asked for only when the page does, as that is what makes it a stream.
+  // Asked for only when the page does, as that is what makes it a stream, and
+  // each time, as a response that has been cloned has another.
   let stream: unknown;
   Object.defineProperty(r, "body", {
     get: () => {
-      if (stream === undefined) {
-        stream = Reflect.get(Object.getPrototypeOf(r), "body", r);
-        trackStream(stream, answer);
-      }
-      return stream;
+      const now = Reflect.get(Object.getPrototypeOf(r), "body", r) as unknown;
+      if (now !== stream) trackStream(now, answer);
+      return (stream = now);
     },
     configurable: true,
   });
@@ -2086,53 +2081,64 @@ function trackBody(response: unknown, answer: Answer): void {
 function trackStream(stream: unknown, answer: Answer): void {
   if (typeof stream !== "object" || stream === null) return;
   const { what, signal, tracker, clock, setTimeout, clearTimeout } = answer;
-  /** Ends the wait for each part, or for the whole of it. */
+  /** Ends what the page waits for: a part each, or the whole of it. */
   const waits = new Set<() => void>();
   let endless = false;
+  let cancelled = false;
+  let silence: number | undefined;
   let longest: number | undefined;
   const isEndless = () => {
     endless = true;
     for (const end of waits) end();
   };
   const isOver = () => {
-    if (longest !== undefined) clearTimeout(longest);
+    clearTimeout(silence);
+    clearTimeout(longest);
     longest = undefined;
   };
-  /** Waits for a promise that `ask` makes, for at most `ms`. */
-  const waited = (ask: () => Promise<unknown>, ms: number): Promise<unknown> => {
-    const asked = ask();
+  const listen = () => {
+    clearTimeout(silence);
+    if (waits.size > 0 && !endless) silence = setTimeout(isEndless, STREAM_SILENCE_MS);
+  };
+  /** Waits for what `asked` brings: the next part, unless it is `whole`. */
+  const waited = (asked: Promise<unknown>, whole = false): Promise<unknown> => {
     if (endless) return asked;
     longest ??= setTimeout(isEndless, STREAM_MS);
     const joinChain = clock.carry();
-    const silent = setTimeout(isEndless, ms);
     const work = tracker.begin(`read ${what}`);
     const end = () => {
-      if (!waits.delete(end)) return;
-      clearTimeout(silent);
-      work();
+      if (waits.delete(end)) work();
     };
     waits.add(end);
-    const has = () => {
-      if (!signal?.aborted) joinChain();
+    if (!whole && waits.size === 1) listen();
+    const has = (more: boolean) => {
+      // What the page cancels is no task of its own.
+      if (!signal?.aborted && !cancelled) joinChain();
       end();
+      if (more) listen();
+      else isOver();
     };
-    asked.then(
+    // The page is given what follows, so that a failure it does not handle
+    // is still reported.
+    return asked.then(
       (part) => {
-        has();
-        if ((part as { done?: boolean } | undefined)?.done !== false) isOver();
+        has(!whole && (part as { done?: boolean }).done === false);
+        return part;
       },
-      () => {
-        has();
-        isOver();
+      (e: unknown) => {
+        has(false);
+        throw e;
       },
     );
-    return asked;
   };
-  const each = (read: Method): Method => (...args) =>
-    waited(() => read(...args) as Promise<unknown>, STREAM_SILENCE_MS);
+  const each = (read: Method): Method => (...args) => waited(read(...args) as Promise<unknown>);
   replace(stream, "getReader", (native) => (...args) => {
     const reader = native(...args) as object;
     replace(reader, "read", each);
+    replace(reader, "cancel", (cancel) => (...why) => {
+      cancelled = true;
+      return cancel(...why);
+    });
     return reader;
   });
   for (const name of ["values", Symbol.asyncIterator]) {
@@ -2155,7 +2161,7 @@ function trackStream(stream: unknown, answer: Answer): void {
   });
   // The parts are not seen, only the end.
   replace(stream, "pipeTo", (native) => (...args) =>
-    waited(() => native(...args) as Promise<unknown>, STREAM_MS),
+    waited(native(...args) as Promise<unknown>, true),
   );
 }
 

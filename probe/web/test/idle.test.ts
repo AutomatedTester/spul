@@ -157,6 +157,9 @@ function fakeWindow() {
         if (delays.get(id) === ms && timers.delete(id)) cb();
       }
     },
+    /** How many timers set for so long still wait. */
+    timersOf: (ms: number) => [...timers.keys()].filter((id) => delays.get(id) === ms).length,
+    lastTimer: () => Math.max(...timers.keys()),
     runFrames: () => {
       const due = [...frames.values()];
       frames.clear();
@@ -688,6 +691,33 @@ test("each part starts a stream's silence anew", async () => {
   p.runTimersOf(STREAM_SILENCE_MS);
   void reader.read();
   assert.deepEqual(await p.last(), READING);
+});
+
+test("any part starts the silence anew for all that the page waits for", async () => {
+  const p = await streaming();
+  const reader = p.response.body!.getReader();
+  const silent = p.timersOf(STREAM_SILENCE_MS);
+  const [first] = [reader.read(), reader.read()];
+  assert.equal(p.timersOf(STREAM_SILENCE_MS), silent + 1);
+  const before = p.lastTimer();
+  p.send("one");
+  await first;
+  assert.equal(p.timersOf(STREAM_SILENCE_MS), silent + 1);
+  assert.notEqual(p.lastTimer(), before);
+  assert.deepEqual(await p.last(), READING);
+});
+
+test("a response has the stream that is its own, also once it has been cloned", async () => {
+  const p = await streaming();
+  const { response } = p;
+  assert.equal(response.body, response.body);
+  const copy = response.clone();
+  const reader = response.body!.getReader();
+  const reading = reader.read();
+  assert.equal((await p.last())?.type, "busy");
+  p.send("one");
+  assert.equal(((await reading) as { value: unknown }).value, "one");
+  assert.equal(copy.bodyUsed, false);
 });
 
 test("events that a page listens for do not hold it, and those that answer a POST do", async () => {

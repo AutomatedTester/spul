@@ -598,8 +598,7 @@ test("a worker's timers escape the clock and are reported once", () => {
 });
 
 /** The idle probe and the clock probe in one fake page, in either order. */
-function page(clockFirst: boolean, frame = false) {
-  const w = fakeWindow();
+function page(clockFirst: boolean, frame = false, w = fakeWindow()) {
   // A frame's window is not its top's.
   if (frame) (w.win as unknown as { top: object }).top = {};
   const sent: IdleMessage[] = [];
@@ -643,6 +642,19 @@ for (const clockFirst of [true, false]) {
     assert.deepEqual(p.sent[0], { type: "busy", reasons: ["timer"] });
     await ticks();
     assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
+  });
+
+  test(`a page that reads a stream keeps its own timers (${order})`, async () => {
+    const w = fakeWindow();
+    const stream = new ReadableStream({ start: (parts) => parts.close() });
+    (w.win as unknown as { fetch: unknown }).fetch = async () => new Response(stream);
+    const p = page(clockFirst, false, w);
+    let ran = 0;
+    for (let i = 0; i < 10; i++) p.win.setTimeout(() => ran++, 300);
+    const { fetch } = p.win as unknown as { fetch: (url: string) => Promise<Response> };
+    await (await fetch("/late")).body!.getReader().read();
+    await p.clock.advance(START + 300);
+    assert.equal(ran, 10);
   });
 
   test(`an advance marks busy with clock, then the page goes idle (${order})`, async () => {

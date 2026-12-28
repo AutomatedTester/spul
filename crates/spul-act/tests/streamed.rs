@@ -141,7 +141,9 @@ async fn an_answer_read_as_a_stream_is_waited_for_until_its_end() {
         "read((await fetch('/late')).body)",
         "read((await fetch('/late')).body.pipeThrough(new TextDecoderStream()))",
         "read((await fetch('/late')).body.tee()[1])",
-        "read((await fetch('/late')).clone().body)",
+        "const answer = await fetch('/late');\
+         if (answer.body) answer.clone().text();\
+         read(answer.body)",
         "for await (const part of (await fetch('/late')).body) {\
            log += new TextDecoder().decode(part);\
          }\
