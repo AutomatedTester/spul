@@ -267,6 +267,29 @@ test("an interval is soon until it has run once, unless it is long", async () =>
   assert.equal(clock.soonDue(), undefined);
 });
 
+test("an interval that a page sets again for each run is soon only the first time", async () => {
+  const { win, clock } = installed(SOON);
+  // React does this for an effect whose value the interval changes. It runs
+  // the effect in a task after the interval's, which ends the chain.
+  let id = win.setInterval(() => {}, 30);
+  await clock.advance(clock.soonDue()!);
+  for (let runs = 0; runs < 3; runs++) {
+    await ticks();
+    win.clearInterval(id);
+    id = win.setInterval(() => {}, 30);
+    assert.equal(clock.soonDue(), undefined);
+    await clock.advance(START + 30 * (runs + 2));
+  }
+  // One that is set some time after that is new, and so is one that never ran.
+  win.clearInterval(id);
+  await ticks();
+  id = win.setInterval(() => {}, 30);
+  assert.equal(clock.soonDue(), START + 150);
+  win.clearInterval(id);
+  win.setInterval(() => {}, 30);
+  assert.equal(clock.soonDue(), START + 150);
+});
+
 test("without soon_ms, or with 0, no timer is soon", () => {
   for (const soon_ms of [undefined, 0]) {
     const { win, clock } = installed(soon_ms === undefined ? undefined : { ...SOON, soon_ms });
