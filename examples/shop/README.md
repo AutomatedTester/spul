@@ -176,6 +176,9 @@ it there: that is where the two runs first differ.
 runs as a service in front of the shop, so a stack whose server draws the
 pages can test the first tap on one that is not live yet.
 
+`stacks/next/pages-router` is an app of its own: the shop's help pages on
+Next.js's older router, which many teams still have beside the newer one.
+
 `components/order-summary.ts` tests one component of a shop alone: what an
 order comes to, mounted in a real browser. The shop's own bundler builds it, or
 Vite for Next.js, as for that shop's own component tests.
