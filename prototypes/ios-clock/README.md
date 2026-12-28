@@ -14,6 +14,10 @@ its own. Time in the app stands still and moves only when the Mac says so.
 - Display links run 60 times in each virtual second, except the one that fetches
   touches. Each window's layer is all
   but stopped at our time, so Core Animation draws what belongs to it.
+- The timers that bring QuartzCore the screen's own frames stay real. On iOS,
+  UIKit draws and lays out in an update cycle that they start, so a screen can
+  appear while the clock stands still. Mac Catalyst has no such cycle, so a
+  pass there does not show that this works.
 - A blocking wait, such as `sleep`, holds a real thread. It is counted by name
   as escaped.
 

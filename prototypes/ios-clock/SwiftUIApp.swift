@@ -12,6 +12,7 @@ struct Bar: Shape {
     var animatableData: Double { get { width } set { width = newValue } }
     func path(in rect: CGRect) -> Path {
         Seen.width = width
+        if width > 0.02 { trace("a frame of an animation") }
         return Path(CGRect(x: 0, y: 0, width: width * 200, height: 20))
     }
 }
@@ -28,7 +29,7 @@ struct Screen: View {
             Text("Fades").opacity(faded ? 0 : 1)
             if there { Text("Goes").transition(.slide).onDisappear { note("transition, onDisappear") } }
             if let began {
-                TimelineView(.explicit([began, began.addingTimeInterval(due)])) { at in
+                TimelineView(.periodic(from: began, by: due)) { at in
                     Text("\(at.date.timeIntervalSince(began))").onChange(of: at.date) { _, _ in note("TimelineView") }
                 }
             }
@@ -43,7 +44,10 @@ struct Screen: View {
             began = Date()
             withAnimation(.linear(duration: due)) { wide = 1 } completion: { note("withAnimation, completion") }
             DispatchQueue.main.asyncAfter(deadline: .now() + due / 2) { note("withAnimation, half way", ["at": Seen.width]) }
-            withAnimation(.easeInOut(duration: due)) { faded = true } completion: { note("opacity, completion") }
+            withAnimation(.easeInOut(duration: due)) { faded = true } completion: {
+                note("opacity, completion")
+                trace("opacity, completion")
+            }
             withAnimation(.linear(duration: due)) { there = false }
             note("armed")
         }

@@ -21,6 +21,13 @@ func note(_ name: String, _ more: [String: Any] = [:]) {
     fflush(notes)
 }
 
+// Who called, on the error output, once for each name.
+private var traced: Set<String> = []
+func trace(_ name: String) {
+    guard Thread.isMainThread, traced.insert(name).inserted else { return }
+    fputs("TRACE \(name)\n" + Thread.callStackSymbols.prefix(30).joined(separator: "\n") + "\n", stderr)
+}
+
 final class Cases: NSObject {
     static let shared = Cases()
     var kept: [Any] = []

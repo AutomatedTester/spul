@@ -58,9 +58,10 @@ def build():
 
 def launch(device, bundle, notes, due, **more):
     notes.write_text("")
+    trace = notes.with_suffix(".clock.err" if more else ".real.err")
     env = os.environ | {f"SIMCTL_CHILD_{k}": str(v)
                         for k, v in {"CASE_DUE": due, "CASE_FILE": notes, **more}.items()}
-    simctl("launch", "--terminate-running-process", device, bundle, env=env)
+    simctl("launch", "--terminate-running-process", f"--stderr={trace}", device, bundle, env=env)
 
 
 def read(notes):
@@ -99,7 +100,8 @@ def try_app(device, name, bundle):
         stream.flush()
         return json.loads(stream.readline())
 
-    armed = until(notes, {"armed"}, 90)
+    armed = until(notes, {"armed"}, 30)
+    row["armed_while_stopped"] = "armed" in armed
     time.sleep(STILL)
     row["while_stopped"] = sorted(set(read(notes)) - {"armed"})
     row["at_rest"] = ask("?")
@@ -122,7 +124,10 @@ def try_app(device, name, bundle):
         right = bool(at) and all(abs(at[clock] - when) < 0.1 for clock in ("date", "up", "steady"))
         if case in HALF:
             right = right and abs(at["at"] - 0.5) < 0.01
-        cases[case] = {"followed": right, "worked_on_real_time": case in real,
+        # A machine under load is late, but nothing that works is early.
+        control = real.get(case, {}).get("date", -1)
+        cases[case] = {"followed": right, "worked_on_real_time": control > 3 * when / due - 0.2,
+                       "real_date": round(control, 2),
                        **({k: v for k, v in at.items() if k != "case"} if at else {})}
     row["early"] = sorted(before - HALF - {"armed"})
     asked = {k: v for k, v in cases.items() if not k.startswith("extra")}
@@ -175,6 +180,9 @@ def main():
     print("\n".join(lines))
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         Path(summary).write_text("\n".join(lines) + "\n")
+    for trace in sorted(OUT.glob("*.err")):
+        lines = [l for l in trace.read_text(errors="replace").splitlines() if l.strip()]
+        print("=====", trace.name, *lines[:200], sep="\n")
     if not passed:
         crashes()
     sys.exit(0 if passed else 1)

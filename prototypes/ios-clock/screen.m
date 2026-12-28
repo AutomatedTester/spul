@@ -74,13 +74,25 @@ static void screen_starts(void) {
   id (^caught)(IMP) = ^id(IMP old) {
     return ^(id c, id target, SEL s) {
       id (*call)(id, SEL, id, SEL) = (id(*)(id, SEL, id, SEL))old;
-      if (!ours(target)) return call(c, make, target, s);
+      if ([target isKindOfClass:SpulLink.class] || !ours(target)) return call(c, make, target, s);
       SpulLink *l = [SpulLink new];
       l.target = target;
       l.selector = s;
       return make_link(call(c, make, l, @selector(real:)), l);
     }; };
   swap(object_getClass(CADisplayLink.class), make, caught);
+  // SwiftUI on iOS asks for a display by name. The two above may end up here
+  // too, with a target that is already ours.
+  SEL on_display = NSSelectorFromString(@"displayLinkWithDisplay:target:selector:");
+  swap(object_getClass(CADisplayLink.class), on_display, ^id(IMP old) {
+    return ^(id c, id display, id target, SEL s) {
+      id (*call)(id, SEL, id, id, SEL) = (id(*)(id, SEL, id, id, SEL))old;
+      if ([target isKindOfClass:SpulLink.class] || !ours(target)) return call(c, on_display, display, target, s);
+      SpulLink *l = [SpulLink new];
+      l.target = target;
+      l.selector = s;
+      return make_link(call(c, on_display, display, l, @selector(real:)), l);
+    }; });
   swap(UIScreen.class, make, caught);
 #define OURS(link) ((SpulLink *)objc_getAssociatedObject(link, LINK))
   swap(CADisplayLink.class, @selector(addToRunLoop:forMode:), ^id(IMP old) { return ^(id c, id loop, id mode) {

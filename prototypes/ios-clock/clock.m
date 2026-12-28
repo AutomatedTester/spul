@@ -53,6 +53,7 @@ static const char *REAL_WALL[] = {"libdispatch.dylib", "libsystem_", "libxpc.dyl
 typedef struct { uintptr_t from, to; } Range;
 static Range real_mono[128], real_wall[64];
 static int n_mono, n_wall;
+static Range quartz;  // QuartzCore, whose timers bring the screen's own frames
 
 static void add_image(const struct mach_header *h, intptr_t slide) {
   Dl_info info;
@@ -62,6 +63,7 @@ static void add_image(const struct mach_header *h, intptr_t slide) {
   unsigned long size = 0;
   uint8_t *text = getsegmentdata((const struct mach_header_64 *)h, "__TEXT", &size);
   Range r = {(uintptr_t)text, (uintptr_t)text + size};
+  if (!strcmp(name, "QuartzCore")) quartz = r;
   for (size_t i = 0; i < sizeof REAL_MONO / sizeof *REAL_MONO; i++)
     if (!strncmp(name, REAL_MONO[i], strlen(REAL_MONO[i])) && n_mono < 128) { real_mono[n_mono++] = r; break; }
   for (size_t i = 0; i < sizeof REAL_WALL / sizeof *REAL_WALL; i++)
@@ -72,6 +74,7 @@ static bool in(void *pc, Range *r, int n) {
   for (int i = 0; i < n; i++) if (p >= r[i].from && p < r[i].to) return true;
   return false;
 }
+static bool draws(void *pc) { return in(pc, &quartz, 1); }
 static NSString *image(void *pc) {
   Dl_info info;
   if (!dladdr(pc, &info) || !info.dli_fname) return @"?";
@@ -123,9 +126,11 @@ static uint64_t my_clock_ns(clockid_t id) {
   uint64_t ns;
   return on && v_clock(id, WALL, MONO, &ns) ? ns : clock_gettime_nsec_np(id);
 }
-static CFAbsoluteTime my_cf_now(void) {
+static CFAbsoluteTime v_cf_now(void) {
   return on ? v_wall() / 1e9 - kCFAbsoluteTimeIntervalSince1970 : CFAbsoluteTimeGetCurrent();
 }
+static bool draws(void *pc);
+static CFAbsoluteTime my_cf_now(void) { return draws(PC) ? CFAbsoluteTimeGetCurrent() : v_cf_now(); }
 INTERPOSE(my_abs, mach_absolute_time)
 INTERPOSE(my_cont, mach_continuous_time)
 INTERPOSE(my_approx, mach_approximate_time)
@@ -262,7 +267,7 @@ static void hold_timer(CFRunLoopRef loop, CFRunLoopTimerRef t, void *pc) {
   hold(due, every > 0 ? (uint64_t)every : 0, timer, ^{
     CFRunLoopTimerRef t = (__bridge CFRunLoopTimerRef)timer;
     if (!CFRunLoopTimerIsValid(t)) return;
-    CFRunLoopTimerSetNextFireDate(t, my_cf_now());
+    CFRunLoopTimerSetNextFireDate(t, v_cf_now());
     CFRunLoopWakeUp((__bridge CFRunLoopRef)l);
     os_unfair_lock_lock(&lock);
     due_now = timer;
@@ -288,11 +293,14 @@ static bool timer_fired(void) {
 }
 static void my_add_timer(CFRunLoopRef loop, CFRunLoopTimerRef t, CFRunLoopMode mode) {
   CFRunLoopAddTimer(loop, t, mode);
-  if (on) hold_timer(loop, t, PC);
+  if (on && !draws(PC)) hold_timer(loop, t, PC);
+  static _Atomic int shown;
+  if (on && draws(PC) && shown++ < 2)
+    fprintf(stderr, "TRACE a timer of QuartzCore\n%s\n", [[NSThread callStackSymbols] componentsJoinedByString:@"\n"].UTF8String);
 }
 static void my_set_fire(CFRunLoopTimerRef t, CFAbsoluteTime at) {
   CFRunLoopTimerSetNextFireDate(t, at);
-  if (on) hold_timer(CFRunLoopGetMain(), t, PC);
+  if (on && !draws(PC)) hold_timer(CFRunLoopGetMain(), t, PC);
 }
 static void my_invalidate(CFRunLoopTimerRef t) { drop((__bridge id)t); CFRunLoopTimerInvalidate(t); }
 INTERPOSE(my_add_timer, CFRunLoopAddTimer)
@@ -323,8 +331,8 @@ static void catch_objc(void) {
       id made = ((id(*)(id, SEL, NSTimeInterval, id, BOOL))old)(c, @selector(scheduledTimerWithTimeInterval:invocation:repeats:), i, v, r);
       hold_timer(CFRunLoopGetCurrent(), (__bridge CFRunLoopTimerRef)made, PC);
       return made; }; });
-  swap(date, @selector(timeIntervalSinceReferenceDate), ^id(IMP old) { return ^NSTimeInterval(id c) { return my_cf_now(); }; });
-  swap(date, @selector(date), ^id(IMP old) { return ^(id c) { return [c dateWithTimeIntervalSinceReferenceDate:my_cf_now()]; }; });
+  swap(date, @selector(timeIntervalSinceReferenceDate), ^id(IMP old) { return ^NSTimeInterval(id c) { return v_cf_now(); }; });
+  swap(date, @selector(date), ^id(IMP old) { return ^(id c) { return [c dateWithTimeIntervalSinceReferenceDate:v_cf_now()]; }; });
 }
 
 // ---- moving it
@@ -425,6 +433,8 @@ __attribute__((constructor)) static void start(void) {
     wall0 = clock_gettime_nsec_np(CLOCK_REALTIME) / 1000 * 1000;
     catch_objc();
     screen_starts();
+    int (*cycle)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "_UIUpdateCycleEnabled");
+    fprintf(stderr, "UIKit's update cycle: %d\n", cycle ? cycle() : -1);
     on = true;
     pthread_t t;
     pthread_create(&t, NULL, listen_to_mac, NULL);
