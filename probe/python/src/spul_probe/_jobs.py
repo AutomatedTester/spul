@@ -1,9 +1,9 @@
 """Jobs on a queue, as the application reports them: the probe cannot tell
 a job queue from any other table or list. A job is work from when it is
 queued until it starts, here or in another process of the service (the
-daemon sees that it did), and while it runs; each step is recorded in the
-trace the job was queued in, which the job also runs in, so the calls it
-makes carry that trace on."""
+daemon sees that it did), or is cancelled, and while it runs; each step is
+recorded in the trace the job was queued in, which the job also runs in, so
+the calls it makes carry that trace on."""
 
 import threading
 import time
@@ -53,8 +53,9 @@ def _why(error):
 
 
 class Job:
-    """One job: ``queued()`` once it is queued, and ``with job.run():`` (or
-    ``async with``) around running it."""
+    """One job: ``queued()`` once it is queued, ``with job.run():`` (or
+    ``async with``) around running it, and ``cancelled()`` once it is taken
+    off its queue instead."""
 
     def __init__(self, probe, queue, job, id):
         self._probe = probe
@@ -90,6 +91,15 @@ class Job:
             if before:
                 before[0]()
         self._probe.record(self._body("queued", **({"due_ms": due} if later else {})), t)
+
+    def cancelled(self):
+        """It was taken off its queue before it started, here or in the
+        process that queued it: no run follows."""
+        with _lock:
+            waiting = _queued.pop((self.queue, self.id), None)
+        self._probe.record(self._body("cancelled"), waiting[1] if waiting else _http.trace.get())
+        if waiting:
+            waiting[0]()
 
     def run(self):
         return _Running(self)
@@ -151,6 +161,9 @@ class IdleJob:
     """The job API with no daemon: it only runs the job."""
 
     def queued(self, due=None):
+        pass
+
+    def cancelled(self):
         pass
 
     def run(self):
