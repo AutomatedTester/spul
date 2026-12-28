@@ -166,6 +166,43 @@ async fn probe_call_reaches_the_probe_hook_and_returns_its_reply() {
 }
 
 #[tokio::test]
+async fn probe_call_returns_a_reply_where_the_page_has_promises_of_its_own() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    within(
+        browser.add_preload_script("() => { globalThis.__spulProbe = { call: async (c) => c } }"),
+    )
+    .await
+    .unwrap();
+    // As zone.js does, which an Angular app of before version 21 goes by:
+    // the browser takes neither for a promise it can wait for.
+    let page = "<script>\
+        const native = Promise;\
+        const then = native.prototype.then;\
+        globalThis.Promise = class Mine {\
+          constructor(run) { this.inner = new native(run); }\
+          then(ok = (value) => value, no) {\
+            return new Mine((done, failed) => {\
+              const run = (value) => { try { done(ok(value)); } catch (e) { failed(e); } };\
+              then.call(this.inner, run, no ?? failed);\
+            });\
+          }\
+          static resolve(value) { return new Mine((done) => done(value)); }\
+        };\
+        native.prototype.then = function (...on) {\
+          return new Promise((done, failed) => { then.call(this, done, failed); }).then(...on);\
+        };\
+        </script>";
+    within(browser.navigate(&serve(page).await)).await.unwrap();
+    let reply = within(browser.probe_call(json!({"type": "clock.now"})))
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({"type": "clock.now"}));
+    within(browser.close()).await.unwrap();
+}
+
+#[tokio::test]
 async fn perform_input_dispatches_pointer_actions_to_the_page() {
     let Some(browser) = launch().await else {
         return;
