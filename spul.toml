@@ -107,7 +107,7 @@ env = [
 
 # The Nuxt shop: the suite on its production build (examples/shop-nuxt).
 [build.targets."npm:@spul/shop-nuxt"]
-inputs = ["e2e/src", "examples/shop/suite"]
+inputs = ["e2e/src", "examples/shop/suite", "examples/shop/slow-scripts"]
 deps = ["cargo:spul", "npm:shop-nuxt", "npm:@spul/client", "npm:@spul/probe-node"]
 world = true
 env = [
@@ -118,7 +118,7 @@ env = [
 
 # The Next.js shop: the suite on its production build (examples/shop-next).
 [build.targets."npm:@spul/shop-next"]
-inputs = ["e2e/src", "examples/shop/suite"]
+inputs = ["e2e/src", "examples/shop/suite", "examples/shop/slow-scripts"]
 deps = ["cargo:spul", "npm:shop-next", "npm:@spul/client", "npm:@spul/probe-node"]
 world = true
 env = [
@@ -414,6 +414,11 @@ slice = "shop-nuxt"
 match = { method = "POST", url = "https://mail.example.com/send" }
 response = { status = 202 }
 
+# The same shop behind a proxy that holds its scripts.
+[[world.overrides]]
+tests = "@spul/shop-nuxt::* scripts are slow *"
+slice = "shop-nuxt-slow"
+
 # The Next.js shop runs whole, with its worker. Only the mail provider is
 # somebody else's.
 [[world.overrides]]
@@ -423,6 +428,11 @@ slice = "shop-next"
 [world.overrides.fixtures.shop-next-mail]
 match = { method = "POST", url = "https://api.resend.com/emails" }
 response = { status = 200, json = { id = "receipt" } }
+
+# The same shop behind that proxy.
+[[world.overrides]]
+tests = "@spul/shop-next::slow scripts: *"
+slice = "shop-next-slow"
 
 # The [services], [slices] and [databases] tables declare the services
 # behind a client, in any language: how Spul starts each one, what it runs
@@ -527,6 +537,18 @@ env = { NODE_ENV = "production", NUXT_MAIL_URL = "https://mail.example.com/send"
 [slices.shop-nuxt]
 services = ["shop-nuxt"]
 
+# A proxy in front of the Nuxt shop that holds each of its scripts for a
+# moment. It has no probe, so that is real time.
+[services.shop-nuxt-slow]
+start = ["node", "proxy.ts"]
+dir = "examples/shop/slow-scripts"
+runtime = "other"
+port = 4031
+env = { SHOP = "shop-nuxt" }
+
+[slices.shop-nuxt-slow]
+services = ["shop-nuxt", "shop-nuxt-slow"]
+
 [databases.shop-nuxt]
 engine = "postgres"
 
@@ -548,6 +570,17 @@ env = { NODE_ENV = "production", SITE_URL = "http://shop-next", MAIL_TO = "", RE
 
 [slices.shop-next]
 services = ["shop-next"]
+
+# The same proxy in front of the Next.js shop.
+[services.shop-next-slow]
+start = ["node", "proxy.ts"]
+dir = "examples/shop/slow-scripts"
+runtime = "other"
+port = 4030
+env = { SHOP = "shop-next" }
+
+[slices.shop-next-slow]
+services = ["shop-next", "shop-next-slow"]
 
 [databases.shop-next]
 engine = "postgres"
