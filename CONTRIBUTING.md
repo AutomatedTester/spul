@@ -30,6 +30,7 @@ cargo build -p spul
 
 npm ci
 npm run typecheck
+./target/debug/spul build rb:shop-rails   # the Rails shop's gems, for npm run build; it needs the Ruby in its .ruby-version
 npm run build
 ./target/debug/spul build py:checkout-pricing   # the checkout's pricing service, which its npm tests run
 SPUL_BIN=$PWD/target/debug/spul npm test
