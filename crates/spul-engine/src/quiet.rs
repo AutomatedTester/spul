@@ -8,12 +8,14 @@ use tokio::time::{sleep, Instant};
 const STEP: Duration = Duration::from_millis(100);
 
 /// The most that is made up for, on a machine that never keeps up.
-const MOST: Duration = Duration::from_secs(20);
+const MOST: Duration = Duration::from_secs(10);
 
 /// Ends once this time has passed in which the machine ran. While it stands
 /// still, as a busy host's virtual machines do for seconds, the services do
-/// too, so that says nothing about them.
+/// too, so that says nothing about them. No time at all still lets what is
+/// ready to run do so first.
 pub(crate) async fn passes(time: Duration) {
+    tokio::task::yield_now().await;
     let began = Instant::now();
     let mut left = time;
     while !left.is_zero() {
@@ -55,6 +57,18 @@ mod tests {
         let began = Instant::now();
         passes(Duration::from_millis(250)).await;
         assert!(began.elapsed() >= Duration::from_millis(250));
-        passes(Duration::ZERO).await;
+    }
+
+    #[tokio::test]
+    async fn what_is_ready_to_run_does_so_even_in_no_time() {
+        for _ in 0..2000 {
+            let (tell, told) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move { tell.send(()) });
+            tokio::select! {
+                biased;
+                heard = told => heard.unwrap(),
+                () = passes(Duration::ZERO) => panic!("it was not waited for"),
+            }
+        }
     }
 }
