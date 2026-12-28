@@ -17,7 +17,7 @@ async function one() {
     let id = 0; const wait = new Map(), told = new Map();
     ws.onmessage = (m) => { const v = JSON.parse(m.data); if (v.id) wait.get(v.id)?.(v); else if (v.method === "network.beforeRequestSent") told.set(v.params.request.url, performance.now()); };
     const send = (method, params) => new Promise((r) => { wait.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
-    version ??= (await send("session.new", { capabilities: {} })).result.capabilities.browserVersion;
+    const session = await send("session.new", { capabilities: {} }); version ??= session.result.capabilities.browserVersion;
     const context = (await send("browsingContext.getTree", { maxDepth: 0 })).result.contexts[0].context; if (!context) throw new Error("no tab id");
     await send("session.subscribe", { events: ["network.beforeRequestSent"] });
     await send("browsingContext.navigate", { context, url: `http://127.0.0.1:${port}/`, wait: "complete" });
