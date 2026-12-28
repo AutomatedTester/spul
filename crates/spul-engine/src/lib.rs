@@ -28,6 +28,7 @@ mod git;
 mod kept;
 mod native;
 mod promote;
+mod quiet;
 mod shared;
 mod slice;
 mod snapshots;

@@ -68,7 +68,7 @@ use tokio::{
 };
 
 use crate::{
-    gate,
+    gate, quiet,
     shared::Shared,
     verdict::{self, Verdict},
     world::{self, Admitted, SessionClock},
@@ -872,8 +872,10 @@ impl Live {
                 Standing::Waiting => STILL,
                 _ => Duration::ZERO,
             };
-            if tokio::time::timeout(still, changed).await.is_ok() {
-                continue;
+            tokio::select! {
+                biased;
+                () = changed => continue,
+                () = quiet::passes(still) => {}
             }
             self.reports.drain();
             if more {
