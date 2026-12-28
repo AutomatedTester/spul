@@ -5,8 +5,11 @@ loop; timers due now run as callbacks and are work until they have."""
 import asyncio
 import contextvars
 import os
+import queue
 import sys
 import threading
+import time
+
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -201,6 +204,167 @@ class TestVirtualClock:
         assert self.clock.now >= START
         with pytest.raises(ValueError):
             self.clock.advance(START + 10)
+
+
+class TestSleep:
+    """Threads that sleep on the clock, and ``threading.Timer``."""
+
+    def setup_method(self):
+        self.hooks = Hooks()
+        self.clock = VirtualClock(START, 7, self.hooks)
+        self.ran = []
+
+    def thread(self, fn, count=1):
+        """Starts a thread and waits until ``count`` timers are pending."""
+        thread = threading.Thread(target=fn, daemon=True)
+        thread.start()
+        self.pending(count)
+        return thread
+
+    def pending(self, count):
+        until = time.monotonic() + 5
+        while self.clock.state()["pending"] != count:
+            assert time.monotonic() < until, self.clock.state()
+            time.sleep(0.001)
+
+    def note(self, name):
+        self.ran.append((name, self.clock.now - START))
+
+    def test_a_sleep_waits_for_advance_in_due_order(self):
+        def nap(name, seconds):
+            self.clock.sleep(seconds)
+            self.note(name)
+
+        threads = [
+            self.thread(lambda: nap("b", 2), 1),
+            self.thread(lambda: nap("a", 1), 2),
+            self.thread(lambda: nap("c", 2), 3),
+            self.thread(lambda: nap("d", 9), 4),
+        ]
+        assert self.clock.next_due() == START + 1000
+        state = self.clock.advance(START + 2500)
+        assert self.ran == [("a", 1000), ("b", 2000), ("c", 2000)]
+        assert state == {"now_ms": START + 2500, "fired": 3, "pending": 1, "next_due_ms": START + 9000}
+        self.clock.advance(START + 9000)
+        for thread in threads:
+            thread.join(5)
+            assert not thread.is_alive()
+
+    def test_a_loop_of_sleeps_turns_once_for_each(self):
+        def loop():
+            for _ in range(100):
+                self.clock.sleep(0.5)
+                self.note("turn")
+
+        self.thread(loop)
+        assert self.clock.advance(START + 20_000)["fired"] == 40
+        assert self.ran == [("turn", 500 * (i + 1)) for i in range(40)]
+
+    def test_the_clock_goes_on_without_a_thread_that_waits_for_something_else(self):
+        gate = threading.Event()
+
+        def nap():
+            self.clock.sleep(1)
+            gate.wait(5)
+            self.note("gate")
+
+        thread = self.thread(nap)
+        self.clock.advance(START + 3000)
+        assert self.ran == []
+        gate.set()
+        thread.join(5)
+        assert self.ran == [("gate", 3000)]
+
+    @pytest.mark.skipif(sys.platform == "darwin", reason="macOS does not say how much a thread has run")
+    def test_a_thread_that_is_still_running_holds_the_clock_up(self):
+        def nap():
+            self.clock.sleep(1)
+            until = time.monotonic() + 0.1
+            while time.monotonic() < until:
+                sum(range(100))
+            self.note("worked")
+
+        self.thread(nap)
+        self.clock.advance(START + 3000)
+        assert self.ran == [("worked", 1000)]
+
+    @pytest.mark.parametrize("to", ["thread", "loop"])
+    def test_what_a_woken_thread_hands_on_is_done_before_the_clock_moves_on(self, to):
+        items = queue.Queue()
+        lt = LoopThread()
+
+        def produce():
+            for i in range(1, 31):
+                self.clock.sleep(1)
+                if to == "thread":
+                    items.put(i)
+                else:
+                    lt.loop.call_soon_threadsafe(self.note, i)
+
+        def consume():
+            while True:
+                self.note(items.get())
+
+        try:
+            threading.Thread(target=consume, daemon=True).start()
+            self.thread(produce)
+            self.clock.advance(START + 40_000)
+            assert self.ran == [(i, i * 1000) for i in range(1, 31)]
+        finally:
+            lt.close()
+
+    def test_a_loop_that_waits_for_a_sleeping_thread_does_not_hold_the_clock(self):
+        lt = LoopThread()
+        lock = threading.Lock()
+
+        def hold():
+            with lock:
+                self.clock.sleep(5)
+
+        def take():
+            with lock:
+                self.note("took")
+
+        try:
+            self.thread(hold)
+            lt.call(lambda: self.clock.call_at(lt.loop, UP + 1, take, (), contextvars.copy_context()))
+            self.clock.advance(START + 6000)
+            assert self.ran == [("took", 5000)]
+        finally:
+            lt.close()
+
+    def test_a_loop_s_timers_wait_while_its_thread_sleeps(self):
+        lt = LoopThread()
+        try:
+
+            def at(ms, fn):
+                self.clock.call_at(lt.loop, UP + ms / 1000.0, fn, (), contextvars.copy_context())
+
+            def block():
+                self.note("blocks")
+                self.clock.sleep(3)
+                self.note("woke")
+
+            lt.call(lambda: (at(1000, block), at(2000, lambda: self.note("late")), at(5000, lambda: self.note("last"))))
+            self.clock.advance(START + 1500)
+            assert self.ran == [("blocks", 1000)]
+            assert self.clock.next_due() == START + 2000
+            self.clock.advance(START + 3500)
+            assert self.clock.next_due() == START + 4000
+            self.clock.advance(START + 6000)
+            assert self.ran == [("blocks", 1000), ("woke", 4000), ("late", 4000), ("last", 5000)]
+        finally:
+            lt.close()
+
+    def test_released_a_sleep_ends_in_real_time(self):
+        thread = self.thread(lambda: (self.clock.sleep(0.05), self.note("woke")))
+        self.clock.release()
+        thread.join(5)
+        assert not thread.is_alive()
+        # The system's own timer, which on Windows can be some milliseconds early.
+        assert self.ran[0][1] >= 30
+        self.clock.sleep(0.001)
+        assert self.clock.state()["pending"] == 0
 
 
 

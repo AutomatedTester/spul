@@ -6,7 +6,7 @@
   "description": "The shop's end-to-end suite on the Next.js shop",
   "type": "module",
   "scripts": {
-    "lint": "node ../../../../e2e/src/lint.ts shop.e2e.ts",
-    "test": "npm run lint && node ../../../../e2e/src/run-suite.ts --test-timeout=300000 --test-force-exit \"*.e2e.ts\""
+    "lint": "node ../../../../e2e/src/lint.ts shop.e2e.ts bug.e2e.ts",
+    "test": "npm run lint && node ../../../../e2e/src/run-suite.ts --test-concurrency=1 --test-timeout=300000 --test-force-exit \"*.e2e.ts\""
   }
 }

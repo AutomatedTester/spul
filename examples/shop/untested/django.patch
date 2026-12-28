@@ -1,0 +1,22 @@
+diff --git a/examples/shop-django/basket/models.py b/examples/shop-django/basket/models.py
+--- a/examples/shop-django/basket/models.py
++++ b/examples/shop-django/basket/models.py
+@@ -89,6 +89,11 @@ class Basket(models.Model):
+     def lines(self):
+         return self.items.select_related("product")
+ 
++    def left(self, product):
++        """How many more of a product the basket takes."""
++        item = self.items.filter(product=product).first()
++        return MOST_OF_ONE - (item.quantity if item else 0)
++
+     def count(self):
+         return self.items.aggregate(count=models.Sum("quantity", default=0))["count"]
+ 
+@@ -119,4 +124,5 @@ class BasketItem(models.Model):
+ 
+     @property
+     def total(self):
+-        return self.quantity * self.product.price
++        price = self.product.price
++        return price * self.quantity

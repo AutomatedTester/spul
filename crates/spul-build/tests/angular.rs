@@ -293,6 +293,8 @@ fn what_spul_cannot_build_is_a_tool_error() {
     );
     let e = error();
     assert!(e.contains("build-angular:browser"), "{e}");
+    // Without a lockfile, Spul can't install what is missing either.
+    fs::remove_file(r.join("shop/package-lock.json")).unwrap();
     fs::remove_dir_all(r.join("shop/node_modules")).unwrap();
     hash(r);
     let e = error();
