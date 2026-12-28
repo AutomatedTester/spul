@@ -1196,6 +1196,40 @@ mod tests {
     }
 
     #[test]
+    fn a_hook_that_fails_a_test_is_named_with_its_own_reason() {
+        let t = workspace();
+        write(
+            t.path(),
+            "packages/a/test/a.test.mjs",
+            "import { before, test } from 'node:test';\n\
+             before(() => { throw new Error('port 4001 is taken'); });\n\
+             test('at the top', () => {});\n",
+        );
+        write(
+            t.path(),
+            "packages/a/test/b.test.mjs",
+            "import { beforeEach, describe, test } from 'node:test';\n\
+             describe('Y', () => {\n\
+               beforeEach(() => { throw 'no database'; });\n\
+               test('inside', () => {});\n\
+             });\n",
+        );
+        let items = Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
+        let why = |name: &str| {
+            let item = items.iter().find(|i| i.name == name).unwrap();
+            item.reason.clone().unwrap()
+        };
+        assert_eq!(
+            why("@x/a::at the top"),
+            "failed running before hook: port 4001 is taken"
+        );
+        assert_eq!(
+            why("@x/a::Y > inside"),
+            "failed running beforeEach hook: no database"
+        );
+    }
+
+    #[test]
     fn a_test_script_that_runs_node_test_twice_reports_both_runs() {
         let t = workspace();
         write(
