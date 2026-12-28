@@ -788,7 +788,10 @@ const STARTS: usize = 3;
 /// (<https://bugzilla.mozilla.org/show_bug.cgi?id=2110966>): it lists each with
 /// a `context` of null, which the standard does not allow. It stays that way,
 /// and a tab opened later has none either, so only another browser helps.
-async fn first_tab(bidi: &BidiClient, browser: BrowserKind) -> ToolResult<Option<String>> {
+pub(crate) async fn first_tab(
+    bidi: &BidiClient,
+    browser: BrowserKind,
+) -> ToolResult<Option<String>> {
     let tree = bidi
         .command("browsingContext.getTree", json!({"maxDepth": 0}))
         .await?;
@@ -804,9 +807,13 @@ async fn first_tab(bidi: &BidiClient, browser: BrowserKind) -> ToolResult<Option
 
 /// Starts a browser with `start`, and another in its place while it gives
 /// one whose tab has no id, which is `None`: see [`first_tab`].
-async fn with_a_named_tab<T, F>(browser: BrowserKind, mut start: impl FnMut() -> F) -> ToolResult<T>
+pub(crate) async fn with_a_named_tab<T, E, F>(
+    browser: BrowserKind,
+    mut start: impl FnMut() -> F,
+) -> Result<T, E>
 where
-    F: std::future::Future<Output = ToolResult<Option<T>>>,
+    E: From<ToolError>,
+    F: std::future::Future<Output = Result<Option<T>, E>>,
 {
     for _ in 0..STARTS {
         if let Some(started) = start().await? {
@@ -815,7 +822,8 @@ where
     }
     Err(internal(format!(
         "{browser} gave its first tab no id, in {STARTS} starts one after the other"
-    )))
+    ))
+    .into())
 }
 
 impl Browser {

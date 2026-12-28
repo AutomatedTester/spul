@@ -39,7 +39,7 @@
         "dir": { "description": "The working directory, relative to spul.toml. Defaults to the directory of spul.toml.", "type": "string", "minLength": 1 },
         "runtime": { "$ref": "#/$defs/Runtime" },
         "workers": {
-          "description": "Processes that run beside start and belong to the service, such as a job runner: each a program and its arguments, run as start is, in the same dir, with the same variables but PORT. They start once the service is ready, and each probe connects on its own.",
+          "description": "Processes that run beside start and belong to the service, such as a job runner: each a program and its arguments, run as start is, in the same dir, with the same variables but PORT. They start once every service of the slice is ready, and each probe connects on its own.",
           "type": "array",
           "items": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 }
         },

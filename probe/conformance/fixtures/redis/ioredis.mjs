@@ -46,6 +46,7 @@ const routes = {
     const [, [, left]] = await redis.multi().rpush("orders", cart).del(`cart:${cart}`).exec();
     return left;
   },
+  "POST /checkout/now": async ({ cart }) => (await redis.multi().rpush("orders", cart).del(`cart:${cart}`).exec())[1][1],
   // Someone else changed the cart in between.
   "POST /checkout/late": async ({ cart }) => {
     await redis.watch(`cart:${cart}`);
@@ -73,6 +74,7 @@ const routes = {
     for (const it of both) it.then((got) => parcels.push(got ?? "none"));
   },
   "POST /parcels/batch": async () => void consumer.pipeline().blpop("express", 2).set("round", 1).blpop("parcels", 1).exec().then((all) => parcels.push(...all.map(([, got]) => got ?? "none"))),
+  "POST /parcels/never": async () => Promise.all([-1, "soon"].map((seconds) => consumer.blpop("parcels", seconds).catch((error) => error.message))),
   "POST /parcels/hasty": async ({ seconds }) => hasty.blpop("parcels", seconds).catch((error) => error.message),
   "POST /parcels/hasty/count": async () => hasty.llen("parcels"),
   "POST /parcels/each": async () => {
