@@ -23,7 +23,7 @@ WEB = [*UVICORN, *(["--loop", "asyncio:SelectorEventLoop"] if sys.platform == "w
 APP = """
 import json, os, sys
 import psycopg
-from procrastinate import App, PsycopgConnector, RetryStrategy
+from procrastinate import App, PsycopgConnector, RetryStrategy, SyncPsycopgConnector
 from procrastinate.utils import utcnow
 
 URL = os.environ["DATABASE_URL"]
@@ -58,6 +58,10 @@ async def slow(order):
     import asyncio
     await asyncio.sleep(60)
 
+@jobs.task
+async def call_off(order):
+    await jobs.job_manager.cancel_job_by_id_async(order)
+
 @jobs.periodic(cron="*/30 * * * *")
 @jobs.task
 async def tidy(timestamp):
@@ -82,6 +86,30 @@ async def app(scope, receive, send):
         await give_up.defer_async(order=name)
     elif name.startswith("again-"):
         await jobs.job_manager.retry_job_by_id_async(int(name[6:]), utcnow())
+    elif name == "kept":
+        # For a queue that no worker looks at.
+        await send_receipt.configure(queue="kept").defer_async(order=name)
+    elif name.startswith("call-off-"):
+        await call_off.defer_async(order=int(name[9:]))
+    elif name.startswith("cancel-"):
+        how, id = name[7:].split("-")
+        cancel = jobs.job_manager.cancel_job_by_id_async
+        if how in ("sync", "undone"):
+            with psycopg.connect(URL) as connection:
+                jobs.job_manager.cancel_job_by_id(int(id), connection=connection)
+                if how == "undone":
+                    connection.rollback()
+        elif how == "own":
+            with jobs.with_connector(SyncPsycopgConnector(conninfo=URL)).open() as own:
+                own.job_manager.cancel_job_by_id(int(id))
+        elif how == "both":
+            await cancel(int(id), abort=True, delete_job=True)
+        else:
+            await cancel(int(id), abort=how == "abort", delete_job=how == "delete")
+    elif name == "changed-mind":
+        with psycopg.connect(URL) as connection:
+            id = send_receipt.configure(queue="kept", connection=connection).defer(order=name)
+            jobs.job_manager.cancel_job_by_id(id, connection=connection)
     elif name == "many":
         await send_receipt.batch_defer_async({"order": "one"}, {"order": "two"})
     else:
@@ -166,8 +194,9 @@ class Shop:
         self.sql(self.server, "DROP DATABASE %s WITH (FORCE)" % self.name)
         del os.environ["DATABASE_URL"]
 
-    async def order(self, name):
-        assert (await get(self.web.url, "/" + name, traceparent=HEADER))[0] == 200, self.web.output()
+    async def order(self, name, traceparent=HEADER):
+        headers = {"traceparent": traceparent} if traceparent else {}
+        assert (await get(self.web.url, "/" + name, **headers))[0] == 200, self.web.output()
 
     def records(self, which=(0, 1)):
         return [m for i in which for m in self.daemon.processes[i].messages if m["type"] == "record"]
@@ -261,6 +290,54 @@ def test_a_job_is_queued_once_its_transaction_commits(tmp_path, port):  # noqa: 
             await shop.order("by-hand")
             await until(lambda: len(shop.jobs()) == 9, "the records")
             assert [run[0] for run in shop.ran()[2:]] == ["by-statement"]
+
+    asyncio.run(main())
+
+
+def test_a_job_that_is_cancelled_is_no_longer_work(tmp_path, port):  # noqa: F811
+    async def main():
+        async with Shop(tmp_path, port, "--queues", "default") as shop:
+            web = shop.daemon.processes[0]
+            queued, cancelled = [("web", phase, None, TRACE_ID) for phase in ("queued", "cancelled")]
+            for id, how in enumerate(["plain", "delete", "abort", "both", "sync", "own"], 1):
+                await shop.order("kept")
+                await until(lambda: shop.jobs()[-1:] == [queued], "the record of a queued job")
+                assert web.work() == ["kept %d" % id]
+                # By a request of its own, in no trace: the job's is the record's.
+                await shop.order("cancel-%s-%d" % (how, id), traceparent=None)
+                await until(lambda: shop.jobs()[-1:] == [cancelled], "the record of a job cancelled by " + how)
+                assert shop.jobs() == [queued, cancelled] * id, how
+                await until(lambda: web.work() == [], "the web process to be idle")
+            # Cancelled already, and one that never was.
+            await shop.order("cancel-plain-1")
+            await shop.order("cancel-plain-99")
+            # Queued and cancelled in one transaction.
+            await shop.order("changed-mind")
+            await until(lambda: len(shop.jobs()) == 14, "both records")
+            assert shop.jobs() == [queued, cancelled] * 7
+            # What was rolled back did not happen.
+            await shop.order("kept")
+            await shop.order("cancel-undone-8")
+            assert web.work() == ["kept 8"]
+            # The worker cancels what the web process queued, in the trace it was queued in.
+            await shop.order("call-off-8", traceparent=None)
+            await until(lambda: len(shop.jobs()) == 16, "the worker's record")
+            assert shop.jobs()[14:] == [queued, ("worker", "cancelled", None, TRACE_ID)]
+            # What cancelling asks of the database for the probe is not the application's.
+            asked = [m["body"]["statement"] for m in shop.records() if m["body"]["kind"] == "query"]
+            assert not [statement for statement in asked if "scheduled_at" in statement and "SELECT id" in statement]
+
+    asyncio.run(main())
+
+
+def test_a_job_that_is_to_be_aborted_is_not_cancelled(tmp_path, port):  # noqa: F811
+    async def main():
+        async with Shop(tmp_path, port) as shop:
+            await shop.order("slow")
+            await until(lambda: len(shop.jobs("app.slow")) == 2, "the job to start")
+            await shop.order("cancel-both-1")
+            await until(lambda: len(shop.jobs("app.slow")) == 3, "the job to end")
+            assert [job[:2] for job in shop.jobs("app.slow")] == [("web", "queued"), ("worker", "started"), ("worker", "failed")]
 
     asyncio.run(main())
 
