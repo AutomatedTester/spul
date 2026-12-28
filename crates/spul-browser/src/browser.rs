@@ -65,12 +65,14 @@ pub const PROBE_CHANNEL: &str = "spul.probe";
 
 /// Calls the probe's hook with a command passed as JSON text and returns
 /// its reply as JSON text, so no value is cut short by BiDi's
-/// serialisation depth.
-const PROBE_CALL: &str = "(json) => {\
+/// serialisation depth. The promise is an async function's, and so the
+/// browser's own even where a page has replaced `Promise`, as zone.js does:
+/// Firefox does not wait for any other.
+const PROBE_CALL: &str = "async (json) => {\
     if (typeof globalThis.__spulProbe?.call !== 'function') \
       throw new Error('there is no probe in this document');\
-    return Promise.resolve(globalThis.__spulProbe.call(JSON.parse(json)))\
-      .then((reply) => JSON.stringify(reply === undefined ? null : reply));\
+    const reply = await globalThis.__spulProbe.call(JSON.parse(json));\
+    return JSON.stringify(reply === undefined ? null : reply);\
     }";
 
 /// Wraps a preload script so that every probe of a page sends over one link,
