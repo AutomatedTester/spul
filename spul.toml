@@ -498,6 +498,11 @@ slice = "shop-rails"
 match = { method = "POST", url = "https://api.postmarkapp.com/email" }
 response = { json = { ErrorCode = 0, Message = "OK", MessageID = "b7bc2f4a-e38e-4336-af7d-e6c392c2f817", SubmittedAt = "2026-01-01T09:00:00Z", To = "sam@example.com" } }
 
+# Postmark cannot be reached the first time this test sends a receipt.
+[[world.overrides]]
+tests = "@spul/shop-rails::a receipt that could not be sent is sent ten minutes later"
+faults = [{ kind = "drop", match = { method = "POST", url = "https://api.postmarkapp.com/email", from = "shop-rails" }, times = 1 }]
+
 # Commands name Ruby, and the jobs run in threads of one process, so that both
 # work on Windows too: it runs no script by its first line, and cannot fork.
 [services.shop-rails]
