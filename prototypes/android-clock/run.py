@@ -54,6 +54,7 @@ def start_emulator(image):
         time.sleep(1)
     adb("shell", "settings", "put", "global", "hidden_api_policy", "1")
     adb("shell", "input", "keyevent", "82", check=False)
+    adb("logcat", "-G", "16M", check=False)
     return emulator
 
 
@@ -148,7 +149,7 @@ def main():
             row = try_app()
         except Exception as e:
             row["error"] = repr(e)
-        log = adb("logcat", "-d", "-t", "4000", quiet=True, check=False)
+        log = adb("logcat", "-d", quiet=True, check=False, errors="replace")
         (OUT / "logcat.txt").write_text(log)
     finally:
         emulator.terminate()

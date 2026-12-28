@@ -39,7 +39,7 @@ static bool ours() {
     char name[17] = "";
     pthread_getname_np(pthread_self(), name, sizeof name);
     known = !(strstr(name, "Daemon") || strstr(name, "Finalizer") || strstr(name, "ReferenceQueue") || strstr(name, "Jit thread") ||
-              strstr(name, "Signal Catcher") || strstr(name, "spul"));
+              strstr(name, "Signal Catcher") || !strcmp(name, "spul-clock") || !strcmp(name, "spul-frames"));
   }
   return known;
 }
