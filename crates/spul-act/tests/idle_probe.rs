@@ -377,3 +377,76 @@ async fn tasks_without_end_do_not_keep_the_page_busy() {
     .await;
     within(browser.close()).await.unwrap();
 }
+
+/// Taps the button ten times, and settles each time. The page counts what it
+/// has set off in `asked` and what has come in `came`.
+async fn all_has_come_after_each_tap(html: &'static str) {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    open(&browser, html).await;
+    for tap in 1..=10 {
+        within(browser.perform_input(click(50, 50))).await.unwrap();
+        within(settle(&browser, SettleFrom::Input { inputs: 1 }, CEILING))
+            .await
+            .unwrap();
+        let counts = within(browser.probe_call(json!({"type": "counts"})))
+            .await
+            .unwrap();
+        assert_eq!(counts, json!([tap, tap]), "after tap {tap}");
+    }
+    within(browser.close()).await.unwrap();
+}
+
+#[tokio::test]
+async fn what_a_new_link_in_view_prefetches_is_waited_for() {
+    // As Next.js and Nuxt prefetch the page behind each link in view.
+    all_has_come_after_each_tap(
+        "<!doctype html><button id=go style='position:fixed;left:0;top:0;\
+           width:200px;height:100px'>Go</button>\
+         <script>\
+           let asked = 0, came = 0;\
+           __spulProbe.handlers.counts = () => [asked, came];\
+           const seen = new IntersectionObserver((entries) => {\
+             for (const { isIntersecting, target } of entries) {\
+               if (!isIntersecting) continue;\
+               seen.unobserve(target);\
+               asked++;\
+               fetch(target.href).then((r) => r.text()).then(() => came++);\
+             }\
+           });\
+           go.onclick = () => {\
+             const link = document.createElement('a');\
+             link.href = '/next';\
+             link.textContent = 'Next';\
+             document.body.replaceChildren(go, link);\
+             seen.observe(link);\
+           };\
+         </script>",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn what_comes_into_view_is_waited_for() {
+    // A list that loads more once its end is in view, as it is each time
+    // that the tap takes away what was above it.
+    all_has_come_after_each_tap(
+        "<!doctype html><button id=go style='position:fixed;left:0;top:0;\
+           width:200px;height:100px'>Go</button>\
+         <div id=above></div><p id=end>End</p>\
+         <script>\
+           let asked = 0, came = 0;\
+           __spulProbe.handlers.counts = () => [asked, came];\
+           const push = () => (above.style.height = '3000px');\
+           push();\
+           new IntersectionObserver(([entry]) => {\
+             if (!entry.isIntersecting) return;\
+             asked++;\
+             fetch('/more').then((r) => r.text()).then(() => { came++; push(); });\
+           }).observe(end);\
+           go.onclick = () => (above.style.height = '0');\
+         </script>",
+    )
+    .await;
+}

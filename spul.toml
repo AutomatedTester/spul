@@ -55,9 +55,16 @@ env = [
 ]
 
 # The end-to-end suite that each framework's shop runs. It uses e2e's
-# helpers and its lint.
+# helpers and its lint, and checks that the changes in its untested directory
+# still fit the shops' files.
 [build.targets."npm:@spul/shop"]
-inputs = ["e2e/src"]
+inputs = [
+  "e2e/src",
+  "examples/shop-django/basket/models.py",
+  "examples/shop-rails/app/models/basket.rb",
+  "examples/shop-react/src/pages/BasketPage.tsx",
+  "examples/shop-vue/src/components/BasketLine.vue",
+]
 
 # The React shop: the suite on the single-page app's production build
 # (examples/shop-react), in front of the checkout's services.
@@ -136,12 +143,16 @@ env = [
 ]
 
 # The service probe conformance suite runs its aiohttp, FastAPI and Django
-# services in the Python probe's environment (probe/python/.venv), and the Ruby
-# probe's own tests.
+# services in the Python probe's environment (probe/python/.venv), and its Ruby
+# service with the gems of the Ruby probe's tests.
 [build.targets."npm:@spul/probe-conformance"]
-inputs = ["probe/ruby"]
+inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
 deps = ["py:spul-probe"]
-env = ["SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
+env = ["SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
+
+# The Ruby probe's own tests start a Postgres server.
+[build.targets."rb:ruby"]
+env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 
 # Its test measures the spul binary, with a browser too where there is one, and
 # runs the outcome badge's tests with it.
@@ -361,6 +372,18 @@ slice = "checkout"
 match = { url = "http://cart/*" }
 response = { dir = "examples/shop-react/dist", fallback = "index.html", except = ["/api/*"] }
 
+# Answers held back until the test moves its clock.
+[[world.overrides]]
+tests = "@spul/shop-react::a new quantity is shown at once, and undone when it is refused"
+faults = [
+  { kind = "answer", match = { method = "PUT", url = "http://cart/api/carts/*/items/*", from = "browser" }, status = 502, json = { error = "pricing_unavailable" } },
+  { kind = "latency", match = { method = "PUT", url = "http://cart/api/carts/*/items/*", from = "browser" }, ms = 2000 },
+]
+
+[[world.overrides]]
+tests = "@spul/shop-react::the answer to an earlier search does not replace a later one's"
+faults = [{ kind = "latency", match = { url = "http://pricing/products?q=mug", from = "cart" }, ms = 2000 }]
+
 # The Angular shop is files that a static host serves, with the cart answering
 # /api on the same origin. So here the build answers on the cart's.
 [[world.overrides]]
@@ -541,3 +564,48 @@ env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
 # The shop in FastAPI. Its own tests use a Postgres that is already running.
 [build.targets."py:shop-fastapi"]
 env = ["DATABASE_URL", "PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
+# The suite runs on it as it runs in production, but in one process: it
+# serves the pages that the React shop builds, and a worker beside it sends
+# the receipts.
+[build.targets."npm:@spul/shop-fastapi"]
+deps = ["cargo:spul", "py:shop-fastapi", "npm:shop-react", "py:spul-probe", "npm:@spul/client"]
+inputs = ["examples/shop/suite", "e2e/src"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_PYTHON",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
+
+[[world.overrides]]
+tests = "@spul/shop-fastapi::*"
+slice = "shop-fastapi"
+
+# Resend, which sends the receipts.
+[world.overrides.fixtures.resend]
+match = { method = "POST", url = "https://api.resend.com/emails" }
+response = { status = 200, json = { id = "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" } }
+
+[services.shop-fastapi]
+start = [".venv/bin/python", "-m", "fastapi", "run"]
+workers = [[".venv/bin/python", "-m", "procrastinate", "--app", "app.jobs.jobs", "worker"]]
+dir = "examples/shop-fastapi"
+runtime = "python"
+port = 4013
+database = "shop-fastapi"
+ready = "/healthz"
+env = { RESEND_API_KEY = "for-tests-alone" }
+
+[slices.shop-fastapi]
+services = ["shop-fastapi"]
+
+[databases.shop-fastapi]
+engine = "postgres"
+
+[databases.shop-fastapi.migrate]
+command = [".venv/bin/python", "-m", "alembic", "upgrade", "heads"]
+dir = "examples/shop-fastapi"
+inputs = [
+  "examples/shop-fastapi/migrations", "examples/shop-fastapi/pyproject.toml", "examples/shop-fastapi/uv.lock",
+]
