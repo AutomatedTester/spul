@@ -220,6 +220,72 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
 ]
 
+# The shops' order summaries, each mounted alone. They don't depend on their
+# shop's package, so that a change elsewhere in the shop doesn't run their
+# tests, but for React's and Next.js's, which use Tailwind: it looks for class
+# names in all their files.
+[components.shop-react-order-summary]
+module = "examples/shop-react/src/components/Totals.tsx"
+export = "Totals"
+harness = "react"
+css = ["examples/shop-react/src/index.css"]
+tests = ["examples/shop/stacks/react/order-summary.component.ts"]
+
+[components.shop-vue-order-summary]
+module = "examples/shop-vue/src/components/OrderSummary.vue"
+harness = "vue"
+tests = ["examples/shop/stacks/vue/order-summary.component.ts"]
+
+[components.shop-angular-order-summary]
+module = "examples/shop-angular/src/app/shared/order-summary.ts"
+export = "OrderSummary"
+harness = "angular"
+tests = ["examples/shop/stacks/angular/order-summary.component.ts"]
+
+[components.shop-next-order-summary]
+module = "examples/shop-next/src/components/order-summary.tsx"
+export = "OrderSummary"
+harness = "react"
+bundler = "vite"
+config = "examples/shop-next/vitest.config.ts"
+tests = ["examples/shop/stacks/next/order-summary.component.ts"]
+
+[build.targets."component:shop-react-order-summary"]
+deps = ["cargo:spul"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
+]
+
+[build.targets."component:shop-vue-order-summary"]
+deps = ["cargo:spul"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
+]
+
+[build.targets."component:shop-angular-order-summary"]
+deps = ["cargo:spul"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
+]
+
+[build.targets."component:shop-next-order-summary"]
+deps = ["cargo:spul"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
+]
+
 # The [world] table declares the world each test runs in: fixtures, tapes,
 # pass-through hosts, periodic polls, the clock, the random seed, device
 # settings and snapshots, with per-test overrides. spec/world.md says what
@@ -498,6 +564,11 @@ slice = "shop-rails"
 match = { method = "POST", url = "https://api.postmarkapp.com/email" }
 response = { json = { ErrorCode = 0, Message = "OK", MessageID = "b7bc2f4a-e38e-4336-af7d-e6c392c2f817", SubmittedAt = "2026-01-01T09:00:00Z", To = "sam@example.com" } }
 
+# Postmark cannot be reached the first time this test sends a receipt.
+[[world.overrides]]
+tests = "@spul/shop-rails::a receipt that could not be sent is sent ten minutes later"
+faults = [{ kind = "drop", match = { method = "POST", url = "https://api.postmarkapp.com/email", from = "shop-rails" }, times = 1 }]
+
 # Commands name Ruby, and the jobs run in threads of one process, so that both
 # work on Windows too: it runs no script by its first line, and cannot fork.
 [services.shop-rails]
@@ -593,6 +664,59 @@ inputs = ["examples/shop-next/drizzle", "examples/shop-next/src/db", "examples/s
 # The shop in Django. Its own tests use a Postgres that is already running.
 [build.targets."py:shop-django"]
 env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
+
+# The suite runs on it as it runs in production: its static files collected,
+# gunicorn in front, and a worker beside it that sends the receipts.
+[build.targets."npm:@spul/shop-django"]
+deps = ["cargo:spul", "py:shop-django", "py:spul-probe", "npm:@spul/client"]
+inputs = ["examples/shop/suite", "e2e/src"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_PYTHON",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
+
+[[world.overrides]]
+tests = "@spul/shop-django::*"
+slice = "shop-django"
+
+# Postmark, which sends the receipts.
+[world.overrides.fixtures.postmark]
+match = { method = "POST", url = "https://api.postmarkapp.com/email" }
+response = { status = 200, json = { ErrorCode = 0, Message = "OK", MessageID = "b7bc2f4a-e38e-4336-af7d-e6c392c2f817", SubmittedAt = "2026-01-01T09:00:00Z", To = "sam@example.com" } }
+
+[services.shop-django]
+start = [".venv/bin/python", "../shop/stacks/django/serve.py"]
+workers = [[".venv/bin/python", "manage.py", "db_worker"]]
+dir = "examples/shop-django"
+runtime = "python"
+port = 4012
+database = "shop-django"
+ready = "/"
+
+[services.shop-django.env]
+ALLOWED_HOSTS = "shop-django,localhost"
+DEBUG = "false"
+SHOP_HTTPS = "false"
+SECRET_KEY = "for-tests-alone"
+POSTMARK_SERVER_TOKEN = "for-tests-alone"
+
+[slices.shop-django]
+services = ["shop-django"]
+
+[databases.shop-django]
+engine = "postgres"
+
+[databases.shop-django.migrate]
+command = [".venv/bin/python", "manage.py", "migrate"]
+dir = "examples/shop-django"
+env = { DEBUG = "false", SECRET_KEY = "for-tests-alone", POSTMARK_SERVER_TOKEN = "for-tests-alone" }
+inputs = [
+  "examples/shop-django/basket/migrations", "examples/shop-django/catalogue/migrations",
+  "examples/shop-django/customers/migrations", "examples/shop-django/orders/migrations",
+  "examples/shop-django/config/settings.py", "examples/shop-django/uv.lock",
+]
 
 # The shop in FastAPI. Its own tests use a Postgres that is already running.
 [build.targets."py:shop-fastapi"]

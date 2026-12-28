@@ -195,3 +195,88 @@ def test_what_django_sets_a_connection_up_and_checks_it_with_is_its_own(port, op
         """.replace("OPTIONS,", options + ","),
     )
     assert records == [["SELECT $1", 1]] * 2
+
+
+def test_asyncpg_keeps_a_connection_and_waits_for_a_query_though_the_clock_moves(port):
+    # A pool drops a connection that nobody has used for five minutes, and
+    # this query may take one: both are real time.
+    out = run(
+        port,
+        """
+        import threading
+        from spul_probe import _clock
+
+        class Hooks:
+            busy = staticmethod(lambda: False)
+            begin = staticmethod(lambda id: lambda: None)
+            changed = staticmethod(lambda: None)
+
+        clock = _clock.VirtualClock(1000.0, 7, Hooks())
+        _clock.install(clock, lambda api, detail=None: None)
+        import asyncpg
+
+        async def move():
+            await asyncio.to_thread(clock.advance, clock.now + 600_000.0)
+
+        async def main():
+            async with asyncpg.create_pool(URL, min_size=1, max_size=1) as pool:
+                before = await pool.fetchval("SELECT pg_backend_pid()")
+                await move()
+                same = before == await pool.fetchval("SELECT pg_backend_pid()")
+                query = asyncio.ensure_future(pool.fetchval("SELECT 1 FROM pg_sleep(0.5)", timeout=60))
+                await asyncio.to_thread(threading.Event().wait, 0.2)
+                await move()
+                print(json.dumps([same, await query]))
+
+        asyncio.run(main())
+        """,
+    )
+    assert out == [True, 1]
+
+
+def test_asyncpg_times_the_wait_for_a_cancelled_query_by_one_clock(port):
+    # A query on a connection whose last one timed out first waits for the
+    # server to have heard so, and takes that from its own timeout.
+    out = run(
+        port,
+        """
+        import threading
+        from spul_probe import _clock
+
+        class Hooks:
+            busy = staticmethod(lambda: False)
+            begin = staticmethod(lambda id: lambda: None)
+            changed = staticmethod(lambda: None)
+
+        clock = _clock.VirtualClock(1000.0, 7, Hooks())
+        _clock.install(clock, lambda api, detail=None: None)
+        import asyncpg
+        from asyncpg import connect_utils
+
+        # A slow network, for what tells the server to cancel.
+        cancel = connect_utils._cancel
+        cancelling = asyncio.Event()
+
+        async def slowly(**kwargs):
+            cancelling.set()
+            await asyncio.to_thread(threading.Event().wait, 1)
+            await cancel(**kwargs)
+
+        connect_utils._cancel = slowly
+
+        async def main():
+            connection = await asyncpg.connect(URL)
+            try:
+                await connection.fetchval("SELECT 1 FROM pg_sleep(20)", timeout=0.2)
+            except asyncio.TimeoutError:
+                pass
+            await cancelling.wait()
+            query = asyncio.ensure_future(connection.fetchval("SELECT 1", timeout=60))
+            await asyncio.to_thread(threading.Event().wait, 0.2)
+            await asyncio.to_thread(clock.advance, clock.now + 600_000.0)
+            print(json.dumps(await query))
+
+        asyncio.run(main())
+        """,
+    )
+    assert out == 1
