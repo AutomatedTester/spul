@@ -101,6 +101,14 @@ jobs:
         run: '"$SPUL_BIN" ci --filter "shop-$STACK"'
         env:
           STACK: ${{ matrix.stack }}
+      # A change that no test checks, made to a copy of the shop, has to be all
+      # that the gap list names. No browser takes part, so once is enough.
+      - name: The gap list has what no test checks, and nothing else
+        if: matrix.place.browser == 'chrome' && hashFiles(format('examples/shop/untested/{0}.patch', matrix.stack)) != ''
+        shell: bash
+        run: node examples/shop/scripts/gaps.ts "$STACK"
+        env:
+          STACK: ${{ matrix.stack }}
       - name: Keep the run's timelines
         if: always()
         uses: actions/upload-artifact@v4

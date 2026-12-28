@@ -173,3 +173,11 @@ Each of the React, Vue, Angular and Next.js shops says in
 
 The rules are the e2e suite's (`AGENTS.md`). No test here asks which stack it
 is on, and none may be skipped for one.
+
+## Changes that no test checks
+
+`scripts/gaps.ts` makes the change in `untested/<stack>.patch` to a copy of a
+shop: a function that no test checks, beside a change that the shop's own
+tests do check. It expects Spul's gap list to name the first and nothing else.
+CI runs it after a shop's tests. When a change to a shop moves the lines that
+the patch is on, `npm test -w examples/shop` fails: make the patch again.
