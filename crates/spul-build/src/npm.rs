@@ -713,15 +713,27 @@ pub(crate) struct Reports {
 }
 
 /// A node:test reporter that writes the JUnit report of its run to a file of
-/// its own in `DIR`, and nothing to its destination.
+/// its own in `DIR`, and nothing to its destination. Of a test that a hook
+/// failed, node's message says only which hook, so the hook's reason is added.
 const REPORTER: &str = r#"import { junit } from "node:test/reporters";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
 const DIR = __DIR__;
+async function* withReasons(source) {
+  for await (const event of source) {
+    const error = event.type === "test:fail" ? event.data.details?.error : undefined;
+    if (error?.failureType === "hookFailed" && error.cause) {
+      // Tests that one hook failed can share its error.
+      const why = `: ${error.cause.message || error.cause}`;
+      if (!error.message.endsWith(why)) error.message += why;
+    }
+    yield event;
+  }
+}
 export default async function* spulJunit(source) {
   const out = createWriteStream(join(DIR, `${process.pid}-${randomUUID()}.xml`));
-  for await (const chunk of junit(source)) out.write(chunk);
+  for await (const chunk of junit(withReasons(source))) out.write(chunk);
   await new Promise((done, fail) => out.end((e) => (e ? fail(e) : done())));
 }
 "#;
@@ -1203,7 +1215,8 @@ mod tests {
             "packages/a/test/a.test.mjs",
             "import { before, test } from 'node:test';\n\
              before(() => { throw new Error('port 4001 is taken'); });\n\
-             test('at the top', () => {});\n",
+             test('at the top', () => {});\n\
+             test('after it', () => {});\n",
         );
         write(
             t.path(),
@@ -1219,10 +1232,9 @@ mod tests {
             let item = items.iter().find(|i| i.name == name).unwrap();
             item.reason.clone().unwrap()
         };
-        assert_eq!(
-            why("@x/a::at the top"),
-            "failed running before hook: port 4001 is taken"
-        );
+        for name in ["@x/a::at the top", "@x/a::after it"] {
+            assert_eq!(why(name), "failed running before hook: port 4001 is taken");
+        }
         assert_eq!(
             why("@x/a::Y > inside"),
             "failed running beforeEach hook: no database"
