@@ -238,7 +238,9 @@ impl Wired {
     }
 
     /// Gives each session an app of `apps` in place of a browser. What only
-    /// a browser has is then not implemented, and nor is a `[world]`.
+    /// a browser has is then not implemented, and nor is a `[world]`
+    /// that does more than set the clock and the seed: it has to say
+    /// `network = "open"`, as nothing gates the app's.
     pub fn with_native_apps(self, apps: Arc<dyn NativeApps>) -> Wired {
         Wired {
             browsers: self.browsers.with_native_apps(apps),
@@ -832,12 +834,17 @@ impl Engine for Wired {
     /// A session whose app reached a pass-through host cannot be promoted:
     /// its test would need the real network, which no tape replays. Nor can
     /// one that asked its tape for what that did not record: the answer was to
-    /// another request.
+    /// another request. Nor can one of a native app, whose requests nobody
+    /// knows.
     async fn promote_to(
         &self,
         session: &Session,
         params: &SessionPromoteParams,
     ) -> EngineResult<PromoteTarget> {
+        if self.browsers.is_native(session) {
+            let what = "session.promote for a native app";
+            return Err(ToolError::NotImplemented(what).into());
+        }
         if self.browsers.passed_through(session) || self.slices.passed_through(session) {
             return Err(Error::new(
                 ErrorKind::InvalidParams,
