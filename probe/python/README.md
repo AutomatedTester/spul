@@ -106,7 +106,9 @@ async with job("jobs", "order-email", str(id)).run():   # or with
 ```
 
 A job for later, such as one tried again in ten minutes, is
-`queued(due)`, with when it falls due in milliseconds since 1970.
+`queued(due)`, with when it falls due in milliseconds since 1970. Call
+`cancelled()` for one taken off its queue before it ran, or Spul waits for it
+to start.
 
 Without Spul, `job` only runs the job. A job can be queued in one process of
 the service and run in another, such as one of its `workers`: give both the

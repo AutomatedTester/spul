@@ -14,7 +14,7 @@ const declared = new Map();
 /** A job on a queue, through the probe's API where it is loaded. */
 function job(queue, kind, id) {
   const api = globalThis.__spulService;
-  return api?.job ? api.job(queue, kind, id) : { queued() {}, run: async (fn) => fn() };
+  return api?.job ? api.job(queue, kind, id) : { queued() {}, cancelled() {}, run: async (fn) => fn() };
 }
 
 let pool;
@@ -114,6 +114,7 @@ const server = http.createServer((req, res) => {
       j.queued();
       send(res, 202, "queued");
       setTimeout(() => {
+        if (q("cancel")) return j.cancelled();
         j.run(async () => {
           if (q("fail")) throw new Error("boom");
         }).catch(() => {});

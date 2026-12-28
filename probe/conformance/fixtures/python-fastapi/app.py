@@ -41,6 +41,9 @@ except ImportError:
         def queued(self):
             pass
 
+        def cancelled(self):
+            pass
+
         def run(self):
             return contextlib.nullcontext()
 
@@ -120,8 +123,10 @@ async def connect(host: str, port: int):
     return "connected"
 
 
-async def run_job(j, ms: int, fail: bool):
+async def run_job(j, ms: int, fail: bool, cancel: bool):
     await asyncio.sleep(ms / 1000)
+    if cancel:
+        return j.cancelled()
     with contextlib.suppress(RuntimeError):
         async with j.run():
             if fail:
@@ -132,10 +137,10 @@ jobs = set()
 
 
 @app.get("/job", status_code=202)
-async def queue_job(id: str, ms: int = 0, fail: bool = False):
+async def queue_job(id: str, ms: int = 0, fail: bool = False, cancel: bool = False):
     j = job("jobs", "send-receipt", id)
     j.queued()
-    task = asyncio.create_task(run_job(j, ms, fail))
+    task = asyncio.create_task(run_job(j, ms, fail, cancel))
     jobs.add(task)
     task.add_done_callback(jobs.discard)
     return "queued"

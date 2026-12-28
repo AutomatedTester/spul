@@ -55,7 +55,7 @@ use crate::{
     bidi::{Awaited, BidiClient, BidiEvent},
     history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
-    on_demand::{self, Imports, News, Round},
+    on_demand::{self, Imports, Lane, News, Round},
     BrowserSession,
 };
 
@@ -232,9 +232,9 @@ pub struct LaunchOptions {
     pub binary: Option<PathBuf>,
     /// Extra browser arguments, after the ones Spul always passes.
     pub args: Vec<String>,
-    /// The SOCKS 5 proxy, `host:port`, that the browser of its own session
-    /// goes through, if any.
-    pub socks_proxy: Option<String>,
+    /// The proxy that the browser of its own session goes through, if not
+    /// the machine's: a proxy configuration as WebDriver has it.
+    pub proxy: Option<Value>,
 }
 
 impl LaunchOptions {
@@ -245,7 +245,7 @@ impl LaunchOptions {
             driver: Some(chromedriver.into()),
             binary: None,
             args: Vec::new(),
-            socks_proxy: None,
+            proxy: None,
         }
     }
 
@@ -256,7 +256,7 @@ impl LaunchOptions {
             driver: None,
             binary: Some(binary.into()),
             args: Vec::new(),
-            socks_proxy: None,
+            proxy: None,
         }
     }
 
@@ -317,7 +317,7 @@ impl LaunchOptions {
                 )?),
                 binary: var("SPUL_CHROME").map(PathBuf::from),
                 args: args("SPUL_CHROME_ARGS"),
-                socks_proxy: None,
+                proxy: None,
             },
             BrowserKind::Firefox => Self {
                 browser,
@@ -327,7 +327,7 @@ impl LaunchOptions {
                         .ok_or("no Firefox: set SPUL_FIREFOX to a Firefox binary")?,
                 ),
                 args: args("SPUL_FIREFOX_ARGS"),
-                socks_proxy: None,
+                proxy: None,
             },
         })
     }
@@ -360,10 +360,8 @@ impl LaunchOptions {
                 }
             }
         }
-        if let Some(proxy) = &self.socks_proxy {
-            capabilities["alwaysMatch"]["proxy"] = json!({
-                "proxyType": "manual", "socksProxy": proxy, "socksVersion": 5,
-            });
+        if let Some(proxy) = &self.proxy {
+            capabilities["alwaysMatch"]["proxy"] = proxy.clone();
         }
     }
 
@@ -456,6 +454,9 @@ pub struct Browser {
     /// Which frame input goes to.
     input: crate::input::Router,
     history: History,
+    /// Tells when the requests that its tabs have made are known. Firefox's
+    /// alone.
+    lane: Option<Lane>,
     // Field order matters: the browser is stopped before its driver.
     browser: BrowserGuard,
     server: BidiServer,
@@ -870,6 +871,15 @@ impl Browser {
         )
         .await?;
         watch_for_tabs(&bidi, DEFAULT_USER_CONTEXT).await?;
+        let history = History::of(options.browser);
+        let lane = match options.browser {
+            BrowserKind::Firefox => {
+                let lane = Lane::open(&bidi, &context).await?;
+                history.app_comes_next(&bidi, &context).await?;
+                Some(lane)
+            }
+            BrowserKind::Chrome => None,
+        };
         Ok(Some(Self {
             kind: options.browser,
             pid,
@@ -881,7 +891,8 @@ impl Browser {
             imports,
             opened,
             input,
-            history: History::of(options.browser),
+            history,
+            lane,
             browser,
             server,
         }))
@@ -1128,6 +1139,7 @@ impl Tab {
             opened: &self.opened,
             input: &self.input,
             history: &self.history,
+            lane: self.browser.lane.as_ref(),
             kind: self.browser.kind,
         }
     }
@@ -1697,6 +1709,9 @@ struct Driving<'a> {
     /// Which frame input goes to.
     input: &'a crate::input::Router,
     history: &'a History,
+    /// The browser's lane, unless this is the tab that uses it: that one
+    /// asks the cookie store, as in Chrome.
+    lane: Option<&'a Lane>,
     kind: BrowserKind,
 }
 
@@ -1797,6 +1812,21 @@ impl Driving<'_> {
         self.bidi.send("script.callFunction", self.noop())
     }
 
+    /// Asks the browser something that it answers once it has told of the
+    /// requests that the page made before.
+    fn ask_browser(&self) -> Awaited {
+        match self.lane {
+            Some(lane) => lane.ask(self.bidi),
+            None => self.bidi.send(
+                "storage.getCookies",
+                json!({
+                    "filter": {"name": "spul"},
+                    "partition": {"type": "context", "context": self.context},
+                }),
+            ),
+        }
+    }
+
     /// A call that only finds out that the page answers.
     fn noop(&self) -> Value {
         json!({
@@ -1850,10 +1880,7 @@ impl Driving<'_> {
                     let asked = match imports.next_round() {
                         None => break imports.take_held(),
                         Some(Round::Page) => self.ask_page(),
-                        Some(Round::Store) => self.bidi.send("storage.getCookies", json!({
-                            "filter": {"name": "spul"},
-                            "partition": {"type": "context", "context": self.context},
-                        })),
+                        Some(Round::Browser) => self.ask_browser(),
                     };
                     imports.asking(asked);
                 }
@@ -2095,6 +2122,7 @@ impl Browser {
             opened: &self.opened,
             input: &self.input,
             history: &self.history,
+            lane: None,
             kind: self.kind,
         }
     }
