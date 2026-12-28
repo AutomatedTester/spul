@@ -154,10 +154,17 @@ itself (its look for messages, its heartbeats, time and rate limits, and Redis's
 visibility timeout and expiry of results) keeps real time and is neither work nor
 recorded.
 
+`celery beat`, which is a worker of its own in `spul.toml`, sleeps until the clock gets to
+the next task of its schedule, and is work from then until it has sent what is due. A
+schedule is no reason to move the clock. After a move past several times of a task, beat sends it
+once, as it does after a computer has slept. It keeps its schedule in memory in place of its
+file, which would hold the times of an earlier run. A scheduler that keeps it in the
+application's database, such as django-celery-beat's, starts from what is there, and looks for changes when the clock moves.
+
 - Tested with Redis as the broker and the store of results, and the `prefork`, `solo` and
   `threads` pools. Celery does not support Windows, so none of it is tested there.
-- `celery beat` is not followed: it sleeps in real time until the next task is due, so
-  a move of the clock does not wake it.
+- Started by `celery worker --beat`, `celery beat` is work only once its process runs. A
+  move of the clock before then is lost on it, so give it a command of its own.
 - With RabbitMQ's quorum queues the broker itself holds a task for later, in real time.
 - Under the `gevent` and `eventlet` pools, sleeps keep real time, as elsewhere.
 - Spul waits for tasks that `control.purge()` deletes, as Celery does not say which they were.
