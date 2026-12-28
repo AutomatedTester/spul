@@ -76,6 +76,15 @@ LIBRARIES = ("aiohttp", "aiohappyeyeballs", "asyncpg", "gunicorn", "httpcore", "
 #: to answer, how old a pooled connection is.
 SERVERS = (
     "aiohttp.worker",
+    "asyncpg.compat",
+    "asyncpg._asyncio_compat",
+    "asyncpg.connect_utils",
+    "asyncpg.connection",
+    "asyncpg.cursor",
+    "asyncpg.pool",
+    "asyncpg.prepared_stmt",
+    "asyncpg.protocol.protocol",
+    "asyncpg.transaction",
     "django.utils.autoreload",
     "django_tasks_db.management.commands.db_worker",
     "gunicorn.arbiter",
@@ -100,6 +109,11 @@ SERVERS = (
     "werkzeug._reloader",
 )
 
+#: Where event loops time a TLS handshake and its end: how long the other side
+#: takes to answer. Nobody's code is on the stack by then, so the timer is
+#: told by what it calls.
+_TLS = ("asyncio.sslproto", "uvloop.loop")
+
 #: Standard library modules that sleep between looks at another process or
 #: thread, which moves in real time.
 _REAL_SLEEPERS = ("multiprocessing.pool", "multiprocessing.resource_tracker", "subprocess")
@@ -110,7 +124,7 @@ own_time = contextvars.ContextVar("spul_own_time", default=False)
 
 #: What sets a timer on behalf of the code that called it: who that was
 #: decides whose timer it is.
-_BETWEEN = ("asyncio", "anyio", "contextlib", "spul_probe")
+_BETWEEN = ("asyncio", "async_timeout", "anyio", "contextlib", "spul_probe")
 
 #: How long ``clock.advance`` waits for a loop to run one of its timers.
 RUN_TIMEOUT_S = 10.0
@@ -1049,11 +1063,19 @@ def _install_loop(clock, Loop):
         if self.is_closed():
             raise RuntimeError("Event loop is closed")
         setter = _setter(self)
-        if (own_time.get() or setter in SERVERS) and not clock.released:
+        real = own_time.get() or setter in SERVERS or getattr(callback, "__module__", None) in _TLS
+        if real and not clock.released:
             return clock.real_timers.call_later(self, when - clock.monotonic(), callback, args, context)
         return clock.call_at(self, when, callback, args, context, setter.split(".", 1)[0] in LIBRARIES)
 
-    Loop.time = lambda self: clock.monotonic()
+    def time(self):
+        # asyncpg takes how long it waited from a query's timeout, which is in
+        # real time. It sets no timer from what it reads here.
+        if sys._getframe(1).f_globals.get("__name__", "").startswith("asyncpg."):
+            return _real_monotonic()
+        return clock.monotonic()
+
+    Loop.time = time
     Loop.call_at = call_at
 
 

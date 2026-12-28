@@ -67,6 +67,7 @@ export const python: ProbeUnderTest = {
   name: "python",
   runtime: "python",
   queries: false,
+  outside: true,
   start: [process.env.SPUL_PYTHON ?? "python3", fileURLToPath(new URL("python/app.py", fixtures))],
   load: loadPython,
 };
@@ -85,6 +86,7 @@ export const pythonAiohttp: ProbeUnderTest = {
   name: "python (aiohttp)",
   runtime: "python",
   queries: true,
+  outside: true,
   start: [venvPython, fileURLToPath(new URL("python-aiohttp/app.py", fixtures))],
   load: loadPython,
 };
@@ -94,6 +96,7 @@ export const pythonFastapi: ProbeUnderTest = {
   name: "python (FastAPI)",
   runtime: "python",
   queries: true,
+  outside: true,
   start: [venvPython, fileURLToPath(new URL("python-fastapi/app.py", fixtures))],
   load: loadPython,
 };
@@ -103,6 +106,7 @@ export const pythonDjango: ProbeUnderTest = {
   name: "python (Django)",
   runtime: "python",
   queries: true,
+  outside: true,
   start: [venvPython, fileURLToPath(new URL("python-django/app.py", fixtures))],
   load: loadPython,
 };

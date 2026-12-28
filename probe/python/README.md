@@ -30,7 +30,7 @@ probes"; `probe/conformance` checks it.
   pool or a prepared statement, as SQLAlchemy does) or psycopg 3 runs
   (`execute`, `executemany`, sync and async, so Django's too), once answered,
   with its statement, database, rows and duration; a query is work while it
-  runs.
+  runs, and so is opening a connection.
 - **The trace.** A request's `traceparent` is kept in a `ContextVar` while
   it is served and added to every `http.client`, httpx or aiohttp call made
   meanwhile that has none of its own. aiohttp is instrumented when it is
@@ -41,14 +41,14 @@ probes"; `probe/conformance` checks it.
   timers (`asyncio.sleep`, `call_later`, `call_at`, timeouts), uvloop's too, and the
   `random` module and `uuid.uuid4`, seeded (a forked worker reseeds from
   the seed and which fork it is). `time.localtime`, `gmtime`, `ctime` and
-  `strftime` read it when given no time. Timers aiohttp, httpx,
-  asyncpg and Procrastinate set for themselves (keep-alive,
+  `strftime` read it when given no time. Timers aiohttp, httpx
+  and Procrastinate set for themselves (keep-alive,
   timeouts, the next periodic job) run on the virtual clock but are not work and
   not counted as pending, so the service is never waiting on them. What
   uvicorn, gunicorn and waitress time for themselves (whether a worker is
   alive, when to look for a signal to stop) keeps real time. So do
-  psycopg's waits for its server and its pools, and zuvloop, reported as
-  `escaped`. A thread that sleeps (`time.sleep`) or waits to run a
+  asyncpg's and psycopg's waits for their server and their pools, a TLS
+  handshake, and zuvloop, reported as `escaped`. A thread that sleeps (`time.sleep`) or waits to run a
   `threading.Timer` waits for the clock as well. The clock wakes them and the
   loops' timers one at a time, in due order, and lets each go as far as it
   can: a thread until it sleeps again, ends, or has waited 10 ms for

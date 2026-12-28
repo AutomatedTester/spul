@@ -30,6 +30,7 @@ cargo build -p spul
 
 npm ci
 npm run typecheck
+./target/debug/spul build rb:shop-rails   # the Rails shop's gems, for npm run build; it needs the Ruby in its .ruby-version
 npm run build
 ./target/debug/spul build py:checkout-pricing   # the checkout's pricing service, which its npm tests run
 SPUL_BIN=$PWD/target/debug/spul npm test
@@ -144,9 +145,11 @@ does every push to `trunk`.
 
 CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
-skills' scenarios, and everything else. `.github/workflows/ci.yml` lists the
-parts. The plays of a skill with a step cut out have a job that runs for a
-pull request that touches the skills or their scenarios, and each night.
+skills' scenarios, the checkout's tests, and everything else.
+`.github/workflows/ci.yml` lists the parts. A job should take no more than ten
+minutes, so split one that gets close. The plays of a skill with a step cut
+out have a job that runs for a pull request that touches the skills or their
+scenarios, and each night.
 `.github/workflows/mac-nightly.yml` runs `spul test --filter spul-act` in real
 Chrome on a Mac, because typing selects a field's text with Command+A there. Mac
 runners are scarce, so it runs only each night on `trunk`: after a change to

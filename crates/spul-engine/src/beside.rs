@@ -14,7 +14,7 @@ use spul_protocol::{
 };
 use tokio::{net::TcpListener, runtime::Runtime};
 
-use crate::Wired;
+use crate::{NativeApps, Wired};
 
 /// How long ending the sessions a test left may take.
 const CLEAR_CEILING: Duration = Duration::from_secs(10);
@@ -22,6 +22,7 @@ const CLEAR_CEILING: Duration = Duration::from_secs(10);
 /// What the daemon that serves a copy takes from the engine it is made by.
 pub(crate) struct Beside<'a> {
     pub browser: Option<LaunchOptions>,
+    pub native: Option<Arc<dyn NativeApps>>,
     /// The most a session on it may be granted.
     pub ceiling: &'a [Capability],
 }
@@ -43,9 +44,12 @@ impl Beside<'_> {
     fn serve(&self, driver: &Driver, copy: &Copy) -> ToolResult<Serving> {
         let root = copy.root();
         let driver = driver.for_daemon_of_copy(root, copy.places());
-        let engine = Wired::new(driver, root.join("target/spul/timelines"))?
+        let mut engine = Wired::new(driver, root.join("target/spul/timelines"))?
             .with_browser(self.browser.clone())
             .keeping_browsers_warm();
+        if let Some(apps) = &self.native {
+            engine = engine.with_native_apps(apps.clone());
+        }
         let daemon = Arc::new(Daemon::new(engine).with_ceiling(self.ceiling.to_vec()));
         let failed = |e: std::io::Error| ToolError::Internal(format!("cannot start one: {e}"));
         // Its own: the caller blocks a thread of the one it is on.

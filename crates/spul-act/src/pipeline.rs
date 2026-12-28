@@ -48,7 +48,7 @@ pub(crate) async fn perform(
     // aiming and pressing.
     if actor.app.show().await? {
         mark(actor).await?;
-        settle_and_log(actor, 1, None).await?;
+        settle_first(actor, 1).await?;
     }
     let aim = loop {
         if attempts == actor.config.max_attempts {
@@ -142,7 +142,7 @@ pub(crate) async fn perform(
         if shown != document {
             // Aim at the new page once it has loaded, as after any action.
             mark(actor).await?;
-            settle_and_log(actor, 1, None).await?;
+            settle_first(actor, 1).await?;
             continue;
         }
         if now?.version == version {
@@ -293,6 +293,17 @@ async fn perform_and_settle(actor: &Actor<'_>, input: Input, cause: &str) -> Act
         Ok(()) => settled,
         Err(_) if settled.as_ref().is_ok_and(|s| s.navigated) => settled,
         Err(failed) => Err(failed.into()),
+    }
+}
+
+/// Settles after `inputs` marks made before the action is recorded, the app
+/// and then what runs beside it: an answer the app has may leave work behind,
+/// which would end now before the action and now after it.
+async fn settle_first(actor: &Actor<'_>, inputs: usize) -> ActResult<()> {
+    settle_and_log(actor, inputs, None).await?;
+    match actor.beside {
+        Some(beside) => beside.settle().await,
+        None => Ok(()),
     }
 }
 
@@ -455,8 +466,7 @@ async fn scroll_towards(actor: &Actor<'_>, b: &Bounds, at: (f64, f64)) -> ActRes
     let scroll = Input::Scroll { at, by };
     let marks = actor.app.marks(&scroll);
     actor.app.input(scroll).await?;
-    actor.settle(marks, None).await?;
-    Ok(())
+    settle_first(actor, marks).await
 }
 
 /// The viewport's centre, rounded: the wheel takes whole pixels.
@@ -642,6 +652,7 @@ mod tests {
                 max_attempts: 3,
             },
             soon: None,
+            beside: None,
         }
     }
 
