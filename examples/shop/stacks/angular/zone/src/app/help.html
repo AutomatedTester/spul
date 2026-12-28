@@ -1,0 +1,22 @@
+<main>
+  <h1>Help</h1>
+  <label>Search the answers <input type="search" [formControl]="search" /></label>
+  @if (answers$ | async; as answers) {
+    <ul aria-label="Questions">
+      @for (answer of answers; track answer.question) {
+        <li>
+          <button type="button" [attr.aria-expanded]="open === answer.question" (click)="toggle(answer)">
+            {{ answer.question }}
+          </button>
+          @if (open === answer.question) {
+            <p>{{ answer.text }}</p>
+            <button type="button" (click)="thank()">This helped</button>
+          }
+        </li>
+      } @empty {
+        <li>Nothing here answers that. Write to us.</li>
+      }
+    </ul>
+  }
+  <p role="status">{{ thanks }}</p>
+</main>

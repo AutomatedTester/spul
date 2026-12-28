@@ -174,6 +174,9 @@ and which request asked it. The stack's `bug.e2e.ts` says which line.
 runs as a service in front of the shop, so a stack whose server draws the
 pages can test the first tap on one that is not live yet.
 
+`stacks/angular/zone` is an app of its own: the shop's help page in an Angular
+app that goes by zone.js, as those from before version 21 do.
+
 `components/order-summary.ts` tests one component of a shop alone: what an
 order comes to, mounted in a real browser. The shop's own bundler builds it, or
 Vite for Next.js, as for that shop's own component tests.
