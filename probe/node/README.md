@@ -132,8 +132,26 @@ Not yet followed: a queue that is paused (its jobs stay work), a processor in
 a worker thread (`useWorkerThreads`), and flows over a client other than
 `ioredis`.
 
-Not yet: `pg` cursors and streams,
-and `http2` servers.
+The commands a service sends to Redis with
+[ioredis](https://github.com/redis/ioredis) (tested with 5.11 and 6.2) are
+recorded as queries: `HSET cart:1`, with the keys and never a value.
+
+- Each command of a pipeline is one, and of a transaction once it has happened.
+  A script made with `defineCommand` goes by its name: `EVALSHA admit
+  visits:ada`. What Redis answers with an error is not recorded.
+- A read that waits (`BLPOP`, `XREAD` with `BLOCK` and the like) is not work,
+  and its timeout is on the session's clock, as are those that `ioredis` itself
+  puts on such a read (`commandTimeout`, `blockingTimeout`). So nothing tells Spul that
+  another process is about to take what was pushed to a list or published: if
+  those are your jobs, report them with `job`.
+- To end a read, the probe opens a connection for a moment, with the client's
+  own options, and asks `CLIENT LIST` and `CLIENT UNBLOCK`: a user of Redis
+  that may not ask that waits on, with a warning.
+- What BullMQ asks, also on a connection that it shares with the service, is
+  left out, as is what the client asks to set up its connection.
+
+Not yet: `pg` cursors and streams, other clients for Redis than `ioredis`,
+`ioredis` bundled into the application's own files, and `http2` servers.
 
 ```sh
 npm run build -w probe/node     # dist/probe.js, what Spul loads

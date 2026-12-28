@@ -56,7 +56,8 @@ function requireFrom(from: string, specifier: string): unknown {
 
 function apply(name: string, exports: unknown, file: () => string): void {
   const patch = patches.get(name);
-  if (!patch || exports === null || typeof exports !== "object" || patched.has(exports)) return;
+  // A library can be a class or a function, with the rest as its properties.
+  if (!patch || exports === null || (typeof exports !== "object" && typeof exports !== "function") || patched.has(exports)) return;
   patched.add(exports);
   try {
     const load = (path: string) => requireFrom(file(), fileURLToPath(new URL(path, file()))) as never;
