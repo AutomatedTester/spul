@@ -159,12 +159,14 @@ the next task of its schedule, and is work from then until it has sent what is d
 schedule is no reason to move the clock. After a move past several times of a task, beat sends it
 once, as it does after a computer has slept. It keeps its schedule in memory in place of its
 file, which would hold the times of an earlier run. A scheduler that keeps it in the
-application's database, such as django-celery-beat's, starts from what is there, and looks for changes when the clock moves.
+application's database, as django-celery-beat's does (2.9 was tried, by hand), starts from what is
+there. It hears of changes at a move of the clock by 5 seconds or more.
 
 - Tested with Redis as the broker and the store of results, and the `prefork`, `solo` and
   `threads` pools. Celery does not support Windows, so none of it is tested there.
-- Started by `celery worker --beat`, `celery beat` is work only once its process runs. A
-  move of the clock before then is lost on it, so give it a command of its own.
+- `celery beat` counts from when it first looks, so Spul waits for it to start. It knows it by that
+  command. Started another way, such as by `celery worker --beat` or a script, beat misses
+  what falls due in a move of the clock before it is ready.
 - With RabbitMQ's quorum queues the broker itself holds a task for later, in real time.
 - Under the `gevent` and `eventlet` pools, sleeps keep real time, as elsewhere.
 - Spul waits for tasks that `control.purge()` deletes, as Celery does not say which they were.

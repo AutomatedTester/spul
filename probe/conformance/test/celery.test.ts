@@ -323,8 +323,10 @@ test("a task of beat's schedule is sent when the clock gets to its time, whateve
     assert.deepEqual(first.items, [{ kind: "other", id: "celery beat" }], "it is work from the start");
     await asleep(conn);
     assert.equal(conn.lastWork()!.next_due_ms, null, "it is no reason to move the clock");
-    await move(15 * MINUTE - 1);
-    await asleep(conn);
+    for (const early of [1, 0.3]) {
+      await move(15 * MINUTE - early);
+      await asleep(conn);
+    }
     assert.deepEqual(said(conn), []);
     for (let n = 0; n < 2; n++) {
       const at = conn.messages.length;
