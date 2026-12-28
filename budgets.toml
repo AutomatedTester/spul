@@ -18,6 +18,15 @@ limit = 2000
 margin = 0.15
 blocks = false
 
+[budgets.edit-to-vite-component-result]
+measures = "Save a React component to its tests' results, built with Vite, warm daemon"
+sample = "shop-react"
+on = ["chrome", "firefox"]
+unit = "ms"
+gate = "compared"
+limit = 2000
+blocks = false
+
 [budgets.edit-to-npm-result]
 measures = "Save a file to its package's test results, npm, warm daemon"
 sample = "npm"

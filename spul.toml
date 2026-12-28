@@ -158,7 +158,7 @@ env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 # Its test measures the spul binary, with a browser too where there is one, and
 # runs the outcome badge's tests with it.
 [build.targets."cargo:spul-bench"]
-inputs = ["budgets.toml", "probe/web/generated", "liveview/src/badge.ts"]
+inputs = ["budgets.toml", "probe/web/generated", "liveview/src/badge.ts", "examples/shop-react/src/components/Totals.tsx"]
 deps = ["cargo:spul", "component:outcome-badge"]
 world = true
 env = [

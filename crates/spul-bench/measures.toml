@@ -53,6 +53,13 @@ find = "class: `outcome "
 replace = "class: `edit-{n} outcome "
 tests = "component:outcome-badge"
 
+[edit-to-vite-component-result]
+kind = "edit"
+file = "examples/shop-react/src/components/Totals.tsx"
+find = 'className="w-full"'
+replace = 'className="w-full edit-{n}"'
+tests = "component:shop-react-order-summary"
+
 [edit-to-npm-result]
 kind = "edit"
 sample = "npm"
