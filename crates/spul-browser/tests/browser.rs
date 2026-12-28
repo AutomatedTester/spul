@@ -630,6 +630,79 @@ async fn firefox_asks_for_no_icon_of_a_page() {
     within(browser.close()).await.unwrap();
 }
 
+/// A `mailto:` link would open the mail program of whoever runs the tests.
+/// Here that program is a script, which leaves a file when it is started.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn firefox_starts_no_mail_program() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(mut options) = options() else {
+        return;
+    };
+    if options.browser != BrowserKind::Firefox {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let at = |name: &str| home.path().join(name).display().to_string();
+    let script = |name: &str, body: String| {
+        std::fs::write(at(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    script("mail", format!("echo \"$1\" > '{}'", at("started")));
+    std::fs::create_dir(at("applications")).unwrap();
+    std::fs::write(
+        at("applications/mail.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Mail\nExec={} %u\n\
+             MimeType=x-scheme-handler/mailto;\n",
+            at("mail")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        at("mimeapps.list"),
+        "[Default Applications]\nx-scheme-handler/mailto=mail.desktop\n",
+    )
+    .unwrap();
+    let firefox = options.binary.take().unwrap();
+    script(
+        "firefox",
+        format!(
+            "export XDG_CONFIG_HOME='{0}' XDG_DATA_HOME='{0}'\nexec '{1}' \"$@\"",
+            home.path().display(),
+            firefox.display()
+        ),
+    );
+    options.binary = Some(at("firefox").into());
+
+    let browser = within(Browser::launch(&options)).await.unwrap();
+    let url = serve(
+        "<title>Contact</title><a href='mailto:shop@a.test' \
+         style='position:fixed;left:0;top:0;width:200px;height:200px'>Mail</a>",
+    )
+    .await;
+    within(browser.navigate(&url)).await.unwrap();
+    within(browser.perform_input(click_at(50.0, 50.0)))
+        .await
+        .unwrap();
+    let title = within(browser.bidi().command(
+        "script.evaluate",
+        json!({
+            "expression": "document.title",
+            "target": {"context": browser.context()},
+            "awaitPromise": false,
+        }),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(title["result"]["value"], "Contact");
+    // Firefox starts the program before it exits.
+    within(browser.close()).await.unwrap();
+    let started = std::fs::read_to_string(at("started")).ok();
+    assert_eq!(started, None, "the mail program was started");
+}
+
 #[tokio::test]
 async fn a_removed_preload_script_no_longer_runs_on_new_pages() {
     let Some(browser) = launch().await else {
