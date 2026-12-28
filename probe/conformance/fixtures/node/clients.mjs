@@ -82,6 +82,8 @@ const clients = {
   "late-error": (url) =>
     new Promise((resolve) => {
       const asked = https.get(url, { agent: kept }, async (up) => {
+        // An empty line, which no server minds: it has its answer.
+        up.socket.write("\r\n");
         await sleep(50);
         up.resume().on("end", () => resolve("whole"));
       });

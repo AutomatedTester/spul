@@ -409,6 +409,21 @@ impl Npm {
         self.run(p, &mut cmd)
     }
 
+    /// Installs the project that what is in `dir` takes its packages from,
+    /// as [`Npm::install`] does: the nearest at or above it, if any.
+    pub(crate) fn install_at(&self, dir: &Path) -> ToolResult<()> {
+        let dir = normalize(dir);
+        let packages = self.packages()?;
+        let at = |place: &Path| {
+            // The root of a workspace need not be a package of it.
+            let mut all = packages.iter();
+            all.find(|p| normalize(&p.dir) == place || normalize(&p.project) == place)
+        };
+        dir.ancestors()
+            .find_map(at)
+            .map_or(Ok(()), |p| self.install(p))
+    }
+
     /// Installs what the lockfile of the project of `p` says, when nothing is
     /// installed yet: a project fresh from its repository builds as it is.
     /// Later changes to the lockfile are the person's to install.

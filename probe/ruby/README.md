@@ -130,6 +130,5 @@ bundle install
 bundle exec rake test
 ```
 
-`npm test -w probe/conformance` runs them too, where Ruby and those gems are
-installed. `SPUL_REQUIRE_RUBY=1` makes it fail rather than skip where they
-are not.
+`spul test run --selection all --filter rb:ruby` runs them too. The checks that
+every service probe passes are in `probe/conformance`, and need the same gems.
