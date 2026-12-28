@@ -1484,7 +1484,8 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
         .ok_or_else(|| internal("no Firefox: set SPUL_FIREFOX to a Firefox binary"))?;
     let mut profile = Profile::new("spul-firefox-")
         .map_err(|e| internal(format!("cannot make a Firefox profile: {e}")))?;
-    std::fs::write(profile.path().join("user.js"), FIREFOX_PREFS)
+    std::fs::write(profile.path().join("user.js"), format!("{FIREFOX_PREFS}{}
+", std::env::var("X_PREFS").unwrap_or_default()))
         .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
     let mut process = Command::new(binary)
         .arg("-headless")

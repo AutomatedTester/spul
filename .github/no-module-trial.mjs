@@ -28,6 +28,11 @@ const phase = async (name, parallel, load, ms) => {
   hogs.forEach((h) => h.kill());
   console.log(name, JSON.stringify(tally));
 };
-await phase("quiet", 1, 0, 4 * 60_000);
-await phase("four", 4, 0, 8 * 60_000);
-await phase("busy", 4, 6, 10 * 60_000);
+const DIRECT = 'user_pref("network.proxy.type", 0);';
+for (let round = 0; round < 3; round++) {
+  for (const [name, prefs] of [["asis", ""], ["direct", DIRECT]]) {
+    process.env.X_PREFS = prefs;
+    await phase(`${name}-four-${round}`, 4, 0, 2 * 60_000);
+    await phase(`${name}-busy-${round}`, 4, 6, 2.5 * 60_000);
+  }
+}
