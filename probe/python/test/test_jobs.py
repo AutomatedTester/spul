@@ -110,6 +110,14 @@ def test_a_job_queued_in_another_process_can_be_cancelled(probe):
     assert probe.records == [(dict(JOB, phase="cancelled"), TRACE.trace_id)]
 
 
+def test_a_job_queued_outside_a_trace_is_cancelled_in_the_one_that_cancels_it(probe):
+    _jobs.Job(probe, "jobs", "send-receipt", "7").queued()
+    token = _http.trace.set(TRACE)
+    _jobs.Job(probe, "jobs", "send-receipt", "7").cancelled()
+    _http.trace.reset(token)
+    assert [t for _, t in probe.records] == [None, TRACE.trace_id]
+
+
 def test_a_job_queued_again_after_it_was_cancelled_is_work_again(probe):
     for _ in range(2):
         _jobs.Job(probe, "jobs", "send-receipt", "7").queued()

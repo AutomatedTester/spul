@@ -232,7 +232,8 @@ for (const probe of probes) {
           assert.ok(reply.result, `advance: ${JSON.stringify(reply)}`);
           const last = fail ? "failed" : "finished";
           await conn.waitFor((m) => m.type === "record" && (m as RecordMessage).body.phase === last, `the ${last} record`);
-          await conn.waitForWork((w) => w.items.filter((i) => !i.periodic).length === 0, "idle again");
+          const ended = conn.messages.findIndex((m) => m.type === "record" && (m as RecordMessage).body.phase === last);
+          await conn.waitForWork((w) => w.items.filter((i) => !i.periodic).length === 0, "idle again", ended);
           // Said to run before its start is recorded: from then on the daemon
           // stops counting the one that waits, wherever that was queued.
           const started = conn.messages.findIndex((m) => m.type === "record" && (m as RecordMessage).body.phase === "started");
@@ -263,7 +264,8 @@ for (const probe of probes) {
         const reply = await conn.command({ type: "clock.advance", to_ms: START + 100 });
         assert.ok(reply.result, `advance: ${JSON.stringify(reply)}`);
         await conn.waitFor((m) => m.type === "record" && (m as RecordMessage).body.phase === "cancelled", "the cancelled record");
-        await conn.waitForWork((w) => w.items.filter((i) => !i.periodic).length === 0, "idle again");
+        const cancelled = conn.messages.findIndex((m) => m.type === "record" && (m as RecordMessage).body.phase === "cancelled");
+        await conn.waitForWork((w) => w.items.filter((i) => !i.periodic).length === 0, "idle again", cancelled);
         const origin = { process: "service:cart", trace_id: TRACE_ID, span_id: SPAN_ID };
         const job = { kind: "job", queue: "jobs", job: "send-receipt", id: "7" };
         assert.deepEqual(

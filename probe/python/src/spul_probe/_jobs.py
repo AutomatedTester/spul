@@ -97,7 +97,7 @@ class Job:
         process that queued it: no run follows."""
         with _lock:
             waiting = _queued.pop((self.queue, self.id), None)
-        self._probe.record(self._body("cancelled"), waiting[1] if waiting else _http.trace.get())
+        self._probe.record(self._body("cancelled"), (waiting and waiting[1]) or _http.trace.get())
         if waiting:
             waiting[0]()
 
