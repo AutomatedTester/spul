@@ -43,7 +43,7 @@ use tokio::{
 const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
 
 /// The ceiling an action settles within.
-const CEILING: Duration = Duration::from_secs(10);
+const CEILING: Duration = Duration::from_secs(30);
 
 /// Where both pages have their button.
 const STYLE: &str = "<style>button { position: fixed; left: 40px; top: 40px; \

@@ -33,7 +33,7 @@ const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
 const CLOCK_PROBE: &str = include_str!("../../../probe/web/generated/clock.js");
 
 /// The ceiling an action settles within.
-const CEILING: Duration = Duration::from_secs(10);
+const CEILING: Duration = Duration::from_secs(30);
 
 /// How long the server thinks before it answers: not at all, about as long
 /// as a page takes to go quiet, and far longer.

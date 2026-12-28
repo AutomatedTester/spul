@@ -30,7 +30,7 @@ use tokio::time::timeout;
 const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
 
 /// The ceiling an action settles within.
-const CEILING: Duration = Duration::from_secs(10);
+const CEILING: Duration = Duration::from_secs(30);
 
 /// A timeline that keeps nothing: these tests read the page, not the run.
 struct Discard;

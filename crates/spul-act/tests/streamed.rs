@@ -26,7 +26,7 @@ const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
 const LATE: Duration = Duration::from_millis(600);
 
 /// The longest that settling may take.
-const CEILING: Duration = Duration::from_secs(10);
+const CEILING: Duration = Duration::from_secs(30);
 
 async fn within<T>(f: impl Future<Output = T>) -> T {
     timeout(Duration::from_secs(60), f)

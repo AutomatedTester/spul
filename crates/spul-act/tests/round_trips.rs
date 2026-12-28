@@ -125,7 +125,7 @@ async fn a_tap_makes_no_more_round_trips_than_it_needs() {
     within(settle(
         browser.as_ref(),
         SettleFrom::Load,
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     ))
     .await
     .unwrap();

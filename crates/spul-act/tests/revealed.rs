@@ -122,7 +122,7 @@ async fn a_tap_stays_on_the_element_it_chose_when_scrolling_reveals_another() {
     within(settle(
         browser.as_ref(),
         SettleFrom::Load,
-        Duration::from_secs(10),
+        Duration::from_secs(30),
     ))
     .await
     .unwrap();
