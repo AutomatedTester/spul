@@ -15,6 +15,8 @@ import {
   RUN_FRAMES,
   registerIdleHandlers,
   SETTING_OFF_MS,
+  STREAM_MS,
+  STREAM_SILENCE_MS,
   TASK_CHECK_MS,
   TASK_CHECKS,
   TASK_HOPS,
@@ -614,6 +616,87 @@ test("a fetch is busy until its body has been read", async () => {
   await body;
   await tick();
   assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
+});
+
+/** A page that has just been answered with a stream. `send` gives its next part, or its end. */
+async function streaming(init?: { method: string }, type = "text/x-component") {
+  const w = fakeWindow();
+  let parts: ReadableStreamDefaultController<string>;
+  const stream = new ReadableStream<string>({ start: (controller) => void (parts = controller) });
+  w.win.fetch = async () => new Response(stream as never, { headers: { "content-type": type } });
+  const { t, sent } = tracker();
+  installIdle(w.win as never, t);
+  const response = (await w.win.fetch("/late", init)) as Response;
+  const last = async () => {
+    await tick();
+    return sent.at(-1);
+  };
+  const send = (part?: string) => (part === undefined ? parts.close() : parts.enqueue(part));
+  return { ...w, response, last, send };
+}
+
+const SETTLED = { type: "idle", version: 1 };
+const READING = { type: "busy", reasons: ["read GET /late"] };
+
+test("a page is busy while it waits for the next part of a stream", async () => {
+  const p = await streaming();
+  assert.deepEqual(await p.last(), SETTLED);
+  const reader = p.response.body!.getReader();
+  assert.deepEqual(await p.last(), SETTLED);
+  for (const part of ["one", undefined]) {
+    const reading = reader.read();
+    assert.deepEqual(await p.last(), READING);
+    p.send(part);
+    assert.equal(((await reading) as { value: unknown }).value, part);
+    assert.deepEqual(await p.last(), SETTLED);
+  }
+});
+
+test("a stream that a page lets go of holds it no longer", async () => {
+  const p = await streaming();
+  const reader = p.response.body!.getReader();
+  void reader.read();
+  assert.deepEqual(await p.last(), READING);
+  await reader.cancel();
+  assert.deepEqual(await p.last(), SETTLED);
+});
+
+test("a stream that falls silent, or goes on and on, holds the page no longer", async () => {
+  for (const ms of [STREAM_SILENCE_MS, STREAM_MS]) {
+    const p = await streaming();
+    const reader = p.response.body!.getReader();
+    p.send("one");
+    await reader.read();
+    const reading = reader.read();
+    assert.deepEqual(await p.last(), READING);
+    p.runTimersOf(ms);
+    assert.deepEqual(await p.last(), SETTLED);
+    p.send("two");
+    await reading;
+    void reader.read();
+    assert.deepEqual(await p.last(), SETTLED);
+  }
+});
+
+test("each part starts a stream's silence anew", async () => {
+  const p = await streaming();
+  const reader = p.response.body!.getReader();
+  const reading = reader.read();
+  p.send("one");
+  await reading;
+  // Nothing is left to say that the first part never came.
+  p.runTimersOf(STREAM_SILENCE_MS);
+  void reader.read();
+  assert.deepEqual(await p.last(), READING);
+});
+
+test("events that a page listens for do not hold it, and those that answer a POST do", async () => {
+  const listens = await streaming(undefined, "text/event-stream; charset=utf-8");
+  void listens.response.body!.getReader().read();
+  assert.deepEqual(await listens.last(), SETTLED);
+  const asks = await streaming({ method: "POST" }, "text/event-stream");
+  void asks.response.body!.getReader().read();
+  assert.deepEqual(await asks.last(), { type: "busy", reasons: ["read POST /late"] });
 });
 
 test("scrolling is busy until it ends", async () => {
