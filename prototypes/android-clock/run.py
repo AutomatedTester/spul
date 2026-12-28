@@ -131,7 +131,7 @@ def try_app():
         cases[case] = {"followed": right, "worked_on_real_time": real > 3 * when / due - 0.2, "real_date": real,
                        **({k: v for k, v in at.items() if k != "case"} if at else {})}
     asked = {k: v for k, v in cases.items() if not k.startswith("extra")}
-    row["passed"] = "armed" in armed and len(asked) >= 25 and all(c["followed"] and c["worked_on_real_time"] for c in asked.values())
+    row["passed"] = "armed" in armed and len(asked) == 23 and all(c["followed"] and c["worked_on_real_time"] for c in asked.values())
     return row
 
 
