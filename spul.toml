@@ -191,10 +191,9 @@ env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_
 [build.targets."cargo:spul-engine"]
 inputs = [
   "crates/spul-build/tests/samples", "probe/conformance/fixtures/bullmq",
-  "probe/conformance/fixtures/pg-boss", "probe/ruby/lib",
+  "probe/conformance/fixtures/pg-boss", "probe/python/src", "probe/ruby/lib",
 ]
-# A Python service in these tests runs in the Python probe's environment.
-deps = ["npm:@spul/probe-node", "py:spul-probe"]
+deps = ["npm:@spul/probe-node"]
 env = [
   "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
   "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",

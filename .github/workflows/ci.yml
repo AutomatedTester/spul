@@ -88,6 +88,10 @@ jobs:
       # spul-engine. It is a project of its own, too big for every job.
       - if: (startsWith(matrix.part, 'Rust engine') || startsWith(matrix.part, 'Rust build')) && hashFiles('crates/spul-build/tests/samples/angular/package-lock.json') != ''
         run: npm ci --prefix crates/spul-build/tests/samples/angular
+      # spul-engine's test of a Celery worker runs in the environment that
+      # building the Python probe makes. No other part needs it built.
+      - if: startsWith(matrix.part, 'Rust engine')
+        run: ./target/release/spul build run --filter py:spul-probe
       # The skills and the block in AGENTS.md that agents working here read
       # are what this spul writes. Its --check keeps, and passes, a file
       # someone edited, as it should in a project; here those edits belong
@@ -131,8 +135,8 @@ jobs:
           # the checkout's own tests play a sample both ways.
           SPUL_SKILL_REPLAYS: ${{ startsWith(matrix.part, 'skills') && '0' || '' }}
           NODE_OPTIONS: ${{ matrix.node }}
-          # Building the Python probe, which spul-engine depends on, installs
-          # Celery, so a test that needs it fails rather than skips.
+          # The Python probe was built above, so a test that needs Celery
+          # fails rather than skips.
           SPUL_REQUIRE_CELERY: ${{ startsWith(matrix.part, 'Rust engine') && '1' || '' }}
       - name: Keep the run's timelines
         if: always()
