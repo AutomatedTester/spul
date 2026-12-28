@@ -13,6 +13,8 @@ import { Service, unlessFailed } from "../src/service.ts";
 const START = 946684800000;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+/** Within which a job that can start does, in ms of real time. By itself, Sidekiq first looks which are due after ten seconds. */
+const SOON = 8_000;
 const TRACE_ID = "a21624277586e6a45bcb144877366f07";
 const TRACEPARENT = `00-${TRACE_ID}-fa0a615d3301a694-01`;
 
@@ -79,7 +81,7 @@ async function shop(t: TestContext, more: Record<string, string> = {}): Promise<
     },
     async worker() {
       const queues = ["mail", "default", "letters"].flatMap((it) => ["-q", it]);
-      return (await start("-S", "bundle", "exec", "sidekiq", "-c", "2", ...queues, "-r", fixture("jobs.rb"))).conn;
+      return (await start("-S", "bundle", "exec", "sidekiq", "-c", "2", "-t", "3", ...queues, "-r", fixture("jobs.rb"))).conn;
     },
     async advance(ms) {
       now = START + ms;
@@ -98,7 +100,12 @@ const step = (conn: Connection, phase: string, job: string, n = 0) => {
     const r = m as RecordMessage;
     return r.type === "record" && r.body.kind === "job" && r.body.phase === phase && r.body.job === job;
   };
-  return conn.waitFor<RecordMessage>((m) => wanted(m) && conn.records().filter(wanted).indexOf(m as RecordMessage) === n, `${phase} ${job}`);
+  const arrives = conn.waitFor<RecordMessage>((m) => wanted(m) && conn.records().filter(wanted).indexOf(m as RecordMessage) === n, `${phase} ${job}`);
+  let timer: NodeJS.Timeout;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no ${phase} ${job} in time: ${said(conn).join(", ")}`)), SOON);
+  });
+  return Promise.race([arrives, late]).finally(() => clearTimeout(timer));
 };
 const idle = (conn: Connection) => conn.waitForWork((w) => !w.items.length && w === conn.lastWork(), "an idle probe");
 const dueIn = (r: RecordMessage) => Number(r.body.due_ms) - START;
@@ -233,12 +240,14 @@ test("a job taken off its queue, the schedule or the retries is cancelled", asyn
   await step(conn, "queued", "ReceiptJob");
   await post("/delete", { job: failing });
   await advance(3 * HOUR);
+  await post("/orders", { email: "cy@example.com" });
+  await step(conn, "finished", "ReceiptJob");
   assert.deepEqual(phases(web, failing), ["queued", "cancelled"]);
   // Those are no longer waiting for anything.
   await post("/clear", { set: "dead" });
   assert.equal(said(web).filter((it) => it.startsWith("cancelled")).length, 9);
   assert.deepEqual(phases(conn, failing), ["started", "failed", "queued"]);
-  assert.equal(steps(conn).length, 3);
+  assert.equal(steps(conn).length, 5);
 });
 
 test("a job for later can be moved, or run at once", async (t) => {
@@ -311,6 +320,61 @@ test("a job that Active Job gives to Sidekiq is recorded once", async (t) => {
   assert.deepEqual(phases(conn, job), ["started", "failed", "queued", "started", "failed"]);
   assert.deepEqual(phases(conn, later), ["started", "finished"]);
   assert.deepEqual(new Set(steps(conn).map((r) => r.body.job)), new Set(["LetterJob"]));
+});
+
+test("a job of Active Job's that Sidekiq's middleware stops has run, or failed", async (t) => {
+  const { post, worker } = await shop(t);
+  const [moved] = await post("/letters", { email: "moved@example.com" });
+  const [smudged] = await post("/letters", { email: "smudged@example.com" });
+  const conn = await worker();
+  await step(conn, "finished", "LetterJob");
+  assert.equal((await step(conn, "failed", "LetterJob")).body.error, "the address is not readable");
+  await step(conn, "queued", "LetterJob");
+  assert.deepEqual(phases(conn, moved), ["started", "finished"]);
+  assert.deepEqual(phases(conn, smudged), ["started", "failed", "queued"]);
+  await idle(conn);
+});
+
+test("a job is recorded once with an adapter of the application's own", async (t) => {
+  const { web, post, worker } = await shop(t);
+  const job = await post("/cards", { email: "ada@example.com" });
+  const conn = await worker();
+  await step(conn, "finished", "CardJob");
+  assert.deepEqual([phases(web, job), phases(conn, job)], [["queued"], ["started", "finished"]]);
+});
+
+test("a job that the application queues as another comes due is queued", async (t) => {
+  const { web, post, worker, advance } = await shop(t);
+  await post("/parcels", { hours: 1 });
+  const conn = await worker();
+  await advance(HOUR);
+  await step(conn, "finished", "ParcelJob");
+  const { body } = await step(conn, "finished", "ReminderJob");
+  assert.deepEqual([...phases(conn, String(body.id))], ["queued", "started", "finished"]);
+  assert.deepEqual([said(web), phases(conn, String(steps(web)[0]!.body.id))], [["queued ParcelJob"], ["started", "finished"]]);
+});
+
+test("a job can be found at the very time its record gives", async (t) => {
+  const { web, post, worker, advance } = await shop(t);
+  const conn = await worker();
+  // As floats of seconds, this time and a quarter come to a little more.
+  await advance(60_003);
+  await post("/reminders/soon", { seconds: 0.25 });
+  const due = dueIn(await step(web, "queued", "ReminderJob"));
+  assert.ok(due === 60_253 || due === 60_254, String(due));
+  await advance(due);
+  await step(conn, "finished", "ReminderJob");
+});
+
+test("a job that Sidekiq puts back as it stops is queued again", async (t) => {
+  const { post, worker } = await shop(t);
+  const job = await post("/inventories");
+  const conn = await worker();
+  await step(conn, "started", "InventoryJob");
+  process.kill(Number(conn.messages.find((m) => m.type === "hello")!["pid" as never]), "SIGTERM");
+  assert.match(String((await step(conn, "failed", "InventoryJob")).body.error), /Shutdown/);
+  assert.deepEqual(phases(conn, job), ["started", "queued", "failed"]);
+  await step(await worker(), "started", "InventoryJob");
 });
 
 test("a job run at once, off any queue, is the request's own doing", async (t) => {

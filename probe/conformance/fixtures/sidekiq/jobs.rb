@@ -60,10 +60,39 @@ class HeldJob
   def perform = nil
 end
 
+# One of which the shop's own middleware tells the staff, once it goes out.
+class ParcelJob
+  include Sidekiq::Job
+
+  def perform = nil
+end
+
+# Takes longer, on real time, than Sidekiq waits for a job when it stops.
+class InventoryJob
+  include Sidekiq::Job
+
+  def perform = IO.select(nil, nil, nil, 30)
+end
+
 class Holding
   include Sidekiq::ClientMiddleware
 
-  def call(_name, job, _queue, _pool) = job["class"] == "HeldJob" && !job["at"] ? false : yield
+  def call(_name, job, _queue, _pool)
+    ReminderJob.perform_async("staff@example.com") if job["class"] == "ParcelJob" && !job["at"]
+    job["class"] == "HeldJob" && !job["at"] ? false : yield
+  end
+end
+
+# What the shop's worker does with letters before Active Job has them.
+class Sorting
+  include Sidekiq::ServerMiddleware
+
+  def call(_instance, job, _queue)
+    to = job["wrapped"].to_s == "LetterJob" ? job["args"].first["arguments"].first : ""
+    raise "the address is not readable" if to.start_with?("smudged")
+
+    yield unless to.start_with?("moved")
+  end
 end
 
 # The same jobs through Active Job.
@@ -76,6 +105,17 @@ class LetterJob < ActiveJob::Base
   def perform(email) = email.start_with?("bounces") && raise("the mailbox does not exist")
 end
 
+# An application can have an adapter of its own.
+class PostAdapter
+  def enqueue(job) = ActiveJob::QueueAdapters::SidekiqAdapter.new.enqueue(job)
+
+  def enqueue_at(job, time) = ActiveJob::QueueAdapters::SidekiqAdapter.new.enqueue_at(job, time)
+end
+
+class CardJob < LetterJob
+  self.queue_adapter = PostAdapter.new
+end
+
 ActiveJob::Base.logger = nil
 hold = ->(chain) { chain.add(Holding) }
 Sidekiq.configure_client do |config|
@@ -84,7 +124,10 @@ Sidekiq.configure_client do |config|
 end
 Sidekiq.configure_server do |config|
   config.client_middleware(&hold)
+  config.server_middleware { |chain| chain.add(Sorting) }
   config[:max_iteration_runtime] = 0.2
+  # So seldom that only the clock's moves make it look in time.
+  config[:average_scheduled_poll_interval] = 600
   # The suite waits for this line of every service. A web server has its own.
   config.on(:startup) { $stdout.write("listening 0\n") && $stdout.flush } unless ENV["EMBEDDED"]
 end

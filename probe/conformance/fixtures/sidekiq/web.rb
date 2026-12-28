@@ -18,6 +18,7 @@ ROUTES = {
   "/orders" => ->(email:) { ReceiptJob.perform_async(email) },
   "/orders/slowly" => ->(email:) { OrderJob.perform_async(email) },
   "/reminders" => ->(email:, hours:) { ReminderJob.perform_in(hours * 3600, email) },
+  "/reminders/soon" => ->(seconds:) { ReminderJob.perform_in(seconds, "ada@example.com") },
   "/reminders/at" => ->(email:, at:) { ReminderJob.perform_at(Time.at(at), email) },
   "/reminders/all" => lambda do |emails:, hours: nil|
     at = hours ? { "at" => Time.now.to_f + (hours * 3600) } : {}
@@ -26,6 +27,9 @@ ROUTES = {
   "/audits" => -> { AuditJob.perform_async },
   "/films" => ->(films:) { FilmsJob.perform_async(films) },
   "/held" => ->(hours: 0) { HeldJob.perform_in(hours * 3600) },
+  "/parcels" => ->(hours:) { ParcelJob.perform_in(hours * 3600) },
+  "/inventories" => -> { InventoryJob.perform_async },
+  "/cards" => ->(email:) { CardJob.perform_later(email).job_id },
   "/letters" => ->(email:, hours: nil) { (hours ? LetterJob.set(wait: hours * 3600) : LetterJob).perform_later(email).then { |job| [job.job_id, job.provider_job_id] } },
   "/letters/all" => ->(emails:) { emails.map { |email| LetterJob.new(email) }.tap { |jobs| ActiveJob.perform_all_later(jobs) }.map(&:job_id) },
   "/inline" => ->(email:) { ReminderJob.perform_inline(email) },
