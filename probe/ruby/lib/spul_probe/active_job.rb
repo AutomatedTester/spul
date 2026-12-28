@@ -20,14 +20,11 @@ module SpulProbe
     class << self
       # Hands these jobs to their queue, which is what the block does.
       def enqueuing(jobs)
-        thread = Thread.current
-        before = thread[ENQUEUING]
-        thread[ENQUEUING] = jobs
-        result = yield
-        jobs.each { |job| queued(job, table: TABLES.include?(job.class.queue_adapter_name.to_s)) }
-        result
-      ensure
-        thread[ENQUEUING] = before
+        Work.holding(ENQUEUING, jobs) do
+          result = yield
+          jobs.each { |job| queued(job, table: TABLES.include?(job.class.queue_adapter_name.to_s)) }
+          result
+        end
       end
 
       def queued(job, table:)
@@ -119,13 +116,7 @@ module SpulProbe
     module Taking
       KEY = :spul_taking
 
-      def self.now
-        before = Thread.current[KEY]
-        Thread.current[KEY] = true
-        yield
-      ensure
-        Thread.current[KEY] = before
-      end
+      def self.now(&) = Work.holding(KEY, true, &)
     end
 
     # A job on Solid Queue that goes before it starts, whether the application
