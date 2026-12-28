@@ -68,7 +68,7 @@ _real_call_at = asyncio.base_events.BaseEventLoop.call_at
 
 #: Libraries whose own timers (keep-alive, timeouts) the service does not
 #: wait on: a timer set from their code is the library's, not the service's.
-LIBRARIES = ("aiohttp", "aiohappyeyeballs", "amqp", "asyncpg", "billiard", "celery", "gunicorn", "httpcore", "httpx", "kombu", "procrastinate", "psycopg", "psycopg_pool", "redis", "uvicorn", "websockets")
+LIBRARIES = ("aiohttp", "aiohappyeyeballs", "amqp", "asyncpg", "billiard", "celery", "gunicorn", "httpcore", "httpx", "kombu", "procrastinate", "psycopg", "psycopg_pool", "uvicorn", "websockets")
 
 #: Modules that keep the real clock, since what they time is themselves and
 #: other processes: whether a web server's worker is still alive, when to look
@@ -112,6 +112,7 @@ SERVERS = (
 #: The same for a Celery worker, its broker and the processes it runs tasks in:
 #: these take the time by name, or as a default of their functions.
 _WORKERS = (
+    "amqp.connection",
     "billiard.common",
     "billiard.connection",
     "billiard.pool",

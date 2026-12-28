@@ -17,6 +17,7 @@ own that ``clock.advance`` may reach a moment later. So the worker sends along
 what its clock said, and the task waits for that.
 """
 
+import collections
 import contextvars
 import functools
 import heapq
@@ -41,6 +42,12 @@ _run = contextvars.ContextVar("spul_celery_run", default=None)
 
 #: Why ``Task.retry`` tries a task again, while it does.
 _retrying = contextvars.ContextVar("spul_celery_retrying", default=None)
+
+#: The process of the worker, whose forks run its tasks.
+_worker_pid = None
+
+#: What a task ends with when the process it ran in does.
+_DIED = ("SystemExit", "Terminated", "TimeLimitExceeded", "WorkerLostError")
 
 
 def instrument(probe):
@@ -216,7 +223,9 @@ def _instrument_tracer(probe, module):
                 raise
             finally:
                 _run.reset(running)
-                run.end(error)
+                # The worker says how a process went that it, or the task, ends.
+                if not (isinstance(error, SystemExit) and _worker_pid not in (None, os.getpid())):
+                    run.end(error)
                 _http.trace.reset(traced)
 
         return trace_
@@ -279,16 +288,16 @@ def _instrument_request(probe, module):
 
     def _announce_revoked(self, reason, terminated, signum, expired):
         announce_revoked(self, reason, terminated, signum, expired)
-        if terminated:
-            died(self, "terminated")
-        else:
+        if not terminated:
             _report(probe, lambda job: job.cancelled(), self._request_dict)
 
     def reject_(self, requeue=False):
-        again = requeue and not self.acknowledged
+        rejects = not self.acknowledged
         reject(self, requeue)
-        if again:
+        if rejects and requeue:
             _report(probe, lambda job: job.queued(), self._request_dict)
+        elif rejects and self.time_start is None:
+            _report(probe, lambda job: job.cancelled(), self._request_dict)
 
     def on_timeout_(self, soft, timeout):
         if not soft:
@@ -297,8 +306,10 @@ def _instrument_request(probe, module):
 
     def on_failure_(self, exc_info, *args, **kwargs):
         error = exc_info.exception
-        if type(error).__name__ == "WorkerLostError":
-            died(self, str(error))
+        error = getattr(error, "exc", error)  # In billiard's wrapping.
+        name = type(error).__name__
+        if name in _DIED:
+            died(self, "terminated" if self._already_revoked or name == "Terminated" else _why(error))
         return on_failure(self, exc_info, *args, **kwargs)
 
     module.create_request_cls = create_request_cls_
@@ -306,6 +317,12 @@ def _instrument_request(probe, module):
     Request.reject = reject_
     Request.on_timeout = on_timeout_
     Request.on_failure = on_failure_
+
+
+def _why(error):
+    if type(error).__name__ == "TimeLimitExceeded":
+        return "TimeLimitExceeded(%s)" % (error.args[0] if error.args else "",)
+    return str(error) or type(error).__name__
 
 
 def _instrument_strategy(module):
@@ -323,15 +340,18 @@ def _instrument_consumer(probe, Consumer):
     init = Consumer.__init__
     on_unknown_task = Consumer.on_unknown_task
     on_invalid_task = Consumer.on_invalid_task
+    on_decode_error = Consumer.on_decode_error
 
     @functools.wraps(init)
     def init_(self, *args, **kwargs):
+        global _worker_pid
+        _worker_pid = os.getpid()
         init(self, *args, **kwargs)
         if probe.clock is not None and self.timer is not None:
             self.timer = _OnClock(probe.clock, self)
 
     def dropped(self, message):
-        # No worker of the service's knows it, so nothing is going to run.
+        # The worker cannot run it, and it is not left for another.
         _report(probe, lambda job: job.cancelled(), message.headers or {})
 
     def on_unknown_task_(self, body, message, exc):
@@ -342,9 +362,17 @@ def _instrument_consumer(probe, Consumer):
         on_invalid_task(self, body, message, exc)
         dropped(self, message)
 
+    def on_decode_error_(self, message, exc):
+        on_decode_error(self, message, exc)
+        dropped(self, message)
+
     Consumer.__init__ = init_
+    Consumer.on_decode_error = on_decode_error_
     Consumer.on_unknown_task = on_unknown_task_
     Consumer.on_invalid_task = on_invalid_task_
+
+
+_Held = collections.namedtuple("_Held", ("eta", "priority", "entry"))
 
 
 class _OnClock:
@@ -355,7 +383,7 @@ class _OnClock:
         self._spul_clock = clock
         self._spul_hub = getattr(consumer, "hub", None)
         self._spul_timer = consumer.timer
-        self._spul_held = []  # heap of (due, seq, entry)
+        self._spul_held = []  # heap of (due, seq, entry, priority)
         self._spul_seq = itertools.count()
         self._spul_lock = threading.Lock()
         self._spul_pid = os.getpid()
@@ -385,10 +413,26 @@ class _OnClock:
             # Not yet, or not since the worker lost its broker.
             self._spul_hub.add_reader(self._spul_reader, self._spul_turned)
         with self._spul_lock:
-            heapq.heappush(self._spul_held, (due, next(self._spul_seq), entry))
-        if due <= self._spul_clock.now:
-            self._spul_give_back()
+            heapq.heappush(self._spul_held, (due, next(self._spul_seq), entry, priority))
+        self._spul_give_back()  # It may be due, by now if not before.
         return entry
+
+    def clear(self):
+        """The worker lost its broker, which will give it the tasks again."""
+        with self._spul_lock:
+            self._spul_held.clear()
+        self._spul_timer.clear()
+
+    @property
+    def schedule(self):
+        return self
+
+    @property
+    def queue(self):
+        """What it holds, which Celery tells who asks for the tasks scheduled."""
+        with self._spul_lock:
+            held = sorted(one for one in self._spul_held if not one[2].canceled)
+        return self._spul_timer.queue + [_Held(due / 1000.0, priority, entry) for due, _, entry, priority in held]
 
     def _spul_moved(self):
         """The clock has moved: tasks may have fallen due. Called in the
@@ -427,6 +471,6 @@ class _OnClock:
             with self._spul_lock:
                 if not self._spul_due():
                     return
-                due, _, entry = heapq.heappop(self._spul_held)
+                due, _, entry, priority = heapq.heappop(self._spul_held)
             if not entry.canceled:
-                self._spul_timer.call_after(max(0.0, (due - self._spul_clock.now) / 1000.0), entry)
+                self._spul_timer.enter_after(max(0.0, (due - self._spul_clock.now) / 1000.0), entry, priority)

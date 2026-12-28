@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
 import { pythonAiohttp, type ProbeUnderTest } from "../src/probes.ts";
-import { findRedis, startRedis, type Redis } from "../src/redis.ts";
+import { command, findRedis, startRedis, type Redis } from "../src/redis.ts";
 import { Service, unlessFailed } from "../src/service.ts";
 
 const START = 946684800000;
@@ -39,6 +39,8 @@ interface Worker {
   child: Connection;
   /** Moves the clock of both, the worker's own first unless told otherwise. */
   advance(ms: number, first?: "main" | "child"): Promise<void>;
+  /** Welcomes the next process that it runs tasks in. */
+  join(): Promise<Connection>;
 }
 
 interface Shop {
@@ -87,6 +89,7 @@ async function shop(t: TestContext): Promise<Shop> {
       return {
         main,
         child,
+        join,
         async advance(ms, first = "main") {
           const both = first === "main" ? [main, child] : [child, main];
           for (const conn of new Set(both)) await conn.command({ type: "clock.advance", to_ms: START + ms });
@@ -233,6 +236,7 @@ test("a task whose process is ended has failed", async (t) => {
   await post("/revoke", { job, terminate: true });
   const failed = await step(main, "failed", "orders.film");
   assert.deepEqual([failed.body.id, failed.body.error, failed.origin.trace_id], [job, "terminated", TRACE_ID]);
+  assert.deepEqual([...said(main), ...said(child)], ["failed orders.film", "started orders.film"], "once");
 });
 
 test("a task that runs longer than it may has failed", async (t) => {
@@ -241,7 +245,49 @@ test("a task that runs longer than it may has failed", async (t) => {
   await post("/films", { seconds: 30, options: { time_limit: 1 } });
   await step(child, "started", "orders.film");
   assert.equal((await step(main, "failed", "orders.film")).body.error, "TimeLimitExceeded(1)");
-  assert.deepEqual(said(main), ["failed orders.film"]);
+  assert.deepEqual([...said(main), ...said(child)], ["failed orders.film", "started orders.film"], "once");
+});
+
+test("a task that takes its process with it has failed, and is queued again if it is to be", async (t) => {
+  const { post, worker } = await shop(t);
+  const { main, child, join } = await worker();
+  const { job } = await post("/crash", { times: 1 });
+  const second = await join();
+  await step(second, "finished", "orders.crash");
+  assert.deepEqual([said(child), said(main), said(second)], [
+    ["started orders.crash"],
+    ["failed orders.crash", "queued orders.crash"],
+    ["started orders.crash", "finished orders.crash"],
+  ]);
+  const failed = await step(main, "failed", "orders.crash");
+  assert.match(String(failed.body.error), /SIGKILL/);
+  assert.equal(failed.body.id, job);
+});
+
+test("a task held for later runs once, though the worker lost its broker meanwhile", async (t) => {
+  const { web, post, worker } = await shop(t);
+  const { child, advance } = await worker();
+  const { job } = await post("/reminders", { email: "ada@example.com", hours: 2 });
+  await step(web, "queued", "mail.receipt");
+  for (let times = 0; times < 2; times++) {
+    while (!(await post("/scheduled")).includes(job));
+    await command(Number(new URL(redis!.url(0)).port), "CLIENT KILL TYPE normal");
+  }
+  while (!(await post("/scheduled")).includes(job));
+  assert.deepEqual(await post("/scheduled"), [job], "held once");
+  await advance(2 * HOUR);
+  await step(child, "finished", "mail.receipt");
+  await post("/orders", { email: "bo@example.com" });
+  await step(child, "finished", "mail.receipt", 1);
+  assert.equal(said(child).length, 4);
+});
+
+test("a wait for a lock in Redis is one for the clock", async (t) => {
+  const { web, post } = await shop(t);
+  const answer = post("/reports");
+  await web.waitForWork((w) => w.next_due_ms === START + 1_000, "the next look at the lock");
+  await web.command({ type: "clock.advance", to_ms: START + MINUTE });
+  assert.equal(await answer, false);
 });
 
 test("a task that the worker does not know is cancelled", async (t) => {

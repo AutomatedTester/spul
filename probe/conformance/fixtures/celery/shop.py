@@ -2,6 +2,7 @@
 know them."""
 
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -50,6 +51,13 @@ def handed(self):
 def film(seconds):
     """Another program makes it, in real time."""
     subprocess.run([sys.executable, "-SE", "-c", "import time; time.sleep(%s)" % seconds], check=True)
+
+
+@app.task(name="orders.crash", acks_late=True, reject_on_worker_lost=True)
+def crash(times):
+    """Takes its process with it, as the system does with one that needs too much memory."""
+    if app.backend.client.incr("crashes") <= times:
+        os.kill(os.getpid(), signal.SIGKILL)
 
 
 @app.task(name="orders.nested")

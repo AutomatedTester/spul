@@ -5,14 +5,33 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from celery import chain, chord, group
-from shop import app, film, flaky, handed, nested, pack, pick, receipt
+from shop import app, crash, film, flaky, handed, nested, pack, pick, receipt
 
 
 def ids(result):
     return {"job": result.id}
 
 
+def lock(body):
+    """Only one report is made at a time. This one waits for another."""
+    redis = app.backend.client
+    redis.set("report", "another")
+    return redis.lock("report", sleep=1).acquire(blocking_timeout=60)
+
+
+def scheduled(body):
+    """The tasks a worker holds for later, or none if the broker is away."""
+    try:
+        workers = app.control.inspect().scheduled() or {}
+    except app.connection().connection_errors:
+        return []
+    return [it["request"]["id"] for its in workers.values() for it in its]
+
+
 ROUTES = {
+    "/reports": lock,
+    "/crash": lambda b: ids(crash.delay(b["times"])),
+    "/scheduled": scheduled,
     "/orders": lambda b: ids(receipt.delay(b["email"])),
     "/reminders": lambda b: ids(receipt.apply_async((b["email"],), countdown=b["hours"] * 3600)),
     "/orders/until": lambda b: ids(receipt.apply_async((b["email"],), countdown=b["hours"] * 3600, expires=60)),
