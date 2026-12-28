@@ -66,8 +66,8 @@ jobs:
           # browser tests start one. So spul-engine's tests are shared out by
           # file, with the second part the rest of them, and spul-act and
           # spul-browser have a part of their own.
-          - { browser: firefox, part: Rust engine 1, filter: "cargo:spul-engine", tests: "binary(=slices) | binary(=components)" }
-          - { browser: firefox, part: Rust engine 2, filter: "cargo:spul-engine", tests: "not (binary(=slices) | binary(=components))" }
+          - { browser: firefox, part: Rust engine 1, filter: "cargo:spul-engine", tests: "binary(=slices) | binary(=components) | binary(=snapshots)" }
+          - { browser: firefox, part: Rust engine 2, filter: "cargo:spul-engine", tests: "not (binary(=slices) | binary(=components) | binary(=snapshots))" }
           - { browser: firefox, part: Rust act and browser, filter: "cargo:spul-act,cargo:spul-browser" }
           - { browser: firefox, part: "Rust build, gaps and bench", filter: "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench" }
           - { browser: firefox, part: Rust rest, filter: "cargo:,!cargo:spul-engine,!cargo:spul-act,!cargo:spul-browser,!cargo:spul-build,!cargo:spul-gaps,!cargo:spul-bench" }
