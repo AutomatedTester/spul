@@ -38,8 +38,10 @@ env:
 
 jobs:
   # The release build of spul that the Linux jobs run, so that each of them
-  # does not spend two minutes on it. It waits for nothing, so that a long
-  # queue for machines is waited in once, by this and `changes` side by side.
+  # does not spend two minutes on it. The speed jobs build their own: what
+  # they compare has to come from one machine and one compiler. It waits for
+  # nothing, so that a long queue for machines is waited in once, by this and
+  # `changes` side by side.
   build:
     name: Build spul
     runs-on: ubuntu-latest
@@ -58,7 +60,8 @@ jobs:
         with:
           name: spul-linux
           path: target/release/spul
-          retention-days: 7
+          # As long as GitHub can run a failed job again.
+          retention-days: 30
           if-no-files-found: error
 
   spul:
@@ -215,9 +218,9 @@ jobs:
   # `blocks = false`. The nightly run on trunk is speed-nightly.yml.
   speed:
     name: Spul keeps to its speed budgets (${{ matrix.part }})
-    needs: [changes, build]
+    needs: changes
     # Not knowing what a pull request touches is a reason to measure it.
-    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'pull_request' && needs.changes.outputs.speed != 'false' && needs.changes.outputs.spec_only != 'true' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.speed != 'false' && needs.changes.outputs.spec_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -239,7 +242,6 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           browser: ${{ matrix.browser }}
-          spul: spul-linux
       # For the Ruby sample: the machine's own Ruby has no Bundler.
       - if: startsWith(matrix.part, 'no app')
         uses: ruby/setup-ruby@v1
