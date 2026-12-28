@@ -94,8 +94,8 @@ test("the nightly run speaks for its own places and versions only", () => {
   const doc = update(EMPTY, [django("linux chrome"), django("windows chrome")], "change");
   const night = update(doc, [django("windows firefox"), django("linux chrome", "5.2.16", true)], "night");
   assert.deepEqual(rows(night), [
-    "| Django | 6.1 | htmx 1.29, Gunicorn 27.0 | Django's own | each change | not tested | each change | each night |",
-    "| Django | 5.2 (previous) | htmx 1.29, Gunicorn 27.0 | Django's own | each night | not tested | not tested | not tested |",
+    "| Django | 6.1 | django-htmx 1.29, Gunicorn 27.0 | Django's own | each change | not tested | each change | each night |",
+    "| Django | 5.2 (previous) | django-htmx 1.29, Gunicorn 27.0 | Django's own | each night | not tested | not tested | not tested |",
   ]);
   assert.equal(update(night, [django("linux chrome"), django("windows chrome")], "change"), night);
 });
@@ -105,6 +105,12 @@ test("a run of the shops says nothing about the samples", () => {
   const doc = update(EMPTY, [express, next("linux chrome")], "change");
   assert.equal(rows(update(doc, [next("linux chrome")], "change", ["shop"])).length, 2);
   assert.deepEqual(rows(update(doc, [express], "change", ["sample"])).at(-1), "| Express | 5 | pg 8 | node:test | each change | not tested |");
+});
+
+test("a sample is never claimed to be tested each night, as no nightly job does", () => {
+  const express: Ran = { project: "sample-express", place: "linux", previous: false, versions: { express: "5.3.0", pg: "8.20.1" } };
+  const doc = update(EMPTY, [express], "change");
+  assert.equal(update(doc.replace("| not tested |", "| each night |"), [express], "change"), doc);
 });
 
 test("a patch release changes nothing, and a minor release does", () => {
@@ -151,6 +157,7 @@ test("a job shows nothing when a test of the suite was not decided, or none ran"
   assert.throws(() => suiteRan(`${passed}skipped    @spul/shop-next::an order: tool_error: the browser went away\n`, "shop-next"), /not every test/);
   assert.throws(() => suiteRan("pass       shop-next::pounds.test.ts > formats\n", "shop-next"), /no test of @spul\/shop-next ran/);
   suiteRan("pass       @spul/samples::express: a return is booked\nskipped    npm:@spul/shop: no build script\n", "sample-express");
+  assert.throws(() => suiteRan("pass       @spul/samples::express: a return is booked\n", "sample-flask"), /no test of @spul\/samples ran, so nothing shows that sample-flask/);
 });
 
 test("every shop and sample in the repository has a place in the table", () => {

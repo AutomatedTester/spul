@@ -41,14 +41,14 @@ export const projects: Record<string, Project> = {
   "shop-rails": {
     framework: "Rails",
     package: "rails",
-    with: { Turbo: "turbo-rails", "Solid Queue": "solid_queue" },
+    with: { "turbo-rails": "turbo-rails", "Solid Queue": "solid_queue" },
     tests: { name: "Minitest", package: "minitest" },
     windows: "Rails runs its own tests in one process, as Windows cannot fork.",
   },
   "shop-django": {
     framework: "Django",
     package: "django",
-    with: { htmx: "django-htmx", Gunicorn: "gunicorn" },
+    with: { "django-htmx": "django-htmx", Gunicorn: "gunicorn" },
     tests: { name: "Django's own" },
     windows: "Django runs behind Uvicorn, as Gunicorn does not run there.",
   },
@@ -140,7 +140,9 @@ export function record(root: string, project: string, place: Place, previous: bo
  */
 export function suiteRan(log: string, project: string): void {
   const suite = kindOf(project) === "sample" ? "@spul/samples" : `@spul/${project}`;
-  const outcomes = [...log.matchAll(/^(pass|skipped) +(\S+?)::(.*)$/gm)].filter((m) => m[2] === suite);
+  // The samples share a package, and each test's name starts with its sample's.
+  const mine = kindOf(project) === "sample" ? `${project.slice("sample-".length)}: ` : "";
+  const outcomes = [...log.matchAll(/^(pass|skipped) +(\S+?)::(.*)$/gm)].filter((m) => m[2] === suite && m[3]!.startsWith(mine));
   const undecided = outcomes.filter((m) => m[1] === "skipped").map((m) => m[3]);
   if (undecided.length) throw new Error(`not every test of ${suite} was decided, so ${project} is not shown to work: ${undecided.join("; ")}`);
   if (!outcomes.length) throw new Error(`no test of ${suite} ran, so nothing shows that ${project} works`);
@@ -229,7 +231,9 @@ export function update(doc: string, ran: Ran[], when: When, tested: string[] = k
   const rows = new Map(parse(table).map((r) => [id(r), r]));
   for (const row of rows.values()) {
     if (!tested.includes(kindOf(row.project))) continue;
-    for (const place of placesOf(row.project)) if (row.places[place] === words[when]) row.places[place] = NOT_RUN;
+    // No nightly job tests the samples, so none can claim to be tested by one.
+    const mine = (word: string | undefined) => word === words[when] || kindOf(row.project) === "sample";
+    for (const place of placesOf(row.project)) if (mine(row.places[place])) row.places[place] = NOT_RUN;
   }
   // The words of a row come from its first column that was tested, as systems
   // differ in what they install. Last column first, so that the first wins.
