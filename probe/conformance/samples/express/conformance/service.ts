@@ -19,6 +19,7 @@ import { PostgresReturns } from "../src/returns/repository.ts";
 
 interface Job {
   queued(): void;
+  cancelled(): void;
   run<T>(fn: () => Promise<T>): Promise<T>;
 }
 /** What the probe adds, where it is loaded. */
@@ -80,7 +81,10 @@ paths.get("/job", (req, res) => {
   const work = async () => {
     if (req.query.fail) throw new Error("boom");
   };
-  setTimeout(() => void (job ? job.run(work) : work()).catch(() => {}), Number(q(req.query.ms)));
+  setTimeout(() => {
+    if (req.query.cancel) job?.cancelled();
+    else (job ? job.run(work) : work()).catch(() => {});
+  }, Number(q(req.query.ms)));
 });
 
 paths.get("/query", async (_req, res) => {

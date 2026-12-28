@@ -10,6 +10,7 @@ import { DataSource } from 'typeorm';
 
 export interface Job {
   queued(): void;
+  cancelled(): void;
   run<T>(fn: () => Promise<T>): Promise<T>;
 }
 
