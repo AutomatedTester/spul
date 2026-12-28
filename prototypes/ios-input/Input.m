@@ -85,7 +85,7 @@ NSArray<NSString *> *spul_waits(bool wanted) {
   return found;
 }
 
-static void synthesize(id path, NSString *name, void (^done)(NSString *)) {
+static void synthesize(NSArray *paths, NSString *name, void (^done)(NSString *)) {
   id record = [NSClassFromString(@"XCSynthesizedEventRecord") alloc];
   SEL make = NSSelectorFromString(@"initWithName:interfaceOrientation:"), add = NSSelectorFromString(@"addPointerEventPath:"),
       send = NSSelectorFromString(@"synthesizeEvent:completion:"), get = NSSelectorFromString(@"eventSynthesizer");
@@ -94,20 +94,20 @@ static void synthesize(id path, NSString *name, void (^done)(NSString *)) {
   record = ((id(*)(id, SEL, id, NSInteger))objc_msgSend)(record, make, name, UIInterfaceOrientationPortrait);
   id synthesizer = ((id(*)(id, SEL))objc_msgSend)(device, get);
   if (![record respondsToSelector:add] || ![synthesizer respondsToSelector:send]) return done(@"no addPointerEventPath: or synthesizeEvent:completion:");
-  ((void (*)(id, SEL, id))objc_msgSend)(record, add, path);
+  for (id path in paths) ((void (*)(id, SEL, id))objc_msgSend)(record, add, path);
   ((void (*)(id, SEL, id, id))objc_msgSend)(synthesizer, send, record, ^(BOOL ok, NSError *e) { done(ok ? nil : e.description ?: @"refused"); });
 }
 void spul_touch(NSArray<NSArray<NSNumber *> *> *steps, void (^done)(NSString *)) {
   @try {
     id path = nil;
+    NSMutableArray *paths = [NSMutableArray array];
     for (NSArray<NSNumber *> *s in steps) {
       CGPoint at = CGPointMake(s[1].doubleValue, s[2].doubleValue);
       double when = s[3].doubleValue;
-      if (!path) {
+      if (!path || s[0].intValue == 0) {  // each touch has a path of its own
         path = [NSClassFromString(@"XCPointerEventPath") alloc];
         path = ((id(*)(id, SEL, CGPoint, double))objc_msgSend)(path, NSSelectorFromString(@"initForTouchAtPoint:offset:"), at, when);
-      } else if (s[0].intValue == 0) {
-        ((void (*)(id, SEL, double))objc_msgSend)(path, NSSelectorFromString(@"pressDownAtOffset:"), when);
+        if (path) [paths addObject:path];
       } else if (s[0].intValue == 1) {
         ((void (*)(id, SEL, CGPoint, double))objc_msgSend)(path, NSSelectorFromString(@"moveToPoint:atOffset:"), at, when);
       } else {
@@ -115,7 +115,7 @@ void spul_touch(NSArray<NSArray<NSNumber *> *> *steps, void (^done)(NSString *))
       }
     }
     if (!path) return done(@"no XCPointerEventPath");
-    synthesize(path, @"touch", done);
+    synthesize(paths, @"touch", done);
   } @catch (NSException *e) { done(e.description); }
 }
 void spul_type(NSString *text, void (^done)(NSString *)) {
@@ -123,6 +123,6 @@ void spul_type(NSString *text, void (^done)(NSString *)) {
     id path = [NSClassFromString(@"XCPointerEventPath") alloc];
     path = ((id(*)(id, SEL))objc_msgSend)(path, NSSelectorFromString(@"initForTextInput"));
     ((void (*)(id, SEL, id, double, unsigned long, BOOL))objc_msgSend)(path, NSSelectorFromString(@"typeText:atOffset:typingSpeed:shouldRedact:"), text, 0, 60, NO);
-    synthesize(path, @"type", done);
+    synthesize(@[path], @"type", done);
   } @catch (NSException *e) { done(e.description); }
 }

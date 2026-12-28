@@ -51,7 +51,7 @@ def build():
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
         run("codesign", "--force", "--sign", "-", app)
     run("xcrun", "-sdk", "iphonesimulator", "clang", "-target", TARGET, "-dynamiclib", "-fobjc-arc",
-        "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
+        "-Wl,-U,_IOHIDEventGetTimeStamp", "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
         HERE / "clock.m", "-o", OUT / "clock.dylib")
     run("codesign", "--force", "--sign", "-", OUT / "clock.dylib")
 
@@ -106,11 +106,17 @@ def try_app(device, name, bundle):
     row["while_stopped"] = sorted(set(read(notes)) - {"armed"})
     row["at_rest"] = ask("?")
     started = time.monotonic()
-    ask(f"to {int((due / 2 - 0.1) * 1e9)}")
+    # An app may need some of its own time before its first screen is up.
+    began = 0.0
+    while "armed" not in read(notes) and began < 2:
+        began += 0.1
+        ask(f"to {round(began * 1e9)}")
+    row["armed_after_s_of_its_clock"] = round(began, 1)
+    ask(f"to {int((began + due / 2 - 0.1) * 1e9)}")
     row["before_half"] = sorted(set(read(notes)) - {"armed"})
-    ask(f"to {int((due - 0.1) * 1e9)}")
+    ask(f"to {int((began + due - 0.1) * 1e9)}")
     before = set(read(notes))
-    last = ask(f"to {int((due + 0.1) * 1e9)}")
+    last = ask(f"to {int((began + due + 0.1) * 1e9)}")
     row["real_s"] = round(time.monotonic() - started, 2)
     # Whatever is still to be written was on its way. Its time is its own.
     time.sleep(1)
@@ -131,7 +137,7 @@ def try_app(device, name, bundle):
                        **({k: v for k, v in at.items() if k != "case"} if at else {})}
     row["early"] = sorted(before - HALF - {"armed"})
     asked = {k: v for k, v in cases.items() if not k.startswith("extra")}
-    row["passed"] = "armed" in armed and len(asked) > 15 and all(
+    row["passed"] = row["armed_while_stopped"] and len(asked) > 15 and all(
         c["followed"] and c["worked_on_real_time"] for c in asked.values())
     return row
 
@@ -157,7 +163,9 @@ def main():
     if ours:
         newest = max(ours, key=lambda r: [int(n) for n in r["version"].split(".")])
         phone = [t for t in newest["supportedDeviceTypes"] if t["name"].startswith("iPhone")][-1]
-        device = simctl("create", "spul-clock", phone["identifier"], newest["identifier"]).split()[-1]
+        # Starting a device takes minutes, so one can be lent.
+        lent = os.environ.get("SPUL_DEVICE")
+        device = lent or simctl("create", "spul-clock", phone["identifier"], newest["identifier"]).split()[-1]
         try:
             simctl("bootstatus", device, "-b", timeout=900)
             for name, bundle in APPS.items():
@@ -166,7 +174,8 @@ def main():
                 except Exception as e:
                     rows.append({"app": name, "passed": False, "error": repr(e)})
         finally:
-            simctl("delete", device)
+            if not lent:
+                simctl("delete", device)
     results = {"ios": newest["version"] if ours else None, "wanted": wanted,
                "xcode": " ".join(run("xcodebuild", "-version").split()), "rows": rows}
     text = json.dumps(results, indent=1)

@@ -8,7 +8,8 @@ HERE = Path(__file__).parent.resolve()
 OUT = HERE / "out"
 BUNDLE = "dev.spul.prototype.input"
 TARGET = f"{platform.machine()}-apple-ios26.0-simulator"
-WAYS = ["real time, direct", "clock stopped, direct", "clock stopped, tap, not waiting", "real time, tap", "clock stopped, tap"]
+WAYS = ["real time, direct", "clock stopped, direct", "clock stopped, only h", "clock stopped, only c", "clock stopped, only r", "clock stopped, none",
+        "clock stopped, tap, not waiting", "real time, tap", "clock stopped, tap"]
 
 
 def run(*command, env=None, timeout=600):
@@ -42,7 +43,7 @@ def build():
                 {"UISceneConfigurationName": "Default", "UISceneDelegateClassName": "SceneDelegate"}]}}}))
     run("codesign", "--force", "--sign", "-", app)
     run("xcrun", "-sdk", "iphonesimulator", "clang", "-target", TARGET, "-dynamiclib", "-fobjc-arc",
-        "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
+        "-Wl,-U,_IOHIDEventGetTimeStamp", "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
         HERE.parent / "ios-clock" / "clock.m", "-o", OUT / "clock.dylib")
     run("codesign", "--force", "--sign", "-", OUT / "clock.dylib")
 
@@ -82,7 +83,8 @@ def main():
     build()
     newest = max(found, key=lambda r: [int(n) for n in r["version"].split(".")])
     phone = [t for t in newest["supportedDeviceTypes"] if t["name"].startswith("iPhone")][-1]
-    device = simctl("create", "spul-input", phone["identifier"], newest["identifier"]).split()[-1]
+    lent = os.environ.get("SPUL_DEVICE")
+    device = lent or simctl("create", "spul-input", phone["identifier"], newest["identifier"]).split()[-1]
     try:
         simctl("bootstatus", device, "-b", timeout=900)
         simctl("install", device, OUT / "TapApp.app")
@@ -93,7 +95,8 @@ def main():
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             print("the test agent:", repr(e)[:2000], flush=True)
     finally:
-        simctl("delete", device)
+        if not lent:
+            simctl("delete", device)
     made = OUT / "host.json"
     host = json.loads(made.read_text()) if made.exists() else {}
     (HERE / "results.json").write_text(json.dumps({"ios": newest["version"], **host}, indent=1))

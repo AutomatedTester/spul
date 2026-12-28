@@ -1,5 +1,6 @@
 # Throwaway experiments (prototypes/ios-*), on their own branch only.
-# One job runs them all: a Mac can take over an hour to get, and CI needs them
+# One job runs those with a question still open (the accessibility tree has its
+# answer: run prototypes/ios-tree/run.py for it): a Mac can take over an hour to get, and CI needs them
 # too. iOS 26 runs on an Intel Mac, which is easier to get than Apple silicon.
 # iOS 27 needs Apple silicon (runner xcode-27), so it is asked for only when
 # what runs here is worth the wait.
@@ -8,7 +9,7 @@ name: iOS prototypes
 on:
   push:
     branches: [claude/ios-probe-prototype]
-    paths: [prototypes/ios-clock/**, prototypes/ios-input/**, prototypes/ios-tree/**, .github/workflows/ios-prototypes.yml]
+    paths: [prototypes/ios-clock/**, prototypes/ios-input/**, .github/workflows/ios-prototypes.yml]
 
 permissions:
   contents: read
@@ -30,21 +31,24 @@ jobs:
           - { ios: 26, runner: macos-26-intel }
     steps:
       - uses: actions/checkout@v4
-      - name: Does an app's time follow the clock?
-        run: python3 prototypes/ios-clock/run.py ${{ matrix.ios }}
+      - name: Start one device for all of them
+        run: |
+          runtime=$(xcrun simctl list runtimes --json | python3 -c "import json,sys; print(max((r for r in json.load(sys.stdin)['runtimes'] if r['isAvailable'] and r['platform'] == 'iOS' and r['version'].split('.')[0] == '${{ matrix.ios }}'), key=lambda r: [int(n) for n in r['version'].split('.')])['identifier'])")
+          device=$(xcrun simctl create spul com.apple.CoreSimulator.SimDeviceType.iPhone-11 "$runtime")
+          echo "SPUL_DEVICE=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
       - name: Does a touch land while the clock stands still?
-        if: "!cancelled()"
         run: python3 prototypes/ios-input/run.py ${{ matrix.ios }}
-      - name: Does the accessibility tree build inside the app?
+      - name: Does an app's time follow the clock?
         if: "!cancelled()"
-        run: python3 prototypes/ios-tree/run.py ${{ matrix.ios }}
+        run: python3 prototypes/ios-clock/run.py ${{ matrix.ios }}
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ios-prototypes-${{ matrix.ios }}
           path: |
             prototypes/ios-*/results.json
-            prototypes/ios-tree/out/raw.json
             prototypes/ios-input/out/*.notes
+            prototypes/ios-input/out/*.sites
             prototypes/ios-clock/out/*.err
           if-no-files-found: ignore

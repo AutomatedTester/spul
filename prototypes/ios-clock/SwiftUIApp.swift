@@ -22,6 +22,7 @@ struct Screen: View {
     @State private var faded = false
     @State private var there = true
     @State private var began: Date?
+    @State private var shown = false
 
     var body: some View {
         VStack {
@@ -39,7 +40,10 @@ struct Screen: View {
             try? await Task.sleep(for: .seconds(due))
             note(".task, Task.sleep")
         }
-        .onAppear {
+        .onAppear { shown = true }
+        // Once it has been drawn. What changes before that has nothing to go from,
+        // so SwiftUI may end its animation at once.
+        .onChange(of: shown) {
             Cases.shared.start()
             began = Date()
             withAnimation(.linear(duration: due)) { wide = 1 } completion: { note("withAnimation, completion") }

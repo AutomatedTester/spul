@@ -14,6 +14,7 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #import <pthread.h>
+#import <stdatomic.h>
 #import <sys/socket.h>
 #import <sys/time.h>
 #import <time.h>
@@ -32,6 +33,11 @@
 
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 static bool on;
+// Ways to let touches in while the clock stands still, tried one by one: h, the
+// time of each touch is the clock's; c, frames are drawn; r, UIKit reads real
+// time (only to find out what stops them).
+static bool try_h, try_c, try_r;
+static _Atomic bool moving;
 static mach_timebase_info_data_t base;
 static uint64_t abs0, cont0, wall0;     // where the clock started: ticks, ticks, ns
 static _Atomic uint64_t moved;          // how far it has moved since, in ns
@@ -53,6 +59,7 @@ static const char *REAL_WALL[] = {"libdispatch.dylib", "libsystem_", "libxpc.dyl
 typedef struct { uintptr_t from, to; } Range;
 static Range real_mono[128], real_wall[64];
 static int n_mono, n_wall;
+static Range uikit;
 static Range quartz;  // QuartzCore, whose timers bring the screen's own frames
 
 static void add_image(const struct mach_header *h, intptr_t slide) {
@@ -64,6 +71,7 @@ static void add_image(const struct mach_header *h, intptr_t slide) {
   uint8_t *text = getsegmentdata((const struct mach_header_64 *)h, "__TEXT", &size);
   Range r = {(uintptr_t)text, (uintptr_t)text + size};
   if (!strcmp(name, "QuartzCore")) quartz = r;
+  if (!strcmp(name, "UIKitCore")) uikit = r;
   for (size_t i = 0; i < sizeof REAL_MONO / sizeof *REAL_MONO; i++)
     if (!strncmp(name, REAL_MONO[i], strlen(REAL_MONO[i])) && n_mono < 128) { real_mono[n_mono++] = r; break; }
   for (size_t i = 0; i < sizeof REAL_WALL / sizeof *REAL_WALL; i++)
@@ -92,10 +100,37 @@ static void tally(NSMutableDictionary *d, NSString *what, void *pc) {
 
 // ---- reading it
 
-static uint64_t my_abs(void) { return MONO ? v_abs() : mach_absolute_time(); }
+// Which places in UIKit read a clock, to be looked up later.
+static struct { _Atomic uintptr_t pc; _Atomic int n; } sites[256];
+static bool uikit_reads(void *pc) {
+  uintptr_t p = (uintptr_t)pc;
+  if (p < uikit.from || p >= uikit.to) return false;
+  for (size_t i = p / 4 % 256, k = 0; k < 256; k++, i = (i + 1) % 256) {
+    uintptr_t was = 0;
+    if (sites[i].pc == p || atomic_compare_exchange_strong(&sites[i].pc, &was, p) || was == p) { sites[i].n++; break; }
+  }
+  return true;
+}
+static void say_sites(void) {
+  FILE *f = getenv("SPUL_SITES") ? fopen(getenv("SPUL_SITES"), "w") : NULL;
+  if (!f) return;
+  for (int i = 0; i < 256; i++) {
+    if (!sites[i].pc) continue;
+    uint8_t *at = (uint8_t *)sites[i].pc;
+    Dl_info info = {0};
+    dladdr(at, &info);
+    fprintf(f, "SITE %d UIKitCore+0x%lx %s ", sites[i].n, (unsigned long)(sites[i].pc - uikit.from), info.dli_sname ?: "?");
+    for (int b = 0; b < 160; b++) fprintf(f, "%02x", at[b]);
+    fprintf(f, "\n");
+  }
+  fclose(f);
+}
+#define REALLY (uikit_reads(PC) && try_r)
+
+static uint64_t my_abs(void) { return MONO && !REALLY ? v_abs() : mach_absolute_time(); }
 static uint64_t my_cont(void) { return MONO ? v_cont() : mach_continuous_time(); }
 static uint64_t my_approx(void) { return MONO ? v_abs() : mach_approximate_time(); }
-static CFTimeInterval my_media(void) { return on ? nanos(v_abs()) / 1e9 : CACurrentMediaTime(); }
+static CFTimeInterval my_media(void) { return on && !REALLY ? nanos(v_abs()) / 1e9 : CACurrentMediaTime(); }
 static int my_gettimeofday(struct timeval *tv, void *tz) {
   if (!WALL || !tv) return gettimeofday(tv, tz);
   uint64_t ns = v_wall();
@@ -131,6 +166,11 @@ static CFAbsoluteTime v_cf_now(void) {
 }
 static bool draws(void *pc);
 static CFAbsoluteTime my_cf_now(void) { return draws(PC) ? CFAbsoluteTimeGetCurrent() : v_cf_now(); }
+// When a touch happened. The system stamps it in real time, which is far ahead of
+// a clock that stands still.
+extern uint64_t IOHIDEventGetTimeStamp(CFTypeRef event) __attribute__((weak_import));
+static uint64_t my_hid_time(CFTypeRef event) { return on && try_h ? v_abs() : IOHIDEventGetTimeStamp(event); }
+INTERPOSE(my_hid_time, IOHIDEventGetTimeStamp)
 INTERPOSE(my_abs, mach_absolute_time)
 INTERPOSE(my_cont, mach_continuous_time)
 INTERPOSE(my_approx, mach_approximate_time)
@@ -359,7 +399,19 @@ static void rest(void) {
     due_now = nil;
   }
 }
+// While the clock stands still the screen is still drawn, at the time it is, so
+// that a first screen or a touch does not wait for the clock.
+static void *stand_still(void *unused) {
+  static _Atomic bool waits;
+  for (;;) {
+    usleep(16667);
+    if (moving || waits) continue;
+    waits = true;
+    dispatch_async(dispatch_get_main_queue(), ^{ if (!moving) draw_frame(); waits = false; });
+  }
+}
 static int advance_to(uint64_t to) {
+  moving = true;
   int fired = 0;
   for (;;) {
     os_unfair_lock_lock(&lock);
@@ -387,6 +439,7 @@ static int advance_to(uint64_t to) {
   moved = to;
   dispatch_sync(dispatch_get_main_queue(), ^{ screen_moved(); });
   rest();
+  moving = false;
   return fired;
 }
 
@@ -403,6 +456,7 @@ static void *listen_to_mac(void *unused) {
     while (fgets(line, sizeof line, f)) @autoreleasepool {
       int fired = 0;
       if (!strncmp(line, "to ", 3)) fired = advance_to(strtoull(line + 3, NULL, 10));
+      if (!strncmp(line, "sites", 5)) say_sites();
       bool frames = next_frame() != UINT64_MAX;
       os_unfair_lock_lock(&lock);
       NSMutableArray *dues = [NSMutableArray array];
@@ -435,8 +489,11 @@ __attribute__((constructor)) static void start(void) {
     screen_starts();
     int (*cycle)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "_UIUpdateCycleEnabled");
     fprintf(stderr, "UIKit's update cycle: %d\n", cycle ? cycle() : -1);
+    const char *try = getenv("SPUL_TRY") ?: "hc";
+    try_h = strchr(try, 'h'); try_c = strchr(try, 'c'); try_r = strchr(try, 'r');
     on = true;
     pthread_t t;
+    if (try_c) pthread_create(&t, NULL, stand_still, NULL);
     pthread_create(&t, NULL, listen_to_mac, NULL);
   }
 }

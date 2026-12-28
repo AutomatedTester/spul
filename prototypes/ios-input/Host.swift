@@ -30,7 +30,8 @@ final class Host: XCTestCase {
     }
     /// How a touch landed: at once, or only once the app's clock had moved.
     @MainActor func landed(_ name: String, from: Date) -> [String: Any] {
-        if until(1, { self.seen(name) != nil }) {
+        // The first keyboard takes seconds to come up.
+        if until(name == "text field" ? 8 : 1, { self.seen(name) != nil }) {
             return ["landed": "at once", "ms": Date().timeIntervalSince(from) * 1000]
         }
         if clock {
@@ -47,7 +48,7 @@ final class Host: XCTestCase {
         let out = URL(fileURLWithPath: env["OUT"]!)
         var all: [String: Any] = ["waits": spul_waits(true)]
         for screen in ["uikit", "swiftui"] {
-            for (clock, way) in [(false, "direct"), (true, "direct"), (true, "tap, not waiting"), (false, "tap"), (true, "tap")] {
+            for (clock, way) in [(false, "direct"), (true, "direct"), (true, "only h"), (true, "only c"), (true, "only r"), (true, "none"), (true, "tap, not waiting"), (false, "tap"), (true, "tap")] {
                 let key = "\(screen), \(clock ? "clock stopped" : "real time"), \(way)"
                 all[key] = run(screen, clock, way, out)
                 try JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys]).write(to: out.appendingPathComponent("host.json"))
@@ -65,6 +66,8 @@ final class Host: XCTestCase {
         app.launchEnvironment = ["SCREEN": screen, "NOTES": notes.path]
         if clock {
             app.launchEnvironment["DYLD_INSERT_LIBRARIES"] = env["CLOCK"]!
+            if way == "none" || way.hasPrefix("only") { app.launchEnvironment["SPUL_TRY"] = way == "none" ? "-" : String(way.last!) }
+            app.launchEnvironment["SPUL_SITES"] = out.appendingPathComponent("\(screen)-\(way).sites").path
             app.launchEnvironment["SPUL_PORT"] = "\(spul_listen())"
         }
         var row: [String: Any] = [:]
@@ -79,11 +82,12 @@ final class Host: XCTestCase {
         row["ready_after_s_of_its_clock"] = moved
 
         // Waiting can take minutes, so that way tries one button only.
-        for name in way == "tap" ? ["button"] : Self.cases {
+        let brief = way == "tap" || way == "none" || way.hasPrefix("only")
+        for name in brief ? ["button"] : Self.cases {
             guard let at = places[name] else { continue }
             var said: [String: Any] = [:]
             from = Date()
-            if way == "direct" {
+            if !way.hasPrefix("tap") {
                 var refused: String?, taken = false
                 spul_touch(steps(name, at[0], at[1])) { e in DispatchQueue.main.async { refused = e; taken = true } }
                 said = landed(name, from: from)
@@ -107,7 +111,7 @@ final class Host: XCTestCase {
             if let refused { said["error"] = refused }
             row["typed"] = said
         }
-        if clock { row["clock"] = spul_ask("?") ?? "no answer" }
+        if clock { row["clock"] = spul_ask("sites") ?? "no answer" }
         return row
     }
 
