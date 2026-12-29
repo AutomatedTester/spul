@@ -12,8 +12,8 @@ inputs can differ. Spul loads the probe when it starts the service, here
 | Runtime | Requests served | Queries | Jobs |
 | --- | --- | --- | --- |
 | Node.js 20.6 or later; 22.15 for queries and jobs of a service that uses `import` | `http` and `https`, and so Next.js, Nuxt, Express and NestJS | `pg`; ioredis and node-redis (not in a bundle) | pg-boss, BullMQ |
-| Python 3.10 or later | uvicorn, gunicorn and waitress, and so Django, FastAPI and Flask; aiohttp; `http.server` | asyncpg, psycopg 3 | Celery on Redis, Django's tasks in its database, Procrastinate |
-| Ruby 3.3 or later | Puma, and so Rails | `pg` | Sidekiq; Active Job's, on Solid Queue and others |
+| Python 3.10 or later | uvicorn, gunicorn and waitress, and so Django, FastAPI and Flask; aiohttp; `http.server` | asyncpg, psycopg 3 | Celery 5.4 or later, Django's tasks in its database, Procrastinate |
+| Ruby 3.3 or later | Puma, and so Rails | `pg` | Sidekiq 7 or 8; Active Job's, on Solid Queue and others |
 
 {{only cli}}
 A session lives as long as its daemon. Start one with `{{command up}}` in the
