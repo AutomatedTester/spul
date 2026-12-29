@@ -196,7 +196,7 @@ export type ProbeMessage =
 export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
-  /** Selects the option of this node id in its <select>. False if it is none, or is disabled. */
+  /** Selects the option of this node id in its <select>. False if it is none, or is disabled or hidden. */
   | { type: "choose"; node: string }
   | { type: "register"; work: string; periodic: boolean }
   /** Marks what the page may not have been told of: an input, such as a hover

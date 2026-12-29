@@ -644,8 +644,8 @@ pub enum ProbeCommand {
     HitTest { x: f64, y: f64 },
     /// Selects the option `node` in its `<select>`: marks an input, focuses
     /// the `<select>`, and fires `input` and `change` if the choice changed.
-    /// Replies true, or false if the node is no option of a `<select>` or is
-    /// disabled, with nothing done.
+    /// Replies true, or false if the node is no option of a `<select>`, or is
+    /// disabled or hidden, with nothing done.
     #[serde(rename = "choose")]
     Choose { node: String },
     #[serde(rename = "register")]
