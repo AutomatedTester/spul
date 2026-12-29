@@ -370,16 +370,20 @@ mod tests {
         /// A Selenium Manager that keeps its arguments in `args` and prints
         /// `answer`.
         fn fake(dir: &Path, answer: &str) -> PathBuf {
-            let path = dir.join("selenium-manager");
             let script = format!(
                 "#!/bin/sh\necho \"$@\" > '{}'\ncat <<'END'\n{answer}\nEND\n",
                 dir.join("args").display()
             );
+            program(&dir.join("selenium-manager"), &script)
+        }
+
+        /// Writes `script` as the program at `path`.
+        fn program(path: &Path, script: &str) -> PathBuf {
             // Written by another process: a program that this one has open to
             // write cannot run in a child that another thread starts meanwhile.
             let mut shell = std::process::Command::new("sh")
                 .args(["-c", "cat > \"$0\" && chmod +x \"$0\""])
-                .arg(&path)
+                .arg(path)
                 .stdin(Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -387,7 +391,35 @@ mod tests {
             stdin.write_all(script.as_bytes()).unwrap();
             drop(stdin);
             assert!(shell.wait().unwrap().success());
-            path
+            path.into()
+        }
+
+        /// The arguments Chrome is left with when it ends as `script` does.
+        async fn args_for(script: &str, in_doubt: bool, args: &[&str]) -> Vec<String> {
+            let dir = tempfile::tempdir().unwrap();
+            let chrome = program(&dir.path().join("chrome"), script);
+            let options = LaunchOptions {
+                binary: Some(chrome),
+                args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+                ..LaunchOptions::chrome("/d")
+            };
+            options.for_sandbox(in_doubt).await.args
+        }
+
+        #[tokio::test]
+        async fn chrome_loses_its_sandbox_only_where_it_says_it_has_none() {
+            let blocked = "#!/bin/sh\necho 'FATAL: No usable sandbox! If' >&2\nexit 1\n";
+            let root = "#!/bin/sh\necho 'Running as root without --no-sandbox is not \
+                        supported.' >&2\nexit 1\n";
+            assert_eq!(args_for(blocked, true, &["--a"]).await, ["--a", NO_SANDBOX]);
+            assert_eq!(args_for(root, true, &[]).await, [NO_SANDBOX]);
+            let broken = "#!/bin/sh\necho 'no libnss3.so' >&2\nexit 127\n";
+            for fine in [broken, "#!/bin/sh\nexit 0\n"] {
+                assert!(args_for(fine, true, &[]).await.is_empty(), "{fine}");
+            }
+            // Not started at all when nothing is in doubt, nor when asked for.
+            assert!(args_for(blocked, false, &[]).await.is_empty());
+            assert_eq!(args_for(blocked, true, &[NO_SANDBOX]).await, [NO_SANDBOX]);
         }
 
         const BOTH: &str =
