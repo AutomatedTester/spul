@@ -196,7 +196,11 @@ existing test or tape. A promoted test runs on the daemon at
 `SPUL_URL`, which a daemon sets for the test scripts its `test.run`
 starts (replacing any it inherited), and opens its session with
 `dep_hash` set from `SPUL_DEP_HASH`, so its run records the inputs it
-checked. A forked session's test replays the parent's actions, then the
+checked. An npm test script and a component's tests also find in
+`SPUL_PACKAGE` what their results are named after, the part of `RunItem.name`
+before its first `::`: the package's name as Spul tells packages apart, or
+`component:<name>`. So a test written by hand can name its session as its
+result is named without repeating it. A forked session's test replays the parent's actions, then the
 fork's own. A session whose browser was restored from a snapshot, as it
 started, by its fork or by `snapshot.restore`, cannot be promoted: it fails
 with `invalid_params`. A snapshot is kept only on the machine that saved it
