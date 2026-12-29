@@ -47,13 +47,15 @@ and keeps the recording of a run that failed.
          - run: npm ci
          - uses: actions/cache/restore@v6
            with:
-             path: target/spul/timelines
+             path: |
+               target/spul/timelines/runs
+               target/spul/timelines/blobs
              key: spul-${{literal {{ github.sha }} }}
              restore-keys: spul-
          - run: npx spul ci
            env:
              SPUL_LOG_DIR: ${{literal {{ github.workspace }} }}/target/spul/logs
-         - if: failure()
+         - if: failure() || cancelled()
            uses: actions/upload-artifact@v7
            with:
              name: spul-recording
@@ -62,31 +64,37 @@ and keeps the recording of a run that failed.
                target/spul/logs
              retention-days: 14
          - if: github.event_name == 'push'
-           run: find target/spul/timelines/runs -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -r {} +
+           run: find target/spul/timelines/runs -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -r {} +
          - if: github.event_name == 'push'
            uses: actions/cache/save@v6
            with:
-             path: target/spul/timelines
+             path: |
+               target/spul/timelines/runs
+               target/spul/timelines/blobs
              key: spul-${{literal {{ github.sha }} }}
    ```
 
-   Add what the table below says, before `npx {{command ci}}`.
+   Add what the table below says, before `npx {{command ci}}`. Have git ignore
+   `target/spul/`.
 
 4. **Try it in a new clone.** Commit the workflow on a branch, clone the
-   repository into a temporary directory, and run each `{{literal run}}` line of the
-   steps there, up to `npx {{command ci}}`, without the variables that only this
-   machine has. A clone has only what is committed. When a test fails there and
-   not here, a file it needs is often one git ignores, such as a tape or a
-   `.env`: `git status --ignored` lists them, and
+   repository into a temporary directory, and run the project's own commands of the
+   workflow there: `npm ci`, then `npx {{command ci}}`, without variables that only
+   this machine has. Install nothing on the machine itself without asking.
+   A clone has only what is committed. When a test fails there and not here, a
+   file it needs is often one git ignores, such as a tape or a `.env`:
+   `git status --ignored` lists them, and
    `{{command query <run> --stream network}}` in the clone shows each request that
-   nothing answered as `refused`. Commit the file, or put a made-up value in the service's `env` in
-   `spul.toml`. Never commit a secret. Then try a new clone, until it exits with
-   0 and Spul could tell for every item.
+   nothing answered as `refused`. Read such a file before you commit it: one
+   with a password, a token or a real person's data stays out, and you tell the
+   person. A service's `env` in `spul.toml` can have a made-up value instead.
+   Try a new clone again, until it exits with 0 and Spul could tell for every item.
 
-5. **Break the app in the clone.** Change something there that a test looks
-   for, commit it, and run `npx {{command ci}}` again. It must exit with 1, and the test's line
-   must have a "first divergence". If it says there is no accepted baseline, the
-   history or the earlier runs are missing. Then delete the clone.
+5. **Break the app in the clone.** Change something there that a test in the
+   browser looks for, commit it, and run `npx {{command ci}}` again. It must exit
+   with 1, and that test's line must have a "first divergence". A test that opens
+   no session never has one. If no test opens the app, exit code 1 is enough: say so.
+   Then delete the clone.
 
 6. **Hand it over.** Pushing and opening a pull request is the person's to
    ask for. If they did, read the run on GitHub too: `gh run watch`, then
@@ -96,7 +104,9 @@ and keeps the recording of a run that failed.
 
 | It has | Add |
 | --- | --- |
-| pnpm or Yarn | Its setup action, `cache` with its name, and its own commands: `pnpm install --frozen-lockfile`, `pnpm exec {{command ci}}` |
+| pnpm | `pnpm/action-setup` before `actions/setup-node`, `cache: pnpm`, `pnpm install --frozen-lockfile`, `pnpm exec {{command ci}}` |
+| Yarn | `cache: yarn`, `yarn install --immutable`, `yarn {{command ci}}`; `corepack enable` before `actions/setup-node` if it is newer than Yarn 1 |
+| `package.json` only in a directory such as `web/` | `npm ci --prefix web`, `cache-dependency-path: web/package-lock.json`, `./web/node_modules/.bin/{{command ci}}` |
 | Python | `actions/setup-python` with its version. Spul makes each `.venv` and installs into it. `uv.lock`: `pipx install uv` |
 | Ruby | `ruby/setup-ruby` with its version. Spul runs `bundle install` |
 | Postgres in `[databases]` | Nothing on `ubuntu-latest`: Spul starts its own from the one installed there |
@@ -126,7 +136,8 @@ line names. Exit code 3 means that Spul could not tell, which is no failure of t
   exit code, and no step that runs the tests again.
 - Leave out `fetch-depth: 0`. Without the history a failure has no baseline.
 - Record tapes in CI, or put a secret in the workflow. A recording holds what
-  the app showed and sent, and all who can read the repository can download it.
+  the app showed, sent and stored, and all who can read the repository can
+  download it.
 - Use `pull_request_target`: it gives a stranger's code the repository's rights.
 - Remove or change another workflow without asking.
 
