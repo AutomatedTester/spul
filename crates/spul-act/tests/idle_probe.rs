@@ -461,11 +461,15 @@ async fn zz_diag() {
     for i in 0..n {
         let frame = serve(FRAME).await.replace("127.0.0.1", "localhost");
         let page: &'static str = Box::leak(format!("<script>window.log=[];\
-            __spulProbe.handlers.done = () => log.join(' ') + (log.includes('done') ? '' : ' RAW ' + raw.join(' | '));\
+            __spulProbe.handlers.done = () => log.join(' ') + (log.includes('nope') ? '' : ' RAW ' + raw.join(' | '));\
             for (const t of ['pointerdown','mousedown','pointerup','mouseup','click']) addEventListener(t, (e) => {{ log.push('top:' + t + '@' + e.target.tagName); raw.push(Math.round(performance.now()) + ' top ' + t); }}, true);\
             addEventListener('message', (e) => {{ if (typeof e.data === 'string') log.push(e.data); }});\
             </script><iframe style='position:fixed;left:0;top:0;width:400px;height:300px;border:0' src='{frame}'></iframe>").into_boxed_str());
-        open(&browser, page).await;
+        if std::env::var_os("EARLY").is_some() {
+            let url = serve(page).await;
+            within(browser.navigate(&url)).await.unwrap();
+            tokio::time::sleep(Duration::from_millis((i as u64 * 7) % 150)).await;
+        } else { open(&browser, page).await; }
         within(browser.perform_input(click(50, 50))).await.unwrap();
         let s = within(settle(&browser, SettleFrom::Input { inputs: 1 }, CEILING)).await;
         let done = within(browser.probe_call(json!({"type": "done"}))).await.unwrap();

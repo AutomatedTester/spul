@@ -8,6 +8,9 @@ permissions:
 jobs:
   act:
     runs-on: windows-latest
+    strategy:
+      matrix:
+        machine: [1, 2]
     timeout-minutes: 50
     defaults:
       run:
@@ -22,9 +25,8 @@ jobs:
       - run: |
           set +e +o pipefail
           B=$(find target/debug -name "idle_probe-*.exe" | head -1)
-          export N=3 SPUL_REQUIRE_BROWSER=1
-          echo "$B"; env | grep -i "^SPUL"
-          seq 300 | timeout 1500 xargs -P 8 -I{} "$B" zz_diag --nocapture > out.log 2>&1
+          export N=1 SPUL_REQUIRE_BROWSER=1
+          seq 1500 | timeout 1900 xargs -P 14 -I{} "$B" zz_diag --nocapture > out.log 2>&1
           echo "ok: $(grep -ac 'DIAG . ok' out.log)  bad: $(grep -ac 'DIAG . BAD' out.log)"
           grep -aE "DIAG . BAD|panicked" -A1 out.log | cut -c1-6000 | head -60
-          grep -aoE "DIAG . ok.*" out.log | cut -d' ' -f4- | sort | uniq -c
+          python -I try/scan.py out.log
