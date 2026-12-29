@@ -14,7 +14,7 @@ use clap::ValueEnum;
 use spul_protocol::skills::BLOCK_MARKERS;
 use spul_skills::{is_ours, Library, MARK};
 
-use crate::{frameworks, BAD_REQUEST, FAIL, TOOL_ERROR};
+use crate::{first_test::FirstTest, frameworks, BAD_REQUEST, FAIL, TOOL_ERROR};
 
 /// Whose files `spul init` writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -42,16 +42,34 @@ struct Plan {
     /// to say of each.
     kept: Vec<(String, &'static str)>,
     errors: Vec<String>,
+    /// The test to write once the rest is there.
+    first: Option<FirstTest>,
     /// Where each path planned so far really is: two names may be links to
     /// one file.
     seen: Vec<PathBuf>,
 }
 
-/// Writes what changed and gives the exit code: 0, or with `check`, which
+/// What `spul init` was asked for.
+pub struct Options {
+    pub agents: Option<Vec<Agents>>,
+    pub check: bool,
+    pub config: bool,
+    /// Leave out the first test and its script.
+    pub no_test: bool,
+}
+
+/// Writes what changed and gives the exit code and the first test left to
+/// write. The code is 0, or with `check`, which
 /// only says what would change, 1 if anything would. 2 when a file cannot
 /// be changed without losing something of a person's, 3 when one cannot be
 /// read or written.
-pub fn init(root: &Path, agents: Option<Vec<Agents>>, check: bool, config: bool) -> u8 {
+pub fn init(root: &Path, options: Options) -> (u8, Option<FirstTest>) {
+    let Options {
+        agents,
+        check,
+        config,
+        no_test,
+    } = options;
     let library = Library::shipped();
     let agents = agents.unwrap_or_else(|| {
         let mut found = vec![Agents::Agents];
@@ -61,14 +79,14 @@ pub fn init(root: &Path, agents: Option<Vec<Agents>>, check: bool, config: bool)
         found
     });
     let planned = plan(root, &agents, library).and_then(|mut plan| {
-        let apps = plan.apps(root, config)?;
+        let apps = plan.apps(root, config, !no_test)?;
         Ok((plan, apps))
     });
-    let (plan, apps) = match planned {
+    let (mut plan, apps) = match planned {
         Ok(planned) => planned,
         Err((path, e)) => {
             eprintln!("spul: cannot read {path}: {e}");
-            return TOOL_ERROR;
+            return (TOOL_ERROR, None);
         }
     };
     if !plan.errors.is_empty() {
@@ -76,7 +94,7 @@ pub fn init(root: &Path, agents: Option<Vec<Agents>>, check: bool, config: bool)
             eprintln!("spul: {error}");
         }
         eprintln!("spul: nothing was written");
-        return BAD_REQUEST;
+        return (BAD_REQUEST, None);
     }
     // Told once it is all done: a pipe that closes must not stop it halfway.
     let mut said = format!("in {}\n", root.display());
@@ -97,6 +115,9 @@ pub fn init(root: &Path, agents: Option<Vec<Agents>>, check: bool, config: bool)
             said.push_str(&format!("{did} {path}\n"));
         }
     }
+    if let (true, Some(first)) = (check, &plan.first) {
+        said.push_str(&format!("would write {}\n", first.path));
+    }
     for (path, why) in &plan.kept {
         said.push_str(&format!("kept {path}: {why}\n"));
     }
@@ -114,13 +135,14 @@ pub fn init(root: &Path, agents: Option<Vec<Agents>>, check: bool, config: bool)
     }
     let _ = io::stdout().write_all(said.as_bytes());
     if failed {
-        return TOOL_ERROR;
+        return (TOOL_ERROR, None);
     }
-    if check && !plan.changes.is_empty() {
-        FAIL
-    } else {
-        0
+    let first = plan.first.take();
+    if check {
+        let code = if plan.changes.is_empty() { 0 } else { FAIL };
+        return (code, None);
     }
+    (0, first)
 }
 
 fn plan(root: &Path, agents: &[Agents], library: &Library) -> Result<Plan, (String, io::Error)> {
@@ -201,8 +223,15 @@ impl Plan {
     }
 
     /// Finds the web apps that `spul.toml` does not name, plans the tables
-    /// that run them with `write`, and gives what to say of them.
-    fn apps(&mut self, root: &Path, write: bool) -> Result<String, (String, io::Error)> {
+    /// that run them with `write` or where there is no such file, and gives
+    /// what to say of them. Where there is none, a first test is planned
+    /// too, with `test`.
+    fn apps(
+        &mut self,
+        root: &Path,
+        write: bool,
+        test: bool,
+    ) -> Result<String, (String, io::Error)> {
         const PATH: &str = "spul.toml";
         let old = contents(&root.join(PATH)).map_err(|e| (PATH.to_string(), e))?;
         let text = String::from_utf8(old.clone().unwrap_or_default());
@@ -232,11 +261,12 @@ impl Plan {
             }
             said.push('\n');
         }
-        let tables = frameworks::tables(&apps, &table);
+        let (tables, opens) = frameworks::tables(&apps, &table);
         if tables.is_empty() {
             return Ok(said);
         }
-        if !write {
+        let new_here = old.is_none();
+        if !write && !new_here {
             said.push_str(&format!(
                 "{PATH} does not name what is found. spul init --config adds this to it:\n\n{tables}"
             ));
@@ -268,8 +298,82 @@ impl Plan {
                 Some(_) => Change::Update(new),
             };
             self.changes.push((PATH.into(), change));
+            if new_here {
+                self.ignore(root)?;
+            }
+            if new_here && test {
+                said.push_str(&self.first_test(root, &opens)?);
+            }
         }
         Ok(said)
+    }
+
+    /// Has git ignore what Spul records.
+    fn ignore(&mut self, root: &Path) -> Result<(), (String, io::Error)> {
+        const PATH: &str = ".gitignore";
+        let old = contents(&root.join(PATH)).map_err(|e| (PATH.to_string(), e))?;
+        if old.is_none() && fs::symlink_metadata(root.join(".git")).is_err() {
+            return Ok(());
+        }
+        let was = old.clone().unwrap_or_default();
+        let covered = String::from_utf8_lossy(&was).lines().any(|line| {
+            let line = line
+                .trim_end()
+                .trim_start_matches('/')
+                .trim_end_matches('/');
+            let line = line.trim_start_matches("**/");
+            matches!(line, "target" | "target/*" | "target/**" | "target/spul")
+        });
+        // UTF-16, say: what is added would be read as something else.
+        if covered || was.contains(&0) || self.place(root, PATH).is_none() {
+            return Ok(());
+        }
+        let eol: &[u8] = match was.windows(2).any(|w| w == b"\r\n") {
+            true => b"\r\n",
+            false => b"\n",
+        };
+        let mut new = was;
+        if !new.is_empty() && !new.ends_with(b"\n") {
+            new.extend(eol);
+        }
+        new.extend(b"target/spul/");
+        new.extend(eol);
+        let change = match old {
+            None => Change::Write(new),
+            Some(_) => Change::Update(new),
+        };
+        self.changes.push((PATH.into(), change));
+        Ok(())
+    }
+
+    /// Plans a test for one app of `opens`, each with the address a test
+    /// opens it at, and the script that runs it. Gives what to say when none
+    /// is to be written.
+    fn first_test(
+        &mut self,
+        root: &Path,
+        opens: &[(&frameworks::App, String)],
+    ) -> Result<String, (String, io::Error)> {
+        let on_node = || opens.iter().filter(|(app, _)| app.on_node());
+        let paged = on_node().find(|(app, _)| !app.may_have_no_page());
+        let Some((app, url)) = paged.or_else(|| on_node().next()) else {
+            return Ok(String::new());
+        };
+        let at = match app.dir.as_str() {
+            "" => "package.json".to_string(),
+            dir => format!("{dir}/package.json"),
+        };
+        let manifest = contents(&root.join(&at)).map_err(|e| (at.clone(), e))?;
+        let manifest = String::from_utf8(manifest.unwrap_or_default()).unwrap_or_default();
+        let (first, manifest) = match FirstTest::plan(root, &app.dir, url, &manifest) {
+            Ok(planned) => planned,
+            Err(why) => return Ok(format!("wrote no first test: {why}\n")),
+        };
+        if self.place(root, &at).is_some() && self.place(root, &first.path).is_some() {
+            self.changes.push((at, Change::Update(manifest.into())));
+            self.first = Some(first);
+        }
+        Ok(String::new())
     }
 
     /// The skills in `dir`, and those Spul no longer ships.

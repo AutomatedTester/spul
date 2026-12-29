@@ -108,6 +108,20 @@ impl App {
         }
     }
 
+    /// Whether Node.js runs it, or what builds it.
+    pub fn on_node(&self) -> bool {
+        match &self.runs {
+            Runs::Service(service) => service.runtime == "node",
+            Runs::Files(_) => true,
+            Runs::Unknown(_) => false,
+        }
+    }
+
+    /// Whether it may answer with no page at all.
+    pub fn may_have_no_page(&self) -> bool {
+        matches!(self.framework, "Express" | "NestJS")
+    }
+
     /// Where it is, to say to a person.
     pub fn place(&self) -> &str {
         if self.dir.is_empty() {
@@ -199,9 +213,10 @@ fn within(inner: &str, outer: &str) -> bool {
     outer.is_empty() || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// The tables that run `apps`, to go at the end of `config`; empty when
-/// there are none.
-pub fn tables(apps: &[App], config: &toml::Table) -> String {
+/// The tables that run `apps`, to go at the end of `config`, empty when
+/// there are none, and the address a test opens each app of them at.
+pub fn tables<'a>(apps: &'a [App], config: &toml::Table) -> (String, Vec<(&'a App, String)>) {
+    let mut opens = Vec::new();
     let mut taken = Taken::of(config);
     let mut out = String::new();
     let mut services = Vec::new();
@@ -209,7 +224,7 @@ pub fn tables(apps: &[App], config: &toml::Table) -> String {
         if let Runs::Service(service) = &app.runs {
             let name = taken.name(&app.name);
             let port = taken.port();
-            app.heading(&mut out, &name);
+            opens.push((app, app.heading(&mut out, &name)));
             write_service(&mut out, &name, &app.dir, port, service);
             services.push(name);
         }
@@ -266,7 +281,7 @@ pub fn tables(apps: &[App], config: &toml::Table) -> String {
             );
             gated = true;
         }
-        app.heading(&mut out, host);
+        opens.push((app, app.heading(&mut out, host)));
         if host == &name && !files.back_end.is_empty() {
             out.push_str(&format!(
                 "# It sends {} to a back end. Put the back end's service in the url below, or\n\
@@ -279,11 +294,12 @@ pub fn tables(apps: &[App], config: &toml::Table) -> String {
     while out.ends_with("\n\n") {
         out.pop();
     }
-    out
+    (out, opens)
 }
 
 impl App {
-    fn heading(&self, out: &mut String, host: &str) {
+    /// Gives the address it says tests open.
+    fn heading(&self, out: &mut String, host: &str) -> String {
         let place = match self.dir.as_str() {
             "" => String::new(),
             dir => format!(", in {dir}"),
@@ -292,13 +308,15 @@ impl App {
             Runs::Files(files) => files.base.as_deref().unwrap_or("/"),
             _ => "/",
         };
+        let address = format!("http://{host}{base}");
         out.push_str(&format!(
-            "# {}{place}. Tests open http://{host}{base}.\n",
+            "# {}{place}. Tests open {address}.\n",
             self.framework
         ));
         for note in &self.notes {
             out.push_str(&format!("# {}\n", note.replace("{name}", host)));
         }
+        address
     }
 }
 
