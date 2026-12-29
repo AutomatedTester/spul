@@ -1,7 +1,8 @@
 # Makes the npm packages people install Spul from (packaging/), and tries them
 # on machines with no browser and nothing of this repository: installs Spul by
-# name, tests a small app, breaks it and opens the live view. It publishes
-# nothing.
+# name, tests a small app, breaks it and opens the live view. It also runs the
+# README's commands on new apps, which may take five minutes at most. It
+# publishes nothing.
 #
 # Mac runners are scarce, so a pull request tries Linux and Windows alone, and
 # all systems are tried each night on trunk. To try them on a branch:
@@ -21,6 +22,10 @@ on:
       - "probe/node/src/**"
       - "probe/python/src/**"
       - "probe/ruby/lib/**"
+      - "README.md"
+      - "crates/spul/src/init.rs"
+      - "crates/spul/src/first_test.rs"
+      - "crates/spul/src/frameworks.rs"
       - "crates/spul-browser/src/finder.rs"
       - "crates/spul-engine/src/home.rs"
       - ".github/workflows/packages.yml"
@@ -147,20 +152,38 @@ jobs:
           name: npm-packages
           path: npm-packages
       # So that Spul has to get a browser and its driver.
-      - name: Take away the runner's browsers and drivers
-        run: |
-          case "$RUNNER_OS" in
-            Linux)
-              sudo rm -rf /opt/google/chrome /usr/bin/google-chrome* /usr/bin/chromium* /usr/bin/chromedriver /usr/bin/firefox /usr/bin/geckodriver /usr/local/bin/chrome* /usr/local/bin/geckodriver /usr/local/share/chrom* ;;
-            macOS)
-              sudo rm -rf /Applications/*Chrome*.app /Applications/Firefox.app
-              rm -f "$(brew --prefix)"/bin/{chromedriver,geckodriver} ;;
-            Windows)
-              rm -rf "/c/Program Files/Google/Chrome" "/c/Program Files/Mozilla Firefox" /c/SeleniumWebDrivers ;;
-          esac
-          for name in google-chrome chrome chromedriver; do
-            if command -v "$name"; then echo "$name is still here"; exit 1; fi
-          done
+      - run: elsewhere/packaging/no-browsers.sh
       - run: node elsewhere/packaging/src/try.ts --packages npm-packages --manager "$MANAGER"
         env:
           MANAGER: ${{ matrix.manager }}
+
+  first:
+    name: Five minutes with ${{ matrix.app }} on ${{ matrix.runner }}
+    needs: pack
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        app: [vite, next, express]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # With the README, whose commands it runs.
+      - uses: actions/checkout@v4
+        with:
+          path: elsewhere
+          sparse-checkout: packaging
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: npm-packages
+      - run: elsewhere/packaging/no-browsers.sh
+      - run: node elsewhere/packaging/src/first.ts --packages npm-packages --app "$APP"
+        env:
+          APP: ${{ matrix.app }}
