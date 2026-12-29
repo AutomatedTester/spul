@@ -103,14 +103,23 @@ fn no_test_leaves_the_script_and_the_test_out() {
 }
 
 #[test]
-fn a_project_with_tests_or_without_the_package_gets_no_test() {
+fn a_project_with_tests_of_its_own_gets_no_test() {
     let unit = VITE.replace("\"build\"", "\"test:unit\": \"vitest\",\n    \"build\"");
-    let without = VITE.replace(", \"spul\": \"0.1.0\"", "");
-    let old = ("e2e/old.spec.ts", "");
+    let sweeps = r#"{ "compilerOptions": { "allowJs": true, "outDir": "dist" } }"#;
     for (manifest, more, why) in [
         (unit.as_str(), None, "test:unit script"),
-        (without.as_str(), None, "npm install --save-dev spul"),
-        (VITE, Some(old), "e2e has files already"),
+        (VITE, Some(("e2e/old.spec.ts", "")), "e2e is there already"),
+        (VITE, Some(("e2e", "")), "e2e is there already"),
+        (
+            VITE,
+            Some(("tsconfig.json", sweeps)),
+            "\"exclude\": [\"e2e\"]",
+        ),
+        (
+            &VITE.replace("\"type\"", "\"workspaces\": [\"libs/*\"],\n  \"type\""),
+            None,
+            "Spul runs no scripts of package.json",
+        ),
     ] {
         let mut files = vec![("package.json", manifest), PAGE, CONFIG];
         files.extend(more);
@@ -126,6 +135,94 @@ fn a_project_with_tests_or_without_the_package_gets_no_test() {
 }
 
 #[test]
+fn without_the_package_a_test_needs_it_waits() {
+    let without = VITE.replace(", \"spul\": \"0.1.0\"", "");
+    let (_dir, root) = repo(&[("package.json", &without), PAGE, CONFIG]);
+    let (code, said) = init(&root, &[]);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("npm install --save-dev spul\n"), "{said}");
+    assert!(said.contains("run spul init again"), "{said}");
+    for file in ["spul.toml", ".gitignore", "e2e"] {
+        assert!(!root.join(file).exists(), "{file}: {said}");
+    }
+    assert_eq!(read(&root, "package.json"), without);
+
+    // Installed, the next run does it all.
+    fs::write(root.join("package.json"), VITE).unwrap();
+    let (code, said) = init(&root, &[]);
+    assert_eq!(code, 0, "{said}");
+    assert!(root.join("e2e/first.test.ts").exists() && root.join("spul.toml").exists());
+
+    for args in ["--no-test", "--config"] {
+        let (_dir, root) = repo(&[("package.json", &without), PAGE, CONFIG]);
+        let (code, said) = init(&root, &[args]);
+        assert_eq!(code, 0, "{said}");
+        assert!(root.join("spul.toml").exists() && !root.join("e2e").exists());
+    }
+}
+
+#[test]
+fn the_script_npm_init_writes_is_no_test() {
+    let npm = VITE.replace(
+        "\"build\"",
+        r#""test": "echo \"Error: no test specified\" && exit 1",
+    "build""#,
+    );
+    let (_dir, root) = repo(&[("package.json", &npm), PAGE, CONFIG]);
+    let (code, said) = init(&root, &[]);
+    assert_eq!(code, 0, "{said}");
+    let script = r#""test": "node --test \"e2e/**/*.test.ts\"","#;
+    let now = read(&root, "package.json");
+    assert!(now.contains(script) && !now.contains("no test"), "{now}");
+}
+
+#[test]
+fn a_test_is_for_the_first_app_that_can_have_one() {
+    let docs = VITE.replace("\"build\"", "\"test\": \"vitest\",\n    \"build\"");
+    let web = VITE.replace(", \"spul\": \"0.1.0\"", "");
+    let (_dir, root) = repo(&[
+        (
+            "package.json",
+            r#"{ "workspaces": ["apps/*"], "devDependencies": { "spul": "0.1.0" } }"#,
+        ),
+        ("package-lock.json", "{}"),
+        (
+            "apps/docs/package.json",
+            &docs.replace("\"web\"", "\"docs\""),
+        ),
+        ("apps/docs/index.html", ""),
+        ("apps/web/package.json", &web),
+        ("apps/web/index.html", ""),
+    ]);
+    let (code, said) = init(&root, &["--check"]);
+    assert_eq!(code, 1, "{said}");
+    assert!(
+        said.contains("would write apps/web/e2e/first.test.ts\n"),
+        "{said}"
+    );
+    assert!(!said.contains("wrote no first test"), "{said}");
+}
+
+#[test]
+fn a_typescript_server_does_not_get_its_test_built_into_it() {
+    let server = r#"{
+  "name": "api",
+  "scripts": { "build": "tsc", "start": "node dist/index.js" },
+  "dependencies": { "express": "5" },
+  "devDependencies": { "typescript": "5", "spul": "0.1.0" }
+}"#;
+    let config = r#"{ "compilerOptions": { "module": "nodenext", "outDir": "dist" } }"#;
+    let (_dir, root) = repo(&[
+        ("package.json", server),
+        ("tsconfig.json", config),
+        ("src/index.ts", ""),
+    ]);
+    let (code, said) = init(&root, &["--check"]);
+    assert_eq!(code, 1, "{said}");
+    assert!(said.contains("would write e2e/first.test.mjs\n"), "{said}");
+}
+
+#[test]
 fn the_test_is_in_the_language_of_the_app() {
     let script = VITE.replace(", \"typescript\": \"5\"", "");
     let common = |manifest: &str| manifest.replace("  \"type\": \"module\",\n", "");
@@ -134,7 +231,11 @@ fn the_test_is_in_the_language_of_the_app() {
         (common(&script), "mjs"),
         (common(VITE), "mts"),
     ] {
-        let (_dir, root) = repo(&[("web/package.json", &manifest), ("web/index.html", "")]);
+        let (_dir, root) = repo(&[
+            ("web/package.json", &manifest),
+            ("web/package-lock.json", "{}"),
+            ("web/index.html", ""),
+        ]);
         let (code, said) = init(&root, &["--check"]);
         assert_eq!(code, 1, "{said}");
         let test = format!("would write web/e2e/first.test.{extension}\n");

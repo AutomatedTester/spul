@@ -654,7 +654,7 @@ fn a_next_app_starts_as_it_says_or_as_its_build_does() {
             ("apps/web/package.json", &next("next start")),
             ("apps/web/next.config.mjs", "/** @type {import('next').NextConfig} */\nconst nextConfig = { output: \"standalone\", basePath: '/docs' };\n"),
         ],
-        &[".next/standalone/apps/web/server.js", "under /docs"],
+        &[".next/standalone/apps/web/server.js", "Tests open http://web/docs."],
         &[],
     );
 }
