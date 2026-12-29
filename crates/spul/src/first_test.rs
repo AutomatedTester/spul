@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// The package a test imports from.
-const PACKAGE: &str = "spul";
+const PACKAGE: &str = "@spul/test";
 
 /// The longest name a first test looks for.
 const LONG: usize = 80;

@@ -284,7 +284,7 @@ impl Plan {
             Some(Err(No::Package(install))) if !write => {
                 said.push_str(&format!(
                     "wrote no {PATH} yet, as a test for this app needs a package it does not \
-                     have:\n  {install}\nThen run spul init again. To set up without a test, run \
+                     have:\n  {install}\nThen run npx spul init again. To set up without a test, run \
                      it with --no-test\n"
                 ));
                 return Ok(said);
