@@ -1229,6 +1229,24 @@ async fn a_request_settles_once_its_pg_boss_job_has_run_in_a_worker() {
 }
 
 #[tokio::test]
+async fn a_pg_boss_job_queued_again_by_its_id_is_waited_for_again() {
+    let dir = shop_on_pg_boss();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    // The web server hears nothing of the first run, which was a worker's.
+    let done = ["queued receipt", "started receipt", "finished receipt"];
+    let copy = json!({"id": "5b2b8a3e-51c1-4f8e-9d0a-0c6d5f1f7a11", "email": "ada@example.com"});
+    for times in 1..=3 {
+        api.post("/receipts/copy", copy.clone()).await;
+        let steps = on_queues(&api).into_iter().map(|(step, _)| step);
+        assert_eq!(steps.collect::<Vec<_>>(), done.repeat(times));
+    }
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
 async fn two_runs_with_pg_boss_jobs_record_the_same_timeline() {
     let dir = shop_on_pg_boss();
     let mut runs = Vec::new();

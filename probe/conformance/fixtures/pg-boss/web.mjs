@@ -1,7 +1,7 @@
 // The shop's web server: it takes orders, and leaves the mail to the worker.
 
 import { createServer } from "node:http";
-import { openQueue, transaction } from "./queue.mjs";
+import { openQueue, pool, transaction } from "./queue.mjs";
 
 const boss = await openQueue();
 
@@ -9,6 +9,13 @@ const parcels = (email) => [
   { ref: "first", name: "receipt", data: { email, note: "it's on its way" } },
   { ref: "second", name: "receipt", data: { email }, dependsOn: ["first"] },
 ];
+
+const slowly = {
+  async executeSql(text, values) {
+    await pool.query("SELECT pg_sleep(0.3)");
+    return pool.query(text, values);
+  },
+};
 
 const routes = {
   // An order and its receipt's job are saved together, or not at all.
@@ -44,6 +51,13 @@ const routes = {
       return { job };
     }),
   "POST /reminders/skip": async ({ job }) => boss.complete("reminder", job, null, { includeQueued: true }),
+  // The copy of a receipt has the receipt's own id, so the last copy makes way
+  // for it. The customer does not wait for a database that is slow to save it.
+  "POST /receipts/copy": async ({ id, email }) => {
+    await boss.deleteJob("receipt", id);
+    void boss.send("receipt", { email }, { id, db: slowly });
+    return { id };
+  },
   "POST /receipts/retry": async ({ job }) => boss.retry("receipt", job),
   // A route the hosting's own scheduler calls, in place of a worker.
   "POST /invoices": async ({ email }) => ({ job: await boss.send("invoice", { email }) }),
