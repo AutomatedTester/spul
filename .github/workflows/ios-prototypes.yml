@@ -1,7 +1,7 @@
 # Throwaway experiments (prototypes/ios-*), on their own branch only.
 # One job runs them all: a Mac can take over an hour to get, and CI needs them
-# too. All three have passed on iOS 26 (runner macos-26-intel, which is easier
-# to get). iOS 27 needs Apple silicon (runner xcode-27).
+# too. All three have passed on iOS 27.2 (runner xcode-27, Apple silicon).
+# iOS 26 also runs on macos-26-intel, which is easier to get.
 name: iOS prototypes
 
 on:
@@ -26,7 +26,7 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { ios: 27, runner: xcode-27 }
+          - { ios: 26, runner: macos-26-intel }
     steps:
       - uses: actions/checkout@v4
       - name: Start one device for all of them
