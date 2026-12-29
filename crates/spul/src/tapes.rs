@@ -10,7 +10,7 @@ use std::{
 use spul_browser::browser::{Browser, LaunchOptions};
 use spul_world::{drift, tape};
 
-use crate::{BAD_REQUEST, FAIL, TOOL_ERROR};
+use crate::{system, BAD_REQUEST, FAIL, TOOL_ERROR};
 
 /// Directories never searched for tapes: build output and dependencies.
 const SKIPPED: [&str; 3] = ["target", "node_modules", ".git"];
@@ -162,8 +162,7 @@ pub async fn check(root: &Path, paths: Vec<PathBuf>) -> u8 {
 /// and then spelled the same on every system.
 fn shown(root: &Path, path: &Path) -> String {
     match path.strip_prefix(root) {
-        Ok(inside) if cfg!(windows) => inside.display().to_string().replace('\\', "/"),
-        Ok(inside) => inside.display().to_string(),
+        Ok(inside) => system::slashed(inside.display().to_string()),
         Err(_) => path.display().to_string(),
     }
 }
