@@ -86,6 +86,13 @@ run, a service) lists the values that would have as `choices`, closest
 first. A `capability_denied` error lists the capabilities the call needed
 as its `choices`.
 
+An error whose problem has a code names it in `error_code`, in words, such as
+`no-browser`. So do the items of `build.run` and `test.run`, the run itself
+(whose `reason` then says what went wrong when no item can, such as when it
+found no tests), and an assertion that a problem with the test's setup made
+fail. The code is optional. A released code is never used for another problem,
+and codes are added at any time, so accept one you do not know.
+
 A tool error (`tool_error`, `not_implemented`, `not_idle`) is never a pass
 or a fail. `capability_denied` is not the app's failure either: the
 session was set up without what the test needs, so harnesses report it
