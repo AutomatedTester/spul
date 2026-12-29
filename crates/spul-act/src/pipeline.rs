@@ -21,9 +21,9 @@ struct Aim {
     role: String,
     name: String,
     point: Option<(f64, f64)>,
-    /// The option to choose, if the target is a `<select>`: the browser draws
-    /// its list outside the page, where nothing can be pressed.
-    option: Option<String>,
+    /// Whether it is a `<select>` to choose in: the browser draws its list
+    /// outside the page, where nothing can be pressed.
+    is_select: bool,
     /// The document aimed at, if the app can tell.
     document: Option<String>,
 }
@@ -79,7 +79,7 @@ pub(crate) async fn perform(
             &mut chosen,
         )?;
         let (target, option) = match params.intent {
-            Intent::Choose => option_of(target, params, session)?,
+            Intent::Choose => option_of(actor, &root, target, params)?,
             _ => (target, None),
         };
         check_actionable(target, params.intent, session)?;
@@ -120,7 +120,7 @@ pub(crate) async fn perform(
                 role: target.role.clone(),
                 name: target.name.clone(),
                 point: None,
-                option: None,
+                is_select: false,
                 document,
             };
         }
@@ -135,7 +135,7 @@ pub(crate) async fn perform(
                 role: target.role.clone(),
                 name: target.name.clone(),
                 point: Some(point),
-                option: None,
+                is_select: false,
                 document,
             };
         }
@@ -161,7 +161,7 @@ pub(crate) async fn perform(
                 role: target.role.clone(),
                 name: target.name.clone(),
                 point: Some(point),
-                option,
+                is_select: option.is_some(),
                 document,
             };
         }
@@ -183,10 +183,8 @@ pub(crate) async fn perform(
     let cause = action.to_string();
 
     let navigated = match params.intent {
-        Intent::Tap | Intent::Choose => match &aim.option {
-            Some(option) => select(actor, &aim, option, session, &cause).await?,
-            None => press(actor, &aim, session, &cause).await?,
-        },
+        Intent::Choose if aim.is_select => select(actor, &aim, params, &mut chosen, &cause).await?,
+        Intent::Tap | Intent::Choose => press(actor, &aim, session, &cause).await?,
         Intent::Type => {
             press(actor, &aim, session, &cause).await?;
             // The keys go to whatever page has the focus.
@@ -286,40 +284,72 @@ async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActR
     Ok(settled.navigated)
 }
 
-/// Has the probe choose the option of the `<select>` aimed at, and settles;
-/// says whether that loaded a new page.
+/// Has the probe choose an option of the `<select>` aimed at, and settles;
+/// says whether that loaded a new page. The page can fill the list again as
+/// the `<select>` gets the focus, or as the field before loses it, so the
+/// option is looked up after that.
 async fn select(
     actor: &Actor<'_>,
     aim: &Aim,
-    option: &str,
-    session: &str,
+    params: &ActPerformParams,
+    chosen: &mut Option<Chosen>,
     cause: &str,
 ) -> ActResult<bool> {
-    let command = serde_json::to_value(ProbeCommand::Choose {
-        node: option.to_owned(),
-    })
-    .expect("a probe command serialises");
+    let session = params.session.as_str();
     let not_chosen = |why: &str| {
         not_actionable(
             format!("nothing was chosen in {} \"{}\": {why}", aim.role, aim.name),
             session,
         )
     };
-    let chosen = actor.app.probe_call(command).await;
-    if chosen == Ok(Value::Bool(false)) {
-        return Err(not_chosen("that option is disabled or hidden"));
-    }
-    let settled = settle_and_log(actor, 1, Some(cause)).await;
-    // The page that the choice led to can come before the probe's answer.
-    match (chosen, settled) {
-        (_, Ok(settled)) if landed_elsewhere(&settled, aim) => {
-            Err(not_chosen("a new page took its page's place right before"))
+    let mut focused = false;
+    for _ in 0..actor.config.max_attempts {
+        let Look { document, root, .. } = actor.tree.look().await?;
+        if document != aim.document {
+            return Err(not_chosen("a new page took its page's place"));
         }
-        (Err(failed), settled) if !settled.as_ref().is_ok_and(|s| s.navigated) => {
-            Err(failed.into())
+        let target = choose(actor, &root, &document, &params.locator, session, chosen)?;
+        let (list, option) = option_of(actor, &root, target, params)?;
+        check_actionable(list, params.intent, session)?;
+        let Some(option) = option else {
+            return Err(not_chosen("the page put another list in its place"));
+        };
+        let focus = !focused && !has(&list.states, "focused");
+        let command = match focus {
+            true => ProbeCommand::Focus {
+                node: list.id.clone(),
+            },
+            false => ProbeCommand::Choose { node: option },
+        };
+        let command = serde_json::to_value(command).expect("a probe command serialises");
+        let done = actor.app.probe_call(command).await;
+        if done == Ok(Value::Bool(false)) {
+            continue; // The page changed since the look.
         }
-        (_, settled) => Ok(settled?.navigated),
+        let settled = settle_and_log(actor, 1, Some(cause)).await;
+        // The page that this led to can come before the probe's answer.
+        let settled = match (done, settled) {
+            (Err(failed), settled) if !settled.as_ref().is_ok_and(|s| s.navigated) => {
+                return Err(failed.into())
+            }
+            (_, settled) => settled?,
+        };
+        if landed_elsewhere(&settled, aim) {
+            return Err(not_actionable(
+                format!(
+                    "the option was not chosen in {} \"{}\": a new page took its page's \
+                     place right before, and was told to choose instead",
+                    aim.role, aim.name
+                ),
+                session,
+            ));
+        }
+        if !focus {
+            return Ok(settled.navigated);
+        }
+        focused = true;
     }
+    Err(not_chosen("the page changed the list each time"))
 }
 
 /// Whether an input landed on another page than the one aimed at.
@@ -452,12 +482,39 @@ fn resolve_one<'t>(
 /// What choosing acts on: the option itself, where it can be pressed, or the
 /// `<select>` with the id of its option.
 fn option_of<'t>(
+    actor: &Actor<'_>,
+    root: &'t Node,
     target: &'t Node,
     params: &ActPerformParams,
-    session: &str,
 ) -> ActResult<(&'t Node, Option<String>)> {
+    let session = params.session.as_str();
+    // A field with this role that is no <select> takes text and no press.
+    let is_select = |n: &Node| n.role == "combobox" && has(&n.actions, "press");
+    let named = |name: Option<&String>, within: Option<&Locator>| Locator {
+        role: Some("option".into()),
+        name: name.cloned(),
+        within: within.cloned().map(Box::new),
+        ..Locator::default()
+    };
     if target.role == "option" {
-        return Ok((target, None));
+        let name = params.text.as_ref().filter(|name| !name.is_empty());
+        if name.is_some() && spul_semantic::matching(target, &named(name, None))?.is_empty() {
+            return Err(Error::new(
+                ErrorKind::InvalidParams,
+                format!(
+                    "{} is not the option to choose, {}",
+                    describe(target),
+                    json!(name)
+                ),
+            ));
+        }
+        let mut around = vec![];
+        path_to(root, &target.id, &mut around);
+        return match around.into_iter().rev().find(|n| is_select(n)) {
+            Some(_) if has(&target.states, "disabled") => Err(disabled(target, session)),
+            Some(select) => Ok((select, Some(target.id.clone()))),
+            None => Ok((target, None)),
+        };
     }
     let Some(name) = &params.text else {
         return Err(Error::new(
@@ -465,22 +522,15 @@ fn option_of<'t>(
             format!("choose needs the option to choose in {}", describe(target)),
         ));
     };
-    // A field with this role that is no <select> takes text and no press.
-    let is_combobox = target.role == "combobox";
-    let is_select = is_combobox && has(&target.actions, "press");
+    let is_select = is_select(target);
     let options = |name: Option<&String>| {
-        let locator = Locator {
-            role: Some("option".into()),
-            name: name.cloned(),
-            ..Locator::default()
-        };
-        let found = spul_semantic::matching(target, &locator)?;
+        let found = spul_semantic::matching(target, &named(name, None))?;
         let nodes = found.into_iter().map(|(node, _)| node);
         // Those of a <select> are all hidden, as its list is closed.
         let shown = nodes.filter(|n| is_select || !has(&n.states, "hidden"));
         ActResult::Ok(shown.collect::<Vec<_>>())
     };
-    if is_combobox && !is_select && options(None)?.is_empty() {
+    if target.role == "combobox" && !is_select && options(None)?.is_empty() {
         return Err(not_actionable(
             format!(
                 "{} is no <select>, and the page shows its options elsewhere: tap it or \
@@ -490,17 +540,19 @@ fn option_of<'t>(
             session,
         ));
     }
-    match options(Some(name))?[..] {
-        [option] if is_select => {
-            if has(&option.states, "disabled") {
-                return Err(not_actionable(
-                    format!("{} is disabled", describe(option)),
-                    session,
-                ));
-            }
-            Ok((target, Some(option.id.clone())))
+    let mut found = options(Some(name))?;
+    if found.len() > 1 {
+        // One that cannot be chosen is not in the way of one that can.
+        let enabled = found.iter().filter(|n| !has(&n.states, "disabled"));
+        let enabled: Vec<_> = enabled.copied().collect();
+        if !enabled.is_empty() {
+            found = enabled;
         }
-        [option] => Ok((option, None)),
+    }
+    match found[..] {
+        [option] if !is_select => Ok((option, None)),
+        [option] if has(&option.states, "disabled") => Err(disabled(option, session)),
+        [option] => Ok((target, Some(option.id.clone()))),
         [] => {
             let mut missing = Error::new(
                 ErrorKind::NotFound,
@@ -513,16 +565,28 @@ fn option_of<'t>(
             missing.data.choices = Some(closest(name, names.collect()));
             Err(missing)
         }
-        ref several => Err(Error::new(
-            ErrorKind::Ambiguous,
-            format!(
-                "{} has {} options \"{name}\"",
-                describe(target),
-                several.len()
-            ),
-        )
-        .with_next(look_at_tree(session))),
+        // The resolver names each by a locator of its own.
+        _ => {
+            let all = named(Some(name), Some(&params.locator));
+            let mut several = Error::new(
+                ErrorKind::Ambiguous,
+                format!(
+                    "{} has {} options \"{name}\"; choose one with a candidate's locator",
+                    describe(target),
+                    found.len()
+                ),
+            )
+            .with_next(look_at_tree(session));
+            if let Resolution::Ambiguous(candidates) = (actor.resolve)(root, &all)? {
+                several = several.with_candidates(candidates);
+            }
+            Err(several)
+        }
     }
+}
+
+fn disabled(n: &Node, session: &str) -> Error {
+    not_actionable(format!("{} is disabled", describe(n)), session)
 }
 
 fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
@@ -539,10 +603,7 @@ fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
     };
     if let Some(action) = needs {
         if has(&n.states, "disabled") {
-            return Err(not_actionable(
-                format!("{} is disabled", describe(n)),
-                session,
-            ));
+            return Err(disabled(n, session));
         }
         if !has(&n.actions, action) {
             return Err(not_actionable(

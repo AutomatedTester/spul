@@ -2315,17 +2315,22 @@ var __spulTree = (() => {
         }
         return current.id;
       },
+      focus(id, mark) {
+        const select = byId.get(id);
+        if (!select?.isConnected || !isElement2(select) || tag(select) !== "select" || select.matches(":disabled")) return false;
+        mark?.();
+        select.focus({ preventScroll: true });
+        return true;
+      },
       choose(id, mark) {
         const option = byId.get(id);
-        if (!option || !isElement2(option) || tag(option) !== "option") return false;
-        const { selected: selected2 } = option;
+        if (!option?.isConnected || !isElement2(option) || tag(option) !== "option") return false;
         const select = option.closest("select");
         if (!select || select.matches(":disabled") || option.matches(":disabled")) return false;
         const listed = (el) => !el || win.getComputedStyle(el).display !== "none";
         if (!listed(option) || !listed(option.closest("optgroup"))) return false;
         mark?.();
-        select.focus({ preventScroll: true });
-        if (selected2) return true;
+        if (option.selected) return true;
         option.selected = true;
         select.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
         select.dispatchEvent(new win.Event("change", { bubbles: true }));

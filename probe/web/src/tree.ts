@@ -85,10 +85,14 @@ export interface TreeProbe {
   snapshot(): { version: number; root: TreeNode };
   hitTest(x: number, y: number): string | null;
   /**
-   * Selects the option with this id in its `<select>`, as WebDriver's Element
-   * Click does. `mark` is called first, if there is something to do. False,
-   * with nothing done, for any other node, and for an option that a person
-   * cannot choose.
+   * Gives the `<select>` with this id the focus. `mark` is called first. False,
+   * with nothing done, if there is none any more or it is disabled.
+   */
+  focus(id: string, mark?: () => void): boolean;
+  /**
+   * Selects the option with this id in its `<select>`. `mark` is called first.
+   * False, with nothing done, if there is none any more that a person could
+   * choose.
    */
   choose(id: string, mark?: () => void): boolean;
   /** The probe's ids for elements the browser's accessibility locator found. */
@@ -1038,18 +1042,23 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
       }
       return current.id;
     },
+    focus(id, mark) {
+      const select = byId.get(id) as HTMLSelectElement | undefined;
+      if (!select?.isConnected || !isElement(select) || tag(select) !== "select" || select.matches(":disabled")) return false;
+      mark?.();
+      select.focus({ preventScroll: true });
+      return true;
+    },
     choose(id, mark) {
-      const option = byId.get(id);
-      if (!option || !isElement(option) || tag(option) !== "option") return false;
-      const { selected } = option as HTMLOptionElement;
+      const option = byId.get(id) as HTMLOptionElement | undefined;
+      if (!option?.isConnected || !isElement(option) || tag(option) !== "option") return false;
       const select = option.closest("select");
       if (!select || select.matches(":disabled") || option.matches(":disabled")) return false;
       const listed = (el: Element | null) => !el || win.getComputedStyle(el).display !== "none";
       if (!listed(option) || !listed(option.closest("optgroup"))) return false;
       mark?.();
-      select.focus({ preventScroll: true });
-      if (selected) return true;
-      (option as HTMLOptionElement).selected = true;
+      if (option.selected) return true;
+      option.selected = true;
       select.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
       select.dispatchEvent(new win.Event("change", { bubbles: true }));
       return true;
