@@ -7,7 +7,7 @@ name: iOS prototypes
 on:
   push:
     branches: [claude/ios-probe-prototype]
-    paths: [prototypes/ios-clock/**, prototypes/ios-input/**, .github/workflows/ios-prototypes.yml]
+    paths: [prototypes/ios-clock/**, prototypes/ios-input/**, prototypes/ios-tree/**, .github/workflows/ios-prototypes.yml]
 
 permissions:
   contents: read
@@ -26,7 +26,7 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { ios: 26, runner: macos-26-intel }
+          - { ios: 26, runner: macos-26-intel, only: tree }
     steps:
       - uses: actions/checkout@v4
       - name: Start one device for all of them
@@ -42,10 +42,10 @@ jobs:
           # Until it is done nothing else runs: it takes most of the machine.
           xcrun simctl bootstatus "$device" -b
       - name: Does an app's time follow the clock?
-        if: always()
+        if: always() && matrix.only != 'tree'
         run: python3 prototypes/ios-clock/run.py ${{ matrix.ios }}
       - name: Does a touch land while the clock stands still?
-        if: always()
+        if: always() && matrix.only != 'tree'
         run: python3 prototypes/ios-input/run.py ${{ matrix.ios }}
       - name: Can the accessibility tree be read inside an app?
         if: always()
