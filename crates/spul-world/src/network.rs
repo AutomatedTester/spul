@@ -49,6 +49,7 @@ use spul_browser::{
     counts,
 };
 use spul_protocol::{
+    protocol::ProbeCommand,
     timeline::{AnsweredBy, FaultRef},
     tool::{ToolError, ToolResult},
     world::{
@@ -114,6 +115,11 @@ const REQUEST_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(5)
 
 /// How long stop asks for the body of a response the page never read.
 const UNREAD_BODY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Asks a document whether it has taken an answer (`answer.taken` in
+/// `spec/probe.md`). One with no probe has nothing to say.
+const TAKEN: &str = "(command) => \
+    globalThis.__spulProbe?.handlers?.['answer.taken']?.(JSON.parse(command)) ?? null";
 
 /// Anything that owns a BiDi connection the interceptor can use.
 pub trait HasBidi: Send + Sync + 'static {
@@ -714,6 +720,8 @@ impl Interceptor {
             recording: options.mode == Mode::Record,
             queue: VecDeque::new(),
             released: None,
+            taken: HashMap::new(),
+            taking: JoinSet::new(),
             gate,
             intercept: me.intercept.clone(),
             collector: me.collector.clone(),
@@ -1739,6 +1747,25 @@ struct Held {
     index: usize,
 }
 
+/// A response on its way to the page.
+struct Released {
+    key: (String, u64),
+    at: tokio::time::Instant,
+    /// Whether the browser is done with it.
+    delivered: bool,
+}
+
+/// What a page says of the answer to a `fetch` or an `XMLHttpRequest`.
+#[derive(Clone, Copy, PartialEq)]
+enum Taken {
+    /// Nothing so far.
+    NotYet,
+    /// It has taken it, or cannot say.
+    Yes,
+    /// It has given up on the request.
+    GivenUp,
+}
+
 struct Task {
     owner: Arc<dyn HasBidi>,
     /// The slice the page is in front of.
@@ -1759,9 +1786,14 @@ struct Task {
     recording: bool,
     /// Held responses, in the order their requests were sent.
     queue: VecDeque<Held>,
-    /// The released response the browser is still delivering, and when
-    /// it was released.
-    released: Option<((String, u64), tokio::time::Instant)>,
+    /// The released response the browser is still delivering, or the page
+    /// has yet to take.
+    released: Option<Released>,
+    /// What the pages say of the answers to their requests, by the request's
+    /// id. One that is not there was not asked about.
+    taken: HashMap<String, Taken>,
+    /// The pages being asked.
+    taking: JoinSet<(String, Taken)>,
     gate: Gate,
     intercept: Option<String>,
     collector: Option<String>,
@@ -1869,12 +1901,21 @@ impl Task {
                     continue;
                 }
                 Some(_) = self.asking.join_next() => continue,
+                Some(said) = self.taking.join_next() => {
+                    if let Ok((id, taken)) = said {
+                        self.taken.insert(id, taken);
+                        self.go_on();
+                        self.release().await;
+                    }
+                    self.progress.notify_waiters();
+                    continue;
+                }
                 // A released response the browser never reports finished
                 // (Firefox says nothing for a request the page gave up
                 // on): the next goes anyway.
                 _ = async {
                     match self.released.as_ref() {
-                        Some((_, at)) => tokio::time::sleep_until(*at + RESPONSE_GRACE).await,
+                        Some(r) => tokio::time::sleep_until(r.at + RESPONSE_GRACE).await,
                         None => std::future::pending().await,
                     }
                 } => {
@@ -1932,6 +1973,12 @@ impl Task {
                 "network.responseStarted" => self.started(&event.params).await,
                 "network.fetchError" => {
                     self.was_at_hand(&event.params);
+                    // Chrome may first tell of a request as the page has
+                    // given up on it.
+                    let id = event.params["request"]["request"].as_str();
+                    if !id.is_some_and(|id| self.taken.contains_key(id)) {
+                        self.ask_page(&event.params);
+                    }
                     self.failed(&event.params);
                     let hop = catcher::hop(&event.params);
                     self.redirected.retain(|(id, _), _| *id != hop.0);
@@ -1994,6 +2041,7 @@ impl Task {
         if size > 0 {
             self.sizes.insert(hop.0.clone(), size);
         }
+        self.ask_page(params);
         self.seen.insert(
             hop,
             (
@@ -2238,7 +2286,7 @@ impl Task {
         let continues = self
             .released
             .as_ref()
-            .is_some_and(|((r, n), _)| *r == id && *n < redirect_count);
+            .is_some_and(|r| r.key.0 == id && r.key.1 < redirect_count);
         if continues {
             self.set_released(None);
         }
@@ -2476,6 +2524,7 @@ impl Task {
             if !delivered {
                 self.set_released(None);
             }
+            self.go_on();
             self.progress.notify_waiters();
         }
     }
@@ -2494,13 +2543,11 @@ impl Task {
         // A redirect the browser follows is not done until its next hop
         // arrives, which takes the redirect's place in line (see
         // `before_request`); a hop that never comes waits out the grace.
-        let response = &params["response"];
-        let followed = matches!(
-            response["status"].as_u64(),
-            Some(301 | 302 | 303 | 307 | 308)
-        ) && header(&response["headers"], "location").is_some();
-        if !followed && self.released.as_ref().is_some_and(|(k, _)| *k == key) {
-            self.set_released(None);
+        if !leads_on(&params["response"]) {
+            if let Some(released) = self.released.as_mut().filter(|r| r.key == key) {
+                released.delivered = true;
+            }
+            self.go_on();
         }
         self.give_up(&key);
         let before = self.queue.len();
@@ -2509,6 +2556,65 @@ impl Task {
             self.count();
         }
         self.release().await;
+    }
+
+    /// Asks the page that makes a request to say when it has taken the answer,
+    /// if a `fetch` or an `XMLHttpRequest` gets it: what the page does with it
+    /// can decide what becomes of the next. The page tells its requests apart
+    /// by their order, so it is asked about each, held or not.
+    fn ask_page(&mut self, params: &Value) {
+        let request = &params["request"];
+        let text = |key: &str| request[key].as_str().map(str::to_owned);
+        let by_script = matches!(request["destination"].as_str(), Some("" | "empty"));
+        // A page follows a redirect as part of the same request, and a
+        // worker's has no context, and no probe.
+        let first = params["redirectCount"].as_u64().unwrap_or(0) == 0;
+        let context = params["context"].as_str();
+        let (true, Some(context), Some(id), Some(method), Some(url)) = (
+            self.holds && by_script && first,
+            context,
+            text("request"),
+            text("method"),
+            text("url"),
+        ) else {
+            return;
+        };
+        let command = json!(ProbeCommand::AnswerTaken { method, url });
+        // Sent now, to be in the order of the requests.
+        let said = self.owner.bidi().ask(
+            "script.callFunction",
+            json!({
+                "functionDeclaration": TAKEN,
+                "arguments": [{"type": "string", "value": command.to_string()}],
+                "target": {"context": context},
+                "awaitPromise": true,
+            }),
+        );
+        self.taken.insert(id.clone(), Taken::NotYet);
+        self.taking.spawn(async move {
+            // A page that has gone, or has no probe, says nothing.
+            let gave_up = said
+                .await
+                .is_some_and(|said| said["result"]["value"] == false);
+            (id, if gave_up { Taken::GivenUp } else { Taken::Yes })
+        });
+    }
+
+    /// Lets the next response go if the browser is done with the one released
+    /// last and the page has taken it. Firefox says nothing more of one that
+    /// the page gave up on.
+    fn go_on(&mut self) {
+        let Some(released) = &self.released else {
+            return;
+        };
+        let over = match self.taken.get(&released.key.0) {
+            Some(Taken::NotYet) => false,
+            Some(Taken::GivenUp) => true,
+            Some(Taken::Yes) | None => released.delivered,
+        };
+        if over {
+            self.set_released(None);
+        }
     }
 
     /// Says how many responses are held.
@@ -2525,7 +2631,11 @@ impl Task {
 
     fn set_released(&mut self, key: Option<(String, u64)>) {
         lock(&self.state).delivering = key.is_some();
-        self.released = key.map(|k| (k, tokio::time::Instant::now()));
+        self.released = key.map(|key| Released {
+            key,
+            at: tokio::time::Instant::now(),
+            delivered: false,
+        });
     }
 
     /// Tells the browser the answer for a blocked request. Gives whether
@@ -3106,6 +3216,14 @@ impl Task {
             (decided.0)();
         }
     }
+}
+
+/// Whether a response is a redirect that a browser follows, unless it was
+/// asked not to.
+fn leads_on(response: &Value) -> bool {
+    let status = response["status"].as_u64();
+    matches!(status, Some(301 | 302 | 303 | 307 | 308))
+        && header(&response["headers"], "location").is_some()
 }
 
 /// Whether `response` answers another URL than `announced`, the one its

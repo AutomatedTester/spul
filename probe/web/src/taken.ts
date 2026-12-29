@@ -1,0 +1,133 @@
+// The answers that the page takes in.
+//
+// The network gate gives a page one answer at a time (spec/world.md, "Holding
+// responses"). The browser says when an answer has arrived, which can be
+// before the page has seen it, and what the page does with one can decide
+// what becomes of the next: it may give up on a request that is still under
+// way. So the gate asks here whether the page has taken the answer, and gives
+// it the next one then (`answer.taken`). That also tells it of a request that
+// the page gave up on while its answer was held: Firefox says nothing of one.
+//
+// One gap remains: Chrome can tell of a request that the page gave up on at
+// once only after the next one like it, and the two are taken for each other.
+
+import type { ProbeGlobal } from "./probe.ts";
+
+/**
+ * How many tasks an answer has to set off others in. A library puts its
+ * own off by a few: React draws in one and runs the effects in the next.
+ */
+export const TAKEN_TASKS = 20;
+
+/** One request of the page's, until it has taken the answer. */
+export interface Taking {
+  /** The page has begun to read the body. Call what it returns when it has. */
+  reads: () => () => void;
+  /** The page has its answer, or knows that none will come. */
+  answered: () => void;
+  /** The page has given up on it. */
+  dropped: () => void;
+}
+
+/** What has become of a request. */
+interface Asked {
+  /** Whether the page has taken the answer, or given up on it. */
+  taken?: boolean;
+  /** Tells the gate. */
+  tell?: (taken: boolean) => void;
+}
+
+/** The requests that the page has made with `fetch` and `XMLHttpRequest`. */
+export class Answers {
+  /** Those the gate has not asked about, by method and URL, oldest first. */
+  readonly #asked = new Map<string, Asked[]>();
+  readonly #base: () => string | undefined;
+  readonly #task: (then: () => void) => void;
+  readonly #isAtWork: () => boolean;
+
+  /**
+   * @param base what the page's own URLs are relative to
+   * @param task runs something in a task of its own, which is no work of the
+   *   page's
+   * @param isAtWork whether tasks that the page has set off are to come
+   */
+  constructor(
+    base: () => string | undefined,
+    task: (then: () => void) => void,
+    isAtWork: () => boolean,
+  ) {
+    this.#base = base;
+    this.#task = task;
+    this.#isAtWork = isAtWork;
+  }
+
+  /** The page asks for something. */
+  asks(method: string, url: string): Taking {
+    const key = this.#key(method, url);
+    const asked: Asked = {};
+    this.#asked.set(key, [...(this.#asked.get(key) ?? []), asked]);
+    let reading = 0;
+    /** Which of the page's steps came last: it goes on after each. */
+    let step = 0;
+    const over = (taken: boolean) => {
+      asked.taken ??= taken;
+      asked.tell?.(asked.taken);
+    };
+    const goesOn = () => {
+      const its = ++step;
+      const look = (tasks: number) => {
+        if (asked.taken !== undefined || its !== step || reading > 0) return;
+        if (tasks > 0 && this.#isAtWork()) this.#task(() => look(tasks - 1));
+        else over(true);
+      };
+      this.#task(() => look(TAKEN_TASKS));
+    };
+    return {
+      reads: () => {
+        reading++;
+        let ended = false;
+        return () => {
+          if (ended) return;
+          ended = true;
+          reading--;
+          goesOn();
+        };
+      },
+      answered: goesOn,
+      dropped: () => over(false),
+    };
+  }
+
+  /**
+   * The gate asks, once for each request that the browser tells it of, in the
+   * order they were made. Resolves to true once the page has taken the answer, to false if the
+   * page has given up on the request, and to null if it made none.
+   */
+  async taken(method: string, url: string): Promise<boolean | null> {
+    const key = this.#key(method, url);
+    const [asked, ...later] = this.#asked.get(key) ?? [];
+    if (later.length > 0) this.#asked.set(key, later);
+    else this.#asked.delete(key);
+    if (!asked) return null;
+    return asked.taken ?? new Promise((tell) => (asked.tell = tell));
+  }
+
+  #key(method: string, url: string): string {
+    let whole = url;
+    try {
+      whole = new URL(url, this.#base()).href;
+    } catch {
+      // The request fails, and the gate never hears of it.
+    }
+    return `${method.toUpperCase()} ${whole.split("#", 1)[0]}`;
+  }
+}
+
+/** Adds the gate's question to the shared probe object. */
+export function registerAnswers(probe: ProbeGlobal, answers: Answers): void {
+  probe.handlers["answer.taken"] = (command) => {
+    const { method, url } = command as { method: string; url: string };
+    return answers.taken(method, url);
+  };
+}
+

@@ -313,6 +313,89 @@ var __spulIdle = (() => {
     };
   }
 
+  // src/taken.ts
+  var TAKEN_TASKS = 20;
+  var Answers = class {
+    /** Those the gate has not asked about, by method and URL, oldest first. */
+    #asked = /* @__PURE__ */ new Map();
+    #base;
+    #task;
+    #isAtWork;
+    /**
+     * @param base what the page's own URLs are relative to
+     * @param task runs something in a task of its own, which is no work of the
+     *   page's
+     * @param isAtWork whether tasks that the page has set off are to come
+     */
+    constructor(base, task, isAtWork) {
+      this.#base = base;
+      this.#task = task;
+      this.#isAtWork = isAtWork;
+    }
+    /** The page asks for something. */
+    asks(method, url) {
+      const key = this.#key(method, url);
+      const asked = {};
+      this.#asked.set(key, [...this.#asked.get(key) ?? [], asked]);
+      let reading = 0;
+      let step = 0;
+      const over = (taken) => {
+        asked.taken ??= taken;
+        asked.tell?.(asked.taken);
+      };
+      const goesOn = () => {
+        const its = ++step;
+        const look = (tasks) => {
+          if (asked.taken !== void 0 || its !== step || reading > 0) return;
+          if (tasks > 0 && this.#isAtWork()) this.#task(() => look(tasks - 1));
+          else over(true);
+        };
+        this.#task(() => look(TAKEN_TASKS));
+      };
+      return {
+        reads: () => {
+          reading++;
+          let ended = false;
+          return () => {
+            if (ended) return;
+            ended = true;
+            reading--;
+            goesOn();
+          };
+        },
+        answered: goesOn,
+        dropped: () => over(false)
+      };
+    }
+    /**
+     * The gate asks, once for each request that the browser tells it of, in the
+     * order they were made. Resolves to true once the page has taken the answer, to false if the
+     * page has given up on the request, and to null if it made none.
+     */
+    async taken(method, url) {
+      const key = this.#key(method, url);
+      const [asked, ...later] = this.#asked.get(key) ?? [];
+      if (later.length > 0) this.#asked.set(key, later);
+      else this.#asked.delete(key);
+      if (!asked) return null;
+      return asked.taken ?? new Promise((tell) => asked.tell = tell);
+    }
+    #key(method, url) {
+      let whole = url;
+      try {
+        whole = new URL(url, this.#base()).href;
+      } catch {
+      }
+      return `${method.toUpperCase()} ${whole.split("#", 1)[0]}`;
+    }
+  };
+  function registerAnswers(probe, answers) {
+    probe.handlers["answer.taken"] = (command) => {
+      const { method, url } = command;
+      return answers.taken(method, url);
+    };
+  }
+
   // src/idle.ts
   var INPUT = "input";
   var LOAD = "load";
@@ -761,9 +844,9 @@ var __spulIdle = (() => {
   var TASK_CHECKS = 8;
   function trackTasks(win, tracker, setTimeout) {
     const Native = win.MessageChannel;
-    if (!Native) return;
+    if (!Native) return { task: (then) => void setTimeout(then, 0), isAtWork: () => false };
     const probe = probeGlobal(win);
-    if (probe.MessageChannel) return;
+    if (probe.MessageChannel) return { task: taskQueue(win), isAtWork: () => false };
     probe.MessageChannel = Native;
     const task = taskQueue(win);
     const waiting = /* @__PURE__ */ new Set();
@@ -861,6 +944,7 @@ var __spulIdle = (() => {
         return channel;
       }
     });
+    return { task, isAtWork: () => end !== void 0 };
   }
   var REPORT_CHECKS = 3;
   var ASK = { spulAsk: true };
@@ -1119,10 +1203,18 @@ var __spulIdle = (() => {
         }
       } else if (!passing) end();
     }
+    const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
+    const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
+    const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
+    const isAtWork = () => hasTasks() || clock.virtual && clock.reasons().length > 0;
+    const answers = new Answers(() => win.document?.baseURI, task, isAtWork);
+    registerAnswers(probeGlobal(target), answers);
     const fetch = win.fetch;
     if (fetch) {
       win.fetch = function(input, init) {
-        const what = describeRequest(input, init);
+        const { method, url } = requested(input, init);
+        const what = `${method} ${url}`;
+        const taking = answers.asks(method, url);
         const end = tracker.begin(`fetch ${what}`);
         const joinChain = clock.carry();
         const signal = init?.signal ?? input?.signal;
@@ -1130,17 +1222,23 @@ var __spulIdle = (() => {
           return fetch.call(win, input, init).then(
             (r) => {
               joinChain();
-              trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout });
+              trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout, taking });
+              taking.answered();
               end();
               return r;
             },
             (e) => {
-              if (!signal?.aborted) joinChain();
+              if (signal?.aborted) taking.dropped();
+              else {
+                joinChain();
+                taking.answered();
+              }
               end();
               throw e;
             }
           );
         } catch (e) {
+          taking.dropped();
           end();
           throw e;
         }
@@ -1160,7 +1258,7 @@ var __spulIdle = (() => {
         joins.delete(this);
       };
       xhr.open = function(...args) {
-        what.set(this, `${String(args[0]).toUpperCase()} ${String(args[1])}`);
+        what.set(this, { method: String(args[0]).toUpperCase(), url: String(args[1]) });
         joins.delete(this);
         if (!heard.has(this)) this.addEventListener("readystatechange", answered);
         heard.add(this);
@@ -1171,23 +1269,24 @@ var __spulIdle = (() => {
         return abort.call(this);
       };
       xhr.send = function(body) {
-        const end = tracker.begin(`xhr ${what.get(this) ?? "request"}`);
-        this.addEventListener("loadend", end, { once: true });
+        const { method, url } = what.get(this) ?? {};
+        const end = tracker.begin(`xhr ${method ? `${method} ${url}` : "request"}`);
+        const taking = method ? answers.asks(method, url) : void 0;
+        this.addEventListener("abort", () => taking?.dropped(), { once: true });
+        this.addEventListener("loadend", () => (end(), taking?.answered()), { once: true });
         joins.set(this, clock.carry());
         try {
           return send.call(this, body);
         } catch (e) {
+          taking?.dropped();
           end();
           throw e;
         }
       };
     }
-    const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
-    const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
     const frame = nextFrame(win, raf, setTimeout);
     const later = (cb) => isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
     if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
-    trackTasks(win, tracker, setTimeout);
     trackImages(win, tracker, later);
     const getAnimations = win.document?.getAnimations;
     if (getAnimations) {
@@ -1539,13 +1638,15 @@ var __spulIdle = (() => {
   }
   function trackBody(response, answer) {
     if (typeof response !== "object" || response === null) return;
-    const { what, signal, tracker, clock } = answer;
+    const { what, signal, tracker, clock, taking } = answer;
     for (const name of BODY_READERS) {
       replace(response, name, (read) => (...args) => {
         const end = tracker.begin(`read ${what}`);
         const joinChain = clock.carry();
+        const hasRead = taking.reads();
         const isRead = () => {
           if (!signal?.aborted) joinChain();
+          hasRead();
           end();
         };
         try {
@@ -1553,6 +1654,7 @@ var __spulIdle = (() => {
           reading.then(isRead, isRead);
           return reading;
         } catch (e) {
+          hasRead();
           end();
           throw e;
         }
@@ -1573,7 +1675,7 @@ var __spulIdle = (() => {
   }
   function trackStream(stream, answer) {
     if (typeof stream !== "object" || stream === null) return;
-    const { what, signal, tracker, clock, setTimeout, clearTimeout } = answer;
+    const { what, signal, tracker, clock, setTimeout, clearTimeout, taking } = answer;
     const waits = /* @__PURE__ */ new Set();
     let endless = false;
     let cancelled2 = false;
@@ -1597,8 +1699,11 @@ var __spulIdle = (() => {
       longest ??= setTimeout(isEndless, STREAM_MS);
       const joinChain = clock.carry();
       const work = tracker.begin(`read ${what}`);
+      const hasRead = taking.reads();
       const end = () => {
-        if (waits.delete(end)) work();
+        if (!waits.delete(end)) return;
+        hasRead();
+        work();
       };
       waits.add(end);
       if (!whole && waits.size === 1) listen();
@@ -1652,11 +1757,11 @@ var __spulIdle = (() => {
       (native) => (...args) => waited(native(...args), true)
     );
   }
-  function describeRequest(input, init) {
+  function requested(input, init) {
     const req = typeof input === "object" && input !== null ? input : {};
     const method = String(init?.method ?? req.method ?? "GET").toUpperCase();
     const url = typeof input === "string" ? input : String(req.url ?? input);
-    return `${method} ${url}`;
+    return { method, url };
   }
   var VIEW_REPORT_MS = 500;
   function viewReports(win, setTimeout, observes) {
