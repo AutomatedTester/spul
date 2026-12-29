@@ -87,11 +87,24 @@ const PAGE: &str = "<!doctype html><title>Settings</title>
     <div role=option onclick='this.ariaSelected = true'>Visa</div>
     <div role=option aria-disabled=true>Amex</div>
   </div>
+  <label>Size <select>
+    <option disabled>S<option>S<option>M
+    <optgroup label=Tall><option>L</optgroup><optgroup label=Wide><option>L</optgroup>
+  </select></label>
+  <label>Postcode <input id=postcode></label>
+  <label>Delivery <select id=delivery><option>Standard<option>Express</select></label>
+  <label>Shop <select onfocus='refill(this)'><option>Leeds<option>York</select></label>
   <input role=combobox aria-label=City aria-expanded=false>
   <script>
     const told = (e) => {
       if (!e.target.matches('select')) return;
       said.textContent += `${e.type} ${e.target.selectedOptions[0]?.text}. `;
+    };
+    // Lists that are filled again as they get the focus, or drawn anew.
+    const refill = (list) => list.replaceChildren(...[...list.options].map((o) => new Option(o.text)));
+    postcode.onchange = () => {
+      const anew = delivery.cloneNode(true);
+      delivery.replaceWith(anew);
     };
     for (const type of ['input', 'change']) document.addEventListener(type, told);
   </script>";
@@ -140,17 +153,27 @@ impl Settings {
         name: &str,
         option: Option<&str>,
     ) -> ActResult<ActPerformResult> {
+        let locator = Locator {
+            role: Some(role.into()),
+            name: Some(name.into()),
+            ..Locator::default()
+        };
+        self.act(Intent::Choose, locator, option).await
+    }
+
+    async fn act(
+        &self,
+        intent: Intent,
+        locator: Locator,
+        text: Option<&str>,
+    ) -> ActResult<ActPerformResult> {
         let mut actor = Actor::new(self.browser.as_ref(), &self.tree, &Discard);
         actor.config.idle_ceiling = CEILING;
         within(actor.perform(&ActPerformParams {
             session: "s".into(),
-            intent: Intent::Choose,
-            locator: Locator {
-                role: Some(role.into()),
-                name: Some(name.into()),
-                ..Locator::default()
-            },
-            text: option.map(str::to_owned),
+            intent,
+            locator,
+            text: text.map(str::to_owned),
             max_bytes: None,
         }))
         .await
@@ -200,12 +223,12 @@ async fn an_option_is_chosen_by_its_name() {
         return;
     };
     let (chosen, _) = page.chosen().await;
-    assert_eq!(chosen, ["Auto", "Small", "One"]);
+    assert_eq!(chosen, ["Auto", "Small", "One", "S", "Standard", "Leeds"]);
     page.choose("combobox", "Theme", Some("Dark"))
         .await
         .unwrap();
     let (chosen, said) = page.chosen().await;
-    assert_eq!(chosen, ["Dark", "Small", "One"]);
+    assert_eq!(chosen, ["Dark", "Small", "One", "S", "Standard", "Leeds"]);
     assert_eq!(said.trim(), "input Dark. change Dark.");
     // It is chosen already: the page is told nothing, as with a person.
     page.choose("combobox", "Theme", Some("Dark"))
@@ -220,7 +243,52 @@ async fn an_option_is_chosen_by_its_name() {
     page.choose("listbox", "Card", Some("Visa")).await.unwrap();
     page.choose("option", "Figs", None).await.unwrap();
     let (chosen, _) = page.chosen().await;
-    assert_eq!(chosen, ["Dark", "Small", "One", "Figs", "Visa"]);
+    assert_eq!(
+        chosen,
+        ["Dark", "Small", "One", "Figs", "Visa", "S", "Standard", "Leeds"]
+    );
+    page.close().await;
+}
+
+#[tokio::test]
+async fn an_option_is_found_again_in_a_list_the_page_fills_as_it_gets_the_focus() {
+    let Some(page) = Settings::open().await else {
+        return;
+    };
+    let postcode = Locator {
+        role: Some("textbox".into()),
+        name: Some("Postcode".into()),
+        ..Locator::default()
+    };
+    page.act(Intent::Type, postcode, Some("LS1")).await.unwrap();
+    page.choose("combobox", "Delivery", Some("Express"))
+        .await
+        .unwrap();
+    page.choose("combobox", "Shop", Some("York")).await.unwrap();
+    let (chosen, said) = page.chosen().await;
+    assert!(
+        chosen.ends_with(&["Express".into(), "York".into()]),
+        "{chosen:?}"
+    );
+    let told = "input Express. change Express. input York. change York.";
+    assert_eq!(said.trim(), told);
+    page.close().await;
+}
+
+#[tokio::test]
+async fn an_option_that_shares_its_name_is_chosen_by_a_candidate() {
+    let Some(page) = Settings::open().await else {
+        return;
+    };
+    let two = page.cannot_choose("combobox", "Size", Some("L")).await;
+    assert_eq!(two.data.kind, ErrorKind::Ambiguous, "{two:?}");
+    assert_eq!(two.data.candidates.len(), 2, "{two:?}");
+    let wide = two.data.candidates[1].locator.clone();
+    page.act(Intent::Choose, wide, Some("L")).await.unwrap();
+    assert_eq!(page.chosen().await.0[3], "L");
+    // Of the two called S, one is disabled.
+    page.choose("combobox", "Size", Some("S")).await.unwrap();
+    assert_eq!(page.chosen().await.0[3], "S");
     page.close().await;
 }
 
@@ -257,5 +325,7 @@ async fn choosing_never_passes_with_nothing_chosen() {
     }
     let nameless = page.cannot_choose("combobox", "Theme", None).await;
     assert_eq!(nameless.data.kind, ErrorKind::InvalidParams, "{nameless:?}");
+    let other = page.cannot_choose("option", "Ham", Some("Figs")).await;
+    assert_eq!(other.data.kind, ErrorKind::InvalidParams, "{other:?}");
     page.close().await;
 }
