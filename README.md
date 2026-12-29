@@ -24,8 +24,8 @@ Chrome, which Spul downloads if you have none, or in Firefox with
 - [Adopting Spul](docs/adopting.md): bringing in an app that has tests already.
 - [Frameworks](docs/frameworks.md): what CI tests Spul with, and where.
 
-Spul is said "spool". It needs Node.js 22.18 or newer, on Linux, macOS or
-Windows. Apps in Python and Ruby work too, with tests in their own runners.
+Spul is said "spool". It needs Node.js 22.18 or newer, on Linux with glibc 2.28
+or newer, macOS or Windows. Apps in Python and Ruby work too, with tests in their own runners.
 
 ## Working on Spul
 

@@ -13,9 +13,9 @@ npx spul test
 | File | What it is for |
 | --- | --- |
 | `spul.toml` | How to run your app in a test. Read its comments: they name anything Spul could not work out |
-| `e2e/first.test.ts` | A test of something it saw on the front page |
-| `package.json` | A `test` script that runs the tests in `e2e/` |
-| `.gitignore` | A line for `target/spul/`, where Spul keeps its records |
+| `e2e/first.test.ts` | A test of something it saw on the front page. The name can end in `.mts`, `.js` or `.mjs` instead |
+| `package.json` | A `test` script for the tests in `e2e/`. `npx spul test` runs it: by itself, `npm test` has no browser |
+| `.gitignore` | A line for `target/spul/`, where Spul keeps its records. In a directory that is not a git repository yet, add it yourself |
 | `AGENTS.md`, `.agents/` | Rules and skills for coding agents |
 
 Commit them all. If it wrote no test, it said why, and what to do.
@@ -33,9 +33,12 @@ test("the front page shows a heading", async (session) => {
 });
 ```
 
-`http://my-app/` is your app inside a test. It is not on your network, and
-`spul.toml` says what answers there. Add a second test, in a file of its own
-such as `e2e/counter.test.ts`:
+`http://my-app/` is your app inside a test, with its own name for `my-app`. It is
+not on your network, and `spul.toml` says what answers there.
+
+Add a second test beside it, in a file whose name ends the same way. A new
+React app from Vite has a button that counts, so there it could be
+`e2e/counter.test.ts`:
 
 ```ts
 import { expect, test } from "spul";
@@ -65,7 +68,8 @@ event 19 (tree): tree.children[4].name is "Count is 2"; the baseline r-1a2c1aeb1
 ```
 
 Spul compares the run with the last one that passed, and names the first thing
-that differs. `npx spul view` shows each step of a run in your browser.
+that differs. To see each step, run `npx spul view`, open the address it prints,
+and choose the run that the line names.
 
 ## When the app calls something else
 
@@ -85,7 +89,9 @@ response = { json = { text = "Hello" }, headers = { "access-control-allow-origin
 ```
 
 A browser needs that header to let your page read an answer from another
-address, as it does outside a test.
+address, as it does outside a test. A request that sends JSON is first asked
+about with `OPTIONS`, and needs `"access-control-allow-headers" = "content-type"`
+as well.
 
 ## Next
 

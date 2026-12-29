@@ -32,6 +32,10 @@ const LONG: usize = 80;
 /// How many things on a page are tried.
 const TRIES: usize = 20;
 
+/// Runs every test in `e2e/`, whichever way it is spelt. One file at a time,
+/// as each starts the app's services on the ports `spul.toml` gives them.
+const SCRIPT: &str = "node --test --test-concurrency=1 \"e2e/**/*.test.{ts,mts,js,mjs}\"";
+
 /// The script `npm init` writes, which is no test.
 const NPM_TEST: &str = "echo \"Error: no test specified\" && exit 1";
 
@@ -87,7 +91,6 @@ impl FirstTest {
             (false, true) => "js",
             (false, false) => "mjs",
         };
-        let script = format!("node --test \"e2e/**/*.test.{extension}\"");
         let own = ["test", "test:unit"].into_iter().find(|name| {
             let own = &package["scripts"][name];
             !own.is_null() && !(*name == "test" && own == NPM_TEST)
@@ -95,7 +98,7 @@ impl FirstTest {
         if let Some(own) = own {
             return Err(No::Other(format!(
                 "{at} has a {own} script, which spul test runs. To run tests in e2e as well, add \
-                 this to it: && {script}"
+                 this to it: && {SCRIPT}"
             )));
         }
         let e2e = fs::read_dir(root.join(place("e2e")));
@@ -106,14 +109,14 @@ impl FirstTest {
         if !free {
             return Err(No::Other(format!(
                 "{} is there already. To have spul test run tests in it, add a test script to \
-                 {at}, such as {script}",
+                 {at}, such as {SCRIPT}",
                 place("e2e")
             )));
         }
         if built == Built::Both {
             return Err(No::Other(format!(
                 "{} would build the tests in e2e into the app. Add \"exclude\": [\"e2e\"] to it, \
-                 and this test script to {at}: {script}",
+                 and this test script to {at}: {SCRIPT}",
                 place("tsconfig.json")
             )));
         }
@@ -138,9 +141,9 @@ impl FirstTest {
                 "npm install --save-dev {PACKAGE}{place}"
             )));
         }
-        let new = with_script(manifest, "test", &script).ok_or_else(|| {
+        let new = with_script(manifest, "test", SCRIPT).ok_or_else(|| {
             No::Other(format!(
-                "Spul cannot tell where in {at} a test script goes. Add one: {script}"
+                "Spul cannot tell where in {at} a test script goes. Add one: {SCRIPT}"
             ))
         })?;
         let first = FirstTest {
