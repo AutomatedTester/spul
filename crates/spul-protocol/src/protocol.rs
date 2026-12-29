@@ -631,8 +631,8 @@ pub const BUSY_LIFECYCLE: &str = "lifecycle";
 pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
-/// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeClockState`]
-/// for `clock.advance` and `clock.now`, `true`, `false` or `null` for
+/// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, `true` or `false` for
+/// `choose`, a [`ProbeClockState`] for `clock.advance` and `clock.now`, `true`, `false` or `null` for
 /// `answer.taken`, and `null` for `register`, `mark`, `navigation.ended`,
 /// `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -642,6 +642,12 @@ pub enum ProbeCommand {
     Snapshot,
     #[serde(rename = "hitTest")]
     HitTest { x: f64, y: f64 },
+    /// Selects the option `node` in its `<select>`: marks an input, focuses
+    /// the `<select>`, and fires `input` and `change` if the choice changed.
+    /// Replies true, or false if the node is no option of a `<select>` or is
+    /// disabled, with nothing done.
+    #[serde(rename = "choose")]
+    Choose { node: String },
     #[serde(rename = "register")]
     Register { work: String, periodic: bool },
     /// Marks what the page may not have been told of: an input (a hover) or
@@ -981,6 +987,9 @@ pub struct ActPerformParams {
     pub session: String,
     pub intent: Intent,
     pub locator: Locator,
+    /// What to type, or the accessible name of the option to choose in the
+    /// `<select>` or the listbox that `locator` finds. `choose` without it
+    /// presses the option that `locator` finds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

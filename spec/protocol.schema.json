@@ -348,7 +348,7 @@
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, navigation.ended, import.started and import.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, true or false for choose, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, navigation.ended, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -361,6 +361,13 @@
           "required": ["type", "x", "y"],
           "description": "x and y are viewport CSS pixels, the space of Node bounds.",
           "properties": { "type": { "const": "hitTest" }, "x": { "type": "number" }, "y": { "type": "number" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Selects the option of this node id in its <select>: marks an input, focuses the <select>, and fires input and change if the choice changed. Replies true, or false if the node is no option of a <select> or is disabled, with nothing done.",
+          "type": "object",
+          "required": ["type", "node"],
+          "properties": { "type": { "const": "choose" }, "node": { "type": "string" } },
           "additionalProperties": false
         },
         {
@@ -802,7 +809,7 @@
         "session": { "type": "string" },
         "intent": { "enum": ["tap", "type", "choose", "scroll", "hover"] },
         "locator": { "$ref": "#/$defs/Locator" },
-        "text": { "type": "string" },
+        "text": { "description": "What to type, or the accessible name of the option to choose in the <select> or the listbox that locator finds. An option that is not there fails with not_found, whose choices list those that are. choose without text presses the option that locator finds.", "type": "string" },
         "max_bytes": { "type": "integer", "minimum": 1 }
       },
       "additionalProperties": false

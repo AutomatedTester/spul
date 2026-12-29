@@ -61,6 +61,7 @@ globalThis.__spulProbe = {
   | --- | --- |
   | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
+  | `choose` | `true` or `false` |
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
@@ -76,6 +77,14 @@ globalThis.__spulProbe = {
   work registered through it keeps the page busy until the page unloads;
   the daemon sends `register` only for periodic work. Non-periodic work is
   declared by the app in the page, where it gets a function that ends it.
+
+- `choose` selects the option `node` of a `<select>`, as a person does in the
+  list that the browser draws for it. That list is no part of the page, and
+  WebDriver has no input that reaches it, so the probe does what WebDriver's
+  own Element Click does with an option. It marks an input, focuses the
+  `<select>`, selects the option, and fires `input` and `change` if that
+  changed anything. It replies `false`, and has done nothing, if the node is
+  no option of a `<select>`, or is disabled.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
