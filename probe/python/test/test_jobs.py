@@ -4,6 +4,7 @@ each step in the trace they were queued in."""
 import asyncio
 import sys
 import os
+import time
 
 import pytest
 
@@ -108,6 +109,54 @@ def test_a_job_queued_in_another_process_can_be_cancelled(probe):
     _jobs.Job(probe, "jobs", "send-receipt", "7").cancelled()
     _http.trace.reset(token)
     assert probe.records == [(dict(JOB, phase="cancelled"), TRACE.trace_id)]
+
+
+def test_a_job_about_to_be_queued_is_work_and_is_so_once(probe):
+    job = _jobs.Job(probe, "default", "app.send", "7")
+    with _jobs.queuing() as call:
+        call.announce(job)
+        assert [i["queued"] for i in probe.work.items()] == [True]
+        assert probe.records == []
+        job.queued()
+        assert len(probe.work.items()) == 1
+    assert len(probe.work.items()) == 1
+    assert [body["phase"] for body, _ in probe.records] == ["queued"]
+
+
+def test_a_job_that_was_not_queued_after_all_is_not_work(probe):
+    job = _jobs.Job(probe, "default", "app.send", "7")
+    with pytest.raises(OSError), _jobs.queuing() as call:
+        call.announce(job)
+        raise OSError("the broker is gone")
+    assert probe.work.items() == [] and probe.records == []
+    # One that waits already, and is not queued again, waits as it did.
+    job.queued()
+    with _jobs.queuing() as call:
+        call.announce(job)
+    assert len(probe.work.items()) == 1
+    with job.run():
+        pass
+    assert probe.work.items() == []
+
+
+def test_a_job_that_waits_does_so_still_after_two_calls_fail_to_queue_it_again(probe):
+    job = _jobs.Job(probe, "default", "app.send", "7")
+    job.queued()
+    first, second = _jobs.Announced(), _jobs.Announced()
+    first.announce(job)
+    second.announce(job)
+    first.withdraw()
+    second.withdraw()
+    assert len(probe.work.items()) == 1
+    with job.run():
+        pass
+    assert probe.work.items() == []
+
+
+def test_a_job_for_later_is_not_announced(probe):
+    with _jobs.queuing() as call:
+        call.announce(_jobs.Job(probe, "default", "app.send", "7"), time.time() * 1000.0 + 60_000)
+        assert probe.work.items() == []
 
 
 def test_a_job_queued_outside_a_trace_is_cancelled_in_the_one_that_cancels_it(probe):
