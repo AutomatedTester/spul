@@ -1,0 +1,12 @@
+{
+  "name": "@spul/packaging",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Makes the npm packages people install Spul from, and tries them on a machine without a checkout",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\""
+  }
+}
