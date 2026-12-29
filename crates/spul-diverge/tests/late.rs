@@ -568,3 +568,172 @@ fn an_event_that_only_one_run_has_is_found_however_late_the_answers_are() {
         }
     }
 }
+
+/// Makes what is pushed next a tap's, or the page's own again.
+fn tap(p: &mut Page) {
+    p.push("browser", Stream::Action, json!({"intent": "tap"}));
+    of_tap(p);
+}
+
+#[test]
+fn an_answer_in_the_middle_of_another_action_does_not_split_it() {
+    same("a tap", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/pic").frame();
+        tap(&mut p);
+        if early {
+            p.answer("/pic", 200);
+        }
+        p.ask("/cart");
+        of_tap(&mut p);
+        p.answer("/cart", 200);
+        of_tap(&mut p);
+        if !early {
+            p.frame().answer("/pic", 200);
+        }
+        p
+    });
+}
+
+#[test]
+fn two_actions_that_ask_for_the_same_are_told_apart() {
+    same("the same picture twice", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/a").frame();
+        tap(&mut p);
+        p.push(
+            "browser",
+            Stream::Network,
+            json!({"phase": "request", "request": format!("{run}-2"), "method": "GET",
+                "url": "http://shop/a"}),
+        );
+        of_tap(&mut p);
+        let second = |p: &mut Page| {
+            p.answer("/a", 200);
+            of_tap(p);
+            p.log.events.last_mut().unwrap().body["request"] = json!(format!("{}-2", p.log.run));
+        };
+        p.frame();
+        if early {
+            p.answer("/a", 200).frame().log_line("shown").frame();
+            second(&mut p);
+        } else {
+            second(&mut p);
+            p.frame().answer("/a", 200).frame().log_line("shown");
+        }
+        p
+    });
+}
+
+#[test]
+fn a_new_event_before_polls_that_repeat_is_extra() {
+    let build = |run: &str, new: bool| {
+        let mut p = Page::new(run);
+        p.log_line("start").frame();
+        if new {
+            p.log_line("new").frame();
+        }
+        for (i, status) in [202, 200].into_iter().enumerate() {
+            p.ask("/s").answer("/s", status).frame();
+            let n = p.log.events.len();
+            for e in &mut p.log.events[n - 2..] {
+                e.body["request"] = json!(format!("{run}-{i}"));
+            }
+        }
+        p
+    };
+    let first = check(&build("r9", true), &build("r7", false))
+        .first
+        .unwrap();
+    assert_eq!(first.kind, DivergenceKind::Extra, "{}", first.line);
+    let first = check(&build("r9", false), &build("r7", true))
+        .first
+        .unwrap();
+    assert_eq!(first.kind, DivergenceKind::Missing, "{}", first.line);
+}
+
+#[test]
+fn an_answer_that_differs_has_its_counterpart_when_both_are_late() {
+    let build = |run: &str, early: bool, status: u16| {
+        let mut p = Page::new(run);
+        p.ask("/a").frame();
+        if early {
+            p.answer("/a", status).frame();
+        }
+        p.log_line("x").log_line("y");
+        if !early {
+            p.frame().answer("/a", status);
+        }
+        p
+    };
+    for early in [true, false] {
+        let first = check(&build("r9", early, 500), &build("r7", !early, 200))
+            .first
+            .unwrap();
+        assert_eq!(first.kind, DivergenceKind::Changed, "{}", first.line);
+        assert!(first.line.contains("status is 500"), "{}", first.line);
+        assert!(first.line.contains("had 200"), "{}", first.line);
+    }
+}
+
+#[test]
+fn a_service_can_say_that_it_answered_after_the_page_has_the_answer() {
+    same("the service's end of it", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/a").served("received", "/a").answer("/a", 200);
+        if !early {
+            p.frame();
+        }
+        p.served("answered", "/a").log_line("done");
+        p
+    });
+}
+
+/// A page and two taps, one frame after another. What each asks for is
+/// answered some frames later, anywhere among that frame's other events.
+fn taps(run: &str, dice: &mut Dice) -> Page {
+    let mut all: Vec<(u64, u64, usize, usize)> = vec![];
+    for i in 0..6 {
+        let (frame, delay) = (i as u64, dice.below(4));
+        // What the page and the user do is in order, first in each frame.
+        all.extend((0..3).map(|step| (frame, 100 * step as u64, i, step)));
+        // What the service does is in order, from anywhere among them on.
+        let first = if delay == 0 { 101 } else { 0 };
+        let mut places: Vec<u64> = (0..4).map(|_| first + dice.below(300)).collect();
+        places.sort_unstable();
+        all.extend((3..7).map(|step| (frame + delay, places[step - 3], i, step)));
+    }
+    all.sort_unstable_by_key(|(frame, place, i, step)| (*frame, *place, *step < 3, *i, *step));
+    let mut p = Page::new(run);
+    for (frame, _, i, step) in all {
+        p.t = frame * FRAME;
+        let path = format!("/{}", i % 2);
+        match step {
+            0 => p.push("browser", Stream::Action, json!({"intent": "tap"})),
+            1 => p.ask(&path),
+            2 => p.log_line(&format!("frame {i}")),
+            3 => p.served("received", &path),
+            4 => p.query(i as u64 % 2),
+            5 => p.served("answered", &path),
+            _ => p.answer(&path, 200),
+        };
+        let e = p.log.events.last_mut().unwrap();
+        e.cause = Some(format!("{run}-{}", i / 2));
+        if step == 1 || step == 6 {
+            e.body["request"] = json!(format!("{run}-{i}"));
+        }
+    }
+    p
+}
+
+#[test]
+fn late_answers_of_several_actions_are_the_same_run() {
+    let mut dice = Dice(3);
+    for round in 0..1_000 {
+        let (a, z) = (taps("r9", &mut dice), taps("r7", &mut dice));
+        let result = check(&a, &z);
+        let line = result.first.map(|f| f.line);
+        assert_eq!(result.outcome, DivergeOutcome::Same, "{round}: {line:?}");
+        assert_eq!(result.aligned, a.log.events.len() as u64);
+    }
+}
