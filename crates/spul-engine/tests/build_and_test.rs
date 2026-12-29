@@ -59,6 +59,7 @@ impl BuildAdapter for Fake {
                 name: t.clone(),
                 outcome: ItemOutcome::Pass,
                 reason: None,
+                error_code: None,
             })
             .collect())
     }
@@ -79,6 +80,7 @@ impl BuildAdapter for Fake {
                 name: t.clone(),
                 outcome,
                 reason: Some("fake".into()),
+                error_code: None,
             })
             .collect())
     }

@@ -61,6 +61,7 @@ def instrument(probe):
     after_import("procrastinate.periodic", lambda module: _instrument_periodic(probe, module))
     after_import("procrastinate.jobs", lambda module: _instrument_job(module.Job))
     after_import("procrastinate.manager", lambda module: _instrument_manager(probe, module.JobManager))
+    after_import("procrastinate.contrib.django.django_connector", _instrument_django_connector)
     after_import("procrastinate.worker", lambda module: _instrument_worker(probe, module.Worker))
 
 
@@ -81,12 +82,83 @@ def _instrument_job(Job):
     Job.from_row = classmethod(from_row_)
 
 
+def _ms(due):
+    return due.timestamp() * 1000.0 if due is not None else None
+
+
 def _queued(probe, queue, task_name, id, due):
     """Reporting a job never breaks the application, which has queued it."""
     try:
-        _jobs.Job(probe, queue, task_name, str(id)).queued(due.timestamp() * 1000.0 if due is not None else None)
+        _jobs.Job(probe, queue, task_name, str(id)).queued(_ms(due))
     except Exception:  # noqa: BLE001
         pass
+
+
+def _announce(probe, call, queue, task_name, id, due):
+    """The same, of one that is about to be queued."""
+    try:
+        call.announce(_jobs.Job(probe, queue, task_name, str(id)), _ms(due))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+#: While jobs are being queued on a connection of Procrastinate's own, or of
+#: Django's outside a transaction: their commit is part of the call.
+_own_commit = contextvars.ContextVar("spul_procrastinate_own_commit", default=None)
+
+
+@contextlib.contextmanager
+def _announced(probe, call, jobs, own):
+    """Around the statement that queues ``jobs``, whose ids are known once it
+    is answered. ``own`` is whether its commit comes before the call ends."""
+
+    def told(result):
+        ids = {result.fname(i): i for i in range(result.nfields)}
+        if _own_commit.get() and b"id" in ids and result.ntuples == len(jobs):
+            for row, job in enumerate(jobs):
+                id = result.get_value(row, ids[b"id"])
+                if id is not None:
+                    _announce(probe, call, job.queue, job.task_name, int(id), job.scheduled_at)
+
+    token, committing = _db.new_ids.set(told), _own_commit.set(own)
+    try:
+        yield
+    finally:
+        _db.new_ids.reset(token)
+        _own_commit.reset(committing)
+
+
+def _instrument_django_connector(module):
+    """Outside a transaction a worker can have a job before its id is known
+    here, so it is queued in one."""
+    Connector = module.DjangoConnector
+    #: Makes the database's errors the ones Procrastinate raises.
+    wrap_exceptions = getattr(module, "wrap_exceptions", contextlib.nullcontext)
+
+    def in_transaction(name):
+        execute = getattr(Connector, name)
+
+        @functools.wraps(execute)
+        def execute_(self, *args, **kwargs):
+            if _db.new_ids.get() is None:
+                return execute(self, *args, **kwargs)
+            from django.db import transaction
+
+            with wrap_exceptions():
+                connection = self.connection
+                if connection.in_atomic_block or not connection.get_autocommit():
+                    return execute(self, *args, **kwargs)
+                token = _own_commit.set(True)
+                try:
+                    with transaction.atomic(using=connection.alias):
+                        return execute(self, *args, **kwargs)
+                finally:
+                    _own_commit.reset(token)
+
+        setattr(Connector, name, execute_)
+
+    in_transaction("execute_query_one")
+    in_transaction("execute_query_all")
 
 
 def _instrument_manager(probe, Manager):
@@ -112,9 +184,20 @@ def _instrument_manager(probe, Manager):
         """The application's own, which 3.8 and later queue jobs on."""
         return connection
 
-    async def once_committed_async(self, report, connection=None):
+    def announce(jobs, call):
+        for job in jobs:
+            _announce(probe, call, job.queue, job.task_name, job.id, job.scheduled_at)
+
+    def announce_again(call, job, retry_at, priority=None, queue=None, *args, **kwargs):
+        """``job`` is about to be tried again, perhaps from another queue."""
+        _announce(probe, call, queue or job.queue, job.task_name, job.id, retry_at)
+
+    def own_commit(self, connection):
+        return connection is None and _django(self) is None
+
+    async def once_committed_async(self, report, connection=None, announce=None):
         django = _django(self)
-        done = functools.partial(_db.once_committed, report, connection, django)
+        done = functools.partial(_db.once_committed, report, connection, django, announce)
         if django is None:
             done()
         else:
@@ -124,17 +207,21 @@ def _instrument_manager(probe, Manager):
             await sync_to_async(done, thread_sensitive=True)()
 
     @functools.wraps(batch_defer_jobs)
-    def batch_defer_jobs_(self, *args, **kwargs):
-        with _jobs.queuing():
-            queued = batch_defer_jobs(self, *args, **kwargs)
-            _db.once_committed(functools.partial(report, queued), connection(*args, **kwargs), _django(self))
+    def batch_defer_jobs_(self, jobs, *args, **kwargs):
+        on = connection(jobs, *args, **kwargs)
+        with _jobs.queuing() as call:
+            with _announced(probe, call, jobs, own_commit(self, on)):
+                queued = batch_defer_jobs(self, jobs, *args, **kwargs)
+            _db.once_committed(functools.partial(report, queued), on, _django(self), functools.partial(announce, queued))
         return queued
 
     @functools.wraps(batch_defer_jobs_async)
-    async def batch_defer_jobs_async_(self, *args, **kwargs):
-        with _jobs.queuing():
-            queued = await batch_defer_jobs_async(self, *args, **kwargs)
-            await once_committed_async(self, functools.partial(report, queued), connection(*args, **kwargs))
+    async def batch_defer_jobs_async_(self, jobs, *args, **kwargs):
+        on = connection(jobs, *args, **kwargs)
+        with _jobs.queuing() as call:
+            with _announced(probe, call, jobs, own_commit(self, on)):
+                queued = await batch_defer_jobs_async(self, jobs, *args, **kwargs)
+            await once_committed_async(self, functools.partial(report, queued), on, functools.partial(announce, queued))
         return queued
 
     def _defer_jobs_query_kwargs(self, jobs):
@@ -145,8 +232,9 @@ def _instrument_manager(probe, Manager):
 
     @functools.wraps(defer_periodic_job)
     async def defer_periodic_job_(self, job, *args, **kwargs):
-        with _jobs.queuing():
-            id = await defer_periodic_job(self, job, *args, **kwargs)
+        with _jobs.queuing() as call:
+            with _announced(probe, call, [job], own_commit(self, None)):
+                id = await defer_periodic_job(self, job, *args, **kwargs)
             if id is not None:  # Not another worker's already.
                 report([job.evolve(id=id)])
         look = _look.get()
@@ -170,7 +258,9 @@ def _instrument_manager(probe, Manager):
     @functools.wraps(retry_job)
     async def retry_job_(self, job, retry_at=None, *args, **kwargs):
         run = _run.get()
-        with _jobs.queuing():
+        with _jobs.queuing() as call:
+            if own_commit(self, None):
+                announce_again(call, job, retry_at, *args, **kwargs)
             with _db.its_own(run is not None):
                 token = _retrying.set(True)
                 try:
@@ -196,7 +286,9 @@ def _instrument_manager(probe, Manager):
 
     @functools.wraps(retry_job_by_id)
     def retry_job_by_id_(self, job_id, retry_at, *args, **kwargs):
-        with _jobs.queuing():
+        with _jobs.queuing() as call:
+            for job in (find(self, job_id, None) or []) if own_commit(self, None) else []:
+                announce_again(call, job, retry_at, *args, **kwargs)
             retry_job_by_id(self, job_id, retry_at, *args, **kwargs)
             with _db.its_own():
                 jobs = list(self.list_jobs(id=job_id))
@@ -204,7 +296,10 @@ def _instrument_manager(probe, Manager):
 
     @functools.wraps(retry_job_by_id_async)
     async def retry_job_by_id_async_(self, job_id, retry_at, *args, **kwargs):
-        with _jobs.queuing():
+        with _jobs.queuing() as call:
+            if own_commit(self, None) and not _retrying.get():
+                for job in await find_async(self, job_id, None) or []:
+                    announce_again(call, job, retry_at, *args, **kwargs)
             await retry_job_by_id_async(self, job_id, retry_at, *args, **kwargs)
             if not _retrying.get():
                 await again_async(self, job_id, retry_at)
