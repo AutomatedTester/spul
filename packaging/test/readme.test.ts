@@ -8,7 +8,7 @@ const readme = (path: string) => readFileSync(resolve(import.meta.dirname, "../.
 
 test("both READMEs and the first-test page open with the same commands", () => {
   const first = commands(readme("README.md"));
-  assert.deepEqual(first, ["npm install --save-dev spul", "npx spul init", "npx spul test"]);
+  assert.deepEqual(first, ["npm install --save-dev @spul/test", "npx spul init", "npx spul test"]);
   assert.deepEqual(commands(readme("packaging/launcher/README.md")), first);
   assert.deepEqual(commands(readme("docs/first-test.md")), first);
   assert.throws(() => commands("# Spul\n"), /no shell block/);
