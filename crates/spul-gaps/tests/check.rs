@@ -628,9 +628,12 @@ fn a_package_is_built_once_for_each_run_of_its_tests() {
             &format!("fs.appendFileSync({at}, \"test\\n\"); tax();"),
         ),
     );
+    // Not `cpSync`: Windows copies the date too, and then a build of what is
+    // there already changes nothing, which is one that Spul does not trust.
     let build = format!(
         "import fs from \"node:fs\";\nfs.appendFileSync({at}, \"build\\n\");\n\
-         fs.cpSync(\"main.js\", \"dist/main.js\");\n"
+         fs.mkdirSync(\"dist\", {{ recursive: true }});\n\
+         fs.writeFileSync(\"dist/main.js\", fs.readFileSync(\"main.js\"));\n"
     );
     fs::write(project.0.path().join("app/build.mjs"), build).unwrap();
     let found = project.check("app/main.js");
