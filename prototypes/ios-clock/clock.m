@@ -449,6 +449,7 @@ static void *stand_still(void *unused) {
     dispatch_async(dispatch_get_main_queue(), ^{ if (!moving) draw_frame(); waits = false; });
   }
 }
+static _Atomic uint64_t settled;  // the time by which every timer due has run
 static int advance_to(uint64_t to) {
   moving = true;
   int fired = 0;
@@ -484,6 +485,7 @@ static int advance_to(uint64_t to) {
   raise_to(to);
   dispatch_sync(dispatch_get_main_queue(), ^{ screen_moved(); });
   rest();
+  settled = to;
   moving = false;
   return fired;
 }
@@ -491,6 +493,7 @@ static int advance_to(uint64_t to) {
 // While a touch is under way the clock keeps pace with the real one. It is also
 // never behind the touch: a finger that was down for 60 ms was so for the app.
 static _Atomic bool pacing, still = true;
+static _Atomic int touches;  // how many there have been
 static void *keep_pace(void *unused) {
   for (;;) @autoreleasepool {
     if (!pacing) { still = true; usleep(1000); continue; }
@@ -504,19 +507,39 @@ static void *keep_pace(void *unused) {
   }
   return NULL;
 }
-#if TARGET_OS_IPHONE
-static void follow_touches(void) {
-  swap(NSClassFromString(@"UIApplication"), @selector(sendEvent:), ^id(IMP old) {
-    return ^(id app, UIEvent *event) {
-      static double down;
-      static uint64_t at;
-      for (UITouch *t in event.type == UIEventTypeTouches ? event.allTouches : nil) {
-        if (t.phase == UITouchPhaseBegan) { down = t.timestamp; at = moved; }
-        else if (pacing && t.timestamp > down) raise_to(at + (uint64_t)((t.timestamp - down) * 1e9));
-      }
-      ((void (*)(id, SEL, id))old)(app, @selector(sendEvent:), event); }; });
+// A touch is held, on the thread that fetches it, until the clock has come as
+// far as the touch has and the timers due by then have run. A finger that is
+// down for 3 s is so for the app, however slow the app is.
+static double fetch_times[3];  // begin, commit and deadline, as UIKit last had them
+static _Atomic int fetched, sent;
+static _Atomic int waiting;
+static __weak id fetcher;
+static void look_at_fetcher(void) {
+  id f = fetcher;
+  SEL s[] = {NSSelectorFromString(@"beginTimeForTouchEvents"), NSSelectorFromString(@"commitTimeForTouchEvents"), NSSelectorFromString(@"deadlineTimeForTouchEvents")};
+  for (int i = 0; i < 3; i++)
+    fetch_times[i] = [f respondsToSelector:s[i]] ? ((double (*)(id, SEL))objc_msgSend)(f, s[i]) : -1;
 }
-#endif
+static void follow_touches(void) {
+  Class c = NSClassFromString(@"UIEventFetcher");
+  SEL receive = NSSelectorFromString(@"_receiveHIDEvent:");
+  swap(c, receive, ^id(IMP old) {
+    return ^(id me, CFTypeRef event) {
+      static uint64_t down, at;
+      static int touch;
+      fetcher = me;
+      fetched++;
+      uint64_t stamp = nanos(IOHIDEventGetTimeStamp(event));
+      if (pacing) {
+        if (touch != touches) { touch = touches; down = stamp; at = moved; }
+        waiting++;
+        while (pacing && stamp > down && settled < at + (stamp - down)) usleep(500);
+        waiting--;
+      }
+      ((void (*)(id, SEL, CFTypeRef))old)(me, receive, event); }; });
+  swap(NSClassFromString(@"UIApplication"), @selector(sendEvent:), ^id(IMP old) {
+    return ^(id app, id event) { sent++; ((void (*)(id, SEL, id))old)(app, @selector(sendEvent:), event); }; });
+}
 
 static void *listen_to_mac(void *unused) {
   @autoreleasepool {
@@ -531,16 +554,19 @@ static void *listen_to_mac(void *unused) {
     while (fgets(line, sizeof line, f)) @autoreleasepool {
       int fired = 0;
       if (!strncmp(line, "to ", 3)) fired = advance_to(strtoull(line + 3, NULL, 10));
-      if (!strncmp(line, "run", 3)) { still = false; pacing = true; }
-      if (!strncmp(line, "stop", 4)) { pacing = false; while (!still) usleep(500); }
+      if (!strncmp(line, "run", 3)) { touches++; still = false; pacing = true; }
+      if (!strncmp(line, "stop", 4)) { while (waiting) usleep(500); pacing = false; while (!still) usleep(500); }
       if (!strncmp(line, "sites", 5)) say_sites();
       bool frames = next_frame() != UINT64_MAX;
+      look_at_fetcher();
       os_unfair_lock_lock(&lock);
       NSMutableArray *dues = [NSMutableArray array];
       [timers filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SpulTimer *t, id b) {
         return ![t.of isKindOfClass:NSTimer.class] || [t.of isValid]; }]];
       for (SpulTimer *t in timers) [dues addObject:@(t.due / 1e9)];
       NSDictionary *state = @{@"moved_s": @(moved / 1e9), @"fired": @(fired), @"pending": dues,
+                              @"fetched": @(fetched), @"sent": @(sent), @"now_real": @(CACurrentMediaTime()), @"now": @(nanos(v_abs()) / 1e9),
+                              @"touch_begin": @(fetch_times[0]), @"touch_commit": @(fetch_times[1]), @"touch_deadline": @(fetch_times[2]),
                               @"escaped": [escaped copy], @"held": [held_for copy], @"frames": @(frames)};
       os_unfair_lock_unlock(&lock);
       NSMutableData *d = [[NSJSONSerialization dataWithJSONObject:state options:0 error:nil] mutableCopy];
@@ -574,8 +600,6 @@ __attribute__((constructor)) static void start(void) {
     pthread_create(&t, NULL, listen_to_mac, NULL);
     pthread_create(&t, NULL, keep_pace, NULL);
     if (getenv("SPUL_SLOW") && (slow = fopen(getenv("SPUL_SLOW"), "w"))) setvbuf(slow, NULL, _IOLBF, 0);
-#if TARGET_OS_IPHONE
-    if (strchr(try, 's')) dispatch_async(dispatch_get_main_queue(), ^{ follow_touches(); });
-#endif
+    follow_touches();
   }
 }

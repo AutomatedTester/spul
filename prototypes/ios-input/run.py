@@ -48,13 +48,14 @@ def build():
     run("codesign", "--force", "--sign", "-", OUT / "clock.dylib")
 
 
-def look_at_stuck():
+def look_at_stuck(device):
     """Writes down what an app that got no touch is doing."""
     done = set()
     while True:
-        for mark in set(OUT.glob("stuck-*")) - done:
+        for mark in {m for m in OUT.glob("stuck-*") if not m.suffix} - done:
             done.add(mark)
-            subprocess.run(["sample", "TapApp", "2", "-file", str(OUT / (mark.name + ".sample"))], capture_output=True)
+            subprocess.run(["xcrun", "simctl", "io", device, "screenshot", str(OUT / (mark.name + ".png"))], capture_output=True)
+            subprocess.run(["sample", "TapApp", "1", "-mayDie", "-file", str(OUT / (mark.name + ".sample"))], capture_output=True)
         time.sleep(0.5)
 
 
@@ -99,7 +100,7 @@ def main():
         env = os.environ | {"TEST_RUNNER_OUT": str(OUT), "TEST_RUNNER_BUNDLE": BUNDLE, "TEST_RUNNER_CLOCK": str(OUT / "clock.dylib")}
         common = ["-project", HERE / "Host.xcodeproj", "-scheme", "Host", "-destination", f"platform=iOS Simulator,id={device}",
                   "-derivedDataPath", OUT / "derived"]
-        threading.Thread(target=look_at_stuck, daemon=True).start()
+        threading.Thread(target=look_at_stuck, args=(device,), daemon=True).start()
         for step in ("build-for-testing", "test-without-building"):
             log = OUT / f"{step}.log"
             print("+ xcodebuild", step, flush=True)
@@ -115,6 +116,9 @@ def main():
     finally:
         if not lent:
             simctl("delete", device)
+    for crash in (Path.home() / "Library/Logs/DiagnosticReports").glob("*.ips"):
+        if crash.name.startswith(("TapApp", "Host")):
+            shutil.copy(crash, OUT)
     made = OUT / "host.json"
     host = json.loads(made.read_text()) if made.exists() else {}
     (HERE / "results.json").write_text(json.dumps({"ios": newest["version"], **host}, indent=1))

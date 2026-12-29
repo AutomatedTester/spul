@@ -54,5 +54,7 @@ jobs:
             prototypes/ios-input/out/*.log
             prototypes/ios-input/out/*.slow
             prototypes/ios-input/out/*.sample
+            prototypes/ios-input/out/*.png
+            prototypes/ios-input/out/*.ips
             prototypes/ios-clock/out/*.err
           if-no-files-found: ignore

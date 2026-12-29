@@ -50,6 +50,7 @@ final class Host: XCTestCase {
 
     @MainActor func testInput() throws {
         continueAfterFailure = true
+        signal(SIGPIPE, SIG_IGN)  // an app that is gone is an answer
         let out = URL(fileURLWithPath: env["OUT"]!)
         var all: [String: Any] = ["waits": spul_waits(true)]
         for screen in ["uikit", "swiftui"] {
@@ -114,8 +115,9 @@ final class Host: XCTestCase {
             if clock && name == "button" && said["landed"] as? String == "never" {
                 // The script on the Mac looks at what the app is doing.
                 try? Data().write(to: out.appendingPathComponent("stuck-\(screen)-\(way)"))
-                _ = until(12) { false }
                 row["clock"] = spul_ask("sites") ?? "no answer"
+                _ = until(20) { false }
+                row["clock, later"] = spul_ask("sites") ?? "no answer"
                 return row
             }
         }
