@@ -16,7 +16,7 @@ const SPEC = "spec/performance.md";
 /** What a reader has to know of the numbers. */
 export const notes: Statement[] = [
   {
-    says: "Spul’s CI measures these on its main branch each night, and this page is made from what it recorded.",
+    says: "Spul’s CI records these each night, and this page is made from what it recorded.",
     shownBy: [
       { file: NIGHTLY, has: "nightly, 02:23 UTC" },
       { file: NIGHTLY, has: "git push origin performance-results" },
@@ -27,9 +27,10 @@ export const notes: Statement[] = [
     shownBy: [{ file: SPEC, has: "These budgets are about Spul, not about the apps it\ntests." }],
   },
   {
-    says: "GitHub lends a different machine each night, so a number can go up or down when Spul has not changed.",
+    says: "The machine varies from night to night, and between the browsers in one night, so a number can go up or down when Spul has not changed.",
     shownBy: [
-      { file: NIGHTLY, has: "runs-on: ubuntu-latest" },
+      { file: NIGHTLY, has: "- { part: chrome, browser: chrome" },
+      { file: NIGHTLY, has: "- { part: firefox, browser: firefox" },
       { file: SPEC, has: "Its machine varies too" },
     ],
   },
@@ -57,7 +58,6 @@ export const GROUPS: { title: string; about?: string; numbers: Record<string, Wo
       "edit-to-api-result": { name: "A service", how: "A small Node.js service, started again and tested through its API." },
       "edit-to-component-result": { name: "A component", how: "A component of Spul’s own live view, tested in a browser." },
       "edit-to-vite-component-result": { name: "A React component", how: "A component of a sample shop, built with Vite and tested in a browser." },
-      "idle-affected": { name: "Nothing changed", how: "How long “spul test --affected” takes to see that none of 5,000 tests has to run." },
     },
   },
   {
@@ -69,8 +69,14 @@ export const GROUPS: { title: string; about?: string; numbers: Record<string, Wo
       "tap-round-trips": { name: "Round trips for one tap", how: "How often Spul asks the browser something and waits for the answer." },
       "session-start": { name: "A new session", how: "Each test gets one. This one starts straight after the last." },
       "session-start-after-pause": { name: "A new session after a pause", how: "The same, once the browser has been idle for a second." },
-      "component-suite-browser-starts": { name: "Browsers started", how: "By three tests of one component, from a Spul that has just started." },
-      "component-suite-round-trips": { name: "Round trips for three tests", how: "By those three tests of one component, from start to end." },
+    },
+  },
+  {
+    title: "What three tests ask of a browser",
+    about: "Three tests of one component, run by a Spul that has just started and has no browser yet.",
+    numbers: {
+      "component-suite-browser-starts": { name: "Browsers started", how: "The tests share one, each in a session of its own." },
+      "component-suite-round-trips": { name: "Round trips", how: "Over all three tests, from start to end." },
     },
   },
   {
@@ -83,8 +89,9 @@ export const GROUPS: { title: string; about?: string; numbers: Record<string, Wo
   {
     title: "Everything else",
     numbers: {
+      "idle-affected": { name: "Nothing changed", how: "How long “spul test --affected” takes, starting Spul included, to see that none of 5,000 tests has to run." },
       "web-probe-size": { name: "Script added to a page", how: "What Spul puts in each page it tests, before compression." },
-      "slowest-ci-job": { name: "Spul’s own CI", how: "The slowest Linux job of the checks on one of Spul’s pull requests." },
+      "slowest-ci-job": { name: "Spul’s own CI", how: "The slowest Linux job of the last of Spul’s own pull requests whose checks passed." },
     },
   },
 ];
@@ -132,19 +139,32 @@ const capital = (name: string): string => name.charAt(0).toUpperCase() + name.sl
 export const day = (time: string): string =>
   new Date(time).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 
+interface Commit {
+  short: string;
+  url: string;
+}
+
+export interface Run {
+  at: number;
+  value: string;
+  commit: Commit;
+  /** The date and the processor. */
+  taken: string;
+}
+
 /** One number in one place, in the words the page and its Markdown share. */
 export interface Measured {
   place?: string;
   value: string;
-  /** The last runs, oldest first, on a line from 0 to 1. */
-  runs: { at: number; label: string }[];
+  /** The last runs, oldest first, each `at` its place on a line from 0 to 1. */
+  runs: Run[];
   /** Where the limit is on that line. */
   limitAt?: number;
   /** The runs and the limit in words. */
   range: string;
   /** Said only of a number that is not clearly within its limit. */
   missed?: string;
-  commit: { short: string; url: string };
+  commit: Commit;
   /** The date, the machine and what else it was measured with. */
   taken: string;
 }
@@ -154,6 +174,8 @@ export interface Shown extends Words {
   /** Empty when no run has measured it yet. */
   measured: Measured[];
 }
+
+const commitOf = (sha: string): Commit => ({ short: sha.slice(0, 7), url: `${REPOSITORY}/commit/${sha}` });
 
 function measuredIn(place: string | undefined, budget: Budget, history: Result[]): Measured | undefined {
   const last = history.at(-1);
@@ -182,14 +204,16 @@ function measuredIn(place: string | undefined, budget: Budget, history: Result[]
   return {
     ...(place === undefined ? {} : { place: capital(place) }),
     value: shown(last.value, last.unit),
-    runs: history.map(({ value, unit, measured_at, machine }) => ({
+    runs: history.map(({ value, unit, commit, measured_at, machine }) => ({
       at: value / end,
-      label: `${shown(value, unit)}, ${day(measured_at)}, ${processor(machine.processor)}`,
+      value: shown(value, unit),
+      commit: commitOf(commit),
+      taken: `${day(measured_at)}, ${processor(machine.processor)}`,
     })),
     ...(limit === undefined ? {} : { limitAt: limit / end }),
     range: `${spread}. ${limit === undefined ? "No limit yet." : `Limit ${shownLimit(limit, last.unit)}.`}`,
-    ...(side === "over" ? { missed: "Over its limit" } : side === "unclear" ? { missed: "Too close to its limit to tell" } : {}),
-    commit: { short: last.commit.slice(0, 7), url: `${REPOSITORY}/commit/${last.commit}` },
+    ...(side === "over" ? { missed: "Over its limit" } : side === "unclear" ? { missed: "Its samples vary too much to say if it is within its limit" } : {}),
+    commit: commitOf(last.commit),
     taken,
   };
 }
@@ -217,6 +241,9 @@ export function groups(limits = budgets(), results = recorded()): { title: strin
   }));
 }
 
+/** The runs before the newest, newest first. */
+export const earlier = (runs: Run[]): Run[] => runs.slice(0, -1).reverse();
+
 export const NOT_YET = "No run has measured this yet.";
 
 /** The page in Markdown. */
@@ -233,9 +260,12 @@ export const numbersMarkdown = (): string =>
         measured.length === 0
           ? NOT_YET
           : measured
-              .map(({ place, value, range, missed, commit, taken }) => {
+              .map(({ place, value, runs, range, missed, commit, taken }) => {
                 const said = [`${place === undefined ? "" : `${place}: `}**${value}**.`, ...(missed === undefined ? [] : [`${missed}.`]), range];
-                return `- ${said.join(" ")} Commit [${commit.short}](${commit.url}), ${taken}.`;
+                return [
+                  `- ${said.join(" ")} Commit [${commit.short}](${commit.url}), ${taken}.`,
+                  ...earlier(runs).map((run) => `  - ${run.value}, commit [${run.commit.short}](${run.commit.url}), ${run.taken}`),
+                ].join("\n");
               })
               .join("\n"),
       ]),

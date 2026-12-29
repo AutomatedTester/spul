@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { ROOT } from "../src/lib/repository.ts";
-import { against, GROUPS, groups, NOT_YET, notes, processor, shown, shownLimit } from "../src/numbers/numbers.ts";
+import { against, earlier, GROUPS, groups, NOT_YET, notes, processor, shown, shownLimit } from "../src/numbers/numbers.ts";
 import { budgets, COPY, lastRuns, results, type Budget, type Result } from "../src/numbers/records.ts";
 import { attributes, decoded, read } from "./pages.ts";
 
@@ -118,6 +118,15 @@ test("the page and its Markdown have the same numbers, each with its commit", ()
     for (const word of [value, said.replace(commit.short, `[${commit.short}](${commit.url})`)]) assert.ok(lines[at]!.includes(word), `${lines[at]} lacks "${word}"`);
     assert.ok(attributes(html, "a", "href").includes(commit.url));
   });
+  for (const run of all.flatMap(({ runs }) => earlier(runs))) {
+    assert.ok(page.includes(`${run.value}, commit ${run.commit.short}, ${run.taken}`));
+    assert.ok(markdown.includes(`\n  - ${run.value}, commit [${run.commit.short}](${run.commit.url}), ${run.taken}\n`));
+  }
+  const words = groups().flatMap(({ title, about = "", numbers }) => [title, about, ...numbers.flatMap(({ name, how }) => [name, how])]);
+  for (const text of [...words, ...notes.map(({ says }) => says)]) {
+    assert.ok(page.includes(text), `the page does not say "${text}"`);
+    assert.ok(markdown.includes(text), `the Markdown does not say "${text}"`);
+  }
   assert.equal(page.includes(NOT_YET), markdown.includes(NOT_YET));
 });
 

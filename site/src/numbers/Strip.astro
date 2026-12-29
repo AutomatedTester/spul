@@ -1,6 +1,6 @@
 ---
 // The last runs of one number, on a line from nothing to its limit. What it
-// shows is in words beside it, so a screen reader passes it by.
+// shows is in words below it, so a screen reader passes it by.
 import type { Measured } from "./numbers.ts";
 interface Props {
   runs: Measured["runs"];
@@ -12,7 +12,7 @@ const percent = (at: number) => `${(100 * at).toFixed(2)}%`;
 
 <div class="strip" aria-hidden="true">
   {limitAt !== undefined && <span class="limit" style={`left: ${percent(limitAt)}`} />}
-  {runs.map(({ at, label }, index) => <span class:list={["run", { last: index === runs.length - 1 }]} style={`left: ${percent(at)}`} title={label} />)}
+  {runs.map(({ at, value, taken }, index) => <span class:list={["run", { last: index === runs.length - 1 }]} style={`left: ${percent(at)}`} title={`${value}, ${taken}`} />)}
 </div>
 
 <style>

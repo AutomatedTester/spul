@@ -31,10 +31,12 @@ test("each page offers its Markdown", async (session) => {
   await expect(session.app.link("This page in Markdown")).toBeVisible();
 });
 
-test("the numbers page is in the menu, and says what each number was measured on", async (session) => {
+test("the numbers page is in the menu, and shows the earlier runs of a number", async (session) => {
   const { app } = session;
   await open(session, "/docs/adopting/");
   await app.navigation("Main").link("How fast Spul is").tap();
   await expect(app.heading("From saving a file to its test results")).toBeVisible();
+  await app.button("Earlier runs of One tap in Chrome").tap();
+  await expect(app.role("list", "Earlier runs of One tap in Chrome")).toBeVisible();
   await expect(app.link("This page in Markdown")).toBeVisible();
 });

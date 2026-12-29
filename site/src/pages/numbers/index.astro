@@ -1,7 +1,7 @@
 ---
 import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
 import { markdownOf } from "../../lib/markdown.ts";
-import { ADDRESS, DESCRIPTION, groups, NOT_YET, notes, TITLE } from "../../numbers/numbers.ts";
+import { ADDRESS, DESCRIPTION, earlier, groups, NOT_YET, notes, TITLE } from "../../numbers/numbers.ts";
 import Strip from "../../numbers/Strip.astro";
 
 const shown = groups();
@@ -47,6 +47,18 @@ const markdown = markdownOf(ADDRESS);
                     <p class="taken">
                       Commit <a href={commit.url}>{commit.short}</a>, {taken}
                     </p>
+                    {runs.length > 1 && (
+                      <details>
+                        <summary>Earlier runs<span class="sr-only"> of {name}{place === undefined ? "" : ` in ${place}`}</span></summary>
+                        <ul aria-label={`Earlier runs of ${name}${place === undefined ? "" : ` in ${place}`}`}>
+                          {earlier(runs).map((run) => (
+                            <li>
+                              {run.value}, commit <a href={run.commit.url}>{run.commit.short}</a>, {run.taken}
+                            </li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
                   </div>
                 </div>
               ))}
@@ -133,6 +145,18 @@ const markdown = markdownOf(ADDRESS);
   .place,
   .detail p {
     font-size: var(--sl-text-sm);
+  }
+  details {
+    padding: 0;
+    border: 0;
+    font-size: var(--sl-text-sm);
+  }
+  summary {
+    color: var(--sl-color-gray-2);
+    font-weight: 400;
+  }
+  details ul {
+    margin: 0.25rem 0 0.5rem;
   }
   .taken {
     color: var(--sl-color-gray-3);

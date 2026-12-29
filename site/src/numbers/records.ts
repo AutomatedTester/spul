@@ -28,7 +28,7 @@ export interface Budget {
 }
 
 /** How many runs the page shows, and so how many the copy here keeps. */
-export const RUNS = 14;
+export const RUNS = 7;
 
 /** The copy of the records that the site is built from. `npm run numbers`
  * replaces it with the newest. */
