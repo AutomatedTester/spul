@@ -321,6 +321,18 @@ impl BidiClient {
         let _ = self.outgoing.send(Message::Text(text.into()));
     }
 
+    /// Sends a command at once, before any other that is sent after this, and
+    /// gives what waits for its result: `None` if it failed. It is not among
+    /// [`counts`](crate::counts).
+    pub fn ask(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> impl std::future::Future<Output = Option<Value>> + Send + 'static {
+        let reply = self.send(method, params);
+        async move { reply.await.ok()?.ok() }
+    }
+
     /// Sends a command at once, and gives what waits for its answer. It is
     /// not among [`counts`](crate::counts).
     pub(crate) fn send(&self, method: &str, params: Value) -> Awaited {

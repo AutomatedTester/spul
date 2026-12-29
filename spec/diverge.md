@@ -62,6 +62,37 @@ in one matches its own event in the other. The group comes first, then the
 block's other events in `seq` order. A real clock gives no two events the
 same `t` on purpose, so there every event stands alone.
 
+Whether an answer comes in the moment that asked for it or in a later one
+is the machine's doing too: the clock does not wait for a picture to load.
+So on a virtual clock these can be late: the end of a request that the
+page made, the next step of a redirect, and what services did for an
+action, their calls to one another included. An answer or a redirect's
+step can stand anywhere after its request. What a service did can stand
+anywhere after a request with the same `cause` that had no answer yet when
+its moment began. A service can also say that it answered after the page
+has the answer: anywhere after it says that it was asked, or could have
+said so.
+
+What can be late ends no block of another `cause`: it is in the last block
+of its own `cause` in its moment, or is one itself. Where the runs do not
+match, an event that is late in one run matches its equal in the other,
+unless both runs have as many of its equals still to come: those are each
+other's match.
+
+A request that the page makes is never late, so the order of requests made
+in different moments counts. What this gives up: the comparison does not
+see that an answer came before an action in one run and after it in the
+other, nor, while a request waits, in what order services worked for its
+`cause`. A stream that never ends waits to the end of the run. A request
+that the page makes only once a late answer is there still differs when
+that puts it in another place.
+
+Whether the first difference is `changed`, `missing` or `extra` is told by
+where the runs line up again. Where they do not, and both have an event
+there that cannot be late, only such events are looked at. An answer or a
+service's event that differs is `changed` when the other run has one about
+the same thing, as below, that is late.
+
 A query, a job or a request that a service makes by itself, with no `cause`
 and no `trace_id`, can fall
 anywhere among the events with the same `t`: a queue that looks for lost
