@@ -25,6 +25,7 @@ mod front;
 mod gaps;
 mod gate;
 mod git;
+pub mod home;
 mod kept;
 mod native;
 mod promote;
