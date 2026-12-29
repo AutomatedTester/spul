@@ -70,7 +70,7 @@ impl Differing {
 
 /// What an event is about: two events that differ but share it are one
 /// change. `closely` tells apart what `!closely` only groups by kind.
-fn subject(key: &Key, closely: bool) -> String {
+pub(crate) fn subject(key: &Key, closely: bool) -> String {
     let (stream, process, body) = key;
     let field = |name: &str| body.get(name).and_then(Value::as_str).unwrap_or_default();
     let mut parts = vec![
