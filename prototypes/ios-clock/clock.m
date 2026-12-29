@@ -213,6 +213,7 @@ INTERPOSE(my_hid_time, IOHIDEventGetTimeStamp)
 // that a touch can be held before UIKit has it or any lock of its own.
 extern int IOHIDEventGetType(CFTypeRef event) __attribute__((weak_import));
 extern long IOHIDEventGetIntegerValue(CFTypeRef event, uint32_t field) __attribute__((weak_import));
+extern CFArrayRef IOHIDEventGetChildren(CFTypeRef event) __attribute__((weak_import));
 extern double IOHIDEventGetFloatValue(CFTypeRef event, uint32_t field) __attribute__((weak_import));
 typedef void (*HIDCallback)(void *target, void *refcon, void *sender, CFTypeRef event);
 extern void IOHIDEventSystemClientRegisterEventCallback(void *client, HIDCallback f, void *target, void *refcon) __attribute__((weak_import));
@@ -565,6 +566,19 @@ static void passed(NSString *what) {
   fprintf(slow, "WAY %s\n%s\n", what.UTF8String, [[NSThread callStackSymbols] componentsJoinedByString:@"\n"].UTF8String);
 }
 static NSMutableDictionary *not_handed_on;
+// Where each finger of an event is. The event itself can be a hand, and says
+// nothing of where: its fingers are events of their own under it.
+static NSArray *fingers(CFTypeRef event) {
+  uint32_t field = 11 << 16;
+  NSMutableArray *all = [NSMutableArray array];
+  NSArray *under = (__bridge NSArray *)IOHIDEventGetChildren(event);
+  for (id e in [@[(__bridge id)event] arrayByAddingObjectsFromArray:under ?: @[]]) {
+    CFTypeRef one = (__bridge CFTypeRef)e;
+    if (IOHIDEventGetType(one) == 11)
+      [all addObject:@[@(IOHIDEventGetIntegerValue(one, field | 9)), @(IOHIDEventGetFloatValue(one, field)), @(IOHIDEventGetFloatValue(one, field | 1))]];
+  }
+  return all;
+}
 static void fetch_event(CFTypeRef event) {
   if (NSThread.isMainThread) return;
   uint64_t stamp = nanos(IOHIDEventGetTimeStamp(event));
@@ -574,13 +588,11 @@ static void fetch_event(CFTypeRef event) {
   if (type != 11) return;  // no touch
   // A finger that rests on the screen sends the same again some 60 times a
   // second. Only what changes something waits, or they would queue up.
-  static long was_down;
-  static double was_x, was_y;
-  uint32_t field = 11 << 16;
-  long is_down = IOHIDEventGetIntegerValue(event, field | 9);
-  double x = IOHIDEventGetFloatValue(event, field), y = IOHIDEventGetFloatValue(event, field | 1);
-  bool changes = touch_seen != touches || is_down != was_down || x != was_x || y != was_y;
-  was_down = is_down; was_x = x; was_y = y;
+  static NSArray *before;
+  NSArray *now = fingers(event);
+  bool is_down = [now.lastObject[0] boolValue];
+  bool changes = touch_seen != touches || ![now isEqual:before];
+  before = now;
   passed([NSString stringWithFormat:@"a touch, %s, %s", is_down ? "down" : "up", changes ? "changed" : "the same"]);
   if (!changes) {
     last_real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);

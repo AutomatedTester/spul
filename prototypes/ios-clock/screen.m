@@ -68,6 +68,15 @@ static bool ours(id target) {
   tally(real ? escaped : held_for, [@"display link of " stringByAppendingString:NSStringFromClass(object_getClass(target))], (__bridge void *)object_getClass(target));
   return !real;
 }
+// Only where the class has a version of its own: the one it inherits is swapped
+// already.
+static void swap_own(Class c, SEL s, id (^with)(IMP old)) {
+  unsigned count = 0;
+  Method *all = class_copyMethodList(c, &count);
+  for (unsigned i = 0; i < count; i++)
+    if (method_getName(all[i]) == s) swap(c, s, with);
+  free(all);
+}
 static void catch_makers(Class c, bool of_class) {
   unsigned count = 0;
   Method *all = class_copyMethodList(c, &count);
@@ -77,7 +86,7 @@ static void catch_makers(Class c, bool of_class) {
     unsigned given = method_getNumberOfArguments(all[i]) - 2;
     char kind[8] = "";
     method_getReturnType(all[i], kind, sizeof kind);
-    if (!strcasestr(name, "displayLink") || !strstr(name, "arget:selector:") || kind[0] != '@') continue;
+    if (!strcasestr(name, "displayLink") || !strstr(name, "arget:selector:") || !strncmp(name, "init", 4) || kind[0] != '@') continue;
     bool known = !strcmp(name, "displayLinkWithTarget:selector:") && (c == object_getClass(CADisplayLink.class) || c == UIScreen.class);
     known |= !strcmp(name, "displayLinkWithDisplay:target:selector:") && c == object_getClass(CADisplayLink.class);
     bool objects = given == 2 || given == 3;
@@ -153,18 +162,33 @@ static void screen_starts(void) {
     free(names);
   }
 #define OURS(link) ((SpulLink *)objc_getAssociatedObject(link, LINK))
-  swap(CADisplayLink.class, @selector(addToRunLoop:forMode:), ^id(IMP old) { return ^(id c, id loop, id mode) {
-    if (on && !OURS(c)) {  // one that no way above has caught: say so
-      tally(escaped, @"a display link not made through a known way", PC);
-      fprintf(stderr, "TRACE a link that is not held: %s\n%s\n", [c description].UTF8String, [[NSThread callStackSymbols] componentsJoinedByString:@"\n"].UTF8String);
-    }
-    OURS(c).added = true; ((void(*)(id, SEL, id, id))old)(c, @selector(addToRunLoop:forMode:), loop, mode); }; });
-  swap(CADisplayLink.class, @selector(invalidate), ^id(IMP old) { return ^(id c) {
-    OURS(c).ended = true; ((void(*)(id, SEL))old)(c, @selector(invalidate)); }; });
-  swap(CADisplayLink.class, @selector(timestamp), ^id(IMP old) { return ^CFTimeInterval(id c) {
-    return OURS(c) ? nanos(abs0 + ticks(frame_at)) / 1e9 : ((CFTimeInterval(*)(id, SEL))old)(c, @selector(timestamp)); }; });
-  swap(CADisplayLink.class, @selector(targetTimestamp), ^id(IMP old) { return ^CFTimeInterval(id c) {
-    return OURS(c) ? nanos(abs0 + ticks(frame_at + FRAME)) / 1e9 : ((CFTimeInterval(*)(id, SEL))old)(c, @selector(targetTimestamp)); }; });
+  // iOS 27 gives SwiftUI a link of a class of its own, which keeps another inside
+  // it and has its own version of these methods. The one inside only calls it.
+  static bool inside;
+  for (Class kind in @[CADisplayLink.class, NSClassFromString(@"_CASystemDisplayLink") ?: CADisplayLink.class]) {
+    swap_own(kind, @selector(addToRunLoop:forMode:), ^id(IMP old) { return ^(id c, id loop, id mode) {
+      if (on && !OURS(c) && !inside) {  // one that no way above has caught: say so
+        tally(escaped, @"a display link not made through a known way", PC);
+        fprintf(stderr, "TRACE a link that is not held: %s\n%s\n", [c description].UTF8String, [[NSThread callStackSymbols] componentsJoinedByString:@"\n"].UTF8String);
+      }
+      OURS(c).added = true;
+      bool was = inside;
+      inside |= OURS(c) != nil;
+      ((void(*)(id, SEL, id, id))old)(c, @selector(addToRunLoop:forMode:), loop, mode);
+      inside = was; }; });
+    swap_own(kind, @selector(invalidate), ^id(IMP old) { return ^(id c) {
+      OURS(c).ended = true; ((void(*)(id, SEL))old)(c, @selector(invalidate)); }; });
+    swap_own(kind, @selector(timestamp), ^id(IMP old) { return ^CFTimeInterval(id c) {
+      return OURS(c) ? nanos(abs0 + ticks(frame_at)) / 1e9 : ((CFTimeInterval(*)(id, SEL))old)(c, @selector(timestamp)); }; });
+    swap_own(kind, @selector(targetTimestamp), ^id(IMP old) { return ^CFTimeInterval(id c) {
+      return OURS(c) ? nanos(abs0 + ticks(frame_at + FRAME)) / 1e9 : ((CFTimeInterval(*)(id, SEL))old)(c, @selector(targetTimestamp)); }; });
+    if (kind == NSClassFromString(@"_CASystemDisplayLink")) {
+      unsigned count = 0;
+      Method *all = class_copyMethodList(kind, &count);
+      for (unsigned i = 0; i < count; i++) fprintf(stderr, "SYSTEMLINK - %s\n", sel_getName(method_getName(all[i])));
+      free(all);
+    } else if (!NSClassFromString(@"_CASystemDisplayLink")) break;
+  }
   // The clock has to stop where each animation ends, for its end to be told then.
   // UIKit gives a delay as a start relative to now. Core Animation would add it
   // in real time, which crawls here, so it is made absolute.
