@@ -196,6 +196,7 @@ async fn a_failure_on_changed_files_is_compared_with_the_last_pass_on_them() {
     let result = r.engine.diverge(&params("r3", None)).await.unwrap();
     assert_eq!(result.baseline, "r2");
     let failed = spul_protocol::protocol::RunItem {
+        error_code: None,
         name: "t".into(),
         outcome: spul_protocol::protocol::ItemOutcome::Fail,
         reason: Some("no such text".into()),
