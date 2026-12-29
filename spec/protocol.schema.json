@@ -143,7 +143,7 @@
       "additionalProperties": false
     },
     "ErrorCode": {
-      "description": "Names one problem that a person can fix, in words, such as no-browser. An error whose cause has no code of its own has none, and neither does an app that is not as an assertion says. A code, once released, is never used for another problem. New codes may be added at any time, so a client must accept one it does not know.",
+      "description": "Names one problem that a person can fix, in words, such as no-browser. A problem with no code of its own leaves it out, and so does an assertion that failed because the app is wrong. A code, once released, is never used for another problem. New codes may be added at any time, so a client must accept one it does not know.",
       "type": "string",
       "pattern": "^[a-z]+(-[a-z]+)*$"
     },
@@ -889,7 +889,7 @@
         "outcome": { "$ref": "#/$defs/Outcome" },
         "detail": { "type": "string" },
         "events": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
-        "error_code": { "description": "Absent when what the assertion checked is not so: only the app's team can explain that. Present when the cause is the test's setup, such as a request that nothing answers.", "$ref": "#/$defs/ErrorCode" }
+        "error_code": { "description": "A problem with the test's setup that made the assertion fail, or failed it too, when that problem has a code: such as a request that nothing answers. An assertion that failed only because the app is not as it says has none.", "$ref": "#/$defs/ErrorCode" }
       },
       "additionalProperties": false
     },
