@@ -32,6 +32,10 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
         private set
 
     init {
+        start()
+    }
+
+    fun start() {
         viewModelScope.launch {
             trying("The checkout could not start") {
                 val (products, cards) = coroutineScope {

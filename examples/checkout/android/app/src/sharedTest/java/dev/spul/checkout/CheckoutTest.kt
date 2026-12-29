@@ -68,6 +68,20 @@ class CheckoutTest {
         checkout.total("Total £25.92").performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun aDiscountCodeCanBeRemoved() {
+        checkout.open(
+            "client--a-discount-code-takes-its-percentage-off-before-VAT",
+            also = mapOf("DELETE /api/carts/1/code" to "PUT /api/carts/1/items/MUG"),
+        )
+        checkout.add("Enamel mug").tap()
+        checkout.add("Enamel mug").tap()
+        checkout.code().performScrollTo().performTextInput("welcome10")
+        checkout.applyCode().tap()
+        checkout.removeCode("WELCOME10").tap()
+        checkout.note("WELCOME10 applied.").assertDoesNotExist()
+        checkout.applyCode().performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun aCodeTheShopDoesNotKnowIsRefusedByName() {
         checkout.open("client--a-code-the-shop-does-not-know-is-refused-by-name")
         checkout.add("Enamel mug").tap()
@@ -113,6 +127,7 @@ class CheckoutTest {
     @Test fun anExpiredCardIsDeclinedAndAnotherCanBeChosen() {
         checkout.open("client--an-expired-card-is-declined-and-another-can-be-chosen")
         checkout.add("Enamel mug").tap()
+        checkout.note("Pay with").performScrollTo().assertIsDisplayed()
         checkout.card("Visa ending 0005, expired 11/2025").tap()
         checkout.pay("£14.40").tap()
         checkout.problem("Your Visa ending 0005 expired in 11/2025. Choose another card.").performScrollTo().assertIsDisplayed()

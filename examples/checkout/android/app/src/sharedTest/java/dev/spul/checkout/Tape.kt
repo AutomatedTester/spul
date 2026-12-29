@@ -18,8 +18,11 @@ class Tape(name: String, private val also: Map<String, String> = emptyMap()) : D
     }
 
     private val all = read(name)
+    /** What the app has not asked for. */
     private val left = all.toMutableList()
     val unanswered = mutableListOf<String>()
+
+    fun unasked(): List<String> = synchronized(this) { left.map { "${it.method} ${it.path}" } }
 
     @Synchronized
     override fun dispatch(request: RecordedRequest): MockResponse {

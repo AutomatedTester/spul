@@ -79,6 +79,7 @@ class CheckoutRule : TestRule {
         node.config.getOrElseNullable(SemanticsProperties.Text) { null }.orEmpty().any { it.text == "Discount code" }
     })
     fun applyCode() = button("Apply code")
+    fun removeCode(code: String) = button("Remove code $code")
     fun card(label: String) = compose.onNode(role(Role.RadioButton) and hasTextExactly(label))
     fun pay(amount: String) = button("Pay $amount")
     fun problem(text: String) = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion) and hasTextExactly(text))
@@ -115,11 +116,15 @@ class CheckoutRule : TestRule {
                 base.evaluate()
                 compose.waitForIdle()
                 assertEquals("requests that the tape does not have", emptyList<String>(), answers?.unanswered)
+                assertEquals("requests on the tape that were not made", emptyList<String>(), answers?.unasked())
             } finally {
-                picture(description.methodName)
-                scenario?.close()
-                server.shutdown()
-                compose.unregisterIdlingResource(working)
+                try {
+                    picture(description.methodName)
+                } finally {
+                    scenario?.close()
+                    server.shutdown()
+                    compose.unregisterIdlingResource(working)
+                }
             }
         }
     }, description)
