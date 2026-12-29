@@ -37,6 +37,10 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
+# The website makes a page of each guide in docs/.
+[build.targets."npm:spul-site"]
+inputs = ["docs"]
+
 # The checkout reference app's suite drives its web client through the
 # spul binary's daemon, in the world below, with the services answered
 # from tapes in examples/checkout/tapes. Its Postgres tests start their
