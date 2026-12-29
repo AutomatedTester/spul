@@ -569,7 +569,7 @@ static void fetch_event(CFTypeRef event) {
   if (type != 11) return;  // no touch
   waiting++;
   if (touch_seen != touches) {
-    down = last_stamp = handed_on = stamp; down_at = allowed = moved; finger = true; last_real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); touch_seen = touches;
+    down = last_stamp = stamp; handed_on = 0; down_at = allowed = moved; finger = true; last_real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); touch_seen = touches;
   } else if (stamp > last_stamp) {
     // The app has the one before first.
     // Not every one is handed on, so this waits only while the app is busy.
