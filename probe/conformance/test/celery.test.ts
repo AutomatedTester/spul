@@ -157,6 +157,26 @@ for (const pool of ["prefork", "solo", "threads"]) {
   });
 }
 
+test("a task is work before a worker can have it, however late it is said to be queued", async (t) => {
+  const { web, post, worker } = await shop(t);
+  const { child } = await worker();
+  const answer = post("/orders", { email: "audited@example.com" });
+  const started = await step(child, "started", "mail.receipt");
+  const waits = web.lastWork()!.items.find((i) => i.kind === "job");
+  assert.deepEqual([waits?.id, waits?.queued, waits?.trace_id], [`mail ${started.body.id}`, true, TRACE_ID]);
+  assert.deepEqual(said(web), []);
+  await answer;
+  assert.deepEqual(said(web), ["queued mail.receipt"]);
+  assert.equal(web.lastWork()!.items.filter((i) => i.kind === "job").length, 1, "it waits once");
+});
+
+test("a task that the broker does not take is not waited for", async (t) => {
+  const { web, post } = await shop(t);
+  assert.deepEqual(await post("/orders/lost"), { lost: true });
+  await idle(web);
+  assert.deepEqual(said(web), []);
+});
+
 test("a task that fails says why, and one tried again is queued for when it is due", async (t) => {
   const { post, worker } = await shop(t);
   const { child, main, advance } = await worker();

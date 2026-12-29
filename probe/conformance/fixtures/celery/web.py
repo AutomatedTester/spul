@@ -4,8 +4,19 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import subprocess
+import sys
+
 from celery import chain, chord, group
+from celery.signals import after_task_publish
 from shop import app, crash, film, flaky, handed, nested, pack, pick, receipt
+
+
+@after_task_publish.connect
+def audited(sender=None, headers=None, **_):
+    """Some are noted elsewhere once the broker has them, which takes a while."""
+    if "audited" in headers["argsrepr"]:
+        subprocess.run([sys.executable, "-SE", "-c", "import time; time.sleep(0.3)"], check=True)
 
 
 def ids(result):
@@ -28,7 +39,17 @@ def scheduled(body):
     return [it["request"]["id"] for its in workers.values() for it in its]
 
 
+def lost(body):
+    """The broker cannot be reached, and the shop goes on without a receipt."""
+    try:
+        with app.connection_for_write("redis://127.0.0.1:1/0") as nowhere:
+            receipt.apply_async(("ada@example.com",), connection=nowhere, retry=False)
+    except nowhere.connection_errors + (receipt.OperationalError,):
+        return {"lost": True}
+
+
 ROUTES = {
+    "/orders/lost": lost,
     "/reports": lock,
     "/crash": lambda b: ids(crash.delay(b["times"])),
     "/scheduled": scheduled,
