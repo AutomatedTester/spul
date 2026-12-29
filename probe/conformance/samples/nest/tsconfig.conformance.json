@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "outDir": "./conformance/dist", "incremental": false },
+  "include": ["conformance/*.ts"],
+  "exclude": []
+}

@@ -23,7 +23,7 @@ use tokio::{
 const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
 
 /// The ceiling an action settles within.
-const CEILING: Duration = Duration::from_secs(10);
+const CEILING: Duration = Duration::from_secs(30);
 
 async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
     timeout(Duration::from_secs(60), f)

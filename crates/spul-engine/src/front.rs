@@ -21,7 +21,10 @@ use spul_protocol::{
 };
 use spul_world::{network::Holder, services::OpenCall};
 
-use crate::slice::{self, Standing};
+use crate::{
+    quiet,
+    slice::{self, Standing},
+};
 
 /// How long a page may say nothing new before the answers it waits for are
 /// taken to hold up the rest it is busy with (see [`At::HeldUp`]).
@@ -168,7 +171,7 @@ impl<'a> Front<'a> {
                     // answers by was progress itself, so only what comes
                     // after it counts.
                     At::HeldUp if settled => tokio::select! {
-                        () = tokio::time::sleep(QUIET) => return Ok(self.idle()),
+                        () = quiet::passes(QUIET) => return Ok(self.idle()),
                         Ok(()) = changes.changed() => continue,
                         () = self.holder.progress().notified() => continue,
                     },

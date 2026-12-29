@@ -13,8 +13,11 @@ A new probe adds an entry there and a fixture that answers the paths in
 The aiohttp, FastAPI and Django services run in the Python probe's environment,
 `probe/python/.venv` (see `probe/python/README.md`).
 
+The suite runs on the apps in `samples/` too, which are written with the frameworks
+teams use ([samples/README.md](samples/README.md)).
+
 ```sh
-npm run build -w probe/node
+npm run build -w probe/node -w @spul/sample-express -w @spul/sample-nest
 spul build py:spul-probe
 npm test -w probe/conformance
 ```
@@ -28,3 +31,8 @@ need Ruby 3.3 or later (`SPUL_RUBY` picks which) and `bundle install` in
 requests to other machines to Spul's proxy and refuses the rest.
 `test/outside.test.ts` then checks it, with a stand-in for the proxy
 (`src/outside.ts`).
+
+`test/celery.test.ts` checks the Python probe with a web server and a worker on
+Celery (`fixtures/celery`), in the Python probe's environment. It needs a
+Redis server, as the BullMQ checks do, and does not run on Windows, which
+Celery does not support.

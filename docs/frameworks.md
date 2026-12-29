@@ -3,8 +3,10 @@
 Spul runs on a project as its framework's own starter lays it out. To show it,
 one small shop is written in each web framework below, and one end-to-end
 suite runs unchanged on all of them ([examples/shop](../examples/shop/README.md)).
+Frameworks for servers have a small API instead, which takes a shop's returns,
+and a suite of its own ([samples](../probe/conformance/samples/README.md)).
 
-The table is what CI tested, where and how often: on "each change" to Spul, or
+The tables are what CI tested, where and how often: on "each change" to Spul, or
 "each night". An earlier version that is still supported has a row of its own
 where it is tested too. A framework or a version that is not here may well
 work, but nothing shows that it does.
@@ -24,6 +26,11 @@ work, but nothing shows that it does.
 | Django | 6.1 | django-htmx 1.29, Gunicorn 27.0 | Django's own | each change | each change | each change | each night |
 | Django | 5.2 (previous) | django-htmx 1.29, Gunicorn 27.0 | Django's own | each night | not tested | not tested | not tested |
 | FastAPI | 0.168 | SQLModel, Procrastinate 3.12 | pytest 9.2 | each change | each change | each change | each night |
+
+| Framework | Version | With | Its own tests | Linux | Windows |
+| --- | --- | --- | --- | --- | --- |
+| Express | 5 | pg 8 | node:test | each change | each change |
+| NestJS | 12 | TypeORM 1 | Vitest 5 | each change | each change |
 
 On Windows:
 

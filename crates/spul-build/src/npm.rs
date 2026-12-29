@@ -713,15 +713,33 @@ pub(crate) struct Reports {
 }
 
 /// A node:test reporter that writes the JUnit report of its run to a file of
-/// its own in `DIR`, and nothing to its destination.
+/// its own in `DIR`, and nothing to its destination. Of a test that a hook
+/// failed, node's message says only which hook, so the hook's reason is added.
 const REPORTER: &str = r#"import { junit } from "node:test/reporters";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { join } from "node:path";
+import { inspect } from "node:util";
 const DIR = __DIR__;
+// Anything can be thrown, also what is no text and can't be made into it.
+const text = (thrown) => {
+  const said = [thrown, thrown?.message].find((t) => typeof t === "string" && t) ?? inspect(thrown);
+  return said.replace(/\s*\n\s*/g, " ");
+};
+async function* withReasons(source) {
+  for await (const event of source) {
+    const error = event.type === "test:fail" ? event.data.details?.error : undefined;
+    if (error?.failureType === "hookFailed" && error.cause) {
+      // Tests that one hook failed can share its error.
+      const why = `: ${text(error.cause)}`;
+      if (!error.message.endsWith(why)) error.message += why;
+    }
+    yield event;
+  }
+}
 export default async function* spulJunit(source) {
   const out = createWriteStream(join(DIR, `${process.pid}-${randomUUID()}.xml`));
-  for await (const chunk of junit(source)) out.write(chunk);
+  for await (const chunk of junit(withReasons(source))) out.write(chunk);
   await new Promise((done, fail) => out.end((e) => (e ? fail(e) : done())));
 }
 "#;
@@ -1193,6 +1211,48 @@ mod tests {
         let items = Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
         let names: Vec<_> = items.iter().map(|i| i.name.as_str()).collect();
         assert_eq!(names, ["@x/a::X > same", "@x/a::Y > same"]);
+    }
+
+    #[test]
+    fn a_hook_that_fails_a_test_is_named_with_its_own_reason() {
+        let t = workspace();
+        write(
+            t.path(),
+            "packages/a/test/a.test.mjs",
+            "import { before, test } from 'node:test';\n\
+             before(() => { throw new Error('port 4001 is taken'); });\n\
+             test('at the top', () => {});\n\
+             test('after it', () => {});\n",
+        );
+        write(
+            t.path(),
+            "packages/a/test/b.test.mjs",
+            "import { beforeEach, describe, test } from 'node:test';\n\
+             describe('Y', () => {\n\
+               beforeEach(() => { throw 'no database\\n  at all'; });\n\
+               test('inside', () => {});\n\
+             });\n\
+             describe('Z', () => {\n\
+               beforeEach(() => { throw Symbol('odd'); });\n\
+               test('inside', () => {});\n\
+             });\n",
+        );
+        let items = Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
+        let why = |name: &str| {
+            let item = items.iter().find(|i| i.name == name).unwrap();
+            item.reason.clone().unwrap()
+        };
+        for name in ["@x/a::at the top", "@x/a::after it"] {
+            assert_eq!(why(name), "failed running before hook: port 4001 is taken");
+        }
+        assert_eq!(
+            why("@x/a::Y > inside"),
+            "failed running beforeEach hook: no database at all"
+        );
+        assert_eq!(
+            why("@x/a::Z > inside"),
+            "failed running beforeEach hook: Symbol(odd)"
+        );
     }
 
     #[test]

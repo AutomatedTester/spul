@@ -36,5 +36,8 @@ nothing. They are for these tests alone. `node/clients.mjs` is another service,
 which asks other machines through the clients that Node.js libraries bring.
 `python/clients.py` is what the Python fixtures share.
 
+The samples answer the same paths from `conformance/` in each
+([../samples/README.md](../samples/README.md)).
+
 A fixture uses the probe's API only where the probe is loaded, and runs
 unchanged without it.
