@@ -57,7 +57,7 @@ function sample(language: string, nth: number): string {
   return block
     .replace(/^   /gm, "")
     .replaceAll('"web/', '"examples/checkout/web/')
-    .replace('"@spul/client"', '"../../../../client/ts/src/index.ts"');
+    .replace('"spul"', '"../../../../client/ts/src/index.ts"');
 }
 
 /** What the test made of the component as it is now. */
