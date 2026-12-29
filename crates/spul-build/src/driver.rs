@@ -1082,7 +1082,7 @@ fn tool_error(name: &str, e: &ToolError) -> RunItem {
 /// Moves the code that a test's message starts with, as in
 /// `error[no-browser]: ...`, to the item's `error_code`. A client can report
 /// it only in its test runner's words, which may put the kind of the error
-/// before it, as in `SpulError: `.
+/// before it, as in `SpulError: `, or the hook or fixture that failed.
 fn take_code(item: &mut RunItem) {
     if item.outcome == ItemOutcome::Pass || item.error_code.is_some() {
         return;
@@ -1094,13 +1094,24 @@ fn take_code(item: &mut RunItem) {
     let Some((code, message)) = rest.split_once("]: ") else {
         return;
     };
-    let labels = before.is_empty() || before.ends_with(": ");
+    // node:test's hooks, as the reporter in npm.rs names them, and pytest's
+    // fixtures.
+    let hook = before
+        .strip_prefix("failed running ")
+        .and_then(|b| b.split_once(" hook: "))
+        .filter(|(hook, _)| !hook.contains(':'))
+        .map(|(_, labels)| labels);
+    let fixture = ["setup", "teardown"]
+        .iter()
+        .find_map(|when| before.strip_prefix(&format!("failed on {when} with \"")));
+    let labels = hook.or(fixture).unwrap_or(before);
+    let starts = labels.is_empty() || labels.ends_with(": ");
     let one_word = |label: &str| !label.contains(char::is_whitespace);
     let is_code = !code.is_empty()
         && code
             .split('-')
             .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()));
-    if labels && before.trim_end().split(": ").all(one_word) && is_code {
+    if starts && labels.trim_end().split(": ").all(one_word) && is_code {
         item.error_code = Some(code.to_string());
         item.reason = Some(format!("{before}{message}"));
     }
@@ -1110,6 +1121,7 @@ fn take_code(item: &mut RunItem) {
 mod tests {
     use super::*;
     use crate::TargetKind;
+    use spul_protocol::codes::ErrorCode;
     use std::fs;
     use std::sync::{Arc, Mutex};
 
@@ -1683,6 +1695,17 @@ mod tests {
             taken(Fail, "SpulError: error[from-a-newer-spul]: what"),
             coded("from-a-newer-spul", "SpulError: what")
         );
+        assert_eq!(
+            taken(Fail, "failed running before hook: error[no-daemon]: gone"),
+            coded("no-daemon", "failed running before hook: gone")
+        );
+        assert_eq!(
+            taken(
+                Fail,
+                "failed on setup with \"RuntimeError: error[no-daemon]: gone\""
+            ),
+            coded("no-daemon", "failed on setup with \"RuntimeError: gone\"")
+        );
         for other in [
             // The compiler's, and a message that only quotes one of Spul's.
             "error[E0382]: use of moved value",
@@ -1694,6 +1717,15 @@ mod tests {
         }
         let passed = "error[no-daemon]: was expected";
         assert_eq!(taken(Pass, passed), plain(passed));
+    }
+
+    #[test]
+    fn a_known_problem_of_a_target_is_on_its_item() {
+        let known = ToolError::known(ErrorCode::NoBrowser, "none here");
+        let item = tool_error("a", &known);
+        assert_eq!(item.error_code.as_deref(), Some("no-browser"));
+        let other = tool_error("a", &ToolError::Internal("lost".into()));
+        assert_eq!(other.error_code, None);
     }
 
     #[test]

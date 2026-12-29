@@ -37,7 +37,7 @@ not in the state the test expects.
 - See what is on the page, with the role and name of each element:
 
   ```sh
-  spul tree get --session <session>
+  spul tree get --daemon ws://127.0.0.1:7777 --session <session>
   ```
 
 - Use the role and name it lists. If the element has no name, give it one in the

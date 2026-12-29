@@ -29,7 +29,7 @@ matched none of them.
 
 A common cause is an address that is close to a listed one: another port,
 another method, or a path the pattern does not cover. A fixture that serves a
-build's directory answers nothing until that build has run.
+build's directory has no answer for a file that the last build did not write.
 
 ## Fix
 
@@ -42,7 +42,7 @@ build's directory answers nothing until that build has run.
   response = { json = [] }
   ```
 
-- If a directory answers it, build it first, with `spul build`.
+- If a build's directory should answer it, build again, with `spul build`.
 - If the test needs what a real server says, record a tape of it.
   [spec/world.md](https://github.com/AutomatedTester/spul/blob/trunk/spec/world.md)
   says how.
