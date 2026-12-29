@@ -1445,6 +1445,12 @@ async fn a_bullmq_job_is_recorded_queued_first_when_its_worker_is_quicker() {
     let all = jobs();
     assert_eq!(all.len(), 6, "{all:?}");
     assert!(all.values().all(|steps| *steps == done), "{all:?}");
+    // One that failed and was tried again before the shop heard its id.
+    let failed = json!({"email": "bounces@example.com"});
+    let failed = api.post("/orders/slow", failed).await;
+    let job = format!("mail {}", failed["job"].as_str().unwrap());
+    let twice = ["queued", "started", "failed"].repeat(2);
+    assert_eq!(jobs()[&job], twice);
     // One that failed, tried again by hand.
     let failed = json!({"email": "bounces@example.com"});
     let failed = api.post("/orders", failed).await;
