@@ -1645,6 +1645,7 @@ mod tests {
     #[test]
     fn a_name_that_also_could_not_run_is_not_among_the_passing() {
         let item = |name: &str, outcome| RunItem {
+            error_code: None,
             name: name.into(),
             outcome,
             reason: None,
