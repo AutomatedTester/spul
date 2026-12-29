@@ -304,6 +304,33 @@ note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose bac
         );
     }
 
+    /// How a harness says that Spul could not run a test: a TODO, which
+    /// node's report calls skipped.
+    #[test]
+    fn a_test_that_spul_could_not_run_is_a_tool_error_and_not_skipped() {
+        let xml = r#"<testsuites>
+  <testcase name="no browser"><skipped type="todo" message="tool_error: tool_error: no browser"/></testcase>
+  <testcase name="busy"><skipped type="todo" message="tool_error: not_idle: the page is busy"/></testcase>
+  <testcase name="later"><skipped type="todo" message="tool_errors are not shown yet"/></testcase>
+</testsuites>"#;
+        assert_eq!(
+            parse(xml).unwrap(),
+            vec![
+                item("no browser", ItemOutcome::ToolError, Some("no browser")),
+                item(
+                    "busy",
+                    ItemOutcome::ToolError,
+                    Some("not_idle: the page is busy")
+                ),
+                item(
+                    "later",
+                    ItemOutcome::Skipped,
+                    Some("tool_errors are not shown yet")
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn names_can_include_the_enclosing_suites() {
         let xml = r#"<testsuites>

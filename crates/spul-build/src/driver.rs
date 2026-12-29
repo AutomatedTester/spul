@@ -1089,7 +1089,8 @@ mod tests {
         calls: Arc<Mutex<Vec<String>>>,
         broken: Option<&'static str>,
         /// Why each target's second test is skipped, if it is.
-        todo: Option<&'static str>,
+        /// What the second test of each target says instead of its outcome.
+        second: Option<(ItemOutcome, &'static str)>,
         /// A file to write while tests run, as an editor saving mid-run.
         edit_during_test: Option<(PathBuf, &'static str)>,
         /// Counts down on each `targets` call; the call that reaches zero
@@ -1222,10 +1223,10 @@ mod tests {
             Ok(targets
                 .iter()
                 .flat_map(|t| {
-                    ["one", "two"].map(|n| match self.todo {
-                        Some(why) if n == "two" => RunItem {
+                    ["one", "two"].map(|n| match self.second {
+                        Some((outcome, why)) if n == "two" => RunItem {
                             name: format!("{t}::{n}"),
-                            outcome: ItemOutcome::Skipped,
+                            outcome,
                             reason: Some(why.to_string()),
                         },
                         _ => RunItem {
@@ -1265,7 +1266,7 @@ mod tests {
                 targets,
                 calls: Arc::default(),
                 broken: None,
-                todo: None,
+                second: None,
                 edit_during_test: None,
                 fail_targets_in: Arc::default(),
                 broken_check: false,
@@ -1597,21 +1598,20 @@ mod tests {
         assert_eq!(repo.fake.calls(), ["test fake:tool"]);
     }
 
-    /// A harness reports a tool error as a TODO, which node's report calls
-    /// skipped (`e2e/src/harness.ts`). What it needed may be there now,
-    /// though no input changed.
+    /// What it needed may be there now, though no input changed.
     #[test]
-    fn a_test_that_spul_could_not_run_runs_again() {
+    fn a_test_that_spul_could_not_run_is_no_pass_and_runs_again() {
         let mut repo = Repo::new();
-        repo.fake.todo = Some("tool_error: cannot start chromedriver");
+        repo.fake.second = Some((ItemOutcome::ToolError, "cannot start chromedriver"));
         let d = repo.driver();
-        d.test(&affected()).unwrap();
+        let r = d.test(&affected()).unwrap();
+        assert_eq!(r.outcome, Outcome::ToolError);
         repo.fake.calls();
         d.test(&affected()).unwrap();
         assert_eq!(repo.fake.calls().len(), 3);
 
         // One that skips itself is a decision of the test's.
-        repo.fake.todo = Some("not on this platform");
+        repo.fake.second = Some((ItemOutcome::Skipped, "not on this platform"));
         let d = repo.driver();
         d.test(&affected()).unwrap();
         repo.fake.calls();
@@ -1728,7 +1728,7 @@ mod tests {
             }],
             calls: Arc::default(),
             broken: None,
-            todo: None,
+            second: None,
             edit_during_test: None,
             fail_targets_in: Arc::default(),
             broken_check: false,
