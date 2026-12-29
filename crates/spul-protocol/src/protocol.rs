@@ -632,7 +632,7 @@ pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
 /// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, `true` or `false` for
-/// `choose`, a [`ProbeClockState`] for `clock.advance` and `clock.now`, `true`, `false` or `null` for
+/// `focus` and `choose`, a [`ProbeClockState`] for `clock.advance` and `clock.now`, `true`, `false` or `null` for
 /// `answer.taken`, and `null` for `register`, `mark`, `navigation.ended`,
 /// `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -642,10 +642,15 @@ pub enum ProbeCommand {
     Snapshot,
     #[serde(rename = "hitTest")]
     HitTest { x: f64, y: f64 },
-    /// Selects the option `node` in its `<select>`: marks an input, focuses
-    /// the `<select>`, and fires `input` and `change` if the choice changed.
-    /// Replies true, or false if the node is no option of a `<select>`, or is
-    /// disabled or hidden, with nothing done.
+    /// Gives the `<select>` `node` the focus. Marks an input first and replies
+    /// true. Replies false, with nothing done, if there is no such `<select>`
+    /// any more, or it is disabled.
+    #[serde(rename = "focus")]
+    Focus { node: String },
+    /// Selects the option `node` in its `<select>`, which has the focus, and
+    /// fires `input` and `change` if the choice changed. Marks an input first
+    /// and replies true. Replies false, with nothing done, if there is no such
+    /// option any more, or it is disabled or hidden.
     #[serde(rename = "choose")]
     Choose { node: String },
     #[serde(rename = "register")]
@@ -988,8 +993,8 @@ pub struct ActPerformParams {
     pub intent: Intent,
     pub locator: Locator,
     /// What to type, or the accessible name of the option to choose in the
-    /// `<select>` or the listbox that `locator` finds. `choose` without it
-    /// presses the option that `locator` finds.
+    /// `<select>` or the listbox that `locator` finds. `choose` needs none if
+    /// `locator` finds the option itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
