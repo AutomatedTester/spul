@@ -103,7 +103,7 @@ knows Next.js, Nuxt, React, Vue and Svelte with Vite, Angular, NestJS, Express,
 Django, FastAPI, Flask and Rails.
 
 ```sh
-npm install --save-dev spul
+npm install --save-dev @spul/test
 npx spul init
 npx spul test
 ```

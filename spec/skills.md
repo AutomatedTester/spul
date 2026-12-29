@@ -277,7 +277,7 @@ anything. A later run does none of this.
   in it, where Spul runs no scripts of the package, or where `tsconfig.json`
   would build JavaScript in `e2e/` into the app. The output says why, and what
   to do.
-- **Where only the package `spul` is missing**, which the test imports, from the
+- **Where only the package `@spul/test` is missing**, which the test imports, from the
   app's `package.json` and the root's, `spul.toml` and `.gitignore` wait too, so
   that the next run can do all of it. The output says what to install. With
   `--config` or `--no-test` they are written at once, and no test.

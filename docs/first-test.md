@@ -3,7 +3,7 @@
 In the directory of a web app that you can build:
 
 ```sh
-npm install --save-dev spul
+npm install --save-dev @spul/test
 npx spul init
 npx spul test
 ```
@@ -25,7 +25,7 @@ Commit them all. If it wrote no test, it said why, and what to do.
 The first test looks like this:
 
 ```ts
-import { expect, test } from "spul";
+import { expect, test } from "@spul/test";
 
 test("the front page shows a heading", async (session) => {
   await session.open("http://my-app/");
@@ -41,7 +41,7 @@ React app from Vite has a button that counts, so there it could be
 `e2e/counter.test.ts`:
 
 ```ts
-import { expect, test } from "spul";
+import { expect, test } from "@spul/test";
 
 test("a tap adds one", async (session) => {
   await session.open("http://my-app/");

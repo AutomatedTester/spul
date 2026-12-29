@@ -41,7 +41,7 @@ const VITE: &str = r#"{
     "build": "node -e \"process.exit(1)\""
   },
   "dependencies": { "react": "19" },
-  "devDependencies": { "vite": "7", "typescript": "5", "spul": "0.1.0" }
+  "devDependencies": { "vite": "7", "typescript": "5", "@spul/test": "0.1.0" }
 }
 "#;
 const PAGE: (&str, &str) = ("index.html", "<h1>Shop</h1>");
@@ -72,7 +72,7 @@ fn a_new_project_gets_its_settings_a_script_and_a_test() {
     );
     let test = read(&root, "e2e/first.test.ts");
     assert!(
-        test.starts_with("import { test } from \"spul\";\n"),
+        test.starts_with("import { test } from \"@spul/test\";\n"),
         "{test}"
     );
     assert!(test.contains("await session.open(\"http://"), "{test}");
@@ -136,12 +136,15 @@ fn a_project_with_tests_of_its_own_gets_no_test() {
 
 #[test]
 fn without_the_package_a_test_needs_it_waits() {
-    let without = VITE.replace(", \"spul\": \"0.1.0\"", "");
+    let without = VITE.replace(", \"@spul/test\": \"0.1.0\"", "");
     let (_dir, root) = repo(&[("package.json", &without), PAGE, CONFIG]);
     let (code, said) = init(&root, &[]);
     assert_eq!(code, 0, "{said}");
-    assert!(said.contains("npm install --save-dev spul\n"), "{said}");
-    assert!(said.contains("run spul init again"), "{said}");
+    assert!(
+        said.contains("npm install --save-dev @spul/test\n"),
+        "{said}"
+    );
+    assert!(said.contains("run npx spul init again"), "{said}");
     for file in ["spul.toml", ".gitignore", "e2e"] {
         assert!(!root.join(file).exists(), "{file}: {said}");
     }
@@ -179,11 +182,11 @@ fn the_script_npm_init_writes_is_no_test() {
 #[test]
 fn a_test_is_for_the_first_app_that_can_have_one() {
     let docs = VITE.replace("\"build\"", "\"test\": \"vitest\",\n    \"build\"");
-    let web = VITE.replace(", \"spul\": \"0.1.0\"", "");
+    let web = VITE.replace(", \"@spul/test\": \"0.1.0\"", "");
     let (_dir, root) = repo(&[
         (
             "package.json",
-            r#"{ "workspaces": ["apps/*"], "devDependencies": { "spul": "0.1.0" } }"#,
+            r#"{ "workspaces": ["apps/*"], "devDependencies": { "@spul/test": "0.1.0" } }"#,
         ),
         ("package-lock.json", "{}"),
         (
@@ -209,7 +212,7 @@ fn a_typescript_server_does_not_get_its_test_built_into_it() {
   "name": "api",
   "scripts": { "build": "tsc", "start": "node dist/index.js" },
   "dependencies": { "express": "5" },
-  "devDependencies": { "typescript": "5", "spul": "0.1.0" }
+  "devDependencies": { "typescript": "5", "@spul/test": "0.1.0" }
 }"#;
     let config = r#"{ "compilerOptions": { "module": "nodenext", "outDir": "dist" } }"#;
     let (_dir, root) = repo(&[
