@@ -26,10 +26,22 @@ private val shown = script("function shown() { return document.body.innerText; }
 class ReceiptTest {
     @get:Rule val checkout = CheckoutRule()
 
-    @Test fun theReceiptIsAWebPageThatAsksTheShopForTheOrder() {
+    @Test fun theReceiptIsAWebPageThatAsksTheShopForTheOrder() = receipt(
+        "POST /api/carts/1/checkout",
+        "Receipt for order 1001", "1 × House blend beans, 250 g", "Subtotal", "£8.50", "VAT", "£1.70", "Total", "£10.20", "Paid with Visa ending 4242.",
+    )
+
+    // No tape has such an order.
+    @Test fun aReceiptSaysWhatADiscountTookOff() = receipt(
+        """{"order":{"number":1001,"lines":[{"name":"Enamel mug","quantity":2,"line_cents":2400}],"subtotal_cents":2400,"discount":{"code":"WELCOME10","percent":10,"cents":240},"tax_cents":432,"total_cents":2592,"card":{"brand":"Visa","last4":"4242"}}}""",
+        "2 × Enamel mug", "Subtotal", "£24.00", "Discount WELCOME10 (10%)", "−£2.40", "VAT", "£4.32", "Total", "£25.92",
+    )
+
+    /** Pays for an order, and reads the receipt that the shop's answer makes. */
+    private fun receipt(order: String, vararg says: String) {
         checkout.open(
             "client--paying-with-a-saved-card-confirms-the-order-and-promises-a-receipt",
-            also = mapOf("GET /api/orders/1001" to "POST /api/carts/1/checkout"),
+            also = mapOf("GET /api/orders/1001" to order),
         )
         checkout.add("House blend beans, 250 g").tap()
         checkout.card("Visa ending 4242, expires 12/2030").tap()
@@ -48,7 +60,7 @@ class ReceiptTest {
         checkout.orderButton("View receipt").perform(click())
         checkout.ready = { title == "Receipt for order 1001" || title == "No receipt" }
         checkout.settled {
-            for (text in listOf("Receipt for order 1001", "1 × House blend beans, 250 g", "£10.20", "Paid with Visa ending 4242.")) {
+            for (text in says) {
                 onWebView().check(webMatches(shown, containsString(text)))
             }
         }

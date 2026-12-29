@@ -14,6 +14,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONException
 import java.io.IOException
 
@@ -27,30 +29,31 @@ data class Checkout(
 )
 
 /**
- * What the checkout shows, and what each button does. Answers can come in any
- * order, so each changes the state as it is by then: `state` is only read once
- * the answer is there.
+ * What the checkout shows, and what each button does. A button can be pressed
+ * while the shop has yet to answer another, so what they do takes turns: each
+ * begins with the state as the last answer left it, and does nothing if what
+ * it was pressed for is gone. The web client asks at once.
  */
 class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : ViewModel() {
     var state by mutableStateOf(Checkout())
         private set
 
+    private val turn = Mutex()
+
     init {
         start()
     }
 
-    fun start() {
-        viewModelScope.launch {
-            trying(::unableToStart) {
-                val (products, cards) = coroutineScope {
-                    val products = async { shop.products() }
-                    val cards = async { shop.cards() }
-                    products.await() to cards.await()
-                }
-                val cart = savedCart() ?: newCart()
-                state = state.copy(products = products, cards = cards, cart = cart, problem = null)
-            }
+    fun start() = inTurn(::unableToStart) {
+        if (state.cart != null) return@inTurn
+        state = state.copy(problem = null)
+        val (products, cards) = coroutineScope {
+            val products = async { shop.products() }
+            val cards = async { shop.cards() }
+            products.await() to cards.await()
         }
+        val cart = savedCart() ?: newCart()
+        state = state.copy(products = products, cards = cards, cart = cart)
     }
 
     fun add(product: Product) = setQuantity(product.sku) { it + 1 }
@@ -65,39 +68,40 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
         state = state.copy(card = card.id)
     }
 
+    /** Pays for the cart as it is shown. If it changes first, its new total is shown instead. */
     fun pay() {
         val (cart, card) = (state.cart ?: return) to (state.card ?: return)
-        viewModelScope.launch {
-            trying {
-                val order = shop.pay(cart.id, card)
-                saved.edit { remove(CART) }
-                state = state.copy(order = order, problem = null)
-            }
+        inTurn {
+            if (state.order != null || state.cart != cart) return@inTurn
+            val order = shop.pay(cart.id, card)
+            saved.edit { remove(CART) }
+            state = state.copy(order = order, problem = null)
         }
     }
 
-    fun startOver() {
-        viewModelScope.launch {
-            trying {
-                val cart = newCart()
-                state = state.copy(cart = cart, order = null, card = null, problem = null)
-            }
-        }
+    fun startOver() = inTurn {
+        if (state.order == null) return@inTurn
+        val cart = newCart()
+        state = state.copy(cart = cart, order = null, card = null, problem = null)
     }
 
-    /** The quantity is read when the button is pressed, from the cart as the last answer left it. */
     private fun setQuantity(sku: String, to: (Int) -> Int) = change { cart ->
-        shop.setQuantity(cart.id, sku, to(cart.lines.find { it.sku == sku }?.quantity ?: 0))
+        val now = cart.lines.find { it.sku == sku }?.quantity ?: 0
+        if (to(now) < 0) cart else shop.setQuantity(cart.id, sku, to(now))
     }
 
     private fun change(run: suspend (Cart) -> Cart) {
-        val cart = state.cart ?: return
-        viewModelScope.launch {
-            trying {
-                val changed = run(cart)
-                state = state.copy(cart = changed, problem = null)
-            }
+        val id = state.cart?.id
+        inTurn {
+            val cart = state.cart
+            if (cart == null || cart.id != id || state.order != null) return@inTurn
+            val changed = run(cart)
+            state = state.copy(cart = changed, problem = null)
         }
+    }
+
+    private fun inTurn(explain: (Exception) -> String = ::unableToAsk, run: suspend () -> Unit) {
+        viewModelScope.launch { turn.withLock { trying(explain, run) } }
     }
 
     private suspend fun savedCart(): Cart? {
@@ -112,7 +116,7 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
     private suspend fun newCart(): Cart = shop.newCart().also { saved.edit { putLong(CART, it.id) } }
 
     /** Shows why a request failed, in the words of `explain`. A cart paid for elsewhere is replaced with a new one. */
-    private suspend fun trying(explain: (Exception) -> String = ::unableToAsk, run: suspend () -> Unit) {
+    private suspend fun trying(explain: (Exception) -> String, run: suspend () -> Unit) {
         val problem = try {
             return run()
         } catch (e: Refused) {

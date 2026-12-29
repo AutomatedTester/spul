@@ -11,13 +11,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.IOException
 
-/** What the checkout does with the shop's answers, in whatever order they come. */
+/** What the checkout does with the shop's answers, in whatever order people press its buttons. */
 @RunWith(AndroidJUnit4::class)
 class CheckoutModelTest {
     /** The shop's answers to come, by request: a status and a body. A request with none is not answered at all. */
@@ -29,6 +30,7 @@ class CheckoutModelTest {
         "POST /api/carts/1/checkout" to (201 to ORDER),
     )
     private val asked = mutableListOf<String>()
+    private val sent = mutableListOf<String>()
 
     /** Requests under way. Each is answered when a test says so. */
     private val waiting = mutableListOf<Runnable>()
@@ -46,11 +48,17 @@ class CheckoutModelTest {
         val client = OkHttpClient.Builder().dispatcher(Dispatcher(requests)).addInterceptor { chain ->
             val asks = "${chain.request().method} ${chain.request().url.encodedPath}"
             asked += asks
+            sent += Buffer().also { chain.request().body?.writeTo(it) }.readUtf8()
             val (status, body) = answers[asks] ?: throw IOException("no route")
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(status).message("")
                 .body(body.toResponseBody("application/json".toMediaType())).build()
         }.build()
         return CheckoutModel(Shop(client, "http://shop.test/".toHttpUrl()), saved)
+    }
+
+    /** Answers what is under way, and what is asked for because of it. */
+    private fun answer() {
+        while (waiting.isNotEmpty()) waiting.removeAt(0).run()
     }
 
     private fun CheckoutModel.addMug() = add(state.products.single())
@@ -66,32 +74,82 @@ class CheckoutModelTest {
         assertEquals(1, checkout.state.cart!!.lines.single().quantity)
     }
 
-    @Test fun anOrderIsStillConfirmedWhenASecondTapOnPayIsRefusedFirst() {
+    @Test fun aSecondTapOnPayDoesNothing() {
         val checkout = open()
         checkout.addMug()
         checkout.chooseVisa()
         hold = true
         checkout.pay()
         checkout.pay()
-        val (first, second) = waiting.toList()
-        answers["POST /api/carts/1/checkout"] = 409 to """{"error":"cart_closed"}"""
-        second.run()
-        answers["POST /api/carts/1/checkout"] = 201 to ORDER
-        first.run()
-        answers["POST /api/carts"] = 201 to cart(2)
-        waiting.last().run()
+        answer()
+        assertEquals(1001L, checkout.state.order?.number)
+        assertNull(checkout.state.problem)
+        assertEquals(1, asked.count { it == "POST /api/carts/1/checkout" })
+    }
+
+    @Test fun aChangeTappedAfterPayLeavesTheConfirmation() {
+        val checkout = open()
+        checkout.addMug()
+        checkout.chooseVisa()
+        hold = true
+        checkout.pay()
+        checkout.addMug()
+        answer()
+        assertEquals(1001L, checkout.state.order?.number)
+        assertNull(checkout.state.problem)
+        assertEquals("POST /api/carts/1/checkout", asked.last())
+    }
+
+    @Test fun onlyTheTotalThatWasShownIsPaid() {
+        val checkout = open()
+        checkout.addMug()
+        checkout.chooseVisa()
+        hold = true
+        answers["PUT /api/carts/1/items/MUG"] = 200 to cart(1, mugs = 2)
+        checkout.addMug()
+        checkout.pay()
+        answer()
+        assertNull(checkout.state.order)
+        assertEquals(2, checkout.state.cart!!.lines.single().quantity)
+        checkout.pay()
+        answer()
         assertEquals(1001L, checkout.state.order?.number)
     }
 
-    @Test fun anOrderIsStillConfirmedWhenTheCartsAnswerComesAfterIt() {
+    @Test fun twoTapsOnAddAreTwoOfTheProduct() {
+        val checkout = open()
+        hold = true
+        checkout.addMug()
+        checkout.addMug()
+        answer()
+        assertEquals(listOf("""{"quantity":1}""", """{"quantity":2}"""), sent.takeLast(2))
+    }
+
+    @Test fun twoTapsOnTryAgainStartOneCart() {
+        val products = answers.remove("GET /api/products")!!
+        val checkout = open()
+        answers["GET /api/products"] = products
+        hold = true
+        checkout.start()
+        assertNull("the checkout is loading again", checkout.state.problem)
+        checkout.start()
+        answer()
+        assertEquals(1L, checkout.state.cart?.id)
+        assertEquals(1, asked.count { it == "POST /api/carts" })
+    }
+
+    @Test fun twoTapsOnStartANewOrderStartOneCart() {
         val checkout = open()
         checkout.addMug()
         checkout.chooseVisa()
-        hold = true
-        checkout.addMug()
         checkout.pay()
-        waiting.reversed().forEach(Runnable::run)
-        assertEquals(1001L, checkout.state.order?.number)
+        answers["POST /api/carts"] = 201 to cart(2)
+        hold = true
+        checkout.startOver()
+        checkout.startOver()
+        answer()
+        assertEquals(2L, checkout.state.cart?.id)
+        assertEquals(2, asked.count { it == "POST /api/carts" })
     }
 
     @Test fun aCartIsRememberedUntilItIsPaidFor() {
