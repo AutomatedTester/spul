@@ -1,5 +1,5 @@
 // @live spul-daemon: opens the app in a real browser.
-import { expect, promoted } from "spul";
+import { expect, promoted } from "@spul/test";
 
 promoted("greets", async (session) => {
   await session.open("http://hello/");
