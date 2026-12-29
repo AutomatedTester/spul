@@ -4,28 +4,60 @@ on:
     branches: [claude/project-thread-c9ysa3-try]
 permissions:
   contents: read
+  actions: read
 jobs:
-  packages:
+  passes:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: claude/project-thread-c9ysa3-docs
-          fetch-depth: 0
-      - run: git -c user.name=x -c user.email=x@example.com merge --no-edit origin/claude/project-thread-yhhfpe-first-divergence
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build -p spul && strip target/debug/spul
-      - run: npm ci && npm run build -w client/ts -w probe/node -w liveview
-      - run: node packaging/src/pack.ts --out packages --program linux-x64=target/debug/spul
-      - uses: actions/upload-artifact@v7
+          ref: ${{ github.event.before }}
+          fetch-depth: 0 # A failure is compared with a pass at an earlier commit
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/download-artifact@v8
         with:
           name: packages
-          path: packages
-          retention-days: 1
-  spul:
-    needs: packages
+          path: ${{ runner.temp }}/packages
+          run-id: 52574868207
+          github-token: ${{ github.token }}
+      - run: |
+          (node .try/serve.ts "$RUNNER_TEMP/packages" > "$RUNNER_TEMP/registry.log" 2>&1 &)
+          sleep 2
+          cat "$RUNNER_TEMP/registry.log"
+      - run: npm ci
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            target/spul/timelines/runs
+            target/spul/timelines/blobs
+          key: spul-${{ github.sha }}
+          restore-keys: spul-
+      - run: npx spul ci
+        env:
+          SPUL_LOG_DIR: ${{ github.workspace }}/target/spul/logs
+      - if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: spul-recording
+          path: |
+            target/spul/timelines
+            target/spul/logs
+          retention-days: 14
+      - if: github.event_name == 'push'
+        run: find target/spul/timelines/runs -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -r {} +
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            target/spul/timelines/runs
+            target/spul/timelines/blobs
+          key: spul-${{ github.sha }}
+  fails:
+    needs: passes
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -40,6 +72,8 @@ jobs:
         with:
           name: packages
           path: ${{ runner.temp }}/packages
+          run-id: 52574868207
+          github-token: ${{ github.token }}
       - run: |
           (node .try/serve.ts "$RUNNER_TEMP/packages" > "$RUNNER_TEMP/registry.log" 2>&1 &)
           sleep 2
