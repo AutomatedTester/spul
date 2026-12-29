@@ -1,0 +1,162 @@
+# Makes the npm packages people install Spul from (packaging/), and tries them
+# on machines with no browser and nothing of this repository: installs Spul by
+# name, tests a small app, breaks it and opens the live view. It publishes
+# nothing.
+#
+# Mac runners are scarce, so a pull request tries Linux and Windows alone, and
+# all systems are tried each night on trunk. To try them on a branch:
+# gh workflow run packages.yml --ref <branch>
+name: Packages
+
+on:
+  schedule:
+    - cron: "23 3 * * *" # nightly, 03:23 UTC
+  workflow_dispatch:
+  pull_request:
+    branches: [trunk]
+    paths:
+      - "packaging/**"
+      - "client/ts/**"
+      - "crates/spul-browser/src/finder.rs"
+      - "crates/spul-engine/src/home.rs"
+      - ".github/workflows/packages.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  # Nothing reads it in a package, and it is most of the program.
+  CARGO_PROFILE_RELEASE_STRIP: "true"
+
+jobs:
+  program:
+    name: Build spul for ${{ matrix.system }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[
+          {"system":"linux-x64","runner":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},
+          {"system":"win32-x64","runner":"windows-latest","target":"x86_64-pc-windows-msvc"}
+          ]' || '[
+          {"system":"linux-x64","runner":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},
+          {"system":"linux-arm64","runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"},
+          {"system":"darwin-arm64","runner":"macos-latest","target":"aarch64-apple-darwin"},
+          {"system":"darwin-x64","runner":"macos-latest","target":"x86_64-apple-darwin"},
+          {"system":"win32-x64","runner":"windows-latest","target":"x86_64-pc-windows-msvc"}
+          ]') }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup target add "$TARGET"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: packages-${{ matrix.system }}
+          save-if: ${{ github.ref == 'refs/heads/trunk' }}
+      # Against the glibc that Node.js itself needs, and not the runner's,
+      # which is newer than most machines have.
+      - if: runner.os == 'Linux'
+        run: |
+          pipx install cargo-zigbuild==0.25.1
+          pipx inject cargo-zigbuild ziglang==0.17.1
+          cargo zigbuild --locked --release -p spul --target "$TARGET.2.28"
+      - if: runner.os != 'Linux'
+        run: cargo build --locked --release -p spul --target "$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: program-${{ matrix.system }}
+          path: target/${{ matrix.target }}/release/spul${{ runner.os == 'Windows' && '.exe' || '' }}
+          retention-days: 1
+          if-no-files-found: error
+
+  pack:
+    name: Make the packages
+    needs: program
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w client/ts -w probe/node -w liveview
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: program-*
+          path: programs
+      - name: Pack each program, and spul itself
+        run: |
+          args=()
+          for dir in programs/program-*; do
+            args+=(--program "${dir#programs/program-}=$(echo "$dir"/spul*)")
+          done
+          node packaging/src/pack.ts --out packages "${args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: packages
+          retention-days: 7
+
+  try:
+    name: Try them on ${{ matrix.runner }} with ${{ matrix.manager }}
+    needs: pack
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","ubuntu-24.04-arm","macos-latest","macos-15-intel","windows-latest","windows-11-arm"]') }}
+        manager: [npm]
+        include:
+          - runner: ubuntu-latest
+            manager: pnpm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # Not at the path the program was built at, and only what tries it.
+      - uses: actions/checkout@v4
+        with:
+          path: elsewhere
+          sparse-checkout: packaging
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: matrix.manager == 'pnpm'
+        run: npm install --global pnpm@10
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: npm-packages
+      # So that Spul has to get a browser and its driver.
+      - name: Take away the runner's browsers and drivers
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              sudo rm -rf /opt/google/chrome /usr/bin/google-chrome* /usr/bin/chromium* /usr/bin/chromedriver /usr/bin/firefox /usr/bin/geckodriver /usr/local/bin/chrome* /usr/local/bin/geckodriver /usr/local/share/chrom* ;;
+            macOS)
+              sudo rm -rf /Applications/*Chrome*.app /Applications/Firefox.app
+              rm -f "$(brew --prefix)"/bin/{chromedriver,geckodriver} ;;
+            Windows)
+              rm -rf "/c/Program Files/Google/Chrome" "/c/Program Files/Mozilla Firefox" /c/SeleniumWebDrivers ;;
+          esac
+          for name in google-chrome chrome chromedriver; do
+            if command -v "$name"; then echo "$name is still here"; exit 1; fi
+          done
+      - run: node elsewhere/packaging/src/try.ts --packages npm-packages --manager "$MANAGER"
+        env:
+          MANAGER: ${{ matrix.manager }}
