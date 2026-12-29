@@ -37,7 +37,7 @@ if __name__ == "__main__":
 """
 
 SHOP = """
-import datetime, json, os
+import datetime, json, os, threading
 from asgiref.sync import async_to_sync
 from django.db import connection, transaction
 from django.db.backends.signals import connection_created
@@ -69,7 +69,29 @@ class Unspeakable(Exception):
     def __str__(self):
         raise RuntimeError("it cannot say")
 
+def held():
+    while os.path.exists(os.path.join(here, "held")):
+        threading.Event().wait(0.01)
+
+def late_save(save):
+    def save_(self, *args, **kwargs):
+        save(self, *args, **kwargs)
+        if transaction.get_autocommit() and not connection.in_atomic_block:
+            held()
+    return save_
+
 def order(request, name):
+    if name == "at-once":
+        # A worker has it before the call is back.
+        from django_tasks_db.models import DBTaskResult
+        DBTaskResult.save_base = late_save(DBTaskResult.save_base)
+        send_receipt.enqueue(name)
+        return HttpResponse("ordered")
+    if name == "at-once-in-block":
+        with transaction.atomic():
+            transaction.on_commit(held)
+            send_receipt.enqueue(name)
+        return HttpResponse("ordered")
     if name == "by-hand":
         # The application commits by itself.
         transaction.set_autocommit(False)
@@ -174,6 +196,28 @@ def test_a_task_is_a_job_in_the_trace_of_the_request_that_queued_it(tmp_path):
             assert any("SELECT" in sql for _, sql in queries)
             assert [sql for own, sql in queries if not own] == []
             assert not [m for p in (web, worker) for m in p.messages if m["type"] == "escaped"]
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("name", ["at-once", "at-once-in-block"])
+def test_a_task_is_work_before_a_worker_can_have_it(tmp_path, name):
+    async def main():
+        async with Shop(tmp_path) as shop:
+            web, worker = shop.daemon.processes
+            (tmp_path / "held").touch()
+            ordering = asyncio.create_task(shop.order(name))
+            try:
+                await until(lambda: [j for j in shop.jobs() if j[1] == "started"], "the worker to start it")
+                work = web.work()
+                assert [j for j in shop.jobs() if j[0] == "web"] == [], "it is not said to be queued yet"
+            finally:
+                (tmp_path / "held").unlink()
+            id = next(m["body"]["id"] for m in worker.messages if m["type"] == "record")
+            assert "default " + id in work
+            await ordering
+            await until(lambda: len(shop.jobs()) == 3, "the records")
+            assert web.work().count("default " + id) == 1
 
     asyncio.run(main())
 
