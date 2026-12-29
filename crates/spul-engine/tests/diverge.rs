@@ -372,6 +372,7 @@ fn item(
         name: name.into(),
         outcome,
         reason: Some("it broke".into()),
+        error_code: None,
     }
 }
 
@@ -456,6 +457,7 @@ async fn a_passing_test_whose_timeline_changed_on_the_same_inputs_says_so() {
         name: name.into(),
         outcome: ItemOutcome::Pass,
         reason: None,
+        error_code: None,
     };
     let items = ["t", "u", "v", "w"].map(passed).to_vec();
     let runs = ["t1", "u1", "v1", "w1"].map(String::from);

@@ -31,6 +31,7 @@ pub(crate) async fn assert_state(
         outcome,
         detail,
         events: None,
+        error_code: None,
     };
     match (actor.resolve)(&root, &params.locator)? {
         Resolution::None => {
@@ -186,6 +187,7 @@ pub fn assert_history(
         outcome: if held { Outcome::Pass } else { Outcome::Fail },
         detail,
         events: Some(events),
+        error_code: None,
     })
 }
 

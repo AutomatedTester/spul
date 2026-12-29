@@ -122,14 +122,20 @@ def _instrument_sender(probe, AMQP):
             more[_QUEUE] = named
             if t is not None:
                 more[_TRACE] = t.header
-            with _jobs.queuing():
+            with _jobs.queuing() as call:
+                try:
+                    job, due = _job(probe, headers, named), _due(self.app, headers.get("eta"))
+                    call.announce(job, due)
+                except Exception:  # noqa: BLE001 - a job the probe cannot tell of is queued all the same
+                    job = None
                 sent = send_task_message(producer, name, message, exchange, routing_key, queue, headers=more, **kwargs)
                 try:
                     run = _run.get()
                     if run is not None and run.id == headers["id"]:
                         # It is over, before the same task is queued again.
                         run.over(_retrying.get())
-                    _job(probe, headers, named).queued(_due(self.app, headers.get("eta")))
+                    if job is not None:
+                        job.queued(due)
                 except Exception:  # noqa: BLE001 - it is queued, whatever becomes of the report
                     pass
             return sent

@@ -77,6 +77,7 @@ impl BuildAdapter for Fake {
                         _ => ItemOutcome::Pass,
                     },
                     reason: None,
+                    error_code: None,
                 }
             })
             .collect())

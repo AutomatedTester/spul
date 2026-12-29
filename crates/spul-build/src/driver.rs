@@ -54,6 +54,8 @@ impl Report {
             items: self.items,
             bytes: None,
             handles: None,
+            error_code: None,
+            reason: None,
         }
     }
 }
@@ -371,6 +373,7 @@ impl Driver {
                                 name: i.name.clone(),
                                 outcome: ItemOutcome::Skipped,
                                 reason: Some(reason.clone()),
+                                error_code: None,
                             })
                             .collect(),
                     ));
@@ -987,6 +990,7 @@ impl Results {
                 name,
                 outcome: ItemOutcome::Skipped,
                 reason: Some(reason.clone()),
+                error_code: None,
             })
             .collect()
     }
@@ -1070,6 +1074,7 @@ fn tool_error(name: &str, e: &ToolError) -> RunItem {
         name: name.to_string(),
         outcome: ItemOutcome::ToolError,
         reason: Some(e.to_string()),
+        error_code: None,
     }
 }
 
@@ -1165,6 +1170,7 @@ mod tests {
                     name: t.clone(),
                     outcome: self.outcome(t),
                     reason: None,
+                    error_code: None,
                 })
                 .collect())
         }
@@ -1207,6 +1213,7 @@ mod tests {
                 name: "check: fake lint".into(),
                 outcome: ItemOutcome::Pass,
                 reason: None,
+                error_code: None,
             }])
         }
     }
@@ -1227,11 +1234,13 @@ mod tests {
                             name: format!("{t}::{n}"),
                             outcome: ItemOutcome::Skipped,
                             reason: Some(why.to_string()),
+                            error_code: None,
                         },
                         _ => RunItem {
                             name: format!("{t}::{n}"),
                             outcome: self.outcome(t),
                             reason: None,
+                            error_code: None,
                         },
                     })
                 })
@@ -1960,6 +1969,7 @@ mod tests {
                 name: "updated:lib::one".into(),
                 outcome: ItemOutcome::Pass,
                 reason: None,
+                error_code: None,
             }])
         }
     }
@@ -2263,6 +2273,7 @@ mod tests {
             name: "x".into(),
             outcome: o,
             reason: None,
+            error_code: None,
         };
         use ItemOutcome::*;
         let o = |v: Vec<ItemOutcome>| Report::from_items(v.into_iter().map(item).collect()).outcome;

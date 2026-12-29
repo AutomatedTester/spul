@@ -149,7 +149,7 @@ env = [
 # as built, and its Ruby service with the gems of the Ruby probe's tests.
 [build.targets."npm:@spul/probe-conformance"]
 inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
-deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest"]
+deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:sample-flask"]
 env = ["SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
 
 # The Ruby probe's own tests start a Postgres server.
@@ -556,9 +556,9 @@ migrations = "examples/checkout/db/pricing/migrations"
 # parcels with is another company's, so a fixture answers for it.
 [build.targets."npm:@spul/samples"]
 inputs = ["e2e/src"]
-deps = ["cargo:spul", "npm:@spul/client", "npm:@spul/probe-node", "npm:@spul/sample-express", "npm:@spul/sample-nest"]
+deps = ["cargo:spul", "npm:@spul/client", "npm:@spul/probe-node", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:spul-probe", "py:sample-flask"]
 world = true
-env = ["SPUL_BIN", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE"]
+env = ["SPUL_BIN", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON"]
 
 [services.returns-express]
 start = ["node", "dist/server.js"]
@@ -597,6 +597,29 @@ inputs = ["probe/conformance/samples/nest/src/migrations", "probe/conformance/sa
 
 [slices.returns-nest]
 services = ["returns-nest"]
+
+[services.returns-flask]
+start = [".venv/bin/python", "-m", "waitress", "--listen=127.0.0.1:4022", "--call", "returns_api:create_app"]
+dir = "probe/conformance/samples/flask"
+runtime = "python"
+port = 4022
+database = "returns-flask"
+ready = "/healthz"
+
+[databases.returns-flask]
+engine = "postgres"
+
+[databases.returns-flask.migrate]
+command = [".venv/bin/python", "-m", "flask", "--app", "returns_api", "db", "upgrade"]
+dir = "probe/conformance/samples/flask"
+inputs = ["probe/conformance/samples/flask/migrations"]
+
+[slices.returns-flask]
+services = ["returns-flask"]
+
+[[world.overrides]]
+tests = "@spul/samples::flask: *"
+slice = "returns-flask"
 
 [[world.overrides]]
 tests = "@spul/samples::express: *"
