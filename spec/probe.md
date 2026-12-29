@@ -420,7 +420,8 @@ without a probe.
   those, a probe reports a `message` with `queued` true whose `id` is the
   queue, and leaves it out once it has recorded what it queued. While another
   process of the service reports one, the daemon holds the start of a job on
-  that queue that it has heard nothing of yet.
+  that queue that it has heard nothing of yet. After a start has waited its
+  second, no other waits for that process until it has left the message out.
 - Where the queue has room for it, the probe sends the trace along with the
   job, so the job runs in the trace it was queued in. A job queued for
   later, such as one that is tried again in ten minutes, is not work until it
