@@ -1,6 +1,8 @@
 // The shop's web server: it takes orders, and leaves the mail to the worker.
 
+import { execFile } from "node:child_process";
 import { createServer } from "node:http";
+import { promisify } from "node:util";
 import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { connection, exports_, films, flows, follow, followed, mail, orders, stock, teller } from "./queue.mjs";
@@ -9,8 +11,35 @@ import { connection, exports_, films, flows, follow, followed, mail, orders, sto
 const exporter = new Worker("exports", null, { connection });
 const id = (job) => ({ job: job?.id });
 
+/**
+ * Does `fn` while what Redis answers is slow to get here. A worker is quicker
+ * then: it has the job, and is done, before this process hears of its id.
+ */
+const slowly = async (fn) => {
+  await mail.waitUntilReady();
+  const { stream } = connection;
+  stream.pause();
+  // A process of its own, as a timer here is on the clock.
+  const heard = promisify(execFile)(process.execPath, ["-e", "setTimeout(() => {}, 300)"], { env: {} });
+  void heard.finally(() => stream.resume());
+  return fn();
+};
+
+const pack = async (parts) => {
+  const { job, children } = await flows.add({
+    name: "pack",
+    queueName: "orders",
+    children: parts.map((part) => ({ name: "pick", queueName: "orders", data: { part } })),
+  });
+  return { job: job.id, children: children.map((it) => it.job.id) };
+};
+
 const routes = {
   "POST /orders": async ({ email }) => id(await mail.add("receipt", { email })),
+  "POST /orders/slow": async ({ email }) => id(await slowly(() => mail.add("receipt", { email }))),
+  "POST /newsletters/slow": async ({ emails }) => ({
+    jobs: (await slowly(() => mail.addBulk(emails.map((email) => ({ name: "newsletter", data: { email } }))))).map((job) => job.id),
+  }),
   "POST /newsletters": async ({ emails }) => ({
     jobs: (await mail.addBulk(emails.map((email) => ({ name: "newsletter", data: { email } })))).map((job) => job.id),
   }),
@@ -25,16 +54,14 @@ const routes = {
   "POST /prices": async ({ price }) =>
     id(await mail.add("price", { price }, { delay: 60_000, deduplication: { id: "price", ttl: 60_000, extend: true, replace: true } })),
   "POST /failures": async ({ email, delay }) => id(await mail.add("receipt", { email }, { backoff: { type: "fixed", delay } })),
+  "POST /failures/retry/slow": async ({ job }) => {
+    const failed = await mail.getJob(job);
+    await slowly(() => failed.retry());
+  },
   "POST /failures/retry": async ({ job }) => (await mail.getJob(job)).retry(),
   // An order is packed once each of its parts is picked.
-  "POST /packages": async ({ parts }) => {
-    const { job, children } = await flows.add({
-      name: "pack",
-      queueName: "orders",
-      children: parts.map((part) => ({ name: "pick", queueName: "orders", data: { part } })),
-    });
-    return { job: job.id, children: children.map((it) => it.job.id) };
-  },
+  "POST /packages": async ({ parts }) => pack(parts),
+  "POST /packages/slow": async ({ parts }) => slowly(() => pack(parts)),
   "POST /exports": async () => id(await exports_.add("export", {})),
   "POST /exports/run": async () => {
     const job = await exporter.getNextJob("web");

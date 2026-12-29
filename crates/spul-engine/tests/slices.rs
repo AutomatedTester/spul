@@ -1416,6 +1416,46 @@ async fn a_bullmq_job_runs_before_its_request_settles_or_when_the_clock_gets_the
 }
 
 #[tokio::test]
+async fn a_bullmq_job_is_recorded_queued_first_when_its_worker_is_quicker() {
+    let dir = shop_on_bullmq();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_redis(&e),
+    };
+    // What each job did, by its queue and its id.
+    let jobs = || {
+        let mut jobs = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for e in api.events(Stream::Service) {
+            if e.body["kind"] == "job" {
+                let word = |key: &str| e.body[key].as_str().unwrap().to_owned();
+                let job = format!("{} {}", word("queue"), word("id"));
+                jobs.entry(job).or_default().push(word("phase"));
+            }
+        }
+        jobs
+    };
+    let done = ["queued", "started", "finished"];
+    let ada = json!({"email": "ada@example.com"});
+    api.post("/orders/slow", ada).await;
+    let both = json!({"emails": ["ada@example.com", "bob@example.com"]});
+    api.post("/newsletters/slow", both).await;
+    // Those below another job, which is queued once they are done.
+    let parts = json!({"parts": ["cup", "saucer"]});
+    api.post("/packages/slow", parts).await;
+    let all = jobs();
+    assert_eq!(all.len(), 6, "{all:?}");
+    assert!(all.values().all(|steps| *steps == done), "{all:?}");
+    // One that failed, tried again by hand.
+    let failed = json!({"email": "bounces@example.com"});
+    let failed = api.post("/orders", failed).await;
+    let job = format!("mail {}", failed["job"].as_str().unwrap());
+    let before = jobs()[&job].len();
+    api.post("/failures/retry/slow", failed).await;
+    assert_eq!(jobs()[&job][before..], ["queued", "started", "failed"]);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
 async fn a_shops_own_commands_to_redis_are_recorded_and_wait_by_the_clock() {
     let dir = shop_on_bullmq();
     let config = dir.path().join("spul.toml");
