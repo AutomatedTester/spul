@@ -30,3 +30,23 @@ test("each page offers its Markdown", async (session) => {
   await open(session, "/docs/adopting/");
   await expect(session.app.link("This page in Markdown")).toBeVisible();
 });
+
+test("the demo follows a failed test to its cause", async (session) => {
+  const { app } = session;
+  await open(session, "/demo/");
+  await expect(app.heading("One failed test, followed to its cause")).toBeVisible();
+  // Spul's tree does not go into frames, so this looks at the live view on
+  // the page of its own.
+  await expect(app.role("iframe", "Spul live view")).toBeVisible();
+  await app.link("Open the live view on a page of its own").tap();
+  await expect(app.heading("Run discount-failed")).toBeVisible();
+  await app.region("First divergence from discount-passed").button("Show event 110").tap();
+  await expect(app.heading("Event 110")).toBeVisible();
+});
+
+test("the demo has the run that passed too", async (session) => {
+  const { app } = session;
+  await open(session, "/demo/live/view.html");
+  await app.navigation("Runs").button("discount-passed").tap();
+  await expect(app.heading("Run discount-passed")).toBeVisible();
+});
