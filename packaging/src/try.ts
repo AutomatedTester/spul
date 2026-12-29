@@ -80,7 +80,7 @@ function check(what: string, holds: boolean): void {
 async function view(): Promise<{ status: number; body: string }> {
   console.log("\n$ spul view");
   // Without the package manager between, so that ending it ends Spul.
-  const launcher = join(app, "node_modules/spul/bin/spul.js");
+  const launcher = join(app, "node_modules/@spul/test/bin/spul.js");
   const child = spawn(process.execPath, [launcher, "view", "--listen", "127.0.0.1:0"], { cwd: app, env, stdio: ["ignore", "pipe", "inherit"] });
   const ended = new Promise((resolve) => child.on("exit", resolve));
   try {
@@ -101,7 +101,7 @@ try {
   cpSync(resolve(import.meta.dirname, "../app"), app, { recursive: true });
   spawnSync("git", ["init", "-q"], { cwd: app });
 
-  const added = await run(...manager.add, "spul", "typescript@7", "@types/node@22");
+  const added = await run(...manager.add, "@spul/test", "typescript@7", "@types/node@22");
   check("Spul installs by name", added.status === 0);
   const version = await spul("--version");
   check("the command runs", version.status === 0 && /^spul \d/m.test(version.output));

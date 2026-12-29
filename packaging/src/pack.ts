@@ -47,7 +47,7 @@ try {
     if (!system || !program) throw new Error(`--program ${given}: not one of ${systems.map((s) => `${s.name}=PATH`).join(", ")}`);
     pack(system.name, (dir) => layOutSystem(repo, dir, system, resolve(program), noticesFor(repo, system.target)));
   }
-  pack("spul", (dir) => layOutSpul(repo, dir));
+  pack("test", (dir) => layOutSpul(repo, dir));
 } finally {
   rmSync(work, { recursive: true, force: true });
 }

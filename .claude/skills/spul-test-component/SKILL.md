@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:995f39cdbdf9ec41a035860e3642717512c4b672dad727fc7150cc27458e0479
+# spul:generated sha256:751d420b09e0084fc6e2966ff0ec50cf598707bf7b77a343fda7499739de3f4b
 name: spul-test-component
 description: "Write a test that mounts one UI component alone in a real browser with Spul and drives it by role and name. Use when a change adds or touches one component."
 license: Apache-2.0
@@ -88,7 +88,7 @@ below. Stop it when you are done.
 
    ```ts
    // @live spul-daemon: mounts the component in a real browser.
-   import { expect, promoted } from "spul";
+   import { expect, promoted } from "@spul/test";
 
    const title = "stops at the most the shop has";
    promoted(title, async (session) => {

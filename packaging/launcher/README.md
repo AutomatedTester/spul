@@ -5,7 +5,7 @@ name, run in a real browser, and never wait or retry: Spul answers once the
 app has settled.
 
 ```sh
-npm install --save-dev spul
+npm install --save-dev @spul/test
 npx spul init
 npx spul test
 ```

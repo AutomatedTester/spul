@@ -349,7 +349,9 @@ Chrome by default, or Firefox with `SPUL_BROWSER=firefox`.
 Where neither a variable nor `PATH` names one, `spul` itself asks Selenium
 Manager, from the npm package `@selenium/manager` or at `SE_MANAGER_PATH`, which
 finds or downloads the browser and its driver. The tests do not: they say
-which browser they ran in, or skip.
+which browser they ran in, or skip. Where Linux blocks Chrome's
+sandbox (for root, in many containers, and on newer Ubuntu for a Chrome that
+is not a package), `spul` adds `--no-sandbox` itself and says so.
 
 Without the browser they skip, except in CI, where `SPUL_REQUIRE_BROWSER=1`
 makes them fail instead.
@@ -374,7 +376,7 @@ The Angular pages are built with `npm ci --prefix crates/spul-build/tests/sample
 | `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
 | `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |
 | `examples/shop` | The end-to-end suite of a small shop that is written in every web framework Spul supports, and what each one has to do |
-| `packaging` | The npm packages people install Spul from: `spul`, and one for each system with the program, the probes and the live view |
+| `packaging` | The npm packages people install Spul from: `@spul/test`, and one for each system with the program, the probes and the live view |
 | `starters` | Spul on a project fresh from each web framework's own starter command, each night |
 | `examples/shop-<stack>`, `examples/shop/stacks/<stack>` | That shop in one framework, and what runs the suite on it |
 | `probe/node`, `probe/python`, `probe/ruby`, `probe/conformance` | Service probes for Node.js, Python and Ruby, and their shared conformance suite |
