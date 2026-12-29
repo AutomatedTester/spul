@@ -10,6 +10,7 @@ require_relative "outside"
 require_relative "pollers"
 require_relative "postgres"
 require_relative "seeded_random"
+require_relative "sidekiq"
 require_relative "virtual_time"
 require_relative "work"
 
@@ -128,6 +129,7 @@ module SpulProbe
         end
         ActiveJob.install
         Pollers.install if probe.clock
+        Sidekiq.install(probe.clock)
         Http.install
         Outside.install
         Postgres.install
