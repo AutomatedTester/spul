@@ -456,20 +456,26 @@ fn an_app_that_nothing_says_how_to_start_is_only_named() {
 }
 
 #[test]
-fn without_config_the_tables_are_only_printed() {
-    let (_dir, root) = repo(&[("package.json", NEXT), ("app/page.tsx", "")]);
+fn without_config_the_tables_for_a_file_that_is_there_are_only_printed() {
+    let own = "# ours\n";
+    let (_dir, root) = repo(&[
+        ("package.json", NEXT),
+        ("app/page.tsx", ""),
+        ("spul.toml", own),
+    ]);
+    let spul_toml = || fs::read_to_string(root.join("spul.toml")).unwrap();
     let (code, said) = init(&root, &[]);
     assert_eq!(code, 0, "{said}");
     assert!(said.contains("found Next.js"), "{said}");
     assert!(said.contains("[services.web]"), "{said}");
     assert!(said.contains("spul init --config"), "{said}");
-    assert!(!root.join("spul.toml").exists());
+    assert_eq!(spul_toml(), own);
     let (code, said) = init(&root, &["--check"]);
     assert_eq!(code, 0, "not a change: {said}");
     let (code, said) = init(&root, &["--check", "--config"]);
     assert_eq!(code, 1, "{said}");
-    assert!(said.contains("would write spul.toml"), "{said}");
-    assert!(!root.join("spul.toml").exists());
+    assert!(said.contains("would change spul.toml"), "{said}");
+    assert_eq!(spul_toml(), own);
 }
 
 #[test]
