@@ -12,7 +12,7 @@
 #
 # A pull request that changes only files in spec/ needs next to none of this:
 # its schemas and examples get one job, and its prose, which nothing reads,
-# gets none. A push to trunk still runs everything.
+# none but the build. A push to trunk still runs everything.
 name: CI
 
 on:
@@ -37,12 +37,39 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # The release build of spul that the Linux jobs run, so that each of them
+  # does not spend two minutes on it. The speed jobs build their own: what
+  # they compare has to come from one machine and one compiler. It waits for
+  # nothing, so that a long queue for machines is waited in once, by this and
+  # `changes` side by side.
+  build:
+    name: Build spul
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      # The cache of the other Linux jobs (.github/actions/setup).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spul
+          save-if: false
+      - run: cargo build --release -p spul
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spul-linux
+          path: target/release/spul
+          # As long as GitHub can run a failed job again.
+          retention-days: 30
+          if-no-files-found: error
+
   spul:
     name: Spul builds and tests Spul (${{ matrix.part }}, ${{ matrix.browser }})
-    needs: changes
+    needs: [changes, build]
     # Not knowing what a pull request touches is a reason to test it all. A
     # push to trunk skips `changes`, so it tests it all too.
-    if: ${{ !cancelled() && needs.changes.outputs.spec_only != 'true' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.spec_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -77,6 +104,9 @@ jobs:
         with:
           browser: ${{ matrix.browser }}
           save-cache: ${{ matrix.part == 'spul ci' && matrix.browser == 'chrome' }}
+          # The job that saves the cache builds spul itself, so that the cache
+          # has what a release build needs.
+          spul: ${{ !(matrix.part == 'spul ci' && matrix.browser == 'chrome') && 'spul-linux' || '' }}
       # The Bundler adapter's tests: the machine's own Ruby has no Bundler.
       - if: startsWith(matrix.part, 'Rust build')
         uses: ruby/setup-ruby@v1
@@ -88,6 +118,10 @@ jobs:
       # spul-engine. It is a project of its own, too big for every job.
       - if: (startsWith(matrix.part, 'Rust engine') || startsWith(matrix.part, 'Rust build')) && hashFiles('crates/spul-build/tests/samples/angular/package-lock.json') != ''
         run: npm ci --prefix crates/spul-build/tests/samples/angular
+      # spul-engine's test of a Celery worker runs in the environment that
+      # building the Python probe makes. No other part needs it built.
+      - if: startsWith(matrix.part, 'Rust engine')
+        run: ./target/release/spul build run --filter py:spul-probe
       # The skills and the block in AGENTS.md that agents working here read
       # are what this spul writes. Its --check keeps, and passes, a file
       # someone edited, as it should in a project; here those edits belong
@@ -123,14 +157,27 @@ jobs:
           printf "[profile.spul]\ndefault-filter = '%s'\n" "$TESTS" > .config/nextest.toml
       - name: "Stage 1: spul builds and tests its part"
         # A failing test's line names its first divergence from its baseline.
-        run: ./target/release/spul ci --filter "$FILTER"
+        # Named, bash also fails when the first command of a pipe does.
+        shell: bash
+        run: |
+          mkdir -p target/spul
+          ./target/release/spul ci --filter "$FILTER" | tee target/spul/ci.txt
         env:
           FILTER: ${{ matrix.filter }}
+          # The Python probe was built above, so a test that needs Celery
+          # fails rather than skips.
+          SPUL_REQUIRE_CELERY: ${{ startsWith(matrix.part, 'Rust engine') && '1' || '' }}
           # The skills parts play each skill whole. The plays with a step cut
           # out have a job of their own, below. No other part leaves any out:
           # the checkout's own tests play a sample both ways.
           SPUL_SKILL_REPLAYS: ${{ startsWith(matrix.part, 'skills') && '0' || '' }}
           NODE_OPTIONS: ${{ matrix.node }}
+      # This part tests the server samples, which have no browser.
+      - if: matrix.part == 'spul ci' && matrix.browser == 'chrome'
+        uses: ./.github/actions/frameworks-ran
+        with:
+          log: target/spul/ci.txt
+          browser: ${{ matrix.browser }}
       - name: Keep the run's timelines
         if: always()
         uses: actions/upload-artifact@v4
@@ -155,8 +202,8 @@ jobs:
   # is left out by name.
   spec:
     name: The spec's schemas and examples
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.spec_only == 'true' && needs.changes.outputs.schemas == 'true' }}
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.spec_only == 'true' && needs.changes.outputs.schemas == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -164,6 +211,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           browser: chrome
+          spul: spul-linux
       - uses: ./.github/actions/setup-ruby-probe
       - name: Spul tests what reads the spec
         run: ./target/release/spul ci --filter "$FILTER"
@@ -321,15 +369,19 @@ jobs:
   # The same job runs each night on trunk.
   replays:
     name: Skills without a step
-    needs: changes
+    needs: [changes, build]
     if: needs.changes.outputs.skills == 'true'
     uses: ./.github/workflows/skills-replays.yml
+    with:
+      spul: spul-linux
 
   shops:
     name: Shops
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.spec_only != 'true' }}
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.spec_only != 'true' }}
     uses: ./.github/workflows/shops.yml
+    with:
+      spul: spul-linux
 
   windows:
     name: Spul on Windows
@@ -338,3 +390,16 @@ jobs:
     uses: ./.github/workflows/windows.yml
     with:
       browser: chrome
+
+  # Only a run in which they all passed can say what the table may claim.
+  frameworks:
+    name: The table of supported frameworks says what ran
+    needs: [spul, shops, windows]
+    if: ${{ !cancelled() && needs.spul.result == 'success' && needs.shops.result == 'success' && needs.windows.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/frameworks-table
+        with:
+          when: change

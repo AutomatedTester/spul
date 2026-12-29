@@ -1,0 +1,30 @@
+# For a job that needs those that used frameworks-ran, in the same run.
+name: The table of supported frameworks says what CI ran
+description: Compares docs/frameworks.md with what this run's jobs tested
+
+inputs:
+  when:
+    description: How often those jobs run, change or night
+    required: true
+  kinds:
+    description: What they test, shop or sample or both
+    default: shop sample
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - uses: actions/download-artifact@v4
+      with:
+        pattern: frameworks-ran-*
+        path: frameworks-ran
+    - shell: bash
+      env:
+        WHEN: ${{ inputs.when }}
+        KINDS: ${{ inputs.kinds }}
+      run: |
+        kinds=()
+        for kind in $KINDS; do kinds+=(--kind "$kind"); done
+        node examples/shop/scripts/frameworks.ts check --results frameworks-ran --when "$WHEN" "${kinds[@]}"

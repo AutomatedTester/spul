@@ -395,6 +395,25 @@ pub(crate) fn admit(
     })
 }
 
+/// Refuses what of `world` a native app would not be held to: better no run
+/// than one that says it was.
+pub(crate) fn check_native(world: &World) -> ToolResult<()> {
+    let what = if world.network != Some(NetworkMode::Open) {
+        "a [world] for a native app whose network is not \"open\""
+    } else if world.slice.is_some() {
+        "a slice behind a native app"
+    } else if world.device.is_some() {
+        "a [world] device for a native app"
+    } else if world.faults.iter().flatten().next().is_some() {
+        "faults on the requests of a native app"
+    } else if world.snapshot.is_some() {
+        "starting a native app from a snapshot"
+    } else {
+        return Ok(());
+    };
+    Err(ToolError::NotImplemented(what))
+}
+
 /// The run's note that `closed` pass-through hosts are closed.
 pub(crate) fn closed_hosts(closed: &[String], recording: bool) -> Value {
     json!({
