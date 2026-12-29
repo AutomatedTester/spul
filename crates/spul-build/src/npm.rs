@@ -712,6 +712,16 @@ pub(crate) struct Reports {
     dir: PathBuf,
 }
 
+/// `report`, with each quotation mark escaped once. Before version 26 Node.js
+/// escapes them twice in an attribute, so `"` reads as `&quot;`. Such a report
+/// has none that is escaped once.
+fn quotes_once(report: String) -> String {
+    if report.contains("&quot;") {
+        return report;
+    }
+    report.replace("&amp;quot;", "&quot;")
+}
+
 /// A node:test reporter that writes the JUnit report of its run to a file of
 /// its own in `DIR`, and nothing to its destination. Of a test that a hook
 /// failed, node's message says only which hook, so the hook's reason is added.
@@ -798,7 +808,7 @@ impl Reports {
 
     /// Every non-empty JUnit report the script's runs wrote, oldest first.
     pub(crate) fn read(&self) -> Vec<String> {
-        self.read_all("xml")
+        self.read_all("xml").into_iter().map(quotes_once).collect()
     }
 
     /// Those of the files ending in `kind`.
@@ -1225,6 +1235,18 @@ mod tests {
         let items = Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
         assert_eq!(items[0].name, "@x/a::says \"hi\" & <b>");
         assert_eq!(items[0].reason.as_deref(), Some("no \"Pay\" & <b>"));
+    }
+
+    /// Node.js 26 escapes each quotation mark once, as XML has it.
+    #[test]
+    fn a_report_that_escapes_quotation_marks_once_is_left_alone() {
+        let once = r#"<testcase name="a &quot;b&quot; &amp;quot;"/>"#;
+        assert_eq!(quotes_once(once.into()), once);
+        let twice = r#"<testcase name="a &amp;quot;b&amp;quot; &amp; c"/>"#;
+        assert_eq!(
+            quotes_once(twice.into()),
+            r#"<testcase name="a &quot;b&quot; &amp; c"/>"#
+        );
     }
 
     #[test]
