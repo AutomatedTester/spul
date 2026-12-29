@@ -397,31 +397,48 @@ def _instrument_django_commit(Wrapper):
     leaves out what a savepoint took back."""
     commit = Wrapper._commit
     run_hooks = Wrapper.run_and_clear_commit_hooks
+    close = Wrapper.close
+
+    def told(calls):
+        for call in calls:
+            call.__exit__(None, None, None)
 
     @functools.wraps(commit)
     def _commit(self):
         reports = [entry[1] for entry in self.run_on_commit if isinstance(entry[1], _Report)]
-        if not reports:
+        # In a transaction that the application commits by hand, nobody knows
+        # when they are told, if ever.
+        if not reports or not self.commit_on_exit:
             return commit(self)
-        call = _jobs.Announced()
-        for report in reports:
-            report.announce(call)
+        queuing = _jobs.queuing()
+        call = queuing.__enter__()
         try:
+            for report in reports:
+                report.announce(call)
             commit(self)
         except BaseException:
-            call.withdraw()
+            told([queuing])
             raise
-        self.__dict__.setdefault("_spul_announced", []).append(call)
+        self.__dict__.setdefault("_spul_queuing", []).append(queuing)
 
     @functools.wraps(run_hooks)
     def run_and_clear_commit_hooks(self):
+        # Taken first, as one of the hooks may commit a transaction of its own.
+        calls = self.__dict__.pop("_spul_queuing", ())
         try:
             return run_hooks(self)
         finally:
             # One of the application's that fails keeps the rest from running.
-            for call in self.__dict__.pop("_spul_announced", ()):
-                call.withdraw()
+            told(calls)
 
+    @functools.wraps(close)
+    def close_(self):
+        try:
+            return close(self)
+        finally:
+            told(self.__dict__.pop("_spul_queuing", ()))
+
+    Wrapper.close = close_
     Wrapper._commit = _commit
     Wrapper.run_and_clear_commit_hooks = run_and_clear_commit_hooks
 

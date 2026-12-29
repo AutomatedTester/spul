@@ -169,11 +169,16 @@ A quick worker in another process can start one of these jobs before the call
 that queued it is back. So that the job is never recorded as started before it is
 recorded as queued, Spul is told that it waits before the message goes out or the
 transaction commits, and that it does not if that fails. Outside a transaction,
-Procrastinate's connector for Django queues jobs in one for this. That does not
-cover jobs you report with `job(...).queued()`, pools of Procrastinate's that you
-open with `autocommit`, a transaction you commit with a `COMMIT` statement of your
-own, manual commits in Django, or a job of Procrastinate's tried again by its id
-from Django.
+Procrastinate's connector for Django queues jobs in one for this, so Django logs a
+`BEGIN` and a `COMMIT` around the insert. Not covered yet:
+
+- Jobs you report with `job(...).queued()`.
+- Connections and pools for Procrastinate that you open with `autocommit`, a
+  transaction you commit with a `COMMIT` statement of your own, and manual commits
+  in Django.
+- A job of Procrastinate's that is tried again by its id, from Django or in the
+  process that queued it first.
+- A message of Celery's that a task puts back with `reject(requeue=True)`.
 
 Not yet: other ASGI and WSGI servers (hypercorn, daphne, uWSGI), asyncpg's
 `executemany`, cursors and `copy_*`, psycopg's server-side cursors,

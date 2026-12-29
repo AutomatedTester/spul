@@ -175,12 +175,18 @@ class Job:
         with _lock:
             if waiting is None or waiting.told:
                 return
-            if _queued.get((self.queue, self.id)) is waiting:
+            # Not queued again, the job waits as it did before.
+            before, waiting.before = waiting.before, None
+            latest = _queued.get((self.queue, self.id))
+            if latest is waiting:
                 del _queued[self.queue, self.id]
-                if waiting.before:
-                    # Not queued again, it waits as it did.
-                    _queued[self.queue, self.id] = waiting.before
-                    waiting.before = None
+                if before:
+                    _queued[self.queue, self.id] = before
+            else:
+                while latest and latest.before is not waiting:
+                    latest = latest.before
+                if latest:
+                    latest.before = before
         waiting.end()
 
     def _wait(self, waiting):

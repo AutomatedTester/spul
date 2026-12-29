@@ -61,7 +61,7 @@ def instrument(probe):
     after_import("procrastinate.periodic", lambda module: _instrument_periodic(probe, module))
     after_import("procrastinate.jobs", lambda module: _instrument_job(module.Job))
     after_import("procrastinate.manager", lambda module: _instrument_manager(probe, module.JobManager))
-    after_import("procrastinate.contrib.django.django_connector", lambda module: _instrument_django_connector(module.DjangoConnector))
+    after_import("procrastinate.contrib.django.django_connector", _instrument_django_connector)
     after_import("procrastinate.worker", lambda module: _instrument_worker(probe, module.Worker))
 
 
@@ -128,9 +128,12 @@ def _announced(probe, call, jobs, own):
         _own_commit.reset(committing)
 
 
-def _instrument_django_connector(Connector):
+def _instrument_django_connector(module):
     """Outside a transaction a worker can have a job before its id is known
     here, so it is queued in one."""
+    Connector = module.DjangoConnector
+    #: Makes the database's errors the ones Procrastinate raises.
+    wrap_exceptions = getattr(module, "wrap_exceptions", contextlib.nullcontext)
 
     def in_transaction(name):
         execute = getattr(Connector, name)
@@ -141,15 +144,16 @@ def _instrument_django_connector(Connector):
                 return execute(self, *args, **kwargs)
             from django.db import transaction
 
-            connection = self.connection
-            if connection.in_atomic_block or not connection.get_autocommit():
-                return execute(self, *args, **kwargs)
-            token = _own_commit.set(True)
-            try:
-                with transaction.atomic(using=connection.alias):
+            with wrap_exceptions():
+                connection = self.connection
+                if connection.in_atomic_block or not connection.get_autocommit():
                     return execute(self, *args, **kwargs)
-            finally:
-                _own_commit.reset(token)
+                token = _own_commit.set(True)
+                try:
+                    with transaction.atomic(using=connection.alias):
+                        return execute(self, *args, **kwargs)
+                finally:
+                    _own_commit.reset(token)
 
         setattr(Connector, name, execute_)
 
@@ -183,6 +187,10 @@ def _instrument_manager(probe, Manager):
     def announce(jobs, call):
         for job in jobs:
             _announce(probe, call, job.queue, job.task_name, job.id, job.scheduled_at)
+
+    def announce_again(call, job, retry_at, priority=None, queue=None, *args, **kwargs):
+        """``job`` is about to be tried again, perhaps from another queue."""
+        _announce(probe, call, queue or job.queue, job.task_name, job.id, retry_at)
 
     def own_commit(self, connection):
         return connection is None and _django(self) is None
@@ -252,7 +260,7 @@ def _instrument_manager(probe, Manager):
         run = _run.get()
         with _jobs.queuing() as call:
             if own_commit(self, None):
-                _announce(probe, call, job.queue, job.task_name, job.id, retry_at)
+                announce_again(call, job, retry_at, *args, **kwargs)
             with _db.its_own(run is not None):
                 token = _retrying.set(True)
                 try:
@@ -280,7 +288,7 @@ def _instrument_manager(probe, Manager):
     def retry_job_by_id_(self, job_id, retry_at, *args, **kwargs):
         with _jobs.queuing() as call:
             for job in (find(self, job_id, None) or []) if own_commit(self, None) else []:
-                _announce(probe, call, job.queue, job.task_name, job.id, retry_at)
+                announce_again(call, job, retry_at, *args, **kwargs)
             retry_job_by_id(self, job_id, retry_at, *args, **kwargs)
             with _db.its_own():
                 jobs = list(self.list_jobs(id=job_id))
@@ -291,7 +299,7 @@ def _instrument_manager(probe, Manager):
         with _jobs.queuing() as call:
             if own_commit(self, None) and not _retrying.get():
                 for job in await find_async(self, job_id, None) or []:
-                    _announce(probe, call, job.queue, job.task_name, job.id, retry_at)
+                    announce_again(call, job, retry_at, *args, **kwargs)
             await retry_job_by_id_async(self, job_id, retry_at, *args, **kwargs)
             if not _retrying.get():
                 await again_async(self, job_id, retry_at)
