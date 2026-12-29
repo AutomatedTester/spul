@@ -76,4 +76,5 @@ jobs:
             prototypes/ios-tree/out/raw.json
             prototypes/ios-worlds/out/*.notes
             prototypes/ios-worlds/out/*.refused
+            prototypes/ios-worlds/out/busy.jsonl
           if-no-files-found: ignore

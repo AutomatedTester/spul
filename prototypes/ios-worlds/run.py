@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import server
+from busy import Busy
 
 HERE = Path(__file__).parent.resolve()
 OUT = HERE / "out"
@@ -104,13 +105,17 @@ def main():
         simctl("bootstatus", devices[n], "-b", timeout=1200)
         return round(time.monotonic() - start, 1)
 
+    busy = Busy(devices, OUT / "busy.jsonl")
+    busy.start()
+
     def quiet(most=900):
-        """Until the Mac has a core to spare. A simulator that says it has
-        booted goes on working, and another that starts then may give up."""
+        """Until the Mac has half its cores to spare. A simulator that says it
+        has booted may go on working, and another that starts then may give up."""
         start = time.monotonic()
-        while (load := os.getloadavg()[0]) > os.cpu_count() and time.monotonic() - start < most:
-            time.sleep(5)
-        print(f"load {load:.1f} on {os.cpu_count()} cores after {time.monotonic() - start:.0f} s", flush=True)
+        time.sleep(2 * busy.every)
+        while (busy.cores is None or busy.cores > os.cpu_count() / 2) and time.monotonic() - start < most:
+            time.sleep(busy.every)
+        print(f"{busy.cores} of {os.cpu_count()} cores in use after {time.monotonic() - start:.0f} s", flush=True)
         return round(time.monotonic() - start, 1)
 
     def trial(name, route=None, to=lambda n: n):
@@ -135,6 +140,10 @@ def main():
             trial(f"all {i + 1}", "all")
         trial("crossed", "all", lambda n: "B" if n == "A" else "A")
     finally:
+        busy.over.set()
+        busy.join()
+        results["busy"] = busy.table()
+        print(results["busy"], flush=True)
         for d in devices.values():
             simctl("delete", d)
         judge(results)
@@ -178,7 +187,7 @@ def judge(results):
     lines = [f"iOS {results['ios']}. Each booted, and the Mac was quiet again, after {results.get('each booted after (s)')} s. {'**Passed**' if not wrong else f'**{len(wrong)} wrong**'}", "",
              "| Case | " + " | ".join(f"{t}, {n}" for t, n in show) + " |", "| --- |" + " --- |" * len(show)]
     lines += [f"| {c} | " + " | ".join(short(runs[t][n], c) for t, n in show) + " |" for c in names]
-    lines += [""] + [f"- {w}" for w in wrong]
+    lines += [""] + [f"- {w}" for w in wrong] + ["", results.get("busy", "")]
     print("\n".join(lines), flush=True)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         Path(summary).write_text("\n".join(lines) + "\n")
