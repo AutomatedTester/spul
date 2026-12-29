@@ -36,14 +36,15 @@ use spul_browser::{
 };
 use spul_build::components::page_url;
 use spul_daemon::engine::{EngineResult, Session};
+use spul_diverge::baseline::CheckedOut;
 use spul_protocol::{
     protocol::{
         ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, Choice,
         ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
         ComponentMountResult, Error, ErrorKind, EventMatcher, HttpSendParams, HttpSendResult,
-        Lifecycle, Node, Outcome, ProbeClockConfig, SnapshotInfo, SnapshotRestoreParams,
-        SnapshotSaveParams, SnapshotState,
+        Lifecycle, Node, Outcome, Platform, PlatformName, ProbeClockConfig, SnapshotInfo,
+        SnapshotRestoreParams, SnapshotSaveParams, SnapshotState,
     },
     timeline::{
         ClockBody, ClockMode, ComponentMountedBody, ComponentMountedEvent, LifecycleBody,
@@ -1083,14 +1084,14 @@ impl Browsers {
     }
 
     /// Starts the session's browser and run, in what `world` is for its
-    /// test. The run is of `commit`, once that is known. `tape` names the test whose
+    /// test. The run is of `code`, once that is known. `tape` names the test whose
     /// tape the session's requests are answered from (or recorded to).
     pub(crate) async fn start(
         &self,
         store: &Store,
         session: &Session,
         run: RunOptions,
-        commit: tokio::task::JoinHandle<Option<String>>,
+        code: tokio::task::JoinHandle<CheckedOut>,
         world: Option<World>,
         tape: Option<&str>,
     ) -> EngineResult<()> {
@@ -1123,7 +1124,7 @@ impl Browsers {
                     store,
                     session,
                     run,
-                    commit,
+                    code,
                     (&session_clock, seed),
                 )
                 .await;
@@ -1179,7 +1180,16 @@ impl Browsers {
         // event's t is where the clock stood), so the run is not
         // nondeterministic for its wall clock.
         let mut run = run;
-        run.commit = commit.await.ok().flatten();
+        CheckedOut {
+            commit: run.commit,
+            changed_from: run.changed_from,
+        } = code.await.unwrap_or_default();
+        run.platform = Some(Platform {
+            name: PlatformName::Web,
+            browser: Some(browser.kind().name().into()),
+            version: None,
+            form: None,
+        });
         let clock = run_on(&session_clock, &mut run);
         let seed = world.as_ref().and_then(|w| w.seed).unwrap_or(0);
         let started_at = run.started_at.clone();
@@ -1329,7 +1339,7 @@ impl Browsers {
         store: &Store,
         session: &Session,
         mut run: RunOptions,
-        commit: tokio::task::JoinHandle<Option<String>>,
+        code: tokio::task::JoinHandle<CheckedOut>,
         (session_clock, seed): (&SessionClock, u32),
     ) -> EngineResult<()> {
         let _underway = self.underway.read().await;
@@ -1341,8 +1351,11 @@ impl Browsers {
         let started_at = run.started_at.clone();
         let mut writer = None;
         let result = async {
-            let commit = async { EngineResult::Ok(commit.await.ok().flatten()) };
-            run.commit = self.unless_stopping(commit).await?;
+            let code = async { EngineResult::Ok(code.await.unwrap_or_default()) };
+            CheckedOut {
+                commit: run.commit,
+                changed_from: run.changed_from,
+            } = self.unless_stopping(code).await?;
             if let (Some(clock), Place::Native(app)) = (&clock, &place) {
                 let app = Restarts(app.as_ref());
                 self.unless_stopping(app.start_with(&clock.probe_config()))

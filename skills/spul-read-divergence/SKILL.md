@@ -18,17 +18,16 @@ assertion that failed, which is often far from the cause.
    the reason is the failure, so work from that and leave the steps below.
 2. **Find what to compare it with.** If the reason says that the run "has no
    accepted baseline", it says why:
-   - it records no commit: you have changed files that are not committed, so
-     Spul cannot tell what the run came from. If you may commit, commit your
-     own changes on a branch of your own, then
-     `{{call test.run {"selection": "affected"}}}` and take the run it names.
-   - no passing run at its commit or an ancestor: the test is new, or it
-     passed only with changes that were not committed. For a test that was
-     there before, make a baseline: with your work committed, check out the
-     commit before it, `{{call test.run {"selection": "all", "filter": "<target>"}}}`,
-     come back and do the same.
+   - no earlier passing run: this is the test's first run where Spul can see
+     it. No commit is needed to compare: undo your change, run the test, and
+     put the change back.
+   - no passing run at its commit or an ancestor: the test is new, or has not
+     run here since. For a test that was there before, make a baseline: with
+     your work committed, check out the commit before it,
+     `{{call test.run {"selection": "all", "filter": "<target>"}}}`, come back
+     and do the same.
 
-   If you may not commit, or the test is new, read the run itself, as in step
+   If you can do neither, or the test is new, read the run itself, as in step
    5, and say that you had nothing to compare it with.
 3. **Ask where they part.** `{{call timeline.diverge {"run": "<run>"}}}`.
    - `{{field timeline.diverge first.line}}` says it in one line.

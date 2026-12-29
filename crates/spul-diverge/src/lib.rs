@@ -9,6 +9,7 @@
 
 pub mod baseline;
 mod causes;
+mod code;
 mod line;
 
 use serde_json::{json, Value};
@@ -24,6 +25,7 @@ use spul_protocol::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use causes::{Compared, Found};
+use code::Code;
 
 /// One side of a comparison: a run's record and its events in `seq` order.
 #[derive(Debug, Clone, Copy)]
@@ -401,27 +403,61 @@ pub fn compare(run: Side<'_>, baseline: Side<'_>) -> DivergeResult {
 }
 
 /// [`compare`], knowing the services' periodic work and the stored blobs.
+///
+/// Where the inputs are not known to be the same, the app's own code is left
+/// out at first ([`code`]): that it differs is the change that was made, not
+/// what it did.
 pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> DivergeResult {
+    if !same_inputs(run.run, baseline.run) {
+        let result = walk(run, baseline, options, true);
+        if result.outcome == DivergeOutcome::Diverged {
+            return result;
+        }
+    }
+    walk(run, baseline, options, false)
+}
+
+/// Whether both runs say what they ran on, and it is the same.
+fn same_inputs(run: &Run, baseline: &Run) -> bool {
+    matches!((&run.dep_hash, &baseline.dep_hash), (Some(x), Some(y)) if x == y)
+}
+
+/// The comparison itself, without the app's own code when `apart`.
+fn walk<'a>(run: Side<'a>, baseline: Side<'a>, options: &Options, apart: bool) -> DivergeResult {
     let (all_a, all_b) = (in_order(run.events), in_order(baseline.events));
-    let part = |all: &[&'_ Event]| -> Vec<usize> {
-        (0..all.len())
-            .filter(|&i| takes_part(all[i], options))
+    let (oa, ob) = (app_origin(&all_a), app_origin(&all_b));
+    let code = |all: &[&Event], origin: &Option<String>| match origin {
+        Some(origin) if apart => Code::of(all, origin),
+        _ => Code::default(),
+    };
+    let (ca, cb) = (code(&all_a, &oa), code(&all_b, &ob));
+    let part = |all: &[&'a Event], code: &Code| -> Vec<&'a Event> {
+        let kept = all.iter().copied();
+        kept.filter(|e| takes_part(e, options) && !code.files.contains(&e.seq))
             .collect()
     };
-    let a: Vec<&Event> = part(&all_a).into_iter().map(|i| all_a[i]).collect();
-    let b: Vec<&Event> = part(&all_b).into_iter().map(|i| all_b[i]).collect();
+    let (a, b) = (part(&all_a, &ca), part(&all_b, &cb));
     let group = on_virtual_clock(&all_a) && on_virtual_clock(&all_b);
     let (tra, trb) = (trees(&a, group), trees(&b, group));
-    let (oa, ob) = (app_origin(&all_a), app_origin(&all_b));
-    let keys = |side: &[&Event], tr: &Trees, origin: Option<&str>| -> Vec<Key> {
+    let keys = |side: &[&Event], tr: &Trees, code: &Code, origin: Option<&str>| -> Vec<Key> {
         side.iter()
             .map(|e| match tr.bodies.get(&e.seq) {
                 Some(body) => (Stream::Tree, process(e), body.clone()),
-                None => key(e, origin),
+                None => {
+                    let mut key = key(e, origin);
+                    if let (true, Some(body)) = (code.pages.contains(&e.seq), key.2.as_object_mut())
+                    {
+                        body.remove("response_body");
+                    }
+                    key
+                }
             })
             .collect()
     };
-    let (ka, kb) = (keys(&a, &tra, oa.as_deref()), keys(&b, &trb, ob.as_deref()));
+    let (ka, kb) = (
+        keys(&a, &tra, &ca, oa.as_deref()),
+        keys(&b, &trb, &cb, ob.as_deref()),
+    );
     // Skipped tree events stand alone, so dropping their units after
     // grouping leaves every other unit as it was.
     let skipped = |side: &[&Event], tr: &Trees, units: Vec<Unit>| -> Vec<Unit> {
@@ -454,10 +490,7 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
     let n = (0..ua.len().min(ub.len()))
         .take_while(|&i| same(i, i))
         .count();
-    let same_inputs = matches!(
-        (&run.run.dep_hash, &baseline.run.dep_hash),
-        (Some(x), Some(y)) if x == y
-    );
+    let same_inputs = same_inputs(run.run, baseline.run);
     let mut result = DivergeResult {
         run: run.run.id.clone(),
         baseline: baseline.run.id.clone(),

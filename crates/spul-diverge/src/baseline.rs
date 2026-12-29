@@ -1,9 +1,11 @@
 //! The accepted baseline: the last passing run of the same test at the
 //! nearest ancestor commit of the run's commit, never chosen by branch name.
+//! For want of one, the last pass on changed files.
 
 use std::{cmp::Reverse, collections::HashMap, path::PathBuf, process::Command};
 
 use spul_protocol::{
+    protocol::PlatformName,
     timeline::{Run, RunOutcome},
     tool::{ToolError, ToolResult},
 };
@@ -16,14 +18,79 @@ pub trait Ancestry {
     fn distance(&self, ancestor: &str, commit: &str) -> ToolResult<Option<u64>>;
 }
 
+/// What `run` is compared with when the caller names no baseline: the
+/// [`accepted`] one, or for want of one the last pass before it on
+/// [`changed`] files.
+pub fn of<'a>(run: &Run, runs: &'a [Run], ancestry: &dyn Ancestry) -> ToolResult<Option<&'a Run>> {
+    match accepted(run, runs, ancestry)? {
+        Some(found) => Ok(Some(found)),
+        None => changed(run, runs, ancestry),
+    }
+}
+
+/// The commit `run`'s code is, or was changed from.
+fn started_from(run: &Run) -> Option<&str> {
+    run.commit.as_deref().or(run.changed_from.as_deref())
+}
+
+/// Whether `candidate` is a pass of `run`'s test where `run` ran: on its
+/// platform and in its browser, as far as both say.
+fn comparable(run: &Run, candidate: &Run) -> bool {
+    candidate.id != run.id
+        && candidate.outcome == RunOutcome::Pass
+        && candidate.test == run.test
+        && place(candidate).0 == place(run).0
+        && match (place(candidate).1, place(run).1) {
+            (Some(a), Some(b)) => a == b,
+            _ => true,
+        }
+}
+
+/// The platform `run`'s app ran on, and the browser where the run says it.
+fn place(run: &Run) -> (PlatformName, Option<&str>) {
+    let platform = run.platform.as_ref();
+    (
+        platform.map_or(PlatformName::Web, |p| p.name),
+        platform.and_then(|p| p.browser.as_deref()),
+    )
+}
+
+/// The last pass of `run`'s test that started before it on code that is no
+/// commit's: changed from `run`'s own commit or an ancestor of it, or from
+/// none, as outside a repository.
+fn changed<'a>(run: &Run, runs: &'a [Run], ancestry: &dyn Ancestry) -> ToolResult<Option<&'a Run>> {
+    if run.test.is_none() {
+        return Ok(None);
+    }
+    let mut passes: Vec<&Run> = runs
+        .iter()
+        .filter(|c| c.commit.is_none() && comparable(run, c) && started_before(c, run))
+        .collect();
+    // The last first; among runs that started together, the later in `runs`.
+    passes.reverse();
+    passes.sort_by_key(|c| Reverse(instant(&c.started_at)));
+    for candidate in passes {
+        let near = match (candidate.changed_from.as_deref(), started_from(run)) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(at), Some(commit)) => ancestry.distance(at, commit)?.is_some(),
+        };
+        if near {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
 /// The accepted baseline for `run` among `runs`, or `None` when the run has
-/// no test or commit, or no run qualifies.
+/// no test, neither is of a commit's code nor was changed from one, or no
+/// run qualifies.
 pub fn accepted<'a>(
     run: &Run,
     runs: &'a [Run],
     ancestry: &dyn Ancestry,
 ) -> ToolResult<Option<&'a Run>> {
-    let (Some(test), Some(commit)) = (&run.test, &run.commit) else {
+    let (Some(_), Some(commit)) = (&run.test, started_from(run)) else {
         return Ok(None);
     };
     // Many runs share a commit: ask the history about each commit once.
@@ -33,10 +100,7 @@ pub fn accepted<'a>(
         let Some(at) = candidate.commit.as_deref() else {
             continue;
         };
-        if candidate.id == run.id
-            || candidate.outcome != RunOutcome::Pass
-            || candidate.test.as_ref() != Some(test)
-        {
+        if !comparable(run, candidate) {
             continue;
         }
         let distance = match distances.get(at) {
@@ -61,24 +125,26 @@ pub fn accepted<'a>(
     Ok(best.map(|(_, r)| r))
 }
 
-/// How many passes of a test at a commit are kept: the last is the accepted
+/// How many passes of a test at a commit in a browser are kept: the last is the accepted
 /// baseline there, and the one before it is the last pass's own baseline.
 const KEPT_PASSES: usize = 2;
 
 /// The passing runs that can never be an accepted baseline again, in the
-/// order of `runs`: every pass of a test at a commit behind the last
+/// order of `runs`: every pass of a test at a commit in a browser behind the last
 /// [`KEPT_PASSES`], ordered as [`accepted`] orders them (by start time as an
 /// instant, then by position in `runs`). Runs without a test or a commit,
 /// and runs that did not pass, are never superseded.
 pub fn superseded(runs: &[Run]) -> Vec<&Run> {
-    // Each pass of a test at a commit, by (start instant, position).
+    // Each pass of a test at a commit in a browser, by (start instant,
+    // position).
     type Ranked = Vec<(Option<i128>, usize)>;
-    let mut passes: HashMap<(&str, &str), Ranked> = HashMap::new();
+    type Kept<'a> = (&'a str, &'a str, (PlatformName, Option<&'a str>));
+    let mut passes: HashMap<Kept, Ranked> = HashMap::new();
     for (i, run) in runs.iter().enumerate() {
         if let (RunOutcome::Pass, Some(test), Some(commit)) = (run.outcome, &run.test, &run.commit)
         {
             passes
-                .entry((test, commit))
+                .entry((test, commit, place(run)))
                 .or_default()
                 .push((instant(&run.started_at), i));
         }
@@ -155,7 +221,25 @@ impl Git {
     }
 }
 
+/// What code a run started on: a commit's, or files changed from one.
+/// Neither outside a repository, or before its first commit.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckedOut {
+    pub commit: Option<String>,
+    pub changed_from: Option<String>,
+}
+
 impl Git {
+    /// The code checked out: [`Git::clean_head`], or where that is none, the
+    /// commit that it was changed from.
+    pub fn checked_out(&self) -> CheckedOut {
+        let commit = self.clean_head();
+        CheckedOut {
+            changed_from: commit.is_none().then(|| self.head()).flatten(),
+            commit,
+        }
+    }
+
     /// The commit checked out, in full, or `None` outside a repository or
     /// before its first commit.
     pub fn head(&self) -> Option<String> {

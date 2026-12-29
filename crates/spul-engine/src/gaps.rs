@@ -627,6 +627,7 @@ fn unexercised_in(
         let at_base = Run {
             test: Some((*test).to_owned()),
             commit: Some(base.to_owned()),
+            changed_from: None,
             id: String::new(),
             ..(*current.values().next().expect("not empty")).clone()
         };
