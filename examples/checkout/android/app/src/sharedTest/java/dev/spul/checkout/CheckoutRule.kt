@@ -116,6 +116,7 @@ class CheckoutRule : TestRule {
                 compose.waitForIdle()
                 assertEquals("requests that the tape does not have", emptyList<String>(), answers?.unanswered)
             } finally {
+                picture(description.methodName)
                 scenario?.close()
                 server.shutdown()
                 compose.unregisterIdlingResource(working)

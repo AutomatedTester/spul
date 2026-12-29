@@ -12,6 +12,9 @@ import java.util.concurrent.TimeUnit
  */
 fun client(): OkHttpClient = OkHttpClient.Builder().dispatcher(Dispatcher(AtOnce())).build()
 
+/** There is no screen here. */
+fun picture(@Suppress("UNUSED_PARAMETER") name: String) {}
+
 private class AtOnce : AbstractExecutorService() {
     override fun execute(work: Runnable) = work.run()
     override fun shutdown() {}
