@@ -58,8 +58,7 @@ final class Host: XCTestCase {
         let out = URL(fileURLWithPath: env["OUT"]!)
         var all: [String: Any] = ["waits": spul_waits(true)]
         for screen in ["uikit", "swiftui"] {
-            for (clock, way) in [(false, "direct"), (true, "direct"), (true, "only s"), (true, "only sh"), (true, "only sg"), (true, "only shcg"),
-                                 (true, "clock runs"), (true, "clock runs, only s")] {
+            for (clock, way) in [(false, "direct"), (true, "clock runs"), (true, "clock runs, again"), (true, "clock runs, a third time")] {
                 let key = "\(screen), \(clock ? "clock stopped" : "real time"), \(way)"
                 all[key] = run(screen, clock, way, out)
                 try JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys]).write(to: out.appendingPathComponent("host.json"))

@@ -56,7 +56,9 @@ static uint64_t v_wall(void) { return wall0 + moved; }
 static const char *REAL_MONO[] = {"libdispatch.dylib", "CoreFoundation", "libsystem_", "QuartzCore",
                                   "libxpc.dylib", "BackBoardServices", "FrontBoardServices", "RunningBoardServices",
                                   "BoardServices", "LaunchServices", "libapp_launch_measurement.dylib",
-                                  "libobjc.A.dylib", "libdyld.dylib", "IOKit", "Metal", "RenderBox"};
+                                  "libobjc.A.dylib", "libdyld.dylib", "IOKit", "Metal", "RenderBox",
+                                  // Theirs answer the test agent, not the app: about 990 are due at 0.5 s.
+                                  "AXCoreUtilities", "libAccessibility.dylib"};
 static const char *REAL_WALL[] = {"libdispatch.dylib", "libsystem_", "libxpc.dylib"};
 typedef struct { uintptr_t from, to; } Range;
 static Range real_mono[128], real_wall[64];
@@ -515,7 +517,7 @@ __attribute__((constructor)) static void start(void) {
     screen_starts();
     int (*cycle)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "_UIUpdateCycleEnabled");
     fprintf(stderr, "UIKit's update cycle: %d\n", cycle ? cycle() : -1);
-    const char *try = getenv("SPUL_TRY") ?: "shc";
+    const char *try = getenv("SPUL_TRY") ?: "s";
     try_h = strchr(try, 'h'); try_c = strchr(try, 'c'); try_s = strchr(try, 's'); try_g = strchr(try, 'g');
     on = true;
     pthread_t t;

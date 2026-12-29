@@ -8,8 +8,7 @@ HERE = Path(__file__).parent.resolve()
 OUT = HERE / "out"
 BUNDLE = "dev.spul.prototype.input"
 TARGET = f"{platform.machine()}-apple-ios26.0-simulator"
-WAYS = ["real time, direct", "clock stopped, direct", "clock stopped, only s", "clock stopped, only sh",
-        "clock stopped, only sg", "clock stopped, only shcg", "clock stopped, clock runs", "clock stopped, clock runs, only s"]
+WAYS = ["real time, direct", "clock stopped, clock runs", "clock stopped, clock runs, again", "clock stopped, clock runs, a third time"]
 
 
 def run(*command, env=None, timeout=600):
@@ -49,8 +48,8 @@ def build():
 
 
 def report(host):
-    """A table for each screen, and whether every touch that lands on real time
-    lands at once with the clock stopped."""
+    """A table for each screen, and whether every touch lands each time
+    when the clock stands still but for the touch, and keeps pace during it."""
     lines, passed = [], True
     for screen in ("uikit", "swiftui"):
         rows = {w: host.get(f"{screen}, {w}", {"error": "no answer"}) for w in WAYS}
@@ -68,9 +67,7 @@ def report(host):
         lines.append("| launch | " + " | ".join(launch(r) for r in rows.values()) + " |")
         lines += [f"| {n} | " + " | ".join(say(r.get(n)) for r in rows.values()) + " |" for n in names]
         lines.append("")
-        real, stopped = rows[WAYS[0]], rows[WAYS[1]]
-        fair = [n for n in names if real.get(n, {}).get("landed") == "at once"]
-        passed &= len(fair) >= 6 and all(stopped.get(n, {}).get("landed") == "at once" for n in fair)
+        passed &= len(names) >= 9 and all(rows[w].get(n, {}).get("landed") == "at once" for w in WAYS[1:] for n in names)
     return lines, passed
 
 
