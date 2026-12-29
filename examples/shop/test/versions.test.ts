@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +27,16 @@ for (const stack of withPrevious()) {
     if (!existsSync(join(root, `examples/shop-${stack}`))) return t.skip(`there is no examples/shop-${stack} yet`);
     const { status, stderr } = spawnSync("git", ["apply", "--check", join(patches, `${stack}.patch`)], { cwd: root, encoding: "utf8" });
     assert.equal(status, 0, stderr);
+  });
+}
+
+// Spul refuses an input that is not there. The file's directory can be one.
+for (const stack of withPrevious()) {
+  test(`spul.toml names no file that the previous version of ${stack} goes without`, () => {
+    const patch = readFileSync(join(patches, `${stack}.patch`), "utf8");
+    const gone = [...patch.matchAll(/^--- a\/(.+)\r?\n\+\+\+ \/dev\/null/gm)].map((m) => m[1]!);
+    const config = readFileSync(join(root, "spul.toml"), "utf8");
+    assert.deepEqual(gone.filter((file) => config.includes(`"${file}"`)), []);
   });
 }
 
