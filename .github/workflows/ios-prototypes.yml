@@ -41,11 +41,12 @@ jobs:
           echo "SPUL_DEVICE=$device" >> "$GITHUB_ENV"
           # Until it is done nothing else runs: it takes most of the machine.
           xcrun simctl bootstatus "$device" -b
-      - name: Does a touch land while the clock stands still?
-        run: python3 prototypes/ios-input/run.py ${{ matrix.ios }}
       - name: Does an app's time follow the clock?
         if: always()
         run: python3 prototypes/ios-clock/run.py ${{ matrix.ios }}
+      - name: Does a touch land while the clock stands still?
+        if: always()
+        run: python3 prototypes/ios-input/run.py ${{ matrix.ios }}
       - name: Can the accessibility tree be read inside an app?
         if: always()
         run: |

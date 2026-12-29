@@ -68,8 +68,54 @@ static bool ours(id target) {
   tally(real ? escaped : held_for, [@"display link of " stringByAppendingString:NSStringFromClass(object_getClass(target))], (__bridge void *)object_getClass(target));
   return !real;
 }
+static void catch_makers(Class c, bool of_class) {
+  unsigned count = 0;
+  Method *all = class_copyMethodList(c, &count);
+  for (unsigned i = 0; i < count; i++) {
+    SEL s = method_getName(all[i]);
+    const char *name = sel_getName(s);
+    unsigned given = method_getNumberOfArguments(all[i]) - 2;
+    char kind[8] = "";
+    method_getReturnType(all[i], kind, sizeof kind);
+    if (!strcasestr(name, "displayLink") || !strstr(name, "arget:selector:") || kind[0] != '@') continue;
+    bool known = !strcmp(name, "displayLinkWithTarget:selector:") && (c == object_getClass(CADisplayLink.class) || c == UIScreen.class);
+    known |= !strcmp(name, "displayLinkWithDisplay:target:selector:") && c == object_getClass(CADisplayLink.class);
+    bool objects = given == 2 || given == 3;
+    for (unsigned a = 2; a < given + 1 && objects; a++) {
+      char type[8] = "";
+      method_getArgumentType(all[i], a, type, sizeof type);
+      objects = type[0] == '@';
+    }
+    fprintf(stderr, "LINKS %c[%s %s] %s\n", of_class ? '+' : '-', class_getName(c), name, known ? "known" : objects ? "caught" : "NOT caught");
+    if (known || !objects) continue;
+    IMP old = method_getImplementation(all[i]);
+    if (given == 2)
+      method_setImplementation(all[i], imp_implementationWithBlock(^id(id me, id target, SEL then) {
+        id (*call)(id, SEL, id, SEL) = (id(*)(id, SEL, id, SEL))old;
+        if (!on || [target isKindOfClass:SpulLink.class] || !ours(target)) return call(me, s, target, then);
+        SpulLink *l = [SpulLink new];
+        l.target = target; l.selector = then;
+        id made = call(me, s, l, @selector(real:));
+        return made ? make_link(made, l) : nil; }));
+    else
+      method_setImplementation(all[i], imp_implementationWithBlock(^id(id me, id first, id target, SEL then) {
+        id (*call)(id, SEL, id, id, SEL) = (id(*)(id, SEL, id, id, SEL))old;
+        if (!on || [target isKindOfClass:SpulLink.class] || !ours(target)) return call(me, s, first, target, then);
+        SpulLink *l = [SpulLink new];
+        l.target = target; l.selector = then;
+        id made = call(me, s, first, l, @selector(real:));
+        return made ? make_link(made, l) : nil; }));
+  }
+  free(all);
+}
 static void screen_starts(void) {
   links = [NSMutableArray array];
+  for (Class c in @[CADisplayLink.class, object_getClass(CADisplayLink.class)]) {
+    unsigned count = 0;
+    Method *all = class_copyMethodList(c, &count);
+    for (unsigned i = 0; i < count; i++) fprintf(stderr, "DISPLAYLINK %s %s\n", class_isMetaClass(c) ? "+" : "-", sel_getName(method_getName(all[i])));
+    free(all);
+  }
   SEL make = @selector(displayLinkWithTarget:selector:);
   id (^caught)(IMP) = ^id(IMP old) {
     return ^(id c, id target, SEL s) {
@@ -94,8 +140,24 @@ static void screen_starts(void) {
       return make_link(call(c, on_display, display, l, @selector(real:)), l);
     }; });
   swap(UIScreen.class, make, caught);
+  // iOS 27 has more ways to make one than those. Whatever takes a target and a
+  // selector last makes a link of ours; what comes before them is passed on.
+  for (Class of in @[CADisplayLink.class, UIView.class, NSClassFromString(@"SwiftUI.ViewGraphDisplayLink") ?: UIView.class]) {
+    unsigned count = 0;
+    const char *image = class_getImageName(of);
+    const char **names = image ? objc_copyClassNamesForImage(image, &count) : NULL;
+    for (unsigned i = 0; i < count; i++) {
+      Class one = objc_getClass(names[i]);
+      if (one) { catch_makers(one, false); catch_makers(object_getClass(one), true); }
+    }
+    free(names);
+  }
 #define OURS(link) ((SpulLink *)objc_getAssociatedObject(link, LINK))
   swap(CADisplayLink.class, @selector(addToRunLoop:forMode:), ^id(IMP old) { return ^(id c, id loop, id mode) {
+    if (on && !OURS(c)) {  // one that no way above has caught: say so
+      tally(escaped, @"a display link not made through a known way", PC);
+      fprintf(stderr, "TRACE a link that is not held: %s\n%s\n", [c description].UTF8String, [[NSThread callStackSymbols] componentsJoinedByString:@"\n"].UTF8String);
+    }
     OURS(c).added = true; ((void(*)(id, SEL, id, id))old)(c, @selector(addToRunLoop:forMode:), loop, mode); }; });
   swap(CADisplayLink.class, @selector(invalidate), ^id(IMP old) { return ^(id c) {
     OURS(c).ended = true; ((void(*)(id, SEL))old)(c, @selector(invalidate)); }; });

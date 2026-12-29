@@ -8,7 +8,7 @@ box a node is in is not compared."""
 import re
 
 BUTTON, SELECTED, STATIC, IMAGE, DISABLED, HEADER = 1, 8, 64, 4, 256, 65536
-TYPES = {2: "application", 4: "window", 7: "alert", 9: "button", 21: "navigation bar", 40: "switch", 43: "image",
+TYPES = {2: "application", 4: "window", 7: "alert", 9: "button", 21: "navigation bar", 24: "toolbar", 40: "switch", 43: "image",
          48: "text", 49: "text field", 75: "cell", 32: "collection view", 26: "table", 46: "scroll view", 47: "scroll bar", 1: "other"}
 
 
@@ -17,6 +17,8 @@ def role(traits, cls, field):
         return "text field"
     if "Switch" in cls or traits >> 53 & 1:
         return "switch"
+    if cls.endswith("_UIFloatingBarContainerView"):  # named "Toolbar" since iOS 27
+        return "toolbar"
     for bit, name in ((BUTTON, "button"), (IMAGE, "image"), (STATIC, "text"), (HEADER, "text")):
         # Apple calls the box around a table's heading "other", though it is a header.
         if traits & bit and not (bit == HEADER and "HeaderFooterView" in cls):
