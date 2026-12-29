@@ -150,6 +150,8 @@ def connect(url, timeout):
     host = parts.hostname or "localhost"
     port = parts.port or (443 if secure else 80)
     sock = socket.create_connection((host, port), timeout=timeout)
+    # Or a message waits up to 40 ms for the daemon to acknowledge the last.
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     if secure:
         sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
     key = base64.b64encode(os.urandom(16)).decode("ascii")

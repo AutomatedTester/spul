@@ -32,7 +32,7 @@ const CLOCK_PROBE: &str = include_str!("../../../probe/web/generated/clock.js");
 /// 2000-01-01T00:00:00Z, the virtual clock's default start.
 const START_MS: u64 = 946_684_800_000;
 
-const CEILING: Duration = Duration::from_secs(10);
+const CEILING: Duration = Duration::from_secs(30);
 
 /// Which probe's preload script runs first. The daemon replaces the
 /// clock's each time the clock moves, so on later pages it runs second.

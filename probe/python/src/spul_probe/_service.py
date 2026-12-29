@@ -14,7 +14,7 @@ import threading
 import time
 import warnings
 
-from . import _clock, _db, _django_tasks, _http, _jobs, _outside, _procrastinate, _servers, _ws
+from . import _celery, _clock, _db, _django_tasks, _http, _jobs, _outside, _procrastinate, _servers, _ws
 
 PROBE_NAME = "spul-probe-python"
 PROBE_VERSION = "0.1.0"
@@ -292,6 +292,7 @@ def _install(probe):
     _db.instrument_psycopg(delegate)
     _django_tasks.instrument(delegate)
     _procrastinate.instrument(delegate)
+    _celery.instrument(delegate)
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(before=_count_fork, after_in_child=_after_fork)
 
