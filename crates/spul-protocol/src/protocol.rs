@@ -1483,7 +1483,8 @@ pub struct SnapshotRecord {
 }
 
 /// Compares a run's timeline with a baseline's. `baseline` defaults to the
-/// last passing run of the same test at the nearest ancestor commit.
+/// last passing run of the same test at the nearest ancestor commit, or for
+/// a run on changed files an earlier pass on such files (`spec/diverge.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DivergeParams {
