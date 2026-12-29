@@ -7,11 +7,12 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { keeps, linux, windows } from "../src/parts.ts";
 import { CHECKS, plan, reach, ruled, type Reach } from "../src/plan.ts";
+import { most, needed, type Need } from "../src/windows.ts";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const SHOPS = ["rails", "react", "vue"];
-const names = (reached: Reach[]) => {
-  const picked = plan(reached, SHOPS);
+const names = (reached: Reach[], need: Need = "all") => {
+  const picked = plan(reached, SHOPS, need);
   return { linux: picked.linux.map((p) => `${p.part}, ${p.browser}`), windows: picked.windows.map((p) => p.part), shops: picked.shops };
 };
 
@@ -39,8 +40,8 @@ test("a change to Spul itself, or to how CI runs, runs everything", () => {
     ".github/workflows/ci.yml", ".github/workflows/shops.yml", ".github/actions/setup/action.yml", ".github/plan/src/plan.ts",
   ];
   for (const file of files) assert.equal(ruled(file), "everything", file);
-  const all = plan([["npm:@spul/client"], "everything"], SHOPS);
-  assert.deepEqual(all, { everything: true, linux, windows, shops: SHOPS });
+  const all = plan([["npm:@spul/client"], "everything"], SHOPS, "all");
+  assert.deepEqual(all, { everything: true, linux, windows, shops: SHOPS, windowsShops: true });
 });
 
 test("a crate's own test file runs that crate's tests and the checks", () => {
@@ -61,6 +62,61 @@ test("a change to one shop runs that shop", () => {
   const { shops, linux } = names([reach("examples/shop-rails/app/models/order.rb", ["npm:@spul/shop-rails", "rb:shop-rails"], SHOPS)]);
   assert.deepEqual(shops, ["rails"]);
   assert.deepEqual(linux, ["spul ci, chrome", "spul ci, firefox"]);
+});
+
+test("shared code of Spul runs a small check on Windows, and code for Unix none", () => {
+  const all = linux.map((p) => `${p.part}, ${p.browser}`);
+  const small = plan(["everything"], SHOPS, "small");
+  assert.deepEqual(small.windows.map((p) => p.part), ["Rust build, gaps and bench", "Rust rest"]);
+  assert.equal(small.windowsShops, false);
+  // It left some out, which the table of frameworks has to know.
+  assert.equal(small.everything, false);
+  assert.deepEqual(names(["everything"], "none"), { linux: all, windows: [], shops: SHOPS });
+});
+
+test("the small check is of what the change can affect", () => {
+  assert.deepEqual(names([["cargo:spul", CHECKS]], "small").windows, ["Rust rest"]);
+  assert.deepEqual(names([["py:spul-probe", CHECKS]], "small").windows, ["spul ci"]);
+  assert.deepEqual(names([[]], "small").windows, []);
+});
+
+test("a file's name or its code says what it needs on Windows", () => {
+  const all: [string, string[]][] = [
+    ["crates/spul-browser/src/browser/system_windows.rs", [""]],
+    ["crates/a/src/a.rs", ["", "#[cfg(windows)]\nfn a() {}"]],
+    // Code for one platform that the change takes away counts too.
+    ["crates/a/src/a.rs", ["if cfg!(not(windows)) {}", ""]],
+    ["crates/a/src/a.rs", ["#[cfg(any(\n    target_os = \"linux\",\n    test\n))]"]],
+    ["crates/a/src/a.rs", ["use std::os::unix::fs::symlink;"]],
+    ["crates/a/Cargo.toml", ["[target.'cfg(windows)'.dependencies]"]],
+    ["e2e/src/daemon.ts", ['process.platform === "win32"']],
+    ["probe/python/src/a.py", ['if os.name == "nt":']],
+    ["probe/ruby/lib/a.rb", ["Gem.win_platform?"]],
+    // Which versions are installed can differ by platform.
+    ["examples/shop-rails/Gemfile.lock", [""]],
+    ["package-lock.json", [""]],
+    [".github/workflows/windows.yml", [""]],
+    [".gitattributes", [""]],
+  ];
+  for (const [file, texts] of all) assert.equal(needed(file, ["x"], texts), "all", `${file}: ${texts}`);
+  const small: [string, string[]][] = [
+    ["crates/a/src/a.rs", ["// On Windows this differs.\nfn a() {}"]],
+    // How shared code picks the file for a platform.
+    ["crates/a/src/a.rs", ['#[cfg_attr(windows, path = "a_windows.rs")]\n#[cfg_attr(not(windows), path = "a_unix.rs")]\nmod a;']],
+    ["liveview/src/view.ts", ["const windows = 1;"]],
+  ];
+  for (const [file, texts] of small) assert.equal(needed(file, ["x"], texts), "small", `${file}: ${texts}`);
+  for (const file of ["crates/a/src/a_unix.rs", "crates/a/src/a_linux.rs", "crates/a/src/a_macos.rs"]) {
+    assert.equal(needed(file, "everything", ["#[cfg(target_os = \"linux\")]"]), "none", file);
+  }
+});
+
+test("a file with nothing to run needs nothing on Windows, and one nothing is known of needs all", () => {
+  assert.equal(needed("README.md", [], ["os.name"]), "none");
+  assert.equal(needed("new/thing.xyz", "everything", [""]), "all");
+  assert.equal(most([]), "none");
+  assert.equal(most(["none", "small", "none"]), "small");
+  assert.equal(most(["small", "all"]), "all");
 });
 
 test("a file that nothing is known of runs everything", () => {
@@ -141,6 +197,9 @@ console.log(JSON.stringify({ run: [{ target: "npm:@spul/" + files[0].split("/")[
   assert.equal(one.shops, '["vue"]');
   const two = outputs({ "examples/shop-vue/a.ts": "2", "examples/shop-rails/new.rb": "1" }, spul);
   assert.equal(two.shops, '["rails","vue"]');
+  assert.equal(one["windows-shops"], "false");
+  const taken = outputs({ "examples/shop-vue/a.ts": 'if (process.platform === "win32") {}' }, spul);
+  assert.equal(taken["windows-shops"], "true");
 });
 
 test("everything runs when the graph cannot be asked", { skip }, () => {
@@ -149,5 +208,6 @@ test("everything runs when the graph cannot be asked", { skip }, () => {
     assert.equal(out.everything, "true");
     assert.equal(out.shops, '["rails","vue"]');
     assert.equal(JSON.parse(out.linux!).length, linux.length);
+    assert.equal(JSON.parse(out.windows!).length, windows.length);
   }
 });

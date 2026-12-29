@@ -79,10 +79,13 @@ test("each place that was tested is claimed, and no other", () => {
 test("a run that left some frameworks out says nothing of those", () => {
   const doc = update(EMPTY, [next("linux chrome"), django("linux chrome"), django("windows chrome")], "change");
   assert.equal(update(doc, [next("linux chrome")], "change", undefined, true), doc);
-  // Of one it tested it says it all: where it was not tested is no longer claimed.
+  // Nor of the places it left out.
+  assert.equal(update(doc, [django("linux chrome")], "change", undefined, true), doc);
+  // A new version has to be tested in every place that the table claims.
+  assert.throws(() => update(doc, [django("linux chrome", "6.2.0")], "change", undefined, true), /two versions/);
   assert.equal(
-    update(doc, [django("linux chrome", "6.2.0")], "change", undefined, true),
-    update(EMPTY, [next("linux chrome"), django("linux chrome", "6.2.0")], "change"),
+    update(doc, [django("linux chrome", "6.2.0"), django("windows chrome", "6.2.0")], "change", undefined, true),
+    update(EMPTY, [next("linux chrome"), django("linux chrome", "6.2.0"), django("windows chrome", "6.2.0")], "change"),
   );
 });
 
