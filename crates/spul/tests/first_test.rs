@@ -67,7 +67,7 @@ fn a_new_project_gets_its_settings_a_script_and_a_test() {
         read(&root, "package.json"),
         VITE.replace(
             "exit(1)\\\"\"\n",
-            "exit(1)\\\"\",\n    \"test\": \"node --test \\\"e2e/**/*.test.ts\\\"\"\n"
+            "exit(1)\\\"\",\n    \"test\": \"node --test --test-concurrency=1 \\\"e2e/**/*.test.{ts,mts,js,mjs}\\\"\"\n"
         )
     );
     let test = read(&root, "e2e/first.test.ts");
@@ -171,7 +171,7 @@ fn the_script_npm_init_writes_is_no_test() {
     let (_dir, root) = repo(&[("package.json", &npm), PAGE, CONFIG]);
     let (code, said) = init(&root, &[]);
     assert_eq!(code, 0, "{said}");
-    let script = r#""test": "node --test \"e2e/**/*.test.ts\"","#;
+    let script = r#""test": "node --test --test-concurrency=1 \"e2e/**/*.test.{ts,mts,js,mjs}\"","#;
     let now = read(&root, "package.json");
     assert!(now.contains(script) && !now.contains("no test"), "{now}");
 }
