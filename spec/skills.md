@@ -255,21 +255,23 @@ anything. A later run does none of this.
 - **`.gitignore`** at the root gets the line `target/spul/`, where Spul keeps
   what it records, unless a line of it covers that already. A missing file is
   created only where the root is that of a git repository.
-- **A `test` script** is added to the `package.json` of the first app found that
-  runs on Node.js or is built with it: Node.js's own test runner, over the
-  tests in the app's `e2e/`. The rest of the file stays as it was, byte for byte.
-  Where the package has a `test` or `test:unit` script, which is what
-  `test.run` runs, nothing is added, and the output says what to add to it.
-- **One test**, `e2e/first.test.ts` in that app's directory, or `.mts`, `.js` or
+- **One test**, `e2e/first.test.ts` in the app's directory, or `.mts`, `.js` or
   `.mjs` as the project's own files need. It opens the app and checks one thing
-  that its front page shows. To find that, `spul init` builds the app and opens it in a
-  browser, as a test does, and may download one. Of what has a name that nothing
-  else of its role has, it takes the first main heading, then any heading,
-  button or link. If the app cannot be built or opened, or shows none of these,
-  the test only opens it, and the output says why.
-- **No test** is written where the script was not, where `e2e/` has files, or
-  where the package does not depend on `spul`, which the test imports. The
-  output says what to install or run.
+  that its front page shows. To find that, `spul init` builds the app and opens
+  it in a browser, as a test does, and may download one. It takes the first
+  heading whose name no other heading has, or else such a button or link. If
+  the app cannot be built or opened, or shows none of these, the test only opens
+  it, and the output says why.
+- **A `test` script** in the app's `package.json`, which runs the tests in
+  `e2e/` with Node.js's own test runner. The rest of the file stays as it was,
+  byte for byte.
+- **For one app:** the first found that runs on Node.js or is built with it. One
+  that is all pages goes before a server that may have none, which is one in
+  Express or NestJS.
+- **Neither is written** where the package has a `test` or `test:unit` script,
+  which is what `test.run` runs, where `e2e/` has files, or where the package
+  does not depend on `spul`, which the test imports. The output says why, and
+  what to do.
 - **`--no-test`** leaves out the script and the test, so that nothing is built,
   opened or downloaded.
 - **`--check`** names the files that would be written, and builds and opens
