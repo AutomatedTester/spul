@@ -40,6 +40,7 @@ static bool on;
 // clock's. c, frames are drawn.
 static bool try_s, try_h, try_c;
 static _Atomic bool moving;
+static FILE *slow;  // where to say which timers took long
 static mach_timebase_info_data_t base;
 static uint64_t abs0, cont0, wall0;     // where the clock started: ticks, ticks, ns
 static _Atomic uint64_t moved;          // how far it has moved since, in ns
@@ -204,7 +205,9 @@ static CFAbsoluteTime my_cf_now(void) { return draws(PC) ? CFAbsoluteTimeGetCurr
 // When a touch happened. The system stamps it in real time, which is far ahead of
 // a clock that stands still.
 extern uint64_t IOHIDEventGetTimeStamp(CFTypeRef event) __attribute__((weak_import));
-static uint64_t my_hid_time(CFTypeRef event) { return on && try_h ? v_abs() : IOHIDEventGetTimeStamp(event); }
+static void passed(NSString *what);
+static _Atomic bool pacing;
+static uint64_t my_hid_time(CFTypeRef event) { if (on && pacing) passed([NSString stringWithFormat:@"the time of an event < %@", image(PC)]); return on && try_h ? v_abs() : IOHIDEventGetTimeStamp(event); }
 INTERPOSE(my_hid_time, IOHIDEventGetTimeStamp)
 INTERPOSE(my_abs, mach_absolute_time)
 INTERPOSE(my_cont, mach_continuous_time)
@@ -423,7 +426,6 @@ static void screen_moved(void) {}
 #endif
 
 // Lets what a timer began on the main thread and on others come to rest.
-static FILE *slow;  // where to say which timers took long
 static int rest(void) {
   bool fired = false;
   int i = 0;
@@ -492,7 +494,7 @@ static int advance_to(uint64_t to) {
 
 // While a touch is under way the clock keeps pace with the real one. It is also
 // never behind the touch: a finger that was down for 60 ms was so for the app.
-static _Atomic bool pacing, still = true;
+static _Atomic bool still = true;
 static _Atomic int touches;  // how many there have been
 static void *keep_pace(void *unused) {
   for (;;) @autoreleasepool {
@@ -520,25 +522,65 @@ static void look_at_fetcher(void) {
   for (int i = 0; i < 3; i++)
     fetch_times[i] = [f respondsToSelector:s[i]] ? ((double (*)(id, SEL))objc_msgSend)(f, s[i]) : -1;
 }
+static NSMutableDictionary *ways;  // which ways UIKit takes an event in: method -> times, and the first stack
+static void passed(NSString *what) {
+  what = [what stringByAppendingString:NSThread.isMainThread ? @" (main)" : @" (other)"];
+  os_unfair_lock_lock(&lock);
+  bool first = !ways[what];
+  ways[what] = @([ways[what] intValue] + 1);
+  os_unfair_lock_unlock(&lock);
+  if (!first || !slow) return;
+  fprintf(slow, "WAY %s\n%s\n", what.UTF8String, [[NSThread callStackSymbols] componentsJoinedByString:@"\n"].UTF8String);
+}
+static _Atomic uint64_t down, down_at;
+static _Atomic int touch_seen;
+static void begin_touch(uint64_t stamp) {
+  if (touch_seen == touches) return;
+  down = stamp; down_at = moved; touch_seen = touches;
+}
+static void hold_touch(uint64_t stamp) {
+  if (!pacing) return;
+  begin_touch(stamp);
+  if (NSThread.isMainThread) return;
+  waiting++;
+  while (pacing && stamp > down && settled < down_at + (stamp - down)) usleep(500);
+  waiting--;
+}
 static void follow_touches(void) {
-  Class c = NSClassFromString(@"UIEventFetcher");
-  SEL receive = NSSelectorFromString(@"_receiveHIDEvent:");
-  swap(c, receive, ^id(IMP old) {
-    return ^(id me, CFTypeRef event) {
-      static uint64_t down, at;
-      static int touch;
-      fetcher = me;
-      fetched++;
-      uint64_t stamp = nanos(IOHIDEventGetTimeStamp(event));
-      if (pacing) {
-        if (touch != touches) { touch = touches; down = stamp; at = moved; }
-        waiting++;
-        while (pacing && stamp > down && settled < at + (stamp - down)) usleep(500);
-        waiting--;
-      }
-      ((void (*)(id, SEL, CFTypeRef))old)(me, receive, event); }; });
+  ways = [NSMutableDictionary dictionary];
+  Class fetch = NSClassFromString(@"UIEventFetcher"), env = NSClassFromString(@"UIEventEnvironment");
+  if (slow) for (Class c in @[fetch, env]) {
+    unsigned n = 0;
+    Method *m = class_copyMethodList(c, &n);
+    for (unsigned k = 0; k < n; k++) fprintf(slow, "METHOD %s %s %s\n", class_getName(c), sel_getName(method_getName(m[k])), method_getTypeEncoding(m[k]));
+    free(m);
+  }
+  for (NSString *name in @[@"_receiveHIDEvent:", @"_receiveHIDEventInternal:", @"filterEvent:", @"_enqueueHIDEvent:"]) {
+    Class c = [name hasPrefix:@"_enqueue"] ? env : fetch;
+    SEL sel = NSSelectorFromString(name);
+    if (!class_getInstanceMethod(c, sel)) continue;
+    swap(c, sel, ^id(IMP old) {
+      return ^(id me, CFTypeRef event) {
+        if (c == fetch) fetcher = me;
+        fetched++;
+        passed(name);
+        hold_touch(nanos(IOHIDEventGetTimeStamp(event)));
+        ((void (*)(id, SEL, CFTypeRef))old)(me, sel, event); }; });
+  }
+  SEL drain = NSSelectorFromString(@"drainEventsIntoEnvironment:");
+  if (class_getInstanceMethod(fetch, drain)) swap(fetch, drain, ^id(IMP old) {
+    return ^(id me, id into) { fetcher = me; passed(@"drain"); ((void (*)(id, SEL, id))old)(me, drain, into); }; });
   swap(NSClassFromString(@"UIApplication"), @selector(sendEvent:), ^id(IMP old) {
-    return ^(id app, id event) { sent++; ((void (*)(id, SEL, id))old)(app, @selector(sendEvent:), event); }; });
+    return ^(id app, id event) {
+      sent++;
+      passed(@"sendEvent:");
+      if (pacing && [[event valueForKey:@"type"] intValue] == 0) {  // touches
+        uint64_t stamp = (uint64_t)([[event valueForKey:@"timestamp"] doubleValue] * 1e9);
+        begin_touch(stamp);
+        // Not held, so at least the clock is not behind.
+        if (stamp > down) raise_to(down_at + (stamp - down));
+      }
+      ((void (*)(id, SEL, id))old)(app, @selector(sendEvent:), event); }; });
 }
 
 static void *listen_to_mac(void *unused) {
@@ -565,7 +607,7 @@ static void *listen_to_mac(void *unused) {
         return ![t.of isKindOfClass:NSTimer.class] || [t.of isValid]; }]];
       for (SpulTimer *t in timers) [dues addObject:@(t.due / 1e9)];
       NSDictionary *state = @{@"moved_s": @(moved / 1e9), @"fired": @(fired), @"pending": dues,
-                              @"fetched": @(fetched), @"sent": @(sent), @"now_real": @(CACurrentMediaTime()), @"now": @(nanos(v_abs()) / 1e9),
+                              @"fetched": @(fetched), @"ways": [ways copy] ?: @{}, @"sent": @(sent), @"now_real": @(CACurrentMediaTime()), @"now": @(nanos(v_abs()) / 1e9),
                               @"touch_begin": @(fetch_times[0]), @"touch_commit": @(fetch_times[1]), @"touch_deadline": @(fetch_times[2]),
                               @"escaped": [escaped copy], @"held": [held_for copy], @"frames": @(frames)};
       os_unfair_lock_unlock(&lock);
