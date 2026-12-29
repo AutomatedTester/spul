@@ -391,7 +391,9 @@ impl Npm {
         // Only the node being tested names a hash; one Spul inherited
         // from a script that ran it would be another node's.
         cmd.env_remove("SPUL_DEP_HASH");
+        cmd.env_remove(PACKAGE);
         if let Some((reports, dep_hash)) = test {
+            cmd.env(PACKAGE, &p.name);
             if let Some(hash) = dep_hash {
                 cmd.env("SPUL_DEP_HASH", hash);
             }
@@ -743,6 +745,10 @@ export default async function* spulJunit(source) {
   await new Promise((done, fail) => out.end((e) => (e ? fail(e) : done())));
 }
 "#;
+
+/// What a test script is told that its tests' results are named after, so
+/// that the client's `test` can name its runs as `<it>::<test>` too.
+pub(crate) const PACKAGE: &str = "SPUL_PACKAGE";
 
 impl Reports {
     pub(crate) fn new() -> ToolResult<Self> {
