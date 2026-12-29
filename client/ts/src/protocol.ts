@@ -196,7 +196,9 @@ export type ProbeMessage =
 export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
-  /** Selects the option of this node id in its <select>. False if it is none, or is disabled or hidden. */
+  /** Gives the <select> of this node id the focus. False if there is none, or it is disabled. */
+  | { type: "focus"; node: string }
+  /** Selects the option of this node id in its <select>. False if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
   | { type: "register"; work: string; periodic: boolean }
   /** Marks what the page may not have been told of: an input, such as a hover
@@ -245,6 +247,7 @@ export interface ProbeClockConfig {
 export interface ProbeReplies {
   snapshot: ProbeSnapshot;
   hitTest: ProbeHitTest;
+  focus: boolean;
   choose: boolean;
   register: null;
   mark: null;

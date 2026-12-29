@@ -61,6 +61,7 @@ globalThis.__spulProbe = {
   | --- | --- |
   | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
+  | `focus` | `true` or `false` |
   | `choose` | `true` or `false` |
   | `register` | `null` |
   | `mark` | `null` |
@@ -78,13 +79,17 @@ globalThis.__spulProbe = {
   the daemon sends `register` only for periodic work. Non-periodic work is
   declared by the app in the page, where it gets a function that ends it.
 
-- `choose` selects the option `node` of a `<select>`, as a person does in the
-  list that the browser draws for it. That list is no part of the page, and
-  WebDriver has no input that reaches it, so the probe does what WebDriver's
-  own Element Click does with an option. It marks an input, focuses the
-  `<select>`, selects the option, and fires `input` and `change` if that
-  changed anything. It replies `false`, and has done nothing, if the node is
-  no option of a `<select>`, or is disabled or hidden.
+- `focus` and `choose` choose an option of a `<select>`. The browser draws its
+  list outside the page, and WebDriver has no input that reaches it, so the
+  probe selects the option by script, as WebDriver's own Element Click does.
+  `focus` gives the `<select>` `node` the focus. The page may fill the list
+  again as it hears of that, so the daemon waits until the page has settled
+  and looks the option up in the tree it has then. `choose` selects the
+  option `node`, and fires `input` and `change` on its `<select>` if that
+  changed anything. Each marks an input before the page hears of it, and
+  replies `true`. It replies `false`, and has done nothing, if the page has
+  no such node any more or a person could not do that to it: it is disabled
+  or hidden, or no `<select>`, or no option of one.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
