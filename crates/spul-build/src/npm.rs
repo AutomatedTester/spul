@@ -1249,6 +1249,18 @@ mod tests {
         );
     }
 
+    /// Node.js writes what a test logs into comments, as it is.
+    #[test]
+    fn what_a_test_logs_does_not_say_how_a_report_escapes() {
+        let logged = r#"<a name="&amp;quot;b"/><!-- &quot; --><!-- <i> -->"#;
+        assert_eq!(
+            quotes_once(logged.into()),
+            r#"<a name="&quot;b"/><!-- &quot; --><!-- <i> -->"#
+        );
+        let once = r#"<!-- x --><a name="&quot;b &amp;quot;"/>"#;
+        assert_eq!(quotes_once(once.into()), once);
+    }
+
     #[test]
     fn a_hook_that_fails_a_test_is_named_with_its_own_reason() {
         let t = workspace();
