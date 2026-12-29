@@ -265,7 +265,8 @@ anything. A later run does none of this.
   or opened, answers with an error status, or shows none of these, the test only
   opens it, and the output says why.
 - **A `test` script** in the app's `package.json`, which runs the tests in
-  `e2e/` with Node.js's own test runner. It takes the place of the one that
+  `e2e/` with Node.js's own test runner, one file after another, as each starts
+  the app's services on the same ports. It takes the place of the one that
   `npm init` writes, which only fails. The rest of the file stays as it was,
   byte for byte.
 - **For one app:** the first found that can have both, of those that run on
