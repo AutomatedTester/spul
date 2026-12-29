@@ -2,21 +2,22 @@
 
 import json
 import os
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-import subprocess
-import sys
 
 from celery import chain, chord, group
 from celery.signals import after_task_publish
 from shop import app, crash, film, flaky, handed, nested, pack, pick, receipt
 
 
+noted = threading.Event()
+
+
 @after_task_publish.connect
 def audited(sender=None, headers=None, **_):
-    """Some are noted elsewhere once the broker has them, which takes a while."""
+    """Some are noted elsewhere once the broker has them, which takes until ``/noted``."""
     if "audited" in headers["argsrepr"]:
-        subprocess.run([sys.executable, "-SE", "-c", "import time; time.sleep(0.3)"], check=True)
+        noted.wait()
 
 
 def ids(result):
@@ -57,6 +58,7 @@ ROUTES = {
     "/reminders": lambda b: ids(receipt.apply_async((b["email"],), countdown=b["hours"] * 3600)),
     "/orders/until": lambda b: ids(receipt.apply_async((b["email"],), countdown=b["hours"] * 3600, expires=60)),
     "/revoke": lambda b: app.control.revoke(b["job"], terminate=b.get("terminate", False)),
+    "/noted": lambda b: noted.set(),
     "/flaky": lambda b: ids(flaky.delay()),
     "/packages": lambda b: ids(chord(group(pick.s(part) for part in b["parts"]), pack.s()).delay()),
     "/chain": lambda b: ids(chain(pick.s("one"), pick.si("two")).delay()),

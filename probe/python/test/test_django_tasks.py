@@ -69,11 +69,15 @@ class Unspeakable(Exception):
     def __str__(self):
         raise RuntimeError("it cannot say")
 
+def held():
+    while os.path.exists(os.path.join(here, "held")):
+        threading.Event().wait(0.01)
+
 def late_save(save):
     def save_(self, *args, **kwargs):
         save(self, *args, **kwargs)
         if transaction.get_autocommit() and not connection.in_atomic_block:
-            threading.Event().wait(0.5)
+            held()
     return save_
 
 def order(request, name):
@@ -85,7 +89,7 @@ def order(request, name):
         return HttpResponse("ordered")
     if name == "at-once-in-block":
         with transaction.atomic():
-            transaction.on_commit(lambda: threading.Event().wait(0.5))
+            transaction.on_commit(held)
             send_receipt.enqueue(name)
         return HttpResponse("ordered")
     if name == "by-hand":
@@ -201,10 +205,14 @@ def test_a_task_is_work_before_a_worker_can_have_it(tmp_path, name):
     async def main():
         async with Shop(tmp_path) as shop:
             web, worker = shop.daemon.processes
+            (tmp_path / "held").touch()
             ordering = asyncio.create_task(shop.order(name))
-            await until(lambda: [j for j in shop.jobs() if j[1] == "started"], "the worker to start it")
-            work = web.work()
-            assert [j for j in shop.jobs() if j[0] == "web"] == [], "it is not said to be queued yet"
+            try:
+                await until(lambda: [j for j in shop.jobs() if j[1] == "started"], "the worker to start it")
+                work = web.work()
+                assert [j for j in shop.jobs() if j[0] == "web"] == [], "it is not said to be queued yet"
+            finally:
+                (tmp_path / "held").unlink()
             id = next(m["body"]["id"] for m in worker.messages if m["type"] == "record")
             assert "default " + id in work
             await ordering

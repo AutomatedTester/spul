@@ -165,6 +165,7 @@ test("a task is work before a worker can have it, however late it is said to be 
   const waits = web.lastWork()!.items.find((i) => i.kind === "job");
   assert.deepEqual([waits?.id, waits?.queued, waits?.trace_id], [`mail ${started.body.id}`, true, TRACE_ID]);
   assert.deepEqual(said(web), []);
+  await post("/noted");
   await answer;
   assert.deepEqual(said(web), ["queued mail.receipt"]);
   assert.equal(web.lastWork()!.items.filter((i) => i.kind === "job").length, 1, "it waits once");

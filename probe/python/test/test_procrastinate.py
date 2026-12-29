@@ -384,6 +384,10 @@ def order_from_a_database_that_is_down():
         return
     raise AssertionError("it did not fail")
 
+def held():
+    while os.path.exists("hooked"):
+        threading.Event().wait(0.01)
+
 def order_now(how):
     if how == "manual":
         transaction.set_autocommit(False)
@@ -396,7 +400,7 @@ def order_now(how):
         # The first hook queues a job itself, before the other job is told of.
         with transaction.atomic():
             transaction.on_commit(lambda: send_receipt.defer(order="from the hook"))
-            transaction.on_commit(lambda: threading.Event().wait(0.5))
+            transaction.on_commit(held)
             send_now.defer(order=how)
         return
     if how == "sync":
@@ -512,8 +516,8 @@ def test_a_periodic_job_runs_when_the_clock_passes_its_time(tmp_path, port):  # 
     asyncio.run(main())
 
 
-#: The answer to the web process's commits is late, so that a worker has a job well before the
-#: call that queued it is back.
+#: The answer to the web process's commits is held back while there is a file "late", so
+#: that a worker has a job before the call that queued it is back.
 LATE = """
 import sys, threading
 from psycopg import generators
@@ -521,26 +525,28 @@ execute = generators.execute
 
 def late_commit(pgconn):
     results = yield from execute(pgconn)
-    if results[-1].command_status == b"COMMIT" and "worker" not in sys.argv and os.path.exists("late"):
-        threading.Event().wait(0.5)
+    if results[-1].command_status == b"COMMIT" and "worker" not in sys.argv:
+        while os.path.exists("late"):
+            threading.Event().wait(0.01)
     return results
 
 generators.execute = late_commit
 """
 
 
-async def waits_first(shop, order, count=1, late=True):
+async def waits_first(shop, order, count=1, held="late"):
     """Checks that the web process says a job waits before a worker has it."""
     web, worker = shop.daemon.processes
     before = len(shop.jobs())
-    if late:
-        (shop.dir / "late").touch()
+    (shop.dir / held).touch()
     ordering = asyncio.create_task(shop.order(order))
     waiting = []
     seen = len(worker.messages)
-    await until(lambda: [waiting.extend(web.work()) for m in worker.messages[seen:] if m["type"] == "record" and m["body"].get("phase") == "started"][:1], "the worker to start it")
-    told = [step for step in shop.jobs()[before:] if step[0] == "web"]
-    (shop.dir / "late").unlink(missing_ok=True)
+    try:
+        await until(lambda: [waiting.extend(web.work()) for m in worker.messages[seen:] if m["type"] == "record" and m["body"].get("phase") == "started"][:1], "the worker to start it")
+        told = [step for step in shop.jobs()[before:] if step[0] == "web"]
+    finally:
+        (shop.dir / held).unlink()
     await ordering
     started = [m["body"]["id"] for m in worker.messages[seen:] if m["type"] == "record" and m["body"].get("phase") == "started"]
     assert told == [], "it is not said to be queued yet: " + order
@@ -572,7 +578,7 @@ def test_a_job_is_work_before_a_worker_can_have_it_from_django(tmp_path, port): 
             await waits_first(shop, "now-block")
             await waits_first(shop, "now-async")
             await waits_first(shop, "now-sync")
-            await waits_first(shop, "now-hook", late=False)
+            await waits_first(shop, "now-hook", held="hooked")
             await until(lambda: [step[1] for step in shop.jobs()].count("queued") == 5, "the hook's job")
             await shop.order("down")
             # When this one is told of, if ever, is up to the application.
