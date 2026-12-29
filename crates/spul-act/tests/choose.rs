@@ -1,0 +1,255 @@
+//! Choosing an option by its name, in a real browser (Chrome, or Firefox with
+//! `SPUL_BROWSER=firefox`), through the whole action pipeline: in the list
+//! that the browser draws for a `<select>`, and in one that the page draws.
+//!
+//! These need that browser (see `LaunchOptions::try_from_env`). Without it
+//! a test says so and passes, unless `SPUL_REQUIRE_BROWSER` is set, as it
+//! is in CI.
+
+use std::{sync::Arc, time::Duration};
+
+use serde_json::Value;
+use spul_act::{settle, ActResult, Actor, SettleFrom};
+use spul_browser::{
+    browser::{Browser, LaunchOptions},
+    BrowserSession,
+};
+use spul_protocol::{
+    protocol::{ActPerformParams, ActPerformResult, Error, ErrorKind, Intent, Locator, Node},
+    timeline::{Origin, RunOutcome, Stream},
+    tool::ToolResult,
+};
+use spul_semantic::{web::WebTree, TreeSource};
+use spul_timeline::{Hash, TimelineWriter};
+use tokio::time::timeout;
+
+const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
+
+/// The ceiling an action settles within.
+const CEILING: Duration = Duration::from_secs(30);
+
+/// A timeline that keeps nothing: these tests read the page, not the run.
+struct Discard;
+
+impl TimelineWriter for Discard {
+    fn run(&self) -> &str {
+        "choose"
+    }
+    fn append_from(
+        &self,
+        _: Stream,
+        _: Option<&str>,
+        _: Option<&Origin>,
+        _: Value,
+    ) -> ToolResult<u64> {
+        Ok(0)
+    }
+    fn put_blob(&self, _: &[u8]) -> ToolResult<Hash> {
+        Ok(Hash(format!("sha256:{:064x}", 0)))
+    }
+    fn declare_nondeterminism(&self, _: &str) -> ToolResult<()> {
+        Ok(())
+    }
+    fn finish(&self, _: RunOutcome) -> ToolResult<()> {
+        Ok(())
+    }
+}
+
+async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+    timeout(Duration::from_secs(60), f)
+        .await
+        .expect("timed out")
+}
+
+fn data_url(html: &str) -> String {
+    let mut out = String::from("data:text/html;charset=utf-8,");
+    for b in html.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A shop's settings. The status says each event that a list was told of.
+const PAGE: &str = "<!doctype html><title>Settings</title>
+  <p role=status id=said></p>
+  <label>Theme <select>
+    <option>Auto<option>Light<option>Dark<option disabled>Sepia<option hidden>Neon
+    <optgroup label=Old disabled><option>Paper</optgroup>
+  </select></label>
+  <label>Paper <select><option>Small<option>Small<option>Large</select></label>
+  <label>Locked <select disabled><option>One<option>Two</select></label>
+  <label>Toppings <select multiple size=4><option>Ham<option>Olives<option>Figs</select></label>
+  <div role=listbox aria-label=Card tabindex=0>
+    <div role=option onclick='this.ariaSelected = true'>Visa</div>
+    <div role=option aria-disabled=true>Amex</div>
+  </div>
+  <input role=combobox aria-label=City aria-expanded=false>
+  <script>
+    const told = (e) => {
+      if (!e.target.matches('select')) return;
+      said.textContent += `${e.type} ${e.target.selectedOptions[0]?.text}. `;
+    };
+    for (const type of ['input', 'change']) document.addEventListener(type, told);
+  </script>";
+
+struct Settings {
+    browser: Arc<Browser>,
+    tree: WebTree,
+}
+
+impl Settings {
+    /// The page in the browser that the environment names, if it names one.
+    async fn open() -> Option<Settings> {
+        let options = match LaunchOptions::try_from_env() {
+            Ok(options) => options,
+            Err(missing) => {
+                assert!(
+                    std::env::var_os("SPUL_REQUIRE_BROWSER").is_none(),
+                    "SPUL_REQUIRE_BROWSER is set but {missing}"
+                );
+                eprintln!("skipped: {missing}");
+                return None;
+            }
+        };
+        let browser = Arc::new(within(Browser::launch(&options)).await.unwrap());
+        let tree = within(WebTree::install(browser.clone())).await.unwrap();
+        within(browser.add_preload_script(&format!(
+            "(send) => {{\n{IDLE_PROBE}\n\
+             const spul = (globalThis.__spulProbe ??= {{\n\
+               handlers: {{}},\n\
+               call(command) {{ return this.handlers[command.type](command); }},\n\
+             }});\n\
+             __spulIdle.startIdle(window, send, () => spul.version ?? 1);\n}}"
+        )))
+        .await
+        .unwrap();
+        within(browser.navigate(&data_url(PAGE))).await.unwrap();
+        within(settle(browser.as_ref(), SettleFrom::Load, CEILING))
+            .await
+            .unwrap();
+        Some(Settings { browser, tree })
+    }
+
+    async fn choose(
+        &self,
+        role: &str,
+        name: &str,
+        option: Option<&str>,
+    ) -> ActResult<ActPerformResult> {
+        let mut actor = Actor::new(self.browser.as_ref(), &self.tree, &Discard);
+        actor.config.idle_ceiling = CEILING;
+        within(actor.perform(&ActPerformParams {
+            session: "s".into(),
+            intent: Intent::Choose,
+            locator: Locator {
+                role: Some(role.into()),
+                name: Some(name.into()),
+                ..Locator::default()
+            },
+            text: option.map(str::to_owned),
+            max_bytes: None,
+        }))
+        .await
+    }
+
+    /// Choosing this has to fail, and to leave the page as it was.
+    async fn cannot_choose(&self, role: &str, name: &str, option: Option<&str>) -> Error {
+        let before = self.chosen().await;
+        let failed = self.choose(role, name, option).await;
+        let failed = failed.expect_err("nothing could be chosen");
+        assert_eq!(self.chosen().await, before, "{failed:?}");
+        failed
+    }
+
+    /// The names of the options selected, and what the page was told.
+    async fn chosen(&self) -> (Vec<String>, String) {
+        fn walk(node: &Node, chosen: &mut Vec<String>) {
+            if node.role == "option" && node.states.iter().any(|s| s == "selected") {
+                chosen.push(node.name.clone());
+            }
+            node.children.iter().for_each(|c| walk(c, chosen));
+        }
+        let (_, root) = within(self.tree.snapshot()).await.unwrap();
+        let mut chosen = Vec::new();
+        walk(&root, &mut chosen);
+        let said = root.children.iter().find(|n| n.role == "status").unwrap();
+        (
+            chosen,
+            said.name.clone() + said.value.as_deref().unwrap_or_default(),
+        )
+    }
+
+    async fn close(self) {
+        drop(self.tree);
+        let browser =
+            Arc::try_unwrap(self.browser).unwrap_or_else(|_| panic!("browser still shared"));
+        within(browser.close()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_option_is_chosen_by_its_name() {
+    let Some(page) = Settings::open().await else {
+        return;
+    };
+    let (chosen, _) = page.chosen().await;
+    assert_eq!(chosen, ["Auto", "Small", "One"]);
+    page.choose("combobox", "Theme", Some("Dark"))
+        .await
+        .unwrap();
+    let (chosen, said) = page.chosen().await;
+    assert_eq!(chosen, ["Dark", "Small", "One"]);
+    assert_eq!(said.trim(), "input Dark. change Dark.");
+    // It is chosen already: the page is told nothing, as with a person.
+    page.choose("combobox", "Theme", Some("Dark"))
+        .await
+        .unwrap();
+    assert_eq!(page.chosen().await, (chosen, said));
+
+    // In lists that are part of the page.
+    page.choose("listbox", "Toppings", Some("Olives"))
+        .await
+        .unwrap();
+    page.choose("listbox", "Card", Some("Visa")).await.unwrap();
+    page.choose("option", "Figs", None).await.unwrap();
+    let (chosen, _) = page.chosen().await;
+    assert_eq!(chosen, ["Dark", "Small", "One", "Figs", "Visa"]);
+    page.close().await;
+}
+
+#[tokio::test]
+async fn choosing_never_passes_with_nothing_chosen() {
+    let Some(page) = Settings::open().await else {
+        return;
+    };
+    let missing = page.cannot_choose("combobox", "Theme", Some("Drak")).await;
+    assert_eq!(missing.data.kind, ErrorKind::NotFound, "{missing:?}");
+    assert!(missing.message.contains("Drak"), "{missing:?}");
+    let choices = missing.data.choices.unwrap();
+    assert_eq!(choices[0].value, "Dark", "{choices:?}");
+    let missing = page.cannot_choose("listbox", "Card", Some("Diners")).await;
+    assert_eq!(missing.data.kind, ErrorKind::NotFound, "{missing:?}");
+
+    let two = page.cannot_choose("combobox", "Paper", Some("Small")).await;
+    assert_eq!(two.data.kind, ErrorKind::Ambiguous, "{two:?}");
+
+    for (role, list, option) in [
+        ("combobox", "Theme", "Sepia"),
+        ("combobox", "Theme", "Neon"),
+        ("combobox", "Theme", "Paper"),
+        ("combobox", "Locked", "Two"),
+        ("listbox", "Card", "Amex"),
+        // The page draws its options elsewhere, once it is open.
+        ("combobox", "City", "Rome"),
+    ] {
+        let failed = page.cannot_choose(role, list, Some(option)).await;
+        assert_eq!(failed.data.kind, ErrorKind::NotActionable, "{failed:?}");
+    }
+    let nameless = page.cannot_choose("combobox", "Theme", None).await;
+    assert_eq!(nameless.data.kind, ErrorKind::InvalidParams, "{nameless:?}");
+    page.close().await;
+}
