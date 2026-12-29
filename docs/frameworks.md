@@ -19,7 +19,9 @@ work, but nothing shows that it does.
 | Vue | 3.5 | Vite 8.4, Vue Router 5.7, Pinia 4.1 | Vitest 5.1 | each change | each change | each change | each night |
 | Angular | 22.3 | Angular Material 22.3, RxJS 7.8 | Vitest 5.1 | each change | each change | each change | each night |
 | Rails | 8.1 | turbo-rails 2.0, Solid Queue 1.7 | Minitest 6.1 | each change | each change | each change | each night |
+| Rails | 8.0 (previous) | turbo-rails 2.0, Solid Queue 1.7 | Minitest 6.1 | each night | not tested | not tested | not tested |
 | Django | 6.1 | django-htmx 1.29, Gunicorn 27.0 | Django's own | each change | each change | each change | each night |
+| Django | 5.2 (previous) | django-htmx 1.29, Gunicorn 27.0 | Django's own | each night | not tested | not tested | not tested |
 | FastAPI | 0.168 | SQLModel, Procrastinate 3.12 | pytest 9.2 | each change | each change | each change | each night |
 
 On Windows:
