@@ -1,0 +1,21 @@
+name: Why a downloaded Chrome does not start
+on: { push: { branches: ["claude/project-thread-6ery7s-diag"] } }
+permissions: { contents: read }
+jobs:
+  chrome:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: |
+          npm init -y >/dev/null; npm i @selenium/manager@4.55.0
+          M=$(ls node_modules/@selenium/manager-linux-x64/bin/selenium-manager)
+          cat /etc/os-release | head -2
+          sysctl kernel.apparmor_restrict_unprivileged_userns kernel.unprivileged_userns_clone || true
+          for b in chrome firefox; do $M --browser $b --force-browser-download --avoid-stats --output json | tee $b.json; done
+          C=$(node -p 'require("./chrome.json").result.browser_path'); F=$(node -p 'require("./firefox.json").result.browser_path')
+          ldd "$C" | grep 'not found' || echo all libraries there
+          echo "--- with its sandbox"; timeout 30 "$C" --headless=new --user-data-dir=/tmp/a --dump-dom 'data:text/html,<p>hi' 2>&1 | tail -15 || true
+          echo "--- without"; timeout 30 "$C" --headless=new --no-sandbox --user-data-dir=/tmp/b --dump-dom 'data:text/html,<p>hi' 2>&1 | tail -5 || true
+          echo "--- firefox"; timeout 30 "$F" --headless --profile "$(mktemp -d)" --screenshot /tmp/f.png 'data:text/html,<p>hi' 2>&1 | tail -5 || true; ls -la /tmp/f.png
