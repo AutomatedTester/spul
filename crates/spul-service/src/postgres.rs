@@ -395,18 +395,19 @@ mod tests {
         };
         let cluster = pg.into_template().await.unwrap();
         let (dir, data) = (cluster.dir.path(), cluster.dir.path().join(DATA));
-        let mut ports = Vec::new();
         for ms in [1, 30, 60, 100, 200] {
             let port = free_port("Postgres").unwrap();
             let start = serve(&cluster.bin, dir, &data, port);
             drop(tokio::time::timeout(Duration::from_millis(ms), start).await);
-            ports.push(port);
         }
-        // One that went on would be up by now.
+        // One that went on would be up by now. It is asked for by its files:
+        // its port is free again if it ended, and any program can have it.
         tokio::time::sleep(Duration::from_secs(2)).await;
-        for port in ports {
-            assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
-        }
+        let mut status = Command::new(cluster.bin.join("pg_ctl"));
+        status.args(["status", "--pgdata"]).arg(&data);
+        let out = status.stdin(Stdio::null()).output().await.unwrap();
+        // What pg_ctl exits with when no server runs on them.
+        assert_eq!(out.status.code(), Some(3), "{out:?}");
         cluster.dir.delete().unwrap();
     }
 }
