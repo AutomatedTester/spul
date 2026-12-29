@@ -31,6 +31,7 @@ use spul_browser::{
     browser::Tab,
     browser::{Browser, BrowserKind, LaunchOptions},
     counts,
+    finder::Finder,
     record::Recorder,
     BrowserSession, HistoryStep, Traversed,
 };
@@ -666,7 +667,7 @@ fn explain(front: &Option<Front<'_>>, error: Error) -> Error {
 
 /// The sessions an engine has open.
 pub(crate) struct Browsers {
-    options: Option<LaunchOptions>,
+    finder: Finder,
     /// What gives each session its app, in place of a browser.
     native: Option<Arc<dyn NativeApps>>,
     /// The repository root: `spul.toml`'s `[world]`, which each session's
@@ -876,13 +877,13 @@ impl Launches {
 
 impl Browsers {
     pub(crate) fn new(
-        options: Option<LaunchOptions>,
+        finder: Finder,
         root: std::path::PathBuf,
         led: BTreeMap<String, String>,
         shared: Shared,
     ) -> Self {
         Browsers {
-            options,
+            finder,
             native: None,
             root,
             led,
@@ -987,12 +988,12 @@ impl Browsers {
         }
     }
 
-    pub(crate) fn options(&self) -> Option<LaunchOptions> {
-        self.options.clone()
+    pub(crate) fn finder(&self) -> Finder {
+        self.finder.clone()
     }
 
-    pub(crate) fn with_options(self, options: Option<LaunchOptions>) -> Self {
-        Browsers { options, ..self }
+    pub(crate) fn with_finder(self, finder: Finder) -> Self {
+        Browsers { finder, ..self }
     }
 
     pub(crate) fn native_apps(&self) -> Option<Arc<dyn NativeApps>> {
@@ -1128,13 +1129,7 @@ impl Browsers {
                 )
                 .await;
         }
-        let options = self.options.as_ref().ok_or_else(|| {
-            ToolError::Internal(
-                "no browser: set SPUL_CHROMEDRIVER to a chromedriver matching your Chrome \
-                 (and SPUL_CHROME to that Chrome)"
-                    .into(),
-            )
-        })?;
+        let options = self.finder.find().await?;
         let open_world = open;
         // What an open world's services answer is never taped.
         let services = world.as_ref().is_some_and(|w| w.slice.is_some());
@@ -1158,7 +1153,7 @@ impl Browsers {
         // Chrome first: a session that cannot start leaves no run behind,
         // since its caller never learns the run's id.
         self.starting()?;
-        let (blank, served) = self.tab(options, gated).await?;
+        let (blank, served) = self.tab(&options, gated).await?;
         let Blank {
             tab,
             tree,

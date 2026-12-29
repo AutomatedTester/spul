@@ -51,6 +51,7 @@ use std::{
 
 use async_trait::async_trait;
 use serde_json::json;
+use spul_browser::finder::Finder;
 use spul_build::driver::{Driver, Report};
 use spul_daemon::engine::{Engine, EngineResult, KeptRun, PromoteTarget, Session, Written};
 use spul_protocol::protocol::{GraphGapsParams, GraphGapsResult};
@@ -115,8 +116,9 @@ pub struct Wired {
 
 impl Wired {
     /// An engine for the repository at `root`: adapters for whatever it
-    /// contains, timelines under `target/spul/timelines`, browsers as
-    /// `SPUL_CHROMEDRIVER`, `SPUL_CHROME` and `SPUL_CHROME_ARGS` say, and
+    /// contains, timelines under `target/spul/timelines`, the browser
+    /// that `SPUL_BROWSER` and its variables name or that Selenium Manager
+    /// finds (see [`spul_browser::browser::LaunchOptions::find`]), and
     /// session runs on the inputs `SPUL_DEP_HASH` names. The build driver
     /// sets that for a test script, so a daemon the script starts records
     /// which inputs its sessions' tests ran on.
@@ -140,7 +142,7 @@ impl Wired {
                 }
             });
         let wired = Wired::new(Driver::for_repo(root), timelines)?
-            .with_browser(spul_browser::browser::LaunchOptions::from_env())
+            .with_browser(Finder::of_this_machine())
             .with_dep_hash(dep_hash)?;
         wired.prune_now_and_then();
         Ok(wired)
@@ -204,7 +206,12 @@ impl Wired {
             turn: Arc::new(Mutex::new(())),
             asking: Arc::default(),
             store: Store::open(timelines.into())?,
-            browsers: browser::Browsers::new(None, root.clone(), led.clone(), shared.clone()),
+            browsers: browser::Browsers::new(
+                None.into(),
+                root.clone(),
+                led.clone(),
+                shared.clone(),
+            ),
             slices: Arc::new(slice::Slices::new(root.clone(), led, shared.clone())),
             shared,
             world,
@@ -230,11 +237,12 @@ impl Wired {
         self.browsers.launches()
     }
 
-    /// Opens browser sessions with `options`; `None` makes every session a
-    /// tool error that says how to configure one.
-    pub fn with_browser(self, options: Option<spul_browser::browser::LaunchOptions>) -> Wired {
+    /// Opens browser sessions with the browser `finder` gives, or with these
+    /// options; `None` makes every session a tool error that says how to
+    /// configure one.
+    pub fn with_browser(self, finder: impl Into<Finder>) -> Wired {
         Wired {
-            browsers: self.browsers.with_options(options),
+            browsers: self.browsers.with_finder(finder.into()),
             ..self
         }
     }
@@ -894,7 +902,7 @@ impl Engine for Wired {
     ) -> EngineResult<GraphGapsResult> {
         let (driver, store, root) = (self.driver.clone(), self.store.clone(), self.root.clone());
         let world = self.world.now()?;
-        let (browser, native) = (self.browsers.options(), self.browsers.native_apps());
+        let (browser, native) = (self.browsers.finder(), self.browsers.native_apps());
         let ceiling = ceiling.to_vec();
         let asking = self.asking.clone();
         tokio::task::spawn_blocking(move || {
