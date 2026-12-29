@@ -547,7 +547,7 @@
         "id": { "type": "string", "minLength": 1 },
         "detail": { "type": "string" },
         "periodic": { "description": "True for declared periodic work, which settling never waits for.", "type": "boolean" },
-        "queued": { "description": "True for a job that waits to run, here or in another process of the service. The daemon stops counting it once the service's processes have recorded it started as often as queued.", "type": "boolean" },
+        "queued": { "description": "True for a job that waits to run, here or in another process of the service. The daemon stops counting it once the service's processes have recorded it started as often as queued. Also true for a message that queues jobs whose ids the queue has yet to give: its id is the queue.", "type": "boolean" },
         "trace_id": { "$ref": "timeline.schema.json#/$defs/TraceId" }
       },
       "additionalProperties": false
