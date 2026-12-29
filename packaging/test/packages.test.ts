@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { cratesIn } from "../src/notices.ts";
-import { layOutSpul, layOutSystem, versionOf } from "../src/packages.ts";
+import { addressOf, layOutSpul, layOutSystem, versionOf } from "../src/packages.ts";
 import { packageOf, systems } from "../src/systems.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -46,6 +46,8 @@ test("spul has the client and depends on every system's package at its own versi
   const version = versionOf(root);
   assert.equal(manifest.version, version);
   assert.deepEqual(manifest["optionalDependencies"], Object.fromEntries(systems.map((s) => [packageOf(s), version])));
+  assert.deepEqual(manifest["repository"], { type: "git", url: `git+${addressOf(root)}.git` });
+  assert.ok(readFileSync(join(dir, "README.md"), "utf8").includes(`[repository](${addressOf(root)})`));
   for (const file of ["bin/spul.js", "dist/index.js", "dist/index.d.ts", "LICENSE", "README.md"]) {
     assert.ok(existsSync(join(dir, file)), file);
   }

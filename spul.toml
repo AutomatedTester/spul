@@ -23,6 +23,11 @@ inputs = ["spec"]
 deps = ["cargo:spul"]
 env = ["SPUL_BIN"]
 
+# Its tests lay out the packages from these, and check that the program looks
+# where they put its files.
+[build.targets."npm:@spul/packaging"]
+inputs = ["Cargo.toml", "LICENSE", "crates/spul-engine/src/slice.rs"]
+
 # The e2e suite drives the live view through the spul binary: its mock
 # server, and a real daemon that opens Chrome or Firefox (SPUL_BROWSER) over
 # BiDi. Its simulated daemon, and the live view server it records tapes

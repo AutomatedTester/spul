@@ -18,4 +18,4 @@ browser you have and gets the driver that matches it, or downloads both.
 Needs Node.js 22.18 or newer, on Linux with glibc 2.28 or newer, macOS or
 Windows. With Yarn 2 or newer, set `nodeLinker: node-modules`.
 
-More is in the [repository](https://github.com/AutomatedTester/spul).
+More is in the [repository]({{repository}}).
