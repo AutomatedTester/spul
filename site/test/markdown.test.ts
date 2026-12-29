@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { guideSlugs } from "../src/lib/guides.ts";
 import { guideMarkdown } from "../src/lib/markdown.ts";
 import { ROOT } from "../src/lib/repository.ts";
 import { attributes, decoded, fileAt, files, ORIGIN, pages, read } from "./pages.ts";
@@ -26,6 +28,29 @@ test("a guide's Markdown is as it was written, with links that lead somewhere", 
   assert.match(made, /^# A `guide`\n\nSee \[frameworks\.md\]\(https:\/\/spul\.dev\/docs\/frameworks\/index\.md#on-windows\), \[spec\]\(https:\/\/github\.com\/[^)]+\/tree\/trunk\/spec\) and \[below\]\(#more\)\.\n/);
   assert.match(made, /\| \[x\]\[one\] \| `\[not\]\(a-link\.md\)` \|/);
   assert.match(made, /\[one\]: https:\/\/github\.com\/\S+\/blob\/trunk\/LICENSE\n$/);
+});
+
+test("only where a link leads changes, and nothing else goes", () => {
+  const made = (written: string) => guideMarkdown(written, adopting).trimEnd();
+  const frameworks = "https://spul.dev/docs/frameworks/index.md";
+  assert.equal(made('[t](frameworks.md "see frameworks.md")'), `[t](${frameworks} "see frameworks.md")`);
+  assert.match(made("See [this directory](.)."), /^See \[this directory\]\(https:[^)]+\/tree\/trunk\/docs\)\.$/);
+  assert.equal(made("[frameworks.md](<frameworks.md#a&amp;b>)"), `[frameworks.md](<${frameworks}#a&b>)`);
+  assert.equal(made("<!-- n --> Kept [w](x) paragraph."), "Kept [w](x) paragraph.");
+  assert.equal(made("Kept <!-- n -->too."), "Kept too.");
+  assert.equal(made("```\n<!-- code -->\n\n\n\n[a](frameworks.md)\n```"), "```\n<!-- code -->\n\n\n\n[a](frameworks.md)\n```");
+  assert.match(made("![mark](../site/src/assets/mark.svg)"), /^!\[mark\]\(https:[^)]+\/raw\/trunk\/site\/src\/assets\/mark\.svg\)$/);
+});
+
+test("the site serves each guide's Markdown whole", () => {
+  for (const slug of guideSlugs()) {
+    const file = join(ROOT, `${slug}.md`);
+    assert.equal(read(`${slug}/index.md`), guideMarkdown(readFileSync(file, "utf8"), file));
+  }
+});
+
+test("the page for an address with nothing at it names no Markdown", () => {
+  assert.doesNotMatch(read("404.html"), /text\/markdown/);
 });
 
 test("every page says where its Markdown is, in its head and to its reader", () => {
