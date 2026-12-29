@@ -104,6 +104,15 @@ def main():
         simctl("bootstatus", devices[n], "-b", timeout=1200)
         return round(time.monotonic() - start, 1)
 
+    def quiet(most=900):
+        """Until the Mac has a core to spare. A simulator that says it has
+        booted goes on working, and another that starts then may give up."""
+        start = time.monotonic()
+        while (load := os.getloadavg()[0]) > os.cpu_count() and time.monotonic() - start < most:
+            time.sleep(5)
+        print(f"load {load:.1f} on {os.cpu_count()} cores after {time.monotonic() - start:.0f} s", flush=True)
+        return round(time.monotonic() - start, 1)
+
     def trial(name, route=None, to=lambda n: n):
         real.seen.clear()
         got = each(lambda n: launch(devices[n], f"{name}-{n}", ports, route, route and world[to(n)]))
@@ -112,7 +121,7 @@ def main():
     try:
         # One after the other: both at once were too much for a small Mac, and
         # one of them gave up with "launchd failed to respond".
-        results["each booted after (s)"] = {n: boot(n) for n in devices}
+        results["each booted after (s)"] = {n: [boot(n), quiet()] for n in devices}
 
         def ready(n):
             for of in (n, "REAL"):  # each trusts its own world; REAL is for the control
@@ -166,7 +175,7 @@ def judge(results):
     (HERE / "results.json").write_text(json.dumps(results, indent=1))
     short = lambda r, c: r["answers"].get(c, "nothing").replace("|", "/").replace("\n", " ")[:60]
     show = [(t, n) for t in runs for n in runs[t]]
-    lines = [f"iOS {results['ios']}. Each booted after {results.get('each booted after (s)')} s. {'**Passed**' if not wrong else f'**{len(wrong)} wrong**'}", "",
+    lines = [f"iOS {results['ios']}. Each booted, and the Mac was quiet again, after {results.get('each booted after (s)')} s. {'**Passed**' if not wrong else f'**{len(wrong)} wrong**'}", "",
              "| Case | " + " | ".join(f"{t}, {n}" for t, n in show) + " |", "| --- |" + " --- |" * len(show)]
     lines += [f"| {c} | " + " | ".join(short(runs[t][n], c) for t, n in show) + " |" for c in names]
     lines += [""] + [f"- {w}" for w in wrong]
