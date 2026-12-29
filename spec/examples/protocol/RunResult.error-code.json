@@ -1,0 +1,1 @@
+{"outcome": "tool_error", "run": "r-1", "items": [{"name": "npm:shop::counts a tap", "outcome": "tool_error", "reason": "no browser: set SPUL_CHROMEDRIVER to a chromedriver matching your Chrome", "error_code": "no-browser"}, {"name": "npm:shop::adds up", "outcome": "fail", "reason": "expected 2, got 3"}]}
