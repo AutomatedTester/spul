@@ -4,7 +4,9 @@
 // CONNECT. SPUL_ROUTE says how much is routed:
 //   context: the process's default network context alone, one public call
 //   all:     also each URL session and each web view, and what the app does
-//            with sockets of its own is refused and named.
+//            with sockets of its own, and each datagram, is refused and named.
+// SPUL_NO_PROXY leaves the default context alone: with it a Mac, where the
+// proxy refuses datagrams, shows that this library does too.
 #import <CFNetwork/CFNetwork.h>
 #import <Foundation/Foundation.h>
 #import <Network/Network.h>
@@ -42,15 +44,35 @@ static int my_getaddrinfo(const char *host, const char *port, const struct addri
   return getaddrinfo(host, port, want, found);
 }
 
+// Whether a socket may not go to `to`. A datagram may not, whoever sends it:
+// Apple's networking has no proxy for one, and sends it past the proxy.
+static BOOL stopped(int s, const struct sockaddr *to, socklen_t size, void *caller) {
+  if (!whole || !to || (to->sa_family != AF_INET && to->sa_family != AF_INET6)) return NO;
+  int kind = 0;
+  socklen_t n = sizeof kind;
+  getsockopt(s, SOL_SOCKET, SO_TYPE, &kind, &n);
+  if (kind != SOCK_DGRAM && !of_app(caller)) return NO;
+  char name[NI_MAXHOST] = "?", port[NI_MAXSERV] = "?";
+  getnameinfo(to, size, name, sizeof name, port, sizeof port, NI_NUMERICHOST | NI_NUMERICSERV);
+  refused([NSString stringWithFormat:@"%s %s:%s", kind == SOCK_DGRAM ? "datagram" : "connect", name, port]);
+  errno = ECONNREFUSED;
+  return YES;
+}
+
 static int my_connect(int s, const struct sockaddr *to, socklen_t size) {
-  if (to && (to->sa_family == AF_INET || to->sa_family == AF_INET6) && of_app(__builtin_return_address(0))) {
-    char name[NI_MAXHOST] = "?", port[NI_MAXSERV] = "?";
-    getnameinfo(to, size, name, sizeof name, port, sizeof port, NI_NUMERICHOST | NI_NUMERICSERV);
-    refused([NSString stringWithFormat:@"connect %s:%s", name, port]);
-    errno = ECONNREFUSED;
-    return -1;
-  }
-  return connect(s, to, size);
+  return stopped(s, to, size, __builtin_return_address(0)) ? -1 : connect(s, to, size);
+}
+
+static int my_connectx(int s, const sa_endpoints_t *to, sae_associd_t a, unsigned flags, const struct iovec *v, unsigned n, size_t *sent, sae_connid_t *c) {
+  return to && stopped(s, to->sae_dstaddr, to->sae_dstaddrlen, __builtin_return_address(0)) ? -1 : connectx(s, to, a, flags, v, n, sent, c);
+}
+
+static ssize_t my_sendto(int s, const void *b, size_t n, int flags, const struct sockaddr *to, socklen_t size) {
+  return stopped(s, to, size, __builtin_return_address(0)) ? -1 : sendto(s, b, n, flags, to, size);
+}
+
+static ssize_t my_sendmsg(int s, const struct msghdr *m, int flags) {
+  return m && stopped(s, m->msg_name, m->msg_namelen, __builtin_return_address(0)) ? -1 : sendmsg(s, m, flags);
 }
 
 // CFNetwork's older calls take their proxy as a property of the stream.
@@ -72,6 +94,9 @@ static void my_pair(CFAllocatorRef a, CFStringRef host, UInt32 port, CFReadStrea
   __attribute__((used, section("__DATA,__interpose"))) static const void *theirs##_pair[2] = {(const void *)mine, (const void *)theirs}
 INTERPOSE(my_getaddrinfo, getaddrinfo);
 INTERPOSE(my_connect, connect);
+INTERPOSE(my_connectx, connectx);
+INTERPOSE(my_sendto, sendto);
+INTERPOSE(my_sendmsg, sendmsg);
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 INTERPOSE(my_http, CFReadStreamCreateForHTTPRequest);
@@ -128,7 +153,7 @@ __attribute__((constructor)) static void start(void) {
   NSNumber *n = @(atoi(port));
   by_name = @{@"HTTPEnable" : @1, @"HTTPProxy" : @"127.0.0.1", @"HTTPPort" : n, @"HTTPSEnable" : @1, @"HTTPSProxy" : @"127.0.0.1", @"HTTPSPort" : n};
   nw_proxy_config_set_failover_allowed(proxy, false);
-  nw_privacy_context_add_proxy(NW_DEFAULT_PRIVACY_CONTEXT, proxy);
+  if (!getenv("SPUL_NO_PROXY")) nw_privacy_context_add_proxy(NW_DEFAULT_PRIVACY_CONTEXT, proxy);
   whole = strcmp(route, "all") == 0;
   if (!whole) return;
   route_sessions();

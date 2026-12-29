@@ -20,7 +20,7 @@ authority, and runs the app in both at the same time:
 2. `context`: with one public call, to learn how far that goes.
 3. `all`, three times. Everything has to say the simulator's own world, and
    nothing may reach `REAL`. Datagrams, which this proxy cannot carry, and
-   the app's own sockets have to be refused; the sockets by name.
+   the app's own sockets have to be refused by name.
 4. `crossed`: each with the other's world. TLS has to fail in every case.
 
 `shop.test` has to be 127.0.0.1 in the Mac's `/etc/hosts`, which the workflow

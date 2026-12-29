@@ -10,7 +10,10 @@ HERE = Path(__file__).parent.resolve()
 OUT = HERE / "out"
 BUNDLE, HOST = "dev.spul.prototype.worlds", "shop.test"
 TARGET = f"{platform.machine()}-apple-ios26.0-simulator"
-WAIT = 60
+WAIT = 90
+# How many answers an app gives if every page of its web views opens, and how
+# long its first may take: two simulators leave a small Mac little to give.
+ANSWERS, FIRST = 43, 420
 # What no proxy can carry, or what goes round Apple's networking: refused.
 REFUSED = {"datagram", "raw socket", "raw socket to an address"}
 
@@ -59,12 +62,12 @@ def launch(device, name, ports, route=None, world=None):
     start = time.monotonic()
     simctl("launch", "--terminate-running-process", device, BUNDLE, env=os.environ | {f"SIMCTL_CHILD_{k}": str(v) for k, v in more.items()})
     last, since = "", time.monotonic()
-    # Until all is done and the web views, which do not say when, are quiet.
-    while time.monotonic() - start < WAIT + 60:
+    # Until each has answered, or nothing more has come for as long as a case may take.
+    while time.monotonic() - since < (WAIT if last else FIRST):
         now = found.read_text()
         if now != last:
             last, since = now, time.monotonic()
-        if '"done"' in now and time.monotonic() - since > 8:
+        if '"done"' in now and now.count("\n") > ANSWERS:
             break
         time.sleep(0.5)
     simctl("terminate", device, BUNDLE)
@@ -147,6 +150,11 @@ def judge(results):
                     continue
                 if not ok:
                     wrong.append(f"{name}, {n}: {c} said {said}")
+        if name.startswith("all"):
+            for n, r in both.items():
+                for what in ("datagram", "getaddrinfo", "connect"):
+                    if not any(x.startswith(what + " ") for x in r["refused"]):
+                        wrong.append(f"{name}, {n}: no {what} was refused by name")
         if name.startswith("all") and results["reached REAL"][name]:
             wrong.append(f"{name}: reached REAL: {results['reached REAL'][name]}")
     if len(runs) < 6:
