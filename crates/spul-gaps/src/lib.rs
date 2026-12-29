@@ -563,7 +563,7 @@ impl Bench {
             Ran::Broken(format!("its tests did not run ({why})"))
         };
         // On its own first: that a build fails or is slow says nothing of
-        // the tests, which build it again.
+        // the tests.
         for target in &node.members {
             match self.driver.build_alone(target, self.left()) {
                 Ok(true) => {}

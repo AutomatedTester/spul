@@ -291,6 +291,9 @@ class TestInstall:
             timer.start()
             clock.advance(START + 14_000)
             print(ran)
+            # A machine that stands still can keep it from its sleep meanwhile.
+            while clock.next_due() != START + 16_000:
+                _clock._real_sleep(0.001)
             timer.finished.set()
             clock.advance(START + 16_000)
             timer.join()

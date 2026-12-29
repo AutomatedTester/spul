@@ -2,10 +2,22 @@
 
 import json
 import os
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from celery import chain, chord, group
+from celery.signals import after_task_publish
 from shop import app, crash, film, flaky, handed, nested, pack, pick, receipt
+
+
+noted = threading.Event()
+
+
+@after_task_publish.connect
+def audited(sender=None, headers=None, **_):
+    """Some are noted elsewhere once the broker has them, which takes until ``/noted``."""
+    if "audited" in headers["argsrepr"]:
+        noted.wait()
 
 
 def ids(result):
@@ -28,7 +40,17 @@ def scheduled(body):
     return [it["request"]["id"] for its in workers.values() for it in its]
 
 
+def lost(body):
+    """The broker cannot be reached, and the shop goes on without a receipt."""
+    try:
+        with app.connection_for_write("redis://127.0.0.1:1/0") as nowhere:
+            receipt.apply_async(("ada@example.com",), connection=nowhere, retry=False)
+    except nowhere.connection_errors + (receipt.OperationalError,):
+        return {"lost": True}
+
+
 ROUTES = {
+    "/orders/lost": lost,
     "/reports": lock,
     "/crash": lambda b: ids(crash.delay(b["times"])),
     "/scheduled": scheduled,
@@ -36,6 +58,7 @@ ROUTES = {
     "/reminders": lambda b: ids(receipt.apply_async((b["email"],), countdown=b["hours"] * 3600)),
     "/orders/until": lambda b: ids(receipt.apply_async((b["email"],), countdown=b["hours"] * 3600, expires=60)),
     "/revoke": lambda b: app.control.revoke(b["job"], terminate=b.get("terminate", False)),
+    "/noted": lambda b: noted.set(),
     "/flaky": lambda b: ids(flaky.delay()),
     "/packages": lambda b: ids(chord(group(pick.s(part) for part in b["parts"]), pack.s()).delay()),
     "/chain": lambda b: ids(chain(pick.s("one"), pick.si("two")).delay()),
