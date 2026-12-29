@@ -9,7 +9,21 @@ a baseline's and reports the first event that differs, in one line.
 Without `baseline`, it is the accepted baseline: the last passing run of the
 same test (`Run.test`) on the same platform (`Run.platform`, web when
 absent) at the nearest ancestor commit (`Run.commit`) of the run's commit,
-never chosen by branch name. With none, the call fails with `not_found`.
+never chosen by branch name. The same platform is the same `name` and the same
+`browser`: two browsers do not ask for the same things, nor say the same of
+them. A run that does not say its browser may be compared with one in any.
+
+A run on changed files is of no commit's code. It starts from the commit
+that was checked out (`Run.changed_from`), and its baseline is looked for from
+there, that commit included.
+
+Where no commit has such a pass, it is the last one that started before the
+run and is itself of no commit's code: one whose `changed_from` is that same
+commit or an ancestor of it, or that names no commit at all, as outside git.
+So a new project has a first divergence before its first commit. A run of a
+commit's code always goes before one of changed files.
+
+With none, the call fails with `not_found`.
 
 ## What is compared
 
@@ -97,6 +111,27 @@ own run, paired with the baseline's first unmatched event when both runs
 have one. `aligned` counts the events matched before it, including those
 matched in its group. When the run without an event is inside a group,
 its frames are those around the end of its group.
+
+### An app's own code
+
+When the code of an app changes, so do the files it is built into, and a
+page asks for those before it shows anything. That they differ is the change
+that was made and not what it did. So unless `same_inputs` is true, the two
+timelines are first compared without them:
+
+- the events, in the browser, of a request to the run's own app origin that
+  was answered with a 2xx or 304 status and a script, a stylesheet, a font, WebAssembly
+  or a source map. One that failed is compared: the app misses it;
+- a service's `request` events for the same method and path as such a
+  request, which are the service handing the file out;
+- the `response_body` of a page's own document (`text/html`) or of React's
+  server components (`text/x-component`) from the app origin, which name
+  those files. What a page shows is in its tree. The rest of the event is
+  compared.
+
+Only when that finds no difference are they compared in full, so a change that
+reached nothing else is still reported. `aligned` counts the events matched
+in the comparison that the reply is from.
 
 ## Following the cause
 
