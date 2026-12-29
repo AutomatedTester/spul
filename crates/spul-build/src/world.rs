@@ -29,6 +29,7 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use spul_protocol::{
+    codes::ErrorCode,
     tool::{ToolError, ToolResult},
     world::{Fault, Fixture, World},
 };
@@ -129,14 +130,20 @@ pub fn targets(root: &Path, world: &World, known: &BTreeSet<String>) -> ToolResu
                     inputs.extend(crate::files::walk_all(&path)?);
                 }
                 Source::File(file) => {
-                    return Err(internal(format!(
+                    return Err(ToolError::known(
+                        ErrorCode::MissingFixture,
+                        format!(
                         "spul.toml: the response file of fixture {name}, {file}, does not exist"
-                    )));
+),
+                    ));
                 }
                 Source::Directory(dir) => {
-                    return Err(internal(format!(
-                        "spul.toml: the directory fixture {name} serves, {dir}, does not exist"
-                    )));
+                    return Err(ToolError::known(
+                        ErrorCode::MissingFixture,
+                        format!(
+                            "spul.toml: the directory fixture {name} serves, {dir}, does not exist"
+                        ),
+                    ));
                 }
             }
         }
@@ -720,7 +727,7 @@ mod tests {
             ));
             let err = targets(t.path(), &w, &known(&[])).unwrap_err();
             assert!(
-                matches!(&err, ToolError::Internal(m) if m.contains("shop") && m.contains(dir)),
+                matches!(&err, ToolError::Known { code: ErrorCode::MissingFixture, message: m } if m.contains("shop") && m.contains(dir)),
                 "{err:?}"
             );
         }
@@ -738,7 +745,7 @@ mod tests {
         );
         let err = targets(t.path(), &w, &known(&["npm:@x/view"])).unwrap_err();
         assert!(
-            matches!(&err, ToolError::Internal(m) if m.contains("indx.json")),
+            matches!(&err, ToolError::Known { code: ErrorCode::MissingFixture, message: m } if m.contains("indx.json")),
             "{err:?}"
         );
     }
@@ -753,7 +760,7 @@ mod tests {
         );
         let err = targets(t.path(), &w, &known(&[])).unwrap_err();
         assert!(
-            matches!(&err, ToolError::Internal(m) if m.contains("gone")),
+            matches!(&err, ToolError::Known { code: ErrorCode::MissingFixture, message: m } if m.contains("gone")),
             "{err:?}"
         );
     }

@@ -37,6 +37,7 @@ use spul_browser::{
 use spul_build::components::page_url;
 use spul_daemon::engine::{EngineResult, Session};
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, Choice,
@@ -1129,10 +1130,10 @@ impl Browsers {
                 .await;
         }
         let options = self.options.as_ref().ok_or_else(|| {
-            ToolError::Internal(
+            ToolError::known(
+                ErrorCode::NoBrowser,
                 "no browser: set SPUL_CHROMEDRIVER to a chromedriver matching your Chrome \
-                 (and SPUL_CHROME to that Chrome)"
-                    .into(),
+                 (and SPUL_CHROME to that Chrome)",
             )
         })?;
         let open_world = open;
