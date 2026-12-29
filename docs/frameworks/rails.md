@@ -43,6 +43,9 @@ slice = "shop-rails"
 
 ## What to add
 
+- **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
+  own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
+  directory.
 - **The assets.** In production, Rails serves what is in `public/assets`, and Spul
   does not put it there. Before you test, and after a change to them:
 

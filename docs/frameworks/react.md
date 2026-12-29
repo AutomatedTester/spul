@@ -23,9 +23,11 @@ response = { dir = "dist", fallback = "index.html", except = ["/api/*"] }
 
 ## What to add
 
-- **The back end.** If its service is in this repository, `spul init` serves the
-  build on that service's address, so that the app and `/api` are one site. The
-  shop's back end is declared elsewhere, so there it is put in by hand:
+- **The back end.** When one run of `spul init` finds the app, one service, and a
+  proxy in the app's development server, it serves the build on that service's
+  address, so that the app and `/api` are one site. Otherwise put the service's name
+  in `url` yourself. The shop's back end is declared elsewhere, so there it is done
+  by hand:
 
   ```toml
   [world]
@@ -52,8 +54,9 @@ response = { dir = "dist", fallback = "index.html", except = ["/api/*"] }
 - **Moving between screens.** Spul answers a tap once the next screen's code has
   loaded and run, and its requests have been answered.
 - **Back and forward**, with `session.lifecycle({ event: "back" })`.
-- **Short waits.** A search box that waits until the typing stops, or React showing
-  part of a page a moment later, is over before Spul answers.
+- **Short waits.** A wait of up to 300 ms, such as that of a search box until the
+  typing stops, is over before Spul answers. For a longer one, a test moves the
+  clock, or you raise `clock.soon_ms` (1000 at most).
 
 ## Test one component
 
