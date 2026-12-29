@@ -27,6 +27,7 @@ nothing shows that it does.
 | --- | --- | --- | --- | --- | --- |
 | Express | 5 | pg 8 | node:test | each change | each change |
 | NestJS | 12 | TypeORM 1 | Vitest 5 | each change | each change |
+| Flask | 3 | SQLAlchemy 2 | pytest 9 | each change | each change |
 
 On Windows:
 
