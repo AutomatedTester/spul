@@ -537,12 +537,18 @@ var __spulIdle = (() => {
     const Observer = win.IntersectionObserver;
     if (!Observer) return () => false;
     const inView = /* @__PURE__ */ new WeakMap();
-    const observer = new Observer((entries) => {
-      for (const { target, isIntersecting } of entries) {
-        if (inView.has(target)) inView.set(target, isIntersecting);
-      }
-      tracker.recheck();
-    });
+    const area = ({ width, height }) => width * height;
+    const observer = new Observer(
+      (entries) => {
+        for (const { target, isIntersecting, intersectionRect, boundingClientRect } of entries) {
+          if (!inView.has(target)) continue;
+          const shows = area(intersectionRect) > 0 || area(boundingClientRect) === 0;
+          inView.set(target, isIntersecting && shows);
+        }
+        tracker.recheck();
+      },
+      { threshold: [0, 1e-6] }
+    );
     const forget = (image) => {
       if (inView.delete(image)) observer.unobserve(image);
     };

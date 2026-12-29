@@ -414,7 +414,7 @@ function shortened(url: string): string {
 /**
  * An image in the document that is still loading keeps the page busy, so
  * a tree is never taken before its image has laid out. A lazy image is
- * waited for while it is in view, where the browser always loads it: one out
+ * waited for while some of it is in view, where the browser loads it: one out
  * of view may never load, and one near the view may be loading unseen. An
  * image whose response never ends holds the page until the daemon's ceiling,
  * as a fetch does.
@@ -463,12 +463,21 @@ function lazyLoads(
   if (!Observer) return () => false;
   /** Whether each image that has yet to load is in view, once that is known. */
   const inView = new WeakMap<Element, boolean | undefined>();
-  const observer = new Observer((entries) => {
-    for (const { target, isIntersecting } of entries) {
-      if (inView.has(target)) inView.set(target, isIntersecting);
-    }
-    tracker.recheck();
-  });
+  const area = ({ width, height }: DOMRectReadOnly) => width * height;
+  // The second threshold is for one that touched the view and now shows.
+  const observer = new Observer(
+    (entries) => {
+      for (const { target, isIntersecting, intersectionRect, boundingClientRect } of entries) {
+        if (!inView.has(target)) continue;
+        // One with a size that only touches the view, or is clipped away, is
+        // said to be in view too, and Chrome may not load it.
+        const shows = area(intersectionRect) > 0 || area(boundingClientRect) === 0;
+        inView.set(target, isIntersecting && shows);
+      }
+      tracker.recheck();
+    },
+    { threshold: [0, 1e-6] },
+  );
   const forget = (image: Element) => {
     if (inView.delete(image)) observer.unobserve(image);
   };
