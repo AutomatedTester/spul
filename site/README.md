@@ -17,6 +17,7 @@ npm test           # reads dist, so build first
 | `src/lib/home.ts` | What the home page says, and the files that show it is true |
 | `../docs` | The guides. Each `docs/<name>.md` is the page `/docs/<name>/` |
 | `src/lib/guides.ts` | What makes a page of a guide: its title, its description and its links |
+| `src/lib/markdown.ts` | Each page in Markdown, at its address with `index.md` added, and `llms.txt`, which lists them ([the proposal](https://llmstxt.org)) |
 | `src/lib/repository.ts` | The repository's address, for every link the site has to it |
 | `src/styles/theme.css` | The colours and the type, in light and in dark |
 | `test` | What has to hold of every page: no dead link, nothing loaded from another site, text that stands out from its ground |
