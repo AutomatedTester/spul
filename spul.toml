@@ -1,0 +1,6 @@
+# A test reaches only what is named here. A request to any other address fails
+# it, until this file says what answers it.
+# React with Vite. Tests open http://app/.
+[world.fixtures.app]
+match = { url = "http://app/*" }
+response = { dir = "dist", fallback = "index.html" }
