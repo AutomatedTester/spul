@@ -151,7 +151,7 @@ impl FirstTest {
                 why.trim_start_matches("spul: ")
             )),
         }
-        said.push_str("next: spul test\n");
+        said.push_str("next: npx spul test\n");
         Ok(said)
     }
 
