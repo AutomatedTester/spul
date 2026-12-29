@@ -1,5 +1,5 @@
 /**
- * Lays out the packages. `spul` has the client, which tests import, and a
+ * Lays out the packages. `@spul/test` has the client, which tests import, and a
  * launcher. It depends on one package for each system, of which npm installs
  * the one that fits. That has the program and, in `lib`, what the program
  * looks for beside itself (crates/spul-engine/src/home.rs): the service
@@ -8,6 +8,10 @@
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { type System, packageOf, programOf, systems } from "./systems.ts";
+
+/** The package people install. npm has names too close to `spul` to allow
+ * that one. The command it gives is `spul`. */
+export const main = "@spul/test";
 
 /** Kept to one version, since Spul reads what it prints. */
 export const seleniumManager = "4.55.0";
@@ -41,6 +45,8 @@ function about(repo: string): Record<string, unknown> {
     homepage: `${address}#readme`,
     repository: { type: "git", url: `git+${address}.git` },
     bugs: `${address}/issues`,
+    // npm takes a scoped package for a private one otherwise.
+    publishConfig: { access: "public" },
   };
 }
 
@@ -59,7 +65,7 @@ function writeManifest(dir: string, manifest: Manifest): Manifest {
   return manifest;
 }
 
-/** Makes the package `spul` in `dir`. */
+/** Makes the package people install in `dir`. */
 export function layOutSpul(repo: string, dir: string): Manifest {
   const version = versionOf(repo);
   mkdirSync(join(dir, "bin"), { recursive: true });
@@ -70,7 +76,7 @@ export function layOutSpul(repo: string, dir: string): Manifest {
   copyFileSync(join(repo, "LICENSE"), join(dir, "LICENSE"));
   take(join(repo, "client/ts"), dir, "dist");
   return writeManifest(dir, {
-    name: "spul",
+    name: main,
     version,
     description: "One tool for building and testing web apps",
     keywords: ["testing", "browser", "webdriver", "bidi", "e2e"],
@@ -103,7 +109,7 @@ export function layOutSystem(repo: string, dir: string, system: System, program:
   writeFileSync(join(dir, "THIRD-PARTY-NOTICES.txt"), notices);
   writeFileSync(
     join(dir, "README.md"),
-    `# ${packageOf(system)}\n\nThe program of [spul](https://www.npmjs.com/package/spul) for ${system.os} on ${system.cpu.join(" and ")}. Install \`spul\`, which brings this.\n`,
+    `# ${packageOf(system)}\n\nThe program of [${main}](https://www.npmjs.com/package/${main}) for ${system.os} on ${system.cpu.join(" and ")}. Install \`${main}\`, which brings this.\n`,
   );
   return writeManifest(dir, {
     name: packageOf(system),

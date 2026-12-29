@@ -39,7 +39,7 @@ env:
 
 jobs:
   program:
-    name: Build spul for ${{ matrix.system }}
+    name: Build spul for ${{ matrix.system }}${{ matrix.also && format(' and {0}', matrix.also.system) || '' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     strategy:
@@ -51,8 +51,8 @@ jobs:
           ]' || '[
           {"system":"linux-x64","runner":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},
           {"system":"linux-arm64","runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"},
-          {"system":"darwin-arm64","runner":"macos-latest","target":"aarch64-apple-darwin"},
-          {"system":"darwin-x64","runner":"macos-latest","target":"x86_64-apple-darwin"},
+          {"system":"darwin-arm64","runner":"macos-latest","target":"aarch64-apple-darwin",
+           "also":{"system":"darwin-x64","target":"x86_64-apple-darwin"}},
           {"system":"win32-x64","runner":"windows-latest","target":"x86_64-pc-windows-msvc"}
           ]') }}
     defaults:
@@ -60,10 +60,11 @@ jobs:
         shell: bash
     env:
       TARGET: ${{ matrix.target }}
+      ALSO: ${{ matrix.also.target }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
-      - run: rustup target add "$TARGET"
+      - run: rustup target add "$TARGET" $ALSO
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: packages-${{ matrix.system }}
@@ -83,6 +84,16 @@ jobs:
         with:
           name: program-${{ matrix.system }}
           path: target/${{ matrix.target }}/release/spul${{ runner.os == 'Windows' && '.exe' || '' }}
+          retention-days: 1
+          if-no-files-found: error
+      # On the same machine, because it can take hours to be given a Mac.
+      - if: matrix.also
+        run: cargo build --locked --release -p spul --target "$ALSO"
+      - if: matrix.also
+        uses: actions/upload-artifact@v4
+        with:
+          name: program-${{ matrix.also.system }}
+          path: target/${{ matrix.also.target }}/release/spul
           retention-days: 1
           if-no-files-found: error
 
