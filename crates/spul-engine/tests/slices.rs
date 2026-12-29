@@ -1270,6 +1270,9 @@ async fn a_pg_boss_job_refused_as_it_waits_for_later_holds_nothing_up() {
         assert_eq!(refused, json!({ "job": null }));
         assert_eq!(steps(&api).count(), before);
     }
+    let pair = json!({"id": "5b2b8a3e-51c1-4f8e-9d0a-0c6d5f1f7a12", "email": "ada@example.com"});
+    let refused = api.post("/reminders/pair", pair).await;
+    assert!(refused["error"].is_string(), "{refused}");
     // Each runs when it is due: the last a second time, ten minutes on.
     let params = json!({"ms": 7_200_000});
     api.call(Method::ClockAdvance, params).await.unwrap();

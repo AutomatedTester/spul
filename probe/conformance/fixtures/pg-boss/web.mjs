@@ -58,6 +58,8 @@ const routes = {
     void boss.send("receipt", { email }, { id, db: slowly });
     return { id };
   },
+  // Two of one id, which pg-boss takes neither of.
+  "POST /reminders/pair": async ({ id, email }) => boss.insert("reminder", [{ id, data: { email } }, { id, data: { email } }]),
   // Asked for twice, by an id of the page's own: pg-boss takes only the first.
   "POST /reminders/once": async ({ id, email, hours = 0 }) => ({ job: await boss.send("reminder", { email }, { id, startAfter: hours * 3600 }) }),
   "POST /receipts/retry": async ({ job }) => boss.retry("receipt", job),
