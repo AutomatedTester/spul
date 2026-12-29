@@ -116,6 +116,34 @@ class CheckoutModelTest {
         assertEquals(1001L, checkout.state.order?.number)
     }
 
+    @Test fun nothingIsPaidAfterAChangeThatFailed() {
+        val checkout = open()
+        checkout.addMug()
+        checkout.chooseVisa()
+        hold = true
+        answers["PUT /api/carts/1/items/MUG"] = 502 to """{"error":"pricing_unavailable"}"""
+        checkout.addMug()
+        checkout.pay()
+        answer()
+        assertNull(checkout.state.order)
+        assertEquals("Prices are unavailable just now. Try again in a moment.", checkout.state.problem)
+        checkout.pay()
+        answer()
+        assertEquals(1001L, checkout.state.order?.number)
+    }
+
+    @Test fun aProblemStaysWhenWhatWasTappedAfterItWorks() {
+        val checkout = open()
+        hold = true
+        checkout.addMug()
+        checkout.applyCode("WELCOME10")
+        answers -= "PUT /api/carts/1/items/MUG"
+        answers["PUT /api/carts/1/code"] = 200 to cart(1)
+        answer()
+        assertEquals("PUT /api/carts/1/code", asked.last())
+        assertEquals("The checkout could not reach the shop: no route", checkout.state.problem)
+    }
+
     @Test fun twoTapsOnAddAreTwoOfTheProduct() {
         val checkout = open()
         hold = true
@@ -136,6 +164,7 @@ class CheckoutModelTest {
         answer()
         assertEquals(1L, checkout.state.cart?.id)
         assertEquals(1, asked.count { it == "POST /api/carts" })
+        assertNull(checkout.state.problem)
     }
 
     @Test fun twoTapsOnStartANewOrderStartOneCart() {

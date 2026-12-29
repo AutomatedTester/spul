@@ -40,6 +40,9 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
 
     private val turn = Mutex()
 
+    /** How many of the things that were asked for have failed. */
+    private var failures = 0
+
     init {
         start()
     }
@@ -68,11 +71,16 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
         state = state.copy(card = card.id)
     }
 
-    /** Pays for the cart as it is shown. If it changes first, its new total is shown instead. */
+    /**
+     * Does nothing if the cart was changed, or something failed, between the
+     * tap and its turn: the person has yet to see that. The shop charges for
+     * the cart as it has it.
+     */
     fun pay() {
         val (cart, card) = (state.cart ?: return) to (state.card ?: return)
+        val before = failures
         inTurn {
-            if (state.order != null || state.cart != cart) return@inTurn
+            if (state.order != null || state.cart != cart || failures != before) return@inTurn
             val order = shop.pay(cart.id, card)
             saved.edit { remove(CART) }
             state = state.copy(order = order, problem = null)
@@ -92,11 +100,13 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
 
     private fun change(run: suspend (Cart) -> Cart) {
         val id = state.cart?.id
+        val before = failures
         inTurn {
             val cart = state.cart
             if (cart == null || cart.id != id || state.order != null) return@inTurn
             val changed = run(cart)
-            state = state.copy(cart = changed, problem = null)
+            // What has failed since the tap is not put right by this.
+            state = state.copy(cart = changed, problem = if (failures == before) null else state.problem)
         }
     }
 
@@ -120,6 +130,7 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
         val problem = try {
             return run()
         } catch (e: Refused) {
+            failures++
             if (e.error == "cart_closed") {
                 return trying(explain) {
                     val cart = newCart()
@@ -128,8 +139,10 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
             }
             explain(e)
         } catch (e: IOException) {
+            failures++
             explain(e)
         } catch (e: JSONException) {
+            failures++
             explain(e)
         }
         state = state.copy(problem = problem)
