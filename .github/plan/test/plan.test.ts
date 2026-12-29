@@ -7,12 +7,12 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { keeps, linux, windows } from "../src/parts.ts";
 import { CHECKS, plan, reach, ruled, type Reach } from "../src/plan.ts";
-import { most, needed, type Need } from "../src/windows.ts";
+import { needed, type Need } from "../src/windows.ts";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const SHOPS = ["rails", "react", "vue"];
 const names = (reached: Reach[], need: Need = "all") => {
-  const picked = plan(reached, SHOPS, need);
+  const picked = plan(reached.map((reach) => ({ reach, windows: need })), SHOPS);
   return { linux: picked.linux.map((p) => `${p.part}, ${p.browser}`), windows: picked.windows.map((p) => p.part), shops: picked.shops };
 };
 
@@ -40,8 +40,8 @@ test("a change to Spul itself, or to how CI runs, runs everything", () => {
     ".github/workflows/ci.yml", ".github/workflows/shops.yml", ".github/actions/setup/action.yml", ".github/plan/src/plan.ts",
   ];
   for (const file of files) assert.equal(ruled(file), "everything", file);
-  const all = plan([["npm:@spul/client"], "everything"], SHOPS, "all");
-  assert.deepEqual(all, { everything: true, linux, windows, shops: SHOPS, windowsShops: true });
+  const all = plan([{ reach: ["npm:@spul/client"], windows: "small" }, { reach: "everything", windows: "all" }], SHOPS);
+  assert.deepEqual(all, { everything: true, linux, windows, shops: SHOPS, windowsShops: SHOPS });
 });
 
 test("a crate's own test file runs that crate's tests and the checks", () => {
@@ -66,9 +66,9 @@ test("a change to one shop runs that shop", () => {
 
 test("shared code of Spul runs a small check on Windows, and code for Unix none", () => {
   const all = linux.map((p) => `${p.part}, ${p.browser}`);
-  const small = plan(["everything"], SHOPS, "small");
+  const small = plan([{ reach: "everything", windows: "small" }], SHOPS);
   assert.deepEqual(small.windows.map((p) => p.part), ["Rust build, gaps and bench", "Rust rest"]);
-  assert.equal(small.windowsShops, false);
+  assert.deepEqual(small.windowsShops, []);
   // It left some out, which the table of frameworks has to know.
   assert.equal(small.everything, false);
   assert.deepEqual(names(["everything"], "none"), { linux: all, windows: [], shops: SHOPS });
@@ -78,6 +78,17 @@ test("the small check is of what the change can affect", () => {
   assert.deepEqual(names([["cargo:spul", CHECKS]], "small").windows, ["Rust rest"]);
   assert.deepEqual(names([["py:spul-probe", CHECKS]], "small").windows, ["spul ci"]);
   assert.deepEqual(names([[]], "small").windows, []);
+});
+
+test("a file for Windows runs there what it can affect itself, not what the other files can", () => {
+  const picked = plan([
+    { reach: "everything", windows: "small" },
+    { reach: ["cargo:spul-engine", CHECKS], windows: "all" },
+    { reach: ["npm:@spul/shop-rails"], windows: "all" },
+  ], SHOPS);
+  assert.deepEqual(picked.windows.map((p) => p.part), ["spul ci", "Rust engine", "Rust build, gaps and bench", "Rust rest"]);
+  assert.deepEqual(picked.shops, SHOPS);
+  assert.deepEqual(picked.windowsShops, ["rails"]);
 });
 
 test("a file's name or its code says what it needs on Windows", () => {
@@ -114,9 +125,6 @@ test("a file's name or its code says what it needs on Windows", () => {
 test("a file with nothing to run needs nothing on Windows, and one nothing is known of needs all", () => {
   assert.equal(needed("README.md", [], ["os.name"]), "none");
   assert.equal(needed("new/thing.xyz", "everything", [""]), "all");
-  assert.equal(most([]), "none");
-  assert.equal(most(["none", "small", "none"]), "small");
-  assert.equal(most(["small", "all"]), "all");
 });
 
 test("a file that nothing is known of runs everything", () => {
@@ -197,9 +205,9 @@ console.log(JSON.stringify({ run: [{ target: "npm:@spul/" + files[0].split("/")[
   assert.equal(one.shops, '["vue"]');
   const two = outputs({ "examples/shop-vue/a.ts": "2", "examples/shop-rails/new.rb": "1" }, spul);
   assert.equal(two.shops, '["rails","vue"]');
-  assert.equal(one["windows-shops"], "false");
+  assert.equal(one["windows-shops"], "[]");
   const taken = outputs({ "examples/shop-vue/a.ts": 'if (process.platform === "win32") {}' }, spul);
-  assert.equal(taken["windows-shops"], "true");
+  assert.equal(taken["windows-shops"], '["vue"]');
 });
 
 test("everything runs when the graph cannot be asked", { skip }, () => {
