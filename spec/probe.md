@@ -84,7 +84,7 @@ globalThis.__spulProbe = {
   own Element Click does with an option. It marks an input, focuses the
   `<select>`, selects the option, and fires `input` and `change` if that
   changed anything. It replies `false`, and has done nothing, if the node is
-  no option of a `<select>`, or is disabled.
+  no option of a `<select>`, or is disabled or hidden.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").

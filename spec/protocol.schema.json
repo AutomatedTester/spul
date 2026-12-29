@@ -364,7 +364,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Selects the option of this node id in its <select>: marks an input, focuses the <select>, and fires input and change if the choice changed. Replies true, or false if the node is no option of a <select> or is disabled, with nothing done.",
+          "description": "Selects the option of this node id in its <select>: marks an input, focuses the <select>, and fires input and change if the choice changed. Replies true, or false if the node is no option of a <select>, or is disabled or hidden, with nothing done.",
           "type": "object",
           "required": ["type", "node"],
           "properties": { "type": { "const": "choose" }, "node": { "type": "string" } },
