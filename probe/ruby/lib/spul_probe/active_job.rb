@@ -13,6 +13,8 @@ module SpulProbe
 
     # Where a thread keeps the jobs the application is handing to their queue.
     ENQUEUING = :spul_enqueuing
+    # Where a thread keeps what is to end with the transaction it is in.
+    ENDING = :spul_ending
     # The queues that are tables: a job is on one once its transaction has
     # been committed, and never was if that is rolled back.
     TABLES = %w[delayed_job good_job que solid_queue].freeze
@@ -22,21 +24,24 @@ module SpulProbe
       def enqueuing(jobs)
         # What tells of one by itself takes it out.
         handed = jobs.dup
-        about_to_queue(jobs.reject { |job| Sidekiq.takes?(job.class) }, table: jobs.any? { |job| table?(job) }) do
-          Work.holding(ENQUEUING, handed) do
-            result = yield
-            handed.each { |job| queued(job, table: table?(job)) unless Sidekiq.takes?(job.class) }
-            result
+        in_tables, others = jobs.reject { |job| Sidekiq.takes?(job.class) }.partition { |job| table?(job) }
+        about_to_queue(in_tables, table: true) do
+          about_to_queue(others, table: false) do
+            Work.holding(ENQUEUING, handed) do
+              result = yield
+              handed.each { |job| queued(job, table: table?(job)) unless Sidekiq.takes?(job.class) }
+              result
+            end
           end
         end
       end
 
       # Around a call that puts these jobs on their queue and tells of it. Those
       # that can run at once are work from now on, until that is told or a
-      # transaction they are in is rolled back.
+      # transaction they are in has ended without them.
       def about_to_queue(jobs, table:)
         probe = Service.current
-        return yield unless probe&.connected?
+        return yield if jobs.empty? || !probe&.connected?
 
         finish = nil
         Work.uninterrupted { finish = probe.jobs.about_to_queue(jobs.map(&:job_id), soon(jobs, probe.jobs.now)) }
@@ -67,11 +72,14 @@ module SpulProbe
         yield.tap { after_commit(true) { rows.each { |row| probe.jobs.cancelled(Job.new(*row)) } } }
       end
 
+      # As Active Job names a queue that has no name.
+      def queue(name) = name.to_s.empty? ? "default" : name
+
       private
 
       def table?(job) = TABLES.include?(job.class.queue_adapter_name.to_s)
 
-      def named(job) = Job.new(job.queue_name || "default", job.class.name || "job", job.job_id)
+      def named(job) = Job.new(queue(job.queue_name), job.class.name || "job", job.job_id)
 
       # Those of these jobs that are not for later, each with its trace.
       def soon(jobs, now)
@@ -81,7 +89,9 @@ module SpulProbe
 
       def once_settled(table, finish)
         if table && defined?(::ActiveRecord) && ::ActiveRecord.respond_to?(:all_open_transactions)
-          ::ActiveRecord.all_open_transactions.each { |transaction| transaction.after_rollback(&finish) }
+          open = ::ActiveRecord.all_open_transactions
+          open.each { |transaction| transaction.after_rollback(&finish) }
+          Thread.current[ENDING]&.push(finish) unless open.empty?
         end
         after_commit(table, &finish)
       end
@@ -125,7 +135,7 @@ module SpulProbe
         probe = Service.current
         return super unless probe&.connected?
 
-        job = Job.new(data["queue_name"] || "default", data["job_class"], data["job_id"])
+        job = Job.new(ActiveJob.queue(data["queue_name"]), data["job_class"], data["job_id"])
         # Sidekiq's worker has told of it by now.
         return super if Thread.current[Jobs::RUNNING]&.job&.key == job.key
 
@@ -135,6 +145,21 @@ module SpulProbe
 
         probe.jobs.await_queued(job.id)
         probe.jobs.run(job, trace: Trace.parse(data[TRACE])) { super }
+      end
+    end
+
+    # The outermost transaction of a thread. It can end with none of its
+    # callbacks called: a record's own raised first, or the connection is gone.
+    module Transactions
+      def within_new_transaction(...)
+        return super if Thread.current[ENDING]
+
+        ending = []
+        begin
+          Work.holding(ENDING, ending) { super }
+        ensure
+          ending.each(&:call)
+        end
       end
     end
 
@@ -214,6 +239,7 @@ module SpulProbe
       Constants.on("ActiveJob::Core") { |core| core.prepend(Core) }
       Constants.on("ActiveJob::Enqueuing") { |enqueuing| enqueuing.prepend(Enqueuing) }
       Constants.on("ActiveJob::Continuable") { |continuable| continuable.prepend(Continuable) }
+      Constants.on("ActiveRecord::ConnectionAdapters::TransactionManager") { |transactions| transactions.prepend(Transactions) }
       Constants.on("SolidQueue::Job") do |job|
         job.singleton_class.prepend(SolidQueue)
         job.prepend(Waiting)
