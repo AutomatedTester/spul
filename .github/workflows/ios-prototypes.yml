@@ -7,7 +7,7 @@ name: iOS prototypes
 on:
   push:
     branches: [claude/ios-probe-prototype]
-    paths: [prototypes/ios-clock/**, prototypes/ios-input/**, prototypes/ios-tree/**, .github/workflows/ios-prototypes.yml]
+    paths: [prototypes/ios-clock/**, prototypes/ios-input/**, prototypes/ios-tree/**, prototypes/ios-worlds/**, .github/workflows/ios-prototypes.yml]
 
 permissions:
   contents: read
@@ -26,10 +26,17 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { ios: 26, runner: macos-26-intel, only: tree }
+          - { ios: 26, runner: macos-26-intel, only: worlds }
+          - { ios: 27, runner: xcode-27, only: worlds }
     steps:
       - uses: actions/checkout@v4
+      - name: Do two simulators have two worlds?
+        if: "!matrix.only || matrix.only == 'worlds'"
+        run: |
+          echo "127.0.0.1 shop.test" | sudo tee -a /etc/hosts
+          python3 prototypes/ios-worlds/run.py ${{ matrix.ios }}
       - name: Start one device for all of them
+        if: always() && matrix.only != 'worlds'
         run: |
           read -r phone runtime < <(xcrun simctl list runtimes --json | python3 -c "
           import json, sys
@@ -42,13 +49,13 @@ jobs:
           # Until it is done nothing else runs: it takes most of the machine.
           xcrun simctl bootstatus "$device" -b
       - name: Does an app's time follow the clock?
-        if: always() && matrix.only != 'tree'
+        if: always() && !matrix.only
         run: python3 prototypes/ios-clock/run.py ${{ matrix.ios }}
       - name: Does a touch land while the clock stands still?
-        if: always() && matrix.only != 'tree'
+        if: always() && !matrix.only
         run: python3 prototypes/ios-input/run.py ${{ matrix.ios }}
       - name: Can the accessibility tree be read inside an app?
-        if: always()
+        if: always() && (!matrix.only || matrix.only == 'tree')
         run: |
           xcrun simctl shutdown "$SPUL_DEVICE"
           python3 prototypes/ios-tree/run.py ${{ matrix.ios }}
@@ -67,4 +74,6 @@ jobs:
             prototypes/ios-input/out/*.ips
             prototypes/ios-clock/out/*.err
             prototypes/ios-tree/out/raw.json
+            prototypes/ios-worlds/out/*.notes
+            prototypes/ios-worlds/out/*.refused
           if-no-files-found: ignore
