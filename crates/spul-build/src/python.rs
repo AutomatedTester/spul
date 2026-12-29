@@ -36,7 +36,7 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 
-use crate::{files, junit, one_by_one, BuildAdapter, Commands, Target, TargetKind, Timed};
+use crate::{files, junit, one_by_one, system, BuildAdapter, Commands, Target, TargetKind, Timed};
 
 const PREFIX: &str = "py:";
 
@@ -79,8 +79,7 @@ impl Python {
     pub fn new(root: impl Into<PathBuf>) -> Python {
         let asked = std::env::var_os("SPUL_PYTHON").filter(|p| !p.is_empty());
         let chosen = asked.is_some();
-        let python =
-            asked.unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+        let python = asked.unwrap_or_else(|| system::PYTHON.into());
         Python {
             root: root.into(),
             python,
@@ -416,12 +415,8 @@ impl Project {
     }
 
     fn venv_python(&self) -> PathBuf {
-        let venv = self.dir.join(VENV);
-        if cfg!(windows) {
-            venv.join("Scripts").join("python.exe")
-        } else {
-            venv.join("bin").join("python")
-        }
+        let bin = self.dir.join(VENV).join(system::VENV_BIN);
+        bin.join(format!("python{}", std::env::consts::EXE_SUFFIX))
     }
 }
 
@@ -1392,11 +1387,8 @@ mod tests {
             // leaves the program, which needs nothing beside it, for the rest.
             fs::create_dir_all(&target).unwrap();
             let own = tempfile::tempdir_in(&target).unwrap();
-            let bin = own
-                .path()
-                .join(if cfg!(windows) { "Scripts" } else { "bin" });
-            let python = std::env::var_os("SPUL_PYTHON")
-                .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+            let bin = own.path().join(system::VENV_BIN);
+            let python = std::env::var_os("SPUL_PYTHON").unwrap_or_else(|| system::PYTHON.into());
             let made = Command::new(python)
                 .args(["-m", "venv"])
                 .arg(own.path())
