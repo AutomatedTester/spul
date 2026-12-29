@@ -184,9 +184,11 @@ an entry in `examples/shop/scripts/frameworks.ts` first.
 pages, or else to the file on GitHub. [site/README.md](site/README.md) says how
 to run it.
 
-In CI it has a job of its own. A pull request runs it when it changes `site/`,
-`docs/` or what builds them, or when it moves or removes any file, as a guide
-may link to it. Each push to `trunk` runs it too.
+`site/suite` tests the built site in a browser that Spul drives.
+
+In CI it has a job for each browser. A pull request runs them when it changes
+`site/`, `docs/` or what builds them, or when it moves or removes any file, as
+a guide may link to it. Each push to `trunk` runs them too.
 
 ### Speed budgets
 

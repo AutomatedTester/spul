@@ -38,7 +38,7 @@ jobs:
       matrix:
         include:
           # Everything but the parts below, and the static checks.
-          - { part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site" }
+          - { part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site,!npm:@spul/site-suite" }
           - { part: checkout, filter: "npm:@spul/checkout" }
           # The scenarios play one at a time, so three machines share the
           # files.

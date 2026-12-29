@@ -77,8 +77,8 @@ jobs:
       matrix:
         include:
           # Everything but the parts below, and the static checks.
-          - { browser: chrome, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site" }
-          - { browser: firefox, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site" }
+          - { browser: chrome, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site,!npm:@spul/site-suite" }
+          - { browser: firefox, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site,!npm:@spul/site-suite" }
           - { browser: chrome, part: checkout, filter: "npm:@spul/checkout" }
           - { browser: firefox, part: checkout, filter: "npm:@spul/checkout" }
           # The scenarios play one at a time, so two machines share the files.
@@ -407,25 +407,29 @@ jobs:
   # The website, for a pull request that changes it or what it shows, and for
   # every push to trunk.
   site:
-    name: Spul builds and tests its website
+    name: Spul builds and tests its website (${{ matrix.browser }})
     needs: [changes, build]
     # Not knowing what a pull request touches is a reason to test it.
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.site != 'false' && needs.changes.outputs.spec_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, firefox]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
         with:
-          browser: chrome
+          browser: ${{ matrix.browser }}
           spul: spul-linux
       - name: Spul builds and tests the website
-        run: ./target/release/spul ci --filter npm:spul-site
+        run: ./target/release/spul ci --filter npm:spul-site,npm:@spul/site-suite
         env:
           ASTRO_TELEMETRY_DISABLED: "1"
       # To look at it before it merges: unpack it, and serve the directory.
       - name: Keep the website as it was built
-        if: always()
+        if: always() && matrix.browser == 'chrome'
         uses: actions/upload-artifact@v4
         with:
           name: website
@@ -436,7 +440,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: spul-logs-site
+          name: spul-logs-site-${{ matrix.browser }}
           path: target/spul/logs
           retention-days: 7
           if-no-files-found: ignore
