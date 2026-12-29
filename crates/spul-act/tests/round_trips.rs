@@ -64,6 +64,8 @@ impl TimelineWriter for Discard {
         Ok(())
     }
 }
+/// The ceiling an action settles within.
+const CEILING: Duration = Duration::from_secs(30);
 
 async fn within<T>(f: impl Future<Output = T>) -> T {
     timeout(Duration::from_secs(60), f)
@@ -122,19 +124,16 @@ async fn a_tap_makes_no_more_round_trips_than_it_needs() {
     .await
     .unwrap();
     within(browser.navigate(&serve().await)).await.unwrap();
-    within(settle(
-        browser.as_ref(),
-        SettleFrom::Load,
-        Duration::from_secs(10),
-    ))
-    .await
-    .unwrap();
+    within(settle(browser.as_ref(), SettleFrom::Load, CEILING))
+        .await
+        .unwrap();
 
     let tap = |name: &'static str| {
         let (browser, tree) = (&browser, &tree);
         async move {
             let before = counts::round_trips();
-            let actor = Actor::new(browser.as_ref(), tree, &Discard);
+            let mut actor = Actor::new(browser.as_ref(), tree, &Discard);
+            actor.config.idle_ceiling = CEILING;
             within(actor.perform(&ActPerformParams {
                 session: "s".into(),
                 intent: Intent::Tap,

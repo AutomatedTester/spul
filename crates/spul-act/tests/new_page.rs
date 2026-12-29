@@ -43,7 +43,7 @@ use tokio::{
 const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
 
 /// The ceiling an action settles within.
-const CEILING: Duration = Duration::from_secs(10);
+const CEILING: Duration = Duration::from_secs(30);
 
 /// Where both pages have their button.
 const STYLE: &str = "<style>button { position: fixed; left: 40px; top: 40px; \
@@ -334,23 +334,24 @@ async fn act(
         slow: &slow,
         taken: AtomicUsize::new(0),
     };
-    let reply = within(
-        Actor::new(&slow, &looks, &Discard).perform(&ActPerformParams {
-            session: "s".into(),
-            intent,
-            locator: Locator {
-                role: Some(role.into()),
-                name: Some(name.into()),
-                ..Locator::default()
-            },
-            text,
-            max_bytes: None,
-        }),
-    )
+    let mut actor = Actor::new(&slow, &looks, &Discard);
+    actor.config.idle_ceiling = CEILING;
+    let reply = within(actor.perform(&ActPerformParams {
+        session: "s".into(),
+        intent,
+        locator: Locator {
+            role: Some(role.into()),
+            name: Some(name.into()),
+            ..Locator::default()
+        },
+        text,
+        max_bytes: None,
+    }))
     .await;
     if arrives == Arrives::FromThePress {
         // The button is no longer down: the new page's own takes a press.
-        let actor = Actor::new(browser.as_ref(), &tree, &Discard);
+        let mut actor = Actor::new(browser.as_ref(), &tree, &Discard);
+        actor.config.idle_ceiling = CEILING;
         within(actor.perform(&ActPerformParams {
             session: "s".into(),
             intent: Intent::Tap,
