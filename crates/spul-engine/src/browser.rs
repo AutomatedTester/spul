@@ -1130,11 +1130,10 @@ impl Browsers {
                 .await;
         }
         let options = self.options.as_ref().ok_or_else(|| {
-            ToolError::known(
-                ErrorCode::NoBrowser,
-                "no browser: set SPUL_CHROMEDRIVER to a chromedriver matching your Chrome \
-                 (and SPUL_CHROME to that Chrome)",
-            )
+            let why = LaunchOptions::try_from_env()
+                .err()
+                .unwrap_or_else(|| "this engine was given none".into());
+            ToolError::known(ErrorCode::NoBrowser, format!("no browser to run in: {why}"))
         })?;
         let open_world = open;
         // What an open world's services answer is never taped.

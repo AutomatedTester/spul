@@ -6,7 +6,8 @@ An error with a code says so, as in `error[no-browser]`, and
 
 Each page is `<code>.md`. It has an example that causes the error, then why it
 happens and how to fix it. The example is run by the tests of `crates/spul`,
-which check that it gives that code. To add a code:
+which check that it gives that code. (`no-daemon` is tried on another port than
+its page names, where a daemon may be running.) To add a code:
 
 1. Add it to `ErrorCode` in `crates/spul-protocol/src/codes.rs`. Give one code
    to each cause that a person can fix. An app that is not as a test says gets

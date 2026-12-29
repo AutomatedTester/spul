@@ -35,4 +35,7 @@ outside any package.
 
 - Check the path for a typo, and that it starts from the directory of
   `spul.toml`.
-- If a build writes it, run that build first.
+- If a build writes it, run the project's own build command first, such as
+  `npm run build`. `spul build` stops at this error too.
+- Or have the build write to a directory that Spul knows as a build's, such as
+  `dist`.

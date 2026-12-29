@@ -130,20 +130,10 @@ pub fn targets(root: &Path, world: &World, known: &BTreeSet<String>) -> ToolResu
                     inputs.extend(crate::files::walk_all(&path)?);
                 }
                 Source::File(file) => {
-                    return Err(ToolError::known(
-                        ErrorCode::MissingFixture,
-                        format!(
-                        "spul.toml: the response file of fixture {name}, {file}, does not exist"
-),
-                    ));
+                    return Err(missing(format!("response file of fixture {name}, {file}")));
                 }
                 Source::Directory(dir) => {
-                    return Err(ToolError::known(
-                        ErrorCode::MissingFixture,
-                        format!(
-                            "spul.toml: the directory fixture {name} serves, {dir}, does not exist"
-                        ),
-                    ));
+                    return Err(missing(format!("directory fixture {name} serves, {dir}")));
                 }
             }
         }
@@ -447,6 +437,14 @@ fn is_source(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| SOURCE_EXTENSIONS.contains(&e))
+}
+
+/// What a fixture answers with is not there.
+fn missing(what: String) -> ToolError {
+    ToolError::known(
+        ErrorCode::MissingFixture,
+        format!("spul.toml: the {what}, does not exist"),
+    )
 }
 
 fn internal(msg: impl Into<String>) -> ToolError {

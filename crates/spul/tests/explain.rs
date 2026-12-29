@@ -171,6 +171,21 @@ fn no_browser() {
 }
 
 #[test]
+fn a_missing_firefox_is_not_reported_as_a_missing_chromedriver() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["session", "new"].map(str::to_string);
+    let out = spul(&args, dir.path())
+        .env("PATH", dir.path())
+        .env("SPUL_BROWSER", "firefox")
+        .output()
+        .unwrap();
+    let said = text(&out);
+    assert!(said.contains("error[no-browser]: "), "{said}");
+    assert!(said.contains("SPUL_FIREFOX"), "{said}");
+    assert!(!said.contains("SPUL_CHROMEDRIVER"), "{said}");
+}
+
+#[test]
 fn no_probe() {
     example_gives(ErrorCode::NoProbe, |c, _| {
         c.env("SPUL_PROBE_NODE", "missing/probe.js");
