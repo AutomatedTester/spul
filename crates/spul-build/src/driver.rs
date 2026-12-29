@@ -600,10 +600,19 @@ impl Driver {
 
     /// Unreadable or missing results mean nothing is known: run everything.
     pub(crate) fn load(&self) -> Results {
-        std::fs::read_to_string(self.results_path())
+        let mut results: Results = std::fs::read_to_string(self.results_path())
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Results saved before such a test had an outcome of its own.
+        let items = results.nodes.values_mut().flat_map(|n| &mut n.items);
+        for item in items.filter(|i| i.outcome == ItemOutcome::Skipped) {
+            if let Some(why) = item.reason.as_deref().and_then(crate::junit::could_not_run) {
+                item.reason = (!why.is_empty()).then(|| why.to_owned());
+                item.outcome = ItemOutcome::ToolError;
+            }
+        }
+        results
     }
 
     fn save(&self, results: &Results) -> ToolResult<()> {

@@ -78,7 +78,10 @@ pub fn parse_named(xml: &str, item_name: impl Fn(Case) -> String) -> ToolResult<
                 let why = s.attribute("message").map(str::trim);
                 let why = why.filter(|m| !m.is_empty() && *m != "true");
                 match why.and_then(could_not_run) {
-                    Some(why) => (ItemOutcome::ToolError, Some(why.to_owned())),
+                    Some(why) => (
+                        ItemOutcome::ToolError,
+                        (!why.is_empty()).then(|| why.to_owned()),
+                    ),
                     None => (ItemOutcome::Skipped, why.map(str::to_owned)),
                 }
             } else {
@@ -97,11 +100,11 @@ pub fn parse_named(xml: &str, item_name: impl Fn(Case) -> String) -> ToolResult<
 /// Why Spul could not run a test, when that is why it was skipped. A test
 /// runner has no such outcome, so a harness reports it as a TODO that starts
 /// with `tool_error: ` (`promoted` in `client/ts`), once more when the
-/// daemon's own message does too.
-fn could_not_run(why: &str) -> Option<&str> {
-    let mut rest = why.strip_prefix("tool_error: ")?;
-    while let Some(inner) = rest.strip_prefix("tool_error: ") {
-        rest = inner;
+/// daemon's own message does too. Empty when nothing says why.
+pub(crate) fn could_not_run(why: &str) -> Option<&str> {
+    let mut rest = why.strip_prefix("tool_error:")?.trim_start();
+    while let Some(inner) = rest.strip_prefix("tool_error:") {
+        rest = inner.trim_start();
     }
     Some(rest)
 }

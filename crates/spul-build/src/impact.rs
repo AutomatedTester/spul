@@ -45,13 +45,14 @@ pub struct Reached {
     /// run here, so whether it has any is not known.
     pub tests: Option<Vec<String>>,
     /// Those that passed on the working tree as it is, and share no name
-    /// with one that was skipped.
+    /// with one that was skipped or could not run.
     pub passing: Vec<String>,
     /// How long those tests took, where the adapter could tell.
     pub took: Option<Duration>,
     /// Whether they have run on the working tree as it is.
     pub ran: bool,
-    /// Whether every one of them passed, or was skipped, when they did.
+    /// Whether none of them failed when they did. Some may have been skipped,
+    /// or could not run.
     pub passed: bool,
     /// What kept them from running on the working tree as it is, while it
     /// still fails. Empty once they have run.

@@ -135,8 +135,8 @@ export function record(root: string, project: string, place: Place, previous: bo
 
 /**
  * Throws unless the shared suite ran whole, by what `spul ci` printed. A test
- * that Spul could not decide is no failure of the app, so the job may pass
- * with it, and yet it shows nothing about the framework.
+ * that was skipped does not fail the job, and one that Spul could not decide
+ * is no failure of the app, and yet neither shows that the framework works.
  */
 export function suiteRan(log: string, project: string): void {
   const suite = kindOf(project) === "sample" ? "@spul/samples" : `@spul/${project}`;
