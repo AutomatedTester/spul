@@ -153,6 +153,7 @@ impl Store {
             test: options.test,
             commit: options.commit,
             platform: None,
+            changed_from: None,
             client: options.client,
         };
         // The log first: once run.json exists, readers list the run.
