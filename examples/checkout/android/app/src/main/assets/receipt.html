@@ -47,7 +47,9 @@ async function show(number) {
 
 show({{number}}).catch((error) => {
   document.title = "No receipt";
-  document.querySelector("main").replaceChildren(el("p", { role: "alert" }, `The receipt could not be shown: ${error.message}`));
+  // An alert takes no name from its content, so it is named for what it says.
+  const problem = `The receipt could not be shown: ${error.message}`;
+  document.querySelector("main").replaceChildren(el("p", { role: "alert", "aria-label": problem }, problem));
 });
 </script>
 </body>

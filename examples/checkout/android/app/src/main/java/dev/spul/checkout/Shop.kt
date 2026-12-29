@@ -1,5 +1,6 @@
 package dev.spul.checkout
 
+import android.net.Uri
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -54,7 +55,7 @@ class Shop(private val client: OkHttpClient, val url: HttpUrl) {
     suspend fun cart(id: Long): Cart = cart(ask("GET", "api/carts/$id"))
 
     suspend fun setQuantity(cart: Long, sku: String, quantity: Int): Cart =
-        cart(ask("PUT", "api/carts/$cart/items/$sku", JSONObject().put("quantity", quantity)))
+        cart(ask("PUT", "api/carts/$cart/items/${Uri.encode(sku)}", JSONObject().put("quantity", quantity)))
 
     suspend fun applyCode(cart: Long, code: String): Cart = cart(ask("PUT", "api/carts/$cart/code", JSONObject().put("code", code)))
 
