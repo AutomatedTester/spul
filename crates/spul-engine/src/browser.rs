@@ -692,8 +692,8 @@ pub(crate) struct Browsers {
     /// Set by [`Browsers::shutdown`], under the `idle` lock: no session
     /// starts after it, and no browser is kept warm.
     stopping: tokio::sync::watch::Sender<bool>,
-    /// Read by the start and the end of a native app's session while they
-    /// run. [`Browsers::shutdown`] writes it last, to wait for them: the
+    /// Read while a browser is looked for, and by the start and the end of a
+    /// native app's session while they run. [`Browsers::shutdown`] writes it last, to wait for them: the
     /// session is not among the live ones then, so nothing else would end
     /// its app before the process exits.
     underway: tokio::sync::RwLock<()>,
@@ -1129,7 +1129,11 @@ impl Browsers {
                 )
                 .await;
         }
-        let options = self.finder.find().await?;
+        // It may download one, which a shutdown stops and waits for.
+        let options = {
+            let _underway = self.underway.read().await;
+            self.unless_stopping(self.finder.find()).await?
+        };
         let open_world = open;
         // What an open world's services answer is never taped.
         let services = world.as_ref().is_some_and(|w| w.slice.is_some());
