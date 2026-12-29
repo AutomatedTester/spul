@@ -35,6 +35,35 @@ class JobsTest < Minitest::Test
     end
   end
 
+  def test_a_job_waits_on_when_calls_to_queue_it_again_fail_at_once
+    script = <<~RUBY
+      job = SpulProbe.job("mail", "receipt", 7).queued
+      jobs = SpulProbe::Service.current.jobs
+      begin
+        jobs.queuing([7], [[job, nil]]) { jobs.queuing([7], [[job, nil]]) { raise "no queue" } }
+      rescue RuntimeError
+        SpulProbe.declare("end").call
+      end
+    RUBY
+    FakeDaemon.run(script) do |_daemon, peer|
+      ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal ["mail 7", "end"], ended["items"].map { |i| i["id"] }
+      assert_equal [%w[queued 7]], phases(peer)
+    end
+  end
+
+  def test_a_job_waits_for_the_thread_that_queues_it_but_not_for_its_own
+    script = <<~RUBY
+      jobs = SpulProbe::Service.current.jobs
+      took = -> { from = Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond); jobs.await_queued(7); Process.clock_gettime(Process::CLOCK_MONOTONIC, :millisecond) - from }
+      jobs.queuing([7], []) { p [took.call < 500, Thread.new(&took).value >= 900] }
+      p took.call < 500
+    RUBY
+    FakeDaemon.run(script, clock: "real") do |daemon, _peer|
+      assert_equal ["[true, true]", "true"], [daemon.line, daemon.line]
+    end
+  end
+
   def test_a_job_that_queues_itself_again_waits_again
     script = <<~RUBY
       job = SpulProbe.job("mail", "receipt", 7)

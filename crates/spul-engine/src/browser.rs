@@ -131,6 +131,14 @@ async fn within<T>(
     tokio::time::timeout(ceiling, work).await.map_err(late)?
 }
 
+/// Why no session starts any more.
+fn shutting_down() -> Error {
+    Error::new(
+        ErrorKind::ToolError,
+        "the engine is shutting down: it starts no more sessions",
+    )
+}
+
 /// How long a frame may take before the call goes on without it.
 const FRAME_CEILING: Duration = Duration::from_secs(5);
 
@@ -682,7 +690,12 @@ pub(crate) struct Browsers {
     keep_warm: bool,
     /// Set by [`Browsers::shutdown`], under the `idle` lock: no session
     /// starts after it, and no browser is kept warm.
-    stopping: std::sync::atomic::AtomicBool,
+    stopping: tokio::sync::watch::Sender<bool>,
+    /// Read by the start and the end of a native app's session while they
+    /// run. [`Browsers::shutdown`] writes it last, to wait for them: the
+    /// session is not among the live ones then, so nothing else would end
+    /// its app before the process exits.
+    underway: tokio::sync::RwLock<()>,
     launches: Launches,
 }
 
@@ -878,7 +891,8 @@ impl Browsers {
             live: Mutex::new(HashMap::new()),
             idle: Mutex::new(Vec::new()),
             keep_warm: false,
-            stopping: std::sync::atomic::AtomicBool::new(false),
+            stopping: tokio::sync::watch::Sender::new(false),
+            underway: tokio::sync::RwLock::new(()),
             launches: Launches::default(),
         }
     }
@@ -915,11 +929,12 @@ impl Browsers {
 
     /// Stops for good: starts no more sessions, ends each session still
     /// running as a tool error, and closes every browser, so none outlives
-    /// the process with its profile.
+    /// the process with its profile. Gives up native apps that are starting,
+    /// and waits for those that are closing already.
     pub(crate) async fn shutdown(&self) {
         let idle = {
             let mut idle = self.idle.lock().expect("idle browsers lock");
-            self.stopping.store(true, Ordering::SeqCst);
+            self.stopping.send_replace(true);
             std::mem::take(&mut *idle)
         };
         let mut closing = tokio::task::JoinSet::new();
@@ -943,6 +958,7 @@ impl Browsers {
             let _ = self.finish(live, false).await;
         }
         while closing.join_next().await.is_some() {}
+        drop(self.underway.write().await);
     }
 
     /// How many browsers these sessions have launched.
@@ -1316,17 +1332,21 @@ impl Browsers {
         commit: tokio::task::JoinHandle<Option<String>>,
         (session_clock, seed): (&SessionClock, u32),
     ) -> EngineResult<()> {
+        let _underway = self.underway.read().await;
         self.starting()?;
-        let app = within(START_CEILING, "starting the native app", apps.start()).await?;
+        let starting = within(START_CEILING, "starting the native app", apps.start());
+        let app = self.unless_stopping(starting).await?;
         let place = Place::Native(app);
-        run.commit = commit.await.ok().flatten();
         let clock = run_on(session_clock, &mut run);
         let started_at = run.started_at.clone();
         let mut writer = None;
         let result = async {
+            let commit = async { EngineResult::Ok(commit.await.ok().flatten()) };
+            run.commit = self.unless_stopping(commit).await?;
             if let (Some(clock), Place::Native(app)) = (&clock, &place) {
                 let app = Restarts(app.as_ref());
-                app.start_with(&clock.probe_config()).await?;
+                self.unless_stopping(app.start_with(&clock.probe_config()))
+                    .await?;
             }
             let run = store.create_run(&session.run, run)?;
             let writer = &*writer.insert(Arc::new(Tracked::new(run, seed)));
@@ -1356,13 +1376,23 @@ impl Browsers {
 
     /// Refuses a session once the engine is shutting down.
     fn starting(&self) -> EngineResult<()> {
-        if self.stopping.load(Ordering::SeqCst) {
-            return Err(Error::new(
-                ErrorKind::ToolError,
-                "the engine is shutting down: it starts no more sessions",
-            ));
+        match *self.stopping.borrow() {
+            true => Err(shutting_down()),
+            false => Ok(()),
         }
-        Ok(())
+    }
+
+    /// `work` on starting a session, dropped once the engine shuts down.
+    async fn unless_stopping<T, E: Into<Error>>(
+        &self,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> EngineResult<T> {
+        let mut stopping = self.stopping.subscribe();
+        tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stopping| *stopping) => Err(shutting_down()),
+            done = work => done.map_err(Into::into),
+        }
     }
 
     /// Takes in a session that has started.
@@ -1372,7 +1402,7 @@ impl Browsers {
             let mut all = self.live.lock().expect("session map lock");
             // Looked at again under the lock shutdown takes its sessions
             // under: one it did not see is ended here.
-            let late = self.stopping.load(Ordering::SeqCst);
+            let late = *self.stopping.borrow();
             if !late {
                 all.insert(session.id.clone(), live.clone());
             }
@@ -1391,6 +1421,10 @@ impl Browsers {
     }
 
     pub(crate) async fn end(&self, session: &Session) -> EngineResult<()> {
+        let _underway = match self.is_native(session) {
+            true => Some(self.underway.read().await),
+            false => None,
+        };
         let Some(live) = self
             .live
             .lock()
@@ -1494,7 +1528,7 @@ impl Browsers {
                 let kept = reusable && {
                     // Under the lock that shutdown takes the idle list with.
                     let mut idle = self.idle.lock().expect("idle browsers lock");
-                    let keep = !self.stopping.load(Ordering::SeqCst) && idle.len() < MAX_IDLE;
+                    let keep = !*self.stopping.borrow() && idle.len() < MAX_IDLE;
                     if keep {
                         idle.push(Warm {
                             spare: Spare::soon(&browser, gated),

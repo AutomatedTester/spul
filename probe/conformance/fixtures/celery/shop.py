@@ -8,10 +8,23 @@ import sys
 import time
 
 from celery import Celery
+from celery.schedules import crontab
+from celery.signals import beat_init
 
 app = Celery("shop", broker=os.environ["REDIS_URL"], backend=os.environ["REDIS_URL"])
 app.conf.task_routes = {"mail.*": {"queue": "mail"}}
 app.conf.broker_connection_retry_on_startup = True
+app.conf.timezone = "Europe/Amsterdam"
+app.conf.beat_schedule = {
+    "report": {"task": "orders.pick", "schedule": crontab(hour=4, minute=0), "args": ("report",)},
+    "stock": {"task": "orders.pack", "schedule": 15 * 60, "args": (["stock"],)},
+}
+
+
+@beat_init.connect
+def ready(**_):
+    # Not sys.stdout, which Celery sends to its log.
+    print("listening 0", file=sys.__stdout__, flush=True)
 
 
 class Down(Exception):

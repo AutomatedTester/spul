@@ -886,6 +886,35 @@ async fn a_job_is_recorded_queued_before_the_worker_that_was_quicker_started_it(
 }
 
 #[tokio::test]
+async fn a_job_queued_again_is_recorded_so_before_a_quick_worker_started_it() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut worker, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    send(&mut worker, job_work(&[], true)).await;
+    send(&mut web, job_work(&["1"], true)).await;
+    send(&mut web, job_step("cart", "queued", "1")).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut worker, job_step("cart", "started", "1")).await;
+    send(&mut worker, job_step("cart", "failed", "1")).await;
+    jobs(&hub, &mut events, &mut [&mut worker]).await;
+    // The web process, which was not told that it ran, queues it again: it
+    // lists both, then the new one alone, and then says that it queued it.
+    send(&mut web, job_work(&["1", "1"], true)).await;
+    send(&mut web, job_work(&["1"], true)).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut worker, job_step("cart", "started", "1")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    send(&mut web, job_step("cart", "queued", "1")).await;
+    let mut phases = Vec::new();
+    while phases.len() < 2 {
+        if let HubEvent::Record { body, .. } = events.recv().await.unwrap() {
+            phases.push(serde_json::to_value(body).unwrap()["phase"].clone());
+        }
+    }
+    assert_eq!(phases, ["queued", "started"]);
+}
+
+#[tokio::test]
 async fn jobs_that_fall_due_together_start_without_waiting_to_be_queued() {
     let (hub, mut events, url) = hub().await;
     let (mut web, _) = connect(&url, &hub, "cart", 1).await;

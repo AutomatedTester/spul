@@ -94,10 +94,11 @@ env = [
 ]
 
 # The Angular shop: the suite on the single-page app's production build
-# (examples/shop-angular), in front of the checkout's services.
+# (examples/shop-angular), in front of the checkout's services. And its help
+# page, in an app that goes by zone.js (examples/shop/stacks/angular/zone).
 [build.targets."npm:@spul/shop-angular"]
 inputs = ["e2e/src", "examples/shop/suite"]
-deps = ["cargo:spul", "npm:@spul/client", "npm:shop-angular", "py:checkout-pricing", "npm:@spul/probe-node", "py:spul-probe"]
+deps = ["cargo:spul", "npm:@spul/client", "npm:shop-angular", "npm:shop-angular-zone", "py:checkout-pricing", "npm:@spul/probe-node", "py:spul-probe"]
 world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
@@ -162,7 +163,7 @@ env = [
 # as built, and its Ruby service with the gems of the Ruby probe's tests.
 [build.targets."npm:@spul/probe-conformance"]
 inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
-deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest"]
+deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:sample-flask"]
 env = ["SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY"]
 
 # The Ruby probe's own tests start a Postgres server.
@@ -475,6 +476,11 @@ slice = "checkout"
 match = { url = "http://cart/*" }
 response = { dir = "examples/shop-angular/dist/shop-angular/browser", fallback = "index.html", except = ["/api/*"] }
 
+# Its help page is files alone, and asks no service for anything.
+[world.overrides.fixtures.shop-angular-zone]
+match = { url = "http://shop-angular-help/*" }
+response = { dir = "examples/shop/stacks/angular/zone/dist/shop-angular-zone/browser" }
+
 # The Vue shop's build is files that a static host serves, with the cart
 # answering /api on the same origin. The app routes in the page, so an address
 # with no file of its own gets the page.
@@ -564,9 +570,9 @@ migrations = "examples/checkout/db/pricing/migrations"
 # parcels with is another company's, so a fixture answers for it.
 [build.targets."npm:@spul/samples"]
 inputs = ["e2e/src"]
-deps = ["cargo:spul", "npm:@spul/client", "npm:@spul/probe-node", "npm:@spul/sample-express", "npm:@spul/sample-nest"]
+deps = ["cargo:spul", "npm:@spul/client", "npm:@spul/probe-node", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:spul-probe", "py:sample-flask"]
 world = true
-env = ["SPUL_BIN", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE"]
+env = ["SPUL_BIN", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON"]
 
 [services.returns-express]
 start = ["node", "dist/server.js"]
@@ -605,6 +611,29 @@ inputs = ["probe/conformance/samples/nest/src/migrations", "probe/conformance/sa
 
 [slices.returns-nest]
 services = ["returns-nest"]
+
+[services.returns-flask]
+start = [".venv/bin/python", "-m", "waitress", "--listen=127.0.0.1:4022", "--call", "returns_api:create_app"]
+dir = "probe/conformance/samples/flask"
+runtime = "python"
+port = 4022
+database = "returns-flask"
+ready = "/healthz"
+
+[databases.returns-flask]
+engine = "postgres"
+
+[databases.returns-flask.migrate]
+command = [".venv/bin/python", "-m", "flask", "--app", "returns_api", "db", "upgrade"]
+dir = "probe/conformance/samples/flask"
+inputs = ["probe/conformance/samples/flask/migrations"]
+
+[slices.returns-flask]
+services = ["returns-flask"]
+
+[[world.overrides]]
+tests = "@spul/samples::flask: *"
+slice = "returns-flask"
 
 [[world.overrides]]
 tests = "@spul/samples::express: *"

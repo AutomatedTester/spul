@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { connect, createServer, type AddressInfo, type Server } from "node:net";
 import { test } from "node:test";
+import { freePort } from "../scripts/postgres.ts";
 import { CART } from "../scripts/services.ts";
 
 async function listen(server: Server): Promise<number> {
@@ -25,10 +26,9 @@ function accepts(port: number): Promise<boolean> {
 }
 
 test("the cart takes no request before it has found the jobs an earlier run left", { timeout: 60_000 }, async () => {
-  // A free port, which the cart is told to listen on.
-  const free = createServer();
-  const port = await listen(free);
-  await new Promise((resolve) => free.close(resolve));
+  // The port the cart is told to listen on. The database below is given
+  // none from its range.
+  const port = await freePort();
   // A database that never answers: the cart's first connection to it, with
   // no request sent, is the one that looks for those jobs.
   let asked: () => void = () => undefined;

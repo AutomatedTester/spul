@@ -100,6 +100,8 @@ function why(error: unknown): string {
 /** The steps of each job the service queues or runs: `(queue, kind, id)` names one. */
 export function jobSteps(probe: JobProbe): (queue: string, job: string, id: string) => Steps {
   const queued = new Map<string, { end: () => void; trace: Trace | undefined; due: number | undefined; recorded: boolean }>();
+  // Jobs queued before that are being queued again: what ends the work of that.
+  const again = new Map<string, Set<() => void>>();
   // Jobs running here: queued() for one of them (the worker claimed it
   // before the application said it was queued) adds no work. Once a run
   // ends, queued() is new work: a failed job queued again for a retry.
@@ -130,9 +132,29 @@ export function jobSteps(probe: JobProbe): (queue: string, job: string, id: stri
       before?.end();
       return it;
     };
+    // This process may not know that the job has run in another since, and only
+    // once it is recorded does the daemon take it for waiting again. So queuing
+    // it is work of its own, and the job is listed once more, by which a quick
+    // worker's start waits for the record. It may be queued for nothing: then
+    // it waits as it did, if it does.
+    const queuingAgain = (trace: Trace | undefined) => {
+      const queuing = probe.work.add({ kind: "message", id: `queuing ${queue} ${id} again` });
+      const listed = work(trace, true);
+      const all = again.get(key) ?? new Set();
+      again.set(key, all);
+      const end = () => {
+        if (!all.delete(end)) return;
+        if (!all.size) again.delete(key);
+        listed();
+        queuing();
+      };
+      all.add(end);
+      return end;
+    };
     return {
       waits: () => queued.has(key),
       queuing() {
+        if (queued.get(key)?.recorded) return queuingAgain(probe.trace.getStore());
         const it = wait(probe.trace.getStore());
         return () => {
           if (it.recorded) return;
@@ -145,6 +167,7 @@ export function jobSteps(probe: JobProbe): (queue: string, job: string, id: stri
         const later = due !== undefined && due > probe.date() ? due : undefined;
         if (!running.has(key) || later !== undefined) wait(trace, later).recorded = true;
         probe.record(later === undefined ? { ...body, phase: "queued" } : { ...body, phase: "queued", due_ms: later }, trace);
+        for (const end of again.get(key) ?? []) end();
       },
       cancelled() {
         const waiting = queued.get(key);

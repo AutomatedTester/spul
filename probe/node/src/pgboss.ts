@@ -352,7 +352,7 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
     try {
       for (let left = jobs; ; ) {
         const named = left.map((it) => ({ ...it, id: (it.id as string | undefined) ?? probe.uuid() }));
-        for (const { id } of named) sending.set(id, job(name, id).queuing());
+        for (const { id } of named) if (!sending.has(id)) sending.set(id, job(name, id).queuing());
         const ids = (await quietly(() => insert(manager, name, named, { ...options, returnId: true }, ...rest))) as string[] | null;
         const there = new Set(ids);
         sent.push(...there);
