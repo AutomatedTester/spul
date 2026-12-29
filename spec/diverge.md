@@ -62,6 +62,16 @@ in one matches its own event in the other. The group comes first, then the
 block's other events in `seq` order. A real clock gives no two events the
 same `t` on purpose, so there every event stands alone.
 
+Whether an answer comes in the moment that asked for it or in a later one
+is the machine's doing too: the clock does not wait for a picture to load.
+So where two groups do not match, each run's group also takes what came
+late to it, when the other run's group has the like without a match. When
+a request with the group's `cause`, made in the group or before it, has no
+answer by the group's end, its answer is late, and so is what services did
+with that `cause` after the group. What is equal is taken first, then what
+is about the same thing, as below. A request that the page makes is never
+late, so the order of requests made in different moments still counts.
+
 A query, a job or a request that a service makes by itself, with no `cause`
 and no `trace_id`, can fall
 anywhere among the events with the same `t`: a queue that looks for lost
