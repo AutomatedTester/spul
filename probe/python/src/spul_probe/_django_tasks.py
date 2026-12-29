@@ -10,6 +10,8 @@ The worker looks for tasks on real time. The queries it does that with, and
 those that keep how a task went, are its own: they are neither work nor recorded.
 """
 
+import contextlib
+import contextvars
 import functools
 
 from . import _db, _http, _jobs
@@ -21,7 +23,7 @@ _TRACE = "spul_traceparent"
 
 def instrument(probe):
     after_import("django_tasks_db.backend", lambda module: _instrument_backend(probe, module.DatabaseBackend))
-    after_import("django_tasks_db.models", lambda module: _instrument_model(module.DBTaskResult))
+    after_import("django_tasks_db.models", lambda module: _instrument_model(probe, module.DBTaskResult))
     after_import("django_tasks_db.management.commands.db_worker", lambda module: _instrument_worker(probe, module.Worker))
 
 
@@ -29,44 +31,85 @@ def _instrument_backend(probe, Backend):
     enqueue = Backend.enqueue
     aenqueue = Backend.aenqueue
 
-    def queued(result):
+    def job(result):
         task = result.task
         due = task.run_after.timestamp() * 1000.0 if task.run_after is not None else None
-        _jobs.Job(probe, task.queue_name, task.name, str(result.id)).queued(due)
+        return _jobs.Job(probe, task.queue_name, task.name, str(result.id)), due
+
+    def queued(result):
+        it, due = job(result)
+        it.queued(due)
+
+    def announce(result, call):
+        call.announce(*job(result))
 
     def once_committed(result):
         from django.db import router
 
         from django_tasks_db.models import DBTaskResult
 
-        _db.once_committed(functools.partial(queued, result), django=router.db_for_write(DBTaskResult))
+        _db.once_committed(functools.partial(queued, result), django=router.db_for_write(DBTaskResult), announce=functools.partial(announce, result))
 
     def enqueue_(self, task, args, kwargs):
-        result = enqueue(self, task, args, kwargs)
-        once_committed(result)
+        with _enqueuing():
+            result = enqueue(self, task, args, kwargs)
+            once_committed(result)
         return result
 
     async def aenqueue_(self, task, args, kwargs):
         from asgiref.sync import sync_to_async
 
-        result = await aenqueue(self, task, args, kwargs)
-        # In the thread that queued it, which may have a transaction open.
-        await sync_to_async(once_committed, thread_sensitive=True)(result)
+        with _enqueuing():
+            result = await aenqueue(self, task, args, kwargs)
+            # In the thread that queued it, which may have a transaction open.
+            await sync_to_async(once_committed, thread_sensitive=True)(result)
         return result
 
     Backend.enqueue = enqueue_
     Backend.aenqueue = aenqueue_
 
 
-def _instrument_model(Result):
+#: The call that queues a task, whose row is its queue's.
+_call = contextvars.ContextVar("spul_django_tasks_call", default=None)
+
+
+@contextlib.contextmanager
+def _enqueuing():
+    with _jobs.queuing() as call:
+        token = _call.set(call)
+        try:
+            yield
+        finally:
+            _call.reset(token)
+
+
+def _announce(probe, result, using):
+    """Outside a transaction a worker can have the task as soon as its row is
+    there. In one, it is announced as that commits."""
+    from django.db import router, transaction
+
+    call = _call.get()
+    connection = transaction.get_connection(using or router.db_for_write(type(result), instance=result))
+    if call is not None and not connection.in_atomic_block:
+        after = result.task.run_after  # Its row has a time even if it is for now.
+        due = after.timestamp() * 1000.0 if after is not None else None
+        call.announce(_jobs.Job(probe, result.queue_name, _name(result), str(result.id)), due)
+
+
+def _instrument_model(probe, Result):
     save = Result.save
     set_failed = Result.set_failed
     set_successful = Result.set_successful
 
     def save_(self, *args, **kwargs):
         t = _http.trace.get()
-        if self._state.adding and t is not None:
-            self.args_kwargs = {**self.args_kwargs, _TRACE: t.header}
+        if self._state.adding:
+            if t is not None:
+                self.args_kwargs = {**self.args_kwargs, _TRACE: t.header}
+            try:
+                _announce(probe, self, kwargs.get("using"))
+            except Exception:  # noqa: BLE001 - reporting a task never breaks the application
+                pass
         return save(self, *args, **kwargs)
 
     def set_failed_(self, error):

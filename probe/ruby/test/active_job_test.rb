@@ -206,6 +206,81 @@ class ActiveJobTest < Minitest::Test
     end
   end
 
+  # A worker can start one as soon as its transaction is committed. The daemon
+  # holds that back until it is said to be queued, if it was work before.
+  def test_a_job_is_work_before_a_worker_can_have_it
+    running("async") do |act, web, _jobs|
+      act.call("NoteJob.enqueue_after_transaction_commit = false")
+      waits = ->(m) { m["items"]&.any? { |i| i["queued"] } }
+      act.call("NoteJob.set(wait: 1.hour).perform_later")
+      refute web.messages.any?(&waits), "not one for later"
+      act.call("NoteJob.perform_later")
+      asked = web.messages.index { |m| m.dig("body", "statement").to_s.match?(/INSERT INTO "solid_queue_ready/) }
+      assert_operator web.messages.index(&waits), :<, asked
+      SETTLED.each do |line|
+        from = web.messages.size
+        act.call(line)
+        inside = web.messages.drop(from).find { |m| m["items"]&.any? { |i| i["id"] == "inside" } }
+        assert waits.call(inside), "until #{line} has ended"
+        ended = web.messages.reverse.find { |m| m["items"] }["items"]
+        assert_equal queued(web).count { |b| !b["due_ms"] }, ended.count { |i| i["queued"] }, "after #{line}"
+      end
+    end
+  end
+
+  INSIDE = "NoteJob.perform_later; SpulProbe.declare('inside').call"
+  SETTLED = [
+    "ActiveRecord::Base.transaction { #{INSIDE} }",
+    "ActiveRecord::Base.transaction { #{INSIDE}; raise ActiveRecord::Rollback }",
+    "ActiveRecord::Base.transaction { ActiveRecord::Base.transaction(requires_new: true) { #{INSIDE}; raise ActiveRecord::Rollback } }",
+    "ActiveRecord::Base.transaction { ActiveRecord::Base.transaction(requires_new: true) { #{INSIDE} } }"
+  ].freeze
+
+  # Rails then calls none of the transaction's callbacks.
+  def test_a_job_does_not_outlast_a_transaction_that_breaks_off
+    running("async") do |act, web, _jobs|
+      act.call("NoteJob.enqueue_after_transaction_commit = false")
+      act.call("ActiveRecord::Schema.define { create_table(:orders) }; class Order < ActiveRecord::Base; after_rollback { raise 'no' }; end")
+      [
+        "ActiveRecord::Base.transaction { Order.create!; #{INSIDE}; raise ActiveRecord::Rollback } rescue p",
+        "ActiveRecord::Base.transaction { #{INSIDE}; c = ActiveRecord::Base.connection; PG.connect(ENV['DATABASE_URL']).exec(\"SELECT pg_terminate_backend(\#{c.select_value('SELECT pg_backend_pid()')})\") } rescue p"
+      ].each do |line|
+        from = web.messages.size
+        act.call(line)
+        assert(web.messages.drop(from).any? { |m| m["items"]&.any? { |i| i["queued"] } }, "work inside #{line}")
+        ended = web.messages.reverse.find { |m| m["items"] }["items"]
+        assert_empty ended.select { |i| i["queued"] }, "after #{line}"
+      end
+      assert_empty queued(web)
+    end
+  end
+
+  # Active Job's own adapters, in one process: threads of its own can start a
+  # job before it is said to be queued, and `inline` runs it where it is.
+  { async: [%w[queued started finished]], inline: [] }.each do |adapter, each|
+    define_method(:"test_no_job_is_left_waiting_on_the_#{adapter}_adapter") do
+      script = <<~RUBY
+        require "active_job"
+        ActiveJob::Base.logger = nil
+        ActiveJob::Base.queue_adapter = :#{adapter}
+        RAN = Queue.new
+        class AJob < ActiveJob::Base
+          def perform = RAN << 1
+        end
+        20.times { AJob.perform_later }
+        20.times { RAN.pop }
+        ActiveJob::Base.queue_adapter.shutdown if #{adapter == :async}
+        SpulProbe.declare("end").call
+      RUBY
+      FakeDaemon.run(script) do |_daemon, peer|
+        ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+        assert_equal ["end"], ended["items"].map { |i| i["id"] }
+        jobs = peer.messages.filter_map { |m| m["body"] }.group_by { |b| b["id"] }
+        assert_equal each, jobs.values.map { |steps| steps.map { |b| b["phase"] } }.uniq
+      end
+    end
+  end
+
   def test_a_job_whose_transaction_is_rolled_back_was_never_queued
     running("async") do |act, web, _jobs|
       act.call("ReceiptJob.enqueue_after_transaction_commit = false")
