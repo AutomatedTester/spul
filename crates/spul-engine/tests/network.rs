@@ -1014,3 +1014,139 @@ async function load() {
     let all: Vec<Value> = each.iter().cycle().take(8 * each.len()).cloned().collect();
     assert_eq!(told, all);
 }
+
+/// A page that does what `before` says, and then asks for `/first` and `/second` at once, twenty times over, and
+/// gives up on the second once `then` has run, which the answer to the first
+/// sets off. It shows how often the second's answer came all the same.
+fn gives_up(before: &str, ask: &str, then: &str) -> String {
+    format!(
+        r#"<p id="out">waiting</p><script>
+const ask = {ask};
+const then = {then};
+(async () => {{
+  {before};
+  let came = 0;
+  for (let i = 0; i < 20; i++) {{
+    const second = new AbortController();
+    const first = ask('/first').then(() => then(() => second.abort()));
+    const got = fetch('/second', {{ signal: second.signal }}).then((r) => r.json());
+    await got.then(() => came++, () => {{}});
+    await first;
+  }}
+  document.getElementById('out').textContent = `Came ${{came}} times`;
+}})();
+</script>"#
+    )
+}
+
+const BY_FETCH: &str = "(url) => fetch(url).then((r) => r.json())";
+/// As an effect does that React runs twice: it gives up on the first request
+/// at once, and Chrome may tell of that one only then.
+const TWICE: &str = "for (let i = 0; i < 5; i++) {
+  const once = new AbortController();
+  fetch('/first', { signal: once.signal }).catch(() => {});
+  once.abort();
+  await fetch('/first').then((r) => r.json());
+}";
+const BY_XHR: &str = "(url) => new Promise((done) => {
+  const xhr = new XMLHttpRequest();
+  xhr.open('GET', url);
+  xhr.onload = () => done(JSON.parse(xhr.response));
+  xhr.send();
+})";
+const AT_ONCE: &str = "(run) => run()";
+/// As React does it: one task draws, and a later one runs the effects.
+const IN_AN_EFFECT: &str = "(run) => new Promise((done) => {
+  const { port1, port2 } = new MessageChannel();
+  let tasks = 0;
+  port1.onmessage = () => {
+    for (const from = performance.now(); performance.now() < from + 10;);
+    if (++tasks < 3) port2.postMessage(null);
+    else done(run());
+  };
+  port2.postMessage(null);
+})";
+
+/// Two requests are under way, and the page gives up on the second because of
+/// the answer to the first. Whether the second's answer was ready by then is
+/// chance, so it never comes.
+#[tokio::test]
+async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
+    let Some(options) = browser() else { return };
+    let pages = [
+        ("fetch", gives_up("", BY_FETCH, AT_ONCE)),
+        ("effect", gives_up("", BY_FETCH, IN_AN_EFFECT)),
+        ("twice", gives_up(TWICE, BY_FETCH, IN_AN_EFFECT)),
+        ("xhr", gives_up("", BY_XHR, AT_ONCE)),
+    ];
+    let mut world = String::new();
+    for (name, html) in &pages {
+        let url = format!("http://app.test/{name}");
+        world.push_str(&page_fixture(name, &url, html));
+    }
+    for name in ["first", "second"] {
+        world.push_str(&format!(
+            "[world.fixtures.{name}]\nmatch = {{ url = \"http://app.test/{name}\" }}\n\
+             response = {{ json = {{ value = 1 }} }}\n"
+        ));
+    }
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let mut wrong = Vec::new();
+    for (name, _) in &pages {
+        let url = format!("http://app.test/{name}");
+        let (s, run) = c.open(&format!("npm:@x/app::{name}"), &url).await;
+        let tree = c.ok(Method::TreeGet, json!({"session": s})).await;
+        let seconds = c.network(&run).await;
+        let answers = seconds.iter().filter(|e| {
+            e["phase"] == "response" && e["url"].as_str().is_some_and(|u| u.ends_with("/second"))
+        });
+        let answers = answers.count();
+        if answers > 0 || !tree.to_string().contains("Came 0 times") {
+            wrong.push(format!("{name}: {answers} answers, {tree}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The page takes the answers it only looks at the status of, those of two
+/// requests that are alike, one it copies, and those of a frame; what a worker
+/// asks for, no probe sees. None of them waits for an answer to be given up on.
+#[tokio::test]
+async fn an_answer_goes_as_soon_as_the_page_has_done_with_the_one_before() {
+    let Some(options) = browser() else { return };
+    let html = r#"<p id="out">waiting</p><iframe src="/frame"></iframe><script>
+const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async () => {
+  for (let i = 0; i < 5; i++) await fetch('http://app.test/value?worker' + i).catch(() => {});
+  postMessage('done');
+}`])));
+(async () => {
+  const from = performance.now();
+  const work = new Promise((done) => (worker.onmessage = done));
+  worker.postMessage('go');
+  const asks = [];
+  for (let i = 0; i < 5; i++) {
+    asks.push(fetch('/value?status' + i).then((r) => r.ok));
+    asks.push(fetch('/value').then((r) => r.json()));
+    asks.push(fetch('/value?copy' + i).then((r) => r.clone().json()));
+    asks.push(fetch('/none?' + i).then((r) => r.status));
+  }
+  await Promise.all([...asks, work]);
+  const took = performance.now() - from;
+  document.getElementById('out').textContent = took < 4000 ? 'Quick' : `Took ${took} ms`;
+})();
+</script>"#;
+    let frame = "<script>for (let i = 0; i < 5; i++) fetch('/value?frame' + i);</script>";
+    let mut world = page_fixture("page", "http://app.test/", html);
+    world.push_str(&page_fixture("frame", "http://app.test/frame", frame));
+    world.push_str(
+        "[world.fixtures.value]\nmatch = { url = \"http://app.test/value*\" }\n\
+         response = { headers = { access-control-allow-origin = \"*\" }, json = { value = 1 } }\n\
+         [world.fixtures.none]\nmatch = { url = \"http://app.test/none*\" }\n\
+         response = { status = 404, body = \"\" }\n",
+    );
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let (s, _) = c.open("npm:@x/app::quick", "http://app.test/").await;
+    c.says(&s, "Quick").await;
+}
