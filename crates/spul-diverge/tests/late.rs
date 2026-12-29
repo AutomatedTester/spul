@@ -262,3 +262,213 @@ fn a_long_run_whose_every_answer_is_late_is_compared_quickly() {
     let took = from.elapsed();
     assert!(took.as_secs() < 20, "took {took:?}");
 }
+
+/// Both ways round, the two runs are the same.
+fn same(what: &str, build: impl Fn(&str, bool) -> Page) {
+    for way in [true, false] {
+        let result = check(&build("r9", way), &build("r7", !way));
+        let line = result.first.map(|f| f.line);
+        assert_eq!(result.outcome, DivergeOutcome::Same, "{what}: {line:?}");
+    }
+}
+
+/// Gives the last event another cause, as what a later action did has.
+fn of_tap(p: &mut Page) {
+    p.log.events.last_mut().unwrap().cause = Some("tap-2".into());
+}
+
+/// Makes the last event a service's own work, which nothing asked for.
+fn own_work(p: &mut Page) {
+    let e = p.log.events.last_mut().unwrap();
+    e.cause = None;
+    e.origin = Some(Origin::process(SHOP));
+}
+
+#[test]
+fn an_answer_can_be_late_in_both_runs() {
+    same("a log line between", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/a").frame();
+        if early {
+            p.answer("/a", 200).log_line("tick");
+        } else {
+            p.log_line("tick").frame().answer("/a", 200);
+        }
+        p.log_line("done");
+        p
+    });
+    same("an action between", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/a").frame();
+        if early {
+            p.answer("/a", 200);
+        }
+        p.push("browser", Stream::Action, json!({"intent": "tap"}));
+        of_tap(&mut p);
+        p.ask("/c");
+        of_tap(&mut p);
+        if !early {
+            p.answer("/a", 200);
+        }
+        p
+    });
+    same("a service's own work between", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/a").frame();
+        if early {
+            p.answer("/a", 200).frame();
+        }
+        p.query(0);
+        own_work(&mut p);
+        if !early {
+            p.frame().answer("/a", 200);
+        }
+        p
+    });
+    same("another request between", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/a").frame();
+        if early {
+            p.answer("/a", 200).frame();
+        }
+        p.ask("/c").answer("/c", 200);
+        if !early {
+            p.frame().answer("/a", 200);
+        }
+        p
+    });
+    same("in the group of another request", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/a").frame();
+        if early {
+            p.answer("/a", 200).frame();
+        }
+        p.ask("/c");
+        if !early {
+            p.answer("/a", 200);
+        }
+        p.answer("/c", 200);
+        p
+    });
+}
+
+#[test]
+fn what_a_service_asks_of_another_can_be_late_too() {
+    same("a call between services", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/a").served("received", "/a");
+        if !early {
+            p.frame();
+        }
+        for phase in ["request", "response"] {
+            let body = json!({"phase": phase, "request": format!("{run}-call"), "method": "GET",
+                "url": "http://pricing/p"});
+            p.push(SHOP, Stream::Network, body);
+        }
+        p.served("answered", "/a").answer("/a", 200);
+        p
+    });
+}
+
+#[test]
+fn a_redirect_can_be_late_with_what_follows_it() {
+    same("a redirect", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/old");
+        if !early {
+            p.frame();
+        }
+        p.answer("/old", 302).ask("/new").answer("/new", 200);
+        for (e, times) in p.log.events[2..].iter_mut().zip([0, 1, 1]) {
+            e.body["request"] = json!(format!("{run}/old"));
+            e.body["redirect_count"] = json!(times);
+        }
+        p
+    });
+}
+
+#[test]
+fn a_slow_request_that_only_one_run_makes_is_extra_or_missing() {
+    let build = |run: &str, slow: bool| {
+        let mut p = Page::new(run);
+        if slow {
+            p.ask("/x").frame();
+        }
+        p.ask("/b").served("received", "/b").query(1);
+        p.served("answered", "/b").answer("/b", 200);
+        if slow {
+            p.frame().answer("/x", 200);
+        }
+        p.log_line("done");
+        p
+    };
+    let first = check(&build("r9", true), &build("r7", false))
+        .first
+        .unwrap();
+    assert_eq!(first.kind, DivergenceKind::Extra, "{}", first.line);
+    assert_eq!(first.event.map(|e| e.seq), Some(1), "{}", first.line);
+    let first = check(&build("r9", false), &build("r7", true))
+        .first
+        .unwrap();
+    assert_eq!(first.kind, DivergenceKind::Missing, "{}", first.line);
+    assert_eq!(first.counterpart.map(|e| e.seq), Some(1), "{}", first.line);
+}
+
+#[test]
+fn an_event_that_both_runs_have_later_is_not_taken_for_one_that_is_extra() {
+    // The later query is the same in both runs, whatever it returns, and the
+    // stream never ends.
+    for rows in [1, 5] {
+        let build = |run: &str, twice: bool| {
+            let mut p = Page::new(run);
+            p.ask("/stream");
+            if twice {
+                p.query(1);
+            }
+            p.log_line("open").frame().query(rows).log_line("done");
+            p
+        };
+        let first = check(&build("r9", true), &build("r7", false))
+            .first
+            .unwrap();
+        assert_eq!(first.kind, DivergenceKind::Extra, "{}", first.line);
+        assert_eq!(first.event.map(|e| e.seq), Some(2), "{}", first.line);
+        let first = check(&build("r9", false), &build("r7", true))
+            .first
+            .unwrap();
+        assert_eq!(first.kind, DivergenceKind::Missing, "{}", first.line);
+        assert_eq!(first.counterpart.map(|e| e.seq), Some(2));
+    }
+}
+
+#[test]
+fn a_new_request_beside_a_late_answer_is_what_is_reported() {
+    let mut a = Page::new("r9");
+    a.ask("/a").answer("/a", 200).ask("/z").log_line("done");
+    let mut z = Page::new("r7");
+    z.ask("/a").log_line("done").frame().answer("/a", 200);
+    let first = check(&a, &z).first.unwrap();
+    assert_eq!(first.kind, DivergenceKind::Extra, "{}", first.line);
+    assert_eq!(first.event.map(|e| e.seq), Some(3), "{}", first.line);
+}
+
+#[test]
+fn one_large_group_that_is_late_is_compared_quickly() {
+    let build = |run: &str, late: bool| {
+        let mut p = Page::new(run);
+        p.ask("/a");
+        if late {
+            p.frame();
+        }
+        for i in 0..8_000 {
+            p.query(i);
+        }
+        p.answer("/a", 200);
+        p
+    };
+    let (a, z) = (build("r9", true), build("r7", false));
+    let from = std::time::Instant::now();
+    assert_eq!(check(&a, &z).outcome, DivergeOutcome::Same);
+    let took = from.elapsed();
+    assert!(took.as_secs() < 5, "took {took:?}");
+}
