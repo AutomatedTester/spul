@@ -8,6 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { test } from "../src/index.ts";
 
 const CLIENT = pathToFileURL(join(import.meta.dirname, "../src/index.ts")).href;
 
@@ -78,14 +79,44 @@ nodeTest("a failure in the app fails the test", async () => {
   assert.match(out, /no such button/);
 });
 
+/** Nothing listens, wherever this machine's own daemon is. */
+const NOBODY = `
+  globalThis.WebSocket = class extends EventTarget {
+    constructor() { super(); setTimeout(() => this.dispatchEvent(new Event("error"))); }
+  };
+  test("pays", async () => {});`;
+
 nodeTest("without Spul a test fails, and says what to run", async () => {
-  const { code, out } = await run(`test("pays", async () => {});`, {});
+  const { code, out } = await run(NOBODY, {});
   assert.equal(code, 1, out);
   assert.match(out, /npx spul test/);
 });
 
 nodeTest("a daemon that Spul named and that is gone is Spul's failure", async () => {
-  const { code, out } = await run(`test("pays", async () => {});`, { SPUL_URL: "ws://127.0.0.1:9" });
+  const { code, out } = await run(NOBODY, { SPUL_URL: "ws://here" });
   assert.equal(code, 0, out);
-  assert.match(out, /# TODO tool_error: cannot connect/);
+  assert.match(out, /# TODO tool_error: cannot connect to ws:\/\/here/);
+});
+
+nodeTest("an error of Spul's own is neither a pass nor a failure of the app", async () => {
+  const source = `import { SpulToolError } from ${JSON.stringify(CLIENT)};
+    ${DAEMON} test("pays", async () => { throw new SpulToolError("the page is busy"); });`;
+  const { code, out } = await run(source, { SPUL_URL: "ws://here" });
+  assert.equal(code, 0, out);
+  assert.match(out, /# TODO tool_error: the page is busy/);
+});
+
+nodeTest("a test that nothing names says so", async () => {
+  const { out, started } = await run(TESTS, {});
+  assert.deepEqual(started[0], {});
+  assert.match(out, /has no name to compare/);
+});
+
+nodeTest("a body can end with any call", () => {
+  // Checked by the compiler: neither is ever run.
+  const written = (): void => {
+    test("taps", async (session) => session.app.button("Pay").tap());
+    test("opens", { skip: undefined, client: undefined }, async (session) => session.open("http://shop/"));
+  };
+  assert.equal(typeof written, "function");
 });
