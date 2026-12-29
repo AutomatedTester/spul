@@ -47,6 +47,11 @@ static NSMutableDictionary<NSString *, NSNumber *> *escaped, *held_for;
 
 static uint64_t ticks(uint64_t ns) { return (uint64_t)((__uint128_t)ns * base.denom / base.numer); }
 static uint64_t nanos(uint64_t t) { return (uint64_t)((__uint128_t)t * base.numer / base.denom); }
+// It never goes back, whoever moves it.
+static void raise_to(uint64_t to) {
+  uint64_t at = moved;
+  while (at < to && !atomic_compare_exchange_weak(&moved, &at, to)) {}
+}
 static uint64_t v_abs(void) { return abs0 + ticks(moved); }
 static uint64_t v_cont(void) { return cont0 + ticks(moved); }
 static uint64_t v_wall(void) { return wall0 + moved; }
@@ -92,10 +97,12 @@ static NSString *image(void *pc) {
   if (!dladdr(pc, &info) || !info.dli_fname) return @"?";
   return @(info.dli_fname).lastPathComponent;
 }
+static __thread const char *made_by;  // who made the timer counted last
 static void tally(NSMutableDictionary *d, NSString *what, void *pc) {
   NSString *key = [NSString stringWithFormat:@"%@ < %@", what, image(pc)];
   Dl_info info;
-  if (in(pc, &uikit, 1) && dladdr(pc, &info) && info.dli_sname) key = [key stringByAppendingFormat:@" %s", info.dli_sname];
+  made_by = dladdr(pc, &info) ? info.dli_sname : NULL;
+  if (in(pc, &uikit, 1) && made_by) key = [key stringByAppendingFormat:@" %s", info.dli_sname];
   os_unfair_lock_lock(&lock);
   d[key] = @([d[key] intValue] + 1);
   os_unfair_lock_unlock(&lock);
@@ -213,6 +220,7 @@ INTERPOSE(my_cf_now, CFAbsoluteTimeGetCurrent)
 
 @interface SpulTimer : NSObject
 @property uint64_t due, every, seq;  // ns since the start
+@property const char *by;            // who made it
 @property(strong) id of;             // the source or run loop timer, if it is one
 @property(copy) void (^fire)(void);
 @end
@@ -223,7 +231,7 @@ static uint64_t seq;
 
 static void hold(uint64_t due, uint64_t every, id of, void (^fire)(void)) {
   SpulTimer *t = [SpulTimer new];
-  t.due = due; t.every = every; t.of = of; t.fire = fire;
+  t.due = due; t.every = every; t.of = of; t.fire = fire; t.by = made_by;
   os_unfair_lock_lock(&lock);
   t.seq = seq++;
   if (of) [timers filterUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(SpulTimer *o, id b) { return o.of != of; }]];
@@ -415,9 +423,11 @@ static void screen_moved(void) {}
 #endif
 
 // Lets what a timer began on the main thread and on others come to rest.
-static void rest(void) {
+static FILE *slow;  // where to say which timers took long
+static int rest(void) {
   bool fired = false;
-  for (int i = 0; i < 3 || (!fired && i < 200); i++) {
+  int i = 0;
+  for (; i < 3 || (!fired && i < 200); i++) {
     dispatch_sync(dispatch_get_main_queue(), ^{ CFRunLoopWakeUp(CFRunLoopGetMain()); });
     usleep(2000);
     fired = timer_fired();
@@ -426,6 +436,7 @@ static void rest(void) {
     tally(escaped, @"a timer that did not fire", (void *)rest);
     due_now = nil;
   }
+  return i;
 }
 // While the clock stands still the screen is still drawn, at the time it is, so
 // that a first screen or a touch does not wait for the clock.
@@ -454,22 +465,58 @@ static int advance_to(uint64_t to) {
     if (frame <= to && frame < due) {
       if (next && next.every) next.due -= next.every;
       else if (next) { os_unfair_lock_lock(&lock); [timers addObject:next]; os_unfair_lock_unlock(&lock); }
-      if (frame > moved) moved = frame;
+      raise_to(frame);
       dispatch_sync(dispatch_get_main_queue(), ^{ screen_moved(); draw_frame(); });
       continue;
     }
     if (!next) break;
-    if (due > moved) moved = due;
+    raise_to(due);
+    uint64_t from = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    NSString *what = slow ? [NSString stringWithFormat:@"%@ made by %s", next.of ? CFBridgingRelease(CFCopyDescription((__bridge CFTypeRef)next.of)) : @"a block", next.by ?: "?"] : nil;
     dispatch_sync(dispatch_get_main_queue(), ^{ screen_moved(); next.fire(); });
+    uint64_t took = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from;
+    int tries = rest();
     fired++;
-    rest();
+    uint64_t all = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from;
+    if (slow && all > 100000000)
+      fprintf(slow, "at %.4f: %.0f ms (%.0f until the main thread had it, %d tries) %s\n", due / 1e9, all / 1e6, took / 1e6, tries, what.UTF8String);
   }
-  moved = to;
+  raise_to(to);
   dispatch_sync(dispatch_get_main_queue(), ^{ screen_moved(); });
   rest();
   moving = false;
   return fired;
 }
+
+// While a touch is under way the clock keeps pace with the real one. It is also
+// never behind the touch: a finger that was down for 60 ms was so for the app.
+static _Atomic bool pacing, still = true;
+static void *keep_pace(void *unused) {
+  for (;;) @autoreleasepool {
+    if (!pacing) { still = true; usleep(1000); continue; }
+    still = false;
+    uint64_t from = moved, real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    while (pacing) @autoreleasepool {
+      uint64_t to = from + clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - real;
+      if (to > moved) advance_to(to);
+      usleep(2000);
+    }
+  }
+  return NULL;
+}
+#if TARGET_OS_IPHONE
+static void follow_touches(void) {
+  swap(NSClassFromString(@"UIApplication"), @selector(sendEvent:), ^id(IMP old) {
+    return ^(id app, UIEvent *event) {
+      static double down;
+      static uint64_t at;
+      for (UITouch *t in event.type == UIEventTypeTouches ? event.allTouches : nil) {
+        if (t.phase == UITouchPhaseBegan) { down = t.timestamp; at = moved; }
+        else if (pacing && t.timestamp > down) raise_to(at + (uint64_t)((t.timestamp - down) * 1e9));
+      }
+      ((void (*)(id, SEL, id))old)(app, @selector(sendEvent:), event); }; });
+}
+#endif
 
 static void *listen_to_mac(void *unused) {
   @autoreleasepool {
@@ -484,6 +531,8 @@ static void *listen_to_mac(void *unused) {
     while (fgets(line, sizeof line, f)) @autoreleasepool {
       int fired = 0;
       if (!strncmp(line, "to ", 3)) fired = advance_to(strtoull(line + 3, NULL, 10));
+      if (!strncmp(line, "run", 3)) { still = false; pacing = true; }
+      if (!strncmp(line, "stop", 4)) { pacing = false; while (!still) usleep(500); }
       if (!strncmp(line, "sites", 5)) say_sites();
       bool frames = next_frame() != UINT64_MAX;
       os_unfair_lock_lock(&lock);
@@ -523,5 +572,10 @@ __attribute__((constructor)) static void start(void) {
     pthread_t t;
     if (try_c) pthread_create(&t, NULL, stand_still, NULL);
     pthread_create(&t, NULL, listen_to_mac, NULL);
+    pthread_create(&t, NULL, keep_pace, NULL);
+    if (getenv("SPUL_SLOW") && (slow = fopen(getenv("SPUL_SLOW"), "w"))) setvbuf(slow, NULL, _IOLBF, 0);
+#if TARGET_OS_IPHONE
+    if (strchr(try, 's')) dispatch_async(dispatch_get_main_queue(), ^{ follow_touches(); });
+#endif
   }
 }

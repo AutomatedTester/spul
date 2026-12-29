@@ -32,13 +32,8 @@ final class Host: XCTestCase {
     /// How a touch landed: at once, or only once the app's clock had moved.
     @MainActor func landed(_ name: String, from: Date) -> [String: Any] {
         if runs {  // the clock keeps pace with the real one until it lands
-            let start = moved, limit = ["text field", "typed"].contains(name) ? 8.0 : 3.5
-            while Date().timeIntervalSince(from) < limit {
-                let now = Date().timeIntervalSince(from)
-                if now > moved - start { step(now - (moved - start)) }
-                if until(0.01, { self.seen(name) != nil }) { return ["landed": "at once", "ms": Date().timeIntervalSince(from) * 1000] }
-            }
-            return ["landed": "never"]
+            let done = until(["text field", "typed"].contains(name) ? 8 : 3.5) { self.seen(name) != nil }
+            return done ? ["landed": "at once", "ms": Date().timeIntervalSince(from) * 1000] : ["landed": "never"]
         }
         // The first keyboard takes seconds to come up.
         if until(["text field", "typed"].contains(name) ? 8 : 3, { self.seen(name) != nil }) {
@@ -58,7 +53,8 @@ final class Host: XCTestCase {
         let out = URL(fileURLWithPath: env["OUT"]!)
         var all: [String: Any] = ["waits": spul_waits(true)]
         for screen in ["uikit", "swiftui"] {
-            for (clock, way) in [(false, "direct"), (true, "clock runs"), (true, "clock runs, again"), (true, "clock runs, a third time")] {
+            for (clock, way) in [(false, "direct"), (true, "clock runs"), (true, "clock runs, again"), (true, "clock runs, a third time"),
+                                 (true, "clock runs, a fourth time"), (true, "clock runs, a fifth time")] {
                 let key = "\(screen), \(clock ? "clock stopped" : "real time"), \(way)"
                 all[key] = run(screen, clock, way, out)
                 try JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys]).write(to: out.appendingPathComponent("host.json"))
@@ -79,6 +75,7 @@ final class Host: XCTestCase {
             app.launchEnvironment["DYLD_INSERT_LIBRARIES"] = env["CLOCK"]!
             if way.contains("only ") { app.launchEnvironment["SPUL_TRY"] = way.components(separatedBy: "only ")[1] }
             app.launchEnvironment["SPUL_SITES"] = out.appendingPathComponent("\(screen)-\(way).sites").path
+            app.launchEnvironment["SPUL_SLOW"] = out.appendingPathComponent("\(screen)-\(way).slow").path
             app.launchEnvironment["SPUL_PORT"] = "\(spul_listen())"
         }
         var row: [String: Any] = [:]
@@ -100,9 +97,11 @@ final class Host: XCTestCase {
             from = Date()
             if !way.hasPrefix("tap") {
                 var refused: String?, taken = false
+                if runs { _ = spul_ask("run") }
                 spul_touch(steps(name, at[0], at[1])) { e in DispatchQueue.main.async { refused = e; taken = true } }
                 said = landed(name, from: from)
                 if !until(10, { taken }) { said["error"] = "the system never said it took the touch" }
+                if runs { _ = spul_ask("stop") }
                 if let refused { said["error"] = refused }
             } else {
                 if ["double tap", "long press", "drag"].contains(name) { continue }
@@ -112,13 +111,22 @@ final class Host: XCTestCase {
                 said.merge(landed(name, from: from)) { a, _ in a }
             }
             row[name] = said
+            if clock && name == "button" && said["landed"] as? String == "never" {
+                // The script on the Mac looks at what the app is doing.
+                try? Data().write(to: out.appendingPathComponent("stuck-\(screen)-\(way)"))
+                _ = until(12) { false }
+                row["clock"] = spul_ask("sites") ?? "no answer"
+                return row
+            }
         }
         if seen("text field") != nil {
             from = Date()
             var refused: String?, taken = false
+            if runs { _ = spul_ask("run") }
             spul_type("mug") { e in DispatchQueue.main.async { refused = e; taken = true } }
             var said = landed("typed", from: from)
             if !until(10, { taken }) { said["error"] = "the system never said it took the text" }
+            if runs { _ = spul_ask("stop") }
             if let refused { said["error"] = refused }
             row["typed"] = said
         }
