@@ -64,13 +64,26 @@ same `t` on purpose, so there every event stands alone.
 
 Whether an answer comes in the moment that asked for it or in a later one
 is the machine's doing too: the clock does not wait for a picture to load.
-So where two groups do not match, each run's group also takes what came
-late to it, when the other run's group has the like without a match. When
-a request with the group's `cause`, made in the group or before it, has no
-answer by the group's end, its answer is late, and so is what services did
-with that `cause` after the group. What is equal is taken first, then what
-is about the same thing, as below. A request that the page makes is never
-late, so the order of requests made in different moments still counts.
+So on a virtual clock these can be late: the end of a request that the
+page made, the next step of a redirect, and what services did for an
+action, their calls to one another included. An answer or a redirect's
+step can stand anywhere after its request. What a service did can stand
+anywhere after a request with the same `cause` that had no answer yet when
+its moment began. Where the runs do not match, an event that is late in
+one run matches its equal in the other, unless both runs have as many of
+its equals still to come: those are each other's match.
+
+A request that the page makes is never late, so the order of requests made
+in different moments counts. What this gives up: the comparison does not
+see that an answer came before an action in one run and after it in the
+other, nor, while a request waits, in what order services worked for its
+`cause`. A stream that never ends waits to the end of the run. A request
+that the page makes only once a late answer is there still differs when
+that puts it in another place.
+
+Where both runs have an event that cannot be late at the first difference,
+only such events tell where the runs line up again, and so whether it is
+`changed`, `missing` or `extra`.
 
 A query, a job or a request that a service makes by itself, with no `cause`
 and no `trace_id`, can fall

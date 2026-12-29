@@ -472,3 +472,99 @@ fn one_large_group_that_is_late_is_compared_quickly() {
     let took = from.elapsed();
     assert!(took.as_secs() < 5, "took {took:?}");
 }
+
+/// Numbers that look random and are the same each time.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: u64) -> u64 {
+        let next = self.0.wrapping_mul(6_364_136_223_846_793_005);
+        self.0 = next.wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+}
+
+/// A page that asks for something in each of several frames. What the
+/// service does for a request comes `delays` frames after it, and `without`
+/// leaves out one event, by its number.
+fn delayed(run: &str, delays: &[u64], without: Option<usize>) -> Page {
+    // Each event with its frame, whether it can be late, and what it is.
+    let mut all: Vec<(u64, bool, usize, usize)> = vec![];
+    for (i, delay) in delays.iter().enumerate() {
+        let frame = i as u64;
+        all.push((frame, false, i, 0));
+        all.extend((1..5).map(|step| (frame + delay, true, i, step)));
+        all.push((frame, true, i, 5));
+    }
+    // The numbers are those of a run without delays.
+    let mut all: Vec<_> = all.into_iter().enumerate().collect();
+    all.retain(|(n, _)| Some(*n) != without);
+    all.sort_by_key(|(n, (frame, _, _, step))| (*frame, *step == 5, *n));
+    let mut p = Page::new(run);
+    for (_, (frame, _, i, step)) in all {
+        p.t = frame * FRAME;
+        // Some are asked for twice, and some queries are alike.
+        let path = format!("/{}", i % 3);
+        match step {
+            0 => p.ask(&path),
+            1 => p.served("received", &path),
+            2 => p.query(i as u64 % 2),
+            3 => p.served("answered", &path),
+            4 => p.answer(&path, 200),
+            _ => p.log_line(&format!("frame {i}")),
+        };
+        if step == 0 || step == 4 {
+            let e = p.log.events.last_mut().unwrap();
+            e.body["request"] = json!(format!("{run}-{i}"));
+        }
+    }
+    p
+}
+
+#[test]
+fn however_late_the_answers_are_it_is_the_same_run() {
+    let mut dice = Dice(1);
+    for round in 0..500 {
+        let mut delays = || -> Vec<u64> { (0..6).map(|_| dice.below(4)).collect() };
+        let (a, z) = (delays(), delays());
+        let result = check(&delayed("r9", &a, None), &delayed("r7", &z, None));
+        let line = result.first.map(|f| f.line);
+        let seen = format!("{round}: {a:?} {z:?} {line:?}");
+        assert_eq!(result.outcome, DivergeOutcome::Same, "{seen}");
+    }
+}
+
+#[test]
+fn an_event_that_only_one_run_has_is_found_however_late_the_answers_are() {
+    let mut dice = Dice(2);
+    for round in 0..500 {
+        let mut delays = || -> Vec<u64> { (0..6).map(|_| dice.below(4)).collect() };
+        let (a, z) = (delays(), delays());
+        let without = dice.below(36) as usize;
+        let (a, z) = (delayed("r9", &a, None), delayed("r7", &z, Some(without)));
+        let gone = |p: &Page| -> Vec<String> {
+            let bodies = p.log.events.iter().map(|e| {
+                let mut body = e.body.clone();
+                body.as_object_mut().unwrap().remove("request");
+                body.to_string()
+            });
+            bodies.collect()
+        };
+        let mut only = gone(&a);
+        for body in gone(&z) {
+            only.remove(only.iter().position(|b| *b == body).unwrap());
+        }
+        for (x, y) in [(&a, &z), (&z, &a)] {
+            let first = check(x, y).first.expect("a divergence");
+            let e = first.event.or(first.counterpart).unwrap();
+            let mut body = e.body.clone();
+            body.as_object_mut().unwrap().remove("request");
+            assert_eq!(
+                only,
+                [body.to_string()],
+                "{round}: {without} {}",
+                first.line
+            );
+        }
+    }
+}

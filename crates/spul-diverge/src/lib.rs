@@ -10,6 +10,7 @@
 pub mod baseline;
 mod causes;
 mod line;
+mod walk;
 
 use serde_json::{json, Value};
 use spul_protocol::{
@@ -21,7 +22,7 @@ use spul_protocol::{
     timeline::{Event, Run, RunOutcome, Stream},
     tool::{ToolError, ToolResult},
 };
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use causes::{Compared, Found};
 
@@ -358,262 +359,6 @@ fn units(events: &[&Event], group: bool) -> Vec<Unit> {
     out
 }
 
-/// One run's units as the walk goes over them.
-struct Walk<'a> {
-    events: &'a [&'a Event],
-    keys: &'a [Key],
-    /// Each event's key as text.
-    texts: &'a [String],
-    /// A unit whose events were all brought back is left empty.
-    units: Vec<Unit>,
-    /// Each unit's keys as text, sorted, so two units match, in any order,
-    /// when these are equal.
-    sorted: Vec<Vec<&'a str>>,
-    /// The unit each event is in now, when it is in one.
-    unit_of: Vec<Option<usize>>,
-    /// The events with each text, in `seq` order. Those the walk has passed
-    /// are dropped from the front.
-    alike: HashMap<&'a str, VecDeque<usize>>,
-    /// The unit the walk is at.
-    at: usize,
-    /// The requests without an answer up to the end of that unit, by cause.
-    open: HashMap<Option<&'a str>, HashSet<&'a str>>,
-}
-
-impl<'a> Walk<'a> {
-    fn new(
-        events: &'a [&'a Event],
-        keys: &'a [Key],
-        texts: &'a [String],
-        units: Vec<Unit>,
-    ) -> Walk<'a> {
-        let mut unit_of = vec![None; events.len()];
-        for (n, unit) in units.iter().enumerate() {
-            for &i in unit {
-                unit_of[i] = Some(n);
-            }
-        }
-        let mut alike: HashMap<&str, VecDeque<usize>> = HashMap::new();
-        for (i, text) in texts.iter().enumerate() {
-            alike.entry(text).or_default().push_back(i);
-        }
-        let mut walk = Walk {
-            events,
-            keys,
-            texts,
-            units,
-            sorted: vec![],
-            unit_of,
-            alike,
-            at: 0,
-            open: HashMap::new(),
-        };
-        walk.sorted = walk.units.iter().map(|u| walk.sort(u)).collect();
-        walk.arrive();
-        walk
-    }
-
-    fn sort(&self, unit: &Unit) -> Vec<&'a str> {
-        let mut v: Vec<&str> = unit.iter().map(|&i| self.texts[i].as_str()).collect();
-        v.sort_unstable();
-        v
-    }
-
-    /// The unit the walk is at; `None` at the end.
-    fn unit(&self) -> Option<&Unit> {
-        self.units.get(self.at)
-    }
-
-    /// Goes past the unit the walk is at.
-    fn step(&mut self) {
-        self.at += 1;
-        self.arrive();
-    }
-
-    /// Goes past empty units, and notes what the unit after them asks for
-    /// and answers.
-    fn arrive(&mut self) {
-        while self.unit().is_some_and(|u| u.is_empty()) {
-            self.at += 1;
-        }
-        for i in self.unit().cloned().unwrap_or_default() {
-            self.note(i);
-        }
-    }
-
-    fn note(&mut self, i: usize) {
-        let e = self.events[i];
-        if e.stream != Stream::Network {
-            return;
-        }
-        let Some(id) = request_id(e) else { return };
-        let open = self.open.entry(e.cause.as_deref()).or_default();
-        if asks(e) {
-            open.insert(id);
-        } else {
-            open.remove(id);
-        }
-    }
-
-    /// The cause of the unit the walk is at and its requests without an
-    /// answer, when the unit is a group of what one cause's requests did.
-    fn waits(&self) -> Option<(Option<&'a str>, HashSet<&'a str>)> {
-        let e = self.events[*self.unit()?.first()?];
-        let group = matches!(e.stream, Stream::Network | Stream::Service) && !own_work(e);
-        let cause = e.cause.as_deref();
-        let open = self.open.get(&cause).filter(|open| !open.is_empty());
-        group.then(|| (cause, open.cloned().unwrap_or_default()))
-    }
-
-    /// Whether event `i` came late to the unit the walk is at: it is the
-    /// answer to one of the `open` requests of `cause`, or what a service
-    /// did for that cause while there were any.
-    fn late(&self, i: usize, cause: Option<&str>, open: &HashSet<&str>) -> bool {
-        let e = self.events[i];
-        self.unit_of[i].is_some_and(|n| n > self.at)
-            && !open.is_empty()
-            && e.cause.as_deref() == cause
-            && match e.stream {
-                Stream::Network => !asks(e) && request_id(e).is_some_and(|id| open.contains(id)),
-                Stream::Service => !own_work(e),
-                _ => false,
-            }
-    }
-
-    /// Moves events into the unit the walk is at.
-    fn bring_back(&mut self, moved: &[usize]) {
-        for &i in moved {
-            if let Some(n) = self.unit_of[i].replace(self.at) {
-                self.units[n].retain(|&j| j != i);
-                self.sorted[n] = self.sort(&self.units[n]);
-            }
-            self.units[self.at].push(i);
-            self.note(i);
-        }
-        self.units[self.at].sort_unstable();
-        self.sorted[self.at] = self.sort(&self.units[self.at]);
-    }
-
-    /// Brings back what came late and equals one of `wanted`.
-    fn bring_back_equal(&mut self, wanted: &[&'a str]) -> bool {
-        let Some((cause, open)) = self.waits() else {
-            return false;
-        };
-        let mut moved = vec![];
-        for text in wanted {
-            let Some(mut alike) = self.alike.remove(text) else {
-                continue;
-            };
-            let passed = |i: &usize| !self.unit_of[*i].is_some_and(|n| n > self.at);
-            while alike.front().is_some_and(passed) {
-                alike.pop_front();
-            }
-            if let Some(k) = alike.iter().position(|&i| self.late(i, cause, &open)) {
-                moved.extend(alike.remove(k));
-            }
-            self.alike.insert(text, alike);
-        }
-        self.bring_back(&moved);
-        !moved.is_empty()
-    }
-
-    /// Brings back what came late and is about the same thing as one of
-    /// `wanted`.
-    fn bring_back_about(&mut self, wanted: &[String]) {
-        let Some((cause, open)) = self.waits().filter(|_| !wanted.is_empty()) else {
-            return;
-        };
-        let mut about: HashMap<String, VecDeque<usize>> = HashMap::new();
-        for i in (0..self.events.len()).filter(|&i| self.late(i, cause, &open)) {
-            let subject = causes::subject(&self.keys[i], true);
-            about.entry(subject).or_default().push_back(i);
-        }
-        let moved: Vec<usize> = wanted
-            .iter()
-            .filter_map(|s| about.get_mut(s)?.pop_front())
-            .collect();
-        self.bring_back(&moved);
-    }
-
-    /// The units that still have events, with their keys.
-    fn left(self) -> (Vec<Unit>, Vec<Vec<&'a str>>) {
-        let both = self.units.into_iter().zip(self.sorted);
-        both.filter(|(u, _)| !u.is_empty()).unzip()
-    }
-}
-
-/// The id of the request that a network event is of.
-fn request_id(e: &Event) -> Option<&str> {
-    e.body.get("request")?.as_str()
-}
-
-/// Whether a network event is a request, and not its end.
-fn asks(e: &Event) -> bool {
-    e.body.get("phase") == Some(&json!("request"))
-}
-
-/// How many units match from the start. On a virtual clock (`group`), an
-/// answer can come in a later moment than the request it is for, so at a
-/// group that does not match, what came late to it in either run is brought
-/// back to it, and the walk goes on when it then matches.
-fn matching<'a>(a: &mut Walk<'a>, b: &mut Walk<'a>, group: bool) -> usize {
-    let mut n = 0;
-    while a.unit().is_some() && b.unit().is_some() {
-        if a.sorted[a.at] != b.sorted[b.at] {
-            if !group || a.waits().is_none() || b.waits().is_none() {
-                break;
-            }
-            let (left, right) = alone(a, b);
-            let texts = |w: &Walk<'a>, at: &[usize]| -> Vec<&'a str> {
-                at.iter().map(|&i| w.texts[i].as_str()).collect()
-            };
-            let (for_a, for_b) = (texts(b, &right), texts(a, &left));
-            let moved = a.bring_back_equal(&for_a) | b.bring_back_equal(&for_b);
-            if !moved || a.sorted[a.at] != b.sorted[b.at] {
-                let (left, right) = alone(a, b);
-                let subjects = |w: &Walk, at: &[usize]| -> Vec<String> {
-                    at.iter()
-                        .map(|&i| causes::subject(&w.keys[i], true))
-                        .collect()
-                };
-                let (for_a, for_b) = (subjects(b, &right), subjects(a, &left));
-                a.bring_back_about(&for_a);
-                b.bring_back_about(&for_b);
-                break;
-            }
-        }
-        n += 1;
-        a.step();
-        b.step();
-    }
-    n
-}
-
-/// The events without a match in the units the two walks are at.
-fn alone(a: &Walk, b: &Walk) -> (Vec<usize>, Vec<usize>) {
-    let (Some(x), Some(y)) = (a.unit(), b.unit()) else {
-        return (vec![], vec![]);
-    };
-    let texts = |w: &Walk, u: &Unit| u.iter().map(|&i| w.texts[i].clone()).collect::<Vec<_>>();
-    let (left, right) = pair_up(&texts(a, x), &texts(b, y));
-    (
-        left.into_iter().map(|i| x[i]).collect(),
-        right.into_iter().map(|j| y[j]).collect(),
-    )
-}
-
-/// Pairs the events of two units, each with an equal one, in `seq` order.
-/// Returns the unmatched positions on each side.
-fn pair_up(a: &[String], b: &[String]) -> (Vec<usize>, Vec<usize>) {
-    let (mut pairs_a, mut pairs_b) = (vec![None; a.len()], vec![None; b.len()]);
-    causes::pair_equal(a, b, &mut pairs_a, &mut pairs_b);
-    let left = |pairs: &[Option<usize>]| {
-        let alone = pairs.iter().enumerate().filter(|(_, p)| p.is_none());
-        alone.map(|(i, _)| i).collect()
-    };
-    (left(&pairs_a), left(&pairs_b))
-}
-
 /// `events` by reference, in `seq` order.
 fn in_order(events: &[Event]) -> Vec<&Event> {
     let mut v: Vec<&Event> = events.iter().collect();
@@ -682,10 +427,15 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
     let text = |k: &Key| serde_json::to_string(k).unwrap_or_default();
     let (ta, tb): (Vec<String>, Vec<String>) =
         (ka.iter().map(text).collect(), kb.iter().map(text).collect());
-    let (mut wa, mut wb) = (Walk::new(&a, &ka, &ta, ua), Walk::new(&b, &kb, &tb, ub));
-    let n = matching(&mut wa, &mut wb, group);
-    let ((ua, sa), (ub, sb)) = (wa.left(), wb.left());
-    let same = |i: usize, j: usize| sa[i] == sb[j];
+    let side = |events, keys, texts, units| walk::Side {
+        events,
+        keys,
+        texts,
+        units,
+    };
+    let (mut wa, mut wb) = walk::walk(side(&a, &ka, &ta, ua), side(&b, &kb, &tb, ub), group);
+    let n = wa.matched();
+    let (mut ua, mut ub) = (wa.units(), wb.units());
     let same_inputs = matches!(
         (&run.run.dep_hash, &baseline.run.dep_hash),
         (Some(x), Some(y)) if x == y
@@ -705,23 +455,54 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
         return result;
     }
 
-    // Both walks resume together at units (i, j): both ended, or the
+    // Where the runs line up again is told by what cannot be late, unless
+    // the difference itself can be. Two units match, in any order, when
+    // their sorted keys are equal.
+    let steady = |side: &[&Event], u: &Unit| -> Unit {
+        let steady = u.iter().copied().filter(|&i| !walk::floats(side[i]));
+        steady.collect()
+    };
+    let at_steady = |side: &[&Event], units: &[Unit]| {
+        let unit = units.get(n);
+        unit.map_or(true, |u| !steady(side, u).is_empty())
+    };
+    let by_steady = group && at_steady(&a, &ua) && at_steady(&b, &ub);
+    let left = |side: &[&Event], units: &[Unit], texts: &[String]| -> Vec<Vec<String>> {
+        let left = units[n..].iter();
+        let left = left.map(|u| {
+            if by_steady {
+                steady(side, u)
+            } else {
+                u.clone()
+            }
+        });
+        let left = left.filter(|u| !u.is_empty()).map(|u| {
+            let mut v: Vec<String> = u.iter().map(|&i| texts[i].clone()).collect();
+            v.sort_unstable();
+            v
+        });
+        left.take(LOOKAHEAD + 2).collect()
+    };
+    let (la, lb) = (left(&a, &ua, &ta), left(&b, &ub, &tb));
+    // Both walks resume together this many units on: both ended, or the
     // units there match.
-    let resumes = |i: usize, j: usize| {
-        (i == ua.len() && j == ub.len()) || (i < ua.len() && j < ub.len() && same(i, j))
+    let resumes = |i: usize, j: usize| match (la.get(i), lb.get(j)) {
+        (Some(x), Some(y)) => x == y,
+        (None, None) => i == la.len() && j == lb.len(),
+        _ => false,
     };
     let unit_kind = if n == ua.len() {
         DivergenceKind::Missing
     } else if n == ub.len() {
         DivergenceKind::Extra
-    } else if resumes(n + 1, n + 1) {
+    } else if (by_steady && resumes(0, 0)) || resumes(1, 1) {
         DivergenceKind::Changed
     } else {
         (1..=LOOKAHEAD)
             .find_map(|k| {
-                if resumes(n + k, n) {
+                if resumes(k, 0) {
                     Some(DivergenceKind::Extra)
-                } else if resumes(n, n + k) {
+                } else if resumes(0, k) {
                     Some(DivergenceKind::Missing)
                 } else {
                     None
@@ -732,17 +513,18 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
     // The differing event in each run, as positions in `a` and `b`.
     // With them, every event there without a match.
     let (kind, at_a, at_b, alone_a, alone_b) = match unit_kind {
-        DivergenceKind::Extra => (unit_kind, Some(ua[n][0]), None, ua[n].clone(), vec![]),
-        DivergenceKind::Missing => (unit_kind, None, Some(ub[n][0]), vec![], ub[n].clone()),
+        DivergenceKind::Extra => {
+            let only = walk::only(&wa, &mut wb, group);
+            (unit_kind, Some(only[0]), None, only, vec![])
+        }
+        DivergenceKind::Missing => {
+            let only = walk::only(&wb, &mut wa, group);
+            (unit_kind, None, Some(only[0]), vec![], only)
+        }
         DivergenceKind::Changed => {
-            let (ra, rb) = (&ua[n], &ub[n]);
-            let pick = |u: &Unit, texts: &[String]| -> Vec<String> {
-                u.iter().map(|&i| texts[i].clone()).collect()
-            };
-            let (left, right) = pair_up(&pick(ra, &ta), &pick(rb, &tb));
-            result.aligned += (ra.len() - left.len()) as u64;
-            let left: Unit = left.into_iter().map(|i| ra[i]).collect();
-            let right: Unit = right.into_iter().map(|j| rb[j]).collect();
+            let (left, right) = walk::gather(&mut wa, &mut wb, group);
+            (ua, ub) = (wa.units(), wb.units());
+            result.aligned += (ua[n].len() - left.len()) as u64;
             let (x, y) = (left.first().copied(), right.first().copied());
             let kind = match (x, y) {
                 (Some(_), Some(_)) => DivergenceKind::Changed,
