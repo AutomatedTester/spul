@@ -1,0 +1,1 @@
+{"jsonrpc": "2.0", "id": 4, "error": {"code": -32000, "message": "no browser: set SPUL_CHROMEDRIVER to a chromedriver matching your Chrome", "data": {"kind": "tool_error", "error_code": "no-browser", "candidates": [], "next": []}}}
