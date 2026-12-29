@@ -77,6 +77,7 @@ fn items(prefix: &str) -> Vec<RunItem> {
                 ItemOutcome::Pass
             },
             reason: Some(format!("reason {i}: ..............................")),
+            error_code: None,
         })
         .collect()
 }

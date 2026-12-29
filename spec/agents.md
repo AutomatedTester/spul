@@ -86,6 +86,13 @@ run, a service) lists the values that would have as `choices`, closest
 first. A `capability_denied` error lists the capabilities the call needed
 as its `choices`.
 
+An error whose problem has a code names it in `error_code`, in words, such as
+`no-browser`. So do the items of `build.run` and `test.run`, the run itself
+(whose `reason` then says what went wrong when no item can, such as when it
+found no tests), and an assertion that a problem with the test's setup made
+fail. The code is optional. A released code is never used for another problem,
+and codes are added at any time, so accept one you do not know.
+
 A tool error (`tool_error`, `not_implemented`, `not_idle`) is never a pass
 or a fail. `capability_denied` is not the app's failure either: the
 session was set up without what the test needs, so harnesses report it
@@ -189,7 +196,11 @@ existing test or tape. A promoted test runs on the daemon at
 `SPUL_URL`, which a daemon sets for the test scripts its `test.run`
 starts (replacing any it inherited), and opens its session with
 `dep_hash` set from `SPUL_DEP_HASH`, so its run records the inputs it
-checked. A forked session's test replays the parent's actions, then the
+checked. An npm test script and a component's tests also find in
+`SPUL_PACKAGE` what their results are named after, the part of `RunItem.name`
+before its first `::`: the package's name as Spul tells packages apart, or
+`component:<name>`. So a test written by hand can name its session as its
+result is named without repeating it. A forked session's test replays the parent's actions, then the
 fork's own. A session whose browser was restored from a snapshot, as it
 started, by its fork or by `snapshot.restore`, cannot be promoted: it fails
 with `invalid_params`. A snapshot is kept only on the machine that saved it
