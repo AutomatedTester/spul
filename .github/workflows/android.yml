@@ -1,0 +1,81 @@
+# The checkout's Android app (examples/checkout/android): its tests on the
+# machine itself, then in an emulator. Spul does not build it yet, so this
+# runs Gradle, and only when the app or the tapes that answer it change.
+name: Android
+
+on:
+  push:
+    branches: [trunk]
+    paths: &paths
+      - examples/checkout/android/**
+      - examples/checkout/tapes/**
+      - .github/workflows/android.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checkout:
+    name: The checkout on Android (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [android-36, android-37.0]
+    defaults:
+      run:
+        working-directory: examples/checkout/android
+    env:
+      IMAGE: system-images;${{ matrix.image }};google_apis;x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('examples/checkout/android/**/*.gradle.kts', 'examples/checkout/android/gradle/wrapper/*') }}
+      - name: Test on this machine, and build for a device
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          ./gradlew --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Let the emulator use the machine's virtualisation
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Start an emulator
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)
+          # `yes` ends with the pipe, which is no failure.
+          (yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          # The two tools agree on where virtual devices are kept only when told.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir "$ANDROID_AVD_HOME"
+          echo no | "$tools/avdmanager" create avd --force -n checkout -k "$IMAGE" -d pixel_6
+          nohup "$ANDROID_HOME/emulator/emulator" -avd checkout -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 3072 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 420 "$ANDROID_HOME/platform-tools/adb" wait-for-device shell \
+            'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+            "$ANDROID_HOME/platform-tools/adb" shell settings put global "$scale" 0
+          done
+      - name: Test in the emulator
+        run: JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew --console=plain :app:connectedDebugAndroidTest
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkout-${{ matrix.image }}
+          path: |
+            examples/checkout/android/app/build/reports
+            examples/checkout/android/app/build/outputs/androidTest-results
+            examples/checkout/android/app/build/outputs/connected_android_test_additional_output
+            ${{ runner.temp }}/emulator.log
+          if-no-files-found: ignore
