@@ -72,8 +72,10 @@ jobs:
       # which is newer than most machines have.
       - if: runner.os == 'Linux'
         run: |
-          pipx install cargo-zigbuild==0.25.1
-          pipx inject cargo-zigbuild ziglang==0.17.1
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install cargo-zigbuild==0.25.1 ziglang==0.17.1
+          # It runs zig through the python3 on the path.
+          export PATH="$RUNNER_TEMP/zig/bin:$PATH"
           cargo zigbuild --locked --release -p spul --target "$TARGET.2.28"
       - if: runner.os != 'Linux'
         run: cargo build --locked --release -p spul --target "$TARGET"
