@@ -19,8 +19,9 @@ module SpulProbe
     Run = Struct.new(:job, :error)
 
     # A job waiting. `end_work` ends its work, `told` is whether it was said to
-    # be queued, and `due` when it is to run, if that is later.
-    Waiting = Struct.new(:end_work, :trace, :told, :due)
+    # be queued, and `due` when it is to run, if that is later. Until it is
+    # told, `before` is the one it took the place of.
+    Waiting = Struct.new(:end_work, :trace, :told, :due, :before)
 
     def initialize(probe)
       @probe = probe
@@ -159,8 +160,9 @@ module SpulProbe
 
     def waits(job, end_work, trace, told: true, due: nil)
       waiting = Waiting.new(end_work, trace, told, due)
-      before = @lock.synchronize { @waiting[job.key].tap { @waiting[job.key] = waiting } }
+      before = @lock.synchronize { (waiting.before = @waiting[job.key]).tap { @waiting[job.key] = waiting } }
       before&.end_work&.call
+      waiting.before = nil if told
       waiting
     end
 
@@ -168,14 +170,17 @@ module SpulProbe
     def announced?(job)
       @lock.synchronize do
         waiting = @waiting[job.key]
-        waiting.told = true if waiting && !waiting.told
+        next if waiting.nil? || waiting.told
+
+        waiting.before = nil
+        waiting.told = true
       end
     end
 
-    # Makes work of jobs about to be queued. Returns, for each, itself, its
-    # place among those that wait, and the one it had before. One queued
-    # earlier is listed until then, as this process may not know that it has
-    # run: the daemon has to see it go to take it for announced anew.
+    # Makes work of jobs about to be queued. Returns, for each, itself and its
+    # place among those that wait. One queued earlier is listed until then, as
+    # this process may not know that it has run: the daemon has to see it go to
+    # take it for announced anew.
     def announce(jobs)
       before = @lock.synchronize { jobs.to_h { |job, _| [job.key, @waiting[job.key]] }.compact }
       unless before.empty?
@@ -184,7 +189,7 @@ module SpulProbe
         @probe.work.together { before.each_value { |waiting| waiting.end_work.call } }
       end
       @probe.work.together do
-        jobs.map { |job, trace| [job, wait(job, trace, told: false), before[job.key]] }.tap { rest&.call }
+        jobs.map { |job, trace| [job, wait(job, trace, told: false)] }.tap { rest&.call }
       end
     end
 
@@ -199,12 +204,14 @@ module SpulProbe
 
     # What becomes of one that the queue did not take, or that runs here
     # already. If it was queued before, it waits as it did.
-    def never_queued(job, waiting, before)
+    def never_queued(job, waiting)
       return if waiting.told
 
       its = @lock.synchronize { @waiting.delete(job.key) if @waiting[job.key].equal?(waiting) }
-      if its && before&.told
-        before.due ? wait_until(before.due, job, before.trace) : wait(job, before.trace)
+      before = waiting.before
+      before = before.before while before && !before.told
+      if its && before
+        before.due && before.due > @probe.wall ? wait_until(before.due, job, before.trace) : wait(job, before.trace)
       end
       waiting.end_work.call
     end
