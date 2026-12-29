@@ -406,3 +406,44 @@ fn git_says_which_commit_changed_files_started_from() {
     let edited = git.checked_out();
     assert_eq!((edited.commit, edited.changed_from), (None, head));
 }
+
+#[test]
+fn an_earlier_pass_on_the_same_inputs_goes_before_a_commit_s() {
+    let on = |hash: &str, run: Run| Run {
+        dep_hash: Some(hash.into()),
+        ..run
+    };
+    let runs = vec![
+        on("old", at("r1", "t", "c2", RunOutcome::Pass, "09:00:00")),
+        on(
+            "new",
+            changed("r2", Some("c2"), RunOutcome::Pass, "10:00:00"),
+        ),
+        on(
+            "other",
+            changed("r3", Some("c2"), RunOutcome::Pass, "10:30:00"),
+        ),
+    ];
+    let me = on(
+        "new",
+        changed("r9", Some("c2"), RunOutcome::Fail, "12:00:00"),
+    );
+    assert_eq!(found(&me, &runs), Some("r2"), "no change did it");
+    let me = on(
+        "newer",
+        changed("r9", Some("c2"), RunOutcome::Fail, "12:00:00"),
+    );
+    assert_eq!(found(&me, &runs), Some("r1"));
+}
+
+/// Start times are in whole seconds.
+#[test]
+fn of_runs_that_started_together_the_first_in_the_store_is_before() {
+    let runs = vec![
+        changed("r1", None, RunOutcome::Pass, "09:00:00"),
+        changed("r2", None, RunOutcome::Pass, "12:00:00"),
+        changed("r3", None, RunOutcome::Fail, "12:00:00"),
+        changed("r4", None, RunOutcome::Pass, "12:00:00"),
+    ];
+    assert_eq!(found(&runs[2], &runs), Some("r2"));
+}

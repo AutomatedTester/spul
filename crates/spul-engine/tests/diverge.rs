@@ -431,7 +431,7 @@ async fn a_failing_test_names_its_first_divergence_from_its_baseline() {
     // No passing run of u to compare with: it says why.
     assert_eq!(
         items[1].reason.as_deref(),
-        Some("it broke; run r3 has no accepted baseline: no passing run of \"u\" at its commit or an ancestor")
+        Some("it broke; run r3 has no accepted baseline: no passing run of \"u\" at its commit or an ancestor, nor on files changed from one")
     );
     // A passing item is left as it was.
     assert_eq!(items[2].reason.as_deref(), Some("it broke"));
