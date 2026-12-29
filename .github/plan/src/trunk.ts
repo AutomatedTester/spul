@@ -29,7 +29,9 @@ const US = "github-actions[bot]";
 
 /** What to do after a run with these jobs, while issue `open` is open, if one is. */
 export function next(jobs: Job[], open: number | undefined, run: Run): Step | undefined {
-  const failed = jobs.filter((job) => job.conclusion === "failure" || job.conclusion === "timed_out");
+  // GitHub ends a job that runs too long, or gets no machine, as cancelled. A run
+  // that someone cancels does not get here.
+  const failed = jobs.filter((job) => ["failure", "timed_out", "cancelled", "startup_failure"].includes(job.conclusion ?? ""));
   if (failed.length) {
     const text = [
       `[CI](${run.url}) failed on trunk at ${run.sha.slice(0, 7)}:`,
@@ -51,11 +53,15 @@ const api = (...args: string[]) => JSON.parse(execFileSync("gh", ["api", ...args
 function main(repo: string, id: string): void {
   const at = `repos/${repo}`;
   const run = api(`${at}/actions/runs/${id}`) as { head_sha: string; html_url: string };
-  const jobs = (api(`${at}/actions/runs/${id}/jobs?per_page=100`) as { jobs: Job[] }).jobs;
+  const { jobs, total_count } = api(`${at}/actions/runs/${id}/jobs?per_page=100`) as { jobs: Job[]; total_count: number };
+  if (total_count > jobs.length) throw new Error(`this reads ${jobs.length} jobs, and the run has ${total_count}`);
   const issues = api(`${at}/issues?state=open&creator=${encodeURIComponent(US)}&per_page=100`) as { number: number; title: string }[];
   const open = issues.find((issue) => issue.title === TITLE)?.number;
   const good = (api(`${at}/actions/workflows/ci.yml/runs?branch=trunk&event=push&status=success&per_page=1`) as { workflow_runs: { head_sha: string }[] }).workflow_runs[0];
-  const commits = good ? (api(`${at}/compare/${good.head_sha}...${run.head_sha}?per_page=100`) as { commits: { sha: string; commit: { message: string } }[] }).commits : [];
+  // Oldest first, so the last page has the newest.
+  const compare = (page: number) => api(`${at}/compare/${good?.head_sha}...${run.head_sha}?per_page=100&page=${page}`) as { total_commits: number; commits: { sha: string; commit: { message: string } }[] };
+  const total = good ? compare(1).total_commits : 0;
+  const commits = total ? compare(Math.ceil(total / 100)).commits : [];
   const since = commits.map(({ sha, commit }) => `${sha.slice(0, 7)} ${commit.message.split("\n")[0]}`);
   const step = next(jobs, open, { url: run.html_url, sha: run.head_sha, since });
   console.log(step ? `${step.do}: ${step.text}` : "nothing to say");

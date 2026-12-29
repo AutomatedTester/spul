@@ -35,7 +35,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A run started by hand must not take the place of a push that waits.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   # Only a run of trunk tests what pull requests left out, so it finishes. The
   # pushes that come meanwhile wait, and the newest of them is tested next.
   cancel-in-progress: ${{ github.ref != 'refs/heads/trunk' }}

@@ -145,23 +145,22 @@ does every push to `trunk`.
 
 Any other pull request runs the jobs that it can affect. `.github/plan` asks
 Spul's build graph which tests each changed file feeds, and picks the jobs that
-run them. A change to Spul itself or to `spul.toml` runs every job, and so
-does a file that nothing is known of. A crate's or a probe's own test file runs
-only its tests and the static checks. The summary of the job "Build spul" says what each file
-affects. To see it for
-what you have committed, before you push:
+run them. A change to Spul itself or to `spul.toml` runs every job, and so does
+a file that nothing is known of. A crate's or a probe's own test file runs only
+its tests and the static checks. The summary of the job "Build spul" says what
+each file affects. To see it for what you have committed, before you push:
 
 ```sh
 SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merge-base origin/trunk HEAD)"
 ```
 
 Windows takes nearly half of the machine time, so there a change to shared code
-runs a small check: the Rust tests of builds, services and the CLI, or the part
-named `spul ci` when it can affect none of those. A file with code for Windows
-runs all that it can affect, and one to code for Unix alone runs nothing. CI goes
-by the file's name, such as `system_windows.rs` or `system_unix.rs`, and else by
-what is in it, such as `cfg(windows)` or `win32`. So keep code for one platform
-in a file of its own.
+runs a small check: the Rust tests of builds, services and the CLI for a change
+to Spul, and the part named `spul ci` for one to a probe or another package. A
+file with code for Windows runs all that it can affect, and one for Unix alone
+runs nothing. CI goes by the file's name, such as `system_windows.rs` or
+`system_unix.rs`, and else by what is in it, such as `cfg(windows)` or `win32`.
+So keep code for one platform in a file of its own.
 
 What a pull request left out runs on `trunk`. When that fails, CI opens an issue
 named "CI fails on trunk", with what merged since it last passed, and closes it
@@ -186,8 +185,8 @@ runners are scarce, so it runs only each night on `trunk`: after a change to
 typing, run it on your branch with
 `gh workflow run mac-nightly.yml --ref <branch>`.
 `.github/workflows/windows.yml` runs `spul ci` on Windows too, split in much
-the same way, in Chrome for the pull requests that can affect it and in Firefox each night. The
-plays with a step cut out run only on Linux.
+the same way, in Chrome for the pull requests that can affect it and in Firefox
+each night. The plays with a step cut out run only on Linux.
 `.github/workflows/starters.yml` makes a project with each framework's own
 starter each night, and has Spul build and test it unchanged
 ([starters](starters/README.md)).

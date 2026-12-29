@@ -99,26 +99,27 @@ export interface Plan {
   windowsShops: string[];
 }
 
-/** The parts of `picked` that a file with this need runs on Windows. */
-function onWindows(picked: Part[], need: Need): Part[] {
+/** The parts of `picked` that a file runs on Windows. */
+function onWindows(picked: Part[], { reach, windows: need }: Effect): Part[] {
   if (need === "all") return picked;
   if (need === "none") return [];
-  for (const parts of SMALL_WINDOWS) {
-    const small = picked.filter(({ part }) => parts.includes(part));
-    if (small.length) return small;
-  }
-  return [];
+  if (reach === "everything") return picked.filter(({ part }) => SMALL_WINDOWS.includes(part));
+  // A crate's own test file needs its crate's part. The tests of any other
+  // package are in the rest, whatever else loads it.
+  const rust = reach.every((target) => target.startsWith("cargo:") || target === CHECKS);
+  return picked.filter(({ filter }) => keeps(filter, CHECKS) !== rust);
 }
 
 /** The jobs that a change with these effects, one for each file, can affect. */
 export function plan(effects: Effect[], shops: string[]): Plan {
   const affects = (reach: Reach) => (filter: string) => reach === "everything" || reach.some((target) => keeps(filter, target));
-  const all = effects.map(({ reach, windows: need }) => {
+  const all = effects.map((effect) => {
+    const { reach, windows: need } = effect;
     const runs = affects(reach);
     const tested = shops.filter((shop) => runs(`shop-${shop}`));
     return {
       linux: linux.filter((part) => runs(part.filter)),
-      windows: onWindows(windows.filter((part) => runs(part.filter)), need),
+      windows: onWindows(windows.filter((part) => runs(part.filter)), effect),
       shops: tested,
       windowsShops: need === "all" ? tested : [],
     };

@@ -69,12 +69,11 @@ export const windows: Part[] = [
 ];
 
 /**
- * The small check of shared code on Windows: the first of these lists with a
- * part that the change can affect. The Rust parts test how services and
- * processes start and stop, paths, builds and the CLI. They build Spul too, and
- * have had most of the failures that were on Windows alone.
+ * The small check of Spul's shared code on Windows. These parts test how
+ * services and processes start and stop, paths, builds and the CLI. They build
+ * Spul too, and have had most of the failures that were on Windows alone.
  */
-export const SMALL_WINDOWS = [["Rust rest", "Rust build, gaps and bench"], ["spul ci"]];
+export const SMALL_WINDOWS = ["Rust rest", "Rust build, gaps and bench"];
 
 /** Whether `--filter` keeps a target, as `spul` reads it. */
 export function keeps(filter: string, target: string): boolean {

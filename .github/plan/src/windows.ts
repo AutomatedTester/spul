@@ -16,16 +16,33 @@ const PICKS_A_FILE = /cfg_attr\((windows|unix|not\((windows|unix)\)|target_os = 
 
 const IN_CODE: [RegExp, RegExp][] = [
   [/\.(rs|toml)$/, /\bcfg(_attr)?!?\s*\([^;{\]]*\b(windows|unix|target_os|target_family)\b|\bstd::os::(windows|unix)\b|\bconsts::OS\b/],
-  [/\.([cm]?[jt]s|tsx|vue)$/, /\bwin32\b|\bos\.platform\(/],
+  [/\.([cm]?[jt]s|tsx|vue)$/, /\bwin32\b|\bos\.platform\(|"junction"/],
   [/\.(py|toml)$/, /\bos\.name\b|\bsys\.platform\b|\bplatform_system\b|\bplatform\.system\b/],
-  [/\.(rb|ru)$|(^|\/)Gemfile$/, /\bwin_platform\b|\bmswin|\bmingw|\bRUBY_PLATFORM\b|\bhost_os\b|:windows\b/],
+  [/\.(rb|ru)$|(^|\/)Gemfile$/, /\bwin_platform\b|\bmswin|\bmingw|\bRUBY_PLATFORM\b|\bhost_os\b|:windows\b|respond_to\?\(:fork\)/],
 ];
 
-/** What sets up the jobs, and what is installed, which can differ by platform. */
+/** The tests in a Rust file: rustfmt has only their end at the start of a line. */
+const RUST_TESTS = /^#\[cfg\(test\)\]\nmod \w+ \{$[^]*?^\}$/gm;
+
+/** `text` without the marks of tests that Windows never builds. */
+const forWindows = (text: string) =>
+  text.replaceAll(/not\(windows\)|\bstd::os::unix\b/g, "").replaceAll(/\b(unix|target_os = "(linux|macos)")/g, "");
+
+/** What in `text` can say that it is for one platform. */
+function telling(file: string, text: string): string {
+  const code = text.replaceAll(PICKS_A_FILE, "");
+  if (/^crates\/[^/]+\/tests\/.*\.rs$/.test(file)) return forWindows(code);
+  return file.endsWith(".rs") ? code.replaceAll("\r\n", "\n").replaceAll(RUST_TESTS, forWindows) : code;
+}
+
+/**
+ * What sets up the jobs, how services start, what is installed, which can
+ * differ by platform, and what is claimed of Windows.
+ */
 const FOR_ALL = [
   /^\.github\//,
   /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|pyproject\.toml|uv\.lock|requirements[^/]*\.txt|Gemfile(\.lock)?|\.ruby-version|Cargo\.lock)$/,
-  /^(Cargo\.toml|rust-toolchain\.toml|\.gitattributes)$/,
+  /^(spul\.toml|docs\/frameworks\.md|Cargo\.toml|rust-toolchain\.toml|\.gitattributes)$/,
   /[._-]windows\.\w+$/,
 ];
 
@@ -37,7 +54,8 @@ export function needed(file: string, reach: Reach, texts: string[]): Need {
   if (reach !== "everything" && !reach.length) return "none";
   if (/_(unix|linux|macos)\.rs$/.test(file)) return "none";
   if (FOR_ALL.some((rule) => rule.test(file))) return "all";
+  if (file.startsWith("docs/")) return "none";
   if (!TELLS.test(file)) return "all";
-  const found = IN_CODE.some(([name, code]) => name.test(file) && texts.some((text) => code.test(text.replaceAll(PICKS_A_FILE, ""))));
+  const found = IN_CODE.some(([name, code]) => name.test(file) && texts.some((text) => code.test(telling(file, text))));
   return found ? "all" : "small";
 }
