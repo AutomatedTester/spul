@@ -1,10 +1,10 @@
 // Each page is there in Markdown too, for agents and whoever would rather read
 // it so, and llms.txt lists them. Where they are follows https://llmstxt.org:
 // /docs/adopting/ has /docs/adopting/index.md.
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmFromMarkdown } from "mdast-util-gfm";
+import { parse, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
-import { linkFrom, type Node } from "./guides.ts";
+import { decodeString } from "micromark-util-decode-string";
+import { linkFrom } from "./guides.ts";
 import { DESCRIPTION, TITLE, caption, errors, frameworks, install, license, showing, steps, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
 
@@ -21,28 +21,34 @@ function whole(url: string): string {
   return SITE + (path.endsWith("/") ? markdownOf(path) : path) + (hash === undefined ? "" : `#${hash}`);
 }
 
-/** A guide as it was written, but for its links, which lead somewhere from the
- * site, and its comments, which are for whoever edits it. */
+/** A guide as it was written, but for its links, which lead somewhere from
+ * wherever it is read, and its comments, which are for whoever edits it. */
 export function guideMarkdown(markdown: string, file: string): string {
   const edits: { from: number; to: number; text: string }[] = [];
-  const visit = (node: Node & { position?: { start: { offset?: number }; end: { offset?: number } } }) => {
-    const from = node.position?.start.offset ?? 0;
-    const to = node.position?.end.offset ?? 0;
-    if (node.type === "html" && node.value!.startsWith("<!--")) edits.push({ from, to, text: "" });
-    if ((node.type === "link" || node.type === "definition") && node.url !== undefined) {
-      const url = whole(linkFrom(file, node.url));
-      const at = markdown.lastIndexOf(node.url, to);
-      if (url !== node.url) {
-        if (at < from) throw new Error(`${file} writes the link ${node.url} in a way that its Markdown cannot follow`);
-        edits.push({ from: at, to: at + node.url.length, text: url });
+  let images = 0;
+  for (const [event, { type, start, end }] of postprocess(parse({ extensions: [gfm()] }).document().write(preprocess()(markdown, undefined, true)))) {
+    if (type === "image") images += event === "enter" ? 1 : -1;
+    if (event === "exit") continue;
+    const written = markdown.slice(start.offset, end.offset);
+    if (type === "resourceDestinationString" || type === "definitionDestinationString") {
+      const url = decodeString(written);
+      let text = whole(linkFrom(file, url));
+      if (images > 0) text = text.replace(`${REPOSITORY}/blob/`, `${REPOSITORY}/raw/`);
+      if (text !== url) edits.push({ from: start.offset, to: end.offset, text });
+    }
+    if (type === "htmlFlow" || type === "htmlText") {
+      for (const { 0: comment, index } of written.matchAll(/<!--[\s\S]*?-->/g)) {
+        const from = start.offset + index;
+        // One that has lines to itself takes the empty line after it along.
+        const alone = from === 0 || markdown[from - 1] === "\n";
+        const after = from + comment.length;
+        edits.push({ from, to: after + (alone ? /^\n*/.exec(markdown.slice(after))![0].length : 0), text: "" });
       }
     }
-    node.children?.forEach(visit);
-  };
-  visit(fromMarkdown(markdown, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] }) as Node);
+  }
   let text = markdown;
   for (const { from, to, text: put } of edits.sort((a, b) => b.from - a.from)) text = text.slice(0, from) + put + text.slice(to);
-  return `${text.replace(/\n{3,}/g, "\n\n").trim()}\n`;
+  return `${text.trim()}\n`;
 }
 
 const block = (code: string): string => `\`\`\`\n${code}\n\`\`\``;
