@@ -255,23 +255,31 @@ anything. A later run does none of this.
 - **`.gitignore`** at the root gets the line `target/spul/`, where Spul keeps
   what it records, unless a line of it covers that already. A missing file is
   created only where the root is that of a git repository.
-- **One test**, `e2e/first.test.ts` in the app's directory, or `.mts`, `.js` or
-  `.mjs` as the project's own files need. It opens the app and checks one thing
-  that its front page shows. To find that, `spul init` builds the app and opens
-  it in a browser, as a test does, and may download one. It takes the first
-  heading whose name no other heading has, or else such a button or link. If
-  the app cannot be built or opened, or shows none of these, the test only opens
-  it, and the output says why.
+- **One test**, `e2e/first.test.ts` in the app's directory, or `.mts` where the
+  package's files are CommonJS. It is `.js` or `.mjs` in a project without
+  TypeScript, or whose `tsconfig.json` may build a file in `e2e/` into the app.
+  It opens the app and checks one thing that its front page shows. To find that,
+  `spul init` builds the repository and opens the app in a browser, as a test
+  does, and may download one. It takes the first visible heading whose name no
+  other heading has, or else such a button or link. If the app cannot be built
+  or opened, answers with an error status, or shows none of these, the test only
+  opens it, and the output says why.
 - **A `test` script** in the app's `package.json`, which runs the tests in
-  `e2e/` with Node.js's own test runner. The rest of the file stays as it was,
+  `e2e/` with Node.js's own test runner. It takes the place of the one that
+  `npm init` writes, which only fails. The rest of the file stays as it was,
   byte for byte.
-- **For one app:** the first found that runs on Node.js or is built with it. One
-  that is all pages goes before a server that may have none, which is one in
-  Express or NestJS.
-- **Neither is written** where the package has a `test` or `test:unit` script,
-  which is what `test.run` runs, where `e2e/` has files, or where the package
-  does not depend on `spul`, which the test imports. The output says why, and
-  what to do.
+- **For one app:** the first found that can have both, of those that run on
+  Node.js or are built with it. One that is all pages goes before a server that
+  may have none, which is one in Express or NestJS.
+- **Neither is written** where the package has a `test` or `test:unit` script of
+  its own, which is what `test.run` runs, where there is an `e2e/` with anything
+  in it, where Spul runs no scripts of the package, or where `tsconfig.json`
+  would build JavaScript in `e2e/` into the app. The output says why, and what
+  to do.
+- **Where only the package `spul` is missing**, which the test imports, from the
+  app's `package.json` and the root's, `spul.toml` and `.gitignore` wait too, so
+  that the next run can do all of it. The output says what to install. With
+  `--config` or `--no-test` they are written at once, and no test.
 - **`--no-test`** leaves out the script and the test, so that nothing is built,
   opened or downloaded.
 - **`--check`** names the files that would be written, and builds and opens
