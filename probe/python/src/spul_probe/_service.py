@@ -295,6 +295,7 @@ def _install(probe):
     _servers.instrument(delegate)
     _db.instrument_asyncpg(delegate)
     _db.instrument_psycopg(delegate)
+    _db.instrument_django(delegate)
     _django_tasks.instrument(delegate)
     _procrastinate.instrument(delegate)
     _celery.instrument(delegate)

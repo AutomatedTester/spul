@@ -87,6 +87,7 @@
           "required": ["kind", "candidates", "next"],
           "properties": {
             "kind": { "$ref": "#/$defs/ErrorKind" },
+            "error_code": { "$ref": "#/$defs/ErrorCode" },
             "candidates": { "type": "array", "items": { "$ref": "#/$defs/Candidate" } },
             "choices": {
               "description": "For a value that named nothing, such as a test, run or service: the values that would have, closest first. For capability_denied: the capabilities the call needed and the session was not granted.",
@@ -140,6 +141,11 @@
         "why": { "description": "What the call would do about the error, in one line.", "type": "string" }
       },
       "additionalProperties": false
+    },
+    "ErrorCode": {
+      "description": "Names one problem that a person can fix, in words, such as no-browser. A problem with no code of its own leaves it out, and so does an assertion that failed because the app is wrong. A code, once released, is never used for another problem. New codes may be added at any time, so a client must accept one it does not know.",
+      "type": "string",
+      "pattern": "^[a-z]+(-[a-z]+)*$"
     },
     "Outcome": {
       "description": "Every verdict has three possible values. tool_error means Spul itself failed and is neither a pass nor a fail.",
@@ -342,7 +348,7 @@
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeClockState for clock.advance and clock.now, and null for register, mark, navigation.ended, import.started and import.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, navigation.ended, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -407,6 +413,13 @@
           "type": "object",
           "required": ["type", "url", "loaded"],
           "properties": { "type": { "const": "import.ended" }, "url": { "type": "string" }, "loaded": { "type": "boolean" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Asks what becomes of the document's fetch or XMLHttpRequest of this method and URL (the first one, if it is redirected). Replies true once the page has taken the answer: read its body, and run the tasks that this set off. Replies false if the page gave up on the request, and null if it knows of none that it was not asked about before. See Answers the page takes in spec/probe.md.",
+          "type": "object",
+          "required": ["type", "method", "url"],
+          "properties": { "type": { "const": "answer.taken" }, "method": { "type": "string" }, "url": { "type": "string" } },
           "additionalProperties": false
         }
       ]
@@ -882,7 +895,8 @@
       "properties": {
         "outcome": { "$ref": "#/$defs/Outcome" },
         "detail": { "type": "string" },
-        "events": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+        "events": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "error_code": { "description": "A problem with the test's setup that made the assertion fail, or failed it too, when that problem has a code: such as a request that nothing answers. An assertion that failed only because the app is not as it says has none.", "$ref": "#/$defs/ErrorCode" }
       },
       "additionalProperties": false
     },
@@ -942,11 +956,14 @@
             "properties": {
               "name": { "type": "string" },
               "outcome": { "enum": ["pass", "fail", "tool_error", "skipped"] },
-              "reason": { "type": "string" }
+              "reason": { "type": "string" },
+              "error_code": { "$ref": "#/$defs/ErrorCode" }
             },
             "additionalProperties": false
           }
         },
+        "reason": { "description": "Why the run as a whole came out as it did, when no item says so, such as a run that found no tests.", "type": "string" },
+        "error_code": { "description": "The problem reason describes. An item's own problem is on the item.", "$ref": "#/$defs/ErrorCode" },
         "bytes": { "type": "integer", "minimum": 0 },
         "handles": { "description": "When items were cut to fit max_bytes: handles for the rest, for handle.read.", "type": "array", "items": { "$ref": "#/$defs/Handle" } }
       },
