@@ -127,6 +127,7 @@ test("a file's name or its code says what it needs on Windows", () => {
     ["crates/a/src/a.rs", ['#[cfg_attr(windows, path = "a_windows.rs")]\n#[cfg_attr(not(windows), path = "a_unix.rs")]\nmod a;']],
     // Windows never builds these tests.
     ["crates/a/src/a.rs", ["fn a() {}\n\n#[cfg(test)]\nmod tests {\n    use std::os::unix::fs::symlink;\n    #[cfg(unix)]\n    fn a() {}\n    #[cfg(not(windows))]\n    fn b() {}\n}\n"]],
+    ["crates/a/src/a.rs", ["#[cfg(all(test, unix))]\nmod a_check;"]],
     ["crates/a/tests/a.rs", ["#[cfg(target_os = \"linux\")]\nfn a() {}"]],
     ["liveview/src/view.ts", ["const windows = 1;"]],
   ];

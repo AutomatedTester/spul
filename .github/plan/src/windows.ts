@@ -30,7 +30,7 @@ const forWindows = (text: string) =>
 
 /** What in `text` can say that it is for one platform. */
 function telling(file: string, text: string): string {
-  const code = text.replaceAll(PICKS_A_FILE, "");
+  const code = text.replaceAll(PICKS_A_FILE, "").replaceAll("#[cfg(all(test, unix))]", "");
   if (/^crates\/[^/]+\/tests\/.*\.rs$/.test(file)) return forWindows(code);
   return file.endsWith(".rs") ? code.replaceAll("\r\n", "\n").replaceAll(RUST_TESTS, forWindows) : code;
 }
