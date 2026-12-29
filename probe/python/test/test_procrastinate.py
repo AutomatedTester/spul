@@ -372,7 +372,33 @@ def send_receipt(order):
 
 send_now = send_receipt.configure(queue="default")
 
+def order_from_a_database_that_is_down():
+    from django.db import connections
+    from procrastinate.contrib.django import django_connector
+    from procrastinate.exceptions import ConnectorException
+    connections.databases["down"] = {**connections.databases["default"], "HOST": "127.0.0.1", "PORT": 1}
+    down = shop.with_connector(django_connector.DjangoConnector(alias="down"))
+    try:
+        down.configure_task("app.other").defer(order="down")
+    except ConnectorException:
+        return
+    raise AssertionError("it did not fail")
+
 def order_now(how):
+    if how == "manual":
+        transaction.set_autocommit(False)
+        with transaction.atomic():
+            send_receipt.defer(order=how)
+        transaction.commit()
+        connection.close()
+        return
+    if how == "hook":
+        # The first hook queues a job itself, before the other job is told of.
+        with transaction.atomic():
+            transaction.on_commit(lambda: send_receipt.defer(order="from the hook"))
+            transaction.on_commit(lambda: threading.Event().wait(0.5))
+            send_now.defer(order=how)
+        return
     if how == "sync":
         send_now.defer(order=how)
         return
@@ -409,6 +435,8 @@ async def app(scope, receive, send):
     name = scope["path"][1:]
     if name == "kept":
         await send_receipt.defer_async(order=name)
+    elif name == "down":
+        await sync_to_async(order_from_a_database_that_is_down)()
     elif name == "now-async":
         await send_now.defer_async(order=name)
     elif name.startswith("now-"):
@@ -501,22 +529,23 @@ generators.execute = late_commit
 """
 
 
-async def waits_first(shop, order, count=1):
+async def waits_first(shop, order, count=1, late=True):
     """Checks that the web process says a job waits before a worker has it."""
     web, worker = shop.daemon.processes
     before = len(shop.jobs())
-    (shop.dir / "late").touch()
+    if late:
+        (shop.dir / "late").touch()
     ordering = asyncio.create_task(shop.order(order))
     waiting = []
     seen = len(worker.messages)
     await until(lambda: [waiting.extend(web.work()) for m in worker.messages[seen:] if m["type"] == "record" and m["body"].get("phase") == "started"][:1], "the worker to start it")
     told = [step for step in shop.jobs()[before:] if step[0] == "web"]
-    (shop.dir / "late").unlink()
+    (shop.dir / "late").unlink(missing_ok=True)
     await ordering
     started = [m["body"]["id"] for m in worker.messages[seen:] if m["type"] == "record" and m["body"].get("phase") == "started"]
     assert told == [], "it is not said to be queued yet: " + order
     assert any(item.endswith(" " + started[0]) for item in waiting), (order, waiting, started)
-    await until(lambda: len(shop.jobs()) == before + 3 * count, "the records of " + order)
+    await until(lambda: len(shop.jobs()) >= before + 3 * count, "the records of " + order)
     ours = [item for item in web.work() if item.endswith(" " + started[0])]
     assert len(ours) == 1, "it waits once: " + order
 
@@ -543,6 +572,14 @@ def test_a_job_is_work_before_a_worker_can_have_it_from_django(tmp_path, port): 
             await waits_first(shop, "now-block")
             await waits_first(shop, "now-async")
             await waits_first(shop, "now-sync")
+            await waits_first(shop, "now-hook", late=False)
+            await until(lambda: [step[1] for step in shop.jobs()].count("queued") == 5, "the hook's job")
+            await shop.order("down")
+            # When this one is told of, if ever, is up to the application.
+            work, before = web.work(), len(shop.jobs())
+            await shop.order("now-manual")
+            await until(lambda: len(shop.jobs()) == before + 2, "the worker to run it")
+            assert web.work() == work
             # What a savepoint takes back was never queued.
             work, before = web.work(), len(shop.jobs())
             await shop.order("now-undone")

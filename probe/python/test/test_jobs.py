@@ -139,6 +139,20 @@ def test_a_job_that_was_not_queued_after_all_is_not_work(probe):
     assert probe.work.items() == []
 
 
+def test_a_job_that_waits_does_so_still_after_two_calls_fail_to_queue_it_again(probe):
+    job = _jobs.Job(probe, "default", "app.send", "7")
+    job.queued()
+    first, second = _jobs.Announced(), _jobs.Announced()
+    first.announce(job)
+    second.announce(job)
+    first.withdraw()
+    second.withdraw()
+    assert len(probe.work.items()) == 1
+    with job.run():
+        pass
+    assert probe.work.items() == []
+
+
 def test_a_job_for_later_is_not_announced(probe):
     with _jobs.queuing() as call:
         call.announce(_jobs.Job(probe, "default", "app.send", "7"), time.time() * 1000.0 + 60_000)
