@@ -83,12 +83,12 @@ test("a job queued elsewhere runs in the trace it runs in, or none", async () =>
   assert.deepEqual(records.map((r) => r.trace), [TRACE.trace_id, TRACE.trace_id, undefined, undefined]);
 });
 
-test("a job queued again is gone from the work in between, as it may have run elsewhere", () => {
+test("a job queued again is listed twice for once, as it may have run elsewhere", () => {
   const { work, job, steps, sent } = setup();
   job("jobs", "send-receipt", "7").queued();
   assert.deepEqual(sent, [], "the first time says nothing by itself");
   const undo = steps("jobs", "send-receipt", "7").queuing();
-  assert.deepEqual(sent, [["queueing a job again"]], "never idle");
+  assert.deepEqual(sent, [["jobs 7", "jobs 7"]]);
   assert.deepEqual(work.items().map((it) => it.id), ["jobs 7"]);
   job("jobs", "send-receipt", "7").queued();
   undo();
@@ -96,24 +96,26 @@ test("a job queued again is gone from the work in between, as it may have run el
   assert.deepEqual(work.items().map((it) => it.id), ["jobs 7"]);
 });
 
-test("a job that is not queued again waits as it did", () => {
+test("a job that is not queued again waits as it did, if it still does", () => {
   const { work, trace, job, steps, moveTo } = setup();
   const waiting = [{ kind: "job", id: "jobs 7", detail: "send-receipt", queued: true, trace_id: TRACE.trace_id }];
   trace.run(TRACE, () => job("jobs", "send-receipt", "7").queued());
   const [first, second] = [0, 1].map(() => steps("jobs", "send-receipt", "7").queuing());
-  first!();
-  second!();
+  first!(true);
+  second!(true);
   assert.deepEqual(work.items(), waiting);
   assert.ok(steps("jobs", "send-receipt", "7").waits());
 
   job("jobs", "send-receipt", "7").cancelled();
   trace.run(TRACE, () => job("jobs", "send-receipt", "7").queued({ due: 2000 }));
-  steps("jobs", "send-receipt", "7").queuing()();
+  steps("jobs", "send-receipt", "7").queuing()(true);
   assert.deepEqual(work.items(), [], "not before it is due");
   moveTo(2000);
   assert.deepEqual(work.items(), waiting);
-  steps("jobs", "send-receipt", "7").queuing()();
+  steps("jobs", "send-receipt", "7").queuing()(true);
   assert.deepEqual(work.items(), waiting, "due by now");
+  steps("jobs", "send-receipt", "7").queuing()();
+  assert.deepEqual(work.items(), [], "it has run elsewhere");
 });
 
 test("a job queued twice is one piece of work", () => {

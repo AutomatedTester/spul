@@ -53,8 +53,8 @@ const routes = {
   "POST /reminders/skip": async ({ job }) => boss.complete("reminder", job, null, { includeQueued: true }),
   // The copy of a receipt has the receipt's own id, so the last copy makes way
   // for it. The customer does not wait for a database that is slow to save it.
-  "POST /receipts/copy": async ({ id, email }) => {
-    await boss.deleteJob("receipt", id);
+  "POST /receipts/copy": async ({ id, email, keep }) => {
+    if (!keep) await boss.deleteJob("receipt", id);
     void boss.send("receipt", { email }, { id, db: slowly });
     return { id };
   },

@@ -637,6 +637,49 @@ async fn a_job_queued_in_one_process_is_work_until_another_starts_it() {
 }
 
 #[tokio::test]
+async fn a_job_that_ran_elsewhere_is_work_as_soon_as_it_is_said_to_wait_again() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut worker, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    send(&mut web, job_work(&["1"], true)).await;
+    send(&mut web, job_step("cart", "queued", "1")).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut worker, job_step("cart", "started", "1")).await;
+    send(&mut worker, job_work(&[], false)).await;
+    assert!(jobs(&hub, &mut events, &mut [&mut worker]).await.is_empty());
+
+    // Listed all along, it waits again only once it is listed once more.
+    send(&mut web, job_work(&["1", "2"], true)).await;
+    assert_eq!(jobs(&hub, &mut events, &mut [&mut web]).await, ["mail 2"]);
+    send(&mut web, job_work(&["1", "1"], true)).await;
+    send(&mut web, job_work(&["1"], true)).await;
+    assert_eq!(jobs(&hub, &mut events, &mut [&mut web]).await, ["mail 1"]);
+    // It was not queued after all.
+    send(&mut web, job_work(&[], true)).await;
+    assert!(jobs(&hub, &mut events, &mut [&mut web]).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_job_for_later_that_a_worker_was_quicker_to_run_is_no_work_once_it_is_due() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut worker, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    send(&mut web, job_work(&[], true)).await;
+    send(&mut web, queued_for_later("1")).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut worker, job_step("cart", "started", "1")).await;
+    send(&mut worker, job_work(&[], false)).await;
+    jobs(&hub, &mut events, &mut [&mut worker]).await;
+    // Its own timer says that it is due, and not that it is queued again.
+    send(&mut web, job_work(&["1"], true)).await;
+    assert!(jobs(&hub, &mut events, &mut [&mut web]).await.is_empty());
+    // Which it can be after that.
+    send(&mut web, job_work(&[], true)).await;
+    send(&mut web, job_work(&["1"], true)).await;
+    assert_eq!(jobs(&hub, &mut events, &mut [&mut web]).await, ["mail 1"]);
+}
+
+#[tokio::test]
 async fn a_job_started_before_its_queueing_is_heard_of_is_no_work() {
     let (hub, mut events, url) = hub().await;
     let (mut web, _) = connect(&url, &hub, "cart", 1).await;

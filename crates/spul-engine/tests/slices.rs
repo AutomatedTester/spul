@@ -1243,6 +1243,10 @@ async fn a_pg_boss_job_queued_again_by_its_id_is_waited_for_again() {
         let steps = on_queues(&api).into_iter().map(|(step, _)| step);
         assert_eq!(steps.collect::<Vec<_>>(), done.repeat(times));
     }
+    // pg-boss takes no second job of an id that it still has.
+    let kept = json!({"id": copy["id"], "email": "ada@example.com", "keep": true});
+    api.post("/receipts/copy", kept).await;
+    assert_eq!(on_queues(&api).len(), done.len() * 3);
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
