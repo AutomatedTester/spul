@@ -180,6 +180,14 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_error_that_says_nothing_more_is_still_one() {
+        let xml = r#"<testsuite><testcase name="a"><skipped message="tool_error: "/></testcase></testsuite>"#;
+        let items = parse(xml).unwrap();
+        assert_eq!(items[0].outcome, ItemOutcome::ToolError);
+        assert_eq!(items[0].reason, None);
+    }
+
+    #[test]
     fn reads_a_nextest_report() {
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <testsuites name="nextest-run" tests="3" failures="1" errors="0">

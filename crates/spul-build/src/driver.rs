@@ -1082,7 +1082,6 @@ mod tests {
         targets: Vec<Target>,
         calls: Arc<Mutex<Vec<String>>>,
         broken: Option<&'static str>,
-        /// Why each target's second test is skipped, if it is.
         /// What the second test of each target says instead of its outcome.
         second: Option<(ItemOutcome, &'static str)>,
         /// A file to write while tests run, as an editor saving mid-run.
@@ -1611,6 +1610,37 @@ mod tests {
         repo.fake.calls();
         d.test(&affected()).unwrap();
         assert!(repo.fake.calls().is_empty());
+    }
+
+    /// Before there was an outcome for it, such a test was saved as skipped.
+    #[test]
+    fn a_saved_result_of_a_test_that_could_not_run_is_no_pass() {
+        let mut repo = Repo::new();
+        repo.fake.second = Some((ItemOutcome::Skipped, "tool_error: no browser"));
+        let d = repo.driver();
+        d.test(&affected()).unwrap();
+        repo.fake.calls();
+        d.test(&affected()).unwrap();
+        assert_eq!(repo.fake.calls().len(), 3);
+    }
+
+    #[test]
+    fn a_name_that_also_could_not_run_is_not_among_the_passing() {
+        let item = |name: &str, outcome| RunItem {
+            name: name.into(),
+            outcome,
+            reason: None,
+        };
+        let result = NodeResult {
+            hash: String::new(),
+            items: vec![
+                item("a", ItemOutcome::Pass),
+                item("b", ItemOutcome::Pass),
+                item("b", ItemOutcome::ToolError),
+            ],
+            millis: None,
+        };
+        assert_eq!(result.passing(), ["a"]);
     }
 
     #[test]
