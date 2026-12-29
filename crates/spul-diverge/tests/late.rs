@@ -737,3 +737,20 @@ fn late_answers_of_several_actions_are_the_same_run() {
         assert_eq!(result.aligned, a.log.events.len() as u64);
     }
 }
+
+#[test]
+fn all_that_a_service_did_can_be_late_and_its_end_later_still() {
+    same("the service's start and end", |run, early| {
+        let mut p = Page::new(run);
+        p.ask("/a");
+        if !early {
+            p.frame();
+        }
+        p.served("received", "/a").query(1).answer("/a", 200);
+        if !early {
+            p.frame();
+        }
+        p.served("answered", "/a").log_line("done");
+        p
+    });
+}
