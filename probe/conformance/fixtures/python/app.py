@@ -9,7 +9,6 @@ would.
 
 import asyncio
 import contextlib
-import http.client
 import json
 import os
 import random
@@ -18,6 +17,8 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
+
+import clients
 
 try:
     from spul_probe import declare, job
@@ -33,6 +34,9 @@ except ImportError:
         def queued(self):
             pass
 
+        def cancelled(self):
+            pass
+
         def run(self):
             return contextlib.nullcontext()
 
@@ -43,20 +47,17 @@ declared = {}
 
 
 def call(target, via):
-    """GET ``target`` with urllib, or with http.client when ``via`` is ``http``."""
-    if via == "http":
-        parts = urlsplit(target)
-        conn = http.client.HTTPConnection(parts.hostname, parts.port)
-        conn.request("GET", parts.path or "/")
-        body = conn.getresponse().read()
-        conn.close()
-        return body
+    """GET ``target`` with urllib, or with http.client when ``via`` says how."""
+    if via:
+        return clients.get(target, via)
     with urllib.request.urlopen(target) as res:
         return res.read()
 
 
-async def run_job(j, ms, fail):
+async def run_job(j, ms, fail, cancel):
     await asyncio.sleep(ms / 1000)
+    if cancel:
+        return j.cancelled()
     try:
         with j.run():
             if fail:
@@ -98,11 +99,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200, json.dumps({"random": random.random()}), "application/json")
         if path == "/call":
             return self.answer(200, call(q.get("url", ""), q.get("via")))
+        if path == "/connect":
+            return self.answer(*clients.connect(q["host"], q["port"]))
         if path == "/job":
             j = job("jobs", "send-receipt", q["id"])
             j.queued()
             self.answer(202, "queued")
-            asyncio.run_coroutine_threadsafe(run_job(j, int(q.get("ms", "0")), q.get("fail")), loop)
+            asyncio.run_coroutine_threadsafe(run_job(j, int(q.get("ms", "0")), q.get("fail"), q.get("cancel")), loop)
             return
         if path == "/declare":
             declared[q["id"]] = declare(q["id"])

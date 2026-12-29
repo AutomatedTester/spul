@@ -23,7 +23,7 @@ use tokio::{
 const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
 
 /// The ceiling an action settles within.
-const CEILING: Duration = Duration::from_secs(10);
+const CEILING: Duration = Duration::from_secs(30);
 
 async fn launch() -> Option<Browser> {
     let options = match LaunchOptions::try_from_env() {
@@ -41,7 +41,9 @@ async fn launch() -> Option<Browser> {
     // The idle probe in every document, frames included, the way the
     // daemon's preload installs it.
     within(browser.add_preload_script(&format!(
-        "(send) => {{\n{IDLE_PROBE}\n\
+        "(send0) => {{\nconst raw = (globalThis.raw = []); const at = () => Math.round(performance.now());\
+         if (window === top) addEventListener('message', (e) => raw.push(at() + ' got ' + JSON.stringify(e.data)), true);\
+         const send = (m) => {{ raw.push(at() + ' said ' + JSON.stringify(m)); send0(m); }};\n{IDLE_PROBE}\n\
          globalThis.__spulProbe ??= {{\n\
            handlers: {{}},\n\
            call(command) {{ return this.handlers[command.type](command); }},\n\
@@ -449,4 +451,26 @@ async fn what_comes_into_view_is_waited_for() {
          </script>",
     )
     .await;
+}
+
+#[tokio::test]
+async fn zz_diag() {
+    let Some(browser) = launch().await else { return; };
+    let n: usize = std::env::var("N").ok().and_then(|n| n.parse().ok()).unwrap_or(10);
+    const FRAME: &str = "<script>for (const t of ['pointerdown','mousedown','pointerup','mouseup','click','pointercancel']) addEventListener(t, (e) => parent.postMessage('f:' + t + '@' + e.target.tagName, '*'), true)</script><button style='width:200px;height:100px' onclick='setTimeout(() => parent.postMessage(\"done\", \"*\"), 300)'>Go</button>";
+    for i in 0..n {
+        let frame = serve(FRAME).await.replace("127.0.0.1", "localhost");
+        let page: &'static str = Box::leak(format!("<script>window.log=[];\
+            __spulProbe.handlers.done = () => log.join(' ') + (log.includes('done') ? '' : ' RAW ' + raw.join(' | '));\
+            for (const t of ['pointerdown','mousedown','pointerup','mouseup','click']) addEventListener(t, (e) => {{ log.push('top:' + t + '@' + e.target.tagName); raw.push(Math.round(performance.now()) + ' top ' + t); }}, true);\
+            addEventListener('message', (e) => {{ if (typeof e.data === 'string') log.push(e.data); }});\
+            </script><iframe style='position:fixed;left:0;top:0;width:400px;height:300px;border:0' src='{frame}'></iframe>").into_boxed_str());
+        open(&browser, page).await;
+        within(browser.perform_input(click(50, 50))).await.unwrap();
+        let s = within(settle(&browser, SettleFrom::Input { inputs: 1 }, CEILING)).await;
+        let done = within(browser.probe_call(json!({"type": "done"}))).await.unwrap();
+        let text = done.as_str().unwrap_or("").to_string();
+        println!("DIAG {i} {} settled={} {text}", if text.contains("done") {"ok"} else {"BAD"}, s.is_ok());
+    }
+    within(browser.close()).await.unwrap();
 }

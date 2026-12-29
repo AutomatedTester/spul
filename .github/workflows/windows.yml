@@ -73,12 +73,21 @@ jobs:
           git add --all AGENTS.md CLAUDE.md .agents .claude
           git diff --cached --exit-code -- AGENTS.md CLAUDE.md .agents .claude
       - name: "Stage 1: spul builds and tests its part"
-        run: ./target/stage0/spul ci --filter "$FILTER"
+        run: |
+          mkdir -p target/spul
+          ./target/stage0/spul ci --filter "$FILTER" | tee target/spul/ci.txt
         env:
           FILTER: ${{ matrix.filter }}
           # The plays with a step cut out run on Linux.
           SPUL_SKILL_REPLAYS: ${{ startsWith(matrix.part, 'skills') && '0' || '' }}
           NODE_OPTIONS: ${{ matrix.node }}
+      # This part tests the server samples. They have no browser, so the
+      # nightly run has nothing to add to what a pull request's says.
+      - if: matrix.part == 'spul ci' && env.BROWSER == 'chrome'
+        uses: ./.github/actions/frameworks-ran
+        with:
+          log: target/spul/ci.txt
+          browser: ${{ env.BROWSER }}
       - name: Keep what each command printed
         if: always()
         uses: actions/upload-artifact@v4

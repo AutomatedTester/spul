@@ -1,4 +1,4 @@
-# Throwaway: never merged. When a refused import is told to the page.
+# Throwaway: never merged. What a page hears of a click in a frame of another origin.
 name: Windows try
 on:
   push:
@@ -8,16 +8,23 @@ permissions:
 jobs:
   act:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 50
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22 }
+      - uses: ./.github/actions/setup-windows
+        with:
+          browser: firefox
+          save-cache: false
+      - run: cargo test -p spul-act --test idle_probe --no-run
       - run: |
-          for i in 1 2; do
-            node try/first.mjs 'C:\Program Files\Mozilla Firefox\firefox.exe' 120 6
-            node try/first.mjs 'C:\Program Files\Mozilla Firefox\firefox.exe' 120 6 warm
-          done
+          set +e +o pipefail
+          B=$(find target/debug -name "idle_probe-*.exe" | head -1)
+          export N=3 SPUL_REQUIRE_BROWSER=1
+          echo "$B"; env | grep -i "^SPUL"
+          seq 300 | timeout 1500 xargs -P 8 -I{} "$B" zz_diag --nocapture > out.log 2>&1
+          echo "ok: $(grep -ac 'DIAG . ok' out.log)  bad: $(grep -ac 'DIAG . BAD' out.log)"
+          grep -aE "DIAG . BAD|panicked" -A1 out.log | cut -c1-6000 | head -60
+          grep -aoE "DIAG . ok.*" out.log | cut -d' ' -f4- | sort | uniq -c

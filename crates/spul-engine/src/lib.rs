@@ -26,7 +26,9 @@ mod gaps;
 mod gate;
 mod git;
 mod kept;
+mod native;
 mod promote;
+mod quiet;
 mod shared;
 mod slice;
 mod snapshots;
@@ -37,6 +39,7 @@ pub mod view;
 pub mod world;
 
 pub use browser::{clock_preload_script, idle_preload_script, Launches, CLOCK_PROBE, IDLE_PROBE};
+pub use native::{NativeApp, NativeApps};
 
 use std::{
     collections::HashSet,
@@ -231,6 +234,17 @@ impl Wired {
     pub fn with_browser(self, options: Option<spul_browser::browser::LaunchOptions>) -> Wired {
         Wired {
             browsers: self.browsers.with_options(options),
+            ..self
+        }
+    }
+
+    /// Gives each session an app of `apps` in place of a browser. What only
+    /// a browser has is then not implemented, and nor is a `[world]`
+    /// that does more than set the clock and the seed: it has to say
+    /// `network = "open"`, as nothing gates the app's.
+    pub fn with_native_apps(self, apps: Arc<dyn NativeApps>) -> Wired {
+        Wired {
+            browsers: self.browsers.with_native_apps(apps),
             ..self
         }
     }
@@ -821,12 +835,17 @@ impl Engine for Wired {
     /// A session whose app reached a pass-through host cannot be promoted:
     /// its test would need the real network, which no tape replays. Nor can
     /// one that asked its tape for what that did not record: the answer was to
-    /// another request.
+    /// another request. Nor can one of a native app, whose requests nobody
+    /// knows.
     async fn promote_to(
         &self,
         session: &Session,
         params: &SessionPromoteParams,
     ) -> EngineResult<PromoteTarget> {
+        if self.browsers.is_native(session) {
+            let what = "session.promote for a native app";
+            return Err(ToolError::NotImplemented(what).into());
+        }
         if self.browsers.passed_through(session) || self.slices.passed_through(session) {
             return Err(Error::new(
                 ErrorKind::InvalidParams,
@@ -874,12 +893,14 @@ impl Engine for Wired {
     ) -> EngineResult<GraphGapsResult> {
         let (driver, store, root) = (self.driver.clone(), self.store.clone(), self.root.clone());
         let world = self.world.now()?;
-        let (browser, ceiling) = (self.browsers.options(), ceiling.to_vec());
+        let (browser, native) = (self.browsers.options(), self.browsers.native_apps());
+        let ceiling = ceiling.to_vec();
         let asking = self.asking.clone();
         tokio::task::spawn_blocking(move || {
             let _asking = asking.read();
             let beside = beside::Beside {
                 browser,
+                native,
                 ceiling: &ceiling,
             };
             let recorded = gaps::Recorded { store: &store };

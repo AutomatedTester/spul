@@ -2,7 +2,10 @@
 //! starting real processes until they are ready.
 
 use std::collections::BTreeMap;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use spul_protocol::services::ServicesConfig;
@@ -509,14 +512,24 @@ fn a_token_keeps_the_session_and_service_apart() {
     );
 }
 
-/// A port nothing listens on, for the test service. Another process could
-/// take it before the service binds it; tests accept that small chance.
+/// A port nothing listens on, from below the range the system hands out,
+/// so that no connection takes it before the service does. Nor does another
+/// test, each of which may be a process of its own: this one holds the port
+/// 20,000 above it for as long as it runs.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    static HELD: Mutex<Vec<TcpListener>> = Mutex::new(Vec::new());
+    let base = (std::process::id() % 1000) as u16 * 20;
+    loop {
+        let port = 10_000 + (base + NEXT.fetch_add(1, Ordering::Relaxed)) % 20_000;
+        let Ok(held) = TcpListener::bind(("127.0.0.1", port + 20_000)) else {
+            continue;
+        };
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            HELD.lock().unwrap().push(held);
+            return port;
+        }
+    }
 }
 
 const SERVER: &str = r#"

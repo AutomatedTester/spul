@@ -1,6 +1,6 @@
 """The conformance suite's service in Python on aiohttp: the same paths as
 every fixture (see fixtures/README.md), served by ``aiohttp.web``, with
-calls made by ``aiohttp.ClientSession`` and, for ``via=http``, by
+calls made by ``aiohttp.ClientSession`` and, for ``via``, by
 ``http.client`` on a worker thread (``asyncio.to_thread``, which keeps the
 request's context), and queries made by ``asyncpg``. It knows nothing of
 Spul beyond the optional ``spul_probe`` module.
@@ -8,15 +8,18 @@ Spul beyond the optional ``spul_probe`` module.
 
 import asyncio
 import contextlib
-import http.client
 import json
 import os
 import random
+import sys
 import time
-from urllib.parse import urlsplit
 
 import asyncpg
 from aiohttp import ClientSession, web
+
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "python"))
+
+import clients  # noqa: E402
 
 try:
     from spul_probe import declare, job
@@ -32,6 +35,9 @@ except ImportError:
         def queued(self):
             pass
 
+        def cancelled(self):
+            pass
+
         def run(self):
             return contextlib.nullcontext()
 
@@ -40,18 +46,9 @@ declared = {}
 pool = None
 
 
-def low_level_get(target):
-    parts = urlsplit(target)
-    conn = http.client.HTTPConnection(parts.hostname, parts.port)
-    conn.request("GET", parts.path or "/")
-    body = conn.getresponse().read()
-    conn.close()
-    return body
-
-
 async def call(target, via):
-    if via == "http":
-        return await asyncio.to_thread(low_level_get, target)
+    if via:
+        return await asyncio.to_thread(clients.get, target, via)
     async with ClientSession() as session:
         async with session.get(target) as res:
             return await res.read()
@@ -93,8 +90,19 @@ async def post_call(request):
     return web.Response(body=await call(target, request.query.get("via")))
 
 
-async def run_job(j, ms, fail):
+async def connect(request):
+    try:
+        _, writer = await asyncio.open_connection(request.query["host"], int(request.query["port"]))
+    except OSError as e:
+        return web.Response(status=502, text=str(e))
+    writer.close()
+    return web.Response(text="connected")
+
+
+async def run_job(j, ms, fail, cancel):
     await asyncio.sleep(ms / 1000)
+    if cancel:
+        return j.cancelled()
     try:
         async with j.run():
             if fail:
@@ -109,7 +117,8 @@ jobs = set()
 async def queue_job(request):
     j = job("jobs", "send-receipt", request.query["id"])
     j.queued()
-    task = asyncio.create_task(run_job(j, int(request.query.get("ms", "0")), request.query.get("fail")))
+    q = request.query
+    task = asyncio.create_task(run_job(j, int(q.get("ms", "0")), q.get("fail"), q.get("cancel")))
     jobs.add(task)
     task.add_done_callback(jobs.discard)
     return web.Response(status=202, text="queued")
@@ -165,6 +174,7 @@ async def main():
     app.router.add_get("/random", rand)
     app.router.add_get("/call", get_call)
     app.router.add_post("/call", post_call)
+    app.router.add_get("/connect", connect)
     app.router.add_get("/declare", declare_work)
     app.router.add_get("/end", end_work)
     app.router.add_get("/job", queue_job)

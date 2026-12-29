@@ -34,6 +34,8 @@ var __spulIdle = (() => {
     RUN_FRAMES: () => RUN_FRAMES,
     SCROLL_QUIET_FRAMES: () => SCROLL_QUIET_FRAMES,
     SETTING_OFF_MS: () => SETTING_OFF_MS,
+    STREAM_MS: () => STREAM_MS,
+    STREAM_SILENCE_MS: () => STREAM_SILENCE_MS,
     TASK_CHECKS: () => TASK_CHECKS,
     TASK_CHECK_MS: () => TASK_CHECK_MS,
     TASK_HOPS: () => TASK_HOPS,
@@ -542,7 +544,6 @@ var __spulIdle = (() => {
   function trackCode(win, tracker, later, load) {
     const doc = win.document;
     const asked = /* @__PURE__ */ new Set();
-    const dbg = (what) => (win.dbg ??= []).push(what + " @" + performance.now());
     const again = /* @__PURE__ */ new Set();
     const told = /* @__PURE__ */ new Map();
     const timings = win.performance?.getEntriesByType?.bind(win.performance);
@@ -563,10 +564,7 @@ var __spulIdle = (() => {
     };
     const isCalled = ({ url, called }) => bundled.has(bare(url)) || called && !named.has(bare(url));
     const isOver = (code) => {
-      if (asked.delete(code)) {
-        dbg("over " + code.url);
-        code.end();
-      }
+      if (asked.delete(code)) code.end();
       if (asked.size === 0) inline = false;
     };
     const isMapped = (url) => Array.from(doc?.querySelectorAll?.("script[type=importmap]") ?? []).some((map) => {
@@ -739,7 +737,6 @@ var __spulIdle = (() => {
     }
     return {
       started(url, called) {
-        dbg("started " + url + " " + called);
         const file = bare(url);
         told.set(file, (told.get(file) ?? 0) + 1);
         called &&= !(inline && isGecko(win));
@@ -749,7 +746,6 @@ var __spulIdle = (() => {
         tracker.flush();
       },
       ended(url, loaded) {
-        dbg("ended " + url + " " + loaded);
         const code = [...asked].find((one) => !one.there && one.url === url);
         if (!code) return;
         if (!loaded) for (const other2 of asked) other2.broken = true;
@@ -832,7 +828,7 @@ var __spulIdle = (() => {
     win.addEventListener("pageshow", (e) => {
       if (e?.persisted) [...waiting].forEach(done);
     });
-    const replace = (port, name, then) => {
+    const replace2 = (port, name, then) => {
       const native = port[name];
       const value = {
         [name](...args) {
@@ -850,12 +846,12 @@ var __spulIdle = (() => {
         for (const [from, to] of [[port1, port2], [port2, port1]]) {
           const posts = { onTheirWay: 0, arrived: false, overdue: false, lost: false };
           let started = false;
-          replace(from, "postMessage", () => {
+          replace2(from, "postMessage", () => {
             if (!closed && !posts.lost && (started || to.onmessage)) posted(posts);
           });
-          replace(to, "start", () => started = true);
+          replace2(to, "start", () => started = true);
           for (const port of [from, to]) {
-            replace(port, "close", () => {
+            replace2(port, "close", () => {
               closed = true;
               done(posts);
             });
@@ -1134,7 +1130,7 @@ var __spulIdle = (() => {
           return fetch.call(win, input, init).then(
             (r) => {
               joinChain();
-              trackBody(r, what, signal, tracker, clock);
+              trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout });
               end();
               return r;
             },
@@ -1187,7 +1183,7 @@ var __spulIdle = (() => {
       };
     }
     const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
-    const clearTimeout = win.clearTimeout.bind(win);
+    const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
     const frame = nextFrame(win, raf, setTimeout);
     const later = (cb) => isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
     if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
@@ -1533,13 +1529,19 @@ var __spulIdle = (() => {
     return hasRoom(page, s, dx, dy, pageScrolls) ? [page] : [];
   }
   var BODY_READERS = ["json", "text", "arrayBuffer", "blob", "formData", "bytes"];
-  function trackBody(response, what, signal, tracker, clock) {
+  var STREAM_SILENCE_MS = 2e3;
+  var STREAM_MS = 5e3;
+  function replace(of, name, by) {
+    const native = of[name];
+    if (typeof native !== "function") return;
+    const value = by((...args) => Reflect.apply(native, of, args));
+    Object.defineProperty(of, name, { value, configurable: true, writable: true });
+  }
+  function trackBody(response, answer) {
     if (typeof response !== "object" || response === null) return;
-    const r = response;
+    const { what, signal, tracker, clock } = answer;
     for (const name of BODY_READERS) {
-      const read = r[name];
-      if (typeof read !== "function") continue;
-      r[name] = (...args) => {
+      replace(response, name, (read) => (...args) => {
         const end = tracker.begin(`read ${what}`);
         const joinChain = clock.carry();
         const isRead = () => {
@@ -1547,15 +1549,108 @@ var __spulIdle = (() => {
           end();
         };
         try {
-          const reading = read.apply(response, args);
+          const reading = read(...args);
           reading.then(isRead, isRead);
           return reading;
         } catch (e) {
           end();
           throw e;
         }
-      };
+      });
     }
+    const r = response;
+    const events = /^text\/event-stream\b/i.test(r.headers?.get("content-type") ?? "");
+    if (!("body" in r) || events && what.startsWith("GET ")) return;
+    let stream;
+    Object.defineProperty(r, "body", {
+      get: () => {
+        const now = Reflect.get(Object.getPrototypeOf(r), "body", r);
+        if (now !== stream) trackStream(now, answer);
+        return stream = now;
+      },
+      configurable: true
+    });
+  }
+  function trackStream(stream, answer) {
+    if (typeof stream !== "object" || stream === null) return;
+    const { what, signal, tracker, clock, setTimeout, clearTimeout } = answer;
+    const waits = /* @__PURE__ */ new Set();
+    let endless = false;
+    let cancelled2 = false;
+    let silence;
+    let longest;
+    const isEndless = () => {
+      endless = true;
+      for (const end of waits) end();
+    };
+    const isOver = () => {
+      clearTimeout(silence);
+      clearTimeout(longest);
+      longest = void 0;
+    };
+    const listen = () => {
+      clearTimeout(silence);
+      if (waits.size > 0 && !endless) silence = setTimeout(isEndless, STREAM_SILENCE_MS);
+    };
+    const waited = (asked, whole = false) => {
+      if (endless) return asked;
+      longest ??= setTimeout(isEndless, STREAM_MS);
+      const joinChain = clock.carry();
+      const work = tracker.begin(`read ${what}`);
+      const end = () => {
+        if (waits.delete(end)) work();
+      };
+      waits.add(end);
+      if (!whole && waits.size === 1) listen();
+      const has = (more) => {
+        if (!signal?.aborted && !cancelled2) joinChain();
+        end();
+        if (more) listen();
+        else isOver();
+      };
+      return asked.then(
+        (part) => {
+          has(!whole && part.done === false);
+          return part;
+        },
+        (e) => {
+          has(false);
+          throw e;
+        }
+      );
+    };
+    const each = (read) => (...args) => waited(read(...args));
+    replace(stream, "getReader", (native) => (...args) => {
+      const reader = native(...args);
+      replace(reader, "read", each);
+      replace(reader, "cancel", (cancel) => (...why) => {
+        cancelled2 = true;
+        return cancel(...why);
+      });
+      return reader;
+    });
+    for (const name of ["values", Symbol.asyncIterator]) {
+      replace(stream, name, (native) => (...args) => {
+        const parts = native(...args);
+        replace(parts, "next", each);
+        return parts;
+      });
+    }
+    replace(stream, "pipeThrough", (native) => (...args) => {
+      const after = native(...args);
+      trackStream(after, answer);
+      return after;
+    });
+    replace(stream, "tee", (native) => () => {
+      const both = native();
+      for (const one of both) trackStream(one, answer);
+      return both;
+    });
+    replace(
+      stream,
+      "pipeTo",
+      (native) => (...args) => waited(native(...args), true)
+    );
   }
   function describeRequest(input, init) {
     const req = typeof input === "object" && input !== null ? input : {};

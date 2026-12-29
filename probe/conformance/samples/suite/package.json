@@ -1,0 +1,19 @@
+{
+  "name": "@spul/samples",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "description": "One suite, run through Spul against the same small API in each server framework the samples use",
+  "type": "module",
+  "scripts": {
+    "build": "exit 0",
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "node ../../../../e2e/src/lint.ts suite returns.ts harness.ts",
+    "test": "npm run lint && node ../../../../e2e/src/run-suite.ts --test-timeout=300000 --test-force-exit \"suite/*.e2e.ts\""
+  },
+  "dependencies": {
+    "@spul/probe-node": "0.1.0",
+    "@spul/sample-express": "0.1.0",
+    "@spul/sample-nest": "0.1.0"
+  }
+}

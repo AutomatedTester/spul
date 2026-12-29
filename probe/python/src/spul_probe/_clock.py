@@ -68,7 +68,7 @@ _real_call_at = asyncio.base_events.BaseEventLoop.call_at
 
 #: Libraries whose own timers (keep-alive, timeouts) the service does not
 #: wait on: a timer set from their code is the library's, not the service's.
-LIBRARIES = ("aiohttp", "aiohappyeyeballs", "asyncpg", "gunicorn", "httpcore", "httpx", "procrastinate", "psycopg", "psycopg_pool", "uvicorn", "websockets")
+LIBRARIES = ("aiohttp", "aiohappyeyeballs", "amqp", "asyncpg", "billiard", "celery", "gunicorn", "httpcore", "httpx", "kombu", "procrastinate", "psycopg", "psycopg_pool", "uvicorn", "websockets")
 
 #: Modules that keep the real clock, since what they time is themselves and
 #: other processes: whether a web server's worker is still alive, when to look
@@ -76,6 +76,15 @@ LIBRARIES = ("aiohttp", "aiohappyeyeballs", "asyncpg", "gunicorn", "httpcore", "
 #: to answer, how old a pooled connection is.
 SERVERS = (
     "aiohttp.worker",
+    "asyncpg.compat",
+    "asyncpg._asyncio_compat",
+    "asyncpg.connect_utils",
+    "asyncpg.connection",
+    "asyncpg.cursor",
+    "asyncpg.pool",
+    "asyncpg.prepared_stmt",
+    "asyncpg.protocol.protocol",
+    "asyncpg.transaction",
     "django.utils.autoreload",
     "django_tasks_db.management.commands.db_worker",
     "gunicorn.arbiter",
@@ -100,6 +109,42 @@ SERVERS = (
     "werkzeug._reloader",
 )
 
+#: The same for a Celery worker, its broker and the processes it runs tasks in:
+#: these take the time by name, or as a default of their functions.
+_WORKERS = (
+    "amqp.connection",
+    "billiard.common",
+    "billiard.connection",
+    "billiard.pool",
+    "billiard.queues",
+    "billiard.synchronize",
+    "celery.backends.asynchronous",
+    "celery.backends.base",
+    "celery.backends.redis",
+    "celery.concurrency.asynpool",
+    "celery.concurrency.base",
+    "celery.concurrency.prefork",
+    "celery.utils.timer2",
+    "celery.worker.autoscale",
+    "celery.worker.request",
+    "celery.worker.state",
+    "kombu.asynchronous.hub",
+    "kombu.asynchronous.timer",
+    "kombu.pidbox",
+    "kombu.transport.redis",
+    "kombu.transport.virtual.base",
+    "kombu.utils.functional",
+    "kombu.utils.limits",
+    "redis.client",
+    "redis.connection",
+    "redis.retry",
+)
+
+#: Where event loops time a TLS handshake and its end: how long the other side
+#: takes to answer. Nobody's code is on the stack by then, so the timer is
+#: told by what it calls.
+_TLS = ("asyncio.sslproto", "uvloop.loop")
+
 #: Standard library modules that sleep between looks at another process or
 #: thread, which moves in real time.
 _REAL_SLEEPERS = ("multiprocessing.pool", "multiprocessing.resource_tracker", "subprocess")
@@ -110,7 +155,7 @@ own_time = contextvars.ContextVar("spul_own_time", default=False)
 
 #: What sets a timer on behalf of the code that called it: who that was
 #: decides whose timer it is.
-_BETWEEN = ("asyncio", "anyio", "contextlib", "spul_probe")
+_BETWEEN = ("asyncio", "async_timeout", "anyio", "contextlib", "spul_probe")
 
 #: How long ``clock.advance`` waits for a loop to run one of its timers.
 RUN_TIMEOUT_S = 10.0
@@ -721,6 +766,8 @@ class VirtualClock:
                 timer._loop.call_soon_threadsafe(self._rearm, timer)
             except RuntimeError:
                 pass
+        for moved in list(self.moved):
+            moved()
         self._hooks.changed()
 
     @staticmethod
@@ -1049,11 +1096,19 @@ def _install_loop(clock, Loop):
         if self.is_closed():
             raise RuntimeError("Event loop is closed")
         setter = _setter(self)
-        if (own_time.get() or setter in SERVERS) and not clock.released:
+        real = own_time.get() or setter in SERVERS or getattr(callback, "__module__", None) in _TLS
+        if real and not clock.released:
             return clock.real_timers.call_later(self, when - clock.monotonic(), callback, args, context)
         return clock.call_at(self, when, callback, args, context, setter.split(".", 1)[0] in LIBRARIES)
 
-    Loop.time = lambda self: clock.monotonic()
+    def time(self):
+        # asyncpg takes how long it waited from a query's timeout, which is in
+        # real time. It sets no timer from what it reads here.
+        if sys._getframe(1).f_globals.get("__name__", "").startswith("asyncpg."):
+            return _real_monotonic()
+        return clock.monotonic()
+
+    Loop.time = time
     Loop.call_at = call_at
 
 
@@ -1080,6 +1135,32 @@ def _keep_real_time(module):
         module.time = _real_module
     if getattr(module, "monotonic", None) is _time.monotonic:
         module.monotonic = _real_monotonic
+
+
+def keep_real_time(module):
+    """Gives a module that times itself all of the runtime's own clock: what it
+    imported by name, and what its functions took as defaults, too."""
+    _keep_real_time(module)
+    own = {_time.time: _real_time, _time.monotonic: _real_monotonic, _time.sleep: _real_sleep}
+
+    def real(value):
+        return own.get(value, value) if callable(value) and _hashable(value) else value
+
+    scopes = [module] + [v for v in vars(module).values() if isinstance(v, type) and v.__module__ == module.__name__]
+    for scope in scopes:
+        for name, value in list(vars(scope).items()):
+            if scope is module and real(value) is not value:
+                setattr(module, name, real(value))
+            elif isinstance(value, types.FunctionType) and value.__module__ == module.__name__ and value.__defaults__:
+                value.__defaults__ = tuple(real(default) for default in value.__defaults__)
+
+
+def _hashable(value):
+    try:
+        hash(value)
+        return True
+    except TypeError:
+        return False
 
 
 def _keep_dates(server, clock):
@@ -1124,6 +1205,8 @@ def install(clock, escaped):
     # psycopg waits for its server in ``psycopg.waiting``, or in C.
     for name in SERVERS + ("psycopg_binary._psycopg", "psycopg_c._psycopg"):
         after_import(name, _keep_real_time)
+    for name in _WORKERS:
+        after_import(name, keep_real_time)
     # The time uvicorn answers with is the service's, not the server's own.
     after_import("uvicorn.server", lambda server: _keep_dates(server, clock))
     # A gunicorn worker seeds the random module from the system once it has

@@ -232,7 +232,8 @@ for (const probe of probes) {
           assert.ok(reply.result, `advance: ${JSON.stringify(reply)}`);
           const last = fail ? "failed" : "finished";
           await conn.waitFor((m) => m.type === "record" && (m as RecordMessage).body.phase === last, `the ${last} record`);
-          await conn.waitForWork((w) => w.items.filter((i) => !i.periodic).length === 0, "idle again");
+          const ended = conn.messages.findIndex((m) => m.type === "record" && (m as RecordMessage).body.phase === last);
+          await conn.waitForWork((w) => w.items.filter((i) => !i.periodic).length === 0, "idle again", ended);
           // Said to run before its start is recorded: from then on the daemon
           // stops counting the one that waits, wherever that was queued.
           const started = conn.messages.findIndex((m) => m.type === "record" && (m as RecordMessage).body.phase === "started");
@@ -255,6 +256,26 @@ for (const probe of probes) {
           );
         });
       }
+
+      test("a job taken off its queue is work until then, and recorded cancelled in the trace it was queued in", async (t) => {
+        const { conn, service } = await launch(t, probe, { now_ms: START });
+        await service.get("/job?id=7&ms=100&cancel=1", { traceparent: TRACEPARENT });
+        await conn.waitForWork((w) => w.items.some((i) => i.kind === "job" && i.queued) && w.next_due_ms === START + 100, "the job queued");
+        const reply = await conn.command({ type: "clock.advance", to_ms: START + 100 });
+        assert.ok(reply.result, `advance: ${JSON.stringify(reply)}`);
+        await conn.waitFor((m) => m.type === "record" && (m as RecordMessage).body.phase === "cancelled", "the cancelled record");
+        const cancelled = conn.messages.findIndex((m) => m.type === "record" && (m as RecordMessage).body.phase === "cancelled");
+        await conn.waitForWork((w) => w.items.filter((i) => !i.periodic).length === 0, "idle again", cancelled);
+        const origin = { process: "service:cart", trace_id: TRACE_ID, span_id: SPAN_ID };
+        const job = { kind: "job", queue: "jobs", job: "send-receipt", id: "7" };
+        assert.deepEqual(
+          conn.records().filter((r) => r.body.kind === "job"),
+          [
+            { type: "record", origin, body: { ...job, phase: "queued" } },
+            { type: "record", origin, body: { ...job, phase: "cancelled" } },
+          ],
+        );
+      });
     });
 
     describe("database queries", { skip: !probe.queries ? `the ${probe.name} fixture has no Postgres driver` : noPostgres }, () => {
@@ -263,7 +284,9 @@ for (const probe of probes) {
         const res = await service.get("/query", { traceparent: TRACEPARENT });
         assert.deepEqual([res.status, JSON.parse(res.body)], [200, { selected: 2, updated: 2 }], res.body);
         await conn.waitFor((m) => m.type === "record" && (m as RecordMessage).body.phase === "answered", "the answered record");
+        // A library may ask the database about itself as the service starts.
         const records = conn.records();
+        records.splice(0, records.findIndex((r) => r.body.phase === "received"));
         assert.deepEqual(
           records.map((r) => r.body.kind === "query" ? "query" : r.body.phase),
           ["received", "query", "query", "answered"],

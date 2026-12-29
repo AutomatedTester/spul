@@ -1,15 +1,15 @@
 """The conformance suite's service in Python on Django: the same paths as
 every fixture (see fixtures/README.md), served through WSGI by waitress,
 which runs on Windows too, with calls made by ``requests`` and, for
-``via=http``, by ``http.client``, and queries made through Django's
+``via``, by ``http.client``, and queries made through Django's
 database connection, which is ``psycopg``. It knows nothing of Spul beyond
 the optional ``spul_probe`` module.
 """
 
 import contextlib
-import http.client
 import os
 import random
+import sys
 import threading
 import time
 from urllib.parse import unquote, urlsplit
@@ -23,6 +23,10 @@ from django.http import HttpResponse, JsonResponse
 from django.urls import path
 from django.views.decorators.csrf import csrf_exempt
 
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "python"))
+
+import clients  # noqa: E402
+
 try:
     from spul_probe import declare, job
 except ImportError:
@@ -35,6 +39,9 @@ except ImportError:
             pass
 
         def queued(self):
+            pass
+
+        def cancelled(self):
             pass
 
         def run(self):
@@ -73,14 +80,9 @@ def text(body, status=200):
 
 
 def call(target, via):
-    if via != "http":
-        return requests.get(target, timeout=30).content
-    parts = urlsplit(target)
-    conn = http.client.HTTPConnection(parts.hostname, parts.port)
-    conn.request("GET", parts.path or "/")
-    body = conn.getresponse().read()
-    conn.close()
-    return body
+    if via:
+        return clients.get(target, via)
+    return requests.get(target, timeout=30).content
 
 
 def hello(request):
@@ -116,7 +118,14 @@ def call_view(request):
     return text(call(target, request.GET.get("via")))
 
 
-def run_job(j, fail):
+def connect(request):
+    status, body = clients.connect(request.GET["host"], request.GET["port"])
+    return text(body, status=status)
+
+
+def run_job(j, fail, cancel):
+    if cancel:
+        return j.cancelled()
     with contextlib.suppress(RuntimeError), j.run():
         if fail:
             raise RuntimeError("boom")
@@ -125,7 +134,8 @@ def run_job(j, fail):
 def queue_job(request):
     j = job("jobs", "send-receipt", request.GET["id"])
     j.queued()
-    threading.Timer(int(request.GET.get("ms", "0")) / 1000, run_job, [j, request.GET.get("fail")]).start()
+    q = request.GET
+    threading.Timer(int(q.get("ms", "0")) / 1000, run_job, [j, q.get("fail"), q.get("cancel")]).start()
     return text("queued", status=202)
 
 
@@ -171,6 +181,7 @@ urlpatterns = [
     path("now", now),
     path("random", rand),
     path("call", call_view),
+    path("connect", connect),
     path("job", queue_job),
     path("declare", declare_work),
     path("end", end_work),

@@ -1,10 +1,12 @@
 """Jobs on a queue, as the application reports them: the probe cannot tell
 a job queue from any other table or list. A job is work from when it is
 queued until it starts, here or in another process of the service (the
-daemon sees that it did), and while it runs; each step is recorded in the
-trace the job was queued in, which the job also runs in, so the calls it
-makes carry that trace on."""
+daemon sees that it did), or is cancelled, and while it runs; each step is
+recorded in the trace the job was queued in, which the job also runs in, so
+the calls it makes carry that trace on."""
 
+import concurrent.futures
+import contextlib
 import threading
 import time
 
@@ -18,16 +20,60 @@ _queued = {}
 #: no work. Once its runs end, ``queued()`` is new work: a failed job
 #: queued again for a retry.
 _running = {}
+#: The calls under way that queue jobs and have yet to report them.
+_queuing = set()
 
 
 def reset():
     """Forgets the jobs queued so far: a forked child's are not its own.
     Called in the child after a fork, where the lock may have been held by
     a thread that is not there, so it is made anew rather than taken."""
-    global _lock, _queued, _running
+    global _lock, _queued, _running, _queuing
     _lock = threading.Lock()
     _queued = {}
     _running = {}
+    _queuing = set()
+
+
+@contextlib.contextmanager
+def queuing():
+    """Around a call that queues jobs and then reports them, for a worker in
+    the same process: a job can be handed to it in between."""
+    done = concurrent.futures.Future()
+    done.set_running_or_notify_cancel()  # Not for who waits for it to cancel.
+    with _lock:
+        _queuing.add(done)
+    try:
+        yield
+    finally:
+        with _lock:
+            _queuing.discard(done)
+        done.set_result(None)
+
+
+def queuing_now():
+    with _lock:
+        return list(_queuing)
+
+
+def forget_queuing(calls):
+    with _lock:
+        _queuing.difference_update(calls)
+
+
+#: How long a job waits for the calls that may have queued it, in real seconds.
+_QUEUING_S = 5.0
+
+
+def queued_ones_reported():
+    """Waits for the calls under way that queue jobs, in a thread that is
+    about to start one: it is not to be recorded before it is said to be
+    queued, as it would then seem to be queued once more, for ever."""
+    waiting = queuing_now()
+    if waiting:
+        _, late = concurrent.futures.wait(waiting, timeout=_QUEUING_S)
+        # Perhaps they wait for something else. No job waits for them again.
+        forget_queuing(late)
 
 
 def check(queue, job, id):
@@ -53,8 +99,9 @@ def _why(error):
 
 
 class Job:
-    """One job: ``queued()`` once it is queued, and ``with job.run():`` (or
-    ``async with``) around running it."""
+    """One job: ``queued()`` once it is queued, ``with job.run():`` (or
+    ``async with``) around running it, and ``cancelled()`` once it is taken
+    off its queue instead."""
 
     def __init__(self, probe, queue, job, id):
         self._probe = probe
@@ -90,6 +137,19 @@ class Job:
             if before:
                 before[0]()
         self._probe.record(self._body("queued", **({"due_ms": due} if later else {})), t)
+
+    def cancelled(self):
+        """It was taken off its queue before it started, here or in the
+        process that queued it: no run follows."""
+        with _lock:
+            waiting = _queued.pop((self.queue, self.id), None)
+        self._probe.record(self._body("cancelled"), (waiting and waiting[1]) or _http.trace.get())
+        if waiting:
+            waiting[0]()
+
+    def died(self, why):
+        """The process it ran in is gone, and could not say how it went."""
+        self._probe.record(self._body("failed", error=why), _http.trace.get())
 
     def run(self):
         return _Running(self)
@@ -151,6 +211,9 @@ class IdleJob:
     """The job API with no daemon: it only runs the job."""
 
     def queued(self, due=None):
+        pass
+
+    def cancelled(self):
         pass
 
     def run(self):

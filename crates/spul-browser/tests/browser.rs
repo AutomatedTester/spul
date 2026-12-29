@@ -166,6 +166,43 @@ async fn probe_call_reaches_the_probe_hook_and_returns_its_reply() {
 }
 
 #[tokio::test]
+async fn probe_call_returns_a_reply_where_the_page_has_promises_of_its_own() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    within(
+        browser.add_preload_script("() => { globalThis.__spulProbe = { call: async (c) => c } }"),
+    )
+    .await
+    .unwrap();
+    // As zone.js does, which an Angular app of before version 21 goes by:
+    // the browser takes neither for a promise it can wait for.
+    let page = "<script>\
+        const native = Promise;\
+        const then = native.prototype.then;\
+        globalThis.Promise = class Mine {\
+          constructor(run) { this.inner = new native(run); }\
+          then(ok = (value) => value, no) {\
+            return new Mine((done, failed) => {\
+              const run = (value) => { try { done(ok(value)); } catch (e) { failed(e); } };\
+              then.call(this.inner, run, no ?? failed);\
+            });\
+          }\
+          static resolve(value) { return new Mine((done) => done(value)); }\
+        };\
+        native.prototype.then = function (...on) {\
+          return new Promise((done, failed) => { then.call(this, done, failed); }).then(...on);\
+        };\
+        </script>";
+    within(browser.navigate(&serve(page).await)).await.unwrap();
+    let reply = within(browser.probe_call(json!({"type": "clock.now"})))
+        .await
+        .unwrap();
+    assert_eq!(reply, json!({"type": "clock.now"}));
+    within(browser.close()).await.unwrap();
+}
+
+#[tokio::test]
 async fn perform_input_dispatches_pointer_actions_to_the_page() {
     let Some(browser) = launch().await else {
         return;
@@ -628,6 +665,79 @@ async fn firefox_asks_for_no_icon_of_a_page() {
     }
     assert_eq!(asked.into_iter().collect::<Vec<_>>(), ["/", "/shapes.svg"]);
     within(browser.close()).await.unwrap();
+}
+
+/// A `mailto:` link would open the mail program of whoever runs the tests.
+/// Here that program is a script, which leaves a file when it is started.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn firefox_starts_no_mail_program() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(mut options) = options() else {
+        return;
+    };
+    if options.browser != BrowserKind::Firefox {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let at = |name: &str| home.path().join(name).display().to_string();
+    let script = |name: &str, body: String| {
+        std::fs::write(at(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(at(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    script("mail", format!("echo \"$1\" > '{}'", at("started")));
+    std::fs::create_dir(at("applications")).unwrap();
+    std::fs::write(
+        at("applications/mail.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Mail\nExec={} %u\n\
+             MimeType=x-scheme-handler/mailto;\n",
+            at("mail")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        at("mimeapps.list"),
+        "[Default Applications]\nx-scheme-handler/mailto=mail.desktop\n",
+    )
+    .unwrap();
+    let firefox = options.binary.take().unwrap();
+    script(
+        "firefox",
+        format!(
+            "export XDG_CONFIG_HOME='{0}' XDG_DATA_HOME='{0}'\nexec '{1}' \"$@\"",
+            home.path().display(),
+            firefox.display()
+        ),
+    );
+    options.binary = Some(at("firefox").into());
+
+    let browser = within(Browser::launch(&options)).await.unwrap();
+    let url = serve(
+        "<title>Contact</title><a href='mailto:shop@a.test' \
+         style='position:fixed;left:0;top:0;width:200px;height:200px'>Mail</a>",
+    )
+    .await;
+    within(browser.navigate(&url)).await.unwrap();
+    within(browser.perform_input(click_at(50.0, 50.0)))
+        .await
+        .unwrap();
+    let title = within(browser.bidi().command(
+        "script.evaluate",
+        json!({
+            "expression": "document.title",
+            "target": {"context": browser.context()},
+            "awaitPromise": false,
+        }),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(title["result"]["value"], "Contact");
+    // Firefox starts the program before it exits.
+    within(browser.close()).await.unwrap();
+    let started = std::fs::read_to_string(at("started")).ok();
+    assert_eq!(started, None, "the mail program was started");
 }
 
 #[tokio::test]

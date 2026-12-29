@@ -21,7 +21,10 @@ use spul_protocol::{
 };
 use spul_world::{network::Holder, services::OpenCall};
 
-use crate::slice::{self, Standing};
+use crate::{
+    quiet,
+    slice::{self, Standing},
+};
 
 /// How long a page may say nothing new before the answers it waits for are
 /// taken to hold up the rest it is busy with (see [`At::HeldUp`]).
@@ -168,7 +171,7 @@ impl<'a> Front<'a> {
                     // answers by was progress itself, so only what comes
                     // after it counts.
                     At::HeldUp if settled => tokio::select! {
-                        () = tokio::time::sleep(QUIET) => return Ok(self.idle()),
+                        () = quiet::passes(QUIET) => return Ok(self.idle()),
                         Ok(()) = changes.changed() => continue,
                         () = self.holder.progress().notified() => continue,
                     },
@@ -343,8 +346,9 @@ impl BrowserSession for Front<'_> {
 impl Beside for Front<'_> {
     async fn settle(&self) -> ActResult<()> {
         self.slice.settle().await?;
-        // The clock moves next. What the page was answered until now is on
-        // the timeline before it does, at the time it was answered.
+        // The clock moves next, or an action is recorded. What the page was
+        // answered until now is on the timeline first, at the time it was
+        // answered.
         self.holder.delivered().await;
         self.recorder.set_cause(None).await;
         Ok(())

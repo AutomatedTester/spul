@@ -22,7 +22,9 @@
 //   says when, and the daemon moves the clock there before it takes the page
 //   for settled. What such a timer's callback sets makes a chain with it, in
 //   which timers are soon for a second in all and frames for `soon_ms`. So
-//   does what is set by the answer to a request that the callback sent.
+//   does what is set by the answer to a request that the callback sent. An
+//   interval is soon until it has run once. One that is cleared after that and
+//   set again at once goes on as the same: React does so for each change.
 // - Web animations and CSS animations and transitions are paused as soon as
 //   the probe sees them running, then moved with the clock. An animation
 //   the page pauses itself is still moved: a known gap.
@@ -135,10 +137,12 @@ interface Timer {
   /** HTML's timer nesting level. */
   nesting: number;
   chain: Chain;
-  /** Whether it falls due so soon after it was set that it can be soon. */
+  /** Whether it falls due so soon after it was set that it can be soon. An interval that has run is not. */
   short: boolean;
   /** Set for an interval: its period. */
   period?: number;
+  /** Whether an interval has run. */
+  ran?: boolean;
   idle: boolean;
   run: () => void;
 }
@@ -198,6 +202,8 @@ export class VirtualClock {
   #kicked = false;
   /** Bumped by each timer run, so a stale nesting reset does nothing. */
   #runs = 0;
+  /** The periods of the intervals that were cleared in this task after they had run. */
+  #stopped: number[] = [];
   /** The frame whose callbacks are running, so they can cancel each other. */
   #runningFrame: Map<number, FrameCallback> | undefined;
 
@@ -225,9 +231,13 @@ export class VirtualClock {
     const id = this.#nextId++;
     // Frames that a timer asks for are no chain with those before it.
     const chain = { start: this.#chain?.start ?? this.#now };
-    const short = !period && delay <= this.#soonMs;
+    // An interval set again as it was goes on as the same one.
+    const again = period ? this.#stopped.indexOf(delay) : -1;
+    if (again >= 0) this.#stopped.splice(again, 1);
+    const short = delay <= this.#soonMs && again < 0;
     const timer: Timer = { id, due: this.#now + delay, seq: this.#seq++, nesting, chain, short, idle, run };
     if (period) timer.period = delay;
+    if (again >= 0) timer.ran = true;
     this.#timers.set(id, timer);
     if (timer.due <= this.#now) this.#kick();
     else if (isSoon(timer)) this.#hooks.changed();
@@ -239,6 +249,10 @@ export class VirtualClock {
     const timer = this.#timers.get(Number(id));
     if (!timer || timer.idle !== idle) return;
     this.#timers.delete(timer.id);
+    if (timer.ran && timer.period !== undefined) {
+      this.#stopped.push(timer.period);
+      if (this.#stopped.length === 1) this.#hooks.task(() => (this.#stopped = []));
+    }
     if (timer.due <= this.#now || isSoon(timer)) this.#hooks.changed();
   }
 
@@ -377,6 +391,11 @@ export class VirtualClock {
     // Past its end a chain goes on, as an interval's does: one that never
     // stops is not sought out again. A timer too long to be soon was in none.
     const chained = timer.short || timer.period !== undefined;
+    // A library that waits once with an interval clears it as it runs.
+    if (timer.period !== undefined) {
+      timer.short = false;
+      timer.ran = true;
+    }
     this.#call(timer.nesting, chained ? timer.chain : undefined, timer.run);
   }
 
@@ -523,6 +542,7 @@ export function installClockOn(
   // The idle probe, if it comes later, looks again on real frames.
   link.native ??= {
     setTimeout: win.setTimeout.bind(win) as NativeTimers["setTimeout"],
+    clearTimeout: win.clearTimeout.bind(win) as NativeTimers["clearTimeout"],
     requestAnimationFrame: win.requestAnimationFrame.bind(win),
   };
   const report = (e: unknown) => {

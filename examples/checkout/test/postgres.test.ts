@@ -7,7 +7,7 @@ import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import pg from "pg";
-import { findPostgres, startPostgres } from "../scripts/postgres.ts";
+import { findPostgres, freePort, startPostgres } from "../scripts/postgres.ts";
 
 const found = findPostgres();
 const skip = "missing" in found && process.env["SPUL_REQUIRE_POSTGRES"] !== "1" ? found.missing : false;
@@ -24,6 +24,13 @@ async function start() {
   const { rows } = await client.query<{ data_directory: string }>("SHOW data_directory");
   return { server, ended, data: rows[0]!.data_directory };
 }
+
+test("a server's port is none that the system gives to a connection", async () => {
+  for (let i = 0; i < 20; i++) {
+    const port = await freePort();
+    assert.ok(port < 32_768, `${port} may be taken while the server's files are made`);
+  }
+});
 
 test("a server that pg_ctl cannot stop is ended all the same, and deleted", { skip, timeout: 60_000 }, async () => {
   const { server, ended, data } = await start();

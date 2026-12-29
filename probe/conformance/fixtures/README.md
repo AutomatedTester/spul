@@ -22,7 +22,7 @@ passes `0`) and prints `listening <port>` on its own line once it does.
 | `/connect?host=H&port=N` | 200 `connected` once a TCP connection to `H` at `N` is made, or 502 with the error |
 | `/declare?id=X` | declares work `X` through the probe's API, 200 |
 | `/end?id=X` | ends the work declared as `X`, 200 |
-| `/job?id=X&ms=N` | queues job `X` of kind `send-receipt` on queue `jobs` through the probe's API, answers 202 `queued`, then after a timer of `N` ms runs it; with `fail=1` the job fails with `boom` |
+| `/job?id=X&ms=N` | queues job `X` of kind `send-receipt` on queue `jobs` through the probe's API, answers 202 `queued`, then after a timer of `N` ms runs it; with `fail=1` the job fails with `boom`, and with `cancel=1` it is taken off the queue instead of run |
 | `/query` | with the database at `DATABASE_URL`, runs `SELECT id, name FROM items WHERE id > $1` with 1, then `UPDATE items SET name = name WHERE id <= $1` with 2, both written over several lines, through the runtime's usual Postgres driver's pool (`pg` in Node.js, `asyncpg` on aiohttp, `psycopg` on FastAPI and Django, `pg` in Ruby), and answers JSON `{"selected": <rows>, "updated": <rows>}` |
 | `/sleep?s=N` | runs `SELECT pg_sleep($1)` with `N` the same way, then 200 `slept` |
 
@@ -34,6 +34,10 @@ only) and the Ruby one does not use its own yet, so they do not answer
 what it signed for `api.mail.test`, with its key, and one that signed
 nothing. They are for these tests alone. `node/clients.mjs` is another service,
 which asks other machines through the clients that Node.js libraries bring.
+`python/clients.py` is what the Python fixtures share.
+
+The samples answer the same paths from `conformance/` in each
+([../samples/README.md](../samples/README.md)).
 
 A fixture uses the probe's API only where the probe is loaded, and runs
 unchanged without it.

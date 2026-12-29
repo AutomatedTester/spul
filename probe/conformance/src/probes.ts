@@ -41,6 +41,20 @@ export const node: ProbeUnderTest = {
   },
 };
 
+/** The same in an app on Express, whose own code runs in front of the suite's paths. */
+export const express: ProbeUnderTest = {
+  ...node,
+  name: "node (express)",
+  start: [process.execPath, fileURLToPath(new URL("../samples/express/conformance/service.ts", import.meta.url))],
+};
+
+/** The same in an app on NestJS. */
+export const nest: ProbeUnderTest = {
+  ...node,
+  name: "node (nest)",
+  start: [process.execPath, fileURLToPath(new URL("../samples/nest/conformance/dist/conformance/service.js", import.meta.url))],
+};
+
 /** The Python probe's directory, holding `sitecustomize.py`, put first on `PYTHONPATH`. */
 function loadPython(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const probe = fileURLToPath(new URL("../../python/src", import.meta.url));
@@ -53,6 +67,7 @@ export const python: ProbeUnderTest = {
   name: "python",
   runtime: "python",
   queries: false,
+  outside: true,
   start: [process.env.SPUL_PYTHON ?? "python3", fileURLToPath(new URL("python/app.py", fixtures))],
   load: loadPython,
 };
@@ -71,6 +86,7 @@ export const pythonAiohttp: ProbeUnderTest = {
   name: "python (aiohttp)",
   runtime: "python",
   queries: true,
+  outside: true,
   start: [venvPython, fileURLToPath(new URL("python-aiohttp/app.py", fixtures))],
   load: loadPython,
 };
@@ -80,6 +96,7 @@ export const pythonFastapi: ProbeUnderTest = {
   name: "python (FastAPI)",
   runtime: "python",
   queries: true,
+  outside: true,
   start: [venvPython, fileURLToPath(new URL("python-fastapi/app.py", fixtures))],
   load: loadPython,
 };
@@ -89,6 +106,7 @@ export const pythonDjango: ProbeUnderTest = {
   name: "python (Django)",
   runtime: "python",
   queries: true,
+  outside: true,
   start: [venvPython, fileURLToPath(new URL("python-django/app.py", fixtures))],
   load: loadPython,
 };
@@ -111,4 +129,4 @@ export const ruby: ProbeUnderTest = {
   },
 };
 
-export const probes: ProbeUnderTest[] = [node, python, pythonAiohttp, pythonFastapi, pythonDjango, ruby];
+export const probes: ProbeUnderTest[] = [node, express, nest, python, pythonAiohttp, pythonFastapi, pythonDjango, ruby];

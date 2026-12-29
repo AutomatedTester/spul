@@ -108,6 +108,27 @@ or that goes on later from the step that failed, is recorded as failed, with
 its error. What Solid Queue and other queues
 look up for themselves, over and over on real time, is not recorded.
 
+Jobs of a class that includes `Sidekiq::Job` need nothing either, with Sidekiq
+7 or 8. Each is recorded once Redis has it, and when it starts and ends, and
+carries its trace along as `spul_traceparent`, beside its arguments. One queued
+with `perform_in` or `perform_at`, and one that failed and is tried again, is
+work once the clock gets to its time, which its record gives. One that failed
+for good is not queued again. One that is deleted, killed or cleared from its
+queue, the schedule or the retries, with `sidekiq/api` or on Sidekiq's pages,
+is recorded as cancelled, and so is one that the application's middleware
+stops once it is due. One that is moved to another time, or run at once, is
+cancelled and queued anew. A job that Active Job gives to Sidekiq is recorded
+once, by Active Job's id for it, and so is each time Sidekiq tries it again.
+Two things differ under Spul. Sidekiq looks for jobs that are due as soon as
+the clock has moved, instead of every few seconds. And it takes a number below
+1,000,000,000, which is September 2001, for how long to wait, while the clock
+starts in 2000: the probe has it take a time for a time.
+
+Its tests run on Sidekiq 8.1; 8.0, 7.3 and 7.0 were tried by hand. They need
+Redis, which has no build for Windows, so there Sidekiq has not been tried.
+Neither have Sidekiq Pro and Enterprise. What a service asks of Redis for
+itself is not recorded.
+
 Once the clock has moved, Solid Queue's dispatcher and workers look for jobs
 at once, and then every 50 ms for five seconds of real time, whatever their
 `polling_interval`. So a job that has come due starts as soon as a worker has
@@ -117,7 +138,8 @@ of more than five minutes its supervisor could take it for dead, if the
 supervisor happens to check (every five real minutes) just then.
 
 Not yet: a job that failed for good and is put back on Solid Queue by hand
-(`retry`), jobs that Sidekiq and other queues run without Active Job, pg's `send_query`, `copy_data` and pipelines, servers other than Puma, and the work
+(`retry`), jobs that queues other than Sidekiq run without Active Job, pg's
+`send_query`, `copy_data` and pipelines, servers other than Puma, and the work
 and the trace of clients that do not use `Net::HTTP` (`http`, HTTPX, Excon,
 Typhoeus). A connection that a C library makes itself, as pg, curl and gRPC
 do, is not refused, and one of theirs with certificates of its own does not
