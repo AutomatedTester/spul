@@ -9,7 +9,7 @@ export async function GET() {
       guides
         .map(({ id, data }) => ({ title: data.title, description: data.description ?? "", address: `/${id}/` }))
         .sort((a, b) => a.address.localeCompare(b.address)),
-      listed,
+      [listed],
     ),
   );
 }
