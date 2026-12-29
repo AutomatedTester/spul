@@ -64,9 +64,8 @@ the result when something got past it:
   differently each time.
 - **Services speak HTTP to the outside.** In a test that reaches only what
   `spul.toml` names, a service's WebSockets, gRPC and SMTP to other machines are
-  refused. One that a native library opens by
-  itself, or a service in a language that Spul does not follow, may get past
-  Spul unseen.
+  refused. One that a native library opens by itself, or a service in a language
+  that Spul does not follow, may get past Spul unseen.
 - **Old recordings.** A tape holds what a real service said on the day it was
   recorded. `spul tapes check` sends its `GET` and `HEAD` requests again, and
   says which answers have changed their shape.
