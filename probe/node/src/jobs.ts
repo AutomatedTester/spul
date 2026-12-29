@@ -63,9 +63,11 @@ export interface Steps {
   /**
    * The job is queued, though perhaps not for good (in a transaction still
    * open): work, but not recorded. What it returns takes that back,
-   * unless it has been recorded since.
+   * unless it has been recorded since. Queued before by the same id, the job
+   * then waits as it did if it `still` does, which the caller has to know: it
+   * may have run in another process.
    */
-  queuing(): () => void;
+  queuing(): (still?: boolean) => void;
   queued(due?: number): void;
   cancelled(): void;
   started(trace?: Trace): Run;
@@ -97,9 +99,24 @@ function why(error: unknown): string {
   return String(error) || "failed";
 }
 
+/** A job that waits, as far as this process knows. */
+interface Waiting {
+  /** Ends its work, or calls off its timer. */
+  end: () => void;
+  trace: Trace | undefined;
+  /** When it is to run, if that is later. */
+  due: number | undefined;
+  /** Whether it was said to be queued. */
+  recorded: boolean;
+  /** Until it is recorded: the one it took the place of, that was. */
+  before: Waiting | undefined;
+}
+
 /** The steps of each job the service queues or runs: `(queue, kind, id)` names one. */
 export function jobSteps(probe: JobProbe): (queue: string, job: string, id: string) => Steps {
-  const queued = new Map<string, { end: () => void; trace: Trace | undefined; due: number | undefined; recorded: boolean }>();
+  // One that starts in another process stays: the daemon, which hears of
+  // both, stops counting it.
+  const queued = new Map<string, Waiting>();
   // Jobs running here: queued() for one of them (the worker claimed it
   // before the application said it was queued) adds no work. Once a run
   // ends, queued() is new work: a failed job queued again for a retry.
@@ -113,13 +130,14 @@ export function jobSteps(probe: JobProbe): (queue: string, job: string, id: stri
       if (trace) it.trace_id = trace.trace_id;
       return probe.work.add(it);
     };
-    const wait = (trace: Trace | undefined, due?: number) => {
+    const wait = (trace: Trace | undefined, due?: number, queuing = false) => {
       // Queued again: the latest trace is the one it runs in.
       const before = queued.get(key);
       // As it is already: many jobs queued at once are not each a change of
       // the work, which is sent whole.
-      if (before && before.trace === trace && before.due === undefined && due === undefined) return before;
-      const it = { end: () => {}, trace, due, recorded: false };
+      if (before && !(queuing && before.recorded) && before.trace === trace && before.due === undefined && due === undefined) return before;
+      const told = before?.recorded ? before : before?.before;
+      const it: Waiting = { end: () => {}, trace, due, recorded: false, before: told };
       if (due === undefined) it.end = work(trace, true);
       else {
         it.end = probe.at(due, () => {
@@ -127,23 +145,35 @@ export function jobSteps(probe: JobProbe): (queue: string, job: string, id: stri
         });
       }
       queued.set(key, it);
+      // One that was said to be queued may have run in another process since.
+      // Until this one is recorded, only that it is listed beside the other
+      // says that it waits again.
+      if (queuing && before?.recorded) probe.work.tell();
       before?.end();
       return it;
+    };
+    const said = (it: Waiting) => {
+      it.recorded = true;
+      it.before = undefined;
     };
     return {
       waits: () => queued.has(key),
       queuing() {
-        const it = wait(probe.trace.getStore());
-        return () => {
+        const it = wait(probe.trace.getStore(), undefined, true);
+        return (still = false) => {
           if (it.recorded) return;
+          if (queued.get(key) === it) {
+            queued.delete(key);
+            const { before } = it;
+            if (still && before) said(wait(before.trace, before.due !== undefined && before.due > probe.date() ? before.due : undefined));
+          }
           it.end();
-          if (queued.get(key) === it) queued.delete(key);
         };
       },
       queued(due) {
         const trace = probe.trace.getStore();
         const later = due !== undefined && due > probe.date() ? due : undefined;
-        if (!running.has(key) || later !== undefined) wait(trace, later).recorded = true;
+        if (!running.has(key) || later !== undefined) said(wait(trace, later));
         probe.record(later === undefined ? { ...body, phase: "queued" } : { ...body, phase: "queued", due_ms: later }, trace);
       },
       cancelled() {
