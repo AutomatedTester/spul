@@ -205,9 +205,9 @@ static CFAbsoluteTime my_cf_now(void) { return draws(PC) ? CFAbsoluteTimeGetCurr
 // When a touch happened. The system stamps it in real time, which is far ahead of
 // a clock that stands still.
 extern uint64_t IOHIDEventGetTimeStamp(CFTypeRef event) __attribute__((weak_import));
-static void passed(NSString *what);
+static void fetch_event(CFTypeRef event, void *pc);
 static _Atomic bool pacing;
-static uint64_t my_hid_time(CFTypeRef event) { if (on && pacing) passed([NSString stringWithFormat:@"the time of an event < %@", image(PC)]); return on && try_h ? v_abs() : IOHIDEventGetTimeStamp(event); }
+static uint64_t my_hid_time(CFTypeRef event) { if (on && pacing) fetch_event(event, PC); return on && try_h ? v_abs() : IOHIDEventGetTimeStamp(event); }
 INTERPOSE(my_hid_time, IOHIDEventGetTimeStamp)
 INTERPOSE(my_abs, mach_absolute_time)
 INTERPOSE(my_cont, mach_continuous_time)
@@ -545,6 +545,14 @@ static void hold_touch(uint64_t stamp) {
   waiting++;
   while (pacing && stamp > down && settled < down_at + (stamp - down)) usleep(500);
   waiting--;
+}
+// UIKit asks for the time of each event on the thread that fetches it, before it
+// hands it on: iOS 26 calls none of the methods below for a touch.
+static void fetch_event(CFTypeRef event, void *pc) {
+  if (NSThread.isMainThread || !in(pc, &uikit, 1)) return;
+  fetched++;
+  passed(@"the time of an event");
+  hold_touch(nanos(IOHIDEventGetTimeStamp(event)));
 }
 static void follow_touches(void) {
   ways = [NSMutableDictionary dictionary];
