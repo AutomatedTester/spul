@@ -88,7 +88,7 @@ below. Stop it when you are done.
 
    ```ts
    // @live spul-daemon: mounts the component in a real browser.
-   import { expect, promoted } from "spul";
+   import { expect, promoted } from "@spul/test";
 
    const title = "stops at the most the shop has";
    promoted(title, async (session) => {

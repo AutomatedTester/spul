@@ -271,7 +271,7 @@ async fn a_promoted_test_goes_where_it_was_asked_and_is_named_by_its_package() {
         .unwrap();
     assert_eq!(target.path, "app/suite/pays.test.ts");
     assert_eq!(target.test, "@x/app::pays");
-    assert_eq!(target.client, "spul");
+    assert_eq!(target.client, "@spul/test");
     engine
         .write_test(&session(None), &target, "// code\n")
         .await
@@ -340,7 +340,7 @@ async fn another_repository_with_a_client_directory_imports_the_package() {
         .promote_to(&session(None), &promote("pays", Some("app/pays.test.ts")))
         .await
         .unwrap();
-    assert_eq!(target.client, "spul");
+    assert_eq!(target.client, "@spul/test");
 }
 
 #[tokio::test]
