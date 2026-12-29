@@ -1,0 +1,39 @@
+# For a job that has just tested a shop, or the server samples: keeps which
+# framework that was, in which versions and where. frameworks-table reads it.
+name: Record which frameworks were tested
+description: Keeps what docs/frameworks.md may claim after this job
+
+inputs:
+  browser:
+    description: The browser the job tested with
+    required: true
+  log:
+    description: The file with what `spul ci` printed
+    required: true
+  shop:
+    description: The shop's stack, such as rails. Without it, each server sample
+    default: ""
+
+  previous:
+    description: Whether the shop was on an earlier version of its framework than its own
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        BROWSER: ${{ inputs.browser }}
+        LOG: ${{ inputs.log }}
+        SHOP: ${{ inputs.shop }}
+        PREVIOUS: ${{ inputs.previous }}
+      run: |
+        os=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
+        if [ "$PREVIOUS" = true ]; then previous=(--previous); else previous=(); fi
+        node examples/shop/scripts/frameworks.ts record --out frameworks-ran --log "$LOG" --os "$os" --browser "$BROWSER" "${previous[@]}" ${SHOP:+"shop-$SHOP"}
+    - uses: actions/upload-artifact@v4
+      with:
+        name: frameworks-ran-${{ inputs.shop || 'samples' }}-${{ runner.os }}-${{ inputs.browser }}${{ inputs.previous == 'true' && '-previous' || '' }}
+        path: frameworks-ran
+        retention-days: 7
+        if-no-files-found: ignore

@@ -116,10 +116,11 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
-# The Next.js shop: the suite on its production build (examples/shop-next).
+# The Next.js shop: the suite on its production build (examples/shop-next), and
+# its help pages on Next.js's older router (examples/shop/stacks/next/pages-router).
 [build.targets."npm:@spul/shop-next"]
 inputs = ["e2e/src", "examples/shop/suite", "examples/shop/slow-scripts"]
-deps = ["cargo:spul", "npm:shop-next", "npm:@spul/client", "npm:@spul/probe-node"]
+deps = ["cargo:spul", "npm:shop-next", "npm:shop-next-pages-router", "npm:@spul/client", "npm:@spul/probe-node"]
 world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE",
@@ -157,7 +158,7 @@ env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES"]
 # Its test measures the spul binary, with a browser too where there is one, and
 # runs the outcome badge's tests with it.
 [build.targets."cargo:spul-bench"]
-inputs = ["budgets.toml", "probe/web/generated", "liveview/src/badge.ts"]
+inputs = ["budgets.toml", "probe/web/generated", "liveview/src/badge.ts", "examples/shop-react/src/components/Totals.tsx"]
 deps = ["cargo:spul", "component:outcome-badge"]
 world = true
 env = [
@@ -191,13 +192,13 @@ env = ["SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_
 [build.targets."cargo:spul-engine"]
 inputs = [
   "crates/spul-build/tests/samples", "probe/conformance/fixtures/bullmq",
-  "probe/conformance/fixtures/pg-boss", "probe/ruby/lib",
+  "probe/conformance/fixtures/pg-boss", "probe/python/src", "probe/ruby/lib",
 ]
 deps = ["npm:@spul/probe-node"]
 env = [
   "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
   "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
-  "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
+  "SPUL_REQUIRE_CELERY", "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
 ]
 
 # The [components] table names the components a test can mount alone in a
@@ -500,6 +501,11 @@ response = { status = 200, json = { id = "receipt" } }
 tests = "@spul/shop-next::slow scripts: *"
 slice = "shop-next-slow"
 
+# Its help pages, an app of their own, behind that proxy too.
+[[world.overrides]]
+tests = "@spul/shop-next::help pages: *"
+slice = "shop-next-help-slow"
+
 # The [services], [slices] and [databases] tables declare the services
 # behind a client, in any language: how Spul starts each one, what it runs
 # on, its port, its database, its declared periodic work and whether it
@@ -652,6 +658,24 @@ env = { SHOP = "shop-next" }
 
 [slices.shop-next-slow]
 services = ["shop-next", "shop-next-slow"]
+
+# The shop's help pages, on the Pages Router, and the same proxy before them.
+[services.shop-next-help]
+start = ["node", "node_modules/next/dist/bin/next", "start"]
+dir = "examples/shop/stacks/next/pages-router"
+runtime = "node"
+port = 4018
+env = { NODE_ENV = "production" }
+
+[services.shop-next-help-slow]
+start = ["node", "proxy.ts"]
+dir = "examples/shop/slow-scripts"
+runtime = "other"
+port = 4038
+env = { SHOP = "shop-next-help" }
+
+[slices.shop-next-help-slow]
+services = ["shop-next-help", "shop-next-help-slow"]
 
 [databases.shop-next]
 engine = "postgres"

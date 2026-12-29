@@ -1,9 +1,10 @@
 # The shop of examples/shop in each web framework, one job for each and each
 # browser: `spul ci` builds the shop, runs its own tests and then the shared
 # end-to-end suite on it. A shop is any examples/shop-<stack>, so a new one is
-# tested with no change here. ci.yml calls this for every pull request, on
-# Linux in both browsers and on Windows in Chrome. Firefox on Windows takes
-# far longer to start, so it runs each night.
+# tested with no change here, but docs/frameworks.md needs a row for it. ci.yml
+# calls this for every pull request, on Linux in both browsers and on Windows
+# in Chrome. Firefox on Windows takes far longer to start, so it runs each
+# night.
 name: Shops
 
 on:
@@ -103,7 +104,9 @@ jobs:
       # have the shop's name in theirs.
       - name: Spul builds and tests the shop
         shell: bash
-        run: '"$SPUL_BIN" ci --filter "shop-$STACK"'
+        run: |
+          mkdir -p target/spul
+          "$SPUL_BIN" ci --filter "shop-$STACK" | tee target/spul/ci.txt
         env:
           STACK: ${{ matrix.stack }}
       # A change that no test checks, made to a copy of the shop, has to be all
@@ -114,6 +117,13 @@ jobs:
         run: node examples/shop/scripts/gaps.ts "$STACK"
         env:
           STACK: ${{ matrix.stack }}
+      # A shop that the shared suite does not run on yet is no claim.
+      - if: hashFiles(format('examples/shop/stacks/{0}/package.json', matrix.stack)) != ''
+        uses: ./.github/actions/frameworks-ran
+        with:
+          browser: ${{ matrix.place.browser }}
+          log: target/spul/ci.txt
+          shop: ${{ matrix.stack }}
       - name: Keep the run's timelines
         if: always()
         uses: actions/upload-artifact@v4
@@ -130,3 +140,17 @@ jobs:
           path: target/spul/logs
           retention-days: 7
           if-no-files-found: ignore
+
+  # For a pull request ci.yml does this, with what its other jobs tested.
+  table:
+    name: The table of supported frameworks says what ran
+    needs: shop
+    if: (inputs.when || 'night') == 'night'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/frameworks-table
+        with:
+          when: night
+          kinds: shop

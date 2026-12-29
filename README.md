@@ -36,7 +36,8 @@ The mock server answers every protocol method with a canned, schema-valid
 reply. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build and test.
 
 [docs/adopting.md](docs/adopting.md) says how an existing app takes up Spul,
-one rung at a time.
+one rung at a time. [docs/frameworks.md](docs/frameworks.md) lists the web
+frameworks and versions that CI tests it with, and where.
 
 ## License
 
