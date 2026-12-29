@@ -1,3 +1,7 @@
+Angular 21's own defaults are kept where Angular 22 changed them, so the
+night also covers them: a component is checked whenever anything changes
+(22 has OnPush), and HttpClient sends with XMLHttpRequest (22 has fetch).
+
 diff --git a/examples/shop-angular/package.json b/examples/shop-angular/package.json
 index 3cd761f..ab095a9 100644
 --- a/examples/shop-angular/package.json
@@ -72,56 +76,6 @@ index eb1ed05..07d76f3 100644
  export class Basket {
    private readonly http = inject(HttpClient);
    private readonly document = inject(DOCUMENT);
-diff --git a/examples/shop-angular/src/app/basket/discount-code.ts b/examples/shop-angular/src/app/basket/discount-code.ts
-index fc19ded..511c292 100644
---- a/examples/shop-angular/src/app/basket/discount-code.ts
-+++ b/examples/shop-angular/src/app/basket/discount-code.ts
-@@ -1,5 +1,5 @@
- import { Component, computed, inject, input, output, signal } from '@angular/core';
--import { form, FormField, FormRoot } from '@angular/forms/signals';
-+import { type FieldTree, form, FormField, FormRoot } from '@angular/forms/signals';
- import { MatButton } from '@angular/material/button';
- import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
- import { MatInput } from '@angular/material/input';
-@@ -107,7 +107,7 @@ export class DiscountCode {
-         // Not a rule of the field: an empty box is only a mistake once Apply is pressed.
-         if (!code) {
-           const message = 'Enter a discount code.';
--          return { kind: 'missing', message, fieldTree: discount.code };
-+          return { kind: 'missing', message, fieldTree: discount.code as FieldTree<unknown> };
-         }
-         try {
-           await this.basket.applyCode(code);
-@@ -118,7 +118,7 @@ export class DiscountCode {
-           const refusal = refusalOf(error, 'unknown_code', 'code_needs_more', 'bad_code');
-           if (refusal) {
-             const message = whyRefused(refusal, code);
--            return { kind: 'refused', message, fieldTree: discount.code };
-+            return { kind: 'refused', message, fieldTree: discount.code as FieldTree<unknown> };
-           }
-           this.failed.set(true);
-           return undefined;
-diff --git a/examples/shop-angular/src/app/checkout/checkout-page.ts b/examples/shop-angular/src/app/checkout/checkout-page.ts
-index 949cba0..b7640f8 100644
---- a/examples/shop-angular/src/app/checkout/checkout-page.ts
-+++ b/examples/shop-angular/src/app/checkout/checkout-page.ts
-@@ -1,6 +1,6 @@
- import { httpResource } from '@angular/common/http';
- import { Component, DestroyRef, inject, signal, viewChildren } from '@angular/core';
--import { apply, form, FormField, FormRoot, required } from '@angular/forms/signals';
-+import { apply, type FieldTree, form, FormField, FormRoot, required } from '@angular/forms/signals';
- import { MatButton } from '@angular/material/button';
- import { MatCard, MatCardContent } from '@angular/material/card';
- import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
-@@ -108,7 +108,7 @@ export class CheckoutPage {
-               return wrong.map((field) => ({
-                 kind: 'refused',
-                 message: problemWith(field, delivery[field]) ?? BAD_POSTCODE,
--                fieldTree: checkout.delivery[field],
-+                fieldTree: checkout.delivery[field] as FieldTree<unknown>,
-               }));
-             }
-             const expired = refusalOf(error, 'card_expired')?.card;
 diff --git a/examples/shop-angular/src/app/shared/shop-titles.ts b/examples/shop-angular/src/app/shared/shop-titles.ts
 index d4e46bc..dcf808a 100644
 --- a/examples/shop-angular/src/app/shared/shop-titles.ts
@@ -138,3 +92,25 @@ index d4e46bc..dcf808a 100644
  export class ShopTitles extends TitleStrategy {
    private readonly title = inject(Title);
  
+diff --git a/examples/shop-angular/tsconfig.json b/examples/shop-angular/tsconfig.json
+index d2fbb9c..2ab7442 100644
+--- a/examples/shop-angular/tsconfig.json
++++ b/examples/shop-angular/tsconfig.json
+@@ -3,6 +3,7 @@
+ {
+   "compileOnSave": false,
+   "compilerOptions": {
++    "strict": true,
+     "noImplicitOverride": true,
+     "noPropertyAccessFromIndexSignature": true,
+     "noImplicitReturns": true,
+@@ -17,7 +18,8 @@
+   "angularCompilerOptions": {
+     "enableI18nLegacyMessageIdFormat": false,
+     "strictInjectionParameters": true,
+-    "strictInputAccessModifiers": true
++    "strictInputAccessModifiers": true,
++    "strictTemplates": true
+   },
+   "files": [],
+   "references": [
