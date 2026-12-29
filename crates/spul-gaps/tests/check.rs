@@ -611,6 +611,34 @@ fn a_build_that_is_slow_once_the_code_changed_is_not_a_test_that_notices() {
     assert!(matches!(found[0].1, Verdict::Unnoticed { .. }), "{found:?}");
 }
 
+/// Most of the time a check takes can be its builds.
+#[test]
+fn a_package_is_built_once_for_each_run_of_its_tests() {
+    let log = tempfile::tempdir().unwrap();
+    let count = |what: &str| {
+        let text = fs::read_to_string(log.path().join("log")).unwrap_or_default();
+        text.lines().filter(|l| *l == what).count()
+    };
+    let at = format!("{:?}", log.path().join("log"));
+    let project = app(
+        &format!(r#""build": "node build.mjs", {NODE_TEST}"#),
+        TAX,
+        &npm_test(
+            "import fs from \"node:fs\";\nimport { tax } from \"./dist/main.js\";",
+            &format!("fs.appendFileSync({at}, \"test\\n\"); tax();"),
+        ),
+    );
+    let build = format!(
+        "import fs from \"node:fs\";\nfs.appendFileSync({at}, \"build\\n\");\n\
+         fs.cpSync(\"main.js\", \"dist/main.js\");\n"
+    );
+    fs::write(project.0.path().join("app/build.mjs"), build).unwrap();
+    let found = project.check("app/main.js");
+    assert!(matches!(found[0].1, Verdict::Unnoticed { .. }), "{found:?}");
+    assert!(count("test") > 2, "{}", count("test"));
+    assert_eq!(count("build"), count("test"));
+}
+
 #[test]
 fn what_a_failed_test_leaves_behind_is_not_taken_for_noticing() {
     let main = "export function a() { return 1; }\nexport function b() { return 1; }\n\
