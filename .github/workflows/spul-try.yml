@@ -47,13 +47,15 @@ jobs:
       - run: npm ci
       - uses: actions/cache/restore@v6
         with:
-          path: target/spul/timelines
+          path: |
+            target/spul/timelines/runs
+            target/spul/timelines/blobs
           key: spul-${{ github.sha }}
           restore-keys: spul-
       - run: npx spul ci
         env:
           SPUL_LOG_DIR: ${{ github.workspace }}/target/spul/logs
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: spul-recording
@@ -62,9 +64,11 @@ jobs:
             target/spul/logs
           retention-days: 14
       - if: github.event_name == 'push'
-        run: find target/spul/timelines/runs -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -r {} +
+        run: find target/spul/timelines/runs -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -r {} +
       - if: github.event_name == 'push'
         uses: actions/cache/save@v6
         with:
-          path: target/spul/timelines
+          path: |
+            target/spul/timelines/runs
+            target/spul/timelines/blobs
           key: spul-${{ github.sha }}
