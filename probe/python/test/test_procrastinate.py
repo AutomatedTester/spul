@@ -534,26 +534,35 @@ generators.execute = late_commit
 """
 
 
+def waiting(process):
+    """The jobs among its work, without the requests that are just ending."""
+    return [item for item in process.work() if not item.startswith("GET ")]
+
+
 async def waits_first(shop, order, count=1, held="late"):
     """Checks that the web process says a job waits before a worker has it."""
     web, worker = shop.daemon.processes
-    before = len(shop.jobs())
+
+    def steps(process):
+        bodies = [m["body"] for m in process.messages if m["type"] == "record" and m["body"]["kind"] == "job"]
+        return [(body["phase"], body["id"]) for body in bodies]
+
+    seen, told = len(steps(worker)), len(steps(web))
     (shop.dir / held).touch()
     ordering = asyncio.create_task(shop.order(order))
-    waiting = []
-    seen = len(worker.messages)
     try:
-        await until(lambda: [waiting.extend(web.work()) for m in worker.messages[seen:] if m["type"] == "record" and m["body"].get("phase") == "started"][:1], "the worker to start it")
-        told = [step for step in shop.jobs()[before:] if step[0] == "web"]
+        await until(lambda: len(steps(worker)) > seen, "the worker to start it")
+        phase, id = steps(worker)[seen]
+        assert phase == "started"
+        assert ("queued", id) not in steps(web), "it is not said to be queued yet: " + order
+        assert "default " + id in web.work(), order
     finally:
         (shop.dir / held).unlink()
     await ordering
-    started = [m["body"]["id"] for m in worker.messages[seen:] if m["type"] == "record" and m["body"].get("phase") == "started"]
-    assert told == [], "it is not said to be queued yet: " + order
-    assert any(item.endswith(" " + started[0]) for item in waiting), (order, waiting, started)
-    await until(lambda: len(shop.jobs()) >= before + 3 * count, "the records of " + order)
-    ours = [item for item in web.work() if item.endswith(" " + started[0])]
-    assert len(ours) == 1, "it waits once: " + order
+    await until(lambda: len(steps(worker)) == seen + 2 * count, "the worker to run " + order)
+    await until(lambda: len(steps(web)) >= told + count, "the web process to tell of " + order)
+    assert ("queued", id) in steps(web)
+    assert web.work().count("default " + id) == 1, "it waits once: " + order
 
 
 def test_a_job_is_work_before_a_worker_can_have_it(tmp_path, port):  # noqa: F811
@@ -563,9 +572,9 @@ def test_a_job_is_work_before_a_worker_can_have_it(tmp_path, port):  # noqa: F81
             await waits_first(shop, "by-transaction")  # On the application's.
             await waits_first(shop, "many", 2)
             web = shop.daemon.processes[0]
-            work, before = web.work(), len(shop.jobs())
+            work, before = waiting(web), len(shop.jobs())
             await shop.order("refused")  # Its commit fails.
-            assert (web.work(), len(shop.jobs())) == (work, before)
+            assert (waiting(web), len(shop.jobs())) == (work, before)
 
     asyncio.run(main())
 
@@ -578,22 +587,22 @@ def test_a_job_is_work_before_a_worker_can_have_it_from_django(tmp_path, port): 
             await waits_first(shop, "now-block")
             await waits_first(shop, "now-async")
             await waits_first(shop, "now-sync")
-            await waits_first(shop, "now-hook", held="hooked")
+            await waits_first(shop, "now-hook", 2, held="hooked")
             await until(lambda: [step[1] for step in shop.jobs()].count("queued") == 5, "the hook's job")
             await shop.order("down")
             # When this one is told of, if ever, is up to the application.
-            work, before = web.work(), len(shop.jobs())
+            work, before = waiting(web), len(shop.jobs())
             await shop.order("now-manual")
             await until(lambda: len(shop.jobs()) == before + 2, "the worker to run it")
-            assert web.work() == work
+            assert waiting(web) == work
             # What a savepoint takes back was never queued.
-            work, before = web.work(), len(shop.jobs())
+            work, before = waiting(web), len(shop.jobs())
             await shop.order("now-undone")
-            assert (web.work(), len(shop.jobs())) == (work, before)
+            assert (waiting(web), len(shop.jobs())) == (work, before)
             # The application's own fault keeps Django from telling of it.
             await shop.order("now-faulty")
             await until(lambda: len(shop.jobs()) == before + 2, "the worker's records")
-            assert web.work() == work
+            assert waiting(web) == work
 
     asyncio.run(main())
 
