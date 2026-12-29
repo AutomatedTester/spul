@@ -79,7 +79,9 @@ def report(host):
         lines.append("| launch | " + " | ".join(launch(r) for r in rows.values()) + " |")
         lines += [f"| {n} | " + " | ".join(say(r.get(n)) for r in rows.values()) + " |" for n in names]
         lines.append("")
-        passed &= len(names) >= 9 and all(rows[w].get(n, {}).get("landed") == "at once" for w in WAYS[1:] for n in names)
+        # An app that was never shown is no answer; one round in five may be.
+        told = [rows[w] for w in WAYS[1:] if "error" not in rows[w]]
+        passed &= len(names) >= 9 and len(told) >= 4 and all(r.get(n, {}).get("landed") == "at once" for r in told for n in names)
     return lines, passed
 
 

@@ -81,8 +81,13 @@ def try_app(device, name, bundle):
     # On real time, every case has to come about by itself.
     launch(device, bundle, notes, 3)
     until(notes, {"armed"}, 90)
-    time.sleep(6)
-    real = read(notes)
+    # A slow Mac can take much longer than the 3 s: until nothing new comes.
+    real, quiet, deadline = {}, 0.0, time.monotonic() + 60
+    while quiet < 6 and time.monotonic() < deadline:
+        time.sleep(0.5)
+        now = read(notes)
+        quiet = quiet + 0.5 if set(now) == set(real) else 0.0
+        real = now
     simctl("terminate", device, bundle)
 
     due = 30

@@ -623,7 +623,11 @@ static void *listen_to_mac(void *unused) {
       int fired = 0;
       if (!strncmp(line, "to ", 3)) fired = advance_to(strtoull(line + 3, NULL, 10));
       if (!strncmp(line, "run", 3)) { by_touch = strncmp(line, "run on", 6); touches++; still = false; pacing = true; }
-      if (!strncmp(line, "stop", 4)) { while (waiting) usleep(500); pacing = false; while (!still) usleep(500); }
+      if (!strncmp(line, "stop", 4)) {
+        // Only once the finger is up: the rest of a touch is not the next one's.
+        for (int i = 0; by_touch && i < 10000 && (touch_seen == touches ? finger || waiting || clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - last_real < 300000000 : i < 3000); i++) usleep(1000);
+        while (waiting) usleep(500);
+        pacing = false; while (!still) usleep(500); }
       if (!strncmp(line, "sites", 5)) say_sites();
       bool frames = next_frame() != UINT64_MAX;
       look_at_fetcher();

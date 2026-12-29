@@ -99,6 +99,10 @@ final class Host: XCTestCase {
         while !ready && clock && moved < 2 { step(0.1); ready = until(0.05) { self.seen("ready") != nil } }
         guard ready, let places = seen("ready")?["places"] as? [String: [Double]] else { return row.merging(["error": "never ready"]) { a, _ in a } }
         row["ready_after_s_of_its_clock"] = moved
+        // On a slow Mac an app can say it is ready and never be shown.
+        if !until(20, { self.seen("active") != nil && app.state == .runningForeground }) {
+            return row.merging(["error": "the app was never shown (state \(app.state.rawValue), active \(seen("active") != nil))"]) { a, _ in a }
+        }
 
         // Waiting can take minutes, so that way tries one button only.
         let brief = way == "tap"

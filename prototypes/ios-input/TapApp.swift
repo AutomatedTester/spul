@@ -34,6 +34,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {}
 @objc(SceneDelegate)
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    func sceneDidBecomeActive(_ scene: UIScene) { note("active") }
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         window = Window(windowScene: scene as! UIWindowScene)
         window!.rootViewController = env["SCREEN"] == "swiftui" ? UIHostingController(rootView: Things()) : Controls()
