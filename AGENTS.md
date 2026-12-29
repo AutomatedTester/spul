@@ -61,7 +61,7 @@ CONTRIBUTING.md; change both together.
 | `crates/spul-engine`, `.github/workflows` | Integration: the wired engine and CI |
 | `crates/spul-diverge` | First divergence |
 | `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
-| `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |
+| `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue, a web client and an Android app |
 | `examples/shop` | The end-to-end suite of a small shop that is written in every web framework Spul supports, and what each one has to do |
 | `starters` | Spul on a project fresh from each web framework's own starter command, each night |
 | `examples/shop-<stack>`, `examples/shop/stacks/<stack>` | That shop in one framework, and what runs the suite on it |

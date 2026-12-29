@@ -42,11 +42,15 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
+            ~/.m2/repository/org/robolectric
           key: gradle-${{ hashFiles('examples/checkout/android/**/*.gradle.kts', 'examples/checkout/android/gradle/wrapper/*') }}
-      - name: Test on this machine, and build for a device
-        run: |
-          export JAVA_HOME="$JAVA_HOME_17_X64"
-          ./gradlew --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+          restore-keys: gradle-
+      # The same whatever the emulator, so one of the two jobs does it.
+      - name: Test on this machine
+        if: matrix.image == 'android-36'
+        run: JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew --console=plain :app:testDebugUnitTest :app:lintDebug
+      - name: Build for a device
+        run: JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Let the emulator use the machine's virtualisation
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
