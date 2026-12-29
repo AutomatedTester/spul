@@ -1,0 +1,1 @@
+{"outcome": "tool_error", "run": "r-2", "items": [], "reason": "no test script in package.json", "error_code": "no-tests"}
