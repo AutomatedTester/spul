@@ -1229,6 +1229,59 @@ async fn a_request_settles_once_its_pg_boss_job_has_run_in_a_worker() {
 }
 
 #[tokio::test]
+async fn a_pg_boss_job_queued_again_by_its_id_is_waited_for_again() {
+    let dir = shop_on_pg_boss();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    // The web server hears nothing of the first run, which was a worker's.
+    let done = ["queued receipt", "started receipt", "finished receipt"];
+    let copy = json!({"id": "5b2b8a3e-51c1-4f8e-9d0a-0c6d5f1f7a11", "email": "ada@example.com"});
+    for times in 1..=3 {
+        api.post("/receipts/copy", copy.clone()).await;
+        let steps = on_queues(&api).into_iter().map(|(step, _)| step);
+        assert_eq!(steps.collect::<Vec<_>>(), done.repeat(times));
+    }
+    // pg-boss takes no second job of an id that it still has.
+    let kept = json!({"id": copy["id"], "email": "ada@example.com", "keep": true});
+    api.post("/receipts/copy", kept).await;
+    assert_eq!(on_queues(&api).len(), done.len() * 3);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_pg_boss_job_refused_as_it_waits_for_later_holds_nothing_up() {
+    let dir = shop_on_pg_boss();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    let steps = |api: &Api| on_queues(api).into_iter().map(|(step, _)| step);
+    // It has failed in the worker, and is tried again in ten minutes.
+    let failed = json!({"id": "5b2b8a3e-51c1-4f8e-9d0a-0c6d5f1f7a12", "email": "ada@example.com"});
+    // It is for later from the start.
+    let later = json!({"id": "5b2b8a3e-51c1-4f8e-9d0a-0c6d5f1f7a13", "email": "ada@example.com", "hours": 1});
+    for reminder in [failed, later] {
+        let job = api.post("/reminders/once", reminder.clone()).await["job"].clone();
+        assert_eq!(job, reminder["id"]);
+        let before = steps(&api).count();
+        let refused = api.post("/reminders/once", reminder).await;
+        assert_eq!(refused, json!({ "job": null }));
+        assert_eq!(steps(&api).count(), before);
+    }
+    let pair = json!({"id": "5b2b8a3e-51c1-4f8e-9d0a-0c6d5f1f7a12", "email": "ada@example.com"});
+    let refused = api.post("/reminders/pair", pair).await;
+    assert!(refused["error"].is_string(), "{refused}");
+    // Each runs when it is due: the last a second time, ten minutes on.
+    let params = json!({"ms": 7_200_000});
+    api.call(Method::ClockAdvance, params).await.unwrap();
+    let started = steps(&api).filter(|step| step == "started reminder");
+    assert_eq!(started.count(), 4);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
 async fn two_runs_with_pg_boss_jobs_record_the_same_timeline() {
     let dir = shop_on_pg_boss();
     let mut runs = Vec::new();
@@ -1403,6 +1456,174 @@ async fn a_shops_own_commands_to_redis_are_recorded_and_wait_by_the_clock() {
         assert_eq!(asked, wanted);
         assert_eq!(api.end().await.outcome, RunOutcome::Pass);
         let run = api.store.run_info(&api.run).unwrap();
+        runs.push((run, api.store.events(&api.run, &Query::default()).unwrap()));
+    }
+    let side = |i: usize| spul_diverge::Side {
+        run: &runs[i].0,
+        events: &runs[i].1,
+    };
+    let result = spul_diverge::compare(side(0), side(1));
+    assert!(result.first.is_none(), "{result:?}");
+}
+
+/// A small Ruby shop whose receipts are sent by Sidekiq, neither of which
+/// knows of Spul. Sending one takes real time, in another program.
+const SIDEKIQ_JOBS: &str = r##"
+require "sidekiq"
+
+class Receipt
+  include Sidekiq::Job
+  sidekiq_retry_in { 3600 }
+
+  def perform(email)
+    system("sleep", "0.5", exception: true)
+    raise "mailbox full" if email == "full" && Sidekiq.redis { |redis| redis.call("INCR", "tries") } == 1
+
+    Sidekiq.redis { |redis| redis.call("RPUSH", "sent", email) }
+  end
+end
+"##;
+
+const SIDEKIQ_SHOP: &str = r##"
+require "puma"
+require "puma/server"
+require_relative "jobs"
+
+PAGE = <<~HTML
+  <!doctype html><title>Shop</title>
+  <button onclick="ask('POST', '/orders/ada')">Order</button>
+  <button onclick="ask('POST', '/orders/full')">Order to a full mailbox</button>
+  <button onclick="ask('POST', '/reminders/bo')">Remind me</button>
+  <button onclick="ask('GET', '/sent')">Look</button><p id="said"></p>
+  <script>
+  const ask = async (method, path) => {
+    document.getElementById("said").textContent = await (await fetch(path, { method })).text();
+  };
+  </script>
+HTML
+
+app = lambda do |env|
+  _, what, who = env["PATH_INFO"].split("/")
+  said =
+    case what
+    when "orders" then Receipt.perform_async(who) && "Taken at once: #{who}"
+    when "reminders" then Receipt.perform_in(6 * 3600, who) && "Kept until later: #{who}"
+    when "sent" then "Sent at last: #{Sidekiq.redis { |redis| redis.call("LRANGE", "sent", 0, -1) }.join(" ")}"
+    end
+  [200, { "content-type" => what ? "text/plain" : "text/html" }, [said || PAGE]]
+end
+server = Puma::Server.new(app)
+server.add_tcp_listener("127.0.0.1", Integer(ENV.fetch("PORT")))
+server.run.join
+"##;
+
+/// The Ruby to run, or `None` where it or the gems of the probe's own tests
+/// are missing.
+fn ruby_with_sidekiq(gemfile: &Path) -> Option<String> {
+    let ruby = std::env::var("SPUL_RUBY").unwrap_or_else(|_| "ruby".into());
+    let has = "require 'bundler/setup'; exit((RUBY_VERSION.split('.').first(2).map(&:to_i) <=> [3, 3]) >= 0)";
+    let found = std::process::Command::new(&ruby)
+        .args(["-e", has])
+        .env("BUNDLE_GEMFILE", gemfile)
+        .output();
+    if found.is_ok_and(|o| o.status.success()) {
+        return Some(ruby);
+    }
+    let required = std::env::var("SPUL_REQUIRE_RUBY").as_deref() == Ok("1");
+    assert!(!required, "{ruby} lacks the gems of {}", gemfile.display());
+    eprintln!("skipped: {ruby} lacks the gems of {}", gemfile.display());
+    None
+}
+
+#[tokio::test]
+async fn a_tap_settles_once_its_sidekiq_job_has_run_and_later_ones_wait_for_the_clock() {
+    let gemfile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../probe/ruby/Gemfile");
+    let Some(ruby) = ruby_with_sidekiq(&gemfile) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("jobs.rb"), SIDEKIQ_JOBS).unwrap();
+    std::fs::write(dir.path().join("web.rb"), SIDEKIQ_SHOP).unwrap();
+    let port = free_port();
+    let toml = format!(
+        r#"
+[services.shop]
+start = ['{ruby}', "-rbundler/setup", "web.rb"]
+workers = [['{ruby}', "-S", "bundle", "exec", "sidekiq", "-r", "./jobs.rb", "-c", "2"]]
+runtime = "ruby"
+port = {port}
+database = "jobs"
+env = {{ BUNDLE_GEMFILE = '{gemfile}' }}
+
+[databases.jobs]
+engine = "redis"
+
+[slices.shop]
+services = ["shop"]
+
+[world]
+slice = "shop"
+"#,
+        gemfile = gemfile.display()
+    );
+    std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    match start(dir.path()).await {
+        Ok(api) => api.end().await,
+        Err(e) => return cannot_run_redis(&e),
+    };
+    let hours = 3_600_000;
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let Some(api) = behind(dir.path()).await else {
+            return;
+        };
+        let steps = |from: usize| -> Vec<String> {
+            let steps = on_queues(&api).into_iter().skip(from);
+            steps
+                .map(|(step, at)| format!("{step} {}h", at / 3600))
+                .collect()
+        };
+        api.tap("Order").await;
+        let ran = [
+            "queued default 0h",
+            "started default 0h",
+            "finished default 0h",
+        ];
+        assert_eq!(steps(0), ran);
+        api.tap("Remind me").await;
+        assert_eq!(steps(3), ["queued default 0h"]);
+        api.tap("Order to a full mailbox").await;
+        let failed = [
+            "queued default 0h",
+            "started default 0h",
+            "failed default 0h",
+            "queued default 0h",
+        ];
+        assert_eq!(steps(4), failed);
+        api.tap("Look").await;
+        assert_eq!(api.says().await, ["Sent at last: ada"]);
+
+        api.advance(2 * hours).await;
+        assert_eq!(steps(8), ["started default 1h", "finished default 1h"]);
+        api.advance(3 * hours).await;
+        assert_eq!(steps(10), Vec::<String>::new(), "not yet");
+        api.advance(hours).await;
+        assert_eq!(steps(10), ["started default 6h", "finished default 6h"]);
+        api.tap("Look").await;
+        assert_eq!(api.says().await, ["Sent at last: ada full bo"]);
+
+        // All of a job in the trace of the tap that led to it.
+        let jobs = api.events(Stream::Service).into_iter();
+        let jobs: Vec<_> = jobs.filter(|e| e.body["kind"] == "job").collect();
+        let trace =
+            |at: usize| serde_json::to_value(&jobs[at]).unwrap()["origin"]["trace_id"].clone();
+        assert!(trace(0).is_string());
+        for taps in [&[0, 1, 2][..], &[3, 10, 11], &[4, 5, 6, 7, 8, 9]] {
+            assert!(taps.iter().all(|&at| trace(at) == trace(taps[0])));
+        }
+        let run = api.end().await;
+        assert_eq!(run.outcome, RunOutcome::Pass);
+        assert_eq!(run.nondeterminism, Vec::<String>::new());
         runs.push((run, api.store.events(&api.run, &Query::default()).unwrap()));
     }
     let side = |i: usize| spul_diverge::Side {

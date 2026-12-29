@@ -35,6 +35,23 @@ class JobsTest < Minitest::Test
     end
   end
 
+  def test_a_job_waits_on_when_calls_to_queue_it_again_fail_at_once
+    script = <<~RUBY
+      job = SpulProbe.job("mail", "receipt", 7).queued
+      jobs = SpulProbe::Service.current.jobs
+      begin
+        jobs.queuing([7], [[job, nil]]) { jobs.queuing([7], [[job, nil]]) { raise "no queue" } }
+      rescue RuntimeError
+        SpulProbe.declare("end").call
+      end
+    RUBY
+    FakeDaemon.run(script) do |_daemon, peer|
+      ended = peer.wait_for("end") { |m| m["items"]&.any? { |i| i["id"] == "end" } }
+      assert_equal ["mail 7", "end"], ended["items"].map { |i| i["id"] }
+      assert_equal [%w[queued 7]], phases(peer)
+    end
+  end
+
   def test_a_job_that_queues_itself_again_waits_again
     script = <<~RUBY
       job = SpulProbe.job("mail", "receipt", 7)

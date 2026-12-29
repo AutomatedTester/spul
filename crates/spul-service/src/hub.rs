@@ -246,11 +246,14 @@ impl Steps {
     }
 }
 
-/// The jobs among `items` that wait to run.
-fn waiting_jobs(items: &[ServiceWork]) -> BTreeSet<String> {
+/// The jobs among `items` that wait to run, and how often each is listed: a
+/// process that queues one again may still list it from before.
+fn waiting_jobs(items: &[ServiceWork]) -> BTreeMap<String, usize> {
     let jobs = items.iter();
     let jobs = jobs.filter(|w| w.kind == WorkKind::Job && w.queued == Some(true));
-    jobs.map(|w| w.id.clone()).collect()
+    let mut times = BTreeMap::new();
+    jobs.for_each(|w| *times.entry(w.id.clone()).or_default() += 1);
+    times
 }
 
 impl Session {
@@ -307,10 +310,12 @@ impl Session {
         &mut self,
         service: &str,
         pid: u64,
-        before: &BTreeSet<String>,
-        now: &BTreeSet<String>,
+        before: &BTreeMap<String, usize>,
+        now: &BTreeMap<String, usize>,
     ) {
-        for id in now.difference(before) {
+        let listed_before = |id: &String| before.get(id).copied().unwrap_or_default();
+        let more = now.iter().filter(|(id, times)| **times > listed_before(id));
+        for (id, _) in more {
             let its = (service.to_owned(), id.clone());
             let steps = self.jobs.entry(its).or_default();
             // One queued for later is listed once it is due, long after it
@@ -319,7 +324,7 @@ impl Session {
                 steps.announced.insert(pid);
             }
         }
-        for id in before.difference(now) {
+        for id in before.keys().filter(|id| !now.contains_key(*id)) {
             if let Some(steps) = self.jobs.get_mut(&(service.to_owned(), id.clone())) {
                 steps.announced.remove(&pid);
             }

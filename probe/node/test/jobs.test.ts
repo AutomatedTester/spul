@@ -81,6 +81,35 @@ test("a job queued elsewhere runs in the trace it runs in, or none", async () =>
   assert.deepEqual(records.map((r) => r.trace), [TRACE.trace_id, TRACE.trace_id, undefined, undefined]);
 });
 
+test("a job being queued again is work of its own, as it may have run elsewhere", () => {
+  const { records, work, job, steps } = setup();
+  const seven = steps("jobs", "send-receipt", "7");
+  job("jobs", "send-receipt", "7").queued();
+  const waiting = work.items();
+  const ids = () => work.items().map((it) => it.id);
+  const first = seven.queuing();
+  const second = seven.queuing();
+  assert.deepEqual(ids(), ["jobs 7", "queuing jobs 7 again", "jobs 7", "queuing jobs 7 again", "jobs 7"]);
+  // One is refused: it waits as it did, and for the other.
+  first();
+  first();
+  assert.deepEqual(ids(), ["jobs 7", "queuing jobs 7 again", "jobs 7"]);
+  seven.queued();
+  assert.deepEqual(work.items(), waiting);
+  assert.equal(records.length, 2);
+  second();
+  assert.deepEqual(work.items(), waiting);
+});
+
+test("a job for later that is not queued again waits as it did", () => {
+  const { work, job, steps, moveTo } = setup();
+  job("jobs", "send-receipt", "7").queued({ due: 2000 });
+  steps("jobs", "send-receipt", "7").queuing()();
+  assert.deepEqual(work.items(), [], "not before it is due");
+  moveTo(2000);
+  assert.deepEqual(work.items().map((it) => it.id), ["jobs 7"]);
+});
+
 test("a job queued twice is one piece of work", () => {
   const { records, work, job } = setup();
   job("jobs", "send-receipt", "7").queued();

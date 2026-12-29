@@ -22,10 +22,12 @@ spul build py:spul-probe
 npm test -w probe/conformance
 ```
 
-The Ruby service's checks
+The checks of the Ruby service, and of the jobs it gives to Sidekiq,
 need Ruby 3.3 or later (`SPUL_RUBY` picks which) and `bundle install` in
 `probe/ruby`. Without them they are skipped, or fail with
-`SPUL_REQUIRE_RUBY=1`.
+`SPUL_REQUIRE_RUBY=1`. Those of BullMQ and Sidekiq need `redis-server` on the
+`PATH` too, or at `SPUL_REDIS_SERVER`: `SPUL_REQUIRE_REDIS=1` fails them
+without it. Redis has no build for Windows, so there they are skipped.
 
 `outside: true` in `src/probes.ts` says that a probe sends every client's
 requests to other machines to Spul's proxy and refuses the rest.
