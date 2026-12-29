@@ -174,6 +174,13 @@ seconds or has gone on for five. With `pipeTo` only the end is seen, so only the
 five seconds count. A stream of events (`text/event-stream`, asked for with
 GET) that is read as a stream does not keep the page busy.
 
+A page is busy with `worker <url>` from when it posts a message to a `Worker`
+or a `SharedWorker` until one has come back for it. A worker that says nothing
+for two seconds is not waited for again until it speaks, and a page and a
+worker that go on for five seconds after the last input are not waited for
+until they fall quiet. Nor is a worker that was stopped, or whose script did
+not load.
+
 ### Code on demand
 
 Code a page loads on demand is work too, from when it is asked for until it
