@@ -20,6 +20,7 @@ fn spul(args: &[String], dir: &Path) -> Command {
             spul.env_remove(name);
         }
     }
+    spul.env_remove("SE_MANAGER_PATH");
     spul
 }
 
@@ -231,6 +232,20 @@ fn no_browser() {
     example_gives(ErrorCode::NoBrowser, |c, dir| {
         c.env("PATH", dir);
     });
+}
+
+#[test]
+fn a_selenium_manager_that_does_not_run_leaves_no_browser() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["session", "new"].map(str::to_string);
+    let out = spul(&args, dir.path())
+        .env("PATH", dir.path())
+        .env("SE_MANAGER_PATH", dir.path().join("gone"))
+        .output()
+        .unwrap();
+    let said = text(&out);
+    assert!(said.contains("error[no-browser]: "), "{said}");
+    assert!(said.contains("Selenium Manager"), "{said}");
 }
 
 #[test]
