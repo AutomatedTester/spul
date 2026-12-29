@@ -5,8 +5,9 @@ one small shop is written in each web framework below, and one end-to-end
 suite runs unchanged on all of them ([examples/shop](../examples/shop/README.md)).
 
 The table is what CI tested, where and how often: on "each change" to Spul, or
-"each night". A framework or a version that is not here may well work, but
-nothing shows that it does.
+"each night". An earlier version that is still supported has a row of its own
+where it is tested too. A framework or a version that is not here may well
+work, but nothing shows that it does.
 
 <!-- From what CI ran, by examples/shop/scripts/frameworks.ts: do not edit. -->
 
