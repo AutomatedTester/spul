@@ -39,11 +39,13 @@ env = [
 
 # The website makes a page of each guide in docs/. The rest is what shows that
 # its home page is true (site/src/lib/home.ts), and where its tests look for it.
+# Its demo is the built live view, on the runs in site/demo.
 [build.targets."npm:spul-site"]
 inputs = [
   "docs", "examples/checkout/suite", "examples/checkout/skills", "spec/platforms.md", "LICENSE",
   "spul.toml", ".github/workflows/ci.yml",
 ]
+deps = ["npm:@spul/liveview"]
 
 # The website's suite, on its built files. It uses e2e's lint and runner.
 [build.targets."npm:@spul/site-suite"]
@@ -440,6 +442,12 @@ tapes = { slice = "checkout" }
 tests = "@spul/checkout::whole: *"
 slice = "checkout"
 
+# The website's demo is a recording of this one (site/demo/record.ts), whose
+# pictures show the whole page.
+[[world.overrides]]
+tests = "@spul/checkout::whole: a discount code takes 10% off"
+device = { viewport = { width = 720, height = 1120 } }
+
 # The checkout's API tests run both services for real, with no browser.
 [[world.overrides]]
 tests = "@spul/checkout::API: *"
@@ -505,6 +513,11 @@ device = { viewport = { width = 1280, height = 800 } }
 [world.overrides.fixtures.site]
 match = { url = "https://spul.dev/*" }
 response = { dir = "site/dist" }
+
+# The demo's live view asks for this of the run that passed, which has none.
+[world.overrides.fixtures.site-demo-same]
+match = { url = "https://spul.dev/demo/live/timelines/discount-passed/diverge.json" }
+response = { status = 404 }
 
 [[world.overrides]]
 tests = "@spul/site-suite::on a phone *"

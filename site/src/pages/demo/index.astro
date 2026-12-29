@@ -1,0 +1,116 @@
+---
+// The demo: the live view, on the recording in demo/.
+import { Code } from "@astrojs/starlight/components";
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
+import * as demo from "../../lib/demo.ts";
+import { markdownOf } from "../../lib/markdown.ts";
+
+const code = (text: string) => text.split("`");
+---
+
+<StarlightPage
+  frontmatter={{
+    title: demo.TITLE,
+    description: demo.DESCRIPTION,
+    template: "splash",
+    editUrl: false,
+    head: [{ tag: "link", attrs: { rel: "alternate", type: "text/markdown", href: markdownOf("/demo/") } }],
+  }}
+>
+  {demo.INTRO.map((says) => <p>{code(says).map((part, at) => (at % 2 === 1 ? <code>{part}</code> : part))}</p>)}
+  <div class="pictures">
+    {
+      demo.pictures.map(({ caption, src, shows }) => (
+        <figure>
+          <img src={src} alt={`The cart, with ${shows}`} width="720" height="1120" />
+          <figcaption>{caption}</figcaption>
+        </figure>
+      ))
+    }
+  </div>
+  <h2>{demo.HEADINGS.parts}</h2>
+  <p>{demo.PARTING}</p>
+  <ol>
+    {
+      demo.steps.map(({ who, says, event }) => (
+        <li>
+          <strong>{who}</strong> {says} <a href={demo.viewOf(demo.FAILED, event)} target="live-view">Show event {event}</a>
+        </li>
+      ))
+    }
+  </ol>
+  <h2>{demo.HEADINGS.view}</h2>
+  <iframe name="live-view" title="Spul live view" src={demo.viewOf(demo.FAILED, demo.PARTS)}></iframe>
+  <p><a href={demo.viewOf(demo.FAILED, demo.PARTS)}>Open the live view on a page of its own</a></p>
+  <h2>{demo.HEADINGS.test}</h2>
+  <Code code={demo.TEST} lang="ts" />
+  <p><a href={markdownOf("/demo/")}>This page in Markdown</a></p>
+</StarlightPage>
+
+<script>
+  const frame = document.querySelector<HTMLIFrameElement>('iframe[name="live-view"]')!;
+
+  // The live view is as light or as dark as the system. In this page it is as
+  // the page is, which a reader can choose.
+  const root = document.documentElement;
+  const match = () => {
+    const view = frame.contentDocument?.documentElement;
+    if (view) view.style.colorScheme = root.dataset.theme ?? "";
+  };
+  frame.addEventListener("load", match);
+  new MutationObserver(match).observe(root, { attributeFilter: ["data-theme"] });
+  match();
+
+  // The live view says what an event was far below its list of runs: a link to
+  // an event goes there, once the live view has it.
+  let watching: MutationObserver | undefined;
+  for (const link of document.querySelectorAll<HTMLAnchorElement>('a[target="live-view"]')) {
+    link.addEventListener("click", () => {
+      const view = frame.contentDocument;
+      const heading = `Event ${new URLSearchParams(new URL(link.href).hash.slice(1)).get("event")}`;
+      const show = () => {
+        const found = view?.getElementById("event-heading");
+        if (found?.textContent !== heading) return;
+        watching?.disconnect();
+        frame.contentWindow!.scrollBy(0, found.getBoundingClientRect().top - 12);
+      };
+      frame.scrollIntoView({ block: "nearest" });
+      watching?.disconnect();
+      watching = new MutationObserver(show);
+      if (view) watching.observe(view, { childList: true, subtree: true });
+      show();
+    });
+  }
+</script>
+
+<style>
+  .pictures {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    gap: 1rem 1.5rem;
+  }
+  .pictures > * {
+    margin: 0;
+  }
+  /* The part of the page that has the cart and its totals. */
+  img {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 720 / 285;
+    object-fit: cover;
+    object-position: 0 43%;
+    border: 2px solid var(--sl-color-gray-5);
+  }
+  figure:first-child img {
+    border-color: var(--red);
+  }
+  figcaption {
+    font-weight: 700;
+  }
+  iframe {
+    display: block;
+    width: 100%;
+    height: min(80vh, 60rem);
+    border: 2px solid var(--sl-color-gray-5);
+  }
+</style>

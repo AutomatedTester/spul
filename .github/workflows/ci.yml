@@ -358,7 +358,7 @@ jobs:
         run: |
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
           gone=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | select(.status == "removed" or .status == "renamed") | .filename')
-          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills)|client/ts|e2e/src)/|package(-lock)?\.json$|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
+          pattern='^((site|docs|liveview|crates/spul-build|examples/checkout/(suite|skills)|client/ts|e2e/src)/|package(-lock)?\.json$|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
           if [ -n "$gone" ] || grep -qE "$pattern" <<< "$files"; then
             echo "touched=true" >> "$GITHUB_OUTPUT"
           else

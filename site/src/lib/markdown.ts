@@ -4,6 +4,7 @@
 import { parse, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
+import * as demo from "./demo.ts";
 import { linkFrom } from "./guides.ts";
 import { DESCRIPTION, TITLE, caption, errors, frameworks, install, license, showing, steps, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
@@ -71,6 +72,23 @@ export const homeMarkdown = (): string =>
     `${license.says}. [Its source is on GitHub](${REPOSITORY}).`,
   ].join("\n\n")}\n`;
 
+/** The demo, with the events that its live view shows as text. */
+export const demoMarkdown = (): string =>
+  `${[
+    `# ${demo.TITLE}`,
+    ...demo.INTRO.map((says) => says.replace("Below is its live view on those recordings", `[The live view shows those recordings](${SITE}${demo.viewOf(demo.FAILED, demo.PARTS)})`)),
+    `## ${demo.HEADINGS.parts}`,
+    demo.PARTING,
+    demo.steps.map(({ who, says, event }, at) => `${at + 1}. ${who} ${says} Event ${event}.`).join("\n"),
+    "Spul says so in one line:",
+    block(demo.LINE),
+    `## ${demo.HEADINGS.view}`,
+    "What happened from the last tap to where the runs part, as the live view lists it:",
+    block(demo.lastTap().join("\n")),
+    `## ${demo.HEADINGS.test}`,
+    block(demo.TEST),
+  ].join("\n\n")}\n`;
+
 export interface Listed {
   title: string;
   description: string;
@@ -87,5 +105,5 @@ export const llms = (guides: Listed[]): string =>
     "## Guides",
     guides.map(({ title, description, address }) => `- [${title}](${SITE}${markdownOf(address)}): ${description}`).join("\n"),
     "## Optional",
-    `- [Home page](${SITE}/index.md): what Spul is for, in one failed test\n- [Source](${REPOSITORY}): the code, and the contracts in \`spec/\``,
+    `- [Home page](${SITE}/index.md): what Spul is for, in one failed test\n- [Demo](${SITE}/demo/index.md): that failed test, event by event\n- [Source](${REPOSITORY}): the code, and the contracts in \`spec/\``,
   ].join("\n\n")}\n`;
