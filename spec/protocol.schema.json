@@ -87,6 +87,7 @@
           "required": ["kind", "candidates", "next"],
           "properties": {
             "kind": { "$ref": "#/$defs/ErrorKind" },
+            "error_code": { "$ref": "#/$defs/ErrorCode" },
             "candidates": { "type": "array", "items": { "$ref": "#/$defs/Candidate" } },
             "choices": {
               "description": "For a value that named nothing, such as a test, run or service: the values that would have, closest first. For capability_denied: the capabilities the call needed and the session was not granted.",
@@ -140,6 +141,11 @@
         "why": { "description": "What the call would do about the error, in one line.", "type": "string" }
       },
       "additionalProperties": false
+    },
+    "ErrorCode": {
+      "description": "Names one problem that a person can fix, in words, such as no-browser. An error whose cause has no code of its own has none, and neither does an app that is not as an assertion says. A code, once released, is never used for another problem. New codes may be added at any time, so a client must accept one it does not know.",
+      "type": "string",
+      "pattern": "^[a-z]+(-[a-z]+)*$"
     },
     "Outcome": {
       "description": "Every verdict has three possible values. tool_error means Spul itself failed and is neither a pass nor a fail.",
@@ -882,7 +888,8 @@
       "properties": {
         "outcome": { "$ref": "#/$defs/Outcome" },
         "detail": { "type": "string" },
-        "events": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+        "events": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+        "error_code": { "description": "Absent when what the assertion checked is not so: only the app's team can explain that. Present when the cause is the test's setup, such as a request that nothing answers.", "$ref": "#/$defs/ErrorCode" }
       },
       "additionalProperties": false
     },
@@ -942,11 +949,14 @@
             "properties": {
               "name": { "type": "string" },
               "outcome": { "enum": ["pass", "fail", "tool_error", "skipped"] },
-              "reason": { "type": "string" }
+              "reason": { "type": "string" },
+              "error_code": { "$ref": "#/$defs/ErrorCode" }
             },
             "additionalProperties": false
           }
         },
+        "reason": { "description": "Why the run as a whole came out as it did, when no item says so, such as a run that found no tests.", "type": "string" },
+        "error_code": { "description": "The problem reason describes. An item's own problem is on the item.", "$ref": "#/$defs/ErrorCode" },
         "bytes": { "type": "integer", "minimum": 0 },
         "handles": { "description": "When items were cut to fit max_bytes: handles for the rest, for handle.read.", "type": "array", "items": { "$ref": "#/$defs/Handle" } }
       },
