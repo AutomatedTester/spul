@@ -69,11 +69,15 @@ page made, the next step of a redirect, and what services did for an
 action, their calls to one another included. An answer or a redirect's
 step can stand anywhere after its request. What a service did can stand
 anywhere after a request with the same `cause` that had no answer yet when
-its moment began, and that it answered a request, anywhere after it was
-asked. What can be late ends no block of another `cause`: it is in the last
-block of its own `cause` in its moment, or is one itself. Where the runs do not match, an event that is late in
-one run matches its equal in the other, unless both runs have as many of
-its equals still to come: those are each other's match.
+its moment began. A service can also say that it answered after the page
+has the answer: anywhere after it says that it was asked, or could have
+said so.
+
+What can be late ends no block of another `cause`: it is in the last block
+of its own `cause` in its moment, or is one itself. Where the runs do not
+match, an event that is late in one run matches its equal in the other,
+unless both runs have as many of its equals still to come: those are each
+other's match.
 
 A request that the page makes is never late, so the order of requests made
 in different moments counts. What this gives up: the comparison does not

@@ -153,7 +153,8 @@ impl<'a> Walk<'a> {
                         let part = part_of_request(e).map(|(what, starts)| {
                             let what = (self.cause[i], what);
                             if starts {
-                                received.insert(what, n);
+                                // This can itself be late.
+                                received.insert(what, open.unwrap_or(n));
                                 n
                             } else {
                                 received.remove(&what).unwrap_or(n)
