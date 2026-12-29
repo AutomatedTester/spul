@@ -22,7 +22,7 @@ const IN_CODE: [RegExp, RegExp][] = [
 ];
 
 /** The tests in a Rust file: rustfmt has only their end at the start of a line. */
-const RUST_TESTS = /^#\[cfg\(test\)\]\nmod \w+ \{$[^]*?^\}$/gm;
+const RUST_TESTS = /^#\[cfg\((?:test|all\(test, unix\))\)\]\nmod \w+ \{$[^]*?^\}$/gm;
 
 /** `text` without the marks of tests that Windows never builds. */
 const forWindows = (text: string) =>
@@ -30,9 +30,9 @@ const forWindows = (text: string) =>
 
 /** What in `text` can say that it is for one platform. */
 function telling(file: string, text: string): string {
-  const code = text.replaceAll(PICKS_A_FILE, "").replaceAll("#[cfg(all(test, unix))]", "");
+  const code = text.replaceAll(PICKS_A_FILE, "");
   if (/^crates\/[^/]+\/tests\/.*\.rs$/.test(file)) return forWindows(code);
-  return file.endsWith(".rs") ? code.replaceAll("\r\n", "\n").replaceAll(RUST_TESTS, forWindows) : code;
+  return file.endsWith(".rs") ? code.replaceAll("\r\n", "\n").replaceAll(RUST_TESTS, forWindows).replaceAll("#[cfg(all(test, unix))]", "") : code;
 }
 
 /**
