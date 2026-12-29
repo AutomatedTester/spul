@@ -211,6 +211,7 @@ INTERPOSE(my_hid_time, IOHIDEventGetTimeStamp)
 
 // Every touch comes in through a callback on this client. Ours goes first, so
 // that a touch can be held before UIKit has it or any lock of its own.
+extern int IOHIDEventGetType(CFTypeRef event) __attribute__((weak_import));
 typedef void (*HIDCallback)(void *target, void *refcon, void *sender, CFTypeRef event);
 extern void IOHIDEventSystemClientRegisterEventCallback(void *client, HIDCallback f, void *target, void *refcon) __attribute__((weak_import));
 typedef struct { HIDCallback f; void *target, *refcon; } Listener;
@@ -558,18 +559,25 @@ static void passed(NSString *what) {
   if (!first || !slow) return;
   fprintf(slow, "WAY %s\n%s\n", what.UTF8String, [[NSThread callStackSymbols] componentsJoinedByString:@"\n"].UTF8String);
 }
+static NSMutableDictionary *not_handed_on;
 static void fetch_event(CFTypeRef event) {
   if (NSThread.isMainThread) return;
-  uint64_t stamp = nanos(IOHIDEventGetTimeStamp(event)), real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  uint64_t stamp = nanos(IOHIDEventGetTimeStamp(event));
+  int type = IOHIDEventGetType(event);
   fetched++;
-  passed(@"a HID event");
+  passed([NSString stringWithFormat:@"a HID event of type %d", type]);
+  if (type != 11) return;  // no touch
   waiting++;
   if (touch_seen != touches) {
-    down = last_stamp = handed_on = stamp; down_at = allowed = moved; finger = true; last_real = real; touch_seen = touches;
+    down = last_stamp = handed_on = stamp; down_at = allowed = moved; finger = true; last_real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); touch_seen = touches;
   } else if (stamp > last_stamp) {
     // The app has the one before first.
-    while (pacing && handed_on < last_stamp && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - real < 1000000000) usleep(500);
-    if (handed_on < last_stamp) tally(escaped, @"a touch that was not handed on", (void *)fetch_event);
+    // Not every one is handed on, so this waits only while the app is busy.
+    for (int i = 0; pacing && handed_on < last_stamp && i < 40; i++) {
+      dispatch_sync(dispatch_get_main_queue(), ^{});
+      usleep(1000);
+    }
+    if (handed_on < last_stamp) tally(not_handed_on, @"a touch", (void *)fetch_event);
     allowed = down_at + (stamp - down);
     while (pacing && settled < allowed) usleep(500);
     last_stamp = stamp;
@@ -579,6 +587,7 @@ static void fetch_event(CFTypeRef event) {
 }
 static void follow_touches(void) {
   ways = [NSMutableDictionary dictionary];
+  not_handed_on = [NSMutableDictionary dictionary];
   Class fetch = NSClassFromString(@"UIEventFetcher"), env = NSClassFromString(@"UIEventEnvironment");
   if (slow) for (Class c in @[fetch, env]) {
     unsigned n = 0;
@@ -624,7 +633,7 @@ static void *listen_to_mac(void *unused) {
         return ![t.of isKindOfClass:NSTimer.class] || [t.of isValid]; }]];
       for (SpulTimer *t in timers) [dues addObject:@(t.due / 1e9)];
       NSDictionary *state = @{@"moved_s": @(moved / 1e9), @"fired": @(fired), @"pending": dues,
-                              @"fetched": @(fetched), @"ways": [ways copy] ?: @{}, @"sent": @(sent), @"now_real": @(CACurrentMediaTime()), @"now": @(nanos(v_abs()) / 1e9),
+                              @"fetched": @(fetched), @"ways": [ways copy] ?: @{}, @"not_handed_on": [not_handed_on copy] ?: @{}, @"sent": @(sent), @"now_real": @(CACurrentMediaTime()), @"now": @(nanos(v_abs()) / 1e9),
                               @"touch_begin": @(fetch_times[0]), @"touch_commit": @(fetch_times[1]), @"touch_deadline": @(fetch_times[2]),
                               @"escaped": [escaped copy], @"held": [held_for copy], @"frames": @(frames)};
       os_unfair_lock_unlock(&lock);
