@@ -8,8 +8,9 @@
 # `spul ci --filter`. .github/plan/src/parts.ts lists them, for Windows too.
 #
 # A pull request runs only the parts and the shops that it can affect, which
-# .github/plan works out from Spul's build graph. A change to Spul itself runs
-# them all, and so does one whose reach is not known. A push to trunk always
+# .github/plan works out from Spul's build graph. A change to Spul itself,
+# other than to a crate's own tests, runs them all, and so does one whose reach
+# is not known. A push to trunk always
 # runs everything, so what a pull request left out is tested there.
 #
 # A pull request that changes only files in spec/ needs next to none of this:

@@ -2,7 +2,7 @@
  * Prints which jobs a CI run needs, as the outputs of a GitHub Actions step.
  *
  *     node .github/plan/src/main.ts --everything
- *     SPUL_BIN=target/debug/spul node .github/plan/src/main.ts --base trunk
+ *     SPUL_BIN=target/debug/spul node .github/plan/src/main.ts --base "$(git merge-base origin/trunk HEAD)"
  *
  * What each changed file affects goes to stderr, and to the job's summary.
  */

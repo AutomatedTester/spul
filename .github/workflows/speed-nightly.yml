@@ -96,19 +96,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      # The last pull request whose CI passed with every Linux part in it: one
-      # that left some out may have left out the slowest. Of this repository's
+      # The last pull request whose CI passed with every Linux part and shop
+      # in it: one that left some out may have left out the slowest. Of this repository's
       # own: a fork's could say anything of its machine.
       - name: Time the slowest job of a pull request's CI
         run: |
           chmod +x "$RUNNER_TEMP/speed/spul-bench"
-          parts=$(node .github/plan/src/main.ts --everything | sed -n 's/^linux=//p' | jq length)
+          # Each shop has a job in both browsers.
+          jobs=$(node .github/plan/src/main.ts --everything | sed -n 's/^linux=//p; s/^shops=//p' | jq -s '(.[0] | length) + 2 * (.[1] | length)')
           run=
           for one in $(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=pull_request&status=success&per_page=50" \
             --jq '.workflow_runs[] | select(.head_repository.full_name == .repository.full_name) | .id'); do
             gh api "repos/$REPO/actions/runs/$one/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
-            ran=$(jq '[.jobs[] | select(.name | startswith("Spul builds and tests Spul ("))] | length' "$RUNNER_TEMP/jobs.json")
-            if [ "$ran" -ge "$parts" ]; then run=$one; break; fi
+            ran=$(jq '[.jobs[] | select(.name | test("^Spul builds and tests Spul \\(|^Shops / .* on ubuntu$"))] | length' "$RUNNER_TEMP/jobs.json")
+            if [ "$ran" -ge "$jobs" ]; then run=$one; break; fi
           done
           echo "CI run: ${run:-none}"
           gh run download "$run" --repo "$REPO" --pattern '*logs*' --dir "$RUNNER_TEMP/ci"

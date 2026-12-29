@@ -23,10 +23,14 @@ export const CHECKS = "repo:checks";
 /** The workflows that no pull request runs. */
 const NOT_FOR_PULL_REQUESTS = /^\.github\/workflows\/(mac-nightly|skills-live|speed-nightly|speed-noise|starters|tapes-drift)\.yml$/;
 
-/** Spul itself, what builds it, and what decides or sets up the jobs. */
+/**
+ * Spul itself, what builds it, and what decides or sets up the jobs. The graph
+ * knows which targets a table of spul.toml is for, but several suites and
+ * scripts also read that file as text.
+ */
 const SPUL = [
   /^(crates|skills|spec|probe\/web|\.github)\//,
-  /^(Cargo\.(toml|lock)|rust-toolchain\.toml|package(-lock)?\.json|tsconfig\.base\.json|\.gitignore|\.gitattributes)$/,
+  /^(spul\.toml|Cargo\.(toml|lock)|rust-toolchain\.toml|package(-lock)?\.json|tsconfig\.base\.json|\.gitignore|\.gitattributes)$/,
 ];
 
 /** What the rules alone say of `file`; undefined when it is the graph's to say. */
@@ -57,11 +61,10 @@ export function undeclared(file: string, shops: string[]): string[] {
   // probe's gems.
   if (/^probe\/(python|ruby)\/[^/]+$/.test(file)) found.push("cargo:spul-engine");
   // Its tests read this repository's own build graph.
-  if (/(^|\/)(package\.json|pyproject\.toml|Gemfile|spul\.toml)$/.test(file)) found.push("cargo:spul-build");
-  // The e2e suite's simulated daemon reads its world.
-  if (file === "spul.toml") found.push("npm:@spul/e2e");
-  // Each shop's job runs these scripts, on a change kept here.
-  if (/^examples\/shop\/(scripts|untested)\//.test(file)) found.push(...shops.map((shop) => `npm:@spul/shop-${shop}`));
+  if (/(^|\/)(package\.json|pyproject\.toml|Gemfile)$/.test(file)) found.push("cargo:spul-build");
+  // Each shop's job runs these scripts, on a change kept here, and only those
+  // jobs together can say that the table of frameworks is right.
+  if (/^examples\/shop\/(scripts|untested)\/|^docs\/frameworks\.md$/.test(file)) found.push(...shops.map((shop) => `npm:@spul/shop-${shop}`));
   return found;
 }
 
@@ -73,7 +76,7 @@ export function reach(file: string, targets: string[], shops: string[]): Reach {
   const rule = ruled(file);
   if (rule) return rule;
   const all = [...new Set([...targets, ...undeclared(file, shops)])];
-  if (!targets.length && file !== "spul.toml" && !isProse(file)) return "everything";
+  if (!targets.length && !isProse(file)) return "everything";
   // The checks come with any test, as a net under the rules and the graph.
   return all.length ? [...all, CHECKS] : [];
 }
