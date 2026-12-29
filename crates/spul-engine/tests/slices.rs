@@ -1229,6 +1229,59 @@ async fn a_request_settles_once_its_pg_boss_job_has_run_in_a_worker() {
 }
 
 #[tokio::test]
+async fn a_pg_boss_job_queued_again_by_its_id_is_waited_for_again() {
+    let dir = shop_on_pg_boss();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    // The web server hears nothing of the first run, which was a worker's.
+    let done = ["queued receipt", "started receipt", "finished receipt"];
+    let copy = json!({"id": "5b2b8a3e-51c1-4f8e-9d0a-0c6d5f1f7a11", "email": "ada@example.com"});
+    for times in 1..=3 {
+        api.post("/receipts/copy", copy.clone()).await;
+        let steps = on_queues(&api).into_iter().map(|(step, _)| step);
+        assert_eq!(steps.collect::<Vec<_>>(), done.repeat(times));
+    }
+    // pg-boss takes no second job of an id that it still has.
+    let kept = json!({"id": copy["id"], "email": "ada@example.com", "keep": true});
+    api.post("/receipts/copy", kept).await;
+    assert_eq!(on_queues(&api).len(), done.len() * 3);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_pg_boss_job_refused_as_it_waits_for_later_holds_nothing_up() {
+    let dir = shop_on_pg_boss();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_postgres(&e),
+    };
+    let steps = |api: &Api| on_queues(api).into_iter().map(|(step, _)| step);
+    // It has failed in the worker, and is tried again in ten minutes.
+    let failed = json!({"id": "5b2b8a3e-51c1-4f8e-9d0a-0c6d5f1f7a12", "email": "ada@example.com"});
+    // It is for later from the start.
+    let later = json!({"id": "5b2b8a3e-51c1-4f8e-9d0a-0c6d5f1f7a13", "email": "ada@example.com", "hours": 1});
+    for reminder in [failed, later] {
+        let job = api.post("/reminders/once", reminder.clone()).await["job"].clone();
+        assert_eq!(job, reminder["id"]);
+        let before = steps(&api).count();
+        let refused = api.post("/reminders/once", reminder).await;
+        assert_eq!(refused, json!({ "job": null }));
+        assert_eq!(steps(&api).count(), before);
+    }
+    let pair = json!({"id": "5b2b8a3e-51c1-4f8e-9d0a-0c6d5f1f7a12", "email": "ada@example.com"});
+    let refused = api.post("/reminders/pair", pair).await;
+    assert!(refused["error"].is_string(), "{refused}");
+    // Each runs when it is due: the last a second time, ten minutes on.
+    let params = json!({"ms": 7_200_000});
+    api.call(Method::ClockAdvance, params).await.unwrap();
+    let started = steps(&api).filter(|step| step == "started reminder");
+    assert_eq!(started.count(), 4);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
 async fn two_runs_with_pg_boss_jobs_record_the_same_timeline() {
     let dir = shop_on_pg_boss();
     let mut runs = Vec::new();
