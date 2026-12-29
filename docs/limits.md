@@ -13,8 +13,10 @@ and where, is in [Supported frameworks](frameworks.md).
   which tests a change reaches, and the services, to run them on the test's own
   time and data.
 - **Browsers other than Chrome and Firefox.** There is no Safari.
-- **macOS.** CI tests all of Spul on Linux and Windows. On a Mac it tests how
-  Spul acts on a page, in Chrome, each night.
+- **macOS.** CI tests Spul on Linux and Windows. On a Mac it tests how Spul
+  acts on a page, in Chrome, each night.
+- **Celery and Sidekiq on Windows.** Celery does not support Windows, and
+  Sidekiq has not been tried there.
 
 ## Your services
 
@@ -22,26 +24,30 @@ and where, is in [Supported frameworks](frameworks.md).
   inside. One in another language runs too, but Spul sees only its traffic. It
   cannot tell when that service's background work is done, its clock is the real
   one, and each run says so.
-- **Databases.** Spul starts Postgres, from version 13, and Redis, and gives
-  each test its own data. It does neither for MySQL, SQLite, MongoDB or any
-  other.
+- **Databases.** Spul starts the Postgres (13 or later) and the Redis that are
+  installed on your machine, and gives each test its own data. It does neither
+  for MySQL, SQLite, MongoDB or any other.
 - **Queues.** It follows jobs on pg-boss, BullMQ, Celery, Procrastinate,
   Django's own tasks, Active Job and Sidekiq without a change to your app. For
   another queue, your app says when a job is queued and when it runs.
-- **Libraries.** Each probe lists the servers, drivers and clients it does not
-  follow yet: [Node.js](../probe/node/README.md),
+- **Libraries.** Each probe follows the servers, drivers and clients that its
+  page names: [Node.js](../probe/node/README.md),
   [Python](../probe/python/README.md) and [Ruby](../probe/ruby/README.md).
+  Queries through any other driver, such as postgres.js, are not recorded.
 
 ## Your tests
 
-- **End-to-end tests are in TypeScript or JavaScript.** Your unit tests stay in
-  the language and the runner they have.
+- **Tests written with Spul's client are in TypeScript or JavaScript.** Your unit
+  tests stay in the language and the runner they have, and
+  [a WebDriver BiDi suite](adopting.md) can stay as it is.
 - **Elements are found by role and name.** There are no CSS selectors, XPath or
-  test ids. A control that has no accessible name needs one before a test can
-  find it.
+  test ids. A control that has no accessible name needs one, unless it is the
+  only one of its role.
 - **The actions are tap, type, choose, scroll and hover.** There is none yet to
   drag something, to choose a file for an upload or to press a key by itself.
-- **Closed shadow roots stay closed.** Spul does not see into them.
+- **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
+  it, such as a payment form from another company. It does not see into a closed
+  shadow root either.
 - **Back and forward work, and other events around the app do not yet**, such as
   going to the background or getting a push message.
 
@@ -51,13 +57,16 @@ A run repeats exactly when Spul controls all that can change it. It says so in
 the result when something got past it:
 
 - **Real time.** Timers in a web worker, animations that the browser runs by
-  itself, and time that native code reads keep to the real clock.
+  itself, and time that native code reads keep to the real clock. So do
+  `CURRENT_TIMESTAMP` and SQL's other keywords for the time in a query, though
+  `now()` does not, and the time after which Redis drops a key.
 - **Real hosts.** A host that you let through to the network can answer
   differently each time.
 - **Services speak HTTP to the outside.** In a test that reaches only what
   `spul.toml` names, a service's WebSockets, gRPC and SMTP to other machines are
-  refused. A connection that a native library opens by itself may get past Spul,
-  and is not always seen.
+  refused. One that a native library opens by
+  itself, or a service in a language that Spul does not follow, may get past
+  Spul unseen.
 - **Old recordings.** A tape holds what a real service said on the day it was
   recorded. `spul tapes check` sends its `GET` and `HEAD` requests again, and
   says which answers have changed their shape.

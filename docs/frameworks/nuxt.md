@@ -39,6 +39,9 @@ slice = "shop-nuxt"
 
 ## What to add
 
+- **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
+  own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
+  directory.
 - **Variables the app needs**, in the service's `env`. The built server does not
   read `.env`. Those of `runtimeConfig` start with `NUXT_`:
 
@@ -61,7 +64,8 @@ slice = "shop-nuxt"
 
 - **Hydration.** The first tap waits until Vue has taken the page over, also when
   its scripts are slow.
-- **Queries** through `pg`.
+- **Queries** through `pg`. Those through another driver, such as postgres.js, are
+  not recorded.
 - **Jobs** on pg-boss, also when Nitro bundles it. The shop's server works its own
   queue, so it needs no `workers`. Spul does not see BullMQ or a Redis client in
   a bundle.

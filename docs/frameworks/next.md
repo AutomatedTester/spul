@@ -33,8 +33,10 @@ services = ["shop-next"]
 slice = "shop-next"
 ```
 
-- **The server** is `next start`, or your own `start` script when that is one
-  `node` command. With `output: "standalone"`, it is the server the build makes.
+- **The server** is your own `start` script when that is one `node` command, and
+  otherwise `next start`. With `output: "standalone"`, it is the server the build
+  makes, which has no static files until your build copies `public` and
+  `.next/static` beside it.
 - **The worker** is there because `package.json` has a `worker` script that is one
   `node` command.
 - **The database** is Postgres, and `migrate` is your `db:migrate` script. Without
@@ -43,6 +45,9 @@ slice = "shop-next"
 
 ## What to add
 
+- **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
+  own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
+  directory.
 - **Variables the app needs.** `spul init` lists the names in `.env.example`. Give
   each one the app cannot start without a value for tests alone, in the service's
   `env`:
@@ -69,7 +74,8 @@ slice = "shop-next"
 
 - **Hydration.** The first tap on a page waits until React has taken it over, on
   both routers. You add nothing to the app.
-- **Queries** through `pg`, which Drizzle uses here.
+- **Queries** through `pg`, which Drizzle uses here. Those through another driver,
+  such as postgres.js, are not recorded.
 - **Jobs** on pg-boss, also when the build bundles it. With BullMQ, or a Redis
   client, keep the package out of the bundle, with Next.js's
   `serverExternalPackages`: Spul does not see one that is bundled.

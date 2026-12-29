@@ -6,7 +6,8 @@ with [Astro](https://astro.build/) and
 
 ```sh
 npm ci
-npm run dev        # http://localhost:4321, which follows your edits
+npm run dev        # http://localhost:4321, which follows your edits. Start it
+                   # again when you add, rename or delete a guide
 npm run build      # dist, for any static host
 npm test           # reads dist, so build first
 ```
