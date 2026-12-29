@@ -7,7 +7,8 @@ skill `spul-set-up-ci`, which `npx spul init` puts in your project.
 
 ## A workflow to copy
 
-Put this in `.github/workflows/spul.yml`, and commit your `package-lock.json`:
+Put this in `.github/workflows/spul.yml`. Commit your `package-lock.json`, and have
+git ignore `target/spul/`, where Spul keeps its records:
 
 ```yaml
 name: Spul
@@ -32,13 +33,15 @@ jobs:
       - run: npm ci
       - uses: actions/cache/restore@v6
         with:
-          path: target/spul/timelines
+          path: |
+            target/spul/timelines/runs
+            target/spul/timelines/blobs
           key: spul-${{ github.sha }}
           restore-keys: spul-
       - run: npx spul ci
         env:
           SPUL_LOG_DIR: ${{ github.workspace }}/target/spul/logs
-      - if: failure()
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@v7
         with:
           name: spul-recording
@@ -47,15 +50,19 @@ jobs:
             target/spul/logs
           retention-days: 14
       - if: github.event_name == 'push'
-        run: find target/spul/timelines/runs -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -r {} +
+        run: find target/spul/timelines/runs -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -r {} +
       - if: github.event_name == 'push'
         uses: actions/cache/save@v6
         with:
-          path: target/spul/timelines
+          path: |
+            target/spul/timelines/runs
+            target/spul/timelines/blobs
           key: spul-${{ github.sha }}
 ```
 
-If your main branch has another name, change it in `branches`.
+If your main branch has another name, change it in `branches`. If your
+`package.json` is not at the root of the repository, see
+[below](#what-your-project-may-need-as-well).
 
 It does three things beyond running the tests:
 
@@ -63,8 +70,12 @@ It does three things beyond running the tests:
   compared with its last pass at the nearest earlier commit, and its line in
   the log names the first thing that differs. That needs the earlier commits
   too, which `fetch-depth: 0` gets: without it, there is nothing to
-  compare with. Runs older than 14 days are dropped, so the cache stays small.
-- **It keeps the recording when something fails**, for 14 days.
+  compare with. Nor is there before the workflow has passed once on your main
+  branch, or when it has not run for a week. The log then says that there is no
+  accepted baseline. Runs older than a week are dropped, so that the cache does
+  not keep growing.
+- **It keeps the recording when something fails** or runs out of time, for 14
+  days.
 - **It keeps what your build and test commands printed**, beside the
   recording.
 
@@ -102,15 +113,20 @@ compared with is there as well.
 | 3 | Spul could not tell, such as when a service did not start. It is not a failure of your app |
 
 **A recording has what your app showed and sent**, such as names, form fields
-and answers from services. Anyone who can read a repository on GitHub can
-download it, so test with made-up data.
+and answers from services. With saved snapshots it has cookies and what the
+browser stored too, and so perhaps a session that is signed in. Anyone who
+can read a repository on GitHub can download it. So test with made-up data and
+accounts, and leave out what must not be kept with
+[`redact`](../spec/world.md) in `spul.toml`.
 
 ## What your project may need as well
 
 | Your project has | Add |
 | --- | --- |
-| pnpm or Yarn | Its own setup, and its own commands in place of `npm ci` and `npx`: `pnpm install --frozen-lockfile` and `pnpm exec spul ci`, with `cache: pnpm` |
-| Python | `actions/setup-python` with your version. `spul ci` makes each project's `.venv` and installs what it needs |
+| pnpm | `pnpm/action-setup` before `actions/setup-node`, which needs it for `cache: pnpm`. Then `pnpm install --frozen-lockfile` and `pnpm exec spul ci` in place of `npm ci` and `npx spul ci` |
+| Yarn | `cache: yarn`, and `yarn install --immutable` and `yarn spul ci` (Yarn 1: `--frozen-lockfile`). For a newer Yarn than 1, a step with `corepack enable` before `actions/setup-node` |
+| `package.json` in a directory such as `web/` only | `npm ci --prefix web`, `cache-dependency-path: web/package-lock.json` for `actions/setup-node`, and `./web/node_modules/.bin/spul ci`, run at the root |
+| Python | `actions/setup-python` with your version. `spul ci` makes each project's `.venv` and installs what it needs. With a `uv.lock`, also `pipx install uv` |
 | Ruby | `ruby/setup-ruby` with your version. `spul ci` runs `bundle install` |
 | Postgres in `[databases]` of `spul.toml` | Nothing on `ubuntu-latest`, which has Postgres. Spul starts one of its own for the tests |
 | Redis in `[databases]` | `sudo apt-get update && sudo apt-get install -y redis-server` as a step. Spul starts one of its own from it |
@@ -118,7 +134,7 @@ download it, so test with made-up data.
 | A variable the app cannot start without | A made-up value in the service's `env` in `spul.toml`, not a secret |
 | Tapes | Nothing: commit them. CI replays them and never records |
 
-Put each step before `npx spul ci`. A browser needs no step: the runner has
+Unless it says otherwise, put each step just before `npx spul ci`. A browser needs no step: the runner has
 Chrome, and Spul gets one where there is none.
 
 To see that the workflow will work before you push it, run its commands in a

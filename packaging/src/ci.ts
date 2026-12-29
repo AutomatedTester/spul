@@ -6,9 +6,11 @@
  *     node src/ci.ts --packages DIR --app vite|next|express
  *
  * The pull request has to fail, and say what changed since the run on main.
- * Then it opens the recording with the page's own commands.
+ * Then the page's own commands put the recording in the project, and Spul reads
+ * the run there.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { apps, check, run, workshop } from "./newapp.ts";
@@ -36,10 +38,20 @@ async function must(line: string, cwd: string): Promise<string> {
 
 function runsAt(step: Step, event: string, failed: boolean): boolean {
   if (step.if === undefined) return !failed;
-  if (step.if === "failure()") return failed;
+  if (step.if === "failure() || cancelled()") return failed;
   const [, wanted] = /^github\.event_name == '(\w+)'$/.exec(step.if) ?? [];
   if (wanted === undefined) throw new Error(`nothing here can tell "if: ${step.if}"`);
   return !failed && wanted === event;
+}
+
+const RUNS = "target/spul/timelines/runs";
+const paths = (step: Step): string[] => step.given["path"]!.split("\n");
+
+/** Copies a directory with its times, as the cache does. `cpSync` keeps those of
+ * files alone. */
+function copy(from: string, to: string): void {
+  mkdirSync(dirname(to), { recursive: true });
+  execFileSync("cp", ["-a", from, to]);
 }
 
 /** What each action the workflow uses does, in `clone`. */
@@ -47,14 +59,18 @@ const actions: Record<string, (step: Step, clone: string) => void> = {
   "actions/checkout": () => {}, // By `play`, as there is no clone before it.
   "actions/setup-node": () => {}, // This machine's.
   "actions/cache/restore": (step, clone) => {
-    if (existsSync(cache)) cpSync(cache, join(clone, step.given["path"]!), { recursive: true, preserveTimestamps: true });
+    for (const path of paths(step)) {
+      if (existsSync(join(cache, path))) copy(join(cache, path), join(clone, path));
+    }
   },
-  "actions/cache/save": (step, clone) => cpSync(join(clone, step.given["path"]!), cache, { recursive: true, preserveTimestamps: true }),
+  "actions/cache/save": (step, clone) => {
+    rmSync(cache, { recursive: true, force: true });
+    for (const path of paths(step)) copy(join(clone, path), join(cache, path));
+  },
   "actions/upload-artifact": (step, clone) => {
     // By the nearest directory above them all, as the action does.
-    const paths = step.given["path"]!.split("\n");
-    if (new Set(paths.map((path) => dirname(path))).size !== 1) throw new Error(`these are not side by side: ${paths.join(", ")}`);
-    for (const path of paths) if (existsSync(join(clone, path))) cpSync(join(clone, path), join(artifact, basename(path)), { recursive: true });
+    if (new Set(paths(step).map((path) => dirname(path))).size !== 1) throw new Error(`these are not side by side: ${step.given["path"]}`);
+    for (const path of paths(step)) if (existsSync(join(clone, path))) cpSync(join(clone, path), join(artifact, basename(path)), { recursive: true });
   },
 };
 
@@ -87,21 +103,33 @@ try {
   // Some starters make a repository, and some leave out what git is to ignore.
   if (!existsSync(join(app, ".git"))) await must("git init --quiet", app);
   const ignored = existsSync(join(app, ".gitignore")) ? readFileSync(join(app, ".gitignore"), "utf8") : "";
-  if (!ignored.includes("node_modules")) writeFileSync(join(app, ".gitignore"), `${ignored}\nnode_modules\n`);
-  const commit = 'git add --all && git -c user.name=App -c user.email=app@example.com commit --quiet --message "A change"';
+  const missing = ["node_modules", "target/spul/"].filter((path) => !ignored.includes(path));
+  if (missing.length > 0) writeFileSync(join(app, ".gitignore"), `${ignored}\n${missing.join("\n")}\n`);
+  const git = "git -c user.name=App -c user.email=app@example.com";
+  const commit = `git add --all && ${git} commit --quiet --allow-empty --message "A change"`;
   await must(`git checkout --quiet -B main && ${commit}`, app);
 
+  // A run of a month ago, which the workflow is to drop.
+  const old = join(cache, RUNS, "old");
+  mkdirSync(old, { recursive: true });
+  const then = new Date(Date.now() - 30 * 24 * 3600 * 1000);
+  utimesSync(old, then, then);
   const push = await play(app, "main", "push");
-  check("a push to main passes", !push.failed && existsSync(cache));
+  check("a push to main passes", !push.failed);
+  check("its runs are kept, and an old one is not", readdirSync(join(cache, RUNS)).length > 0 && !existsSync(old));
 
   const [first] = readdirSync(join(app, "e2e"));
   const was = looksFor(readFileSync(join(app, "e2e", first!), "utf8"));
   const file = join(app, chosen.page);
   writeFileSync(file, readFileSync(file, "utf8").replace(chosen.words, "Something else"));
   await must(`git checkout --quiet -b change && ${commit}`, app);
-  const pull = await play(app, "change", "pull_request");
+  // GitHub tests a pull request as merged into main, which has moved on.
+  await must(`git checkout --quiet main && ${commit} && git checkout --quiet -b merged && ${git} merge --quiet --no-edit change`, app);
+  const pull = await play(app, "merged", "pull_request");
   check("a pull request that breaks the app fails", pull.failed);
   check("it says what changed since the run on main", explains(pull.output, was, was.replace(chosen.words, "Something else")));
+  const baseline = /first divergence from (r-[\w-]+)/.exec(pull.output)?.[1];
+  check("it was compared with that run", baseline !== undefined && existsSync(join(cache, RUNS, baseline)) && !existsSync(join(app, RUNS, baseline)));
 
   // The page's own commands, with the download done here.
   const [download, ...open] = commands(page);
