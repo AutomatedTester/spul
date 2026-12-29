@@ -12,27 +12,36 @@ import { type System, packageOf, programOf, systems } from "./systems.ts";
 /** Kept to one version, since Spul reads what it prints. */
 export const seleniumManager = "4.55.0";
 
-/** What every package says of itself. */
-const about = {
-  license: "Apache-2.0",
-  author: "David Burns",
-  homepage: "https://github.com/AutomatedTester/spul#readme",
-  repository: { type: "git", url: "git+https://github.com/AutomatedTester/spul.git" },
-  bugs: "https://github.com/AutomatedTester/spul/issues",
-};
-
 export interface Manifest {
   name: string;
   version: string;
   [field: string]: unknown;
 }
 
-/** Spul's version: the one its crates have. */
-export function versionOf(repo: string): string {
+/** What all of Spul's crates have in common, such as `version`. */
+function shared(repo: string, field: string): string {
   const cargo = readFileSync(join(repo, "Cargo.toml"), "utf8");
-  const version = /^\[workspace\.package\][^[]*?^version = "([^"]+)"/ms.exec(cargo)?.[1];
-  if (version === undefined) throw new Error("Cargo.toml has no version in [workspace.package]");
-  return version;
+  const value = new RegExp(`^\\[workspace\\.package\\][^[]*?^${field} = "([^"]+)"`, "ms").exec(cargo)?.[1];
+  if (value === undefined) throw new Error(`Cargo.toml has no ${field} in [workspace.package]`);
+  return value;
+}
+
+/** Spul's version: the one its crates have. */
+export const versionOf = (repo: string): string => shared(repo, "version");
+
+/** The address of Spul's repository, from the same place. */
+export const addressOf = (repo: string): string => shared(repo, "repository");
+
+/** What every package says of itself. */
+function about(repo: string): Record<string, unknown> {
+  const address = addressOf(repo);
+  return {
+    license: "Apache-2.0",
+    author: "David Burns",
+    homepage: `${address}#readme`,
+    repository: { type: "git", url: `git+${address}.git` },
+    bugs: `${address}/issues`,
+  };
 }
 
 /** Copies a directory of the repository to the same place below `to`. */
@@ -56,7 +65,8 @@ export function layOutSpul(repo: string, dir: string): Manifest {
   mkdirSync(join(dir, "bin"), { recursive: true });
   const launcher = join(repo, "packaging/launcher");
   copyFileSync(join(launcher, "spul.js"), join(dir, "bin/spul.js"));
-  copyFileSync(join(launcher, "README.md"), join(dir, "README.md"));
+  const readme = readFileSync(join(launcher, "README.md"), "utf8");
+  writeFileSync(join(dir, "README.md"), readme.replaceAll("{{repository}}", addressOf(repo)));
   copyFileSync(join(repo, "LICENSE"), join(dir, "LICENSE"));
   take(join(repo, "client/ts"), dir, "dist");
   return writeManifest(dir, {
@@ -64,7 +74,7 @@ export function layOutSpul(repo: string, dir: string): Manifest {
     version,
     description: "One tool for building and testing web apps",
     keywords: ["testing", "browser", "webdriver", "bidi", "e2e"],
-    ...about,
+    ...about(repo),
     type: "module",
     bin: { spul: "bin/spul.js" },
     exports: { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" }, "./package.json": "./package.json" },
@@ -99,7 +109,7 @@ export function layOutSystem(repo: string, dir: string, system: System, program:
     name: packageOf(system),
     version: versionOf(repo),
     description: `Spul's program for ${system.os} on ${system.cpu.join(" and ")}`,
-    ...about,
+    ...about(repo),
     os: [system.os],
     cpu: system.cpu,
     ...(system.libc ? { libc: system.libc } : {}),
