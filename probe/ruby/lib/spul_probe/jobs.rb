@@ -36,19 +36,30 @@ module SpulProbe
       @told = ConditionVariable.new
     end
 
-    # Around a call that gives a queue jobs and then tells of it. A worker can
-    # be handed one in between: one in this process waits by its id, and for
-    # one in another the daemon does, as `jobs`, those that can run at once and
-    # their traces, are work already.
+    # Around a call that gives a queue jobs and then tells of it.
     def queuing(ids, jobs)
-      places = nil
-      Work.uninterrupted do
-        @lock.synchronize { ids.each { |id| @queuing[id] += 1 } }
-        places = announce(jobs)
-      end
+      finish = nil
+      Work.uninterrupted { finish = about_to_queue(ids, jobs) }
       yield
     ensure
-      Work.uninterrupted { announced(ids, places) } if places
+      finish&.call
+    end
+
+    # Before a queue is given jobs. A worker can be handed one before the queue
+    # is said to have it: one in this process waits by its id, and for one in
+    # another the daemon does, as `jobs`, those that can run at once and their
+    # traces, are work already. The proc this returns ends that, once the queue
+    # is said to have them or has refused them.
+    def about_to_queue(ids, jobs)
+      @lock.synchronize { ids.each { |id| @queuing[id] += 1 } }
+      places = announce(jobs)
+      lambda do
+        Work.uninterrupted do
+          given, places = places, nil
+          announced(ids, given) if given
+        end
+        nil
+      end
     end
 
     # The service's time, in milliseconds since 1970.

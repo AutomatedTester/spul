@@ -22,20 +22,37 @@ module SpulProbe
       def enqueuing(jobs)
         # What tells of one by itself takes it out.
         handed = jobs.dup
-        Work.holding(ENQUEUING, handed) do
-          result = yield
-          handed.each do |job|
-            queued(job, table: TABLES.include?(job.class.queue_adapter_name.to_s)) unless Sidekiq.takes?(job.class)
+        about_to_queue(jobs.reject { |job| Sidekiq.takes?(job.class) }, table: jobs.any? { |job| table?(job) }) do
+          Work.holding(ENQUEUING, handed) do
+            result = yield
+            handed.each { |job| queued(job, table: table?(job)) unless Sidekiq.takes?(job.class) }
+            result
           end
-          result
         end
+      end
+
+      # Around a call that puts these jobs on their queue and tells of it. Those
+      # that can run at once are work from now on, until that is told or a
+      # transaction they are in is rolled back.
+      def about_to_queue(jobs, table:)
+        probe = Service.current
+        return yield unless probe&.connected?
+
+        finish = nil
+        Work.uninterrupted { finish = probe.jobs.about_to_queue(jobs.map(&:job_id), soon(jobs, probe.jobs.now)) }
+        result = yield
+        once_settled(table, finish)
+        finish = nil
+        result
+      ensure
+        finish&.call
       end
 
       def queued(job, table:)
         return unless job.successfully_enqueued? && job.enqueue_error.nil?
 
         # Read now: a job queued again has these set back to what they were.
-        found = Job.new(job.queue_name || "default", job.class.name || "job", job.job_id)
+        found = named(job)
         at = job.scheduled_at && Job.due(job.scheduled_at)
         after_commit(table) { Service.current&.jobs&.queued(found, at:) }
       end
@@ -51,6 +68,23 @@ module SpulProbe
       end
 
       private
+
+      def table?(job) = TABLES.include?(job.class.queue_adapter_name.to_s)
+
+      def named(job) = Job.new(job.queue_name || "default", job.class.name || "job", job.job_id)
+
+      # Those of these jobs that are not for later, each with its trace.
+      def soon(jobs, now)
+        jobs = jobs.reject { |job| job.scheduled_at && Job.due(job.scheduled_at) - now >= 1 }
+        jobs.map { |job| [named(job), Trace.current] }
+      end
+
+      def once_settled(table, finish)
+        if table && defined?(::ActiveRecord) && ::ActiveRecord.respond_to?(:all_open_transactions)
+          ::ActiveRecord.all_open_transactions.each { |transaction| transaction.after_rollback(&finish) }
+        end
+        after_commit(table, &finish)
+      end
 
       def after_commit(table, &)
         if table && defined?(::ActiveRecord) && ::ActiveRecord.respond_to?(:after_all_transactions_commit)
@@ -95,6 +129,11 @@ module SpulProbe
         # Sidekiq's worker has told of it by now.
         return super if Thread.current[Jobs::RUNNING]&.job&.key == job.key
 
+        # One that is run where it was to be queued never is: it is part of what
+        # queues it, as with perform_now.
+        return super if Thread.current[ENQUEUING]&.reject! { |one| one.job_id == job.id }
+
+        probe.jobs.await_queued(job.id)
         probe.jobs.run(job, trace: Trace.parse(data[TRACE])) { super }
       end
     end
@@ -104,11 +143,14 @@ module SpulProbe
     module SolidQueue
       def enqueue(job, ...)
         handed = Thread.current[ENQUEUING]
-        ours = handed&.any? { |one| one.equal?(job) }
+        unless handed&.any? { |one| one.equal?(job) }
+          return ActiveJob.about_to_queue([job], table: true) do
+            Taking.now { super }.tap { ActiveJob.queued(job, table: true) }
+          end
+        end
+
         taken = Taking.now { super }
-        if !ours
-          ActiveJob.queued(job, table: true)
-        elsif !taken.persisted?
+        unless taken.persisted?
           # A duplicate it dropped, though Active Job calls it enqueued.
           handed.delete_if { |one| one.equal?(job) }
         end
