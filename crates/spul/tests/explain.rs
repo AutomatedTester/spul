@@ -2,8 +2,9 @@
 //! page gives its code.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
+use spul_browser::browser::LaunchOptions;
 use spul_protocol::codes::ErrorCode;
 
 fn docs() -> PathBuf {
@@ -57,21 +58,72 @@ fn example(page: &str) -> Vec<(String, String)> {
     blocks
 }
 
-/// The words of a command, where double quotes keep spaces.
+/// The words of a command. Quotes, of either kind, keep what is in them.
 fn words(line: &str) -> Vec<String> {
-    line.split('"')
-        .enumerate()
-        .flat_map(|(i, part)| match i % 2 {
-            1 => vec![part.to_string()],
-            _ => part.split_whitespace().map(str::to_string).collect(),
-        })
-        .collect()
+    let mut words = vec![String::new()];
+    let mut quote = None;
+    for c in line.chars() {
+        match quote {
+            Some(q) if q == c => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == ' ' => words.push(String::new()),
+            _ => words.last_mut().unwrap().push(c),
+        }
+    }
+    words
+}
+
+/// The id that starts with `prefix` in what a command said, if it names one.
+fn id_in(said: &str, prefix: &str) -> Option<String> {
+    said.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .find(|w| w.starts_with(prefix) && w.len() > prefix.len())
+        .map(str::to_string)
 }
 
 /// Runs the example of `code`'s page in an empty directory. `setup` gives
 /// what the page says in words, such as a variable to set. Checks that the
 /// last command's answer has the code.
 fn example_gives(code: ErrorCode, setup: impl Fn(&mut Command, &Path)) {
+    example_on(code, setup, false);
+}
+
+/// The daemon the pages' examples use.
+const PAGES_DAEMON: &str = "ws://127.0.0.1:7777";
+
+/// `spul up` in `dir`, stopped when dropped.
+struct Up(std::process::Child);
+
+impl Up {
+    fn start(dir: &Path, setup: impl Fn(&mut Command, &Path)) -> (Up, String) {
+        use std::io::{BufRead, BufReader};
+        let args = ["up", "--listen", "127.0.0.1:0", "--until-stdin-closes"].map(str::to_string);
+        let mut command = spul(&args, dir);
+        setup(&mut command, dir);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let url = line.trim().rsplit(' ').next().unwrap().to_string();
+        assert!(url.starts_with("ws://"), "spul up said {line:?}");
+        (Up(child), url)
+    }
+}
+
+impl Drop for Up {
+    /// Closing its input has it shut down, and close its browser.
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+/// As [`example_gives`], on a daemon of its own when `with_daemon`.
+fn example_on(code: ErrorCode, setup: impl Fn(&mut Command, &Path), with_daemon: bool) {
     let page = std::fs::read_to_string(docs().join(format!("{code}.md")))
         .unwrap()
         .replace("\r\n", "\n");
@@ -84,29 +136,40 @@ fn example_gives(code: ErrorCode, setup: impl Fn(&mut Command, &Path)) {
             None => {}
         }
     }
+    let (_up, daemon) = match with_daemon {
+        true => {
+            let (up, url) = Up::start(dir.path(), &setup);
+            (Some(up), Some(url))
+        }
+        false => (None, None),
+    };
     let mut said = String::new();
-    let mut run = None;
+    let mut ids = [("r-", None), ("s-", None)];
     for line in &commands {
         let mut words = words(line);
         assert_eq!(words.remove(0), "spul", "{code}: {line}");
-        // A run's id is new each time: the page's stands for the last one.
+        // The id of a run or session is new each time: the page's stands for
+        // the last one.
         for word in &mut words {
-            if word.starts_with("r-") {
-                *word = run.clone().expect("an earlier command named a run");
+            for (prefix, id) in &ids {
+                if word.starts_with(prefix) {
+                    *word = id.clone().expect("an earlier command gave an id");
+                }
+            }
+            if word == PAGES_DAEMON {
+                *word = daemon.clone().expect("the example needs a daemon");
             }
         }
         let mut command = spul(&words, dir.path());
         setup(&mut command, dir.path());
         said = text(&command.output().unwrap());
-        run = said
-            .split_whitespace()
-            .map(|w| w.trim_end_matches(':'))
-            .find(|w| w.starts_with("r-"))
-            .map(str::to_string)
-            .or(run);
+        for (prefix, id) in &mut ids {
+            *id = id_in(&said, prefix).or(id.take());
+        }
     }
     let printed = format!("error[{code}]: ");
     let json = format!("\"error_code\":\"{code}\"");
+    let said = said.replace("\": \"", "\":\"");
     assert!(
         said.contains(&printed) || said.contains(&json),
         "{code}: its example gave\n{said}"
@@ -218,4 +281,45 @@ fn no_daemon() {
 #[test]
 fn no_baseline() {
     example_gives(ErrorCode::NoBaseline, |_, _| {});
+}
+
+/// Runs an example that needs a browser, with the one these tests are given.
+/// Without one it says so and passes, unless `SPUL_REQUIRE_BROWSER` is set,
+/// as in CI.
+fn example_in_a_browser_gives(code: ErrorCode) {
+    if let Err(why) = LaunchOptions::try_from_env() {
+        assert!(
+            std::env::var_os("SPUL_REQUIRE_BROWSER").is_none(),
+            "SPUL_REQUIRE_BROWSER is set, but {why}"
+        );
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let browser = [
+        "SPUL_BROWSER",
+        "SPUL_CHROMEDRIVER",
+        "SPUL_CHROME",
+        "SPUL_CHROME_ARGS",
+        "SPUL_FIREFOX",
+        "SPUL_FIREFOX_ARGS",
+        "SPUL_GECKODRIVER",
+    ];
+    let setup = |c: &mut Command, _: &Path| {
+        for name in browser {
+            if let Some(value) = std::env::var_os(name) {
+                c.env(name, value);
+            }
+        }
+    };
+    example_on(code, setup, true);
+}
+
+#[test]
+fn element_not_found() {
+    example_in_a_browser_gives(ErrorCode::ElementNotFound);
+}
+
+#[test]
+fn request_not_answered() {
+    example_in_a_browser_gives(ErrorCode::RequestNotAnswered);
 }
