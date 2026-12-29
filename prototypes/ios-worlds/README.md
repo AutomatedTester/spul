@@ -14,7 +14,7 @@ and plain sockets. `server.py` answers with the name of a world: `A`, `B`, or
 `route.m` is the stand-in for the probe.
 
 `run.py` starts two simulators, each trusting its own world's certificate
-authority, and runs the app in both at the same time:
+authority, one after the other, and runs the app in both at the same time:
 
 1. as it is. Everything has to say `REAL`: it shows that an escape is seen.
 2. `context`: with one public call, to learn how far that goes.

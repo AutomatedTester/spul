@@ -110,13 +110,16 @@ def main():
         results["runs"][name], results["reached REAL"][name] = got, sorted(set(real.seen))
         print(name, json.dumps(got, indent=1), "REAL:", results["reached REAL"][name], flush=True)
     try:
-        results["both booted after (s)"] = each(boot)
+        # One after the other: both at once were too much for a small Mac, and
+        # one of them gave up with "launchd failed to respond".
+        results["each booted after (s)"] = {n: boot(n) for n in devices}
 
         def ready(n):
             for of in (n, "REAL"):  # each trusts its own world; REAL is for the control
                 simctl("keychain", devices[n], "add-root-cert", certs[of][0])
             simctl("install", devices[n], app)
-        each(ready)
+        for n in devices:
+            ready(n)
         trial("control")
         trial("context", "context")
         for i in range(3):
@@ -163,7 +166,7 @@ def judge(results):
     (HERE / "results.json").write_text(json.dumps(results, indent=1))
     short = lambda r, c: r["answers"].get(c, "nothing").replace("|", "/").replace("\n", " ")[:60]
     show = [(t, n) for t in runs for n in runs[t]]
-    lines = [f"iOS {results['ios']}. Both booted after {results.get('both booted after (s)')} s. {'**Passed**' if not wrong else f'**{len(wrong)} wrong**'}", "",
+    lines = [f"iOS {results['ios']}. Each booted after {results.get('each booted after (s)')} s. {'**Passed**' if not wrong else f'**{len(wrong)} wrong**'}", "",
              "| Case | " + " | ".join(f"{t}, {n}" for t, n in show) + " |", "| --- |" + " --- |" * len(show)]
     lines += [f"| {c} | " + " | ".join(short(runs[t][n], c) for t, n in show) + " |" for c in names]
     lines += [""] + [f"- {w}" for w in wrong]
