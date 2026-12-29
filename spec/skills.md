@@ -221,8 +221,8 @@ made is not touched, even if an earlier run wrote it.
 `spul init` also looks for the web apps in the repository and says which
 framework each is written in: Next.js, Nuxt, React, Vue or Svelte with Vite,
 Angular, NestJS, Express, Django, FastAPI, Flask or Rails. It reads the
-project's own files alone, and runs nothing. For an app that `spul.toml` does
-not name, it prints the tables to add:
+project's own files alone, and runs nothing but what "A first test" says. For an
+app that `spul.toml` does not name, it has tables:
 
 | App | Tables |
 | --- | --- |
@@ -236,12 +236,44 @@ database, runs in its directory, or a fixture serves a directory in it.
   project's `.env.example` asks for. It never writes that file's values.
 - **An app it cannot tell how to run** is named in the output, with the
   reason, and gets no tables.
-- **`spul.toml` is not touched**, unless `--config` is given. Then the tables
-  are added at the end of the file, or a missing file is created. Every byte
-  already in it stays as it was. A file that would not be valid with them is
-  an error, as above. Without `--config`, one that cannot be read is said to
+- **A repository with no `spul.toml`** gets one with these tables, and what "A
+  first test" says.
+- **A `spul.toml` that is there is not touched**, unless `--config` is given:
+  the tables are printed. With it they are added at the end of the file. Every
+  byte already in it stays as it was. A file that would not be valid with them
+  is an error, as above. Without `--config`, one that cannot be read is said to
   be, and is no error.
-- **`--check`** counts these tables as a change only with `--config`.
+- **`--check`** counts these tables as a change where there is no `spul.toml`,
+  and otherwise only with `--config`.
+
+### A first test
+
+The run that writes a repository's first `spul.toml` also readies it for
+`spul test`, so that a person has a passing test before they have read
+anything. A later run does none of this.
+
+- **`.gitignore`** at the root gets the line `target/spul/`, where Spul keeps
+  what it records, unless a line of it covers that already. A missing file is
+  created only where the root is that of a git repository.
+- **A `test` script** is added to the `package.json` of the first app found that
+  runs on Node.js or is built with it: Node.js's own test runner, over the
+  tests in the app's `e2e/`. The rest of the file stays as it was, byte for byte.
+  Where the package has a `test` or `test:unit` script, which is what
+  `test.run` runs, nothing is added, and the output says what to add to it.
+- **One test**, `e2e/first.test.ts` in that app's directory, or `.mts`, `.js` or
+  `.mjs` as the project's own files need. It opens the app and checks one thing
+  that its front page shows. To find that, `spul init` builds the app and opens it in a
+  browser, as a test does, and may download one. Of what has a name that nothing
+  else of its role has, it takes the first main heading, then any heading,
+  button or link. If the app cannot be built or opened, or shows none of these,
+  the test only opens it, and the output says why.
+- **No test** is written where the script was not, where `e2e/` has files, or
+  where the package does not depend on `spul`, which the test imports. The
+  output says what to install or run.
+- **`--no-test`** leaves out the script and the test, so that nothing is built,
+  opened or downloaded.
+- **`--check`** names the files that would be written, and builds and opens
+  nothing.
 
 ## Changing it
 
