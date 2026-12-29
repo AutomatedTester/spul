@@ -184,8 +184,9 @@ an entry in `examples/shop/scripts/frameworks.ts` first.
 pages, or else to the file on GitHub. [site/README.md](site/README.md) says how
 to run it.
 
-In CI it has jobs of its own, which a pull request runs when it changes
-`site/`, `docs/` or what builds them.
+In CI it has a job of its own. A pull request runs it when it changes `site/`,
+`docs/` or what builds them, or when it moves or removes any file, as a guide
+may link to it. Each push to `trunk` runs it too.
 
 ### Speed budgets
 

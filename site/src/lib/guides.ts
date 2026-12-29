@@ -14,23 +14,28 @@ export interface Node {
 }
 
 const TITLE = /^#\s+(.+?)\s*$/m;
+const FENCE = /^(```|~~~)[\s\S]*?^\1.*$/gm;
+
+/** Text without its links, code marks and stars. */
+const plain = (text: string): string => text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[`*]/g, "");
 
 /** A guide's title: its first heading. */
 export function titleOf(markdown: string, file: string): string {
   const title = TITLE.exec(markdown)?.[1];
   if (title === undefined) throw new Error(`${file} has no "# " heading to be its page's title`);
-  return title.replace(/[`*]/g, "");
+  return plain(title);
 }
 
 /** What a guide is about: the first sentence of its first paragraph. */
 export function summaryOf(markdown: string, file: string): string {
   const paragraph = markdown
     .replace(TITLE, "")
+    .replace(FENCE, "")
     .split(/\n\s*\n/)
     .map((block) => block.trim())
     .find((block) => /^[\w"`*[]/.test(block));
   if (paragraph === undefined) throw new Error(`${file} has no paragraph to say what it is about`);
-  const text = paragraph.replace(/\s+/g, " ").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[`*]/g, "");
+  const text = plain(paragraph.replace(/\s+/g, " "));
   return /^.*?[.!?](?= |$)/.exec(text)?.[0] ?? text;
 }
 
@@ -78,6 +83,13 @@ export const guideSlugs = (): string[] =>
 
 /** Whether `file` is one of the guides. */
 export const isGuide = (file: string): boolean => !relative(join(ROOT, "docs"), file).startsWith("..");
+
+/** Whether `path` is in the repository, but neither the site nor the guides. */
+export const isElsewhere = (path: string): boolean => {
+  const from = relative(ROOT, path);
+  const [first = ""] = from.split(sep);
+  return from !== "" && first !== ".." && !isAbsolute(from) && first !== "site" && first !== "docs";
+};
 
 /** The Markdown plugin that does so for the guides, and leaves the site's own
  * pages as they are. */
