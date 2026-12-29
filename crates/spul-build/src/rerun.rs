@@ -83,7 +83,8 @@ impl Driver {
     }
 
     /// Runs the tests of the node `id` alone, and remembers no result. What
-    /// [`build_alone`](Self::build_alone) built is not built again.
+    /// [`build_alone`](Self::build_alone) built is not built again for them,
+    /// but is after them.
     pub fn test_alone(&self, id: &str, limit: Duration) -> ToolResult<Alone> {
         let (graph, owner) = self.plan()?;
         let node = graph.node(id).ok_or_else(|| unknown(id))?;
@@ -97,6 +98,10 @@ impl Driver {
             .collect();
         let limited = self.commands.limit(limit);
         let ran = self.adapters[index].test_hashed_nodes(&[&members], &[&node.hash]);
+        // Tests can take away what a build wrote where no one looks for it.
+        for (target, by) in &owner {
+            self.adapters[*by].build_again(std::slice::from_ref(target));
+        }
         Ok(Alone {
             items: ran.into_iter().next().unwrap_or_else(|| Err(unknown(id))),
             stopped: limited.stopped(),

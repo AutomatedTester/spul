@@ -639,6 +639,47 @@ fn a_package_is_built_once_for_each_run_of_its_tests() {
     assert_eq!(count("build"), count("test"));
 }
 
+/// Its build also writes where Spul does not look, and another package's
+/// tests clear that away.
+#[test]
+fn a_build_is_run_again_after_tests_that_can_have_undone_it() {
+    let build =
+        "node -e \"fs.cpSync('main.js','dist/main.js');fs.cpSync('main.js','../out/main.js')\"";
+    let lib = format!(
+        r#"{{"name": "lib", "type": "module", "main": "dist/main.js", "scripts": {{"build": {build:?}, {NODE_TEST}}}}}"#
+    );
+    let project = Project::new(&[
+        ("package.json", r#"{"workspaces": ["lib", "app"], "type": "module"}"#),
+        ("lib/package.json", &lib),
+        ("lib/main.js", TAX),
+        (
+            "lib/main.test.js",
+            &npm_test(
+                "const at = [\"..\", \"out\", \"main.js\"].join(\"/\");\nconst { tax } = await import(at);",
+                "tax();",
+            ),
+        ),
+        (
+            "app/package.json",
+            &format!(
+                r#"{{"name": "app", "type": "module", "dependencies": {{"lib": "*"}}, "scripts": {{{NODE_TEST}}}}}"#
+            ),
+        ),
+        (
+            "app/main.test.js",
+            &npm_test(
+                "import fs from \"node:fs\";\nimport { tax } from \"lib\";",
+                "tax(); fs.rmSync(\"../out\", { recursive: true, force: true });",
+            ),
+        ),
+    ]);
+    let root = project.0.path();
+    fs::create_dir_all(root.join("node_modules")).unwrap();
+    link(&root.join("lib"), &root.join("node_modules/lib"));
+    let found = project.check("lib/main.js");
+    assert!(matches!(found[0].1, Verdict::Unnoticed { .. }), "{found:?}");
+}
+
 #[test]
 fn what_a_failed_test_leaves_behind_is_not_taken_for_noticing() {
     let main = "export function a() { return 1; }\nexport function b() { return 1; }\n\
