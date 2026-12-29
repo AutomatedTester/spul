@@ -343,7 +343,7 @@ fn units(events: &[&Event], group: bool) -> Vec<Unit> {
     let mut out = vec![];
     for moment in all.chunk_by(|&i, &j| events[i].t == events[j].t) {
         let (own, rest): (Unit, Unit) = moment.iter().partition(|&&i| own_work(events[i]));
-        for block in rest.chunk_by(|&i, &j| events[i].cause == events[j].cause) {
+        for block in blocks(events, &rest) {
             let (concurrent, other): (Unit, Unit) = block
                 .iter()
                 .partition(|&&i| matches!(events[i].stream, Stream::Network | Stream::Service));
@@ -357,6 +357,36 @@ fn units(events: &[&Event], group: bool) -> Vec<Unit> {
         }
     }
     out
+}
+
+/// Splits the events of one moment, `rest`, into blocks of one cause. What
+/// can be late ([`walk::floats`]) ends no block of another cause: it joins
+/// the last one of its own, or is a block itself.
+fn blocks(events: &[&Event], rest: &[usize]) -> Vec<Unit> {
+    let mut blocks: Vec<Unit> = vec![];
+    // The block that the last event which cannot be late is in.
+    let mut current: Option<usize> = None;
+    for &i in rest {
+        let of_its_cause = |b: &Unit| events[b[0]].cause == events[i].cause;
+        if walk::floats(events[i]) {
+            match blocks.iter().rposition(of_its_cause) {
+                Some(n) => blocks[n].push(i),
+                None => blocks.push(vec![i]),
+            }
+        } else if let Some(n) = current.filter(|&n| of_its_cause(&blocks[n])) {
+            blocks[n].push(i);
+        } else {
+            // Where the block stands is where its first such event does.
+            let late = blocks
+                .iter()
+                .rposition(|b| of_its_cause(b) && b.iter().all(|&j| walk::floats(events[j])));
+            let mut block = late.map_or_else(Vec::new, |n| blocks.remove(n));
+            block.push(i);
+            blocks.push(block);
+            current = Some(blocks.len() - 1);
+        }
+    }
+    blocks
 }
 
 /// `events` by reference, in `seq` order.
@@ -455,71 +485,86 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
         return result;
     }
 
-    // Where the runs line up again is told by what cannot be late, unless
-    // the difference itself can be. Two units match, in any order, when
-    // their sorted keys are equal.
+    // Where the two runs line up again, by whole units first. Where both
+    // have an event here that cannot be late, what can be is then left out.
+    // Two units match, in any order, when their sorted keys are equal.
     let steady = |side: &[&Event], u: &Unit| -> Unit {
         let steady = u.iter().copied().filter(|&i| !walk::floats(side[i]));
         steady.collect()
     };
-    let at_steady = |side: &[&Event], units: &[Unit]| {
-        let unit = units.get(n);
-        unit.map_or(true, |u| !steady(side, u).is_empty())
-    };
-    let by_steady = group && at_steady(&a, &ua) && at_steady(&b, &ub);
-    let left = |side: &[&Event], units: &[Unit], texts: &[String]| -> Vec<Vec<String>> {
+    let left = |side: &[&Event], units: &[Unit], texts: &[String], whole: bool| {
         let left = units[n..].iter();
-        let left = left.map(|u| {
-            if by_steady {
-                steady(side, u)
-            } else {
-                u.clone()
-            }
-        });
+        let left = left.map(|u| if whole { u.clone() } else { steady(side, u) });
         let left = left.filter(|u| !u.is_empty()).map(|u| {
             let mut v: Vec<String> = u.iter().map(|&i| texts[i].clone()).collect();
             v.sort_unstable();
             v
         });
-        left.take(LOOKAHEAD + 2).collect()
+        left.take(LOOKAHEAD + 2).collect::<Vec<_>>()
     };
-    let (la, lb) = (left(&a, &ua, &ta), left(&b, &ub, &tb));
-    // Both walks resume together this many units on: both ended, or the
-    // units there match.
-    let resumes = |i: usize, j: usize| match (la.get(i), lb.get(j)) {
-        (Some(x), Some(y)) => x == y,
-        (None, None) => i == la.len() && j == lb.len(),
-        _ => false,
+    let lines_up = |whole: bool| {
+        let (la, lb) = (left(&a, &ua, &ta, whole), left(&b, &ub, &tb, whole));
+        // Both walks resume together this many units on: both ended, or the
+        // units there match.
+        let resumes = |i: usize, j: usize| match (la.get(i), lb.get(j)) {
+            (Some(x), Some(y)) => x == y,
+            (None, None) => i == la.len() && j == lb.len(),
+            _ => false,
+        };
+        if resumes(1, 1) || (!whole && resumes(0, 0)) {
+            return Some(DivergenceKind::Changed);
+        }
+        (1..=LOOKAHEAD).find_map(|k| {
+            if resumes(k, 0) {
+                Some(DivergenceKind::Extra)
+            } else if resumes(0, k) {
+                Some(DivergenceKind::Missing)
+            } else {
+                None
+            }
+        })
     };
+    let has_steady = |side: &[&Event], units: &[Unit]| !steady(side, &units[n]).is_empty();
     let unit_kind = if n == ua.len() {
         DivergenceKind::Missing
     } else if n == ub.len() {
         DivergenceKind::Extra
-    } else if (by_steady && resumes(0, 0)) || resumes(1, 1) {
-        DivergenceKind::Changed
     } else {
-        (1..=LOOKAHEAD)
-            .find_map(|k| {
-                if resumes(k, 0) {
-                    Some(DivergenceKind::Extra)
-                } else if resumes(0, k) {
-                    Some(DivergenceKind::Missing)
-                } else {
-                    None
-                }
+        lines_up(true)
+            .or_else(|| {
+                let both = group && has_steady(&a, &ua) && has_steady(&b, &ub);
+                both.then(|| lines_up(false))?
             })
-            .unwrap_or(DivergenceKind::Changed)
+            .unwrap_or_else(|| walk::apart(&wa, &wb, group))
     };
     // The differing event in each run, as positions in `a` and `b`.
     // With them, every event there without a match.
     let (kind, at_a, at_b, alone_a, alone_b) = match unit_kind {
         DivergenceKind::Extra => {
             let only = walk::only(&wa, &mut wb, group);
-            (unit_kind, Some(only[0]), None, only, vec![])
+            match walk::about(&wb, &wa, &only, group) {
+                Some(y) => (
+                    DivergenceKind::Changed,
+                    Some(only[0]),
+                    Some(y),
+                    only,
+                    vec![y],
+                ),
+                None => (unit_kind, Some(only[0]), None, only, vec![]),
+            }
         }
         DivergenceKind::Missing => {
             let only = walk::only(&wb, &mut wa, group);
-            (unit_kind, None, Some(only[0]), vec![], only)
+            match walk::about(&wa, &wb, &only, group) {
+                Some(x) => (
+                    DivergenceKind::Changed,
+                    Some(x),
+                    Some(only[0]),
+                    vec![x],
+                    only,
+                ),
+                None => (unit_kind, None, Some(only[0]), vec![], only),
+            }
         }
         DivergenceKind::Changed => {
             let (left, right) = walk::gather(&mut wa, &mut wb, group);
@@ -583,7 +628,7 @@ pub fn compare_with(run: Side<'_>, baseline: Side<'_>, options: &Options) -> Div
             skipped: &skip_b,
         },
         &Found {
-            kind: unit_kind,
+            kind,
             run: &alone_a,
             baseline: &alone_b,
             grouped: group,

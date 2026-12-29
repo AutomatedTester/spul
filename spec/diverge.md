@@ -69,7 +69,9 @@ page made, the next step of a redirect, and what services did for an
 action, their calls to one another included. An answer or a redirect's
 step can stand anywhere after its request. What a service did can stand
 anywhere after a request with the same `cause` that had no answer yet when
-its moment began. Where the runs do not match, an event that is late in
+its moment began, and that it answered a request, anywhere after it was
+asked. What can be late ends no block of another `cause`: it is in the last
+block of its own `cause` in its moment, or is one itself. Where the runs do not match, an event that is late in
 one run matches its equal in the other, unless both runs have as many of
 its equals still to come: those are each other's match.
 
@@ -81,9 +83,11 @@ other, nor, while a request waits, in what order services worked for its
 that the page makes only once a late answer is there still differs when
 that puts it in another place.
 
-Where both runs have an event that cannot be late at the first difference,
-only such events tell where the runs line up again, and so whether it is
-`changed`, `missing` or `extra`.
+Whether the first difference is `changed`, `missing` or `extra` is told by
+where the runs line up again. Where they do not, and both have an event
+there that cannot be late, only such events are looked at. An answer or a
+service's event that differs is `changed` when the other run has one about
+the same thing, as below, that is late.
 
 A query, a job or a request that a service makes by itself, with no `cause`
 and no `trace_id`, can fall

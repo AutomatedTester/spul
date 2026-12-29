@@ -5,7 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use serde_json::json;
-use spul_protocol::timeline::{Event, Stream};
+use spul_protocol::{
+    protocol::DivergenceKind,
+    timeline::{Event, Stream},
+};
 
 use crate::{causes, own_work, Key, Unit};
 
@@ -60,6 +63,18 @@ fn request_id(e: &Event) -> Option<&str> {
 
 fn asks(e: &Event) -> bool {
     e.body.get("phase") == Some(&json!("request"))
+}
+
+/// For a request that a service was asked: which one, and whether this is its
+/// start.
+fn part_of_request(e: &Event) -> Option<(String, bool)> {
+    let field = |name: &str| e.body.get(name).and_then(|v| v.as_str());
+    if e.stream != Stream::Service || field("kind") != Some("request") {
+        return None;
+    }
+    let what = [causes::service(e), field("method"), field("path")];
+    let what = what.map(Option::unwrap_or_default).join(" ");
+    Some((what, field("phase") == Some("received")))
 }
 
 /// Whether when this happened is the machine's doing: the answer to a
@@ -122,6 +137,8 @@ impl<'a> Walk<'a> {
         // answer.
         let mut asked: HashMap<&str, usize> = HashMap::new();
         let mut open: HashMap<usize, BTreeSet<(usize, &str)>> = HashMap::new();
+        // The unit in which a service was last asked for each thing.
+        let mut received: HashMap<(usize, String), usize> = HashMap::new();
         for (n, unit) in self.units.iter().enumerate() {
             for &i in unit {
                 let e = self.events[i];
@@ -131,7 +148,19 @@ impl<'a> Walk<'a> {
                 self.since[i] = match causes::service(e) {
                     Some(_) => {
                         let open = open.get(&self.cause[i]);
-                        open.and_then(|open| open.first()).map(|(n, _)| *n)
+                        let open = open.and_then(|open| open.first()).map(|(n, _)| *n);
+                        // That it answered can come after the answer itself.
+                        let part = part_of_request(e).map(|(what, starts)| {
+                            let what = (self.cause[i], what);
+                            if starts {
+                                received.insert(what, n);
+                                n
+                            } else {
+                                received.remove(&what).unwrap_or(n)
+                            }
+                        });
+                        let part = part.filter(|&asked| asked < n);
+                        open.into_iter().chain(part).min()
                     }
                     None => request_id(e).and_then(|id| asked.get(id)).copied(),
                 };
@@ -284,17 +313,38 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The events without a match in the units the two walks are at.
+/// The events without a match in the units the two walks are at. What can be
+/// late matches an equal of another cause only when the other run has none
+/// of its own cause to come.
 fn alone(a: &Walk, b: &Walk) -> (Unit, Unit) {
-    let mut free: HashMap<usize, VecDeque<usize>> = HashMap::new();
-    for &j in b.unit() {
-        free.entry(b.text[j]).or_default().push_back(j);
+    let mut left: Unit = a.unit().to_vec();
+    let mut right: Unit = b.unit().to_vec();
+    for by_cause in [true, false] {
+        let of = |w: &Walk, i: usize| if by_cause { w.name[i] } else { w.text[i] };
+        let to_come = |w: &Walk, name: usize| w.ahead.get(&name).is_some_and(|n| *n > 0);
+        let may = |w: &Walk, i: usize, other: &Walk| {
+            by_cause || !floats(w.events[i]) || !to_come(other, w.name[i])
+        };
+        let mut free: HashMap<usize, VecDeque<usize>> = HashMap::new();
+        let mut rest: Unit = vec![];
+        for &j in &right {
+            if may(b, j, a) {
+                free.entry(of(b, j)).or_default().push_back(j);
+            } else {
+                rest.push(j);
+            }
+        }
+        left.retain(|&i| {
+            let pair = free.get_mut(&of(a, i)).filter(|_| may(a, i, b));
+            pair.and_then(VecDeque::pop_front).is_none()
+        });
+        rest.extend(free.into_values().flatten());
+        rest.sort_unstable();
+        right = rest;
+        if left.is_empty() && right.is_empty() {
+            break;
+        }
     }
-    let mut pair = |i: usize| free.get_mut(&a.text[i]).and_then(VecDeque::pop_front);
-    let left = a.unit().iter().copied().filter(|&i| pair(i).is_none());
-    let left: Unit = left.collect();
-    let mut right: Unit = free.into_values().flatten().collect();
-    right.sort_unstable();
     (left, right)
 }
 
@@ -383,39 +433,68 @@ pub(crate) fn gather(a: &mut Walk, b: &mut Walk, group: bool) -> (Unit, Unit) {
     b.bring(&for_b);
 
     let (left, right) = alone(a, b);
-    let about = |mine: &Walk, other: &Walk, wanted: &[usize]| -> Unit {
-        let Some(&first) = wanted.first() else {
-            return vec![];
-        };
-        let cause = other.cause[first];
-        let mut room: HashMap<usize, usize> = HashMap::new();
-        let mut late: HashMap<String, VecDeque<usize>> = HashMap::new();
-        for i in 0..mine.events.len() {
-            if mine.cause[i] != cause || !mine.late(i, false) {
-                continue;
-            }
-            let name = mine.name[i];
-            let room = room
-                .entry(name)
-                .or_insert_with(|| mine.surplus(other, name, false));
-            if *room > 0 {
-                *room -= 1;
-                let subject = causes::subject(&mine.keys[i], true);
-                late.entry(subject).or_default().push_back(i);
-            }
-        }
-        let wanted = wanted.iter().filter(|&&j| floats(other.events[j]));
-        wanted
-            .filter_map(|&j| {
-                late.get_mut(&causes::subject(&other.keys[j], true))?
-                    .pop_front()
-            })
-            .collect()
-    };
-    let (for_a, for_b) = (about(a, b, &right), about(b, a, &left));
+    let (for_a, for_b) = (
+        late_about(a, b, &right, false),
+        late_about(b, a, &left, false),
+    );
     a.bring(&for_a);
     b.bring(&for_b);
     alone(a, b)
+}
+
+/// What `mine` has late that is about the same thing as `wanted`, events of
+/// one cause that `other` has without a match.
+fn late_about(mine: &Walk, other: &Walk, wanted: &[usize], apart: bool) -> Unit {
+    let Some(&first) = wanted.first() else {
+        return vec![];
+    };
+    let cause = other.cause[first];
+    let mut room: HashMap<usize, usize> = HashMap::new();
+    let mut late: HashMap<String, VecDeque<usize>> = HashMap::new();
+    for i in 0..mine.events.len() {
+        if mine.cause[i] != cause || !floats(mine.events[i]) || !mine.late(i, apart) {
+            continue;
+        }
+        let name = mine.name[i];
+        let surplus = || mine.surplus(other, name, apart);
+        let room = room.entry(name).or_insert_with(surplus);
+        if *room > 0 {
+            *room -= 1;
+            let subject = causes::subject(&mine.keys[i], true);
+            late.entry(subject).or_default().push_back(i);
+        }
+    }
+    let wanted = wanted.iter().filter(|&&j| floats(other.events[j]));
+    let subjects = wanted.map(|&j| causes::subject(&other.keys[j], true));
+    subjects
+        .filter_map(|subject| late.get_mut(&subject)?.pop_front())
+        .collect()
+}
+
+/// What `mine` has late in place of the first of `only`, events that only
+/// `other` has where it is: the same answer or query, with other content.
+pub(crate) fn about(mine: &Walk, other: &Walk, only: &[usize], group: bool) -> Option<usize> {
+    let first = &only[..1];
+    if !group || other.group().is_none() {
+        return None;
+    }
+    late_about(mine, other, first, true).first().copied()
+}
+
+/// The kind of a difference after which the runs do not line up: `changed`,
+/// but for a run that is at nothing but what can be late, when the other
+/// is not at a group of the same cause. That run has something more.
+pub(crate) fn apart(a: &Walk, b: &Walk, group: bool) -> DivergenceKind {
+    let more = |w: &Walk| w.group().is_some() && w.unit().iter().all(|&i| floats(w.events[i]));
+    if !group || (a.group() == b.group() && a.group().is_some()) {
+        DivergenceKind::Changed
+    } else if more(a) {
+        DivergenceKind::Extra
+    } else if more(b) {
+        DivergenceKind::Missing
+    } else {
+        DivergenceKind::Changed
+    }
 }
 
 /// The unit `a` is at, without what `b` has late: what is left is what only
