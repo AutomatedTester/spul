@@ -38,6 +38,9 @@ slice = "shop-fastapi"
 
 ## What to add
 
+- **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
+  own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
+  directory.
 - **The worker.** `spul init` says that the shop has Procrastinate jobs, and leaves
   the command to you:
 
@@ -54,8 +57,8 @@ slice = "shop-fastapi"
   response = { json = { id = "receipt" } }
   ```
 
-- **The pages**, if a separate app has them. `spul init` serves a Vite app in the same
-  repository on the API's address. See [React with Vite](react.md).
+- **The pages**, if a separate app has them. See [React with Vite](react.md) for how
+  it and the API become one site.
 
 ## What Spul follows
 

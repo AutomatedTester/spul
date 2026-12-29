@@ -38,6 +38,9 @@ slice = "shop-django"
 
 ## What to add
 
+- **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
+  own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
+  directory.
 - **Settings for tests.** With `DEBUG` off, `ALLOWED_HOSTS` has to hold the service's
   name and `localhost`, and the project must not send HTTP to HTTPS. The shop reads
   its settings from variables:
@@ -48,10 +51,16 @@ slice = "shop-django"
   DEBUG = "false"
   SHOP_HTTPS = "false"
   SECRET_KEY = "for-tests-alone"
+  POSTMARK_SERVER_TOKEN = "for-tests-alone"
   ```
 
-  `migrate` has an `env` of its own, and needs those that your settings cannot do
-  without.
+  `migrate` has an `env` of its own, with those that your settings cannot do
+  without. Add the line to its table:
+
+  ```toml
+  [databases.shop-django.migrate]
+  env = { DEBUG = "false", SECRET_KEY = "for-tests-alone", POSTMARK_SERVER_TOKEN = "for-tests-alone" }
+  ```
 - **Static files.** With `DEBUG` off, run `manage.py collectstatic` before you test.
   Spul does not.
 - **An answer for each outside service**, as a test reaches no other host:

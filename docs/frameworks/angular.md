@@ -24,9 +24,11 @@ response = { dir = "dist/shop-angular/browser", fallback = "index.html", except 
 
 ## What to add
 
-- **The back end.** If its service is in this repository, `spul init` serves the
-  build on that service's address, so that the app and `/api` are one site. The
-  shop's back end is declared elsewhere, so there it is put in by hand:
+- **The back end.** When one run of `spul init` finds the app, one service, and a
+  proxy in the app's development server, it serves the build on that service's
+  address, so that the app and `/api` are one site. Otherwise put the service's name
+  in `url` yourself. The shop's back end is declared elsewhere, so there it is done
+  by hand:
 
   ```toml
   [world]

@@ -44,6 +44,9 @@ response = { status = 201, json = { label_url = "https://labels.parcels.example/
 - **`start`** is your production server, on the service's port. Leave out `ready` if
   the app has no such path.
 - **`migrate`** is Flask-Migrate's own command.
+- **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
+  own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
+  directory.
 - **The fixture** answers for another company's API, as a test reaches no other host.
 
 ## Test it
