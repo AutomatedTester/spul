@@ -504,7 +504,7 @@ impl<'a> Walk<'a> {
             let Some(mut alike) = self.alike.remove(text) else {
                 continue;
             };
-            let passed = |i: &usize| self.unit_of[*i].is_none_or(|n| n <= self.at);
+            let passed = |i: &usize| !self.unit_of[*i].is_some_and(|n| n > self.at);
             while alike.front().is_some_and(passed) {
                 alike.pop_front();
             }
