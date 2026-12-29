@@ -13,7 +13,9 @@
 The second one depends on `@selenium/manager`, which gets the browser and its
 driver when no `SPUL_*` variable and nothing on `PATH` says where they are.
 
-All have the version in the root `Cargo.toml`.
+All have the version in the root `Cargo.toml`. `spul` names every system's
+package, and Yarn installs none of them when one is missing from the registry.
+So a release has to have them all, with `spul` published last.
 
 ## Making and trying them
 

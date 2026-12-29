@@ -15,12 +15,12 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
-use spul_protocol::tool::ToolResult;
-use tokio::{process::Command, sync::OnceCell, time::timeout};
+use spul_protocol::tool::{ToolError, ToolResult};
+use tokio::{process::Command, sync::Mutex, time::timeout};
 
 use crate::browser::{internal, BrowserKind, LaunchOptions};
 
@@ -53,7 +53,47 @@ pub struct Finder(From);
 #[derive(Debug, Clone)]
 enum From {
     Given(Option<LaunchOptions>),
-    Machine(Arc<OnceCell<LaunchOptions>>),
+    Machine(Arc<Mutex<Looked>>),
+}
+
+/// What looking for this machine's browser came to.
+#[derive(Debug, Default)]
+enum Looked {
+    #[default]
+    NotYet,
+    Found(LaunchOptions),
+    Failed {
+        why: ToolError,
+        /// Until when it is not looked for again.
+        until: Instant,
+    },
+}
+
+impl Looked {
+    /// The answer there is, or else the one `look` gives. A failure stands
+    /// for four times as long as it took. So one that hangs, as where a
+    /// firewall drops what is sent, holds up a run of many tests once and
+    /// not for each, and one that is over at once is as good as not kept.
+    async fn or_look(
+        &mut self,
+        look: impl std::future::Future<Output = ToolResult<LaunchOptions>>,
+    ) -> ToolResult<LaunchOptions> {
+        match self {
+            Self::Found(options) => return Ok(options.clone()),
+            Self::Failed { why, until } if Instant::now() < *until => return Err(why.clone()),
+            _ => {}
+        }
+        let began = Instant::now();
+        let answer = look.await;
+        *self = match answer.clone() {
+            Ok(options) => Self::Found(options),
+            Err(why) => Self::Failed {
+                why,
+                until: Instant::now() + began.elapsed() * 4,
+            },
+        };
+        answer
+    }
 }
 
 impl Finder {
@@ -62,8 +102,7 @@ impl Finder {
         Self(From::Machine(Arc::default()))
     }
 
-    /// The browser. One that was not found is looked for again the next
-    /// time.
+    /// The browser. One that was not found is looked for again later on.
     pub async fn find(&self) -> ToolResult<LaunchOptions> {
         match &self.0 {
             From::Given(options) => options.clone().ok_or_else(|| {
@@ -72,7 +111,7 @@ impl Finder {
                      (and SPUL_CHROME to that Chrome)",
                 )
             }),
-            From::Machine(found) => found.get_or_try_init(LaunchOptions::find).await.cloned(),
+            From::Machine(looked) => looked.lock().await.or_look(LaunchOptions::find()).await,
         }
     }
 }
@@ -297,10 +336,36 @@ mod tests {
         assert!(none.contains("SPUL_CHROMEDRIVER"), "{none}");
     }
 
+    #[tokio::test]
+    async fn a_slow_failure_stands_for_a_while_and_what_is_found_for_good() {
+        let options = LaunchOptions::chrome("/cd");
+        let mut looked = Looked::default();
+        let slow = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            Err(internal("no network"))
+        };
+        assert!(looked.or_look(slow).await.is_err());
+        let not_asked = async { panic!("it was looked for again") };
+        let mut kept = Looked::Failed {
+            why: internal("no network"),
+            until: Instant::now() + Duration::from_secs(60),
+        };
+        assert!(kept.or_look(not_asked).await.is_err());
+        let Looked::Failed { until, .. } = &mut looked else {
+            panic!("{looked:?}");
+        };
+        assert!(*until > Instant::now());
+        *until = Instant::now();
+        let found = looked.or_look(async { Ok(options.clone()) }).await;
+        assert_eq!(found, Ok(options.clone()));
+        let not_asked = async { panic!("it was looked for again") };
+        assert_eq!(looked.or_look(not_asked).await, Ok(options));
+    }
+
     #[cfg(unix)]
     mod asked {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
+        use std::io::Write;
 
         /// A Selenium Manager that keeps its arguments in `args` and prints
         /// `answer`.
@@ -310,8 +375,18 @@ mod tests {
                 "#!/bin/sh\necho \"$@\" > '{}'\ncat <<'END'\n{answer}\nEND\n",
                 dir.join("args").display()
             );
-            write(&path, &script);
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Written by another process: a program that this one has open to
+            // write cannot run in a child that another thread starts meanwhile.
+            let mut shell = std::process::Command::new("sh")
+                .args(["-c", "cat > \"$0\" && chmod +x \"$0\""])
+                .arg(&path)
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = shell.stdin.take().unwrap();
+            stdin.write_all(script.as_bytes()).unwrap();
+            drop(stdin);
+            assert!(shell.wait().unwrap().success());
             path
         }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -38,6 +38,23 @@ test("the program gets the arguments and standard input, and its exit code is th
 test("a signal reaches the program, which says how it ends", { skip: process.platform === "win32" }, async () => {
   const code = "process.on('SIGTERM', () => process.exit(143)); setInterval(() => {}, 1000); console.log('up')";
   const child = spawn(process.execPath, [installed(), "-e", code], { stdio: ["ignore", "pipe", "inherit"] });
+  child.stdout.once("data", () => child.kill("SIGTERM"));
+  const status = await new Promise((ended) => child.on("exit", ended));
+  assert.equal(status, 143);
+});
+
+test("a program that cannot run is said to be one, with no crash", { skip: process.platform === "win32" }, () => {
+  const launcher = installed();
+  chmodSync(join(launcher, "../../..", packageOf(here), "bin", programOf(here)), 0o644);
+  const ran = spawnSync(process.execPath, [launcher, "test"], { encoding: "utf8" });
+  assert.equal(ran.status, 3);
+  assert.match(ran.stderr, /^spul: .* is not a program that you may run/);
+});
+
+test("a signal reaches it where Node.js cannot be replaced", { skip: process.platform === "win32" }, async () => {
+  const code = "process.on('SIGTERM', () => process.exit(143)); setInterval(() => {}, 1000); console.log('up')";
+  const old = "data:text/javascript,delete process.execve";
+  const child = spawn(process.execPath, ["--import", old, installed(), "-e", code], { stdio: ["ignore", "pipe", "inherit"] });
   child.stdout.once("data", () => child.kill("SIGTERM"));
   const status = await new Promise((ended) => child.on("exit", ended));
   assert.equal(status, 143);

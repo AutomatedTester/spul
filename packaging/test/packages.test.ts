@@ -67,6 +67,11 @@ test("a system's package has the program and what it looks for beside itself", (
     assert.ok(existsSync(join(dir, file)), file);
   }
   assert.ok(!existsSync(join(dir, "lib/liveview/dist/app.d.ts")));
+  // Where the program looks for the probes.
+  const slice = readFileSync(join(root, "crates/spul-engine/src/slice.rs"), "utf8");
+  const looked = [...slice.matchAll(/"(probe\/[^"]+)"/g)].map(([, path]) => path!);
+  assert.equal(looked.length, 3);
+  for (const path of looked) assert.ok(existsSync(join(dir, "lib", path)), path);
   assert.ok(!existsSync(join(dir, "lib/probe/python/src/spul_probe/__pycache__")));
 });
 

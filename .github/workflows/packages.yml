@@ -19,6 +19,10 @@ on:
     paths:
       - "packaging/**"
       - "client/ts/**"
+      - "liveview/src/**"
+      - "probe/node/src/**"
+      - "probe/python/src/**"
+      - "probe/ruby/lib/**"
       - "crates/spul-browser/src/finder.rs"
       - "crates/spul-engine/src/home.rs"
       - ".github/workflows/packages.yml"
