@@ -1,0 +1,115 @@
+package dev.spul.checkout
+
+import android.content.Context
+import android.widget.Button
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.IdlingResource
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescriptionExactly
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTextExactly
+import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.ViewInteraction
+import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
+import androidx.test.espresso.matcher.ViewMatchers.withText
+import okhttp3.mockwebserver.MockWebServer
+import org.hamcrest.Matchers.allOf
+import org.junit.Assert.assertEquals
+import org.junit.rules.TestRule
+import org.junit.runner.Description
+import org.junit.runners.model.Statement
+
+/**
+ * The checkout, described by meaning as the web client's suite does
+ * (`examples/checkout/harness/checkout.ts`): each element is a role and an
+ * accessible name. A step is over once no request is under way and nothing is
+ * left to draw, so no test waits or tries again.
+ */
+class CheckoutRule : TestRule {
+    private val compose = createEmptyComposeRule()
+    private val server = MockWebServer()
+    private val app = ApplicationProvider.getApplicationContext<CheckoutApp>()
+
+    /** Opens the checkout with the shop's answers from a tape. */
+    fun open(tape: String, cart: Long? = null) {
+        val answers = Tape(tape)
+        server.dispatcher = answers
+        app.shop = Shop(app.client, server.url("/"))
+        val saved = app.getSharedPreferences("checkout", Context.MODE_PRIVATE).edit().clear()
+        if (cart != null) saved.putLong("cart", cart)
+        saved.commit()
+        this.answers = answers
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+    }
+
+    private var answers: Tape? = null
+    private var scenario: ActivityScenario<MainActivity>? = null
+
+    fun title() = compose.onNode(isHeading() and hasTextExactly("Checkout"))
+
+    fun add(product: String) = button("Add $product", inside = "Products")
+
+    fun line(text: String) = item(text, inside = "Cart")
+    fun removeOne(product: String) = button("Remove one $product", inside = "Cart")
+    fun total(text: String) = item(text, inside = "Totals")
+    fun note(text: String) = compose.onNode(hasTextExactly(text))
+
+    fun code() = compose.onNode(hasSetTextAction() and SemanticsMatcher("is named Discount code") { node ->
+        node.config.getOrElseNullable(SemanticsProperties.Text) { null }.orEmpty().any { it.text == "Discount code" }
+    })
+    fun applyCode() = button("Apply code")
+    fun card(label: String) = compose.onNode(role(Role.RadioButton) and hasTextExactly(label))
+    fun pay(amount: String) = button("Pay $amount")
+    fun problem(text: String) = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion) and hasTextExactly(text))
+
+    // The order's screen is made of Views.
+    fun order(text: String): ViewInteraction = settled { onView(withText(text)) }
+    fun orderButton(name: String): ViewInteraction = settled { onView(allOf(isAssignableFrom(Button::class.java), withText(name))) }
+
+    fun <T> settled(then: () -> T): T {
+        compose.waitForIdle()
+        return then()
+    }
+
+    private fun role(role: Role) = SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
+
+    private fun list(name: String) = SemanticsMatcher.keyIsDefined(SemanticsProperties.CollectionInfo) and hasContentDescriptionExactly(name)
+
+    private fun button(name: String, inside: String? = null): SemanticsNodeInteraction {
+        val it = role(Role.Button) and hasTextExactly(name)
+        return compose.onNode(if (inside == null) it else it and hasAnyAncestor(list(inside)))
+    }
+
+    private fun item(name: String, inside: String) =
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.CollectionItemInfo) and hasContentDescriptionExactly(name) and hasAnyAncestor(list(inside)))
+
+    override fun apply(base: Statement, description: Description): Statement = compose.apply(object : Statement() {
+        override fun evaluate() {
+            val requests = object : IdlingResource {
+                override val isIdleNow get() = app.client.dispatcher.run { runningCallsCount() + queuedCallsCount() == 0 }
+            }
+            compose.registerIdlingResource(requests)
+            server.start()
+            try {
+                base.evaluate()
+                compose.waitForIdle()
+                assertEquals("requests that the tape does not have", emptyList<String>(), answers?.unanswered)
+            } finally {
+                scenario?.close()
+                server.shutdown()
+                compose.unregisterIdlingResource(requests)
+            }
+        }
+    }, description)
+}
+
+fun SemanticsNodeInteraction.tap() = performScrollTo().performClick()
