@@ -6,10 +6,11 @@
  *     node src/first.ts --packages DIR --app vite|next|express
  *
  * It fails when the commands take over five minutes, when they do not end in a
- * passing test of something on the front page, or when the broken app's
- * failure does not name what changed. Making the app is not in the time.
+ * passing test of something on the front page, when a second test file does
+ * not run beside the first, or when the broken app's failure does not name what
+ * changed. Making the app is not in the time.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -58,7 +59,14 @@ const env = { ...clean, npm_config_registry: registry.url, npm_config_cache: joi
 async function run(line: string, cwd: string, env: NodeJS.ProcessEnv): Promise<{ status: number | null; output: string; seconds: number }> {
   console.log(`\n$ ${line}`);
   const started = performance.now();
-  const child = spawn(line, { cwd, env, shell: true, stdio: ["ignore", "pipe", "pipe"], timeout: 600_000 });
+  const windows = process.platform === "win32";
+  const child = spawn(line, { cwd, env, shell: true, stdio: ["ignore", "pipe", "pipe"], detached: !windows });
+  // With all that it started: ending the shell alone leaves the rest running.
+  const stop = setTimeout(() => {
+    console.log("\nIt took ten minutes, so it is ended.");
+    if (windows) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
+    else process.kill(-child.pid!, "SIGKILL");
+  }, 600_000);
   let output = "";
   for (const stream of [child.stdout, child.stderr]) {
     stream.setEncoding("utf8").on("data", (text: string) => {
@@ -69,7 +77,7 @@ async function run(line: string, cwd: string, env: NodeJS.ProcessEnv): Promise<{
   const status = await new Promise<number | null>((ended, failed) => {
     child.on("error", failed);
     child.on("close", ended);
-  });
+  }).finally(() => clearTimeout(stop));
   const seconds = (performance.now() - started) / 1000;
   console.log(`(exit ${status}, ${seconds.toFixed(1)} s)`);
   return { status, output, seconds };
@@ -109,7 +117,12 @@ try {
   check(`they take under ${LIMIT_SECONDS} s (${total.toFixed(1)} s)`, total < LIMIT_SECONDS);
 
   const [first] = readdirSync(join(app, "e2e"));
-  const was = looksFor(readFileSync(join(app, "e2e", first!), "utf8"));
+  const test = readFileSync(join(app, "e2e", first!), "utf8");
+  const was = looksFor(test);
+  writeFileSync(join(app, "e2e", first!.replace("first", "second")), test.replace('test("', 'test("again, '));
+  const both = await run("npx spul test", app, env);
+  check("a second test file runs too", both.status === 0 && both.output.includes("2 passed"));
+
   const page = join(app, chosen.page);
   const text = readFileSync(page, "utf8");
   check(`the test looks for "${chosen.words}", which is in ${chosen.page}`, was.includes(chosen.words) && text.includes(chosen.words));
@@ -126,5 +139,9 @@ try {
 } finally {
   registry.close();
   // A browser or a virus scanner may hold a file a moment longer.
-  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  try {
+    rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (e) {
+    console.log(`left ${work} behind: ${String(e)}`);
+  }
 }

@@ -22,7 +22,6 @@ on:
       - "probe/node/src/**"
       - "probe/python/src/**"
       - "probe/ruby/lib/**"
-      - "README.md"
       - "crates/spul/src/init.rs"
       - "crates/spul/src/first_test.rs"
       - "crates/spul/src/frameworks.rs"
