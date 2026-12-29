@@ -208,7 +208,9 @@ export type ProbeCommand =
   /** The document asked for code that its HTML did not name; called: with import(), as far as the browser can tell. */
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
-  | { type: "import.ended"; url: string; loaded: boolean };
+  | { type: "import.ended"; url: string; loaded: boolean }
+  /** What becomes of a fetch or an XMLHttpRequest of the document's: replies once it has taken the answer, or given up. */
+  | { type: "answer.taken"; method: string; url: string };
 
 /** The reply to a snapshot command. */
 export interface ProbeSnapshot {
@@ -246,6 +248,7 @@ export interface ProbeReplies {
   "navigation.ended": null;
   "import.started": null;
   "import.ended": null;
+  "answer.taken": boolean | null;
   "clock.advance": ProbeClockState;
   "clock.now": ProbeClockState;
 }

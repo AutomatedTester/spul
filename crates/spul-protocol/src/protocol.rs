@@ -627,8 +627,9 @@ pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
 /// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeClockState`]
-/// for `clock.advance` and `clock.now`, and `null` for `register`, `mark`,
-/// `navigation.ended`, `import.started` and `import.ended`.
+/// for `clock.advance` and `clock.now`, `true`, `false` or `null` for
+/// `answer.taken`, and `null` for `register`, `mark`, `navigation.ended`,
+/// `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum ProbeCommand {
@@ -670,6 +671,13 @@ pub enum ProbeCommand {
     /// over. `loaded` says that it brought the code. Replies null.
     #[serde(rename = "import.ended")]
     ImportEnded { url: String, loaded: bool },
+    /// Asks what becomes of the document's `fetch` or `XMLHttpRequest` of
+    /// this method and URL (the first one, if it is redirected). Replies true
+    /// once the page has taken the answer: read its body, and run the tasks
+    /// that this set off. Replies false if the page gave up on the request,
+    /// and null if it knows of none that it was not asked about before.
+    #[serde(rename = "answer.taken")]
+    AnswerTaken { method: String, url: String },
 }
 
 /// The probe's reply to [`ProbeCommand::Snapshot`].
