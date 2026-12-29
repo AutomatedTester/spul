@@ -18,7 +18,7 @@ mod tapes;
 mod timings;
 mod watch;
 
-use std::{net::SocketAddr, path::Path, process::ExitCode, sync::Arc};
+use std::{io::Write as _, net::SocketAddr, path::Path, process::ExitCode, sync::Arc};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use client::{Client, Failure};
@@ -983,7 +983,8 @@ async fn first_test(root: &Path, first: first_test::FirstTest) -> u8 {
     };
     match first.write(root, seen.map_err(|failure| failure.report())) {
         Ok(said) => {
-            print!("{said}");
+            // A closed pipe is not a failure.
+            let _ = std::io::stdout().write_all(said.as_bytes());
             code
         }
         Err(e) => {

@@ -113,9 +113,9 @@ In a project with no `spul.toml`, it writes the file and has git ignore
 not settle, such as a variable the app cannot start without. For one app that
 runs on Node.js or is built with it, it also builds the app, opens it in a
 browser, and writes a test of something on its front page, with a `test` script
-that runs it. That needs `spul` among the package's dependencies, and is left
-out where the package has a test script or files in `e2e/` already. `--no-test`
-leaves it out too, and then nothing is built or opened.
+that runs it. It is left out where the package has a test script or
+files in `e2e/` already. `--no-test` leaves it out too, and then nothing is
+built or opened.
 
 A `spul.toml` that is there is yours: `spul init` prints what it would add, and
 `spul init --config` adds it at the end. An app that the file names already is

@@ -76,6 +76,8 @@ struct Service {
     env: Vec<(&'static str, &'static str)>,
     workers: Vec<Vec<String>>,
     database: Option<Database>,
+    /// The path its pages are under, when that is not `/`.
+    base: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -306,7 +308,8 @@ impl App {
         };
         let base = match &self.runs {
             Runs::Files(files) => files.base.as_deref().unwrap_or("/"),
-            _ => "/",
+            Runs::Service(service) => service.base.as_deref().unwrap_or("/"),
+            Runs::Unknown(_) => "/",
         };
         let address = format!("http://{host}{base}");
         out.push_str(&format!(
@@ -797,9 +800,6 @@ fn next(project: &Project, package: &Package, notes: &mut Vec<String>) -> Option
             None => Runs::Unknown(OUTSIDE),
         });
     }
-    if let Some(base) = base {
-        notes.push(format!("Its pages are under {base}."));
-    }
     let own = package.json["scripts"]["start"].as_str();
     let start = if let Some(own) = package.node(&["start:prod", "start"]) {
         own
@@ -825,7 +825,10 @@ fn next(project: &Project, package: &Package, notes: &mut Vec<String>) -> Option
         let next = project.installed("next/dist/bin/next");
         vec!["node".into(), next, "start".into()]
     };
-    Some(node_service(project, package, start, notes))
+    Some(match node_service(project, package, start, notes) {
+        Runs::Service(service) => Runs::Service(Service { base, ..service }),
+        runs => runs,
+    })
 }
 
 fn nuxt(project: &Project, package: &Package, notes: &mut Vec<String>) -> Option<Runs> {
@@ -994,6 +997,7 @@ fn node_service(
             .into_iter()
             .collect(),
         database,
+        base: None,
     })
 }
 
@@ -1130,7 +1134,7 @@ fn angular(project: &Project) -> Vec<App> {
 
 /// `text` without its comments that have lines of their own, and those
 /// between `/*` and `*/` that start one.
-fn uncommented(text: &str, mark: &str) -> String {
+pub fn uncommented(text: &str, mark: &str) -> String {
     let mut inside = false;
     let lines = text.lines().filter(|line| {
         let line = line.trim();

@@ -14,7 +14,10 @@ use clap::ValueEnum;
 use spul_protocol::skills::BLOCK_MARKERS;
 use spul_skills::{is_ours, Library, MARK};
 
-use crate::{first_test::FirstTest, frameworks, BAD_REQUEST, FAIL, TOOL_ERROR};
+use crate::{
+    first_test::{FirstTest, No},
+    frameworks, BAD_REQUEST, FAIL, TOOL_ERROR,
+};
 
 /// Whose files `spul init` writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -272,6 +275,35 @@ impl Plan {
             ));
             return Ok(said);
         }
+        // Once the file is there, no later run writes a test.
+        let first = match new_here && test {
+            true => self.first_test(root, &opens)?,
+            false => None,
+        };
+        match first {
+            Some(Err(No::Package(install))) if !write => {
+                said.push_str(&format!(
+                    "wrote no {PATH} yet, as a test for this app needs a package it does not \
+                     have:\n  {install}\nThen run spul init again. To set up without a test, run \
+                     it with --no-test\n"
+                ));
+                return Ok(said);
+            }
+            Some(Err(No::Package(install))) => {
+                said.push_str(&format!("wrote no first test: it needs {install}\n"));
+            }
+            Some(Err(No::Other(why))) => {
+                said.push_str(&format!("wrote no first test: {why}\n"));
+            }
+            Some(Ok((at, manifest, first)))
+                if self.place(root, &at).is_some() && self.place(root, &first.path).is_some() =>
+            {
+                self.changes.push((at, Change::Update(manifest.into())));
+                self.first = Some(first);
+            }
+            // A place it may not write to is an error by now.
+            Some(Ok(_)) | None => {}
+        }
         let eol = if old_text.contains("\r\n") {
             "\r\n"
         } else {
@@ -300,9 +332,6 @@ impl Plan {
             self.changes.push((PATH.into(), change));
             if new_here {
                 self.ignore(root)?;
-            }
-            if new_here && test {
-                said.push_str(&self.first_test(root, &opens)?);
             }
         }
         Ok(said)
@@ -346,34 +375,31 @@ impl Plan {
         Ok(())
     }
 
-    /// Plans a test for one app of `opens`, each with the address a test
-    /// opens it at, and the script that runs it. Gives what to say when none
-    /// is to be written.
+    /// A test for one app of `opens`, each with the address a test opens it
+    /// at: the path of its `package.json`, what that is to hold, and the
+    /// test. Or why there is none, and nothing where no app is one for it.
+    #[allow(clippy::type_complexity)]
     fn first_test(
-        &mut self,
+        &self,
         root: &Path,
         opens: &[(&frameworks::App, String)],
-    ) -> Result<String, (String, io::Error)> {
-        let on_node = || opens.iter().filter(|(app, _)| app.on_node());
-        let paged = on_node().find(|(app, _)| !app.may_have_no_page());
-        let Some((app, url)) = paged.or_else(|| on_node().next()) else {
-            return Ok(String::new());
-        };
-        let at = match app.dir.as_str() {
-            "" => "package.json".to_string(),
-            dir => format!("{dir}/package.json"),
-        };
-        let manifest = contents(&root.join(&at)).map_err(|e| (at.clone(), e))?;
-        let manifest = String::from_utf8(manifest.unwrap_or_default()).unwrap_or_default();
-        let (first, manifest) = match FirstTest::plan(root, &app.dir, url, &manifest) {
-            Ok(planned) => planned,
-            Err(why) => return Ok(format!("wrote no first test: {why}\n")),
-        };
-        if self.place(root, &at).is_some() && self.place(root, &first.path).is_some() {
-            self.changes.push((at, Change::Update(manifest.into())));
-            self.first = Some(first);
+    ) -> Result<Option<Result<(String, String, FirstTest), No>>, (String, io::Error)> {
+        let mut apps: Vec<_> = opens.iter().filter(|(app, _)| app.on_node()).collect();
+        apps.sort_by_key(|(app, _)| app.may_have_no_page());
+        let mut refused = None;
+        for (app, url) in apps {
+            let at = match app.dir.as_str() {
+                "" => "package.json".to_string(),
+                dir => format!("{dir}/package.json"),
+            };
+            let manifest = contents(&root.join(&at)).map_err(|e| (at.clone(), e))?;
+            let manifest = String::from_utf8(manifest.unwrap_or_default()).unwrap_or_default();
+            match FirstTest::plan(root, &app.dir, url, &manifest) {
+                Ok((first, manifest)) => return Ok(Some(Ok((at, manifest, first)))),
+                Err(why) => refused = refused.or(Some(Err(why))),
+            }
         }
-        Ok(String::new())
+        Ok(refused)
     }
 
     /// The skills in `dir`, and those Spul no longer ships.
