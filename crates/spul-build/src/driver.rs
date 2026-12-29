@@ -460,11 +460,12 @@ impl Driver {
             for (adapter, nodes, found) in ran {
                 let mut found = found.into_iter();
                 for (slot, node) in nodes {
-                    let (found, took) = found.next().unwrap_or_else(|| {
+                    let (mut found, took) = found.next().unwrap_or_else(|| {
                         let why = format!("{} gave no result for {}", adapter.name(), node.id);
                         (Err(ToolError::Internal(why)), None)
                     });
-                    if let Ok(found) = &found {
+                    if let Ok(found) = &mut found {
+                        found.iter_mut().for_each(take_code);
                         if let Some(i) = found.iter().find(|i| i.outcome == ItemOutcome::Fail) {
                             failed.insert(node.id.clone(), i.name.clone());
                         }
@@ -1074,7 +1075,34 @@ fn tool_error(name: &str, e: &ToolError) -> RunItem {
         name: name.to_string(),
         outcome: ItemOutcome::ToolError,
         reason: Some(e.to_string()),
-        error_code: None,
+        error_code: e.code().map(|c| c.to_string()),
+    }
+}
+
+/// Moves the code that a test's message starts with, as in
+/// `error[no-browser]: ...`, to the item's `error_code`. A client can report
+/// it only in its test runner's words, which may put the kind of the error
+/// before it, as in `SpulError: `.
+fn take_code(item: &mut RunItem) {
+    if item.outcome == ItemOutcome::Pass || item.error_code.is_some() {
+        return;
+    }
+    let Some(reason) = &item.reason else { return };
+    let Some((before, rest)) = reason.split_once("error[") else {
+        return;
+    };
+    let Some((code, message)) = rest.split_once("]: ") else {
+        return;
+    };
+    let labels = before.is_empty() || before.ends_with(": ");
+    let one_word = |label: &str| !label.contains(char::is_whitespace);
+    let is_code = !code.is_empty()
+        && code
+            .split('-')
+            .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()));
+    if labels && before.trim_end().split(": ").all(one_word) && is_code {
+        item.error_code = Some(code.to_string());
+        item.reason = Some(format!("{before}{message}"));
     }
 }
 
@@ -1626,6 +1654,55 @@ mod tests {
         repo.fake.calls();
         d.test(&affected()).unwrap();
         assert!(repo.fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_code_at_the_start_of_a_message_becomes_the_items() {
+        let taken = |outcome, reason: &str| {
+            let mut item = RunItem {
+                name: "a".into(),
+                outcome,
+                reason: Some(reason.into()),
+                error_code: None,
+            };
+            take_code(&mut item);
+            (item.error_code, item.reason.unwrap())
+        };
+        let coded = |code: &str, reason: &str| (Some(code.to_string()), reason.to_string());
+        let plain = |reason: &str| (None, reason.to_string());
+        use ItemOutcome::{Fail, Pass, Skipped};
+        assert_eq!(
+            taken(Fail, "error[element-not-found]: nothing matches"),
+            coded("element-not-found", "nothing matches")
+        );
+        assert_eq!(
+            taken(Skipped, "tool_error: error[no-browser]: none here"),
+            coded("no-browser", "tool_error: none here")
+        );
+        assert_eq!(
+            taken(Fail, "SpulError: error[from-a-newer-spul]: what"),
+            coded("from-a-newer-spul", "SpulError: what")
+        );
+        for other in [
+            // The compiler's, and a message that only quotes one of Spul's.
+            "error[E0382]: use of moved value",
+            "expected no error, got error[no-daemon]: cannot reach it",
+            "said: got error[no-daemon]: cannot reach it",
+            "error[]: empty",
+        ] {
+            assert_eq!(taken(Fail, other), plain(other));
+        }
+        let passed = "error[no-daemon]: was expected";
+        assert_eq!(taken(Pass, passed), plain(passed));
+    }
+
+    #[test]
+    fn a_tests_code_is_on_its_item_in_the_run() {
+        let mut repo = Repo::new();
+        repo.fake.todo = Some("tool_error: error[no-browser]: none here");
+        let r = repo.driver().test(&affected()).unwrap();
+        let second = r.items.iter().find(|i| i.name.ends_with("::two")).unwrap();
+        assert_eq!(second.error_code.as_deref(), Some("no-browser"));
     }
 
     #[test]
