@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { guideSlugs, isGuide, linkFrom, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
+import { fileOf, guideSlugs, isGuide, linkFrom, menu, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
 import { BRANCH, REPOSITORY, ROOT } from "../src/lib/repository.ts";
 
 const adopting = join(ROOT, "docs", "adopting.md");
@@ -22,6 +22,8 @@ test("a guide says what it is about in its first sentence", () => {
 test("a link to another guide leads to its page", () => {
   assert.equal(linkFrom(adopting, "frameworks.md"), "/docs/frameworks/");
   assert.equal(linkFrom(adopting, "../docs/frameworks.md#on-windows"), "/docs/frameworks/#on-windows");
+  assert.equal(linkFrom(adopting, "frameworks/next.md"), "/docs/frameworks/next/");
+  assert.equal(linkFrom(join(ROOT, "docs", "frameworks", "next.md"), "../frameworks.md"), "/docs/frameworks/");
 });
 
 test("a link to any other file leads to the repository", () => {
@@ -55,8 +57,17 @@ test("a guide's page has its title once, and its links lead somewhere", () => {
   assert.equal(link.url, "/docs/frameworks/");
 });
 
-test("the guides are the files in docs/", () => {
+test("the guides are the files in docs/ and its directories", () => {
   assert.ok(guideSlugs().includes("docs/adopting"));
+  assert.ok(guideSlugs().includes("docs/frameworks/next"));
+  for (const slug of guideSlugs()) assert.ok(isGuide(fileOf(slug)), slug);
   assert.ok(isGuide(adopting));
   assert.ok(!isGuide(join(ROOT, "README.md")));
+});
+
+test("the menu has each guide once, and the frameworks in a part of their own", () => {
+  const parts = new Map(menu().map(({ label, items }) => [label, items.map(({ slug }) => slug)]));
+  assert.deepEqual([...parts.values()].flat().sort(), guideSlugs().sort());
+  assert.ok(parts.get("Guides")!.includes("docs/limits"));
+  assert.ok(parts.get("Frameworks")!.includes("docs/frameworks/next"));
 });

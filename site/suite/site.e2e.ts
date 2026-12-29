@@ -14,6 +14,15 @@ test("the home page leads to the guides, and a guide leads home", async (session
   await expect(app.heading("When a test fails, see the first thing that changed")).toBeVisible();
 });
 
+test("the list of frameworks leads to the guide of each", async (session) => {
+  const { app } = session;
+  await open(session, "/docs/frameworks/");
+  await app.region("Supported frameworks").link("Rails").tap();
+  await expect(app.heading("Rails")).toBeVisible();
+  await app.navigation("Main").link("Django").tap();
+  await expect(app.heading("Django")).toBeVisible();
+});
+
 test("on a phone the guides are behind a menu", async (session) => {
   const { app } = session;
   await open(session, "/docs/adopting/");
