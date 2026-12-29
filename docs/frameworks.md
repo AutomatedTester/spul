@@ -18,6 +18,7 @@ work, but nothing shows that it does.
 | React | 19.3 | Vite 8.4, React Router 8.5, TanStack Query 5.108 | Vitest 5.1 | each change | each change | each change | each night |
 | Vue | 3.5 | Vite 8.4, Vue Router 5.7, Pinia 4.1 | Vitest 5.1 | each change | each change | each change | each night |
 | Angular | 22.3 | Angular Material 22.3, RxJS 7.8 | Vitest 5.1 | each change | each change | each change | each night |
+| Angular | 21.2 (previous) | Angular Material 21.2, RxJS 7.8 | Vitest 4.0 | each night | not tested | not tested | not tested |
 | Rails | 8.1 | turbo-rails 2.0, Solid Queue 1.7 | Minitest 6.1 | each change | each change | each change | each night |
 | Rails | 8.0 (previous) | turbo-rails 2.0, Solid Queue 1.7 | Minitest 6.1 | each night | not tested | not tested | not tested |
 | Django | 6.1 | django-htmx 1.29, Gunicorn 27.0 | Django's own | each change | each change | each change | each night |

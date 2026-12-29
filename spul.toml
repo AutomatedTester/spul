@@ -60,6 +60,11 @@ env = [
 [build.targets."npm:@spul/shop"]
 inputs = [
   "e2e/src",
+  "examples/shop-angular/package.json",
+  "examples/shop-angular/src/app/basket/basket.ts",
+  "examples/shop-angular/src/app/basket/discount-code.ts",
+  "examples/shop-angular/src/app/checkout/checkout-page.ts",
+  "examples/shop-angular/src/app/shared/shop-titles.ts",
   "examples/shop-django/basket/models.py",
   "examples/shop-django/config/settings.py",
   "examples/shop-django/orders/tasks.py",

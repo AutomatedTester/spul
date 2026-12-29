@@ -1,0 +1,140 @@
+diff --git a/examples/shop-angular/package.json b/examples/shop-angular/package.json
+index 3cd761f..ab095a9 100644
+--- a/examples/shop-angular/package.json
++++ b/examples/shop-angular/package.json
+@@ -12,34 +12,34 @@
+   "private": true,
+   "packageManager": "npm@10.9.9",
+   "dependencies": {
+-    "@angular/cdk": "^22.3.5",
+-    "@angular/common": "^22.3.0",
+-    "@angular/compiler": "^22.3.0",
+-    "@angular/core": "^22.3.0",
+-    "@angular/forms": "^22.3.0",
+-    "@angular/material": "^22.3.5",
+-    "@angular/platform-browser": "^22.3.0",
+-    "@angular/router": "^22.3.0",
++    "@angular/cdk": "^21.2.0",
++    "@angular/common": "^21.2.0",
++    "@angular/compiler": "^21.2.0",
++    "@angular/core": "^21.2.0",
++    "@angular/forms": "^21.2.0",
++    "@angular/material": "^21.2.0",
++    "@angular/platform-browser": "^21.2.0",
++    "@angular/router": "^21.2.0",
+     "@fontsource-variable/figtree": "^5.3.1",
+     "@fontsource-variable/fraunces": "^5.3.2",
+     "rxjs": "~7.8.0",
+     "tslib": "^2.3.0"
+   },
+   "devDependencies": {
+-    "@angular/build": "^22.3.2",
+-    "@angular/cli": "^22.3.2",
+-    "@angular/compiler-cli": "^22.3.0",
++    "@angular/build": "^21.2.0",
++    "@angular/cli": "^21.2.0",
++    "@angular/compiler-cli": "^21.2.0",
+     "@eslint/js": "^10.0.1",
+     "@testing-library/angular": "^19.7.0",
+     "@testing-library/dom": "^10.4.2",
+-    "@testing-library/jest-dom": "^8.0.0",
++    "@testing-library/jest-dom": "^6.9.0",
+     "@testing-library/user-event": "^14.6.15",
+-    "angular-eslint": "22.9.0",
++    "angular-eslint": "21.4.0",
+     "eslint": "^10.17.0",
+     "jsdom": "^31.0.0",
+     "prettier": "^3.8.1",
+-    "typescript": "~6.0.2",
++    "typescript": "~5.9.2",
+     "typescript-eslint": "8.73.0",
+-    "vitest": "^5.0.0"
++    "vitest": "~4.0.8"
+   }
+ }
+diff --git a/examples/shop-angular/src/app/basket/basket.ts b/examples/shop-angular/src/app/basket/basket.ts
+index eb1ed05..07d76f3 100644
+--- a/examples/shop-angular/src/app/basket/basket.ts
++++ b/examples/shop-angular/src/app/basket/basket.ts
+@@ -1,5 +1,5 @@
+ import { HttpClient, HttpErrorResponse, httpResource } from '@angular/common/http';
+-import { computed, DOCUMENT, effect, inject, Service, signal } from '@angular/core';
++import { computed, DOCUMENT, effect, inject, Injectable, signal } from '@angular/core';
+ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+ import { filter, firstValueFrom, fromEvent, merge, Observable } from 'rxjs';
+ import { Quote } from '../shared/order-summary';
+@@ -44,7 +44,7 @@ export class BasketChanged extends Error {}
+  * This browser's basket. The API keeps what is in it. The browser keeps which
+  * cart it is, from the first thing added until it is paid for.
+  */
+-@Service()
++@Injectable({ providedIn: 'root' })
+ export class Basket {
+   private readonly http = inject(HttpClient);
+   private readonly document = inject(DOCUMENT);
+diff --git a/examples/shop-angular/src/app/basket/discount-code.ts b/examples/shop-angular/src/app/basket/discount-code.ts
+index fc19ded..511c292 100644
+--- a/examples/shop-angular/src/app/basket/discount-code.ts
++++ b/examples/shop-angular/src/app/basket/discount-code.ts
+@@ -1,5 +1,5 @@
+ import { Component, computed, inject, input, output, signal } from '@angular/core';
+-import { form, FormField, FormRoot } from '@angular/forms/signals';
++import { type FieldTree, form, FormField, FormRoot } from '@angular/forms/signals';
+ import { MatButton } from '@angular/material/button';
+ import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
+ import { MatInput } from '@angular/material/input';
+@@ -107,7 +107,7 @@ export class DiscountCode {
+         // Not a rule of the field: an empty box is only a mistake once Apply is pressed.
+         if (!code) {
+           const message = 'Enter a discount code.';
+-          return { kind: 'missing', message, fieldTree: discount.code };
++          return { kind: 'missing', message, fieldTree: discount.code as FieldTree<unknown> };
+         }
+         try {
+           await this.basket.applyCode(code);
+@@ -118,7 +118,7 @@ export class DiscountCode {
+           const refusal = refusalOf(error, 'unknown_code', 'code_needs_more', 'bad_code');
+           if (refusal) {
+             const message = whyRefused(refusal, code);
+-            return { kind: 'refused', message, fieldTree: discount.code };
++            return { kind: 'refused', message, fieldTree: discount.code as FieldTree<unknown> };
+           }
+           this.failed.set(true);
+           return undefined;
+diff --git a/examples/shop-angular/src/app/checkout/checkout-page.ts b/examples/shop-angular/src/app/checkout/checkout-page.ts
+index 949cba0..b7640f8 100644
+--- a/examples/shop-angular/src/app/checkout/checkout-page.ts
++++ b/examples/shop-angular/src/app/checkout/checkout-page.ts
+@@ -1,6 +1,6 @@
+ import { httpResource } from '@angular/common/http';
+ import { Component, DestroyRef, inject, signal, viewChildren } from '@angular/core';
+-import { apply, form, FormField, FormRoot, required } from '@angular/forms/signals';
++import { apply, type FieldTree, form, FormField, FormRoot, required } from '@angular/forms/signals';
+ import { MatButton } from '@angular/material/button';
+ import { MatCard, MatCardContent } from '@angular/material/card';
+ import { MatError, MatFormField, MatLabel } from '@angular/material/form-field';
+@@ -108,7 +108,7 @@ export class CheckoutPage {
+               return wrong.map((field) => ({
+                 kind: 'refused',
+                 message: problemWith(field, delivery[field]) ?? BAD_POSTCODE,
+-                fieldTree: checkout.delivery[field],
++                fieldTree: checkout.delivery[field] as FieldTree<unknown>,
+               }));
+             }
+             const expired = refusalOf(error, 'card_expired')?.card;
+diff --git a/examples/shop-angular/src/app/shared/shop-titles.ts b/examples/shop-angular/src/app/shared/shop-titles.ts
+index d4e46bc..dcf808a 100644
+--- a/examples/shop-angular/src/app/shared/shop-titles.ts
++++ b/examples/shop-angular/src/app/shared/shop-titles.ts
+@@ -1,9 +1,9 @@
+-import { inject, Service } from '@angular/core';
++import { inject, Injectable } from '@angular/core';
+ import { Title } from '@angular/platform-browser';
+ import { RouterStateSnapshot, TitleStrategy } from '@angular/router';
+ 
+ /** Each page's title, with the shop's name after it. */
+-@Service()
++@Injectable({ providedIn: 'root' })
+ export class ShopTitles extends TitleStrategy {
+   private readonly title = inject(Title);
+ 
