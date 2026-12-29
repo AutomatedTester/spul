@@ -1452,6 +1452,18 @@ async fn a_bullmq_job_is_recorded_queued_first_when_its_worker_is_quicker() {
     let before = jobs()[&job].len();
     api.post("/failures/retry/slow", failed).await;
     assert_eq!(jobs()[&job][before..], ["queued", "started", "failed"]);
+    // One that has an id of the shop's own, and ran before.
+    for times in 1..=2 {
+        api.post("/payments/slow", json!({"order": 1})).await;
+        assert_eq!(jobs()["mail payment-1"], done.repeat(times));
+    }
+    // One for later, that is wanted now.
+    let later = json!({"email": "ada@example.com", "hours": 1});
+    let later = api.post("/reminders", later).await;
+    api.post("/reminders/now/slow", later).await;
+    let steps = &jobs()["mail reminder-ada@example.com"];
+    assert_eq!(steps[..2], ["queued", "cancelled"]);
+    assert_eq!(steps[2..], done);
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 

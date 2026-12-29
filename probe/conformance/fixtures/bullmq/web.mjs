@@ -48,6 +48,10 @@ const routes = {
     id(await mail.add("reminder", { email }, { jobId: `reminder-${email}`, delay: hours * 3_600_000 })),
   "POST /reminders/move": async ({ job, hours }) => (await mail.getJob(job)).changeDelay(hours * 3_600_000),
   "POST /reminders/now": async ({ job }) => (await mail.getJob(job)).promote(),
+  "POST /reminders/now/slow": async ({ job }) => {
+    const reminder = await mail.getJob(job);
+    await slowly(() => reminder.promote());
+  },
   "POST /reminders/cancel": async ({ job }) => mail.remove(job),
   "POST /drain": async () => mail.drain(true),
   // The latest price wins.
@@ -104,6 +108,8 @@ const routes = {
   },
   // The payment provider can tell the shop of a payment more than once.
   "POST /payments": async ({ order }) => id(await mail.add("receipt", { email: "ada@example.com" }, { jobId: `payment-${order}`, removeOnComplete: true })),
+  "POST /payments/slow": async ({ order }) =>
+    id(await slowly(() => mail.add("receipt", { email: "ada@example.com" }, { jobId: `payment-${order}`, removeOnComplete: true }))),
   "POST /gifts/daily": async () => id(await orders.upsertJobScheduler("gift", { every: 86_400_000 }, { name: "gift" })),
   "POST /gifts": async () => id(await orders.add("gift", {})),
   "POST /films": async () => id(await films.add("film", {})),

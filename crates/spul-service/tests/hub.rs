@@ -986,6 +986,34 @@ async fn a_process_that_never_ends_queuing_holds_up_one_start_and_not_the_next()
 }
 
 #[tokio::test]
+async fn a_job_for_later_that_is_queued_for_now_waits_to_be_recorded_so() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut worker, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    send(&mut worker, job_work(&[], true)).await;
+    let mut later = job_step("cart", "queued", "1");
+    later["body"]["due_ms"] = json!(4_000_000_000_000_f64);
+    send(&mut web, later).await;
+    send(&mut web, job_work(&["1"], true)).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut worker, job_step("cart", "started", "1")).await;
+    send(&mut worker, job_step("cart", "finished", "1")).await;
+    send(&mut worker, job_work(&[], true)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    send(&mut web, job_step("cart", "cancelled", "1")).await;
+    send(&mut web, job_step("cart", "queued", "1")).await;
+    let mut phases = Vec::new();
+    while phases.len() < 4 {
+        if let HubEvent::Record { body, .. } = events.recv().await.unwrap() {
+            phases.push(serde_json::to_value(body).unwrap()["phase"].clone());
+        }
+    }
+    assert_eq!(phases, ["cancelled", "queued", "started", "finished"]);
+    jobs(&hub, &mut events, &mut [&mut web, &mut worker]).await;
+    assert!(hub.idle("s1"));
+}
+
+#[tokio::test]
 async fn jobs_that_fall_due_together_start_without_waiting_to_be_queued() {
     let (hub, mut events, url) = hub().await;
     let (mut web, _) = connect(&url, &hub, "cart", 1).await;
