@@ -9,6 +9,8 @@
 name: Packages
 
 on:
+  push:
+    branches: ["claude/project-thread-6ery7s-try"]
   schedule:
     - cron: "23 3 * * *" # nightly, 03:23 UTC
   workflow_dispatch:
