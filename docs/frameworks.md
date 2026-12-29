@@ -6,6 +6,19 @@ suite runs unchanged on all of them ([examples/shop](../examples/shop/README.md)
 Frameworks for servers have a small API instead, which takes a shop's returns,
 and a suite of its own ([samples](../probe/conformance/samples/README.md)).
 
+A guide for each says what Spul finds in such a project, what you add, and what
+Spul follows in it:
+
+- Web frameworks: [Next.js](frameworks/next.md), [Nuxt](frameworks/nuxt.md),
+  [React](frameworks/react.md), [Vue](frameworks/vue.md),
+  [Angular](frameworks/angular.md), [Rails](frameworks/rails.md),
+  [Django](frameworks/django.md) and [FastAPI](frameworks/fastapi.md).
+- Frameworks for servers: [Express](frameworks/express.md),
+  [NestJS](frameworks/nestjs.md) and [Flask](frameworks/flask.md).
+
+**Mobile is not available yet.** Spul tests apps in a browser and the services
+behind them. It does not test apps for iOS or Android.
+
 The tables are what CI tested, where and how often: on "each change" to Spul, or
 "each night". A framework or a version that is not here may well work, but
 nothing shows that it does.
