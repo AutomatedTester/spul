@@ -26,6 +26,13 @@ test("a link to another guide leads to its page", () => {
   assert.equal(linkFrom(join(ROOT, "docs", "frameworks", "next.md"), "../frameworks.md"), "/docs/frameworks/");
 });
 
+test("a link to an error's page, or to the list of them, leads to it on the site", () => {
+  assert.equal(linkFrom(adopting, "errors/no-browser.md#fix"), "/errors/no-browser/#fix");
+  assert.equal(linkFrom(join(ROOT, "docs", "errors", "no-browser.md"), "no-daemon.md"), "/errors/no-daemon/");
+  assert.equal(linkFrom(adopting, "errors/README.md"), "/errors/");
+  assert.equal(linkFrom(adopting, "errors/"), "/errors/");
+});
+
 test("a link to any other file leads to the repository", () => {
   assert.equal(linkFrom(adopting, "../CONTRIBUTING.md#test-first"), `${REPOSITORY}/blob/${BRANCH}/CONTRIBUTING.md#test-first`);
   assert.equal(linkFrom(adopting, "../examples/shop/"), `${REPOSITORY}/tree/${BRANCH}/examples/shop`);
@@ -60,14 +67,20 @@ test("a guide's page has its title once, and its links lead somewhere", () => {
 test("the guides are the files in docs/ and its directories", () => {
   assert.ok(guideSlugs().includes("docs/adopting"));
   assert.ok(guideSlugs().includes("docs/frameworks/next"));
+  assert.ok(guideSlugs().includes("errors/no-browser"));
+  assert.ok(!guideSlugs().some((slug) => slug.includes("README")));
   for (const slug of guideSlugs()) assert.ok(isGuide(fileOf(slug)), slug);
   assert.ok(isGuide(adopting));
   assert.ok(!isGuide(join(ROOT, "README.md")));
 });
 
-test("the menu has each guide once, and the frameworks in a part of their own", () => {
-  const parts = new Map(menu().map(({ label, items }) => [label, items.map(({ slug }) => slug)]));
-  assert.deepEqual([...parts.values()].flat().sort(), guideSlugs().sort());
-  assert.ok(parts.get("Guides")!.includes("docs/limits"));
-  assert.ok(parts.get("Frameworks")!.includes("docs/frameworks/next"));
+test("the menu has each guide once, by kind, and the errors by their codes", () => {
+  const parts = new Map(menu().map(({ label, items }) => [label, items]));
+  const slugs = (label: string) => parts.get(label)!.flatMap((item) => ("slug" in item ? [item.slug] : []));
+  assert.deepEqual([...parts.keys()].flatMap(slugs).sort(), guideSlugs());
+  assert.ok(slugs("Guides").includes("docs/limits"));
+  assert.ok(slugs("Frameworks").includes("docs/frameworks/next"));
+  const [all, ...codes] = parts.get("Error codes")!;
+  assert.deepEqual(all, { label: "All codes", link: "/errors/" });
+  assert.ok(codes.some((item) => item.label === "no-browser" && "slug" in item && item.slug === "errors/no-browser"));
 });

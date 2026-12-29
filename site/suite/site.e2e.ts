@@ -23,6 +23,16 @@ test("the list of frameworks leads to the guide of each", async (session) => {
   await expect(app.heading("Django")).toBeVisible();
 });
 
+test("the list of error codes leads to what to do about one", async (session) => {
+  const { app } = session;
+  await open(session, "/errors/");
+  await app.region("Error codes").link("no-browser").tap();
+  await expect(app.heading("no-browser: Spul has no browser to run in")).toBeVisible();
+  await expect(app.heading("Fix")).toBeVisible();
+  await app.navigation("Main").link("no-daemon").tap();
+  await expect(app.heading("no-daemon: nothing answers at the daemon's address")).toBeVisible();
+});
+
 test("on a phone the guides are behind a menu", async (session) => {
   const { app } = session;
   await open(session, "/docs/adopting/");
