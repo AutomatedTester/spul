@@ -1503,6 +1503,8 @@ fn run_result(run: String, items: Vec<RunItem>) -> RunResult {
         items,
         bytes: None,
         handles: None,
+        error_code: None,
+        reason: None,
     }
 }
 
