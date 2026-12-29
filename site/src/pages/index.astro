@@ -1,0 +1,95 @@
+---
+import "@fontsource-variable/schibsted-grotesk";
+import "@fontsource/spline-sans-mono";
+import "../styles/home.css";
+import mark from "../assets/mark.svg";
+import Films from "../components/Films.astro";
+import * as home from "../lib/home.ts";
+import { REPOSITORY } from "../lib/repository.ts";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>{`Spul: ${home.TITLE.charAt(0).toLowerCase()}${home.TITLE.slice(1)}`}</title>
+    <meta name="description" content={home.summary.says} />
+    <link rel="canonical" href={Astro.site} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script is:inline>
+      // Light or dark as it was chosen in the guides, or else as the system is.
+      try {
+        const chosen = localStorage.getItem("starlight-theme");
+        if (chosen === "light" || chosen === "dark") document.documentElement.dataset.theme = chosen;
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div class="top">
+      <header class="bar">
+        <a class="name" href="/"><img src={mark.src} width="36" height="36" alt="" />spul</a>
+        <nav aria-label="Main">
+          <a href="/docs/adopting/">Guides</a>
+          <a href={REPOSITORY}>GitHub</a>
+        </nav>
+      </header>
+      <main>
+        <div class="opening">
+          <h1>{home.headline.says}</h1>
+          <div>
+            <p>{home.summary.says}</p>
+            <p class="showing">{home.showing.says}</p>
+          </div>
+        </div>
+        <Films
+          class="wide"
+          label={home.PICTURE}
+          viewBox="-22 -30 1280 500"
+          failed="M90 190 C80 350 170 412 300 402 S540 350 690 386 C800 412 830 446 930 440 S1140 392 1300 428"
+          passed="M100 170 C100 310 180 356 300 346 S540 294 690 330 C820 360 900 270 1020 236 S1200 232 1300 200"
+          thick={1}
+          reel={{ x: 214, y: 178, r: 172 }}
+        />
+        <Films
+          class="narrow"
+          label={home.PICTURE}
+          viewBox="-10 -12 390 362"
+          failed="M40 130 C36 246 80 276 130 270 S196 258 236 280 S330 322 400 300"
+          passed="M44 120 C44 214 84 241 130 235 S200 222 246 240 S330 196 400 182"
+          thick={0.62}
+          reel={{ x: 112, y: 116, r: 102 }}
+        />
+        <div class="story">
+          <p>{home.caption.says}</p>
+          <ol>
+            {
+              home.steps.map(({ who, says, differs }) => (
+                <li>
+                  <span>{who}</span>
+                  <strong>{says}</strong>
+                  {differs === undefined ? <span class="same">Same in both runs</span> : <span class="differs">{differs}</span>}
+                </li>
+              ))
+            }
+          </ol>
+        </div>
+        <div class="start">
+          <section>
+            <h2>{home.install.says}</h2>
+            <pre>{home.install.commands.join("\n")}</pre>
+            <p>{home.frameworks.says} <a href="/docs/frameworks/">See each version</a></p>
+          </section>
+          <section>
+            <h2>{home.errors.says}</h2>
+            <pre class="output">{home.errors.output}</pre>
+          </section>
+        </div>
+      </main>
+    </div>
+    <footer>
+      <span>{home.license.says}</span>
+      <a href={REPOSITORY}>Its source is on GitHub</a>
+    </footer>
+  </body>
+</html>
