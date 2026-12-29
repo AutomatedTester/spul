@@ -15,7 +15,7 @@ fun client(): OkHttpClient = OkHttpClient.Builder().dispatcher(Dispatcher(AtOnce
 /** There is no screen here. */
 fun picture(@Suppress("UNUSED_PARAMETER") name: String) {}
 
-private class AtOnce : AbstractExecutorService() {
+open class AtOnce : AbstractExecutorService() {
     override fun execute(work: Runnable) = work.run()
     override fun shutdown() {}
     override fun shutdownNow(): List<Runnable> = emptyList()

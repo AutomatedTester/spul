@@ -2,7 +2,9 @@
 
 The checkout's web client (`../web`) again, as a native app: the same words,
 the same requests to the cart service, and an element of the same role and
-name for each thing a test asks for. The checkout itself is in Jetpack
+name for each thing a test asks for. It has two buttons that the web client
+does not: "View receipt", which asks the shop for the order, and "Try again"
+when the checkout could not start. The checkout itself is in Jetpack
 Compose. The screen that confirms an order is made of Views
 (`res/layout/order.xml`), and its receipt is a web page in a `WebView`
 (`assets/receipt.html`), which asks the shop for the order itself.
@@ -20,7 +22,9 @@ It needs a JDK 17 or later, and the Android SDK with platform 36, at
 ```
 
 The app talks to `http://10.0.2.2:4001`, which in an emulator is port 4001 of
-the machine that runs it.
+the machine that runs it. Start the cart service there with `PORT=4001`, as
+[../README.md](../README.md) says. Only a debug build may talk to a shop
+without a certificate.
 
 ## The tests
 

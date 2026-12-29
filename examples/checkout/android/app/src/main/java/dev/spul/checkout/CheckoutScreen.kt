@@ -3,7 +3,9 @@ package dev.spul.checkout
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -48,7 +50,7 @@ fun CheckoutScreen(model: CheckoutModel) {
     val state = model.state
     Scaffold { edges ->
         Column(
-            Modifier.padding(edges).verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.padding(edges).consumeWindowInsets(edges).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Heading("Checkout", MaterialTheme.typography.headlineMedium)
@@ -65,6 +67,7 @@ fun CheckoutScreen(model: CheckoutModel) {
                     Payment(cart, state.cards, state.card, model::choose, model::pay)
                 }
                 state.problem == null -> Text("Loading…")
+                else -> OutlinedButton(model::start) { Text("Try again") }
             }
         }
     }
@@ -146,13 +149,17 @@ private fun Code(cart: Cart, apply: (String) -> Unit, remove: () -> Unit) = Sect
         label = { Text("Discount code") },
         singleLine = true,
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions { apply(code) },
+        keyboardActions = KeyboardActions {
+            defaultKeyboardAction(ImeAction.Done) // hides the keyboard
+            apply(code)
+        },
     )
     OutlinedButton({ apply(code) }) { Text("Apply code") }
 }
 
 @Composable
 private fun Payment(cart: Cart, cards: List<Card>, chosen: Long?, choose: (Card) -> Unit, pay: () -> Unit) = Section("Payment") {
+    Text("Pay with", style = MaterialTheme.typography.labelLarge)
     Column(Modifier.selectableGroup().semantics { contentDescription = "Pay with" }) {
         for (card in cards) {
             Row(

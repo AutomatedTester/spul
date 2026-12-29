@@ -26,20 +26,29 @@ data class Checkout(
     val order: Order? = null,
 )
 
-/** What the checkout shows, and what each button does. */
+/**
+ * What the checkout shows, and what each button does. Answers can come in any
+ * order, so each changes the state as it is by then: `state` is only read once
+ * the answer is there.
+ */
 class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : ViewModel() {
     var state by mutableStateOf(Checkout())
         private set
 
     init {
+        start()
+    }
+
+    fun start() {
         viewModelScope.launch {
-            trying("The checkout could not start") {
+            trying(::unableToStart) {
                 val (products, cards) = coroutineScope {
                     val products = async { shop.products() }
                     val cards = async { shop.cards() }
                     products.await() to cards.await()
                 }
-                state = state.copy(products = products, cards = cards, cart = savedCart() ?: newCart())
+                val cart = savedCart() ?: newCart()
+                state = state.copy(products = products, cards = cards, cart = cart, problem = null)
             }
         }
     }
@@ -69,7 +78,10 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
 
     fun startOver() {
         viewModelScope.launch {
-            trying { state = state.copy(cart = newCart(), order = null, card = null, problem = null) }
+            trying {
+                val cart = newCart()
+                state = state.copy(cart = cart, order = null, card = null, problem = null)
+            }
         }
     }
 
@@ -80,7 +92,12 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
 
     private fun change(run: suspend (Cart) -> Cart) {
         val cart = state.cart ?: return
-        viewModelScope.launch { trying { state = state.copy(cart = run(cart), problem = null) } }
+        viewModelScope.launch {
+            trying {
+                val changed = run(cart)
+                state = state.copy(cart = changed, problem = null)
+            }
+        }
     }
 
     private suspend fun savedCart(): Cart? {
@@ -94,20 +111,30 @@ class CheckoutModel(val shop: Shop, private val saved: SharedPreferences) : View
 
     private suspend fun newCart(): Cart = shop.newCart().also { saved.edit { putLong(CART, it.id) } }
 
-    /** Shows why a request failed. A cart paid for elsewhere is replaced with a new one. */
-    private suspend fun trying(what: String = "The checkout could not reach the shop", run: suspend () -> Unit) {
+    /** Shows why a request failed, in the words of `explain`. A cart paid for elsewhere is replaced with a new one. */
+    private suspend fun trying(explain: (Exception) -> String = ::unableToAsk, run: suspend () -> Unit) {
         val problem = try {
             return run()
         } catch (e: Refused) {
-            if (e.error == "cart_closed") return trying(what) { state = state.copy(cart = newCart(), card = null, problem = e.message) }
-            e.message
+            if (e.error == "cart_closed") {
+                return trying(explain) {
+                    val cart = newCart()
+                    state = state.copy(cart = cart, card = null, problem = explain(e))
+                }
+            }
+            explain(e)
         } catch (e: IOException) {
-            "$what: ${e.message}"
+            explain(e)
         } catch (e: JSONException) {
-            "$what: ${e.message}"
+            explain(e)
         }
         state = state.copy(problem = problem)
     }
+
+    private fun unableToAsk(e: Exception): String =
+        if (e is Refused) e.message!! else "The checkout could not reach the shop: ${e.message}"
+
+    private fun unableToStart(e: Exception): String = "The checkout could not start: ${if (e is Refused) e.error else e.message}"
 
     companion object {
         private const val CART = "cart"
