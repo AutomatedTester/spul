@@ -1214,6 +1214,20 @@ mod tests {
     }
 
     #[test]
+    fn quotation_marks_in_names_and_reasons_are_read_as_written() {
+        let t = workspace();
+        write(
+            t.path(),
+            "packages/a/test/a.test.mjs",
+            "import { test } from 'node:test';\n\
+             test('says \"hi\" & <b>', () => { throw new Error('no \"Pay\" & <b>'); });\n",
+        );
+        let items = Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
+        assert_eq!(items[0].name, "@x/a::says \"hi\" & <b>");
+        assert_eq!(items[0].reason.as_deref(), Some("no \"Pay\" & <b>"));
+    }
+
+    #[test]
     fn a_hook_that_fails_a_test_is_named_with_its_own_reason() {
         let t = workspace();
         write(
