@@ -23,7 +23,8 @@ npm test           # reads dist, so build first
 
 A statement on the home page names a file in this repository and words in it. A
 test fails when they are gone, so change both together. A statement that is not
-true yet says what it `awaits`, and has to be settled before the site goes live.
+true yet says what it `awaits`, and `npm run ready` fails until none does: run it
+before the site goes live.
 
 A guide is read on GitHub too, so write it as plain Markdown: a `# ` heading
 first, a first sentence that says what it is about, and links to files by

@@ -37,9 +37,13 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
-# The website makes a page of each guide in docs/.
+# The website makes a page of each guide in docs/. The rest is what shows that
+# its home page is true (site/src/lib/home.ts), and where its tests look for it.
 [build.targets."npm:spul-site"]
-inputs = ["docs"]
+inputs = [
+  "docs", "examples/checkout/suite", "examples/checkout/skills", "spec/platforms.md", "LICENSE",
+  "spul.toml", ".github/workflows/ci.yml",
+]
 
 # The checkout reference app's suite drives its web client through the
 # spul binary's daemon, in the world below, with the services answered

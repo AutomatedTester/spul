@@ -62,7 +62,7 @@ import { REPOSITORY } from "../lib/repository.ts";
         />
         <div class="story">
           <p>{home.caption.says}</p>
-          <ol>
+          <ol role="list">
             {
               home.steps.map(({ who, says, differs }) => (
                 <li>

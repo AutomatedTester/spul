@@ -20,6 +20,8 @@ export interface Statement {
 const CHECKOUT = "examples/checkout/suite/services.e2e.ts";
 const FRAMEWORKS = "docs/frameworks.md";
 
+const DIVERGENCE = "examples/checkout/skills/spul-read-divergence.skill.ts";
+
 const checkout = (...words: string[]): Evidence[] => words.map((has) => ({ file: CHECKOUT, has }));
 
 export const TITLE = "When a test fails, see the first thing that changed";
@@ -27,20 +29,26 @@ export const DESCRIPTION = "Spul builds and tests web apps and the services behi
 
 export const headline: Statement = {
   says: TITLE,
-  shownBy: checkout("a wrong total is traced to pricing and the query behind it"),
+  shownBy: [
+    { file: DIVERGENCE, has: "FROM discount_tiers .*: rows is 2, was 1" },
+    ...checkout("a wrong total is traced to pricing and the query behind it"),
+  ],
 };
 
 export const summary: Statement = {
-  says: `${DESCRIPTION} It records every run, so a failed test comes with its cause.`,
+  says: `${DESCRIPTION} It records every run, and compares one that failed with the last that passed.`,
   shownBy: [
-    { file: "README.md", has: "every run is recorded" },
-    ...checkout('assert.equal(outcome, "diverged")'),
+    { file: "docs/adopting.md", has: "A timeline of every run" },
+    { file: DIVERGENCE, has: '"Find what to compare it with": "the change was committed, and the suite passed before it"' },
   ],
 };
 
 export const showing: Statement = {
   says: "Now showing: web and services. Coming soon: mobile, still in make-up.",
-  shownBy: [{ file: FRAMEWORKS, has: "Frameworks for servers have a small API instead" }],
+  shownBy: [
+    { file: FRAMEWORKS, has: "Frameworks for servers have a small API instead" },
+    { file: "spec/platforms.md", has: "a native app's own views" },
+  ],
 };
 
 /** The picture under the headline, for whoever cannot see it. */
