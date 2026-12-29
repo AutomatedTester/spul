@@ -715,6 +715,50 @@ mod tests {
         assert!(!of("http://b.test/x.js", Some("http://c.test")));
     }
 
+    /// Whoever drives the first tab next would take what the lane's page says
+    /// of its load for the word of its own page.
+    #[tokio::test]
+    async fn the_lane_s_page_has_loaded_before_the_tab_is_anyone_else_s() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/session", listener.local_addr().unwrap());
+        let opening = tokio::spawn(async move {
+            let bidi = BidiClient::connect(&url).await.unwrap();
+            Lane::open(&bidi, "tab").await.map(drop)
+        });
+        // A Firefox that is slow to load the page it has been given.
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut client = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let text = |message: Value| Message::Text(message.to_string().into());
+        let mut navigation = Value::Null;
+        loop {
+            let asked = client.next().await.unwrap().unwrap().into_text().unwrap();
+            let asked: Value = serde_json::from_str(&asked).unwrap();
+            let reply = json!({"type": "success", "id": asked["id"], "result": {}});
+            match asked["method"].as_str().unwrap() {
+                "browsingContext.navigate" => {
+                    navigation = reply;
+                    let request = json!({"request": "1", "url": LANE_PAGE});
+                    let params = json!({"context": "tab", "request": request});
+                    let event = json!({"type": "event", "method": REQUEST, "params": params});
+                    client.send(text(event)).await.unwrap();
+                }
+                "network.provideResponse" => break,
+                _ => client.send(text(reply)).await.unwrap(),
+            }
+        }
+        tokio::time::pause();
+        tokio::time::advance(2 * LANE_CEILING).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!opening.is_finished(), "the page was still loading");
+        tokio::time::resume();
+        client.send(text(navigation)).await.unwrap();
+        opening.await.unwrap().unwrap();
+    }
+
     fn event(method: &str, params: Value) -> BidiEvent {
         BidiEvent {
             method: method.into(),
