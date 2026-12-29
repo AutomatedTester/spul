@@ -278,26 +278,6 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
     return onceSeen(manager, db, then, takeBack);
   };
 
-  /** Makes work of a job about to be sent. What it returns takes that back, if it was not. */
-  const sendingJob = (manager: Manager, queue: string, id: string): (() => void) => {
-    const steps = job(queue, id);
-    const before = steps.waits();
-    const undo = steps.queuing();
-    if (!before) return () => undo();
-    // One of that id was sent before, and only its row says whether it waits
-    // still: another process may have run it.
-    return () => {
-      const end = probe.work.add({ kind: "message", id: "a job sent again" });
-      let still = false;
-      void look(async () => {
-        still = (await byId(manager, queue, [id])).some(waiting);
-      }).finally(() => {
-        undo(still);
-        end();
-      });
-    };
-  };
-
   /** Runs something that changes jobs that wait, and reports what became of them. */
   const change = async <T>(manager: Manager, look: () => Promise<Row[]>, db: Database | undefined, run: () => T | Promise<T>) => {
     const end = probe.work.add({ kind: "message", id: "a change to pg-boss jobs" });
@@ -345,7 +325,7 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
     for (;;) {
       const id = (options.id as string | undefined) ?? probe.uuid();
       // Work from now on, so that a send nobody waits for is waited for.
-      const sending = new Map([[id, sendingJob(manager, name, id)]]);
+      const sending = new Map([[id, job(name, id).queuing()]]);
       let sent: string | null;
       try {
         sent = (await quietly(() => create(manager, { ...request, options: { ...options, id } }))) as string | null;
@@ -372,7 +352,7 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
     try {
       for (let left = jobs; ; ) {
         const named = left.map((it) => ({ ...it, id: (it.id as string | undefined) ?? probe.uuid() }));
-        for (const { id } of named) sending.set(id, sendingJob(manager, name, id));
+        for (const { id } of named) sending.set(id, job(name, id).queuing());
         const ids = (await quietly(() => insert(manager, name, named, { ...options, returnId: true }, ...rest))) as string[] | null;
         const there = new Set(ids);
         sent.push(...there);

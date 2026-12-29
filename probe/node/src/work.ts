@@ -20,18 +20,14 @@ export class Work {
   #next = 0;
   #periodic: ReadonlySet<string>;
   #changed: () => void;
-  readonly tell: () => void;
 
   /**
    * `periodic` is the service's declared periodic work (`welcome`'s
-   * `periodic` names); `changed` is told each time the items change. `tell`
-   * sends them as they are now, and not only as they are once this turn of
-   * the event loop is over.
+   * `periodic` names); `changed` is told each time the items change.
    */
-  constructor(periodic: ReadonlySet<string>, changed: () => void, tell: () => void = () => {}) {
+  constructor(periodic: ReadonlySet<string>, changed: () => void) {
     this.#periodic = periodic;
     this.#changed = changed;
-    this.tell = tell;
   }
 
   /** Adds an item; the function it returns ends it, once. */

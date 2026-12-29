@@ -176,9 +176,6 @@ struct Steps {
     taken: bool,
     /// The processes that said it waits, and have yet to say it was queued.
     announced: BTreeSet<u64>,
-    /// The processes that queued it for later, and have yet to list it: each
-    /// does once it is due, which says nothing new.
-    later: BTreeSet<u64>,
 }
 
 /// A step of a job that came before the record that it was queued.
@@ -262,8 +259,7 @@ fn waiting_jobs(items: &[ServiceWork]) -> BTreeMap<String, usize> {
 impl Session {
     /// Whether `work`, of the process `pid`, is a job said to wait that has
     /// started or been cancelled since, as far as the records so far
-    /// tell. The process that queued it may not know. One that it newly lists
-    /// waits again.
+    /// tell. The process that queued it may not know.
     fn has_started(&self, service: &str, pid: u64, work: &ServiceWork) -> bool {
         if work.kind != WorkKind::Job || work.queued != Some(true) {
             return false;
@@ -272,9 +268,7 @@ impl Session {
         steps.is_some_and(|s| {
             let now = self.clock.position();
             let mut waits = s.waits.iter();
-            s.taken
-                && !s.announced.contains(&pid)
-                && !waits.any(|wait| wait.pid == pid && wait.is_due(now))
+            s.taken && !waits.any(|wait| wait.pid == pid && wait.is_due(now))
         })
     }
 
@@ -325,9 +319,8 @@ impl Session {
             let its = (service.to_owned(), id.clone());
             let steps = self.jobs.entry(its).or_default();
             // One queued for later is listed once it is due, long after it
-            // was said to be queued. It may have run by then.
-            let due = steps.later.remove(&pid);
-            if !due && !steps.waits.iter().any(|wait| wait.pid == pid) {
+            // was said to be queued.
+            if !steps.waits.iter().any(|wait| wait.pid == pid) {
                 steps.announced.insert(pid);
             }
         }
@@ -826,7 +819,6 @@ impl Hub {
                     let gone = s.processes.remove(&key).expect("found above");
                     s.jobs.values_mut().for_each(|steps| {
                         steps.announced.remove(&pid);
-                        steps.later.remove(&pid);
                     });
                     s.keep_waiting(&service, pid, gone.work);
                     true
@@ -914,25 +906,14 @@ impl Hub {
             match phase {
                 JobPhase::Queued => {
                     steps.announced.remove(&pid);
-                    if due_ms.is_some() {
-                        steps.later.insert(pid);
-                    } else {
-                        steps.later.remove(&pid);
-                    }
                     steps.queue(Wait {
                         pid,
                         due_ms: *due_ms,
                         job: job.clone(),
                     });
                 }
-                JobPhase::Started => {
-                    steps.later.remove(&pid);
-                    steps.start(pid, now);
-                }
-                JobPhase::Cancelled => {
-                    steps.later.remove(&pid);
-                    steps.cancel(pid);
-                }
+                JobPhase::Started => steps.start(pid, now),
+                JobPhase::Cancelled => steps.cancel(pid),
                 JobPhase::Finished | JobPhase::Failed => {
                     if let Some(ahead) = steps.ahead.as_mut().filter(|ahead| ahead.pid == pid) {
                         ahead.runs = false;

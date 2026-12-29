@@ -209,7 +209,7 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     flushing = true;
     queueMicrotask(flush);
   };
-  const work = new Work(new Set(welcome.periodic.map((p) => p.name)), changed, flush);
+  const work = new Work(new Set(welcome.periodic.map((p) => p.name)), changed);
 
   const escapedSeen = new Set<string>();
   const escaped = (api: string, detail?: string) => {

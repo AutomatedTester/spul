@@ -58,6 +58,8 @@ const routes = {
     void boss.send("receipt", { email }, { id, db: slowly });
     return { id };
   },
+  // Asked for twice, by an id of the page's own: pg-boss takes only the first.
+  "POST /reminders/once": async ({ id, email, hours = 0 }) => ({ job: await boss.send("reminder", { email }, { id, startAfter: hours * 3600 }) }),
   "POST /receipts/retry": async ({ job }) => boss.retry("receipt", job),
   // A route the hosting's own scheduler calls, in place of a worker.
   "POST /invoices": async ({ email }) => ({ job: await boss.send("invoice", { email }) }),

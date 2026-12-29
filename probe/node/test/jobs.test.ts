@@ -13,9 +13,7 @@ const TRACE = parseTraceparent("00-a21624277586e6a45bcb144877366f07-fa0a615d3301
 function setup() {
   const records: Array<{ body: JobBody; trace: string | undefined }> = [];
   let changed = 0;
-  // The ids of the work, each time that is sent before the turn is over.
-  const sent: string[][] = [];
-  const work: Work = new Work(new Set(), () => void changed++, () => void sent.push(work.items().map((it) => it.id)));
+  const work = new Work(new Set(), () => void changed++);
   const trace = new AsyncLocalStorage<Trace | undefined>();
   // A clock the test moves by hand, from 1000.
   const clock = { now: 1000, waiting: new Set<{ due: number; callback: () => void }>() };
@@ -36,7 +34,7 @@ function setup() {
   const probe = { work, trace, record, date: () => clock.now, at };
   const steps = jobSteps(probe);
   const job = jobs(probe, steps);
-  return { records, work, trace, job, steps, moveTo, sent, changes: () => changed };
+  return { records, work, trace, job, steps, moveTo, changes: () => changed };
 }
 
 const JOB = { kind: "job", queue: "jobs", job: "send-receipt", id: "7" } as const;
@@ -83,39 +81,33 @@ test("a job queued elsewhere runs in the trace it runs in, or none", async () =>
   assert.deepEqual(records.map((r) => r.trace), [TRACE.trace_id, TRACE.trace_id, undefined, undefined]);
 });
 
-test("a job queued again is listed twice for once, as it may have run elsewhere", () => {
-  const { work, job, steps, sent } = setup();
+test("a job being queued again is work of its own, as it may have run elsewhere", () => {
+  const { records, work, job, steps } = setup();
+  const seven = steps("jobs", "send-receipt", "7");
   job("jobs", "send-receipt", "7").queued();
-  assert.deepEqual(sent, [], "the first time says nothing by itself");
-  const undo = steps("jobs", "send-receipt", "7").queuing();
-  assert.deepEqual(sent, [["jobs 7", "jobs 7"]]);
-  assert.deepEqual(work.items().map((it) => it.id), ["jobs 7"]);
-  job("jobs", "send-receipt", "7").queued();
-  undo();
-  assert.equal(sent.length, 1, "it was being queued already");
-  assert.deepEqual(work.items().map((it) => it.id), ["jobs 7"]);
+  const waiting = work.items();
+  const ids = () => work.items().map((it) => it.id);
+  const first = seven.queuing();
+  const second = seven.queuing();
+  assert.deepEqual(ids(), ["jobs 7", "queuing jobs 7 again", "jobs 7", "queuing jobs 7 again", "jobs 7"]);
+  // One is refused: it waits as it did, and for the other.
+  first();
+  first();
+  assert.deepEqual(ids(), ["jobs 7", "queuing jobs 7 again", "jobs 7"]);
+  seven.queued();
+  assert.deepEqual(work.items(), waiting);
+  assert.equal(records.length, 2);
+  second();
+  assert.deepEqual(work.items(), waiting);
 });
 
-test("a job that is not queued again waits as it did, if it still does", () => {
-  const { work, trace, job, steps, moveTo } = setup();
-  const waiting = [{ kind: "job", id: "jobs 7", detail: "send-receipt", queued: true, trace_id: TRACE.trace_id }];
-  trace.run(TRACE, () => job("jobs", "send-receipt", "7").queued());
-  const [first, second] = [0, 1].map(() => steps("jobs", "send-receipt", "7").queuing());
-  first!(true);
-  second!(true);
-  assert.deepEqual(work.items(), waiting);
-  assert.ok(steps("jobs", "send-receipt", "7").waits());
-
-  job("jobs", "send-receipt", "7").cancelled();
-  trace.run(TRACE, () => job("jobs", "send-receipt", "7").queued({ due: 2000 }));
-  steps("jobs", "send-receipt", "7").queuing()(true);
+test("a job for later that is not queued again waits as it did", () => {
+  const { work, job, steps, moveTo } = setup();
+  job("jobs", "send-receipt", "7").queued({ due: 2000 });
+  steps("jobs", "send-receipt", "7").queuing()();
   assert.deepEqual(work.items(), [], "not before it is due");
   moveTo(2000);
-  assert.deepEqual(work.items(), waiting);
-  steps("jobs", "send-receipt", "7").queuing()(true);
-  assert.deepEqual(work.items(), waiting, "due by now");
-  steps("jobs", "send-receipt", "7").queuing()();
-  assert.deepEqual(work.items(), [], "it has run elsewhere");
+  assert.deepEqual(work.items().map((it) => it.id), ["jobs 7"]);
 });
 
 test("a job queued twice is one piece of work", () => {
