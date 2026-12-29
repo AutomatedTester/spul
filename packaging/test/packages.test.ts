@@ -40,11 +40,13 @@ function built(): string {
 
 const repo = built();
 
-test("spul has the client and depends on every system's package at its own version", () => {
+test("@spul/test has the client and depends on every system's package at its own version", () => {
   const dir = join(work, "spul");
   const manifest = layOutSpul(repo, dir);
   const version = versionOf(root);
-  assert.equal(manifest.version, version);
+  assert.deepEqual([manifest.name, manifest.version], ["@spul/test", version]);
+  // Without it npm refuses the first release of a scoped package.
+  assert.deepEqual(manifest["publishConfig"], { access: "public" });
   assert.deepEqual(manifest["optionalDependencies"], Object.fromEntries(systems.map((s) => [packageOf(s), version])));
   assert.deepEqual(manifest["repository"], { type: "git", url: `git+${addressOf(root)}.git` });
   assert.ok(readFileSync(join(dir, "README.md"), "utf8").includes(`[repository](${addressOf(root)})`));
