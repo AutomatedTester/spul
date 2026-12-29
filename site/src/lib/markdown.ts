@@ -4,7 +4,7 @@
 import { parse, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
-import { linkFrom } from "./guides.ts";
+import { byPart, linkFrom } from "./guides.ts";
 import { DESCRIPTION, TITLE, caption, errors, frameworks, install, license, showing, steps, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
 
@@ -84,8 +84,10 @@ export const llms = (guides: Listed[]): string =>
     `> ${DESCRIPTION}`,
     `${summary.says.slice(DESCRIPTION.length).trim()} It does not test mobile apps yet.`,
     "Each page of this site is there in Markdown: add `index.md` to its address.",
-    "## Guides",
-    guides.map(({ title, description, address }) => `- [${title}](${SITE}${markdownOf(address)}): ${description}`).join("\n"),
+    ...byPart(guides, ({ address }) => address.slice(1, -1)).flatMap(({ label, pages }) => [
+      `## ${label}`,
+      pages.map(({ title, description, address }) => `- [${title}](${SITE}${markdownOf(address)}): ${description}`).join("\n"),
+    ]),
     "## Optional",
     `- [Home page](${SITE}/index.md): what Spul is for, in one failed test\n- [Source](${REPOSITORY}): the code, and the contracts in \`spec/\``,
   ].join("\n\n")}\n`;

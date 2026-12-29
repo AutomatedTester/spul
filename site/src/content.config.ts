@@ -3,14 +3,14 @@ import { join } from "node:path";
 import { defineCollection } from "astro:content";
 import { glob, type Loader } from "astro/loaders";
 import { docsSchema } from "@astrojs/starlight/schema";
-import { summaryOf, titleOf } from "./lib/guides.ts";
+import { slugOf, summaryOf, titleOf } from "./lib/guides.ts";
 import { ROOT } from "./lib/repository.ts";
 
 /** The guides. */
 const files = glob({
   base: join(ROOT, "docs"),
-  pattern: "*.md",
-  generateId: ({ entry }) => `docs/${entry.replace(/\.md$/, "")}`,
+  pattern: "**/*.md",
+  generateId: ({ entry }) => slugOf(`docs/${entry}`)!,
 });
 
 /** Those files, where one that names no title has its first heading for one,

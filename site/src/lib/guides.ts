@@ -39,11 +39,16 @@ export function summaryOf(markdown: string, file: string): string {
   return /^.*?[.!?](?= |$)/.exec(text)?.[0] ?? text;
 }
 
-/** The address on the site of a page made from `path`, a file named from the
- * repository's root, or nothing when the site has no such page. */
+/** The name of the page made from `path`, a file named from the repository's
+ * root, or nothing when it is no guide: `docs/adopting` for `docs/adopting.md`. */
+export function slugOf(path: string): string | undefined {
+  return /^(docs\/.+)\.md$/.exec(path)?.[1];
+}
+
+/** The address on the site of that page, or nothing when there is none. */
 export function pageOf(path: string): string | undefined {
-  const guide = /^docs\/([^/]+)\.md$/.exec(path)?.[1];
-  return guide === undefined ? undefined : `/docs/${guide}/`;
+  const slug = slugOf(path);
+  return slug === undefined ? undefined : `/${slug}/`;
 }
 
 /** Where a link in `file` leads from the site: to the page made from the file
@@ -76,10 +81,36 @@ export function toPage(tree: Node, file: string): void {
 
 /** The guides there are, by the names of their pages. */
 export const guideSlugs = (): string[] =>
-  readdirSync(join(ROOT, "docs"))
-    .filter((name) => name.endsWith(".md"))
-    .sort()
-    .map((name) => `docs/${name.slice(0, -".md".length)}`);
+  readdirSync(join(ROOT, "docs"), { recursive: true, encoding: "utf8" })
+    .map((name) => slugOf(`docs/${name.split(sep).join("/")}`))
+    .filter((slug) => slug !== undefined)
+    .sort();
+
+/** The file that a guide's page is made from. */
+export const fileOf = (slug: string): string => join(ROOT, `${slug}.md`);
+
+/** A part of the menu, and of llms.txt: the guides of one kind. */
+interface Part {
+  label: string;
+  has: (slug: string) => boolean;
+}
+
+const PARTS: Part[] = [
+  { label: "Guides", has: (slug) => /^docs\/[^/]+$/.test(slug) },
+  { label: "Frameworks", has: (slug) => slug.startsWith("docs/frameworks/") },
+];
+
+/** `pages` by the part each belongs in, by its name. One that belongs in none
+ * is an error, as nobody would find it. */
+export function byPart<T>(pages: T[], slug: (page: T) => string): { label: string; pages: T[] }[] {
+  const lost = pages.map(slug).find((name) => !PARTS.some(({ has }) => has(name)));
+  if (lost !== undefined) throw new Error(`the menu has no part for ${lost}: add one to PARTS in guides.ts`);
+  return PARTS.map(({ label, has }) => ({ label, pages: pages.filter((page) => has(slug(page))) }));
+}
+
+/** The menu beside each guide. */
+export const menu = (): { label: string; items: { slug: string }[] }[] =>
+  byPart(guideSlugs(), (slug) => slug).map(({ label, pages }) => ({ label, items: pages.map((slug) => ({ slug })) }));
 
 /** Whether `file` is one of the guides. */
 export const isGuide = (file: string): boolean => !relative(join(ROOT, "docs"), file).startsWith("..");
