@@ -19,6 +19,7 @@ npm test           # reads dist, so build first
 | `src/lib/guides.ts` | What makes a page of a guide: its title, its description and its links |
 | `src/lib/markdown.ts` | Each page in Markdown, at its address with `index.md` added, and `llms.txt`, which lists them ([the proposal](https://llmstxt.org)) |
 | `src/lib/repository.ts` | The repository's address, for every link the site has to it |
+| `src/numbers` | The numbers page: a copy of what the nightly speed run recorded, and what the page says of it |
 | `src/styles/theme.css` | The colours and the type, in light and in dark |
 | `test` | What has to hold of every page: no dead link, nothing loaded from another site, text that stands out from its ground |
 
@@ -26,6 +27,13 @@ A statement on the home page names a file in this repository and words in it. A
 test fails when they are gone, so change both together. A statement that is not
 true yet says what it `awaits`, and `npm run ready` fails until none does: run it
 before the site goes live.
+
+The numbers page is built from a copy of the speed records, so that a build needs
+no network. `npm run numbers` takes the newest from the branch
+`performance-results`: run it before the site goes live, and before each time it
+is published again. Every budget in [budgets.toml](../budgets.toml) is on the
+page, met or not. A new one shows up in that file's words until
+`src/numbers/numbers.ts` has better ones.
 
 A guide is read on GitHub too, so write it as plain Markdown: a `# ` heading
 first, a first sentence that says what it is about, and links to files by

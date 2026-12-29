@@ -78,7 +78,7 @@ export interface Listed {
 }
 
 /** The list of what there is to read, for agents. */
-export const llms = (guides: Listed[]): string =>
+export const llms = (guides: Listed[], numbers: string): string =>
   `${[
     "# Spul",
     `> ${DESCRIPTION}`,
@@ -86,6 +86,7 @@ export const llms = (guides: Listed[]): string =>
     "Each page of this site is there in Markdown: add `index.md` to its address.",
     "## Guides",
     guides.map(({ title, description, address }) => `- [${title}](${SITE}${markdownOf(address)}): ${description}`).join("\n"),
+    numbers,
     "## Optional",
     `- [Home page](${SITE}/index.md): what Spul is for, in one failed test\n- [Source](${REPOSITORY}): the code, and the contracts in \`spec/\``,
   ].join("\n\n")}\n`;

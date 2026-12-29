@@ -38,10 +38,11 @@ env = [
 ]
 
 # The website makes a page of each guide in docs/. The rest is what shows that
-# its home page is true (site/src/lib/home.ts), and where its tests look for it.
+# its home page and its numbers page are true, and where its tests look for it.
 [build.targets."npm:spul-site"]
 inputs = [
   "docs", "examples/checkout/suite", "examples/checkout/skills", "spec/platforms.md", "LICENSE",
+  "budgets.toml", "spec/performance.md", ".github/workflows/speed-nightly.yml",
   "spul.toml", ".github/workflows/ci.yml",
 ]
 

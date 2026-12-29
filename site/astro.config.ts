@@ -3,6 +3,7 @@ import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
 import { guides, guideSlugs } from "./src/lib/guides.ts";
 import { SITE } from "./src/lib/markdown.ts";
+import { ADDRESS, TITLE as NUMBERS } from "./src/numbers/numbers.ts";
 import { BRANCH, REPOSITORY } from "./src/lib/repository.ts";
 
 export default defineConfig({
@@ -25,7 +26,7 @@ export default defineConfig({
         "@fontsource/spline-sans-mono",
         "./src/styles/theme.css",
       ],
-      sidebar: [{ label: "Guides", items: guideSlugs().map((slug) => ({ slug })) }],
+      sidebar: [{ label: "Guides", items: guideSlugs().map((slug) => ({ slug })) }, { label: NUMBERS, link: ADDRESS }],
     }),
   ],
 });

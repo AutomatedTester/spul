@@ -1,0 +1,153 @@
+---
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
+import { markdownOf } from "../../lib/markdown.ts";
+import { ADDRESS, DESCRIPTION, groups, NOT_YET, notes, TITLE } from "../../numbers/numbers.ts";
+import Strip from "../../numbers/Strip.astro";
+
+const shown = groups();
+const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+const markdown = markdownOf(ADDRESS);
+---
+
+<StarlightPage
+  frontmatter={{
+    title: TITLE,
+    description: DESCRIPTION,
+    editUrl: false,
+    prev: false,
+    next: false,
+    head: [{ tag: "link", attrs: { rel: "alternate", type: "text/markdown", href: markdown } }],
+  }}
+  headings={shown.map(({ title }) => ({ depth: 2, slug: slug(title), text: title }))}
+>
+  <div class="numbers">
+    <p>{notes.map(({ says }) => says).join(" ")}</p>
+    <p class="key"><span class="dot last"></span> the newest run <span class="dot"></span> earlier runs <span class="dash"></span> the limit</p>
+    {
+      shown.map(({ title, about, numbers }) => (
+        <section>
+          <h2 id={slug(title)}>{title}</h2>
+          {about !== undefined && <p>{about}</p>}
+          {numbers.map(({ id, name, how, measured }) => (
+            <article>
+              <h3 id={id}>{name}</h3>
+              {how !== "" && <p>{how}</p>}
+              {measured.length === 0 && <p>{NOT_YET}</p>}
+              {measured.map(({ place, value, runs, limitAt, range, missed, commit, taken }) => (
+                <div class="measured">
+                  <p class="value">
+                    {place !== undefined && <span class="place">{place}</span>}
+                    <strong>{value}</strong>
+                  </p>
+                  <div class="detail">
+                    <Strip {runs} {limitAt} />
+                    <p>
+                      {missed !== undefined && <strong class="missed">{missed}.</strong>} {range}
+                    </p>
+                    <p class="taken">
+                      Commit <a href={commit.url}>{commit.short}</a>, {taken}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </article>
+          ))}
+        </section>
+      ))
+    }
+    <p class="taken"><a href={markdown}>This page in Markdown</a></p>
+  </div>
+</StarlightPage>
+
+<style>
+  .numbers {
+    --last-run: #f6b01e;
+    --run: #c3a798;
+  }
+  :global([data-theme="light"]) .numbers {
+    --last-run: #3b1712;
+    --run: #96776e;
+  }
+  .key {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 0.5em;
+    font-size: var(--sl-text-sm);
+  }
+  .key > * {
+    margin: 0;
+  }
+  .key > :not(:first-child) {
+    margin-left: 1em;
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    border: 2px solid var(--run);
+    border-radius: 50%;
+  }
+  .dot.last {
+    width: 12px;
+    height: 12px;
+    background: var(--last-run);
+    border: 0;
+  }
+  .dash {
+    height: 18px;
+    border-left: 2px dashed var(--sl-color-gray-3);
+  }
+  section {
+    margin-top: 3.5rem;
+  }
+  article {
+    margin-top: 2rem;
+  }
+  article h3 {
+    margin: 0;
+    font-size: var(--sl-text-h4);
+  }
+  article p {
+    margin: 0;
+  }
+  .measured {
+    display: grid;
+    grid-template-columns: 9.5rem minmax(0, 1fr);
+    gap: 0 1.5rem;
+    margin-top: 0.75rem;
+  }
+  .value {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.2;
+  }
+  .value strong {
+    font-size: 1.75rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+  .detail > * {
+    margin: 0;
+  }
+  .place,
+  .detail p {
+    font-size: var(--sl-text-sm);
+  }
+  .taken {
+    color: var(--sl-color-gray-3);
+  }
+  .missed {
+    color: var(--sl-color-text-accent);
+  }
+  @media (max-width: 40rem) {
+    .measured {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .value {
+      flex-direction: row;
+      align-items: baseline;
+      gap: 0.6rem;
+    }
+  }
+</style>
