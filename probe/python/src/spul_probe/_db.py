@@ -34,6 +34,10 @@ from ._imports import after_import
 #: Whether a library is running a query of its own.
 _internal = contextvars.ContextVar("spul_internal_query", default=False)
 
+#: Called with the rows that a statement answers, if they are ids of jobs just
+#: queued, before a commit lets a worker see them.
+new_ids = contextvars.ContextVar("spul_new_ids", default=None)
+
 #: The ``Connection`` methods that run asyncpg's own queries.
 _INTERNAL = ("reset", "_reset", "_introspect_types", "_introspect_type")
 
@@ -339,12 +343,14 @@ def _sent(probe, cursor, query, bound):
     return _Query(probe, cursor._conn.info.dbname or "postgres", _psycopg_statement(cursor, query, bound))
 
 
-def once_committed(report, connection=None, django=None):
+def once_committed(report, connection=None, django=None, announce=None):
     """Calls ``report`` once what was just done on a connection is committed,
     and never if it is rolled back: psycopg's ``connection``, or Django's of
-    the alias ``django``. With neither, it is committed already."""
+    the alias ``django``. With neither, it is committed already. ``announce``,
+    given an ``_jobs.Announced``, tells of the jobs that the commit queues:
+    it is called just before, if the commit is yet to come."""
     # In the trace it was done in, whatever commits it.
-    report = functools.partial(contextvars.copy_context().run, report)
+    report = _Report(report, announce)
     if django is not None:
         from django.db import transaction
 
@@ -362,6 +368,64 @@ def once_committed(report, connection=None, django=None):
         connection.__dict__.setdefault("_spul_committed", []).append(report)
 
 
+class _Report:
+    """What is to be told once a transaction has committed."""
+
+    def __init__(self, report, announce):
+        self._run = contextvars.copy_context().run
+        self._report = report
+        self._announce = announce
+
+    def __call__(self):
+        self._run(self._report)
+
+    def announce(self, call):
+        """Reporting never breaks the application, which goes on to commit."""
+        try:
+            if self._announce is not None:
+                self._run(self._announce, call)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def instrument_django(probe):
+    after_import("django.db.backends.base.base", lambda module: _instrument_django_commit(module.BaseDatabaseWrapper))
+
+
+def _instrument_django_commit(Wrapper):
+    """Django keeps what is to be done once a transaction has committed, and
+    leaves out what a savepoint took back."""
+    commit = Wrapper._commit
+    run_hooks = Wrapper.run_and_clear_commit_hooks
+
+    @functools.wraps(commit)
+    def _commit(self):
+        reports = [entry[1] for entry in self.run_on_commit if isinstance(entry[1], _Report)]
+        if not reports:
+            return commit(self)
+        call = _jobs.Announced()
+        for report in reports:
+            report.announce(call)
+        try:
+            commit(self)
+        except BaseException:
+            call.withdraw()
+            raise
+        self.__dict__.setdefault("_spul_announced", []).append(call)
+
+    @functools.wraps(run_hooks)
+    def run_and_clear_commit_hooks(self):
+        try:
+            return run_hooks(self)
+        finally:
+            # One of the application's that fails keeps the rest from running.
+            for call in self.__dict__.pop("_spul_announced", ()):
+                call.withdraw()
+
+    Wrapper._commit = _commit
+    Wrapper.run_and_clear_commit_hooks = run_and_clear_commit_hooks
+
+
 def _is_idle(connection):
     return connection.pgconn.transaction_status == 0  # PQTRANS_IDLE
 
@@ -376,7 +440,10 @@ def _instrument_psycopg_connection(module):
         result = None
         # This may be what commits the jobs that wait for it.
         waits = "_spul_committed" in self.__dict__
-        with _jobs.queuing() if waits else contextlib.nullcontext():
+        with _jobs.queuing() if waits else contextlib.nullcontext() as call:
+            if waits and _is_commit(args[0] if args else kwargs.get("command")):
+                for report in self._spul_committed:
+                    report.announce(call)
             try:
                 result = yield from exec_command(self, *args, **kwargs)
                 return result
@@ -384,6 +451,12 @@ def _instrument_psycopg_connection(module):
                 _ended(self, result)
 
     BaseConnection._exec_command = _exec_command
+
+
+def _is_commit(command):
+    if isinstance(command, str):
+        command = command.encode()
+    return isinstance(command, bytes) and command.startswith(b"COMMIT")
 
 
 def _ended(connection, result):
@@ -416,6 +489,12 @@ def _instrument_psycopg_cursors(probe, module):
         try:
             result = yield from execute_gen_(self, *args, **kwargs)
             done = True
+            told = new_ids.get()
+            if told is not None:
+                try:
+                    told(self.pgresult)
+                except Exception:  # noqa: BLE001 - the application goes on
+                    pass
             return result
         finally:
             # The application may commit with a statement of its own.

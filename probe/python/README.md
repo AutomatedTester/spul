@@ -165,6 +165,16 @@ recorded.
   second whether its parts are done, which takes a move of the clock each time.
 - Messages of Celery's first protocol (`task_protocol = 1`) are reported as `escaped`.
 
+A quick worker in another process can start one of these jobs before the call
+that queued it is back. So that the job is never recorded as started before it is
+recorded as queued, Spul is told that it waits before the message goes out or the
+transaction commits, and that it does not if that fails. Outside a transaction,
+Procrastinate's connector for Django queues jobs in one for this. That does not
+cover jobs you report with `job(...).queued()`, pools of Procrastinate's that you
+open with `autocommit`, a transaction you commit with a `COMMIT` statement of your
+own, manual commits in Django, or a job of Procrastinate's tried again by its id
+from Django.
+
 Not yet: other ASGI and WSGI servers (hypercorn, daphne, uWSGI), asyncpg's
 `executemany`, cursors and `copy_*`, psycopg's server-side cursors,
 pipelines the application opens, `stream` and `copy`, and psycopg 2.

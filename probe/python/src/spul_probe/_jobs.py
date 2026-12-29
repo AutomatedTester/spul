@@ -13,7 +13,7 @@ import time
 from . import _http
 
 _lock = threading.Lock()
-#: Jobs queued in this process and not started: (queue, id) -> (end, trace).
+#: Jobs queued in this process and not started: (queue, id) -> _Waiting.
 _queued = {}
 #: How many runs of each job are going here: ``queued()`` for one of them
 #: (the worker claimed it before the application said it was queued) adds
@@ -37,18 +37,55 @@ def reset():
 
 @contextlib.contextmanager
 def queuing():
-    """Around a call that queues jobs and then reports them, for a worker in
-    the same process: a job can be handed to it in between."""
+    """Around a call that queues jobs and then reports them. A worker can be
+    handed one in between. One in this process waits for the call. For one in
+    another the daemon does, if the call says with ``announce`` what it is
+    about to queue."""
     done = concurrent.futures.Future()
     done.set_running_or_notify_cancel()  # Not for who waits for it to cancel.
     with _lock:
         _queuing.add(done)
+    call = Announced()
     try:
-        yield
+        yield call
     finally:
+        call.withdraw()
         with _lock:
             _queuing.discard(done)
         done.set_result(None)
+
+
+class Announced:
+    """Jobs that are work already, as they are about to be queued."""
+
+    def __init__(self):
+        self._jobs = []
+
+    def announce(self, job, due=None):
+        self._jobs.append((job, job._announce(due)))
+
+    def withdraw(self):
+        """Those that were not said to be queued since never were."""
+        while self._jobs:
+            job, waiting = self._jobs.pop()
+            job._withdraw(waiting)
+
+
+class _Waiting:
+    """A job that waits to run: what ends its work, its trace, and whether it
+    was said to be queued. Until it was, it keeps what waited ``before`` it."""
+
+    def __init__(self, end, trace, told=True):
+        self._end = end
+        self.trace = trace
+        self.told = told
+        self.before = None
+
+    def end(self):
+        before, self.before = self.before, None
+        self._end()
+        if before:
+            before.end()
 
 
 def queuing_now():
@@ -98,6 +135,10 @@ def _why(error):
         return type(error).__name__
 
 
+def _is_later(due):
+    return due is not None and due > time.time() * 1000.0
+
+
 class Job:
     """One job: ``queued()`` once it is queued, ``with job.run():`` (or
     ``async with``) around running it, and ``cancelled()`` once it is taken
@@ -118,24 +159,58 @@ class Job:
             item["trace_id"] = t.trace_id
         return item
 
+    def _announce(self, due):
+        """It is about to be queued: work from before a worker can have it.
+        One for later is not work yet, and no worker has it at once."""
+        if _is_later(due):
+            return None
+        t = _http.trace.get()
+        waiting = _Waiting(self._probe.work.add(self._item(t, queued=True)), t, told=False)
+        with _lock:
+            waiting.before = _queued.get((self.queue, self.id))
+            _queued[self.queue, self.id] = waiting
+        return waiting
+
+    def _withdraw(self, waiting):
+        with _lock:
+            if waiting is None or waiting.told:
+                return
+            if _queued.get((self.queue, self.id)) is waiting:
+                del _queued[self.queue, self.id]
+                if waiting.before:
+                    # Not queued again, it waits as it did.
+                    _queued[self.queue, self.id] = waiting.before
+                    waiting.before = None
+        waiting.end()
+
+    def _wait(self, waiting):
+        with _lock:
+            before = _queued.get((self.queue, self.id))
+            _queued[self.queue, self.id] = waiting
+        if before:
+            before.end()
+
     def queued(self, due=None):
         """``due``, a ``Date.now`` value, is when the queue is to run it, if
         not at once. The daemon counts it from the record then: until it is
         due it is not work, and another process may be the one to run it."""
         t = _http.trace.get()
         key = (self.queue, self.id)
-        later = due is not None and due > time.time() * 1000.0
+        later = _is_later(due)
         with _lock:
+            waiting = _queued.get(key)
+            announced = waiting is not None and not waiting.told and not later
+            before = None
+            if announced:
+                waiting.told = True
+                before, waiting.before = waiting.before, None
             running = key in _running
-        if not running:
+        if before:
+            before.end()
+        if not announced and not running:
             # Added outside the lock: adding work sends it to the daemon.
             # Queued again, the latest trace is the one it runs in.
-            end = (lambda: None) if later else self._probe.work.add(self._item(t, queued=True))
-            with _lock:
-                before = _queued.get(key)
-                _queued[key] = (end, t)
-            if before:
-                before[0]()
+            self._wait(_Waiting((lambda: None) if later else self._probe.work.add(self._item(t, queued=True)), t))
         self._probe.record(self._body("queued", **({"due_ms": due} if later else {})), t)
 
     def cancelled(self):
@@ -143,9 +218,9 @@ class Job:
         process that queued it: no run follows."""
         with _lock:
             waiting = _queued.pop((self.queue, self.id), None)
-        self._probe.record(self._body("cancelled"), (waiting and waiting[1]) or _http.trace.get())
+        self._probe.record(self._body("cancelled"), (waiting and waiting.trace) or _http.trace.get())
         if waiting:
-            waiting[0]()
+            waiting.end()
 
     def died(self, why):
         """The process it ran in is gone, and could not say how it went."""
@@ -170,12 +245,12 @@ class _Running:
         with _lock:
             waiting = _queued.pop(key, None)
             _running[key] = _running.get(key, 0) + 1
-        self._trace = waiting[1] if waiting else _http.trace.get()
+        self._trace = waiting.trace if waiting else _http.trace.get()
         # The running job is work before the queued one ends, so the
         # service is never idle in between.
         self._end = job._probe.work.add(job._item(self._trace))
         if waiting:
-            waiting[0]()
+            waiting.end()
         job._probe.record(job._body("started"), self._trace)
         self._token = _http.trace.set(self._trace)
         return self
