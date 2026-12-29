@@ -2,6 +2,7 @@ package dev.spul.checkout
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.espresso.action.ViewActions.click
@@ -86,7 +87,7 @@ class CheckoutTest {
         checkout.open("client--a-code-the-shop-does-not-know-is-refused-by-name")
         checkout.add("Enamel mug").tap()
         checkout.code().performScrollTo().performTextInput("SAVE99")
-        checkout.applyCode().tap()
+        checkout.code().performImeAction() // Done, on the keyboard
         checkout.problem("SAVE99 is not a discount code.").performScrollTo().assertIsDisplayed()
         checkout.total("Total £14.40").performScrollTo().assertIsDisplayed()
     }
