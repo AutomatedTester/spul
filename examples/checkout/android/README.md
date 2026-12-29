@@ -11,12 +11,12 @@ Compose. The screen that confirms an order is made of Views
 
 Nothing in it is for Spul.
 
-It needs a JDK 17 or later, and the Android SDK with platform 36, at
+It needs a JDK, 17 to 23, and the Android SDK with platform 36, at
 `ANDROID_HOME`.
 
 ```sh
 ./gradlew :app:testDebugUnitTest             # the tests, on this machine
-./gradlew :app:connectedDebugAndroidTest     # the same, and the receipt's, on a device or emulator
+./gradlew :app:connectedDebugAndroidTest     # the shared ones and the receipt's, on a device or emulator
 ./gradlew :app:installDebug                  # the app
 ./gradlew :app:installDebug -Pshop=http://192.168.1.20:4001   # with the cart service somewhere else
 ```
@@ -28,7 +28,8 @@ without a certificate.
 
 ## The tests
 
-`src/sharedTest` is the web client's suite (`../suite`) on this app. It runs
+`src/test` has what the checkout does when buttons are pressed before the shop
+has answered. `src/sharedTest` is the web client's suite (`../suite`) on this app. It runs
 both on this machine, in Robolectric, and on a device. The web client's tapes
 (`../tapes`) answer it, so a request that the web client does not make fails
 the test with its name. After the tapes are recorded again, run these too.

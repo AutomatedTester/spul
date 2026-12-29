@@ -23,9 +23,11 @@ function el(tag, attrs, ...children) {
   return node;
 }
 
-function item(label, cents) {
-  return el("li", { "aria-label": `${label} ${pounds(cents)}` }, el("span", {}, label), el("span", {}, pounds(cents)));
+function amount(label, much) {
+  return el("li", { "aria-label": `${label} ${much}` }, el("span", {}, label), el("span", {}, much));
 }
+
+const item = (label, cents) => amount(label, pounds(cents));
 
 async function show(number) {
   const response = await fetch(`/api/orders/${number}`);
@@ -38,6 +40,8 @@ async function show(number) {
       "ul",
       { "aria-label": "Receipt" },
       ...order.lines.map((line) => item(`${line.quantity} × ${line.name}`, line.line_cents)),
+      item("Subtotal", order.subtotal_cents),
+      ...(order.discount ? [amount(`Discount ${order.discount.code} (${order.discount.percent}%)`, `−${pounds(order.discount.cents)}`)] : []),
       item("VAT", order.tax_cents),
       item("Total", order.total_cents),
     ),
