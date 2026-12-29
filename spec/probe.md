@@ -68,6 +68,7 @@ globalThis.__spulProbe = {
   | `navigation.ended` | `null` |
   | `import.started` | `null` |
   | `import.ended` | `null` |
+  | `answer.taken` | `true`, `false` or `null` |
 
   `hitTest`'s `x` and `y` are viewport CSS pixels, the same space as a
   `Node`'s `bounds`. `register` declares app work: periodic work is never
@@ -90,6 +91,11 @@ globalThis.__spulProbe = {
 - `import.ended` tells it that this request is over. `loaded` says that it
   brought the code. The page then stays busy until that code has run (see
   "Code on demand").
+
+- `answer.taken` asks a document whether it has taken the answer to a
+  `fetch` or an `XMLHttpRequest` of its own, by the request's method and URL
+  (the first URL, if it was redirected). The reply comes once it can be told
+  (see "Answers the page takes").
 
 - A missing hook, a missing handler, a thrown error or a rejected promise
   is a tool error, never a pass or a fail.
@@ -179,6 +185,33 @@ own timer), and settling does not wait for that answer. So neither
 left are requests whose answers wait for the clock: the page may be held up
 by them, and only `clock.advance` can end it. An `import` is such a request
 itself, and its reason names it as a `fetch`'s does.
+
+### Answers the page takes
+
+The browser can say that an answer has arrived before the page has seen it.
+What the page does with it can decide what becomes of the next one, so the
+network gate gives a page one answer at a time, and asks with `answer.taken`
+whether the page has taken it ([world.md](world.md), "Holding responses").
+
+- `true`: the page has taken it. It has read the body, if it began to in the
+  task that brought the response, and has then run the tasks it had posted
+  itself and the timers due now under a virtual clock, twenty tasks of the probe's
+  at most. A page that does not read the body has taken the answer once it has
+  run those tasks after the response itself.
+- `false`: the page has given up on the request.
+- `null`: the page has made no such request, or none that the daemon has not
+  asked about.
+
+The daemon asks once about each such request that the gate held, in the order
+the requests were made, so two with the same method and URL are told apart by
+their order. That includes one that the browser reports as over while its
+answer is held. A document with no such handler is not asked again and holds
+nothing up.
+
+A page counts as busy with `read <method> <url>` while it waits for the body of
+an answer. When it reads the body as a stream, that is while it waits for the
+next part, until the stream ends, has been silent for two seconds or has gone on
+for five; one of events (`text/event-stream`, asked for with GET) never counts.
 
 ## Hydration
 
