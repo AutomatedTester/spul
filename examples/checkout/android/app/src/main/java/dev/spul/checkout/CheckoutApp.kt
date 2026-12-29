@@ -5,6 +5,5 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 
 class CheckoutApp : Application() {
-    val client = OkHttpClient()
-    var shop = Shop(client, BuildConfig.SHOP.toHttpUrl())
+    var shop = Shop(OkHttpClient(), BuildConfig.SHOP.toHttpUrl())
 }

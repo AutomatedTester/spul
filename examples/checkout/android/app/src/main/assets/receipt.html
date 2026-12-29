@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipt</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 1rem; }
+  h1 { font-size: 1.15rem; }
+  ul { list-style: none; padding: 0; }
+  li { display: flex; justify-content: space-between; gap: .75rem; }
+</style>
+</head>
+<body>
+<main><p>Loading…</p></main>
+<script>
+const pounds = (cents) => `£${Math.floor(cents / 100).toLocaleString("en-GB")}.${String(cents % 100).padStart(2, "0")}`;
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+  node.append(...children);
+  return node;
+}
+
+function item(label, cents) {
+  return el("li", { "aria-label": `${label} ${pounds(cents)}` }, el("span", {}, label), el("span", {}, pounds(cents)));
+}
+
+async function show(number) {
+  const response = await fetch(`/api/orders/${number}`);
+  if (!response.ok) throw new Error(`the shop answered ${response.status}`);
+  const { order } = await response.json();
+  document.title = `Receipt for order ${order.number}`;
+  document.querySelector("main").replaceChildren(
+    el("h1", {}, document.title),
+    el(
+      "ul",
+      { "aria-label": "Receipt" },
+      ...order.lines.map((line) => item(`${line.quantity} × ${line.name}`, line.line_cents)),
+      item("VAT", order.tax_cents),
+      item("Total", order.total_cents),
+    ),
+    el("p", {}, `Paid with ${order.card.brand} ending ${order.card.last4}.`),
+  );
+}
+
+show({{number}}).catch((error) => {
+  document.title = "No receipt";
+  document.querySelector("main").replaceChildren(el("p", { role: "alert" }, `The receipt could not be shown: ${error.message}`));
+});
+</script>
+</body>
+</html>

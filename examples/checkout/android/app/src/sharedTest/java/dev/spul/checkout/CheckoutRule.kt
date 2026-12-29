@@ -15,12 +15,16 @@ import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.ViewInteraction
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import androidx.test.espresso.matcher.ViewMatchers.withText
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
 import okhttp3.mockwebserver.MockWebServer
 import org.hamcrest.Matchers.allOf
 import org.junit.Assert.assertEquals
@@ -31,8 +35,8 @@ import org.junit.runners.model.Statement
 /**
  * The checkout, described by meaning as the web client's suite does
  * (`examples/checkout/harness/checkout.ts`): each element is a role and an
- * accessible name. A step is over once no request is under way and nothing is
- * left to draw, so no test waits or tries again.
+ * accessible name. A step is over once the checkout has no work under way and
+ * nothing is left to draw, so no test waits or tries again.
  */
 class CheckoutRule : TestRule {
     private val compose = createEmptyComposeRule()
@@ -40,18 +44,26 @@ class CheckoutRule : TestRule {
     private val app = ApplicationProvider.getApplicationContext<CheckoutApp>()
 
     /** Opens the checkout with the shop's answers from a tape. */
-    fun open(tape: String, cart: Long? = null) {
-        val answers = Tape(tape)
+    fun open(tape: String, cart: Long? = null, also: Map<String, String> = emptyMap()) {
+        val answers = Tape(tape, also)
         server.dispatcher = answers
-        app.shop = Shop(app.client, server.url("/"))
+        app.shop = Shop(client(), server.url("/"))
         val saved = app.getSharedPreferences("checkout", Context.MODE_PRIVATE).edit().clear()
         if (cart != null) saved.putLong("cart", cart)
         saved.commit()
         this.answers = answers
-        scenario = ActivityScenario.launch(MainActivity::class.java)
+        scenario = ActivityScenario.launch(MainActivity::class.java).onActivity {
+            work = ViewModelProvider(it)[CheckoutModel::class.java].viewModelScope.coroutineContext.job
+        }
     }
 
     private var answers: Tape? = null
+
+    /** What the checkout is doing: a request, and what it does with the answer. */
+    @Volatile private var work: Job? = null
+
+    /** What else has to be so before a step is over. */
+    @Volatile var ready = { true }
     private var scenario: ActivityScenario<MainActivity>? = null
 
     fun title() = compose.onNode(isHeading() and hasTextExactly("Checkout"))
@@ -94,10 +106,10 @@ class CheckoutRule : TestRule {
 
     override fun apply(base: Statement, description: Description): Statement = compose.apply(object : Statement() {
         override fun evaluate() {
-            val requests = object : IdlingResource {
-                override val isIdleNow get() = app.client.dispatcher.run { runningCallsCount() + queuedCallsCount() == 0 }
+            val working = object : IdlingResource {
+                override val isIdleNow get() = ready() && work?.children?.none() ?: true
             }
-            compose.registerIdlingResource(requests)
+            compose.registerIdlingResource(working)
             server.start()
             try {
                 base.evaluate()
@@ -106,7 +118,7 @@ class CheckoutRule : TestRule {
             } finally {
                 scenario?.close()
                 server.shutdown()
-                compose.unregisterIdlingResource(requests)
+                compose.unregisterIdlingResource(working)
             }
         }
     }, description)

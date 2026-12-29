@@ -1,0 +1,48 @@
+package dev.spul.checkout
+
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
+import androidx.test.espresso.web.assertion.WebViewAssertions.webContent
+import androidx.test.espresso.web.matcher.DomMatchers.containingTextInBody
+import androidx.test.espresso.web.sugar.Web.onWebView
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** The receipt is a web page, which only a device can show. */
+@RunWith(AndroidJUnit4::class)
+class ReceiptTest {
+    @get:Rule val checkout = CheckoutRule()
+
+    @Test fun theReceiptIsAWebPageThatAsksTheShopForTheOrder() {
+        checkout.open(
+            "client--paying-with-a-saved-card-confirms-the-order-and-promises-a-receipt",
+            also = mapOf("GET /api/orders/1001" to "POST /api/carts/1/checkout"),
+        )
+        checkout.add("House blend beans, 250 g").tap()
+        checkout.card("Visa ending 4242, expires 12/2030").tap()
+        checkout.pay("£10.20").tap()
+        // The page has its title once it has the order.
+        var title = ""
+        checkout.settled {
+            onView(isAssignableFrom(WebView::class.java)).check { view, _ ->
+                (view as WebView).webChromeClient = object : WebChromeClient() {
+                    override fun onReceivedTitle(view: WebView, now: String) {
+                        title = now
+                    }
+                }
+            }
+        }
+        checkout.orderButton("View receipt").perform(click())
+        checkout.ready = { title == "Receipt for order 1001" || title == "No receipt" }
+        checkout.settled {
+            for (text in listOf("Receipt for order 1001", "1 × House blend beans, 250 g", "£10.20", "Paid with Visa ending 4242.")) {
+                onWebView().check(webContent(containingTextInBody(text)))
+            }
+        }
+    }
+}

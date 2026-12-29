@@ -54,4 +54,5 @@ dependencies {
     }
     testImplementation("org.robolectric:robolectric:4.15.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.espresso:espresso-web:3.6.1")
 }

@@ -4,6 +4,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -94,6 +95,19 @@ class CheckoutTest {
         checkout.order("You paid £10.20 with your Visa ending 4242.").check(matches(isDisplayed()))
         checkout.order("A receipt is on its way to sam@example.com.").check(matches(isDisplayed()))
         checkout.orderButton("Start a new order").check(matches(isDisplayed()))
+    }
+
+    @Test fun aNewOrderStartsWithAnEmptyCart() {
+        checkout.open(
+            "client--paying-with-a-saved-card-confirms-the-order-and-promises-a-receipt",
+            also = mapOf("POST /api/carts" to "POST /api/carts"),
+        )
+        checkout.add("House blend beans, 250 g").tap()
+        checkout.card("Visa ending 4242, expires 12/2030").tap()
+        checkout.pay("£10.20").tap()
+        checkout.orderButton("Start a new order").perform(click())
+        checkout.note("Your cart is empty.").performScrollTo().assertIsDisplayed()
+        checkout.pay("£0.00").performScrollTo().assertIsNotEnabled()
     }
 
     @Test fun anExpiredCardIsDeclinedAndAnotherCanBeChosen() {
