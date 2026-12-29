@@ -28,9 +28,11 @@ ROUTES = {
   "/films" => ->(films:) { FilmsJob.perform_async(films) },
   "/held" => ->(hours: 0) { HeldJob.perform_in(hours * 3600) },
   "/parcels" => ->(hours:) { ParcelJob.perform_in(hours * 3600) },
-  "/unreachable" => lambda {
+  "/again" => ->(job:) { Sidekiq::Client.push("class" => ReceiptJob, "args" => ["ada@example.com"], "jid" => job) },
+  "/unreachable" => lambda { |**given|
     nowhere = Sidekiq::RedisConnection.create(url: "redis://127.0.0.1:1", size: 1)
-    Sidekiq::Client.new(pool: nowhere).push("class" => ReceiptJob, "args" => ["ada@example.com"])
+    given = given.transform_keys(job: "jid")
+    Sidekiq::Client.new(pool: nowhere).push("class" => ReceiptJob, "args" => ["ada@example.com"], **given)
   },
   "/inventories" => -> { InventoryJob.perform_async },
   "/cards" => ->(email:) { CardJob.perform_later(email).job_id },

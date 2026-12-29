@@ -148,6 +148,38 @@ test("a job that Redis does not take is no longer work", async (t) => {
   assert.deepEqual(steps(web), []);
 });
 
+const waits = (m: Message, job: string) => m.type === "work" && (m as WorkMessage).items.some((it) => it.queued === true && it.id === `mail ${job}`);
+
+test("a job queued again is work anew, as a worker may have run it since", async (t) => {
+  const { web, post } = await shop(t);
+  const job = await post("/orders", { email: "ada@example.com" });
+  const from = web.messages.length;
+  await post("/again", { job });
+  const then = web.messages.slice(from);
+  const told = then.findIndex((m) => m.type === "record" && (m as RecordMessage).body.phase === "queued");
+  const work = then.slice(0, told).filter((m) => m.type === "work");
+  assert.deepEqual(work.map((m) => waits(m, job)).slice(-2), [false, true]);
+  assert.ok(work.every((m) => (m as WorkMessage).items.length > 0), "never idle");
+  assert.equal(web.lastWork()!.items.filter((it) => it.id === `mail ${job}`).length, 1);
+});
+
+test("a job that waits goes on waiting when it cannot be queued again", async (t) => {
+  const { web, post } = await shop(t);
+  const job = await post("/orders", { email: "ada@example.com" });
+  await assert.rejects(post("/unreachable", { job }));
+  assert.ok(waits(web.lastWork()!, job));
+  assert.deepEqual(phases(web, job), ["queued"]);
+});
+
+test("many jobs queued at once are one change of the work", async (t) => {
+  const { web, post } = await shop(t);
+  const from = web.messages.length;
+  const jobs = await post("/reminders/all", { emails: Array.from({ length: 300 }, (_, at) => `${at}@example.com`) });
+  const work = web.messages.slice(from).filter((m) => m.type === "work");
+  assert.ok(work.length < 10, `${work.length} messages`);
+  assert.equal(web.lastWork()!.items.filter((it) => it.queued === true).length, jobs.length);
+});
+
 test("a job that another one queues runs in the same trace", async (t) => {
   const { post, worker } = await shop(t);
   await post("/orders/slowly", { email: "ada@example.com" });
