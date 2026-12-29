@@ -10,8 +10,9 @@
  * `previous/<stack>.patch`: an app is not only its lockfile. `newest` is what
  * someone who installs the shop's dependencies today would get. It stays in
  * the ranges that the shop's manifest gives, so a new major version of the
- * framework is no part of it: a person moves the shop to that. Only what is
- * pinned exactly, as Next.js's starter does, goes to the newest there is.
+ * framework is no part of it: a person moves the shop to that. What a manifest
+ * pins exactly stays, but for the framework's own packages where its starter
+ * pins them, as Next.js's does: those go to the newest there is.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
@@ -33,7 +34,7 @@ export function withPrevious(): string[] {
 const managers: Record<string, { lock: string[]; newest: string[] }> = {
   "package-lock.json": { lock: ["npm", "install", "--package-lock-only"], newest: ["npm", "update", "--package-lock-only"] },
   "pnpm-lock.yaml": { lock: ["pnpm", "install", "--lockfile-only", "--no-frozen-lockfile"], newest: ["pnpm", "update", "--lockfile-only"] },
-  "yarn.lock": { lock: ["yarn", "install", "--mode=update-lockfile"], newest: ["yarn", "up", "--recursive", "*", "--mode=update-lockfile"] },
+  "yarn.lock": { lock: ["yarn", "install", "--mode=update-lockfile"], newest: ["yarn", "up", "--recursive", "**", "--mode=update-lockfile"] },
   "uv.lock": { lock: ["uv", "lock"], newest: ["uv", "lock", "--upgrade"] },
   "Gemfile.lock": { lock: ["bundle", "lock"], newest: ["bundle", "lock", "--update"] },
 };

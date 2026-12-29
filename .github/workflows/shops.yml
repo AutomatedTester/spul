@@ -125,6 +125,15 @@ jobs:
           "$SPUL_BIN" ci --filter "shop-$STACK" | tee target/spul/ci.txt
         env:
           STACK: ${{ matrix.stack }}
+      # `spul ci` passes with a test that it could not decide. For the other
+      # versions the record that is kept below fails on that.
+      - name: The newest releases left no test undecided
+        if: matrix.versions == 'newest'
+        shell: bash
+        run: node examples/shop/scripts/frameworks.ts record --out "$RUNNER_TEMP/ran" --log target/spul/ci.txt --os linux --browser "$BROWSER" "shop-$STACK"
+        env:
+          BROWSER: ${{ matrix.browser }}
+          STACK: ${{ matrix.stack }}
       # A change that no test checks, made to a copy of the shop, has to be all
       # that the gap list names. No browser takes part, so once is enough.
       - name: The gap list has what no test checks, and nothing else
