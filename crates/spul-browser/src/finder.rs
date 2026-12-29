@@ -6,6 +6,11 @@
 //! driver that matches, or downloads both. It keeps them in its own cache,
 //! so only the first time takes long.
 //!
+//! Some Linux machines block the sandbox Chrome keeps pages in: for root,
+//! and on newer Ubuntu for a Chrome that is not installed as a package.
+//! Chrome then does not start. There, and only there, Spul starts it with
+//! `--no-sandbox`, and says so on standard error.
+//!
 //! Spul finds Selenium Manager in the npm package `@selenium/manager`,
 //! which the `spul` package depends on, or where `SE_MANAGER_PATH` says, as
 //! Selenium does. It never sends usage statistics for Spul.
@@ -30,6 +35,9 @@ const QUIET: Duration = Duration::from_secs(2);
 
 /// How long finding a browser may take, its download included.
 const CEILING: Duration = Duration::from_secs(600);
+
+/// How long Chrome may take to show whether its sandbox works.
+const SANDBOX_CEILING: Duration = Duration::from_secs(20);
 
 /// Where the package of Selenium Manager's binary for this system is, below
 /// a `node_modules` directory. The macOS one is for every Mac, and the
@@ -130,7 +138,7 @@ impl LaunchOptions {
     pub async fn find() -> ToolResult<Self> {
         let var = |name: &str| std::env::var_os(name);
         let missing = match Self::try_from_env() {
-            Ok(options) => return Ok(options),
+            Ok(options) => return Ok(options.for_sandbox(sandbox_in_doubt()).await),
             Err(missing) => missing,
         };
         // Not when SPUL_BROWSER names no browser that Spul drives.
@@ -140,7 +148,31 @@ impl LaunchOptions {
         let Some(manager) = manager() else {
             return Err(internal(missing));
         };
-        Self::ask(&manager, kind, var).await
+        let options = Self::ask(&manager, kind, var).await?;
+        Ok(options.for_sandbox(sandbox_in_doubt()).await)
+    }
+
+    /// These options, with `--no-sandbox` added where Chrome says that this
+    /// machine blocks its sandbox. Chrome is only started to find out when
+    /// that is `in_doubt`. A Chrome that fails in another way keeps its
+    /// sandbox, so that the session's own error says what is wrong.
+    async fn for_sandbox(mut self, in_doubt: bool) -> Self {
+        let asked = self.args.iter().any(|arg| arg == NO_SANDBOX);
+        if !in_doubt || asked || self.browser != BrowserKind::Chrome {
+            return self;
+        }
+        let Some(chrome) = &self.binary else {
+            return self;
+        };
+        if sandbox_is_blocked(chrome).await {
+            eprintln!(
+                "spul: this machine blocks Chrome's sandbox, so Chrome runs without it \
+                 ({NO_SANDBOX}). Open only pages you trust, or install Chrome as a package \
+                 and do not run as root."
+            );
+            self.args.push(NO_SANDBOX.into());
+        }
+        self
     }
 
     /// What the variables say, and what `manager` finds for the rest.
@@ -171,6 +203,55 @@ impl LaunchOptions {
             ))
         })
     }
+}
+
+const NO_SANDBOX: &str = "--no-sandbox";
+
+/// Whether this machine may block Chrome's sandbox: Chrome refuses to use it
+/// as root, and it needs user namespaces, which these settings of the kernel
+/// limit.
+#[cfg(target_os = "linux")]
+fn sandbox_in_doubt() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let root = std::fs::metadata("/proc/self").is_ok_and(|me| me.uid() == 0);
+    let is = |setting: &str, value: &str| {
+        std::fs::read_to_string(Path::new("/proc/sys").join(setting))
+            .is_ok_and(|now| now.trim() == value)
+    };
+    root || is("kernel/apparmor_restrict_unprivileged_userns", "1")
+        || is("kernel/unprivileged_userns_clone", "0")
+        || is("user/max_user_namespaces", "0")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sandbox_in_doubt() -> bool {
+    false
+}
+
+/// Starts `chrome` on an empty page, and reads whether it gave up for want
+/// of a sandbox.
+async fn sandbox_is_blocked(chrome: &Path) -> bool {
+    let Ok(profile) = tempfile::tempdir() else {
+        return false;
+    };
+    let mut data = OsString::from("--user-data-dir=");
+    data.push(profile.path());
+    let running = Command::new(chrome)
+        .args(["--headless=new", "--no-first-run", "--dump-dom"])
+        .arg(data)
+        .arg("about:blank")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .output();
+    let Ok(Ok(output)) = timeout(SANDBOX_CEILING, running).await else {
+        return false;
+    };
+    let said = String::from_utf8_lossy(&output.stderr);
+    !output.status.success()
+        && (said.contains("No usable sandbox")
+            || said.contains("Running as root without --no-sandbox"))
 }
 
 /// What Selenium Manager answered.
