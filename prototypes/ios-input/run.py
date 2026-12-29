@@ -43,7 +43,7 @@ def build():
                 {"UISceneConfigurationName": "Default", "UISceneDelegateClassName": "SceneDelegate"}]}}}))
     run("codesign", "--force", "--sign", "-", app)
     run("xcrun", "-sdk", "iphonesimulator", "clang", "-target", TARGET, "-dynamiclib", "-fobjc-arc",
-        "-Wl,-U,_IOHIDEventGetTimeStamp", "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
+        "-Wl,-U,_IOHIDEventGetTimeStamp,-U,_IOHIDEventSystemClientRegisterEventCallback", "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
         HERE.parent / "ios-clock" / "clock.m", "-o", OUT / "clock.dylib")
     run("codesign", "--force", "--sign", "-", OUT / "clock.dylib")
 

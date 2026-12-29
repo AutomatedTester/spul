@@ -8,6 +8,8 @@ final class Host: XCTestCase {
     var notes = URL(fileURLWithPath: "/dev/null")
     var clock = false
     var runs = false
+    var marked = false
+    var outFolder = URL(fileURLWithPath: "/dev/null")
     var moved = 0.0
 
     func seen(_ name: String) -> [String: Any]? {
@@ -32,7 +34,13 @@ final class Host: XCTestCase {
     /// How a touch landed: at once, or only once the app's clock had moved.
     @MainActor func landed(_ name: String, from: Date) -> [String: Any] {
         if runs {  // the clock keeps pace with the real one until it lands
-            let done = until(["text field", "typed"].contains(name) ? 8 : 3.5) { self.seen(name) != nil }
+            let done = until(["text field", "typed", "long press"].contains(name) ? 8 : 4) { self.seen(name) != nil }
+            if !done && !marked {
+                // The script on the Mac looks at what the app is doing.
+                marked = true
+                try? Data().write(to: outFolder.appendingPathComponent("stuck-\(name)-\(notes.lastPathComponent.replacingOccurrences(of: ".notes", with: ""))"))
+                _ = until(6) { false }
+            }
             return done ? ["landed": "at once", "ms": Date().timeIntervalSince(from) * 1000] : ["landed": "never"]
         }
         // The first keyboard takes seconds to come up.
@@ -67,6 +75,8 @@ final class Host: XCTestCase {
         self.clock = clock
         runs = way.hasPrefix("clock runs")
         moved = 0
+        marked = false
+        outFolder = out
         notes = out.appendingPathComponent("\(screen)-\(clock)-\(way).notes")
         try? Data().write(to: notes)
         _ = spul_waits(way == "tap")
@@ -112,19 +122,11 @@ final class Host: XCTestCase {
                 said.merge(landed(name, from: from)) { a, _ in a }
             }
             row[name] = said
-            if clock && name == "button" && said["landed"] as? String == "never" {
-                // The script on the Mac looks at what the app is doing.
-                try? Data().write(to: out.appendingPathComponent("stuck-\(screen)-\(way)"))
-                row["clock"] = spul_ask("sites") ?? "no answer"
-                _ = until(20) { false }
-                row["clock, later"] = spul_ask("sites") ?? "no answer"
-                return row
-            }
         }
         if seen("text field") != nil {
             from = Date()
             var refused: String?, taken = false
-            if runs { _ = spul_ask("run") }
+            if runs { _ = spul_ask("run on") }  // text is no touch
             spul_type("mug") { e in DispatchQueue.main.async { refused = e; taken = true } }
             var said = landed("typed", from: from)
             if !until(10, { taken }) { said["error"] = "the system never said it took the text" }

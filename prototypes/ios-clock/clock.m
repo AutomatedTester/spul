@@ -205,10 +205,28 @@ static CFAbsoluteTime my_cf_now(void) { return draws(PC) ? CFAbsoluteTimeGetCurr
 // When a touch happened. The system stamps it in real time, which is far ahead of
 // a clock that stands still.
 extern uint64_t IOHIDEventGetTimeStamp(CFTypeRef event) __attribute__((weak_import));
-static void fetch_event(CFTypeRef event, void *pc);
 static _Atomic bool pacing;
-static uint64_t my_hid_time(CFTypeRef event) { if (on && pacing) fetch_event(event, PC); return on && try_h ? v_abs() : IOHIDEventGetTimeStamp(event); }
+static uint64_t my_hid_time(CFTypeRef event) { return on && try_h ? v_abs() : IOHIDEventGetTimeStamp(event); }
 INTERPOSE(my_hid_time, IOHIDEventGetTimeStamp)
+
+// Every touch comes in through a callback on this client. Ours goes first, so
+// that a touch can be held before UIKit has it or any lock of its own.
+typedef void (*HIDCallback)(void *target, void *refcon, void *sender, CFTypeRef event);
+extern void IOHIDEventSystemClientRegisterEventCallback(void *client, HIDCallback f, void *target, void *refcon) __attribute__((weak_import));
+typedef struct { HIDCallback f; void *target, *refcon; } Listener;
+static void fetch_event(CFTypeRef event);
+static void my_hid_event(void *target, void *refcon, void *sender, CFTypeRef event) {
+  Listener *l = target;
+  if (pacing) fetch_event(event);
+  l->f(l->target, l->refcon, sender, event);
+}
+static void my_hid_register(void *client, HIDCallback f, void *target, void *refcon) {
+  if (!f) return IOHIDEventSystemClientRegisterEventCallback(client, f, target, refcon);
+  Listener *l = malloc(sizeof *l);
+  *l = (Listener){f, target, refcon};
+  IOHIDEventSystemClientRegisterEventCallback(client, my_hid_event, l, NULL);
+}
+INTERPOSE(my_hid_register, IOHIDEventSystemClientRegisterEventCallback)
 INTERPOSE(my_abs, mach_absolute_time)
 INTERPOSE(my_cont, mach_continuous_time)
 INTERPOSE(my_approx, mach_approximate_time)
@@ -496,15 +514,24 @@ static int advance_to(uint64_t to) {
 // never behind the touch: a finger that was down for 60 ms was so for the app.
 static _Atomic bool still = true;
 static _Atomic int touches;  // how many there have been
+static _Atomic int waiting;
+static _Atomic bool by_touch;
+// While a touch is under way its own times move the clock, so that how fast the
+// app or the computer is makes no difference to how long the touch was.
+static _Atomic uint64_t down, down_at, allowed, last_stamp, handed_on, last_real;
+static _Atomic int touch_seen;
+static _Atomic bool finger;
 static void *keep_pace(void *unused) {
   for (;;) @autoreleasepool {
     if (!pacing) { still = true; usleep(1000); continue; }
     still = false;
     uint64_t from = moved, real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     while (pacing) @autoreleasepool {
-      uint64_t to = from + clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - real;
-      if (to > moved) advance_to(to);
-      usleep(2000);
+      uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW), to = from + now - real;
+      // From before the first touch until a moment after the last.
+      if (by_touch && (touch_seen != touches || finger || waiting || now - last_real < 150000000)) { to = touch_seen == touches ? allowed : moved; from = moved > to ? moved : to; real = now; }
+      if (to > settled) advance_to(to);
+      usleep(1000);
     }
   }
   return NULL;
@@ -514,7 +541,6 @@ static void *keep_pace(void *unused) {
 // down for 3 s is so for the app, however slow the app is.
 static double fetch_times[3];  // begin, commit and deadline, as UIKit last had them
 static _Atomic int fetched, sent;
-static _Atomic int waiting;
 static __weak id fetcher;
 static void look_at_fetcher(void) {
   id f = fetcher;
@@ -532,27 +558,24 @@ static void passed(NSString *what) {
   if (!first || !slow) return;
   fprintf(slow, "WAY %s\n%s\n", what.UTF8String, [[NSThread callStackSymbols] componentsJoinedByString:@"\n"].UTF8String);
 }
-static _Atomic uint64_t down, down_at;
-static _Atomic int touch_seen;
-static void begin_touch(uint64_t stamp) {
-  if (touch_seen == touches) return;
-  down = stamp; down_at = moved; touch_seen = touches;
-}
-static void hold_touch(uint64_t stamp) {
-  if (!pacing) return;
-  begin_touch(stamp);
+static void fetch_event(CFTypeRef event) {
   if (NSThread.isMainThread) return;
-  waiting++;
-  while (pacing && stamp > down && settled < down_at + (stamp - down)) usleep(500);
-  waiting--;
-}
-// UIKit asks for the time of each event on the thread that fetches it, before it
-// hands it on: iOS 26 calls none of the methods below for a touch.
-static void fetch_event(CFTypeRef event, void *pc) {
-  if (NSThread.isMainThread || !in(pc, &uikit, 1)) return;
+  uint64_t stamp = nanos(IOHIDEventGetTimeStamp(event)), real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
   fetched++;
-  passed(@"the time of an event");
-  hold_touch(nanos(IOHIDEventGetTimeStamp(event)));
+  passed(@"a HID event");
+  waiting++;
+  if (touch_seen != touches) {
+    down = last_stamp = handed_on = stamp; down_at = allowed = moved; finger = true; last_real = real; touch_seen = touches;
+  } else if (stamp > last_stamp) {
+    // The app has the one before first.
+    while (pacing && handed_on < last_stamp && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - real < 1000000000) usleep(500);
+    if (handed_on < last_stamp) tally(escaped, @"a touch that was not handed on", (void *)fetch_event);
+    allowed = down_at + (stamp - down);
+    while (pacing && settled < allowed) usleep(500);
+    last_stamp = stamp;
+  }
+  last_real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+  waiting--;
 }
 static void follow_touches(void) {
   ways = [NSMutableDictionary dictionary];
@@ -563,32 +586,18 @@ static void follow_touches(void) {
     for (unsigned k = 0; k < n; k++) fprintf(slow, "METHOD %s %s %s\n", class_getName(c), sel_getName(method_getName(m[k])), method_getTypeEncoding(m[k]));
     free(m);
   }
-  for (NSString *name in @[@"_receiveHIDEvent:", @"_receiveHIDEventInternal:", @"filterEvent:", @"_enqueueHIDEvent:"]) {
-    Class c = [name hasPrefix:@"_enqueue"] ? env : fetch;
-    SEL sel = NSSelectorFromString(name);
-    if (!class_getInstanceMethod(c, sel)) continue;
-    swap(c, sel, ^id(IMP old) {
-      return ^(id me, CFTypeRef event) {
-        if (c == fetch) fetcher = me;
-        fetched++;
-        passed(name);
-        hold_touch(nanos(IOHIDEventGetTimeStamp(event)));
-        ((void (*)(id, SEL, CFTypeRef))old)(me, sel, event); }; });
-  }
-  SEL drain = NSSelectorFromString(@"drainEventsIntoEnvironment:");
-  if (class_getInstanceMethod(fetch, drain)) swap(fetch, drain, ^id(IMP old) {
-    return ^(id me, id into) { fetcher = me; passed(@"drain"); ((void (*)(id, SEL, id))old)(me, drain, into); }; });
   swap(NSClassFromString(@"UIApplication"), @selector(sendEvent:), ^id(IMP old) {
     return ^(id app, id event) {
       sent++;
       passed(@"sendEvent:");
-      if (pacing && [[event valueForKey:@"type"] intValue] == 0) {  // touches
-        uint64_t stamp = (uint64_t)([[event valueForKey:@"timestamp"] doubleValue] * 1e9);
-        begin_touch(stamp);
-        // Not held, so at least the clock is not behind.
-        if (stamp > down) raise_to(down_at + (stamp - down));
+      bool touch = [[event valueForKey:@"type"] intValue] == 0, still_down = false;
+      if (touch) for (id t in [event valueForKey:@"allTouches"]) {
+        int phase = [[t valueForKey:@"phase"] intValue];
+        still_down |= phase != 3 && phase != 4;
       }
-      ((void (*)(id, SEL, id))old)(app, @selector(sendEvent:), event); }; });
+      uint64_t stamp = (uint64_t)([[event valueForKey:@"timestamp"] doubleValue] * 1e9);
+      ((void (*)(id, SEL, id))old)(app, @selector(sendEvent:), event);
+      if (touch) { finger = still_down; handed_on = stamp + 1000; } }; });
 }
 
 static void *listen_to_mac(void *unused) {
@@ -604,7 +613,7 @@ static void *listen_to_mac(void *unused) {
     while (fgets(line, sizeof line, f)) @autoreleasepool {
       int fired = 0;
       if (!strncmp(line, "to ", 3)) fired = advance_to(strtoull(line + 3, NULL, 10));
-      if (!strncmp(line, "run", 3)) { touches++; still = false; pacing = true; }
+      if (!strncmp(line, "run", 3)) { by_touch = strncmp(line, "run on", 6); touches++; still = false; pacing = true; }
       if (!strncmp(line, "stop", 4)) { while (waiting) usleep(500); pacing = false; while (!still) usleep(500); }
       if (!strncmp(line, "sites", 5)) say_sites();
       bool frames = next_frame() != UINT64_MAX;
