@@ -1060,12 +1060,20 @@ const IN_AN_EFFECT: &str = "(run) => new Promise((done) => {
   const { port1, port2 } = new MessageChannel();
   let tasks = 0;
   port1.onmessage = () => {
-    for (const from = performance.now(); performance.now() < from + 10;);
+    // Some milliseconds of work: the clock stands still.
+    for (let i = 0; i < 5e6; i++) window.drawn = i;
     if (++tasks < 3) port2.postMessage(null);
     else done(run());
   };
   port2.postMessage(null);
 })";
+
+/// As a library does it that gathers what it has to say in a timer due now.
+const IN_A_TIMER: &str = "(run) => new Promise((done) => {
+  setTimeout(() => setTimeout(() => done(run()), 0), 0);
+})";
+/// It gives up on a request before it makes it, and then makes one like it.
+const NEVER_MADE: &str = "fetch('/first', { signal: AbortSignal.abort() }).catch(() => {})";
 
 /// Two requests are under way, and the page gives up on the second because of
 /// the answer to the first. Whether the second's answer was ready by then is
@@ -1077,7 +1085,9 @@ async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
         ("fetch", gives_up("", BY_FETCH, AT_ONCE)),
         ("effect", gives_up("", BY_FETCH, IN_AN_EFFECT)),
         ("twice", gives_up(TWICE, BY_FETCH, IN_AN_EFFECT)),
+        ("never", gives_up(NEVER_MADE, BY_FETCH, IN_AN_EFFECT)),
         ("xhr", gives_up("", BY_XHR, AT_ONCE)),
+        ("timer", gives_up("", BY_FETCH, IN_A_TIMER)),
     ];
     let mut world = String::new();
     for (name, html) in &pages {
@@ -1091,6 +1101,9 @@ async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
         ));
     }
     let dir = repo(&world);
+    // Only a virtual clock says that a timer is due now.
+    let virtual_clock = format!("[world]\nclock = {{ mode = \"virtual\" }}\n{world}");
+    std::fs::write(dir.path().join("spul.toml"), virtual_clock).unwrap();
     let c = Client::new(dir.path(), options, false);
     let mut wrong = Vec::new();
     for (name, _) in &pages {
@@ -1111,7 +1124,8 @@ async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
 
 /// The page takes the answers it only looks at the status of, those of two
 /// requests that are alike, one it copies, and those of a frame; what a worker
-/// asks for, no probe sees. None of them waits for an answer to be given up on.
+/// asks for, no probe sees. There are five of each kind: if Spul waited in vain
+/// for one kind, that would take five seconds.
 #[tokio::test]
 async fn an_answer_goes_as_soon_as_the_page_has_done_with_the_one_before() {
     let Some(options) = browser() else { return };
@@ -1148,5 +1162,33 @@ const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async () =>
     let dir = repo(&world);
     let c = Client::new(dir.path(), options, false);
     let (s, _) = c.open("npm:@x/app::quick", "http://app.test/").await;
+    c.says(&s, "Quick").await;
+}
+
+/// A page that a synchronous request holds up cannot say that it has taken the
+/// answers before that one. Spul waits for its word once, not for each.
+#[tokio::test]
+async fn a_page_that_is_held_up_costs_one_wait() {
+    let Some(options) = browser() else { return };
+    let html = r#"<p id="out">waiting</p><script>
+const from = performance.now();
+const asks = [];
+for (let i = 0; i < 6; i++) asks.push(fetch('/value?' + i).then((r) => r.json()));
+const xhr = new XMLHttpRequest();
+xhr.open('GET', '/value?now', false);
+xhr.send();
+Promise.all(asks).then(() => {
+  const took = performance.now() - from;
+  document.getElementById('out').textContent = took < 4000 ? 'Quick' : `Took ${took} ms`;
+});
+</script>"#;
+    let mut world = page_fixture("page", "http://app.test/", html);
+    world.push_str(
+        "[world.fixtures.value]\nmatch = { url = \"http://app.test/value*\" }\n\
+         response = { json = { value = 1 } }\n",
+    );
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let (s, _) = c.open("npm:@x/app::held-up", "http://app.test/").await;
     c.says(&s, "Quick").await;
 }

@@ -19,6 +19,13 @@ import type { ProbeGlobal } from "./probe.ts";
  */
 export const TAKEN_TASKS = 20;
 
+/**
+ * How long a request that is over waits for the gate to ask about it. The gate
+ * asks as soon as the browser tells of the request. The browser never tells of
+ * some, and the next one like them must not be taken for them.
+ */
+export const UNASKED_MS = 2000;
+
 /** One request of the page's, until it has taken the answer. */
 export interface Taking {
   /** The page has begun to read the body. Call what it returns when it has. */
@@ -44,34 +51,42 @@ export class Answers {
   readonly #base: () => string | undefined;
   readonly #task: (then: () => void) => void;
   readonly #isAtWork: () => boolean;
+  readonly #setTimeout: (then: () => void, ms: number) => unknown;
 
   /**
    * @param base what the page's own URLs are relative to
    * @param task runs something in a task of its own, which is no work of the
    *   page's
    * @param isAtWork whether tasks that the page has set off are to come
+   * @param setTimeout the browser's own, which is no work of the page's
    */
   constructor(
     base: () => string | undefined,
     task: (then: () => void) => void,
     isAtWork: () => boolean,
+    setTimeout: (then: () => void, ms: number) => unknown,
   ) {
     this.#base = base;
     this.#task = task;
     this.#isAtWork = isAtWork;
+    this.#setTimeout = setTimeout;
   }
 
   /** The page asks for something. */
   asks(method: string, url: string): Taking {
     const key = this.#key(method, url);
     const asked: Asked = {};
-    this.#asked.set(key, [...(this.#asked.get(key) ?? []), asked]);
+    const alike = this.#asked.get(key);
+    if (alike) alike.push(asked);
+    else this.#asked.set(key, [asked]);
     let reading = 0;
     /** Which of the page's steps came last: it goes on after each. */
     let step = 0;
     const over = (taken: boolean) => {
-      asked.taken ??= taken;
-      asked.tell?.(asked.taken);
+      if (asked.taken !== undefined) return;
+      asked.taken = taken;
+      if (asked.tell) asked.tell(taken);
+      else this.#setTimeout(() => this.#forget(key, asked), UNASKED_MS);
     };
     const goesOn = () => {
       const its = ++step;
@@ -105,11 +120,16 @@ export class Answers {
    */
   async taken(method: string, url: string): Promise<boolean | null> {
     const key = this.#key(method, url);
-    const [asked, ...later] = this.#asked.get(key) ?? [];
-    if (later.length > 0) this.#asked.set(key, later);
-    else this.#asked.delete(key);
+    const asked = this.#asked.get(key)?.[0];
     if (!asked) return null;
+    this.#forget(key, asked);
     return asked.taken ?? new Promise((tell) => (asked.tell = tell));
+  }
+
+  #forget(key: string, asked: Asked): void {
+    const left = this.#asked.get(key)?.filter((one) => one !== asked) ?? [];
+    if (left.length > 0) this.#asked.set(key, left);
+    else this.#asked.delete(key);
   }
 
   #key(method: string, url: string): string {

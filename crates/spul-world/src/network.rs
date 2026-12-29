@@ -721,6 +721,7 @@ impl Interceptor {
             queue: VecDeque::new(),
             released: None,
             taken: HashMap::new(),
+            silent: false,
             taking: JoinSet::new(),
             gate,
             intercept: me.intercept.clone(),
@@ -1792,6 +1793,10 @@ struct Task {
     /// What the pages say of the answers to their requests, by the request's
     /// id. One that is not there was not asked about.
     taken: HashMap<String, Taken>,
+    /// Whether a page has let a second pass without a word, and none has said
+    /// anything since: a synchronous request may hold it up, or a dialog. The
+    /// browser's word is enough until then.
+    silent: bool,
     /// The pages being asked.
     taking: JoinSet<(String, Taken)>,
     gate: Gate,
@@ -1903,6 +1908,7 @@ impl Task {
                 Some(_) = self.asking.join_next() => continue,
                 Some(said) = self.taking.join_next() => {
                     if let Ok((id, taken)) = said {
+                        self.silent = false;
                         self.taken.insert(id, taken);
                         self.go_on();
                         self.release().await;
@@ -1919,6 +1925,7 @@ impl Task {
                         None => std::future::pending().await,
                     }
                 } => {
+                    self.silent = self.released.as_ref().is_some_and(|r| r.delivered);
                     self.set_released(None);
                     self.release().await;
                     self.progress.notify_waiters();
@@ -2608,7 +2615,7 @@ impl Task {
             return;
         };
         let over = match self.taken.get(&released.key.0) {
-            Some(Taken::NotYet) => false,
+            Some(Taken::NotYet) => self.silent && released.delivered,
             Some(Taken::GivenUp) => true,
             Some(Taken::Yes) | None => released.delivered,
         };

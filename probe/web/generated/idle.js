@@ -315,33 +315,41 @@ var __spulIdle = (() => {
 
   // src/taken.ts
   var TAKEN_TASKS = 20;
+  var UNASKED_MS = 2e3;
   var Answers = class {
     /** Those the gate has not asked about, by method and URL, oldest first. */
     #asked = /* @__PURE__ */ new Map();
     #base;
     #task;
     #isAtWork;
+    #setTimeout;
     /**
      * @param base what the page's own URLs are relative to
      * @param task runs something in a task of its own, which is no work of the
      *   page's
      * @param isAtWork whether tasks that the page has set off are to come
+     * @param setTimeout the browser's own, which is no work of the page's
      */
-    constructor(base, task, isAtWork) {
+    constructor(base, task, isAtWork, setTimeout) {
       this.#base = base;
       this.#task = task;
       this.#isAtWork = isAtWork;
+      this.#setTimeout = setTimeout;
     }
     /** The page asks for something. */
     asks(method, url) {
       const key = this.#key(method, url);
       const asked = {};
-      this.#asked.set(key, [...this.#asked.get(key) ?? [], asked]);
+      const alike = this.#asked.get(key);
+      if (alike) alike.push(asked);
+      else this.#asked.set(key, [asked]);
       let reading = 0;
       let step = 0;
       const over = (taken) => {
-        asked.taken ??= taken;
-        asked.tell?.(asked.taken);
+        if (asked.taken !== void 0) return;
+        asked.taken = taken;
+        if (asked.tell) asked.tell(taken);
+        else this.#setTimeout(() => this.#forget(key, asked), UNASKED_MS);
       };
       const goesOn = () => {
         const its = ++step;
@@ -374,11 +382,15 @@ var __spulIdle = (() => {
      */
     async taken(method, url) {
       const key = this.#key(method, url);
-      const [asked, ...later] = this.#asked.get(key) ?? [];
-      if (later.length > 0) this.#asked.set(key, later);
-      else this.#asked.delete(key);
+      const asked = this.#asked.get(key)?.[0];
       if (!asked) return null;
+      this.#forget(key, asked);
       return asked.taken ?? new Promise((tell) => asked.tell = tell);
+    }
+    #forget(key, asked) {
+      const left = this.#asked.get(key)?.filter((one) => one !== asked) ?? [];
+      if (left.length > 0) this.#asked.set(key, left);
+      else this.#asked.delete(key);
     }
     #key(method, url) {
       let whole = url;
@@ -1207,38 +1219,38 @@ var __spulIdle = (() => {
     const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
     const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
     const isAtWork = () => hasTasks() || clock.virtual && clock.reasons().length > 0;
-    const answers = new Answers(() => win.document?.baseURI, task, isAtWork);
+    const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
     registerAnswers(probeGlobal(target), answers);
     const fetch = win.fetch;
     if (fetch) {
       win.fetch = function(input, init) {
         const { method, url } = requested(input, init);
         const what = `${method} ${url}`;
-        const taking = answers.asks(method, url);
         const end = tracker.begin(`fetch ${what}`);
         const joinChain = clock.carry();
         const signal = init?.signal ?? input?.signal;
+        const taking = signal?.aborted ? void 0 : answers.asks(method, url);
         try {
           return fetch.call(win, input, init).then(
             (r) => {
               joinChain();
               trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout, taking });
-              taking.answered();
+              taking?.answered();
               end();
               return r;
             },
             (e) => {
-              if (signal?.aborted) taking.dropped();
+              if (signal?.aborted) taking?.dropped();
               else {
                 joinChain();
-                taking.answered();
+                taking?.answered();
               }
               end();
               throw e;
             }
           );
         } catch (e) {
-          taking.dropped();
+          taking?.dropped();
           end();
           throw e;
         }
@@ -1251,6 +1263,7 @@ var __spulIdle = (() => {
       const abort = xhr.abort;
       const what = /* @__PURE__ */ new WeakMap();
       const joins = /* @__PURE__ */ new WeakMap();
+      const takings = /* @__PURE__ */ new WeakMap();
       const heard = /* @__PURE__ */ new WeakSet();
       const answered = function() {
         if (this.readyState !== 4) return;
@@ -1260,25 +1273,32 @@ var __spulIdle = (() => {
       xhr.open = function(...args) {
         what.set(this, { method: String(args[0]).toUpperCase(), url: String(args[1]) });
         joins.delete(this);
-        if (!heard.has(this)) this.addEventListener("readystatechange", answered);
+        takings.get(this)?.dropped();
+        if (!heard.has(this)) {
+          this.addEventListener("readystatechange", answered);
+          this.addEventListener("loadend", () => takings.get(this)?.answered());
+        }
         heard.add(this);
         return open.apply(this, args);
       };
       xhr.abort = function() {
         joins.delete(this);
+        takings.get(this)?.dropped();
         return abort.call(this);
       };
       xhr.send = function(body) {
         const { method, url } = what.get(this) ?? {};
         const end = tracker.begin(`xhr ${method ? `${method} ${url}` : "request"}`);
+        this.addEventListener("loadend", end, { once: true });
+        const before = takings.get(this);
         const taking = method ? answers.asks(method, url) : void 0;
-        this.addEventListener("abort", () => taking?.dropped(), { once: true });
-        this.addEventListener("loadend", () => (end(), taking?.answered()), { once: true });
+        if (taking) takings.set(this, taking);
         joins.set(this, clock.carry());
         try {
           return send.call(this, body);
         } catch (e) {
-          taking?.dropped();
+          taking?.answered();
+          if (before) takings.set(this, before);
           end();
           throw e;
         }
@@ -1643,10 +1663,10 @@ var __spulIdle = (() => {
       replace(response, name, (read) => (...args) => {
         const end = tracker.begin(`read ${what}`);
         const joinChain = clock.carry();
-        const hasRead = taking.reads();
+        const hasRead = taking?.reads();
         const isRead = () => {
           if (!signal?.aborted) joinChain();
-          hasRead();
+          hasRead?.();
           end();
         };
         try {
@@ -1654,7 +1674,7 @@ var __spulIdle = (() => {
           reading.then(isRead, isRead);
           return reading;
         } catch (e) {
-          hasRead();
+          hasRead?.();
           end();
           throw e;
         }
@@ -1699,10 +1719,10 @@ var __spulIdle = (() => {
       longest ??= setTimeout(isEndless, STREAM_MS);
       const joinChain = clock.carry();
       const work = tracker.begin(`read ${what}`);
-      const hasRead = taking.reads();
+      const hasRead = taking?.reads();
       const end = () => {
         if (!waits.delete(end)) return;
-        hasRead();
+        hasRead?.();
         work();
       };
       waits.add(end);

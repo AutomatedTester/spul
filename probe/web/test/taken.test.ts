@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Answers, TAKEN_TASKS } from "../src/taken.ts";
+import { Answers, TAKEN_TASKS, UNASKED_MS } from "../src/taken.ts";
 
 /** Answers on a page whose tasks run when told to. */
 function page(isAtWork = () => false) {
   const tasks: Array<() => void> = [];
-  const answers = new Answers(() => "http://shop.test/cart/", (then) => tasks.push(then), isAtWork);
+  const timers: Array<() => void> = [];
+  const answers = new Answers(
+    () => "http://shop.test/cart/",
+    (then) => tasks.push(then),
+    isAtWork,
+    (then, ms) => {
+      assert.equal(ms, UNASKED_MS);
+      timers.push(then);
+    },
+  );
   /** What the gate has been told so far. */
   const told: unknown[] = [];
   const ask = (url: string, method = "GET") =>
@@ -14,7 +23,9 @@ function page(isAtWork = () => false) {
     for (; count > 0 && tasks.length > 0; count--) tasks.shift()!();
     await new Promise(setImmediate);
   };
-  return { answers, told, ask, run };
+  /** Lets the time pass in which the gate asks. */
+  const wait = () => timers.splice(0).forEach((then) => then());
+  return { answers, told, ask, run, wait };
 }
 
 const ITEMS = "http://shop.test/cart/items";
@@ -94,4 +105,20 @@ test("a page says so when it gives up on a request, and when it made none", asyn
   asked.dropped();
   await run();
   assert.deepEqual(told, [null, false]);
+});
+
+test("a request that the browser never told of is not taken for the next", async () => {
+  const { answers, told, ask, run, wait } = page();
+  answers.asks("GET", "items").dropped();
+  answers.asks("GET", "items").answered();
+  await run();
+  wait();
+  const next = answers.asks("GET", "items");
+  ask(ITEMS);
+  await run();
+  wait();
+  assert.deepEqual(told, []);
+  next.answered();
+  await run();
+  assert.deepEqual(told, [true]);
 });

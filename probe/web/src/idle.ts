@@ -1447,7 +1447,7 @@ export function installIdle(
   const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
   // Under a real clock nothing tells a timer due now from one due later.
   const isAtWork = () => hasTasks() || (clock.virtual && clock.reasons().length > 0);
-  const answers = new Answers(() => win.document?.baseURI, task, isAtWork);
+  const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
   registerAnswers(probeGlobal(target), answers);
 
   const fetch = win.fetch;
@@ -1455,31 +1455,32 @@ export function installIdle(
     win.fetch = function (input, init) {
       const { method, url } = requested(input, init);
       const what = `${method} ${url}`;
-      const taking = answers.asks(method, url);
       const end = tracker.begin(`fetch ${what}`);
       const joinChain = clock.carry();
       const signal = init?.signal ?? (input as { signal?: AbortSignal } | null)?.signal;
+      // The browser never tells of one that is given up on before it is made.
+      const taking = signal?.aborted ? undefined : answers.asks(method, url);
       try {
         return fetch.call(win, input, init).then(
           (r) => {
             joinChain();
             trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout, taking });
-            taking.answered();
+            taking?.answered();
             end();
             return r;
           },
           (e: unknown) => {
-            if (signal?.aborted) taking.dropped();
+            if (signal?.aborted) taking?.dropped();
             else {
               joinChain();
-              taking.answered();
+              taking?.answered();
             }
             end();
             throw e;
           },
         );
       } catch (e) {
-        taking.dropped();
+        taking?.dropped();
         end();
         throw e;
       }
@@ -1494,6 +1495,7 @@ export function installIdle(
     const what = new WeakMap<XMLHttpRequest, { method: string; url: string }>();
     /** Those on their way, and those listened to. */
     const joins = new WeakMap<XMLHttpRequest, () => void>();
+    const takings = new WeakMap<XMLHttpRequest, Taking>();
     const heard = new WeakSet<XMLHttpRequest>();
     // The first event of the task that brings an answer.
     const answered = function (this: XMLHttpRequest) {
@@ -1504,26 +1506,35 @@ export function installIdle(
     xhr.open = function (this: XMLHttpRequest, ...args: unknown[]) {
       what.set(this, { method: String(args[0]).toUpperCase(), url: String(args[1]) });
       joins.delete(this);
-      // Listeners run in the order they came, so this one comes early.
-      if (!heard.has(this)) this.addEventListener("readystatechange", answered);
+      // It gives up on the last one, if that is still under way.
+      takings.get(this)?.dropped();
+      // Listeners run in the order they came, so these come early.
+      if (!heard.has(this)) {
+        this.addEventListener("readystatechange", answered);
+        this.addEventListener("loadend", () => takings.get(this)?.answered());
+      }
       heard.add(this);
       return (open as (...a: unknown[]) => void).apply(this, args);
     } as typeof xhr.open;
     xhr.abort = function (this: XMLHttpRequest) {
       joins.delete(this);
+      takings.get(this)?.dropped();
       return abort.call(this);
     };
     xhr.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
       const { method, url } = what.get(this) ?? {};
       const end = tracker.begin(`xhr ${method ? `${method} ${url}` : "request"}`);
+      this.addEventListener("loadend", end, { once: true });
+      const before = takings.get(this);
       const taking = method ? answers.asks(method, url!) : undefined;
-      this.addEventListener("abort", () => taking?.dropped(), { once: true });
-      this.addEventListener("loadend", () => (end(), taking?.answered()), { once: true });
+      if (taking) takings.set(this, taking);
       joins.set(this, clock.carry());
       try {
         return send.call(this, body);
       } catch (e) {
-        taking?.dropped();
+        // A synchronous one has failed, or one is still under way.
+        taking?.answered();
+        if (before) takings.set(this, before);
         end();
         throw e;
       }
@@ -2051,7 +2062,7 @@ interface Answer {
   // Neither is tracked work.
   setTimeout: (cb: () => void, ms: number) => number;
   clearTimeout: (id: number | undefined) => void;
-  taking: Taking;
+  taking: Taking | undefined;
 }
 
 type Method = (...args: unknown[]) => unknown;
@@ -2072,10 +2083,10 @@ function trackBody(response: unknown, answer: Answer): void {
     replace(response, name, (read) => (...args) => {
       const end = tracker.begin(`read ${what}`);
       const joinChain = clock.carry();
-      const hasRead = taking.reads();
+      const hasRead = taking?.reads();
       const isRead = () => {
         if (!signal?.aborted) joinChain();
-        hasRead();
+        hasRead?.();
         end();
       };
       try {
@@ -2083,7 +2094,7 @@ function trackBody(response: unknown, answer: Answer): void {
         reading.then(isRead, isRead);
         return reading;
       } catch (e) {
-        hasRead();
+        hasRead?.();
         end();
         throw e;
       }
@@ -2137,10 +2148,10 @@ function trackStream(stream: unknown, answer: Answer): void {
     longest ??= setTimeout(isEndless, STREAM_MS);
     const joinChain = clock.carry();
     const work = tracker.begin(`read ${what}`);
-    const hasRead = taking.reads();
+    const hasRead = taking?.reads();
     const end = () => {
       if (!waits.delete(end)) return;
-      hasRead();
+      hasRead?.();
       work();
     };
     waits.add(end);
