@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:a13ee9a2a7975149954faeb498a57f596d38b6e40565baa1de1988ab3ef2013b
+# spul:generated sha256:b41d2e4e46922c23bd0bda7abac1871a70128d55806ebdc0c3f7b138a6c84e71
 name: spul-gap-closer
 description: "Turns what a change left untested into tests, by using the app and promoting what it did. Use after a change to an app's code, before calling the change done. Give it the branch or commit the change started from, and what the change is for."
 tools: Read, Grep, Glob, mcp__spul-gap-closer__build_run, mcp__spul-gap-closer__test_run, mcp__spul-gap-closer__graph_gaps, mcp__spul-gap-closer__handle_read, mcp__spul-gap-closer__session_new, mcp__spul-gap-closer__session_fork, mcp__spul-gap-closer__app_open, mcp__spul-gap-closer__act_perform, mcp__spul-gap-closer__tree_get, mcp__spul-gap-closer__assert_state, mcp__spul-gap-closer__assert_history, mcp__spul-gap-closer__timeline_query, mcp__spul-gap-closer__session_promote, mcp__spul-gap-closer__session_end
@@ -80,8 +80,8 @@ is broken. A test that only touches the code hides it.
    test_run {"selection":"affected"}
    ```
 
-   If a test fails, stop and use spul-read-divergence. If one is
-   skipped for a tool error, it has not run: fix the cause and test again.
+   If a test fails, stop and use spul-read-divergence. A
+   `tool_error` has not run: fix why, and test again.
 
 2. **List the gaps.** Give the branch or commit the change started from:
 

@@ -153,7 +153,7 @@ impl Driver {
                         passed: last.is_some_and(|r| {
                             r.hash == node.hash
                                 && r.items.iter().any(|i| i.outcome == ItemOutcome::Pass)
-                                && r.passed()
+                                && !r.failed()
                         }),
                         blocked: causes(node, &graph, &results),
                     },

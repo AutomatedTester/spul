@@ -361,7 +361,7 @@ impl Driver {
                 if let Some(last) = results
                     .nodes
                     .get(&node.id)
-                    .filter(|r| r.hash == node.hash && r.passed() && !r.could_not_run())
+                    .filter(|r| r.hash == node.hash && r.passed())
                 {
                     let reason = format!("unchanged at {}; passed last run", node.hash);
                     slots.push(Some(
@@ -1003,35 +1003,29 @@ pub(crate) struct NodeResult {
 
 impl NodeResult {
     /// The tests that passed, less those that share a name with one that
-    /// was skipped.
+    /// was skipped or could not run.
     pub(crate) fn passing(&self) -> Vec<String> {
         let of = |outcome| self.items.iter().filter(move |i| i.outcome == outcome);
+        let unsure = |name: &str| {
+            of(ItemOutcome::Skipped)
+                .chain(of(ItemOutcome::ToolError))
+                .any(|i| i.name == name)
+        };
         of(ItemOutcome::Pass)
-            .filter(|p| !of(ItemOutcome::Skipped).any(|s| s.name == p.name))
+            .filter(|p| !unsure(&p.name))
             .map(|i| i.name.clone())
             .collect()
     }
 
-    /// Whether every test passed, or was skipped.
+    /// Whether every test passed, or was skipped. One that Spul could not run
+    /// did neither, so it runs again on the same inputs.
     pub(crate) fn passed(&self) -> bool {
         self.items
             .iter()
             .all(|i| matches!(i.outcome, ItemOutcome::Pass | ItemOutcome::Skipped))
     }
 
-    /// Whether Spul could not run one of the tests. A harness reports that
-    /// as a TODO, which is skipped, with the tool error as the reason. It
-    /// says nothing of the test, so it has to run again on the same inputs.
-    fn could_not_run(&self) -> bool {
-        self.items.iter().any(|i| {
-            i.outcome == ItemOutcome::Skipped
-                && i.reason
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with("tool_error"))
-        })
-    }
-
-    fn failed(&self) -> bool {
+    pub(crate) fn failed(&self) -> bool {
         self.items.iter().any(|i| i.outcome == ItemOutcome::Fail)
     }
 }

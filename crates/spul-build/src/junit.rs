@@ -77,7 +77,10 @@ pub fn parse_named(xml: &str, item_name: impl Fn(Case) -> String) -> ToolResult<
                 // Node writes `true` for a test skipped without a reason.
                 let why = s.attribute("message").map(str::trim);
                 let why = why.filter(|m| !m.is_empty() && *m != "true");
-                (ItemOutcome::Skipped, why.map(str::to_owned))
+                match why.and_then(could_not_run) {
+                    Some(why) => (ItemOutcome::ToolError, Some(why.to_owned())),
+                    None => (ItemOutcome::Skipped, why.map(str::to_owned)),
+                }
             } else {
                 (ItemOutcome::Pass, None)
             };
@@ -89,6 +92,18 @@ pub fn parse_named(xml: &str, item_name: impl Fn(Case) -> String) -> ToolResult<
         })
         .collect();
     Ok(items)
+}
+
+/// Why Spul could not run a test, when that is why it was skipped. A test
+/// runner has no such outcome, so a harness reports it as a TODO that starts
+/// with `tool_error: ` (`promoted` in `client/ts`), once more when the
+/// daemon's own message does too.
+fn could_not_run(why: &str) -> Option<&str> {
+    let mut rest = why.strip_prefix("tool_error: ")?;
+    while let Some(inner) = rest.strip_prefix("tool_error: ") {
+        rest = inner;
+    }
+    Some(rest)
 }
 
 /// The failure's message, or the first non-blank line of its text. A
