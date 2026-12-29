@@ -1315,6 +1315,20 @@ mod tests {
         assert_eq!(seen, node.hash);
     }
 
+    /// The client's `test` names its runs by it, as the results are named.
+    #[test]
+    fn a_test_script_sees_what_its_results_are_named_after() {
+        let t = workspace();
+        write(
+            t.path(),
+            "packages/a/package.json",
+            r#"{"name":"@x/a","type":"module","scripts":{"test":"node -e \"require('fs').writeFileSync('of.txt', process.env.SPUL_PACKAGE ?? 'none')\""}}"#,
+        );
+        Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
+        let seen = fs::read_to_string(t.path().join("packages/a/of.txt")).unwrap();
+        assert_eq!(seen, "@x/a");
+    }
+
     #[test]
     fn tests_run_against_a_fresh_build() {
         let t = workspace();
