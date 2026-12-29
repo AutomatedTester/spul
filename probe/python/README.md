@@ -141,6 +141,30 @@ though it does. A worker that runs without the
 probe hands the trace to the job as one more argument, `spul_traceparent`,
 which it does not know: give the probe to both sides.
 
+Celery's tasks are reported without a call as well, from Celery 5.4 on: queued
+once the broker has the message, and run by `celery worker` in the trace they
+were queued in, which the probe keeps among the message's headers and takes out
+before the task sees them. The worker holds a task with an `eta` or a `countdown`,
+or one that is tried again, until the clock gets there. One that is revoked,
+expires or is not known to the worker is recorded as `cancelled` when the
+worker drops it, which for a task that is not due yet is once it is. A task
+that ends with its process, as that crashed, ran too long or was revoked with
+`terminate`, has `failed`. What the worker does by
+itself (its look for messages, its heartbeats, time and rate limits, and Redis's own
+visibility timeout and expiry of results) keeps real time and is neither work nor
+recorded.
+
+- Tested with Redis as the broker and the store of results, and the `prefork`, `solo` and
+  `threads` pools. Celery does not support Windows, so none of it is tested there.
+- `celery beat` is not followed: it sleeps in real time until the next task is due, so
+  a move of the clock does not wake it.
+- With RabbitMQ's quorum queues the broker itself holds a task for later, in real time.
+- Under the `gevent` and `eventlet` pools, sleeps keep real time, as elsewhere.
+- Spul waits for tasks that `control.purge()` deletes, as Celery does not say which they were.
+- A chord whose results are kept elsewhere than in Redis can have to look again each
+  second whether its parts are done, which takes a move of the clock each time.
+- Messages of Celery's first protocol (`task_protocol = 1`) are reported as `escaped`.
+
 Not yet: other ASGI and WSGI servers (hypercorn, daphne, uWSGI), asyncpg's
 `executemany`, cursors and `copy_*`, psycopg's server-side cursors,
 pipelines the application opens, `stream` and `copy`, and psycopg 2.
@@ -148,7 +172,7 @@ pipelines the application opens, `stream` and `copy`, and psycopg 2.
 It is a standard Python package (`pyproject.toml`), built and tested the
 way a Python project is. The probe itself needs only the standard
 library; the `test` extra adds pytest and the libraries it instruments
-(aiohttp, asyncpg, django-tasks-db, httpx, procrastinate, psycopg, requests, stripe, gevent, eventlet, and the web servers),
+(aiohttp, asyncpg, celery, django-tasks-db, httpx, procrastinate, psycopg, requests, stripe, gevent, eventlet, and the web servers),
 which its tests use (those of `test_postgres.py` also need a Postgres server's programs,
 and a user other than root):
 

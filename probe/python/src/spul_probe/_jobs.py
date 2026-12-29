@@ -61,6 +61,21 @@ def forget_queuing(calls):
         _queuing.difference_update(calls)
 
 
+#: How long a job waits for the calls that may have queued it, in real seconds.
+_QUEUING_S = 5.0
+
+
+def queued_ones_reported():
+    """Waits for the calls under way that queue jobs, in a thread that is
+    about to start one: it is not to be recorded before it is said to be
+    queued, as it would then seem to be queued once more, for ever."""
+    waiting = queuing_now()
+    if waiting:
+        _, late = concurrent.futures.wait(waiting, timeout=_QUEUING_S)
+        # Perhaps they wait for something else. No job waits for them again.
+        forget_queuing(late)
+
+
 def check(queue, job, id):
     """A job's queue, kind and id as strings, checked the same with or
     without Spul."""
@@ -131,6 +146,10 @@ class Job:
         self._probe.record(self._body("cancelled"), (waiting and waiting[1]) or _http.trace.get())
         if waiting:
             waiting[0]()
+
+    def died(self, why):
+        """The process it ran in is gone, and could not say how it went."""
+        self._probe.record(self._body("failed", error=why), _http.trace.get())
 
     def run(self):
         return _Running(self)

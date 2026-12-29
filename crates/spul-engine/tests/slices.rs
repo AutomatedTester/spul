@@ -1492,6 +1492,138 @@ if "PORT" in os.environ or "FAILS" in os.environ:
 asyncio.run(work())
 "#;
 
+/// A small Django site whose receipts are sent by Celery, neither of which
+/// knows of Spul. Sending one takes real time, in another program.
+const DJANGO: &str = r#"
+import os, subprocess, sys
+from celery import Celery
+from django.http import HttpResponse
+from django.urls import path
+
+DEBUG, SECRET_KEY, ALLOWED_HOSTS, ROOT_URLCONF, USE_TZ = True, "x", ["*"], "site_app", True
+
+app = Celery("shop", broker=os.environ["REDIS_URL"], backend=os.environ["REDIS_URL"])
+sent = app.backend.client
+
+@app.task(name="receipt", bind=True)
+def receipt(self, email):
+    subprocess.run([sys.executable, "-SE", "-c", "import time; time.sleep(0.5)"], check=True)
+    if email.startswith("full") and not self.request.retries:
+        raise self.retry(countdown=6 * 3600)
+    sent.rpush("sent", email)
+
+PAGE = """<!doctype html><title>Shop</title>
+<button onclick="order('ada')">Order</button>
+<button onclick="order('full')">Order to a full mailbox</button>
+<button onclick="look()">Look</button><p id="said"></p>
+<script>
+const say = async (answer) => { document.getElementById("said").textContent = await (await answer).text(); };
+const order = (who) => say(fetch("/orders/" + who, { method: "POST" }));
+const look = () => say(fetch("/sent"));
+</script>"""
+
+def order(request, who):
+    receipt.delay(who)
+    return HttpResponse("Taken at once: " + who)
+
+def look(request):
+    return HttpResponse("Sent at last: " + b" ".join(sent.lrange("sent", 0, -1)).decode())
+
+urlpatterns = [
+    path("", lambda request: HttpResponse(PAGE)),
+    path("orders/<who>", order),
+    path("sent", look),
+]
+"#;
+
+/// The Python of the probe's own environment, or `None` where it has no
+/// Celery, as on Windows, which Celery does not support.
+fn python_with_celery() -> Option<String> {
+    let python = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../probe/python/.venv/bin/python");
+    let found = std::process::Command::new(&python)
+        .args(["-c", "import celery, django, redis"])
+        .output();
+    if found.is_ok_and(|o| o.status.success()) {
+        return Some(python.display().to_string());
+    }
+    let required = std::env::var("SPUL_REQUIRE_CELERY").as_deref() == Ok("1");
+    assert!(!required, "{} has no Celery", python.display());
+    eprintln!("skipped: {} has no Celery", python.display());
+    None
+}
+
+#[tokio::test]
+async fn a_tap_settles_once_its_celery_task_has_run_and_a_retry_waits_for_the_clock() {
+    let Some(python) = python_with_celery() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("site_app.py"), DJANGO).unwrap();
+    let port = free_port();
+    let toml = format!(
+        r#"
+[services.shop]
+start = ['{python}', "-m", "django", "runserver", "--noreload", "127.0.0.1:{port}"]
+workers = [['{python}', "-m", "celery", "-A", "site_app", "worker", "--concurrency=2"]]
+runtime = "python"
+port = {port}
+database = "jobs"
+env = {{ DJANGO_SETTINGS_MODULE = "site_app" }}
+
+[databases.jobs]
+engine = "redis"
+
+[slices.shop]
+services = ["shop"]
+
+[world]
+slice = "shop"
+"#
+    );
+    std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    match start(dir.path()).await {
+        Ok(api) => api.end().await,
+        Err(e) => return cannot_run_redis(&e),
+    };
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    let step = |step: &str, at: u64| (format!("{step} celery"), at);
+    api.tap("Order").await;
+    let now = [step("queued", 0), step("started", 0), step("finished", 0)];
+    assert_eq!(on_queues(&api), now);
+
+    api.tap("Order to a full mailbox").await;
+    let failed = [
+        step("queued", 0),
+        step("started", 0),
+        step("failed", 0),
+        step("queued", 0),
+    ];
+    assert_eq!(on_queues(&api)[3..], failed);
+    api.tap("Look").await;
+    assert_eq!(api.says().await, ["Sent at last: ada"]);
+    let hours = 3_600_000;
+    api.advance(5 * hours).await;
+    assert_eq!(on_queues(&api).len(), 7, "not yet");
+    api.advance(hours).await;
+    let again = [step("started", 21_600), step("finished", 21_600)];
+    assert_eq!(on_queues(&api)[7..], again);
+    api.tap("Look").await;
+    assert_eq!(api.says().await, ["Sent at last: ada full"]);
+
+    // All of it in the trace of the tap that led to it.
+    let jobs = api.events(Stream::Service).into_iter();
+    let jobs: Vec<_> = jobs.filter(|e| e.body["kind"] == "job").collect();
+    let trace = |e: &Event| serde_json::to_value(e).unwrap()["origin"]["trace_id"].clone();
+    assert!(trace(&jobs[0]).is_string());
+    assert!(jobs[..3].iter().all(|e| trace(e) == trace(&jobs[0])));
+    assert!(jobs[3..].iter().all(|e| trace(e) == trace(&jobs[3])));
+    let run = api.end().await;
+    assert_eq!(run.outcome, RunOutcome::Pass);
+    assert_eq!(run.nondeterminism, Vec::<String>::new());
+}
+
 /// A repository whose pricing service has a worker, and a table that goes on
 /// with `pricing`.
 fn with_worker(pricing: &str) -> tempfile::TempDir {
