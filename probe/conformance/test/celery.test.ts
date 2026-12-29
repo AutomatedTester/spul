@@ -6,6 +6,9 @@
 
 import { after, before, test as nodeTest, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
 import { pythonAiohttp, type ProbeUnderTest } from "../src/probes.ts";
@@ -47,6 +50,8 @@ interface Shop {
   web: Connection;
   post(path: string, body?: object, trace?: boolean): Promise<any>;
   worker(options?: string): Promise<Worker>;
+  /** Starts `celery beat`, which keeps its schedule in this file. */
+  beat(file: string): Promise<Connection>;
 }
 
 async function shop(t: TestContext): Promise<Shop> {
@@ -54,16 +59,16 @@ async function shop(t: TestContext): Promise<Shop> {
   const daemon = await FakeDaemon.start();
   t.after(() => daemon.stop());
   let parts = 0;
-  const join = async (): Promise<Connection> => {
+  const connected = async (): Promise<Connection> => {
     const conn = await daemon.connection(parts++);
     await conn.waitFor((m) => m.type === "hello", "hello");
     conn.welcome({ now_ms: START, seed: 7 });
     t.after(() => assert.deepEqual(conn.invalid, [], "every message matches the schema"));
     return conn;
   };
-  const start = (file: string, env: Record<string, string> = {}) => {
-    const path = fileURLToPath(new URL(`../fixtures/celery/${file}`, import.meta.url));
-    const probe: ProbeUnderTest = { ...pythonAiohttp, start: [pythonAiohttp.start[0]!, path] };
+  const fixtures = fileURLToPath(new URL("../fixtures/celery/", import.meta.url));
+  const start = (file: string, env: Record<string, string> = {}, args = [join(fixtures, file)]) => {
+    const probe: ProbeUnderTest = { ...pythonAiohttp, start: [pythonAiohttp.start[0]!, ...args] };
     const starting = Service.start(t, probe, { REDIS_URL: url, SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: file, SPUL_SERVICE: "shop", ...env });
     t.after(async () => {
       const { output } = await starting;
@@ -72,7 +77,7 @@ async function shop(t: TestContext): Promise<Shop> {
     return starting;
   };
   const starting = start("web.py");
-  const web = await unlessFailed(starting, join());
+  const web = await unlessFailed(starting, connected());
   const service = await starting;
   return {
     web,
@@ -81,15 +86,21 @@ async function shop(t: TestContext): Promise<Shop> {
       assert.equal(answer.status, 200, answer.body);
       return JSON.parse(answer.body);
     },
+    async beat(file) {
+      const starting = start("beat", {}, ["-m", "celery", "--workdir", fixtures, "-A", "shop", "beat", "--loglevel=WARNING", "--pidfile=", `--schedule=${file}`]);
+      const conn = await unlessFailed(starting, connected());
+      await starting;
+      return conn;
+    },
     async worker(options = "--concurrency=1") {
       const starting = start("worker.py", { WORKER_OPTIONS: options });
-      const main = await unlessFailed(starting, join());
-      const child = /solo|threads/.test(options) ? main : await unlessFailed(starting, join());
+      const main = await unlessFailed(starting, connected());
+      const child = /solo|threads/.test(options) ? main : await unlessFailed(starting, connected());
       await starting;
       return {
         main,
         child,
-        join,
+        join: connected,
         async advance(ms, first = "main") {
           const both = first === "main" ? [main, child] : [child, main];
           for (const conn of new Set(both)) await conn.command({ type: "clock.advance", to_ms: START + ms });
@@ -110,6 +121,8 @@ const step = (conn: Connection, phase: string, job: string, n = 0) => {
   return conn.waitFor<RecordMessage>((m) => wanted(m) && conn.records().filter(wanted).indexOf(m as RecordMessage) === n, `${phase} ${job}`);
 };
 const idle = (conn: Connection) => conn.waitForWork((w) => !w.items.length && w === conn.lastWork(), "an idle probe");
+/** Beat sleeps. What it sent waits for a worker, as far as its own process knows. */
+const asleep = (conn: Connection) => conn.waitForWork((w) => !w.items.some((i) => i.id === "celery beat") && w === conn.lastWork(), "beat to sleep");
 const dueIn = (r: RecordMessage) => Number(r.body.due_ms) - START;
 
 for (const pool of ["prefork", "solo", "threads"]) {
@@ -295,6 +308,68 @@ test("a task that the worker does not know is cancelled", async (t) => {
   const { main } = await worker();
   const { job } = await post("/unknown");
   assert.equal((await step(main, "cancelled", "orders.nobody")).body.id, job);
+});
+
+/** The clock starts at midnight UTC, which is one in the morning at the shop. */
+test("a task of beat's schedule is sent when the clock gets to its time, whatever an earlier run left", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "spul-beat-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (let run = 0; run < 2; run++) {
+    const { worker, beat } = await shop(t);
+    const { child } = await worker();
+    const conn = await beat(join(dir, "schedule"));
+    const move = (ms: number) => conn.command({ type: "clock.advance", to_ms: START + ms });
+    const first = conn.messages.find((m) => m.type === "work") as any;
+    assert.deepEqual(first.items, [{ kind: "other", id: "celery beat" }], "it is work from the start");
+    await asleep(conn);
+    assert.equal(conn.lastWork()!.next_due_ms, null, "it is no reason to move the clock");
+    for (const early of [1, 0.3]) {
+      await move(15 * MINUTE - early);
+      await asleep(conn);
+    }
+    assert.deepEqual(said(conn), []);
+    for (let n = 0; n < 2; n++) {
+      const at = conn.messages.length;
+      await move((n + 1) * 15 * MINUTE);
+      const reply = conn.messages.findIndex((m, i) => i >= at && m.type === "reply");
+      const told = conn.messages.slice(at, reply).filter((m) => m.type === "work");
+      const items: { id: string }[] = (told.at(0) as any)?.items ?? [];
+      assert.ok(items.some((i) => i.id === "celery beat"), "it is work before the move is over");
+      const queued = await step(conn, "queued", "orders.pack", n);
+      assert.equal(queued.origin.trace_id, undefined, "nobody asked for it");
+      await asleep(conn);
+    }
+    await step(child, "finished", "orders.pack", 1);
+    assert.deepEqual(said(conn), ["queued orders.pack", "queued orders.pack"]);
+    // Past four at night at the shop, and many quarters of an hour: each is sent once.
+    await move(3 * HOUR);
+    await step(conn, "queued", "orders.pick");
+    await step(conn, "queued", "orders.pack", 2);
+    await asleep(conn);
+    await move(26 * HOUR);
+    await asleep(conn);
+    await move(27 * HOUR);
+    await step(conn, "queued", "orders.pick", 1);
+    await asleep(conn);
+    assert.deepEqual(said(conn).filter((it) => /pick/.test(it)).length, 2);
+    assert.deepEqual(conn.records().filter((r) => r.body.kind !== "job"), []);
+  }
+});
+
+test("a worker can run beat itself", async (t) => {
+  const { worker } = await shop(t);
+  const dir = await mkdtemp(join(tmpdir(), "spul-beat-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const { child, join: next } = await worker(`--concurrency=1 --beat --schedule=${join(dir, "schedule")}`);
+  const other = await next();
+  const conns = [child, other];
+  const works = (conn: Connection) => conn.waitForWork((w) => w.items.some((i) => i.id === "celery beat"), "beat to start");
+  await asleep(await Promise.any(conns.map((conn) => works(conn).then(() => conn))));
+  for (const conn of conns) await conn.command({ type: "clock.advance", to_ms: START + 15 * MINUTE });
+  const beat = await Promise.any(conns.map((conn) => step(conn, "queued", "orders.pack").then(() => conn)));
+  const tasks = conns.find((conn) => conn !== beat)!;
+  await step(tasks, "finished", "orders.pack");
+  await asleep(beat);
 });
 
 test("a task that is run where it is called is no job", async (t) => {
