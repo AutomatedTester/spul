@@ -146,6 +146,13 @@ struct Process {
     next_due_ms: Option<f64>,
     commands: mpsc::UnboundedSender<Message>,
     replies: BTreeMap<u64, oneshot::Sender<Result<Value, String>>>,
+    /// The jobs that messages read, but not taken in yet, say wait here, and
+    /// how many of those messages say it of each.
+    unread: BTreeMap<String, usize>,
+    /// Who waits to hear that all it had sent by then has been read.
+    heard: BTreeMap<u64, oneshot::Sender<()>>,
+    /// Whether it let such a wait run out, and has answered nothing since.
+    silent: bool,
 }
 
 struct Session {
@@ -356,7 +363,8 @@ struct State {
     next_conn: u64,
 }
 
-/// Accepts probes while it is kept; dropping it stops the listener.
+/// Accepts probes, or reads what one sends, while it is kept; dropping it
+/// stops that.
 #[derive(Debug)]
 pub struct Listener(AbortHandle);
 
@@ -760,6 +768,9 @@ impl Hub {
                     next_due_ms: None,
                     commands: tx.clone(),
                     replies: BTreeMap::new(),
+                    unread: BTreeMap::new(),
+                    heard: BTreeMap::new(),
+                    silent: false,
                 },
             );
             if let Some(earlier) = earlier {
@@ -791,9 +802,26 @@ impl Hub {
             }
             let _ = sink.close().await;
         });
-        while let Some(text) = next_text(&mut source).await {
+        // Read on while a job's start is held back: it may be what another
+        // process's held start waits to hear.
+        let (read, mut texts) = mpsc::unbounded_channel();
+        let reader = {
+            let (hub, session, service) = (self.clone(), session.clone(), service.clone());
+            tokio::spawn(async move {
+                while let Some(text) = next_text(&mut source).await {
+                    let waiting = hub.read(&session, &service, pid, conn, &text);
+                    if read.send((text, waiting)).is_err() {
+                        break;
+                    }
+                }
+            })
+        };
+        let _reader = Listener(reader.abort_handle());
+        while let Some((text, waiting)) = texts.recv().await {
             self.queued_first(&session, &service, pid, &text).await;
-            if let Err(reason) = self.receive(&session, &service, pid, conn, &text) {
+            let received = self.receive(&session, &service, pid, conn, &text);
+            self.taken_in(&session, &service, pid, conn, &waiting);
+            if let Err(reason) = received {
                 if let Some(reason) = reason {
                     let _ = tx.send(refuse(reason));
                     let _ = timeout(Duration::from_secs(1), writer).await;
@@ -928,10 +956,110 @@ impl Hub {
         self.notify();
     }
 
+    /// Notes what other processes may wait to hear of a message as soon as it
+    /// is read, which can be before it is taken in: the jobs it says wait,
+    /// which it returns, and that it answers [`Hub::all_heard`].
+    fn read(&self, session: &str, service: &str, pid: u64, conn: u64, text: &str) -> Vec<String> {
+        if !text.contains("\"queued\"") && !text.contains("\"reply\"") {
+            return Vec::new();
+        }
+        let message = serde_json::from_str(text);
+        self.with_process(session, service, pid, conn, |process| match message {
+            Ok(ServiceProbeMessage::Work { items, .. }) => {
+                let jobs: Vec<_> = waiting_jobs(&items).into_keys().collect();
+                for id in &jobs {
+                    *process.unread.entry(id.clone()).or_default() += 1;
+                }
+                jobs
+            }
+            Ok(ServiceProbeMessage::Reply { id, .. }) => {
+                process.silent = false;
+                if let Some(heard) = process.heard.remove(&id) {
+                    let _ = heard.send(());
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        })
+        .unwrap_or_default()
+    }
+
+    /// The message that said `jobs` wait has been taken in.
+    fn taken_in(&self, session: &str, service: &str, pid: u64, conn: u64, jobs: &[String]) {
+        if jobs.is_empty() {
+            return;
+        }
+        self.with_process(session, service, pid, conn, |process| {
+            for id in jobs {
+                if let Some(times) = process.unread.get_mut(id) {
+                    *times -= 1;
+                    if *times == 0 {
+                        process.unread.remove(id);
+                    }
+                }
+            }
+        });
+        self.notify();
+    }
+
+    /// Does `with` to a process, if `conn` is still its connection.
+    fn with_process<T>(
+        &self,
+        session: &str,
+        service: &str,
+        pid: u64,
+        conn: u64,
+        with: impl FnOnce(&mut Process) -> T,
+    ) -> Option<T> {
+        let mut state = self.lock();
+        let processes = &mut state.sessions.get_mut(session)?.processes;
+        let process = processes.get_mut(&(service.to_owned(), pid))?;
+        (process.conn == conn).then(|| with(process))
+    }
+
+    /// Waits until all that the other processes of `service` have sent so far
+    /// has been read, or until `until`. One that let this run out before is
+    /// not waited for again until it answers something.
+    async fn all_heard(&self, session: &str, service: &str, pid: u64, until: Instant) {
+        let (id, asked) = {
+            let mut state = self.lock();
+            let id = state.next_id;
+            state.next_id += 1;
+            let Some(s) = state.sessions.get_mut(session) else {
+                return;
+            };
+            let command = serde_json::to_string(&ServiceProbeCommand::ClockNow { id });
+            let command = command.expect("a command");
+            let mut asked = Vec::new();
+            for ((of, other), process) in s.processes.iter_mut() {
+                if of != service || *other == pid || process.silent {
+                    continue;
+                }
+                let (tx, rx) = oneshot::channel();
+                process.heard.insert(id, tx);
+                let _ = process.commands.send(Message::Text(command.clone().into()));
+                asked.push((*other, process.conn, rx));
+            }
+            (id, asked)
+        };
+        for (other, conn, heard) in asked {
+            // One that went away has nothing more to say.
+            if timeout_at(until, heard).await.is_err() {
+                self.with_process(session, service, other, conn, |process| {
+                    process.silent = process.heard.remove(&id).is_some();
+                });
+            }
+        }
+    }
+
     /// Holds back a message that says a job started until another process has
     /// said that it queued it, if that one has the job as work already: a
     /// worker can be quicker than the process that queued the job, and the
     /// timeline would then have them in an order that differs between runs.
+    ///
+    /// Each process has a connection of its own, so that one may have said so
+    /// before the start and still be read after it. If nobody is known to
+    /// have queued the job, the others are first asked for all they have sent.
     async fn queued_first(&self, session: &str, service: &str, pid: u64, text: &str) {
         if !text.contains("\"started\"") {
             return;
@@ -952,11 +1080,24 @@ impl Hub {
         let its = (service.to_owned(), format!("{queue} {id}"));
         let announced = || {
             let state = self.lock();
-            let steps = state.sessions.get(session).and_then(|s| s.jobs.get(&its));
+            let Some(s) = state.sessions.get(session) else {
+                return false;
+            };
+            let steps = s.jobs.get(&its);
+            let mut others = s.processes.iter().filter(|((_, by), _)| *by != pid);
             steps.is_some_and(|steps| steps.announced.iter().any(|by| *by != pid))
+                || others.any(|((of, _), p)| of == service && p.unread.contains_key(&its.1))
+        };
+        let queued = || {
+            let state = self.lock();
+            let steps = state.sessions.get(session).and_then(|s| s.jobs.get(&its));
+            steps.is_some_and(|steps| !steps.waits.is_empty())
         };
         let mut changes = self.changes();
         let until = Instant::now() + QUEUED_FIRST;
+        if !announced() && !queued() {
+            self.all_heard(session, service, pid, until).await;
+        }
         while announced() {
             if !matches!(timeout_at(until, changes.changed()).await, Ok(Ok(()))) {
                 // It never will, and holds up no later start.
