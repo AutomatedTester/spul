@@ -313,6 +313,115 @@ var __spulIdle = (() => {
     };
   }
 
+  // src/workers.ts
+  var WORKER_SILENCE_MS = 2e3;
+  var WORKER_LIMIT_MS = 5e3;
+  var Talk = class {
+    #reason;
+    #tools;
+    /** How many answers the worker owes the page. */
+    #owed = 0;
+    /** Whether it says nothing, as far as anyone knows. */
+    #mute = false;
+    #spoke = false;
+    /** Whether a wait is on, though the page may no longer be busy with it. */
+    #waiting = false;
+    /** Ends the busy reason, while there is one. */
+    #end;
+    /** Counts the waits, and what is said in them: a timer is for one of each. */
+    #wait = 0;
+    #said = 0;
+    constructor(reason, tools) {
+      this.#reason = reason;
+      this.#tools = tools;
+    }
+    asked() {
+      if (this.#mute) return;
+      this.#owed++;
+      if (!this.#waiting) this.#begin();
+      this.#listen();
+    }
+    answered() {
+      this.#spoke = true;
+      this.#mute = false;
+      if (this.#owed === 0) return;
+      this.#owed--;
+      this.#listen();
+      if (this.#owed === 0) this.#tools.task(() => this.#owed === 0 && this.over());
+    }
+    /** Nothing more is waited for. */
+    over() {
+      this.#owed = 0;
+      this.#waiting = false;
+      this.#wait++;
+      this.#letGo();
+    }
+    #begin() {
+      this.#waiting = true;
+      this.#end = this.#tools.begin(this.#reason);
+      const wait = ++this.#wait;
+      this.#tools.setTimeout(() => {
+        if (wait === this.#wait) this.#letGo();
+      }, WORKER_LIMIT_MS);
+    }
+    #letGo() {
+      this.#end?.();
+      this.#end = void 0;
+    }
+    #listen() {
+      const said = ++this.#said;
+      this.#tools.setTimeout(() => {
+        if (said !== this.#said || !this.#waiting) return;
+        this.#mute = !this.#spoke;
+        this.over();
+      }, WORKER_SILENCE_MS);
+    }
+  };
+  function trackWorkers(win, tools) {
+    const talks = /* @__PURE__ */ new WeakMap();
+    for (const name of ["Worker", "SharedWorker"]) {
+      const Native = win[name];
+      if (typeof Native !== "function") continue;
+      win[name] = new Proxy(Native, {
+        construct(target, args, newTarget) {
+          const worker = Reflect.construct(target, args, newTarget);
+          const speaker = worker.port ?? worker;
+          const talk = new Talk(`worker ${shortened(String(args[0]))}`, tools);
+          talks.set(speaker, talk);
+          for (const type of ["message", "messageerror"]) {
+            speaker.addEventListener(type, () => talk.answered());
+          }
+          worker.addEventListener("error", (e) => {
+            if (e.message === void 0) talk.over();
+            else talk.answered();
+          });
+          return worker;
+        }
+      });
+    }
+    for (const Speaks of [win.Worker, win.MessagePort]) {
+      const postMessage = Speaks?.prototype.postMessage;
+      if (!Speaks || !postMessage) continue;
+      Speaks.prototype.postMessage = new Proxy(postMessage, {
+        apply(target, self, args) {
+          Reflect.apply(target, self, args);
+          talks.get(self)?.asked();
+        }
+      });
+    }
+    const made = win.Worker?.prototype;
+    if (!made?.terminate) return;
+    made.terminate = new Proxy(made.terminate, {
+      apply(target, self, args) {
+        Reflect.apply(target, self, args);
+        talks.get(self)?.over();
+      }
+    });
+  }
+  function shortened(url) {
+    return url.length > 120 ? `${url.slice(0, 120)}…` : url;
+  }
+
   // src/idle.ts
   var INPUT = "input";
   var LOAD = "load";
@@ -510,7 +619,7 @@ var __spulIdle = (() => {
     }
   }
   var REASON_URL = 120;
-  function shortened(url) {
+  function shortened2(url) {
     return url.length > REASON_URL ? `${url.slice(0, REASON_URL)}…` : url;
   }
   function trackImages(win, tracker, later) {
@@ -522,7 +631,7 @@ var __spulIdle = (() => {
       for (let i = 0; i < images.length; i++) {
         const image = images[i];
         if (!image.complete && image.loading !== "lazy") {
-          reasons.push(`image ${shortened(image.currentSrc || image.src)}`);
+          reasons.push(`image ${shortened2(image.currentSrc || image.src)}`);
         }
       }
       if (reasons.length > 0) later(() => tracker.recheck());
@@ -939,7 +1048,7 @@ var __spulIdle = (() => {
           }, FRAME_LOAD_MS);
           iframe.addEventListener?.("load", () => loaded(frame));
         }
-        reasons.push(`iframe ${shortened(src || "about:blank")}`);
+        reasons.push(`iframe ${shortened2(src || "about:blank")}`);
       }
       if (reasons.length > 0) later(() => tracker.recheck());
       return reasons;
@@ -1188,6 +1297,12 @@ var __spulIdle = (() => {
     const later = (cb) => isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
     if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
     trackTasks(win, tracker, setTimeout);
+    let workerTasks;
+    trackWorkers(win, {
+      begin: (reason) => tracker.begin(reason),
+      task: (then) => (workerTasks ??= taskQueue(win))(then),
+      setTimeout
+    });
     trackImages(win, tracker, later);
     const getAnimations = win.document?.getAnimations;
     if (getAnimations) {

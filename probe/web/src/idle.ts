@@ -49,6 +49,9 @@
 // observer starts once the top brings the frame into view, and what comes
 // into view because an observer changed the layout, if it started nothing.
 //
+// What the page has asked a web worker is pending until the worker answers
+// (src/workers.ts).
+//
 // A page that a server rendered is pending until its framework has made it
 // live (src/hydration.ts).
 //
@@ -65,6 +68,7 @@
 
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
+import { trackWorkers } from "./workers.ts";
 
 /** What the probe says that is no state of the page's. */
 type Said =
@@ -312,6 +316,9 @@ interface IdleWindow {
   cancelAnimationFrame: (id: number) => void;
   addEventListener: (type: string, cb: (e?: unknown) => void, options?: unknown) => void;
   MessageChannel?: typeof MessageChannel;
+  Worker?: unknown;
+  SharedWorker?: unknown;
+  MessagePort?: unknown;
   IntersectionObserver?: typeof IntersectionObserver;
   top?: unknown;
   closed?: boolean;
@@ -1511,6 +1518,13 @@ export function installIdle(
   if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
 
   trackTasks(win, tracker, setTimeout);
+  // Their channel is made with the first answer: most pages have none.
+  let workerTasks: ((cb: () => void) => void) | undefined;
+  trackWorkers(win, {
+    begin: (reason) => tracker.begin(reason),
+    task: (then) => (workerTasks ??= taskQueue(win))(then),
+    setTimeout,
+  });
   trackImages(win, tracker, later);
 
   const getAnimations = win.document?.getAnimations;
