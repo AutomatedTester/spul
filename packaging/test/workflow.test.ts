@@ -11,9 +11,14 @@ test("the page's workflow has the whole history and keeps a failed run", () => {
   const using = (name: string) => all.find((step) => step.uses === name);
   // Without it the earlier commits are missing, and a failure has no baseline.
   assert.equal(using("actions/checkout")?.given["fetch-depth"], "0");
-  assert.equal(using("actions/upload-artifact")?.if, "failure()");
+  assert.equal(using("actions/upload-artifact")?.if, "failure() || cancelled()");
   assert.deepEqual(using("actions/upload-artifact")?.given["path"]?.split("\n"), ["target/spul/timelines", "target/spul/logs"]);
   assert.ok(all.some((step) => step.run === "npx spul ci"));
+  // Saved snapshots are not kept: a restored one would hide that a change broke
+  // the setup it is made with. Both have to name the same paths, or GitHub
+  // finds no cache.
+  assert.deepEqual(using("actions/cache/restore")?.given["path"]?.split("\n"), ["target/spul/timelines/runs", "target/spul/timelines/blobs"]);
+  assert.equal(using("actions/cache/save")?.given["path"], using("actions/cache/restore")?.given["path"]);
 });
 
 test("a workflow is read from an indented block too, and what cannot be played is refused", () => {
