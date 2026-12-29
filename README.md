@@ -6,12 +6,12 @@ When a test fails, Spul names the first thing that differs from the run that
 passed.
 
 ```sh
-npm install --save-dev spul
+npm install --save-dev @spul/test
 npx spul init
 npx spul test
 ```
 
-**`spul` is not on npm yet.** Until its first release,
+**`@spul/test` is not on npm yet.** Until its first release,
 [packaging](packaging/README.md) says how to make the packages and try them.
 
 `spul init` finds your app, works out how to run it, and writes a first test of
