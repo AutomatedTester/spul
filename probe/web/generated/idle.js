@@ -513,15 +513,16 @@ var __spulIdle = (() => {
   function shortened(url) {
     return url.length > REASON_URL ? `${url.slice(0, REASON_URL)}…` : url;
   }
-  function trackImages(win, tracker, later) {
+  function trackImages(win, tracker, later, setTimeout) {
     const doc = win.document;
     if (!doc?.images) return;
+    const loads = lazyLoads(win, tracker, setTimeout);
     tracker.addCheck(() => {
       const reasons = [];
       const images = doc.images;
       for (let i = 0; i < images.length; i++) {
         const image = images[i];
-        if (!image.complete && image.loading !== "lazy") {
+        if (image.loading === "lazy" ? loads(image) : !image.complete) {
           reasons.push(`image ${shortened(image.currentSrc || image.src)}`);
         }
       }
@@ -531,6 +532,36 @@ var __spulIdle = (() => {
     const settled = () => tracker.recheck();
     doc.addEventListener?.("load", settled, { capture: true });
     doc.addEventListener?.("error", settled, { capture: true });
+  }
+  function lazyLoads(win, tracker, setTimeout) {
+    const Observer = win.IntersectionObserver;
+    if (!Observer) return () => false;
+    const inView = /* @__PURE__ */ new WeakMap();
+    const observer = new Observer((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        if (inView.has(target)) inView.set(target, isIntersecting);
+      }
+      tracker.recheck();
+    });
+    const forget = (image) => {
+      if (inView.delete(image)) observer.unobserve(image);
+    };
+    return (image) => {
+      if (image.complete || win.document?.hidden) {
+        forget(image);
+        return false;
+      }
+      if (!inView.has(image)) {
+        inView.set(image, void 0);
+        observer.observe(image);
+        setTimeout(() => {
+          if (!inView.has(image) || inView.get(image) !== void 0) return;
+          inView.set(image, false);
+          tracker.recheck();
+        }, VIEW_REPORT_MS);
+      }
+      return inView.get(image) ?? true;
+    };
   }
   var RUN_FRAMES = 2;
   var AWAIT_FRAMES = 30;
@@ -1188,7 +1219,7 @@ var __spulIdle = (() => {
     const later = (cb) => isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
     if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
     trackTasks(win, tracker, setTimeout);
-    trackImages(win, tracker, later);
+    trackImages(win, tracker, later, setTimeout);
     const getAnimations = win.document?.getAnimations;
     if (getAnimations) {
       tracker.addCheck(() => {
