@@ -49,7 +49,7 @@ deps = ["npm:@spul/liveview"]
 
 # The website's suite, on its built files. It uses e2e's lint and runner.
 [build.targets."npm:@spul/site-suite"]
-inputs = ["e2e/src"]
+inputs = ["e2e/src", "site/demo/record.ts", "examples/checkout/harness", "examples/checkout/scripts"]
 deps = ["cargo:spul", "npm:spul-site", "npm:@spul/client"]
 world = true
 env = [
@@ -442,8 +442,8 @@ tapes = { slice = "checkout" }
 tests = "@spul/checkout::whole: *"
 slice = "checkout"
 
-# The website's demo is a recording of this one (site/demo/record.ts), whose
-# pictures show the whole page.
+# The website's demo is a recording of this one, which is in site/demo/record.ts
+# and not in the suite. Its pictures show the whole page.
 [[world.overrides]]
 tests = "@spul/checkout::whole: a discount code takes 10% off"
 device = { viewport = { width = 720, height = 1120 } }

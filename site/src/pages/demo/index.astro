@@ -67,10 +67,11 @@ const code = (text: string) => text.split("`");
   for (const link of document.querySelectorAll<HTMLAnchorElement>('a[target="live-view"]')) {
     link.addEventListener("click", () => {
       const view = frame.contentDocument;
-      const heading = `Event ${new URLSearchParams(new URL(link.href).hash.slice(1)).get("event")}`;
+      const at = new URLSearchParams(new URL(link.href).hash.slice(1));
+      const [run, event] = [`Run ${at.get("run")}`, `Event ${at.get("event")}`];
       const show = () => {
         const found = view?.getElementById("event-heading");
-        if (found?.textContent !== heading) return;
+        if (found?.textContent !== event || view?.querySelector("main h2")?.textContent !== run) return;
         watching?.disconnect();
         frame.contentWindow!.scrollBy(0, found.getBoundingClientRect().top - 12);
       };
