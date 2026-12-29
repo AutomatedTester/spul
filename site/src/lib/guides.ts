@@ -10,6 +10,8 @@ export interface Node {
   depth?: number;
   url?: string;
   value?: string;
+  /** What a code block says after its language. */
+  meta?: string | null | undefined;
   children?: Node[];
 }
 
@@ -39,8 +41,8 @@ export function summaryOf(markdown: string, file: string): string {
   return /^.*?[.!?](?= |$)/.exec(text)?.[0] ?? text;
 }
 
-/** Where the page of each error code is, by the code. Spul prints its address,
- * so it is short and stays. */
+/** The pages of the error codes, one file for each. Their addresses are short and
+ * stay as they are, so that Spul can print them. */
 const ERRORS = "docs/errors";
 
 /** The name of the page made from `path`, a file named from the repository's
@@ -76,12 +78,15 @@ export function linkFrom(file: string, url: string): string {
 }
 
 /** Makes a guide's tree the body of a page: the title goes, as the page shows
- * it itself, and each link leads somewhere from the site. */
+ * it itself, each link leads somewhere from the site, and a code block that
+ * names a file shows the name. */
 export function toPage(tree: Node, file: string): void {
   const title = tree.children?.findIndex((node) => node.type === "heading" && node.depth === 1) ?? -1;
   if (title !== -1) tree.children!.splice(title, 1);
   const visit = (node: Node) => {
     if (node.url !== undefined && node.type !== "image") node.url = linkFrom(file, node.url);
+    // ```toml spul.toml: the name of the file goes above the code.
+    if (node.type === "code" && /^[\w./-]+$/.test(node.meta ?? "")) node.meta = `title="${node.meta}"`;
     node.children?.forEach(visit);
   };
   visit(tree);
