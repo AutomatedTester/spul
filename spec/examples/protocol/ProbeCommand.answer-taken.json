@@ -1,0 +1,1 @@
+{ "type": "answer.taken", "method": "POST", "url": "http://shop.test/api/carts/1/items" }

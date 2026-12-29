@@ -101,6 +101,7 @@ impl Graph {
                 name: t.clone(),
                 outcome: ItemOutcome::Pass,
                 reason: None,
+                error_code: None,
             })
             .collect()
     }
