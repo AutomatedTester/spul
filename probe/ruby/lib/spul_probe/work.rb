@@ -8,6 +8,9 @@ module SpulProbe
     # just before it is to be put off.
     NEVER = { Object => :never }.compare_by_identity.freeze
 
+    # Set in a thread that makes many changes at once.
+    TOGETHER = :spul_work_together
+
     # `changed` is called, on the thread that changed it, after each change.
     def initialize(periodic, &changed)
       @periodic = periodic
@@ -22,12 +25,20 @@ module SpulProbe
       key = Object.new
       Work.uninterrupted do
         @lock.synchronize { @items[key] = item }
-        @changed.call
+        tell
       end
       lambda do
-        Work.uninterrupted { @changed.call if @lock.synchronize { @items.delete(key) } }
+        Work.uninterrupted { tell if @lock.synchronize { @items.delete(key) } }
         nil
       end
+    end
+
+    # Makes every change the block makes here into one: each is told of with
+    # all the work there is.
+    def together
+      Work.holding(TOGETHER, true) { yield }
+    ensure
+      tell
     end
 
     # Runs the block, with an item of work for as long as it runs. Nothing
@@ -70,6 +81,12 @@ module SpulProbe
 
     def items
       @lock.synchronize { @items.values }
+    end
+
+    private
+
+    def tell
+      @changed.call unless Thread.current[TOGETHER]
     end
   end
 end

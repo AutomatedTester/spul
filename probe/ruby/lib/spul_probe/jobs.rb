@@ -18,9 +18,9 @@ module SpulProbe
     # keeps that to itself (Active Job's retry_on does).
     Run = Struct.new(:job, :error)
 
-    # A job waiting. `end_work` ends its work, and `told` is whether it was
-    # said to be queued.
-    Waiting = Struct.new(:end_work, :trace, :told)
+    # A job waiting. `end_work` ends its work, `told` is whether it was said to
+    # be queued, and `due` when it is to run, if that is later.
+    Waiting = Struct.new(:end_work, :trace, :told, :due)
 
     def initialize(probe)
       @probe = probe
@@ -40,18 +40,14 @@ module SpulProbe
     # one in another the daemon does, as `jobs`, those that can run at once and
     # their traces, are work already.
     def queuing(ids, jobs)
-      announced = {}
-      begin
+      places = nil
+      Work.uninterrupted do
         @lock.synchronize { ids.each { |id| @queuing[id] += 1 } }
-        Work.uninterrupted { jobs.each { |job, trace| announced[job.key] = wait(job, trace, told: false) } }
-        yield
-      ensure
-        Work.uninterrupted { announced.each { |key, waiting| never_queued(key, waiting) } }
-        @lock.synchronize do
-          ids.each { |id| @queuing.delete(id) if (@queuing[id] -= 1) < 1 }
-          @told.broadcast
-        end
+        places = announce(jobs)
       end
+      yield
+    ensure
+      Work.uninterrupted { announced(ids, places) } if places
     end
 
     # The service's time, in milliseconds since 1970.
@@ -123,7 +119,7 @@ module SpulProbe
       # On real time nothing tells this process that it is due.
       clock = @probe.clock or return
       alarm = clock.at(due) { wait(job, trace) }
-      waits(job, -> { clock.forget(alarm) }, trace)
+      waits(job, -> { clock.forget(alarm) }, trace, due:)
     end
 
     # Returns what ends the job's work, and the trace it runs in.
@@ -161,8 +157,8 @@ module SpulProbe
       waits(job, add(job, trace, queued: true), trace, told:)
     end
 
-    def waits(job, end_work, trace, told: true)
-      waiting = Waiting.new(end_work, trace, told)
+    def waits(job, end_work, trace, told: true, due: nil)
+      waiting = Waiting.new(end_work, trace, told, due)
       before = @lock.synchronize { @waiting[job.key].tap { @waiting[job.key] = waiting } }
       before&.end_work&.call
       waiting
@@ -176,10 +172,41 @@ module SpulProbe
       end
     end
 
-    # The queue did not take it, or it runs here already.
-    def never_queued(key, waiting)
-      @lock.synchronize { @waiting.delete(key) if !waiting.told && @waiting[key].equal?(waiting) }
-      waiting.end_work.call unless waiting.told
+    # Makes work of jobs about to be queued. Returns, for each, itself, its
+    # place among those that wait, and the one it had before. One queued
+    # earlier is listed until then, as this process may not know that it has
+    # run: the daemon has to see it go to take it for announced anew.
+    def announce(jobs)
+      before = @lock.synchronize { jobs.to_h { |job, _| [job.key, @waiting[job.key]] }.compact }
+      unless before.empty?
+        # So that the service is not idle in between.
+        rest = @probe.work.add("other", "queueing jobs")
+        @probe.work.together { before.each_value { |waiting| waiting.end_work.call } }
+      end
+      @probe.work.together do
+        jobs.map { |job, trace| [job, wait(job, trace, told: false), before[job.key]] }.tap { rest&.call }
+      end
+    end
+
+    # After the queue has the jobs, or has refused them.
+    def announced(ids, places)
+      @probe.work.together { places.each { |place| never_queued(*place) } }
+      @lock.synchronize do
+        ids.each { |id| @queuing.delete(id) if (@queuing[id] -= 1) < 1 }
+        @told.broadcast
+      end
+    end
+
+    # What becomes of one that the queue did not take, or that runs here
+    # already. If it was queued before, it waits as it did.
+    def never_queued(job, waiting, before)
+      return if waiting.told
+
+      its = @lock.synchronize { @waiting.delete(job.key) if @waiting[job.key].equal?(waiting) }
+      if its && before&.told
+        before.due ? wait_until(before.due, job, before.trace) : wait(job, before.trace)
+      end
+      waiting.end_work.call
     end
 
     def add(job, trace, **rest)
