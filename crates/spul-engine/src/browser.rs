@@ -37,6 +37,7 @@ use spul_browser::{
 use spul_build::components::page_url;
 use spul_daemon::engine::{EngineResult, Session};
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, Choice,
@@ -1129,11 +1130,10 @@ impl Browsers {
                 .await;
         }
         let options = self.options.as_ref().ok_or_else(|| {
-            ToolError::Internal(
-                "no browser: set SPUL_CHROMEDRIVER to a chromedriver matching your Chrome \
-                 (and SPUL_CHROME to that Chrome)"
-                    .into(),
-            )
+            let why = LaunchOptions::try_from_env()
+                .err()
+                .unwrap_or_else(|| "this engine was given none".into());
+            ToolError::known(ErrorCode::NoBrowser, format!("no browser to run in: {why}"))
         })?;
         let open_world = open;
         // What an open world's services answer is never taped.

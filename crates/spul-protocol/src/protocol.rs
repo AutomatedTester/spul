@@ -3,6 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::codes::ErrorCode;
 use crate::timeline::{ClockMode, Event, Origin, ServiceBody, Stream};
 
 /// A field that must be present but may be `null`: unlike a plain
@@ -307,6 +308,12 @@ impl Error {
                 next: Vec::new(),
             }),
         }
+    }
+
+    /// Says which problem this is, so that `spul explain` can tell more.
+    pub fn with_code(mut self, code: ErrorCode) -> Self {
+        self.data.error_code = Some(code.as_str().to_string());
+        self
     }
 
     pub fn with_next(mut self, next: Vec<NextCall>) -> Self {
