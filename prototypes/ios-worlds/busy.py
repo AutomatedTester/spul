@@ -82,7 +82,8 @@ class Busy(threading.Thread):
         line["swap MB"] = float(m[1]) if (m := re.search(r"used = ([\d.]+)M", swap)) else None
         with self.to.open("a") as f:
             f.write(json.dumps(line) + "\n")
-        self.cores = sum(line[k]["cores"] for k in [*self.devices, "the rest"])
+        # A look that came late says nothing: the Mac was stuck.
+        self.cores = sum(line[k]["cores"] for k in [*self.devices, "the rest"]) if gone < 3 * self.every else None
 
     def table(self, most=60):
         looks = [json.loads(x) for x in self.to.read_text().splitlines()]

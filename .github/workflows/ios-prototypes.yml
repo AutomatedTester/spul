@@ -26,7 +26,7 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { ios: 26, runner: macos-26-intel, only: worlds }
+          - { ios: 26, runner: macos-26-intel, only: worlds, how: alone }
           - { ios: 27, runner: xcode-27, only: worlds }
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +34,7 @@ jobs:
         if: "!matrix.only || matrix.only == 'worlds'"
         run: |
           echo "127.0.0.1 shop.test" | sudo tee -a /etc/hosts
-          python3 prototypes/ios-worlds/run.py ${{ matrix.ios }}
+          python3 prototypes/ios-worlds/run.py ${{ matrix.ios }} ${{ matrix.how }}
       - name: Start one device for all of them
         if: always() && matrix.only != 'worlds'
         run: |
@@ -76,5 +76,5 @@ jobs:
             prototypes/ios-tree/out/raw.json
             prototypes/ios-worlds/out/*.notes
             prototypes/ios-worlds/out/*.refused
-            prototypes/ios-worlds/out/busy.jsonl
+            prototypes/ios-worlds/out/busy-*.jsonl
           if-no-files-found: ignore

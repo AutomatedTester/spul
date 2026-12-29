@@ -93,47 +93,52 @@ def main():
     ports = (real.listen("plain"), real.listen("tls"))
     real.datagrams(ports[0])
     world = {n: servers[n].listen("plain") for n in ("A", "B")}
-    results = {"ios": newest["version"], "runs": {}, "reached REAL": {}}
-    devices = {n: simctl("create", f"spul-{n}", phone["identifier"], newest["identifier"]).split()[-1] for n in world}
-    both = ThreadPoolExecutor(2)
+    results = {"ios": newest["version"], "runs": {}, "reached REAL": {}, "each booted, and the Mac was quiet, after (s)": {}, "busy": ""}
+    kind = (phone["identifier"], newest["identifier"])
+    try:
+        # A small Mac cannot be relied on to start two, so there it is one after the other.
+        for names in (["A"], ["B"]) if "alone" in sys.argv[2:] else (["A", "B"],):
+            together(names, kind, app, certs, ports, world, real, results)
+    finally:
+        judge(results)
 
-    def each(what):
-        return dict(zip(devices, both.map(what, devices)))
+
+def together(names, kind, app, certs, ports, world, real, results):
+    """Every trial, in a simulator for each of these worlds at the same time."""
+    devices = {n: simctl("create", f"spul-{n}", *kind).split()[-1] for n in names}
+    pool = ThreadPoolExecutor(len(names))
+    busy = Busy(devices, OUT / f"busy-{'-'.join(names)}.jsonl")
+    busy.start()
 
     def boot(n):
         start = time.monotonic()
         simctl("bootstatus", devices[n], "-b", timeout=1200)
         return round(time.monotonic() - start, 1)
 
-    busy = Busy(devices, OUT / "busy.jsonl")
-    busy.start()
-
     def quiet(most=900):
         """Until the Mac has half its cores to spare. A simulator that says it
-        has booted may go on working, and another that starts then may give up."""
-        start = time.monotonic()
+        has booted goes on working. A Mac that is stuck uses little too, but
+        has a high load."""
+        start, cores = time.monotonic(), os.cpu_count()
         time.sleep(2 * busy.every)
-        while (busy.cores is None or busy.cores > os.cpu_count() / 2) and time.monotonic() - start < most:
+        while (busy.cores is None or busy.cores > cores / 2 or os.getloadavg()[0] > 2 * cores) and time.monotonic() - start < most:
             time.sleep(busy.every)
-        print(f"{busy.cores} of {os.cpu_count()} cores in use after {time.monotonic() - start:.0f} s", flush=True)
+        print(f"{busy.cores} of {cores} cores in use, load {os.getloadavg()[0]:.0f}, after {time.monotonic() - start:.0f} s", flush=True)
         return round(time.monotonic() - start, 1)
 
     def trial(name, route=None, to=lambda n: n):
         real.seen.clear()
-        got = each(lambda n: launch(devices[n], f"{name}-{n}", ports, route, route and world[to(n)]))
-        results["runs"][name], results["reached REAL"][name] = got, sorted(set(real.seen))
-        print(name, json.dumps(got, indent=1), "REAL:", results["reached REAL"][name], flush=True)
+        got = dict(zip(names, pool.map(lambda n: launch(devices[n], f"{name}-{n}", ports, route, route and world[to(n)]), names)))
+        results["runs"].setdefault(name, {}).update(got)
+        reached = results["reached REAL"][name] = sorted(set(results["reached REAL"].get(name, [])) | set(real.seen))
+        print(name, json.dumps(got, indent=1), "REAL:", reached, flush=True)
     try:
-        # One after the other: both at once were too much for a small Mac, and
-        # one of them gave up with "launchd failed to respond".
-        results["each booted after (s)"] = {n: [boot(n), quiet()] for n in devices}
-
-        def ready(n):
+        for n in names:
+            results["each booted, and the Mac was quiet, after (s)"][n] = [boot(n), quiet()]
+        for n in names:
             for of in (n, "REAL"):  # each trusts its own world; REAL is for the control
                 simctl("keychain", devices[n], "add-root-cert", certs[of][0])
             simctl("install", devices[n], app)
-        for n in devices:
-            ready(n)
         trial("control")
         trial("context", "context")
         for i in range(3):
@@ -142,11 +147,9 @@ def main():
     finally:
         busy.over.set()
         busy.join()
-        results["busy"] = busy.table()
-        print(results["busy"], flush=True)
+        results["busy"] += busy.table() + "\n\n"
         for d in devices.values():
             simctl("delete", d)
-        judge(results)
 
 
 def judge(results):
@@ -178,13 +181,13 @@ def judge(results):
                         wrong.append(f"{name}, {n}: no {what} was refused by name")
         if name.startswith("all") and results["reached REAL"][name]:
             wrong.append(f"{name}: reached REAL: {results['reached REAL'][name]}")
-    if len(runs) < 6:
+    if len(runs) < 6 or any(set(r) != {"A", "B"} for r in runs.values()):
         wrong.append("no answer: not every trial ran")
     results["wrong"] = wrong
     (HERE / "results.json").write_text(json.dumps(results, indent=1))
     short = lambda r, c: r["answers"].get(c, "nothing").replace("|", "/").replace("\n", " ")[:60]
     show = [(t, n) for t in runs for n in runs[t]]
-    lines = [f"iOS {results['ios']}. Each booted, and the Mac was quiet again, after {results.get('each booted after (s)')} s. {'**Passed**' if not wrong else f'**{len(wrong)} wrong**'}", "",
+    lines = [f"iOS {results['ios']}. Each booted, and the Mac was quiet, after {results['each booted, and the Mac was quiet, after (s)']} s. {'**Passed**' if not wrong else f'**{len(wrong)} wrong**'}", "",
              "| Case | " + " | ".join(f"{t}, {n}" for t, n in show) + " |", "| --- |" + " --- |" * len(show)]
     lines += [f"| {c} | " + " | ".join(short(runs[t][n], c) for t, n in show) + " |" for c in names]
     lines += [""] + [f"- {w}" for w in wrong] + ["", results.get("busy", "")]
