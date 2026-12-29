@@ -178,6 +178,7 @@ impl Engine for App {
             outcome: Outcome::Pass,
             detail: "ok".into(),
             events: None,
+            error_code: None,
         })
     }
 

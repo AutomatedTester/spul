@@ -38,6 +38,7 @@ fn item(name: &str, outcome: ItemOutcome, reason: Option<&str>) -> RunItem {
         name: name.into(),
         outcome,
         reason: reason.map(Into::into),
+        error_code: None,
     }
 }
 

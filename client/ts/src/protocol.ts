@@ -602,14 +602,19 @@ export interface Choice {
 export interface ProtocolError {
   code: number;
   message: string;
-  /** choices: for a value that named nothing, the values that would have, closest first. */
-  data: { kind: ErrorKind; candidates: Candidate[]; choices?: Choice[]; next: NextCall[] };
+  /** error_code: the problem, in words, such as no-browser, when it has a code.
+   * choices: for a value that named nothing, the values that would have, closest first. */
+  data: { kind: ErrorKind; error_code?: string; candidates: Candidate[]; choices?: Choice[]; next: NextCall[] };
 }
 
 export interface RunResult {
   outcome: Outcome;
   run: string;
-  items: { name: string; outcome: Outcome | "skipped"; reason?: string }[];
+  items: { name: string; outcome: Outcome | "skipped"; reason?: string; error_code?: string }[];
+  /** Why the run came out as it did, when no item says so. */
+  reason?: string;
+  /** The code of the problem reason describes. */
+  error_code?: string;
   bytes?: number;
   /** When items were cut to fit max_bytes: handles for the rest. */
   handles?: string[];
@@ -793,6 +798,8 @@ export interface AssertResult {
   outcome: Outcome;
   detail: string;
   events?: number[];
+  /** The problem, in words, when it has a code. */
+  error_code?: string;
 }
 
 /** Params and result for each method. */
