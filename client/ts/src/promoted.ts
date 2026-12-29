@@ -39,7 +39,7 @@ export async function runPromoted(
   caller: Caller,
   name: string,
   options: PromotedOptions,
-  body: (session: Session) => Promise<void>,
+  body: (session: Session) => Promise<unknown>,
 ): Promise<void> {
   try {
     const params: Methods["session.new"]["params"] = {};
@@ -75,7 +75,7 @@ export async function inSession(
   t: Reporter,
   name: string,
   options: PromotedOptions,
-  body: (session: Session) => Promise<void>,
+  body: (session: Session) => Promise<unknown>,
   alone: (why: string) => void = () => {},
 ): Promise<void> {
   const url = process.env["SPUL_URL"] ?? "ws://127.0.0.1:7777";
