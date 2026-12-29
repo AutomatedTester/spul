@@ -52,7 +52,8 @@ fn what_is_written_out_is_marked_and_has_no_reference_left() {
         )
         .is_empty());
         for text in [&skill.file, &skill.prompt] {
-            assert!(!text.contains("{{"), "{text}");
+            // A workflow's own expressions are written `${{ ... }}`.
+            assert!(!text.replace("${{", "").contains("{{"), "{text}");
         }
         assert!(!skill.prompt.contains("--json"), "{}", skill.prompt);
     }

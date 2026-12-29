@@ -26,7 +26,7 @@ env = ["SPUL_BIN"]
 # Its tests lay out the packages from these, and check that the program looks
 # where they put its files, and that what the READMEs say to run is one thing.
 [build.targets."npm:@spul/packaging"]
-inputs = ["Cargo.toml", "LICENSE", "README.md", "docs/ci.md", "docs/first-test.md", "crates/spul-engine/src/slice.rs"]
+inputs = ["Cargo.toml", "LICENSE", "README.md", "docs/ci.md", "docs/first-test.md", ".agents/skills/spul-set-up-ci", "crates/spul-engine/src/slice.rs"]
 
 # The e2e suite drives the live view through the spul binary: its mock
 # server, and a real daemon that opens Chrome or Firefox (SPUL_BROWSER) over
@@ -139,7 +139,7 @@ env = [
 # SPUL_SKILL_REPLAYS=0 leaves out the plays with a step cut out, and `only`
 # leaves out the others.
 [build.targets."npm:@spul/skill-scenarios"]
-inputs = ["skills", "e2e/src"]
+inputs = ["skills", "e2e/src", ".agents/skills/spul-set-up-ci"]
 deps = ["cargo:spul", "npm:@spul/checkout", "npm:@spul/client", "npm:@spul/probe-node", "py:checkout-pricing", "py:spul-probe"]
 world = true
 env = [
