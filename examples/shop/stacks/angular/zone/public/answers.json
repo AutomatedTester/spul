@@ -1,0 +1,5 @@
+[
+  { "question": "When will my order arrive?", "text": "Within three working days. We send an email when it leaves." },
+  { "question": "How do I send something back?", "text": "Write to us within 30 days, and we send a label." },
+  { "question": "What if something arrives broken?", "text": "Send us a photo, and a new one is on its way." }
+]
