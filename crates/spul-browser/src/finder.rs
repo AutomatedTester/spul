@@ -6,8 +6,9 @@
 //! driver that matches, or downloads both. It keeps them in its own cache,
 //! so only the first time takes long.
 //!
-//! Some Linux machines block the sandbox Chrome keeps pages in: for root,
-//! and on newer Ubuntu for a Chrome that is not installed as a package.
+//! Some Linux machines block the sandbox Chrome keeps pages in: for root, in
+//! many containers, and on newer Ubuntu for a Chrome that is not installed as
+//! a package.
 //! Chrome then does not start. There, and only there, Spul starts it with
 //! `--no-sandbox`, and says so on standard error.
 //!
@@ -27,7 +28,7 @@ use serde_json::Value;
 use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::{process::Command, sync::Mutex, time::timeout};
 
-use crate::browser::{internal, BrowserKind, LaunchOptions};
+use crate::browser::{internal, on_path, BrowserKind, LaunchOptions};
 
 /// How long to look before saying so: longer than finding what is there
 /// takes, so it is said when something is being downloaded.
@@ -138,7 +139,7 @@ impl LaunchOptions {
     pub async fn find() -> ToolResult<Self> {
         let var = |name: &str| std::env::var_os(name);
         let missing = match Self::try_from_env() {
-            Ok(options) => return Ok(options.for_sandbox(sandbox_in_doubt()).await),
+            Ok(options) => return Ok(options.for_sandbox(sandbox_in_doubt(), on_path).await),
             Err(missing) => missing,
         };
         // Not when SPUL_BROWSER names no browser that Spul drives.
@@ -149,26 +150,32 @@ impl LaunchOptions {
             return Err(internal(missing));
         };
         let options = Self::ask(&manager, kind, var).await?;
-        Ok(options.for_sandbox(sandbox_in_doubt()).await)
+        Ok(options.for_sandbox(sandbox_in_doubt(), on_path).await)
     }
 
     /// These options, with `--no-sandbox` added where Chrome says that this
     /// machine blocks its sandbox. Chrome is only started to find out when
     /// that is `in_doubt`. A Chrome that fails in another way keeps its
     /// sandbox, so that the session's own error says what is wrong.
-    async fn for_sandbox(mut self, in_doubt: bool) -> Self {
+    async fn for_sandbox(
+        mut self,
+        in_doubt: bool,
+        on_path: impl Fn(&str) -> Option<PathBuf>,
+    ) -> Self {
         let asked = self.args.iter().any(|arg| arg == NO_SANDBOX);
         if !in_doubt || asked || self.browser != BrowserKind::Chrome {
             return self;
         }
-        let Some(chrome) = &self.binary else {
+        // With none named, chromedriver starts the one that is installed.
+        let installed = ["google-chrome", "chrome", "chromium", "chromium-browser"];
+        let named = self.binary.clone();
+        let Some(chrome) = named.or_else(|| installed.into_iter().find_map(on_path)) else {
             return self;
         };
-        if sandbox_is_blocked(chrome).await {
+        if sandbox_is_blocked(&chrome).await {
             eprintln!(
                 "spul: this machine blocks Chrome's sandbox, so Chrome runs without it \
-                 ({NO_SANDBOX}). Open only pages you trust, or install Chrome as a package \
-                 and do not run as root."
+                 ({NO_SANDBOX}). Open only pages you trust."
             );
             self.args.push(NO_SANDBOX.into());
         }
@@ -209,7 +216,7 @@ const NO_SANDBOX: &str = "--no-sandbox";
 
 /// Whether this machine may block Chrome's sandbox: Chrome refuses to use it
 /// as root, and it needs user namespaces, which these settings of the kernel
-/// limit.
+/// limit, as do the system call filters of containers.
 #[cfg(target_os = "linux")]
 fn sandbox_in_doubt() -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -218,7 +225,10 @@ fn sandbox_in_doubt() -> bool {
         std::fs::read_to_string(Path::new("/proc/sys").join(setting))
             .is_ok_and(|now| now.trim() == value)
     };
-    root || is("kernel/apparmor_restrict_unprivileged_userns", "1")
+    let filtered = std::fs::read_to_string("/proc/self/status")
+        .is_ok_and(|status| status.lines().any(|line| line == "Seccomp:\t2"));
+    root || filtered
+        || is("kernel/apparmor_restrict_unprivileged_userns", "1")
         || is("kernel/unprivileged_userns_clone", "0")
         || is("user/max_user_namespaces", "0")
 }
@@ -484,23 +494,35 @@ mod tests {
                 args: args.iter().map(|arg| (*arg).to_owned()).collect(),
                 ..LaunchOptions::chrome("/d")
             };
-            options.for_sandbox(in_doubt).await.args
+            options.for_sandbox(in_doubt, |_| None).await.args
         }
 
         #[tokio::test]
         async fn chrome_loses_its_sandbox_only_where_it_says_it_has_none() {
-            let blocked = "#!/bin/sh\necho 'FATAL: No usable sandbox! If' >&2\nexit 1\n";
+            let blocked = "#!/bin/sh\necho 'FATAL: No usable sandbox! If' >&2\nkill -ABRT $$\n";
             let root = "#!/bin/sh\necho 'Running as root without --no-sandbox is not \
                         supported.' >&2\nexit 1\n";
             assert_eq!(args_for(blocked, true, &["--a"]).await, ["--a", NO_SANDBOX]);
             assert_eq!(args_for(root, true, &[]).await, [NO_SANDBOX]);
             let broken = "#!/bin/sh\necho 'no libnss3.so' >&2\nexit 127\n";
-            for fine in [broken, "#!/bin/sh\nexit 0\n"] {
+            let started = "#!/bin/sh\necho 'No usable sandbox' >&2\nexit 0\n";
+            for fine in [broken, started] {
                 assert!(args_for(fine, true, &[]).await.is_empty(), "{fine}");
             }
             // Not started at all when nothing is in doubt, nor when asked for.
             assert!(args_for(blocked, false, &[]).await.is_empty());
             assert_eq!(args_for(blocked, true, &[NO_SANDBOX]).await, [NO_SANDBOX]);
+        }
+
+        #[tokio::test]
+        async fn the_chrome_that_chromedriver_finds_is_tried_too() {
+            let dir = tempfile::tempdir().unwrap();
+            let script = "#!/bin/sh\necho 'No usable sandbox' >&2\nexit 1\n";
+            let chrome = program(&dir.path().join("chromium"), script);
+            let on_path = |name: &str| (name == "chromium").then(|| chrome.clone());
+            let options = LaunchOptions::chrome("/d").for_sandbox(true, on_path).await;
+            assert_eq!(options.args, [NO_SANDBOX]);
+            assert_eq!(options.binary, None);
         }
 
         const BOTH: &str =
