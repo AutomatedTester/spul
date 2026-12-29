@@ -13,6 +13,9 @@
 # is not known. A push to trunk always
 # runs everything, so what a pull request left out is tested there.
 #
+# On Windows, code that is for Windows runs all of those, shared code a small
+# check, and code for Unix none (.github/plan/src/windows.ts).
+#
 # A pull request that changes only files in spec/ needs next to none of this:
 # its schemas and examples get one job, and its prose, which nothing reads,
 # none but the build.
@@ -33,7 +36,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Only a run of trunk tests what pull requests left out, so it finishes. The
+  # pushes that come meanwhile wait, and the newest of them is tested next.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/trunk' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -56,6 +61,7 @@ jobs:
       linux: ${{ steps.plan.outputs.linux }}
       windows: ${{ steps.plan.outputs.windows }}
       shops: ${{ steps.plan.outputs.shops }}
+      windows-shops: ${{ steps.plan.outputs.windows-shops }}
     steps:
       # A pull request is checked out merged into its base, which is the
       # merge's first parent: what differs is the pull request's own.
@@ -383,6 +389,7 @@ jobs:
     uses: ./.github/workflows/shops.yml
     with:
       stacks: ${{ needs.build.outputs.shops }}
+      windows: ${{ needs.build.outputs.windows-shops }}
       spul: spul-linux
 
   windows:
@@ -408,3 +415,26 @@ jobs:
         with:
           when: change
           partial: ${{ needs.build.outputs.everything != 'true' }}
+
+  # What a pull request left out can fail once it has merged, when nobody waits
+  # for it: an issue stays open from then until trunk passes.
+  trunk:
+    name: Say whether trunk passes
+    needs: [build, spul, shops, windows, frameworks]
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node .github/plan/src/trunk.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}

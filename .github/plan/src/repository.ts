@@ -36,6 +36,15 @@ export class Repository {
     return out.split("\0").filter((name) => name);
   }
 
+  /** The text of `file` at each of `commits` that has it. */
+  async texts(file: string, commits: string[]): Promise<string[]> {
+    const texts = commits.map(async (commit) => {
+      if (!(await this.#git(["ls-tree", "-z", commit, "--", file]))) return [];
+      return [await this.#git(["cat-file", "blob", `${commit}:${file}`])];
+    });
+    return (await Promise.all(texts)).flat();
+  }
+
   /**
    * The targets whose tests a change to `file` alone reaches, from
    * `spul graph gaps`. It compares what is checked out with a commit, so it is

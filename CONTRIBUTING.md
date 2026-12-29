@@ -155,6 +155,18 @@ what you have committed, before you push:
 SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merge-base origin/trunk HEAD)"
 ```
 
+Windows takes nearly half of the machine time, so there a change to shared code
+runs a small check: the Rust tests of builds, services and the CLI, or the part
+named `spul ci` when it can affect none of those. A file with code for Windows
+runs all that it can affect, and one to code for Unix alone runs nothing. CI goes
+by the file's name, such as `system_windows.rs` or `system_unix.rs`, and else by
+what is in it, such as `cfg(windows)` or `win32`. So keep code for one platform
+in a file of its own.
+
+What a pull request left out runs on `trunk`. When that fails, CI opens an issue
+named "CI fails on trunk", with what merged since it last passed, and closes it
+once `trunk` passes.
+
 When a test or a job reads a file outside its own package, name the file in the
 target's `inputs` in `spul.toml`, or add it to the rules in
 `.github/plan/src/plan.ts`. Otherwise a pull request that changes the file skips

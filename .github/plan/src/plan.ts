@@ -8,7 +8,8 @@
  * A file that neither the rules nor the graph knows means everything runs. So
  * does anything that goes wrong on the way.
  */
-import { keeps, linux, windows, type LinuxPart, type Part } from "./parts.ts";
+import { keeps, linux, SMALL_WINDOWS, windows, type LinuxPart, type Part } from "./parts.ts";
+import type { Need } from "./windows.ts";
 
 /** What a file can affect: every job, or those that test these targets. */
 export type Reach = "everything" | string[];
@@ -81,22 +82,55 @@ export function reach(file: string, targets: string[], shops: string[]): Reach {
   return all.length ? [...all, CHECKS] : [];
 }
 
+/** What one changed file can affect, and how much of that Windows needs. */
+export interface Effect {
+  reach: Reach;
+  windows: Need;
+}
+
 export interface Plan {
+  /** Whether nothing is left out. */
   everything: boolean;
   linux: LinuxPart[];
   windows: Part[];
   /** The stacks of examples/shop-<stack> to test. */
   shops: string[];
+  /** Those of them to test on Windows too. */
+  windowsShops: string[];
 }
 
-export function plan(reached: Reach[], shops: string[]): Plan {
-  if (reached.includes("everything")) return { everything: true, linux, windows, shops };
-  const targets = reached.flat();
-  const runs = ({ filter }: Pick<Part, "filter">) => targets.some((target) => keeps(filter, target));
-  return {
-    everything: false,
-    linux: linux.filter(runs),
-    windows: windows.filter(runs),
-    shops: shops.filter((shop) => runs({ filter: `shop-${shop}` })),
+/** The parts of `picked` that a file with this need runs on Windows. */
+function onWindows(picked: Part[], need: Need): Part[] {
+  if (need === "all") return picked;
+  if (need === "none") return [];
+  for (const parts of SMALL_WINDOWS) {
+    const small = picked.filter(({ part }) => parts.includes(part));
+    if (small.length) return small;
+  }
+  return [];
+}
+
+/** The jobs that a change with these effects, one for each file, can affect. */
+export function plan(effects: Effect[], shops: string[]): Plan {
+  const affects = (reach: Reach) => (filter: string) => reach === "everything" || reach.some((target) => keeps(filter, target));
+  const all = effects.map(({ reach, windows: need }) => {
+    const runs = affects(reach);
+    const tested = shops.filter((shop) => runs(`shop-${shop}`));
+    return {
+      linux: linux.filter((part) => runs(part.filter)),
+      windows: onWindows(windows.filter((part) => runs(part.filter)), need),
+      shops: tested,
+      windowsShops: need === "all" ? tested : [],
+    };
+  });
+  // In the order of the lists they come from.
+  const union = <T>(from: T[], of: (one: (typeof all)[number]) => T[]) => from.filter((item) => all.some((one) => of(one).includes(item)));
+  const picked = {
+    linux: union(linux, (one) => one.linux),
+    windows: union(windows, (one) => one.windows),
+    shops: union(shops, (one) => one.shops),
+    windowsShops: union(shops, (one) => one.windowsShops),
   };
+  const everything = picked.linux.length === linux.length && picked.windows.length === windows.length && picked.windowsShops.length === shops.length;
+  return { everything, ...picked };
 }

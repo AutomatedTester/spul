@@ -68,6 +68,14 @@ export const windows: Part[] = [
   { part: "Rust rest", filter: `cargo:,!cargo:spul-engine,${without(ACT)},${without(BUILD)}` },
 ];
 
+/**
+ * The small check of shared code on Windows: the first of these lists with a
+ * part that the change can affect. The Rust parts test how services and
+ * processes start and stop, paths, builds and the CLI. They build Spul too, and
+ * have had most of the failures that were on Windows alone.
+ */
+export const SMALL_WINDOWS = [["Rust rest", "Rust build, gaps and bench"], ["spul ci"]];
+
 /** Whether `--filter` keeps a target, as `spul` reads it. */
 export function keeps(filter: string, target: string): boolean {
   const terms = filter.split(",").map((term) => term.trim()).filter((term) => term);

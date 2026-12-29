@@ -225,17 +225,17 @@ function print(rows: Row[]): string {
  * The document with its table brought to what `ran` says. `when` says how
  * often the jobs run that wrote it, and `tested` which kinds of project they
  * test: what other jobs vouch for stays as it is. A `partial` run left some
- * projects out, so it says nothing of those it has no record of.
+ * projects or places out, so it says nothing of those it has no record of.
  */
 export function update(doc: string, ran: Ran[], when: When, tested: string[] = kinds, partial = false): string {
   const [before, table, after] = between(doc);
   const rows = new Map(parse(table).map((r) => [id(r), r]));
   for (const row of rows.values()) {
     if (!tested.includes(kindOf(row.project))) continue;
-    if (partial && !ran.some((r) => r.project === row.project)) continue;
     // No nightly job tests the samples, so none can claim to be tested by one.
     const mine = (word: string | undefined) => word === words[when] || kindOf(row.project) === "sample";
-    for (const place of placesOf(row.project)) if (mine(row.places[place])) row.places[place] = NOT_RUN;
+    const left = (place: Place) => partial && !ran.some((r) => id(r) === id(row) && r.place === place);
+    for (const place of placesOf(row.project)) if (mine(row.places[place]) && !left(place)) row.places[place] = NOT_RUN;
   }
   // The words of a row come from its first column that was tested, as systems
   // differ in what they install. Last column first, so that the first wins.
