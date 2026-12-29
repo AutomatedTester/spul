@@ -236,6 +236,25 @@ class ActiveJobTest < Minitest::Test
     "ActiveRecord::Base.transaction { ActiveRecord::Base.transaction(requires_new: true) { #{INSIDE} } }"
   ].freeze
 
+  # Rails then calls none of the transaction's callbacks.
+  def test_a_job_does_not_outlast_a_transaction_that_breaks_off
+    running("async") do |act, web, _jobs|
+      act.call("NoteJob.enqueue_after_transaction_commit = false")
+      act.call("ActiveRecord::Schema.define { create_table(:orders) }; class Order < ActiveRecord::Base; after_rollback { raise 'no' }; end")
+      [
+        "ActiveRecord::Base.transaction { Order.create!; #{INSIDE}; raise ActiveRecord::Rollback } rescue p",
+        "ActiveRecord::Base.transaction { #{INSIDE}; c = ActiveRecord::Base.connection; PG.connect(ENV['DATABASE_URL']).exec(\"SELECT pg_terminate_backend(\#{c.select_value('SELECT pg_backend_pid()')})\") } rescue p"
+      ].each do |line|
+        from = web.messages.size
+        act.call(line)
+        assert(web.messages.drop(from).any? { |m| m["items"]&.any? { |i| i["queued"] } }, "work inside #{line}")
+        ended = web.messages.reverse.find { |m| m["items"] }["items"]
+        assert_empty ended.select { |i| i["queued"] }, "after #{line}"
+      end
+      assert_empty queued(web)
+    end
+  end
+
   # Active Job's own adapters, in one process: threads of its own can start a
   # job before it is said to be queued, and `inline` runs it where it is.
   { async: [%w[queued started finished]], inline: [] }.each do |adapter, each|
