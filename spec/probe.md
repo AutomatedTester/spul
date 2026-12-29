@@ -92,13 +92,15 @@ globalThis.__spulProbe = {
   brought the code. The page then stays busy until that code has run (see
   "Code on demand").
 
-- `answer.taken` asks a document whether it has taken the answer to a
-  `fetch` or an `XMLHttpRequest` of its own, by the request's method and URL
-  (the first URL, if it was redirected). The reply comes once it can be told
-  (see "Answers the page takes").
+- `answer.taken` asks a document what becomes of a `fetch` or an
+  `XMLHttpRequest` of its own, by the request's method and absolute URL (the
+  first URL, if it is redirected). The probe compares URLs without their
+  fragments, and methods in upper case. It replies once it can tell (see
+  "Answers the page takes").
 
 - A missing hook, a missing handler, a thrown error or a rejected promise
-  is a tool error, never a pass or a fail.
+  is a tool error, never a pass or a fail,
+  except for `answer.taken`.
 
 ## Busy reasons
 
@@ -151,6 +153,13 @@ meaning (`ProbeBusyReason`), and the daemon's settling depends on them:
 - `hydration`: the document came from a server, and the framework that will
   take over its markup has not done so yet (see "Hydration").
 
+A page is busy with `read <method> <url>` while it waits for the body of a
+`fetch`'s answer. If it reads the body as a stream, it is busy only while it
+waits for the next part, and no longer once the stream has sent nothing for two
+seconds or has gone on for five. With `pipeTo` only the end is seen, so only the
+five seconds count. A stream of events (`text/event-stream`, asked for with
+GET) that is read as a stream does not keep the page busy.
+
 ### Code on demand
 
 Code a page loads on demand is work too, from when it is asked for until it
@@ -190,28 +199,31 @@ itself, and its reason names it as a `fetch`'s does.
 
 The browser can say that an answer has arrived before the page has seen it.
 What the page does with it can decide what becomes of the next one, so the
-network gate gives a page one answer at a time, and asks with `answer.taken`
-whether the page has taken it ([world.md](world.md), "Holding responses").
+network gate gives a page one answer at a time, and waits until the page has
+taken it ([world.md](world.md), "Holding responses"). The probe says so in its
+reply to `answer.taken`:
 
-- `true`: the page has taken it. It has read the body, if it began to in the
-  task that brought the response, and has then run the tasks it had posted
-  itself and the timers due now under a virtual clock, twenty tasks of the probe's
-  at most. A page that does not read the body has taken the answer once it has
-  run those tasks after the response itself.
-- `false`: the page has given up on the request.
-- `null`: the page has made no such request, or none that the daemon has not
-  asked about.
+- `true`: the page has taken the answer. It has read as much of the body as it
+  began to read, and has then run the tasks that it had posted itself on a
+  `MessageChannel` and, under a virtual clock, the timers due now. The probe
+  looks for those up to twenty times after each step, once a task, so a page
+  that goes on posting itself tasks is not waited for. A page that reads no
+  body, or whose request failed, has taken the answer in the same way once it
+  has been told of the response or the failure.
+- `false`: the page gave up on the request before it had a response.
+- `null`: the page made no such request, or the daemon has already asked about
+  each one it made.
 
-The daemon asks once about each such request that the gate held, in the order
-the requests were made, so two with the same method and URL are told apart by
-their order. That includes one that the browser reports as over while its
-answer is held. A document with no such handler is not asked again and holds
-nothing up.
+The daemon asks once about each such request that the browser tells it of,
+whether or not the gate holds it, as soon as it hears of it. Several with the
+same method and URL are told apart by that order. Chrome can tell of one that
+the page gave up on at once only after the next one like it, and those two are
+then taken for each other.
 
-A page counts as busy with `read <method> <url>` while it waits for the body of
-an answer. When it reads the body as a stream, that is while it waits for the
-next part, until the stream ends, has been silent for two seconds or has gone on
-for five; one of events (`text/event-stream`, asked for with GET) never counts.
+A document with no such handler, one that has gone and a call that fails count
+as `null`. For this command that is no tool error: the browser's word that the
+answer has arrived is enough then. The same goes for tasks the probe cannot
+see, such as a `setTimeout` under a real clock or an animation frame.
 
 ## Hydration
 

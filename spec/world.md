@@ -136,23 +136,26 @@ responses at the same points:
    requests. It releases the next one only once the browser has finished
    delivering the one before (its response completed, or its request
    failed or was cancelled) and, if a `fetch` or an `XMLHttpRequest` asked
-   for it, the page has taken it: read its body, and run the tasks that
-   this set off. So what a page does with one answer comes before the next:
-   when it gives up on a second request because of the answer to a first,
-   the second is never answered, whether or not its answer was ready. A
-   redirect the browser follows is finished
-   when its next hop arrives, and that hop keeps the request's place in
-   line. Concurrent fetches therefore resolve in the order the page
-   started them. The gate asks the page's probe (`answer.taken`, see
-   [probe.md](probe.md)), which also says when the page has given up on the
-   request: the next one goes at once then, as Firefox reports nothing for a
-   request the page aborted while it waited. Where no probe can say (a
-   worker, a page that has gone), the browser's word is enough. If neither
-   says anything, the next one goes anyway after one second.
+   for it, the page has taken it. A redirect the browser follows is
+   finished when its next hop arrives, and that hop keeps the request's
+   place in line. Concurrent fetches therefore resolve in the order the
+   page started them.
+
+   The page has taken an answer once it has read the body and run the tasks
+   that this set off, as far as its probe can tell ([probe.md](probe.md),
+   "Answers the page takes"). So what a page does with one answer comes
+   before the next: when it gives up on a second request because of the
+   answer to a first, the second is not answered, whether or not its answer
+   was ready. The probe also says when the page has given up on a request.
+   The next one goes at once then, as Firefox reports nothing for a request
+   the page aborted while it waited. Where no probe can say (a worker, a page
+   that has gone), the browser's word is enough. If either has not had its
+   say one second after a response was released, the next one goes anyway.
 2. **Not during an action's input.** While the daemon dispatches an
    action's input (`input.performActions` for a click, a key or a scroll),
    no held response is released, and the dispatch starts only once the
-   response released last has been delivered (or that second has passed).
+   response released last has been delivered and taken, as above (or that
+   second has passed).
    Release resumes once the dispatch returns, so a response never lands
    between an input's events, and the page handles the input before any
    response that was waiting. A dispatch still running after one second
