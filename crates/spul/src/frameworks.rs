@@ -253,8 +253,8 @@ pub fn tables<'a>(apps: &'a [App], config: &toml::Table) -> (String, Vec<(&'a Ap
         ));
         match world {
             None => out.push_str(&format!(
-                "# Every test runs against these services. A request to anything else needs a\n\
-                 # fixture or a tape.\n[world]\nslice = {}\n\n",
+                "# Every test runs with these services started. A request to any other address\n\
+                 # fails the test, until this file says what answers it.\n[world]\nslice = {}\n\n",
                 quoted(slice)
             )),
             Some(_) => out.push_str(&format!(
@@ -279,7 +279,8 @@ pub fn tables<'a>(apps: &'a [App], config: &toml::Table) -> (String, Vec<(&'a Ap
         };
         if !gated {
             out.push_str(
-                "# With a [world], a test's requests are all held: each needs a fixture or a tape.\n",
+                "# A test reaches only what is named here. A request to any other address fails\n\
+                 # it, until this file says what answers it.\n",
             );
             gated = true;
         }
@@ -287,7 +288,7 @@ pub fn tables<'a>(apps: &'a [App], config: &toml::Table) -> (String, Vec<(&'a Ap
         if host == &name && !files.back_end.is_empty() {
             out.push_str(&format!(
                 "# It sends {} to a back end. Put the back end's service in the url below, or\n\
-                 # answer those requests with fixtures or tapes.\n",
+                 # say here what answers those requests.\n",
                 files.back_end.join(" and ")
             ));
         }

@@ -861,9 +861,9 @@ fn a_slice_that_every_test_runs_is_not_replaced() {
 #[test]
 fn a_first_world_says_that_it_holds_requests() {
     let mut files = vite("").to_vec();
-    says(&files, &["a test's requests are all held"], &[]);
+    says(&files, &["A test reaches only what is named here"], &[]);
     files.push(("spul.toml", "[world]\nseed = 1\n"));
-    says(&files, &[], &["a test's requests are all held"]);
+    says(&files, &[], &["A test reaches only what is named here"]);
 }
 
 /// Such as the directory of a database that runs in a container.

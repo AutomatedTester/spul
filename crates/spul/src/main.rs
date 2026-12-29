@@ -182,10 +182,9 @@ enum Command {
         #[command(flatten)]
         daemon: DaemonArg,
     },
-    /// Write Spul's skills for agents, its subagents and a block of rules
-    /// in AGENTS.md into this repository, or bring them up to date
-    /// (spec/skills.md). It changes nothing outside its block, and keeps
-    /// skill files you changed.
+    /// Set Spul up in this repository: how to run its web apps (spul.toml),
+    /// a first test, and rules and skills for coding agents. Run it again to
+    /// bring those up to date: it keeps what you changed (spec/skills.md).
     Init {
         /// Whose files to write, comma-separated. Default: agents, and
         /// claude where there is a .claude directory.
