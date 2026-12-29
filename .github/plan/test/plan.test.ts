@@ -35,7 +35,7 @@ test("each target that is no shop's is tested by one part on each system and bro
 test("a change to Spul itself, or to how CI runs, runs everything", () => {
   const files = [
     "crates/spul-engine/src/lib.rs", "crates/spul-build/tests/samples/angular/package.json", "crates/spul-act/tests/common/mod.rs", "skills/agents-block.md",
-    "spec/protocol.schema.json", "probe/web/src/idle.ts", "Cargo.lock", "package-lock.json", ".gitattributes",
+    "spec/protocol.schema.json", "probe/web/src/idle.ts", "spul.toml", "Cargo.lock", "package-lock.json", ".gitattributes",
     ".github/workflows/ci.yml", ".github/workflows/shops.yml", ".github/actions/setup/action.yml", ".github/plan/src/plan.ts",
   ];
   for (const file of files) assert.equal(ruled(file), "everything", file);
@@ -74,6 +74,11 @@ test("prose that no test reads runs nothing", () => {
 
 test("a guide runs the tests that look guides up", () => {
   assert.deepEqual(names([reach("docs/adopting.md", [], SHOPS)]).linux, ["spul ci, chrome", "spul ci, firefox", "Rust rest, chrome", "Rust rest, firefox"]);
+});
+
+test("the table of supported frameworks runs every shop, since only their jobs can say that it is right", () => {
+  assert.deepEqual(names([reach("docs/frameworks.md", [], SHOPS)]).shops, SHOPS);
+  assert.deepEqual(names([reach("docs/frameworks/rails.md", [], SHOPS)]).shops, []);
 });
 
 test("the files Spul writes for agents run the check that they are up to date", () => {
