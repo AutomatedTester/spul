@@ -146,8 +146,11 @@ struct Process {
     next_due_ms: Option<f64>,
     commands: mpsc::UnboundedSender<Message>,
     replies: BTreeMap<u64, oneshot::Sender<Result<Value, String>>>,
-    /// The jobs that messages read, but not taken in yet, say wait here, and
-    /// how many of those messages say it of each.
+    /// The jobs that wait by its last work report read, and how often each is
+    /// listed there.
+    listed: BTreeMap<String, usize>,
+    /// The jobs that reports read, but not taken in yet, newly say wait, and
+    /// how many of those reports say it of each.
     unread: BTreeMap<String, usize>,
     /// Who waits to hear that all it had sent by then has been read.
     heard: BTreeMap<u64, oneshot::Sender<()>>,
@@ -157,6 +160,8 @@ struct Process {
 
 struct Session {
     clock: SessionClock,
+    /// Where its processes are moving their clocks to.
+    moving_to_ms: Option<f64>,
     /// Each service the session runs.
     services: BTreeMap<String, Admits>,
     processes: BTreeMap<(String, u64), Process>,
@@ -263,6 +268,17 @@ fn waiting_jobs(items: &[ServiceWork]) -> BTreeMap<String, usize> {
     times
 }
 
+/// The jobs of `now` listed more often than in `before`.
+fn newly_waiting<'a>(
+    before: &'a BTreeMap<String, usize>,
+    now: &'a BTreeMap<String, usize>,
+) -> impl Iterator<Item = &'a String> {
+    let listed_before = |id: &String| before.get(id).copied().unwrap_or_default();
+    let more = now.iter();
+    let more = more.filter(move |(id, times)| **times > listed_before(id));
+    more.map(|(id, _)| id)
+}
+
 impl Session {
     /// Whether `work`, of the process `pid`, is a job said to wait that has
     /// started or been cancelled since, as far as the records so far
@@ -320,9 +336,7 @@ impl Session {
         before: &BTreeMap<String, usize>,
         now: &BTreeMap<String, usize>,
     ) {
-        let listed_before = |id: &String| before.get(id).copied().unwrap_or_default();
-        let more = now.iter().filter(|(id, times)| **times > listed_before(id));
-        for (id, _) in more {
+        for id in newly_waiting(before, now) {
             let its = (service.to_owned(), id.clone());
             let steps = self.jobs.entry(its).or_default();
             // One queued for later is listed once it is due, long after it
@@ -433,6 +447,7 @@ impl Hub {
             session.to_string(),
             Session {
                 clock,
+                moving_to_ms: None,
                 services,
                 processes: BTreeMap::new(),
                 jobs: BTreeMap::new(),
@@ -584,11 +599,19 @@ impl Hub {
     /// a probe that does not answer in time is a tool error, and leaves the
     /// session's clock (which later processes start from) where it was.
     pub async fn advance(&self, session: &str, to_ms: f64) -> States {
+        let moving = |to_ms| {
+            if let Some(s) = self.lock().sessions.get_mut(session) {
+                s.moving_to_ms = to_ms;
+            }
+        };
+        moving(Some(to_ms));
         let states = self
             .ask(session, None, "move", |id| {
                 ServiceProbeCommand::ClockAdvance { id, to_ms }
             })
-            .await?;
+            .await;
+        moving(None);
+        let states = states?;
         let mut waits = false;
         if let Some(s) = self.lock().sessions.get_mut(session) {
             waits = s.falling_due().any(|due| due <= to_ms);
@@ -768,6 +791,7 @@ impl Hub {
                     next_due_ms: None,
                     commands: tx.clone(),
                     replies: BTreeMap::new(),
+                    listed: BTreeMap::new(),
                     unread: BTreeMap::new(),
                     heard: BTreeMap::new(),
                     silent: false,
@@ -957,16 +981,18 @@ impl Hub {
     }
 
     /// Notes what other processes may wait to hear of a message as soon as it
-    /// is read, which can be before it is taken in: the jobs it says wait,
-    /// which it returns, and that it answers [`Hub::all_heard`].
+    /// is read, which can be before it is taken in: the jobs it newly says
+    /// wait, which it returns, and that it answers [`Hub::all_heard`].
     fn read(&self, session: &str, service: &str, pid: u64, conn: u64, text: &str) -> Vec<String> {
-        if !text.contains("\"queued\"") && !text.contains("\"reply\"") {
+        if !text.contains("\"work\"") && !text.contains("\"reply\"") {
             return Vec::new();
         }
         let message = serde_json::from_str(text);
         self.with_process(session, service, pid, conn, |process| match message {
             Ok(ServiceProbeMessage::Work { items, .. }) => {
-                let jobs: Vec<_> = waiting_jobs(&items).into_keys().collect();
+                let listed = waiting_jobs(&items);
+                let jobs: Vec<_> = newly_waiting(&process.listed, &listed).cloned().collect();
+                process.listed = listed;
                 for id in &jobs {
                     *process.unread.entry(id.clone()).or_default() += 1;
                 }
@@ -1036,6 +1062,7 @@ impl Hub {
                     continue;
                 }
                 let (tx, rx) = oneshot::channel();
+                process.heard.retain(|_, heard| !heard.is_closed());
                 process.heard.insert(id, tx);
                 let _ = process.commands.send(Message::Text(command.clone().into()));
                 asked.push((*other, process.conn, rx));
@@ -1090,13 +1117,22 @@ impl Hub {
         };
         let queued = || {
             let state = self.lock();
-            let steps = state.sessions.get(session).and_then(|s| s.jobs.get(&its));
-            steps.is_some_and(|steps| !steps.waits.is_empty())
+            state.sessions.get(session).is_some_and(|s| {
+                // The clock may be on its way to the time the job is due.
+                let now = s.clock.position().max(s.moving_to_ms.unwrap_or(f64::MIN));
+                let steps = s.jobs.get(&its);
+                steps.is_some_and(|steps| steps.waits.iter().any(|wait| wait.is_due(now)))
+            })
         };
         let mut changes = self.changes();
         let until = Instant::now() + QUEUED_FIRST;
         if !announced() && !queued() {
-            self.all_heard(session, service, pid, until).await;
+            let mut changes = self.changes();
+            let was_queued = async { while !queued() && changes.changed().await.is_ok() {} };
+            tokio::select! {
+                () = self.all_heard(session, service, pid, until) => {}
+                () = was_queued => {}
+            }
         }
         while announced() {
             if !matches!(timeout_at(until, changes.changed()).await, Ok(Ok(()))) {
