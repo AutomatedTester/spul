@@ -191,6 +191,7 @@ pub(crate) fn parse(report: &str, package: &str, dir: &Path) -> ToolResult<Vec<R
                     ItemOutcome::Skipped if test.status == "todo" => Some("todo".into()),
                     _ => None,
                 },
+                error_code: None,
             });
         }
         // One that did not load has no tests to fail, or an error outside them.
@@ -202,6 +203,7 @@ pub(crate) fn parse(report: &str, package: &str, dir: &Path) -> ToolResult<Vec<R
                 name: format!("{package}::{path}"),
                 outcome: ItemOutcome::Fail,
                 reason: Some(reason(file.message.as_deref().unwrap_or_default())),
+                error_code: None,
             });
         }
     }

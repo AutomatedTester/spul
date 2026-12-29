@@ -370,6 +370,52 @@ jobs = shop.with_connector(shop.connector.get_worker_connector())
 def send_receipt(order):
     pass
 
+send_now = send_receipt.configure(queue="default")
+
+def order_from_a_database_that_is_down():
+    from django.db import connections
+    from procrastinate.contrib.django import django_connector
+    from procrastinate.exceptions import ConnectorException
+    connections.databases["down"] = {**connections.databases["default"], "HOST": "127.0.0.1", "PORT": 1}
+    down = shop.with_connector(django_connector.DjangoConnector(alias="down"))
+    try:
+        down.configure_task("app.other").defer(order="down")
+    except ConnectorException:
+        return
+    raise AssertionError("it did not fail")
+
+def held():
+    while os.path.exists("hooked"):
+        threading.Event().wait(0.01)
+
+def order_now(how):
+    if how == "manual":
+        transaction.set_autocommit(False)
+        with transaction.atomic():
+            send_receipt.defer(order=how)
+        transaction.commit()
+        connection.close()
+        return
+    if how == "hook":
+        # The first hook queues a job itself, before the other job is told of.
+        with transaction.atomic():
+            transaction.on_commit(lambda: send_receipt.defer(order="from the hook"))
+            transaction.on_commit(held)
+            send_now.defer(order=how)
+        return
+    if how == "sync":
+        send_now.defer(order=how)
+        return
+    with transaction.atomic():
+        if how == "faulty":
+            transaction.on_commit(lambda: 1 / 0)
+        if how == "undone":
+            with transaction.atomic():
+                send_now.defer(order=how)
+                transaction.set_rollback(True)
+        else:
+            send_now.defer(order=how)
+
 def cancel(how, id):
     if how == "sync":
         shop.job_manager.cancel_job_by_id(id, delete_job=True)
@@ -393,6 +439,15 @@ async def app(scope, receive, send):
     name = scope["path"][1:]
     if name == "kept":
         await send_receipt.defer_async(order=name)
+    elif name == "down":
+        await sync_to_async(order_from_a_database_that_is_down)()
+    elif name == "now-async":
+        await send_now.defer_async(order=name)
+    elif name.startswith("now-"):
+        try:
+            await sync_to_async(order_now)(name[4:])
+        except ZeroDivisionError:
+            pass
     else:
         how, id = name.split("-")
         if how == "async":
@@ -457,6 +512,97 @@ def test_a_periodic_job_runs_when_the_clock_passes_its_time(tmp_path, port):  # 
             # A timer of the job's own is the service's.
             await shop.order("slow")
             await until(lambda: worker.due() == START + 242 * MINUTES, "the job's timer")
+
+    asyncio.run(main())
+
+
+#: The answer to the web process's commits is held back while there is a file "late", so
+#: that a worker has a job before the call that queued it is back.
+LATE = """
+import sys, threading
+from psycopg import generators
+execute = generators.execute
+
+def late_commit(pgconn):
+    results = yield from execute(pgconn)
+    if results[-1].command_status == b"COMMIT" and "worker" not in sys.argv:
+        while os.path.exists("late"):
+            threading.Event().wait(0.01)
+    return results
+
+generators.execute = late_commit
+"""
+
+
+def waiting(process):
+    """The jobs among its work, without the requests that are just ending."""
+    return [item for item in process.work() if not item.startswith("GET ")]
+
+
+async def waits_first(shop, order, count=1, held="late"):
+    """Checks that the web process says a job waits before a worker has it."""
+    web, worker = shop.daemon.processes
+
+    def steps(process):
+        bodies = [m["body"] for m in process.messages if m["type"] == "record" and m["body"]["kind"] == "job"]
+        return [(body["phase"], body["id"]) for body in bodies]
+
+    seen, told = len(steps(worker)), len(steps(web))
+    (shop.dir / held).touch()
+    ordering = asyncio.create_task(shop.order(order))
+    try:
+        await until(lambda: len(steps(worker)) > seen, "the worker to start it")
+        phase, id = steps(worker)[seen]
+        assert phase == "started"
+        assert ("queued", id) not in steps(web), "it is not said to be queued yet: " + order
+        assert "default " + id in web.work(), order
+    finally:
+        (shop.dir / held).unlink()
+    await ordering
+    await until(lambda: len(steps(worker)) == seen + 2 * count, "the worker to run " + order)
+    await until(lambda: len(steps(web)) >= told + count, "the web process to tell of " + order)
+    assert ("queued", id) in steps(web)
+    assert web.work().count("default " + id) == 1, "it waits once: " + order
+
+
+def test_a_job_is_work_before_a_worker_can_have_it(tmp_path, port):  # noqa: F811
+    async def main():
+        async with Shop(tmp_path, port, app=APP + LATE) as shop:
+            await waits_first(shop, "pool-1")  # On Procrastinate's own connection.
+            await waits_first(shop, "by-transaction")  # On the application's.
+            await waits_first(shop, "many", 2)
+            web = shop.daemon.processes[0]
+            work, before = waiting(web), len(shop.jobs())
+            await shop.order("refused")  # Its commit fails.
+            assert (waiting(web), len(shop.jobs())) == (work, before)
+
+    asyncio.run(main())
+
+
+@needs("django")
+def test_a_job_is_work_before_a_worker_can_have_it_from_django(tmp_path, port):  # noqa: F811
+    async def main():
+        async with Shop(tmp_path, port, app=DJANGO + LATE) as shop:
+            web = shop.daemon.processes[0]
+            await waits_first(shop, "now-block")
+            await waits_first(shop, "now-async")
+            await waits_first(shop, "now-sync")
+            await waits_first(shop, "now-hook", 2, held="hooked")
+            await until(lambda: [step[1] for step in shop.jobs()].count("queued") == 5, "the hook's job")
+            await shop.order("down")
+            # When this one is told of, if ever, is up to the application.
+            work, before = waiting(web), len(shop.jobs())
+            await shop.order("now-manual")
+            await until(lambda: len(shop.jobs()) == before + 2, "the worker to run it")
+            assert waiting(web) == work
+            # What a savepoint takes back was never queued.
+            work, before = waiting(web), len(shop.jobs())
+            await shop.order("now-undone")
+            assert (waiting(web), len(shop.jobs())) == (work, before)
+            # The application's own fault keeps Django from telling of it.
+            await shop.order("now-faulty")
+            await until(lambda: len(shop.jobs()) == before + 2, "the worker's records")
+            assert waiting(web) == work
 
     asyncio.run(main())
 

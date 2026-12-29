@@ -37,6 +37,7 @@ impl BuildAdapter for Fake {
                 name: format!("{t}::works"),
                 outcome: ItemOutcome::Pass,
                 reason: None,
+                error_code: None,
             })
             .collect())
     }
