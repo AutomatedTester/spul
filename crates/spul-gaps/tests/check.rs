@@ -675,7 +675,7 @@ fn a_build_is_run_again_after_tests_that_can_have_undone_it() {
     ]);
     let root = project.0.path();
     fs::create_dir_all(root.join("node_modules")).unwrap();
-    link(&root.join("lib"), &root.join("node_modules/lib"));
+    link("../lib", &root.join("node_modules/lib"));
     let found = project.check("lib/main.js");
     assert!(matches!(found[0].1, Verdict::Unnoticed { .. }), "{found:?}");
 }
