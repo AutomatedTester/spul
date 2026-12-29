@@ -30,6 +30,7 @@ use std::{
 };
 
 use serde_json::{json, Value};
+use spul_act::closest;
 use spul_build::{
     driver::Driver,
     impact::{Cause, Edits, Reached},
@@ -50,7 +51,6 @@ use spul_timeline::{Hash, Query, Store};
 
 use crate::{
     beside::Beside,
-    components::closest,
     git::{self, History},
     kept, world,
 };

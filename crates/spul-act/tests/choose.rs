@@ -176,11 +176,14 @@ impl Settings {
         let (_, root) = within(self.tree.snapshot()).await.unwrap();
         let mut chosen = Vec::new();
         walk(&root, &mut chosen);
+        fn text(node: &Node) -> String {
+            node.children
+                .iter()
+                .map(text)
+                .fold(node.name.clone(), |a, b| a + &b)
+        }
         let said = root.children.iter().find(|n| n.role == "status").unwrap();
-        (
-            chosen,
-            said.name.clone() + said.value.as_deref().unwrap_or_default(),
-        )
+        (chosen, text(said))
     }
 
     async fn close(self) {
@@ -231,15 +234,18 @@ async fn choosing_never_passes_with_nothing_chosen() {
     assert!(missing.message.contains("Drak"), "{missing:?}");
     let choices = missing.data.choices.unwrap();
     assert_eq!(choices[0].value, "Dark", "{choices:?}");
-    let missing = page.cannot_choose("listbox", "Card", Some("Diners")).await;
-    assert_eq!(missing.data.kind, ErrorKind::NotFound, "{missing:?}");
+    assert!(choices.iter().all(|c| c.value != "Sepia"), "{choices:?}");
+    // A hidden option is not there for a person.
+    for (role, list, option) in [("listbox", "Card", "Diners"), ("combobox", "Theme", "Neon")] {
+        let missing = page.cannot_choose(role, list, Some(option)).await;
+        assert_eq!(missing.data.kind, ErrorKind::NotFound, "{missing:?}");
+    }
 
     let two = page.cannot_choose("combobox", "Paper", Some("Small")).await;
     assert_eq!(two.data.kind, ErrorKind::Ambiguous, "{two:?}");
 
     for (role, list, option) in [
         ("combobox", "Theme", "Sepia"),
-        ("combobox", "Theme", "Neon"),
         ("combobox", "Theme", "Paper"),
         ("combobox", "Locked", "Two"),
         ("listbox", "Card", "Amex"),

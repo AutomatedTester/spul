@@ -11,7 +11,7 @@ use spul_protocol::{
 };
 use spul_semantic::{Look, Resolution};
 
-use crate::{diff::diff, ActResult, Actor, Input, Settled};
+use crate::{closest, diff::diff, ActResult, Actor, Input, Settled};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
 struct Aim {
@@ -21,6 +21,9 @@ struct Aim {
     role: String,
     name: String,
     point: Option<(f64, f64)>,
+    /// The option to choose, if the target is a `<select>`: the browser draws
+    /// its list outside the page, where nothing can be pressed.
+    option: Option<String>,
     /// The document aimed at, if the app can tell.
     document: Option<String>,
 }
@@ -75,6 +78,10 @@ pub(crate) async fn perform(
             session,
             &mut chosen,
         )?;
+        let (target, option) = match params.intent {
+            Intent::Choose => option_of(target, params, session)?,
+            _ => (target, None),
+        };
         check_actionable(target, params.intent, session)?;
 
         let viewport = root.bounds;
@@ -113,6 +120,7 @@ pub(crate) async fn perform(
                 role: target.role.clone(),
                 name: target.name.clone(),
                 point: None,
+                option: None,
                 document,
             };
         }
@@ -127,6 +135,7 @@ pub(crate) async fn perform(
                 role: target.role.clone(),
                 name: target.name.clone(),
                 point: Some(point),
+                option: None,
                 document,
             };
         }
@@ -152,28 +161,32 @@ pub(crate) async fn perform(
                 role: target.role.clone(),
                 name: target.name.clone(),
                 point: Some(point),
+                option,
                 document,
             };
         }
     };
 
-    let action = actor.timeline.append(
-        Stream::Action,
-        None,
-        json!({
-            "intent": params.intent,
-            "locator": params.locator,
-            "node": aim.target,
-            "role": aim.role,
-            "name": aim.name,
-            "point": aim.point.map(|(x, y)| json!({"x": x, "y": y})),
-            "ancestors": aim.ancestors,
-        }),
-    )?;
+    let mut record = json!({
+        "intent": params.intent,
+        "locator": params.locator,
+        "node": aim.target,
+        "role": aim.role,
+        "name": aim.name,
+        "point": aim.point.map(|(x, y)| json!({"x": x, "y": y})),
+        "ancestors": aim.ancestors,
+    });
+    if let (Intent::Choose, Some(text)) = (params.intent, &params.text) {
+        record["text"] = json!(text);
+    }
+    let action = actor.timeline.append(Stream::Action, None, record)?;
     let cause = action.to_string();
 
     let navigated = match params.intent {
-        Intent::Tap | Intent::Choose => press(actor, &aim, session, &cause).await?,
+        Intent::Tap | Intent::Choose => match &aim.option {
+            Some(option) => select(actor, &aim, option, session, &cause).await?,
+            None => press(actor, &aim, session, &cause).await?,
+        },
         Intent::Type => {
             press(actor, &aim, session, &cause).await?;
             // The keys go to whatever page has the focus.
@@ -271,6 +284,42 @@ async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActR
         ));
     }
     Ok(settled.navigated)
+}
+
+/// Has the probe choose the option of the `<select>` aimed at, and settles;
+/// says whether that loaded a new page.
+async fn select(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    option: &str,
+    session: &str,
+    cause: &str,
+) -> ActResult<bool> {
+    let command = serde_json::to_value(ProbeCommand::Choose {
+        node: option.to_owned(),
+    })
+    .expect("a probe command serialises");
+    let not_chosen = |why: &str| {
+        not_actionable(
+            format!("nothing was chosen in {} \"{}\": {why}", aim.role, aim.name),
+            session,
+        )
+    };
+    let chosen = actor.app.probe_call(command).await;
+    if chosen == Ok(Value::Bool(false)) {
+        return Err(not_chosen("that option is disabled or hidden"));
+    }
+    let settled = settle_and_log(actor, 1, Some(cause)).await;
+    // The page that the choice led to can come before the probe's answer.
+    match (chosen, settled) {
+        (_, Ok(settled)) if landed_elsewhere(&settled, aim) => {
+            Err(not_chosen("a new page took its page's place right before"))
+        }
+        (Err(failed), settled) if !settled.as_ref().is_ok_and(|s| s.navigated) => {
+            Err(failed.into())
+        }
+        (_, settled) => Ok(settled?.navigated),
+    }
 }
 
 /// Whether an input landed on another page than the one aimed at.
@@ -396,6 +445,82 @@ fn resolve_one<'t>(
             ),
         )
         .with_candidates(candidates)
+        .with_next(look_at_tree(session))),
+    }
+}
+
+/// What choosing acts on: the option itself, where it can be pressed, or the
+/// `<select>` with the id of its option.
+fn option_of<'t>(
+    target: &'t Node,
+    params: &ActPerformParams,
+    session: &str,
+) -> ActResult<(&'t Node, Option<String>)> {
+    if target.role == "option" {
+        return Ok((target, None));
+    }
+    let Some(name) = &params.text else {
+        return Err(Error::new(
+            ErrorKind::InvalidParams,
+            format!("choose needs the option to choose in {}", describe(target)),
+        ));
+    };
+    // A field with this role that is no <select> takes text and no press.
+    let is_combobox = target.role == "combobox";
+    let is_select = is_combobox && has(&target.actions, "press");
+    let options = |name: Option<&String>| {
+        let locator = Locator {
+            role: Some("option".into()),
+            name: name.cloned(),
+            ..Locator::default()
+        };
+        let found = spul_semantic::matching(target, &locator)?;
+        let nodes = found.into_iter().map(|(node, _)| node);
+        // Those of a <select> are all hidden, as its list is closed.
+        let shown = nodes.filter(|n| is_select || !has(&n.states, "hidden"));
+        ActResult::Ok(shown.collect::<Vec<_>>())
+    };
+    if is_combobox && !is_select && options(None)?.is_empty() {
+        return Err(not_actionable(
+            format!(
+                "{} is no <select>, and the page shows its options elsewhere: tap it or \
+                 type into it, then tap the option",
+                describe(target)
+            ),
+            session,
+        ));
+    }
+    match options(Some(name))?[..] {
+        [option] if is_select => {
+            if has(&option.states, "disabled") {
+                return Err(not_actionable(
+                    format!("{} is disabled", describe(option)),
+                    session,
+                ));
+            }
+            Ok((target, Some(option.id.clone())))
+        }
+        [option] => Ok((option, None)),
+        [] => {
+            let mut missing = Error::new(
+                ErrorKind::NotFound,
+                format!("{} has no option \"{name}\"", describe(target)),
+            )
+            .with_next(look_at_tree(session));
+            let there = options(None)?.into_iter();
+            let names = there.filter(|n| !has(&n.states, "disabled"));
+            let names = names.map(|n| n.name.clone());
+            missing.data.choices = Some(closest(name, names.collect()));
+            Err(missing)
+        }
+        ref several => Err(Error::new(
+            ErrorKind::Ambiguous,
+            format!(
+                "{} has {} options \"{name}\"",
+                describe(target),
+                several.len()
+            ),
+        )
         .with_next(look_at_tree(session))),
     }
 }

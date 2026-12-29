@@ -2315,6 +2315,22 @@ var __spulTree = (() => {
         }
         return current.id;
       },
+      choose(id, mark) {
+        const option = byId.get(id);
+        if (!option || !isElement2(option) || tag(option) !== "option") return false;
+        const { selected: selected2 } = option;
+        const select = option.closest("select");
+        if (!select || select.matches(":disabled") || option.matches(":disabled")) return false;
+        const listed = (el) => !el || win.getComputedStyle(el).display !== "none";
+        if (!listed(option) || !listed(option.closest("optgroup"))) return false;
+        mark?.();
+        select.focus({ preventScroll: true });
+        if (selected2) return true;
+        option.selected = true;
+        select.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
+        select.dispatchEvent(new win.Event("change", { bubbles: true }));
+        return true;
+      },
       stop() {
         observer.disconnect();
         for (const e of docEvents) doc.removeEventListener(e, schedule, true);

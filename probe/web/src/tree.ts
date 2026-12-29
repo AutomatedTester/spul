@@ -84,6 +84,13 @@ export type Browser = "chrome" | "firefox";
 export interface TreeProbe {
   snapshot(): { version: number; root: TreeNode };
   hitTest(x: number, y: number): string | null;
+  /**
+   * Selects the option with this id in its `<select>`, as WebDriver's Element
+   * Click does. `mark` is called first, if there is something to do. False,
+   * with nothing done, for any other node, and for an option that a person
+   * cannot choose.
+   */
+  choose(id: string, mark?: () => void): boolean;
   /** The probe's ids for elements the browser's accessibility locator found. */
   identify(elements: Element[], browser: Browser): Identified[];
   /**
@@ -1030,6 +1037,22 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
         if (id) return id;
       }
       return current.id;
+    },
+    choose(id, mark) {
+      const option = byId.get(id);
+      if (!option || !isElement(option) || tag(option) !== "option") return false;
+      const { selected } = option as HTMLOptionElement;
+      const select = option.closest("select");
+      if (!select || select.matches(":disabled") || option.matches(":disabled")) return false;
+      const listed = (el: Element | null) => !el || win.getComputedStyle(el).display !== "none";
+      if (!listed(option) || !listed(option.closest("optgroup"))) return false;
+      mark?.();
+      select.focus({ preventScroll: true });
+      if (selected) return true;
+      (option as HTMLOptionElement).selected = true;
+      select.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
+      select.dispatchEvent(new win.Event("change", { bubbles: true }));
+      return true;
     },
     stop() {
       observer.disconnect();
