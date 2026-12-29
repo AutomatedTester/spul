@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { guideSlugs } from "../src/lib/guides.ts";
-import { attributes, fileAt, files, ORIGIN, pages, read } from "./pages.ts";
+import { attributes, fileAt, files, loads, loadsInCss, ORIGIN, pages, read } from "./pages.ts";
 
 test("there is a page for each guide", () => {
   const addresses = pages.map((page) => page.address);
@@ -25,19 +25,24 @@ test("every link to the site itself leads to something on it", () => {
   assert.deepEqual(dead, []);
 });
 
+test("whatever a page can load from is looked at", () => {
+  const html = `<img src="a" srcset="b 1x, c 2x"><video poster="d"></video><object data="e"></object>
+    <link rel="stylesheet" href="f"><link rel="canonical" href="no"><a href="no"></a>
+    <style>@import "g"; p { background: url(h) }</style><p style="background: url('i')"></p>`;
+  assert.deepEqual(loads(html).sort(), ["a", "b", "c", "d", "e", "f", "g", "h", "i"]);
+});
+
 test("a page loads nothing from another site", () => {
   const loaded: string[] = [];
   for (const { address, html } of pages) {
-    const sources = [...attributes(html, "script|img|iframe|source|video|audio", "src")];
-    for (const [link] of html.matchAll(/<link\b[^>]*>/g)) {
-      if (/rel="(stylesheet|icon|shortcut icon|preload|modulepreload|preconnect)"/.test(link)) sources.push(...attributes(link, "link", "href"));
-    }
-    for (const source of sources) {
+    for (const source of loads(html)) {
       if (!source.startsWith("data:") && new URL(source, ORIGIN + address).origin !== ORIGIN) loaded.push(`${address} loads ${source}`);
     }
   }
   for (const path of files.filter((name) => name.endsWith(".css"))) {
-    for (const [, url] of read(path).matchAll(/url\(\s*["']?((?:https?:)?\/\/[^"')]+)/g)) loaded.push(`${path} loads ${url}`);
+    for (const url of loadsInCss(read(path))) {
+      if (/^(https?:)?\/\//.test(url)) loaded.push(`${path} loads ${url}`);
+    }
   }
   assert.deepEqual(loaded, []);
 });

@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { guideSlugs, isGuide, linkFrom, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
+import { guideSlugs, isElsewhere, isGuide, linkFrom, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
 import { BRANCH, REPOSITORY, ROOT } from "../src/lib/repository.ts";
 
 const adopting = join(ROOT, "docs", "adopting.md");
 
 test("a guide's title is its first heading, as plain text", () => {
   assert.equal(titleOf("# Adopting `spul`\n\n## More\n", "docs/a.md"), "Adopting spul");
+  assert.equal(titleOf("# See [adopting](adopting.md)\n", "docs/a.md"), "See adopting");
   assert.throws(() => titleOf("## Only a part\n", "docs/a.md"), /docs\/a\.md has no "# " heading/);
 });
 
 test("a guide says what it is about in its first sentence", () => {
   const guide = "# Adopting Spul\n\nTake `spul` up\n[slowly](a.md). Then faster.\n\nMore.\n";
   assert.equal(summaryOf(guide, "docs/a.md"), "Take spul up slowly.");
+  assert.equal(summaryOf("# Start\n\n```sh\n# first\n\nnpm install\n```\n\nThat is all.\n", "docs/a.md"), "That is all.");
   assert.throws(() => summaryOf("# Only a title\n", "docs/a.md"), /docs\/a\.md has no paragraph/);
 });
 
@@ -57,4 +59,9 @@ test("the guides are the files in docs/", () => {
   assert.ok(guideSlugs().includes("docs/adopting"));
   assert.ok(isGuide(adopting));
   assert.ok(!isGuide(join(ROOT, "site", "content", "index.md")));
+});
+
+test("only the site and the guides are watched for edits", () => {
+  for (const path of ["", "docs/adopting.md", "site/content/index.md", "../elsewhere"]) assert.ok(!isElsewhere(join(ROOT, path)), path);
+  for (const path of ["target", "target/debug/spul", "crates/spul"]) assert.ok(isElsewhere(join(ROOT, path)), path);
 });

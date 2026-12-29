@@ -51,3 +51,27 @@ export function attributes(html: string, tags: string, name: string): string[] {
   }
   return found;
 }
+
+/** What a style sheet, or a style, loads. */
+export const loadsInCss = (css: string): string[] => [
+  ...[...css.matchAll(/url\(\s*["']?([^"')]+)/g)].map(([, url]) => url!),
+  ...[...css.matchAll(/@import\s*["']([^"']+)/g)].map(([, url]) => url!),
+];
+
+/** What a page loads as it opens, less what its scripts and style sheets do. */
+export function loads(html: string): string[] {
+  const found = [
+    ...attributes(html, "script|img|iframe|embed|source|track|video|audio|input", "src"),
+    ...attributes(html, "video", "poster"),
+    ...attributes(html, "object", "data"),
+    ...attributes(html, "img|source", "srcset").flatMap((set) => set.split(/,\s+/).map((one) => one.trim().split(/\s/)[0]!)),
+    ...attributes(html, "\\w[\\w-]*", "style").flatMap(loadsInCss),
+  ];
+  for (const [link] of html.matchAll(/<link\b[^>]*>/g)) {
+    if (/rel="(stylesheet|icon|shortcut icon|apple-touch-icon|manifest|preload|modulepreload|preconnect)"/.test(link)) {
+      found.push(...attributes(link, "link", "href"));
+    }
+  }
+  for (const [, css] of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)) found.push(...loadsInCss(css!));
+  return found;
+}
