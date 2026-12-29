@@ -17,7 +17,7 @@ test("the home page leads to the guides, and a guide leads home", async (session
 test("the list of frameworks leads to the guide of each", async (session) => {
   const { app } = session;
   await open(session, "/docs/frameworks/");
-  await app.region("Supported frameworks").link("Rails").tap();
+  await app.role("main").link("Rails").tap();
   await expect(app.heading("Rails")).toBeVisible();
   await app.navigation("Main").link("Django").tap();
   await expect(app.heading("Django")).toBeVisible();
