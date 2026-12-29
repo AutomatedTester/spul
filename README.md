@@ -11,6 +11,9 @@ npx spul init
 npx spul test
 ```
 
+**`spul` is not on npm yet.** Until its first release,
+[packaging](packaging/README.md) says how to make the packages and try them.
+
 `spul init` finds your app, works out how to run it, and writes a first test of
 something on its front page. `spul test` builds the app and runs that test in
 Chrome, which Spul downloads if you have none, or in Firefox with
