@@ -68,6 +68,7 @@
 
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
+import { Answers, registerAnswers, type Taking } from "./taken.ts";
 import { trackWorkers } from "./workers.ts";
 
 /** What the probe says that is no state of the page's. */
@@ -852,6 +853,14 @@ interface Posts {
   lost: boolean;
 }
 
+/** The tasks of a page. */
+interface PageTasks {
+  /** Runs something in a task of the probe's own. */
+  task: (then: () => void) => void;
+  /** Whether the page has posted itself a task that is waited for. */
+  isAtWork: () => boolean;
+}
+
 /**
  * A message on its way between the two ports of a MessageChannel is how a
  * page gives itself a task that is not a timer: React renders, and runs the
@@ -871,11 +880,11 @@ function trackTasks(
   win: IdleWindow,
   tracker: IdleTracker,
   setTimeout: (cb: () => void, ms: number) => unknown,
-): void {
+): PageTasks {
   const Native = win.MessageChannel;
-  if (!Native) return;
+  if (!Native) return { task: (then) => void setTimeout(then, 0), isAtWork: () => false };
   const probe = probeGlobal(win);
-  if (probe.MessageChannel) return;
+  if (probe.MessageChannel) return { task: taskQueue(win), isAtWork: () => false };
   probe.MessageChannel = Native;
   const task = taskQueue(win);
 
@@ -982,6 +991,7 @@ function trackTasks(
       return channel;
     },
   });
+  return { task, isAtWork: () => end !== undefined };
 }
 
 /**
@@ -1446,28 +1456,45 @@ export function installIdle(
     } else if (!passing) end();
   }
 
+  const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
+  const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
+  const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
+  // Under a real clock nothing tells a timer due now from one due later.
+  const isAtWork = () => hasTasks() || (clock.virtual && clock.reasons().length > 0);
+  const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
+  registerAnswers(probeGlobal(target), answers);
+
   const fetch = win.fetch;
   if (fetch) {
     win.fetch = function (input, init) {
-      const what = describeRequest(input, init);
+      const { method, url } = requested(input, init);
+      const what = `${method} ${url}`;
       const end = tracker.begin(`fetch ${what}`);
       const joinChain = clock.carry();
       const signal = init?.signal ?? (input as { signal?: AbortSignal } | null)?.signal;
+      // The browser never tells of one that is given up on before it is made.
+      const taking = signal?.aborted ? undefined : answers.asks(method, url);
       try {
         return fetch.call(win, input, init).then(
           (r) => {
             joinChain();
-            trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout });
+            trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout, taking });
+            taking?.answered();
             end();
             return r;
           },
           (e: unknown) => {
-            if (!signal?.aborted) joinChain();
+            if (signal?.aborted) taking?.dropped();
+            else {
+              joinChain();
+              taking?.answered();
+            }
             end();
             throw e;
           },
         );
       } catch (e) {
+        taking?.dropped();
         end();
         throw e;
       }
@@ -1479,9 +1506,10 @@ export function installIdle(
     const open = xhr.open;
     const send = xhr.send;
     const abort = xhr.abort;
-    const what = new WeakMap<XMLHttpRequest, string>();
+    const what = new WeakMap<XMLHttpRequest, { method: string; url: string }>();
     /** Those on their way, and those listened to. */
     const joins = new WeakMap<XMLHttpRequest, () => void>();
+    const takings = new WeakMap<XMLHttpRequest, Taking>();
     const heard = new WeakSet<XMLHttpRequest>();
     // The first event of the task that brings an answer.
     const answered = function (this: XMLHttpRequest) {
@@ -1490,32 +1518,43 @@ export function installIdle(
       joins.delete(this);
     };
     xhr.open = function (this: XMLHttpRequest, ...args: unknown[]) {
-      what.set(this, `${String(args[0]).toUpperCase()} ${String(args[1])}`);
+      what.set(this, { method: String(args[0]).toUpperCase(), url: String(args[1]) });
       joins.delete(this);
-      // Listeners run in the order they came, so this one comes early.
-      if (!heard.has(this)) this.addEventListener("readystatechange", answered);
+      // It gives up on the last one, if that is still under way.
+      takings.get(this)?.dropped();
+      // Listeners run in the order they came, so these come early.
+      if (!heard.has(this)) {
+        this.addEventListener("readystatechange", answered);
+        this.addEventListener("loadend", () => takings.get(this)?.answered());
+      }
       heard.add(this);
       return (open as (...a: unknown[]) => void).apply(this, args);
     } as typeof xhr.open;
     xhr.abort = function (this: XMLHttpRequest) {
       joins.delete(this);
+      takings.get(this)?.dropped();
       return abort.call(this);
     };
     xhr.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
-      const end = tracker.begin(`xhr ${what.get(this) ?? "request"}`);
+      const { method, url } = what.get(this) ?? {};
+      const end = tracker.begin(`xhr ${method ? `${method} ${url}` : "request"}`);
       this.addEventListener("loadend", end, { once: true });
+      const before = takings.get(this);
+      const taking = method ? answers.asks(method, url!) : undefined;
+      if (taking) takings.set(this, taking);
       joins.set(this, clock.carry());
       try {
         return send.call(this, body);
       } catch (e) {
+        // A synchronous one has failed, or one is still under way.
+        taking?.answered();
+        if (before) takings.set(this, before);
         end();
         throw e;
       }
     };
   }
 
-  const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
-  const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
   // Looks again after the next frame, untracked. Chrome runs no animation
   // frames in a hidden page, nor in a hidden cross-origin frame, so a frame
   // and a hidden page use a short timer instead.
@@ -1524,13 +1563,10 @@ export function installIdle(
     isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
   if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
 
-  trackTasks(win, tracker, setTimeout);
-  // Their channel is made with the first answer: most pages have none.
-  let workerTasks: ((cb: () => void) => void) | undefined;
   trackWorkers(win, {
     begin: (reason) => tracker.begin(reason),
     inputs: () => tracker.marks,
-    task: (then) => (workerTasks ??= taskQueue(win))(then),
+    task,
     setTimeout,
   });
   trackImages(win, tracker, later);
@@ -2046,6 +2082,7 @@ interface Answer {
   // Neither is tracked work.
   setTimeout: (cb: () => void, ms: number) => number;
   clearTimeout: (id: number | undefined) => void;
+  taking: Taking | undefined;
 }
 
 type Method = (...args: unknown[]) => unknown;
@@ -2061,13 +2098,15 @@ function replace(of: object, name: PropertyKey, by: (native: Method) => Method):
 /** Keeps a response pending while the app reads its body. */
 function trackBody(response: unknown, answer: Answer): void {
   if (typeof response !== "object" || response === null) return;
-  const { what, signal, tracker, clock } = answer;
+  const { what, signal, tracker, clock, taking } = answer;
   for (const name of BODY_READERS) {
     replace(response, name, (read) => (...args) => {
       const end = tracker.begin(`read ${what}`);
       const joinChain = clock.carry();
+      const hasRead = taking?.reads();
       const isRead = () => {
         if (!signal?.aborted) joinChain();
+        hasRead?.();
         end();
       };
       try {
@@ -2075,6 +2114,7 @@ function trackBody(response: unknown, answer: Answer): void {
         reading.then(isRead, isRead);
         return reading;
       } catch (e) {
+        hasRead?.();
         end();
         throw e;
       }
@@ -2102,7 +2142,7 @@ function trackBody(response: unknown, answer: Answer): void {
  */
 function trackStream(stream: unknown, answer: Answer): void {
   if (typeof stream !== "object" || stream === null) return;
-  const { what, signal, tracker, clock, setTimeout, clearTimeout } = answer;
+  const { what, signal, tracker, clock, setTimeout, clearTimeout, taking } = answer;
   /** Ends what the page waits for: a part each, or the whole of it. */
   const waits = new Set<() => void>();
   let endless = false;
@@ -2128,8 +2168,11 @@ function trackStream(stream: unknown, answer: Answer): void {
     longest ??= setTimeout(isEndless, STREAM_MS);
     const joinChain = clock.carry();
     const work = tracker.begin(`read ${what}`);
+    const hasRead = taking?.reads();
     const end = () => {
-      if (waits.delete(end)) work();
+      if (!waits.delete(end)) return;
+      hasRead?.();
+      work();
     };
     waits.add(end);
     if (!whole && waits.size === 1) listen();
@@ -2187,11 +2230,11 @@ function trackStream(stream: unknown, answer: Answer): void {
   );
 }
 
-function describeRequest(input: unknown, init?: { method?: string }): string {
+function requested(input: unknown, init?: { method?: string }): { method: string; url: string } {
   const req = typeof input === "object" && input !== null ? (input as { method?: unknown; url?: unknown }) : {};
   const method = String(init?.method ?? req.method ?? "GET").toUpperCase();
   const url = typeof input === "string" ? input : String(req.url ?? input);
-  return `${method} ${url}`;
+  return { method, url };
 }
 
 /**
