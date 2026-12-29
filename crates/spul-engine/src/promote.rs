@@ -25,7 +25,7 @@ const CLIENT_IN_REPO: &str = "client/ts/src/index.ts";
 const CLIENT_IN_REPO_PACKAGE: &str = "@spul/client";
 
 /// The npm package a project installs, which has the client in it.
-const PACKAGE: &str = "spul";
+const PACKAGE: &str = "@spul/test";
 
 /// A test file's ending when its package's test script names none.
 const TEST_SUFFIX: &str = ".test.ts";
