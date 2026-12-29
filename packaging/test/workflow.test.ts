@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
+import { commands } from "../src/readme.ts";
 import { steps, workflow } from "../src/workflow.ts";
 
 const page = readFileSync(resolve(import.meta.dirname, "../../docs/ci.md"), "utf8");
@@ -14,6 +15,12 @@ test("the page's workflow has the whole history and keeps a failed run", () => {
   assert.equal(using("actions/upload-artifact")?.if, "failure()");
   assert.deepEqual(using("actions/upload-artifact")?.given["path"]?.split("\n"), ["target/spul/timelines", "target/spul/logs"]);
   assert.ok(all.some((step) => step.run === "npx spul ci"));
+});
+
+test("the skill that sets CI up has the page's workflow, and its commands to open a recording", () => {
+  const skill = readFileSync(resolve(import.meta.dirname, "../../.agents/skills/spul-set-up-ci/SKILL.md"), "utf8");
+  assert.equal(workflow(skill), workflow(page));
+  assert.deepEqual(commands(skill).flatMap((line) => line.split(" && ")), commands(page).slice(0, -1));
 });
 
 test("a workflow is read from an indented block too, and what cannot be played is refused", () => {
