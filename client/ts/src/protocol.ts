@@ -346,7 +346,7 @@ export interface ServiceWork {
   detail?: string;
   /** Declared periodic work, which settling never waits for. */
   periodic?: boolean;
-  /** A job that waits to run, here or in another process of the service. */
+  /** A job that waits to run, here or in another process of the service, or a message that queues jobs which have no id yet and is named after the queue. */
   queued?: boolean;
   trace_id?: string;
 }
