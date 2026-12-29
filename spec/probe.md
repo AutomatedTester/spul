@@ -216,7 +216,8 @@ reply to `answer.taken`:
 
 The daemon asks once about each such request that the browser tells it of,
 whether or not the gate holds it, as soon as it hears of it. Several with the
-same method and URL are told apart by that order. Chrome can tell of one that
+same method and URL are told apart by that order. Of some the browser tells
+nothing, so the probe forgets one that has been over for two seconds. Chrome can tell of one that
 the page gave up on at once only after the next one like it, and those two are
 then taken for each other.
 

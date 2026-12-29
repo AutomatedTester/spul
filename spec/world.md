@@ -151,6 +151,8 @@ responses at the same points:
    the page aborted while it waited. Where no probe can say (a worker, a page
    that has gone), the browser's word is enough. If either has not had its
    say one second after a response was released, the next one goes anyway.
+   When that was the page (a synchronous request holds it up, say), the
+   browser's word is enough until a page says something again.
 2. **Not during an action's input.** While the daemon dispatches an
    action's input (`input.performActions` for a click, a key or a scroll),
    no held response is released, and the dispatch starts only once the
