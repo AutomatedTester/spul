@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { trackWorkers, WORKER_LIMIT_MS, WORKER_SILENCE_MS } from "../src/workers.ts";
+import { trackWorkers, WORKER_LIMIT_MS, WORKER_LOOK_MS, WORKER_SILENCE_MS } from "../src/workers.ts";
 
 /** A page with workers that say what the test has them say. */
 function page() {
@@ -23,18 +23,23 @@ function page() {
     terminate() {}
   }
   class FakeShared extends EventTarget {
-    port = new Port();
+    #port = new Port();
+    get port() {
+      return this.#port;
+    }
   }
   const win = { Worker: FakeWorker, SharedWorker: FakeShared, MessagePort: Port };
   const busy: string[] = [];
   const tasks: Array<() => void> = [];
   let now = 0;
+  let inputs = 0;
   const timers: Array<{ at: number; cb: () => void }> = [];
   trackWorkers(win, {
     begin: (reason) => {
       busy.push(reason);
       return () => busy.splice(busy.indexOf(reason), 1);
     },
+    inputs: () => inputs,
     task: (then) => tasks.push(then),
     setTimeout: (cb, ms) => timers.push({ at: now + ms, cb }),
   });
@@ -42,9 +47,13 @@ function page() {
     win,
     busy,
     runTasks: () => tasks.splice(0).forEach((then) => then()),
+    input: () => inputs++,
+    timers,
     pass: (ms: number) => {
-      now += ms;
-      timers.splice(0).forEach((t) => (t.at <= now ? t.cb() : timers.push(t)));
+      for (const until = now + ms; now < until; ) {
+        now += Math.min(WORKER_LOOK_MS, until - now);
+        timers.splice(0).forEach((t) => (t.at <= now ? t.cb() : timers.push(t)));
+      }
     },
   };
 }
@@ -97,25 +106,62 @@ test("a worker that says nothing is waited for once, until it speaks", () => {
   assert.equal(p.busy.length, 1);
 });
 
-test("a page and a worker that go on and on are background work until they fall quiet", () => {
+for (const [how, between] of [
+  ["in its handler", 0],
+  ["from a timer", 100],
+] as const) {
+  test(`a page that goes on asking a worker, ${how}, is not waited for until it stops`, () => {
+    const p = page();
+    const w = new p.win.Worker("/game.js");
+    let busy = 0;
+    const goOn = (ms: number) => {
+      busy = 0;
+      for (let at = 0; at < ms; at += 100 + between) {
+        w.postMessage(at);
+        p.pass(100);
+        if (p.busy.length > 0) busy++;
+        w.says();
+        if (between > 0) p.runTasks();
+        p.pass(between);
+      }
+    };
+    goOn(WORKER_LIMIT_MS - WORKER_LOOK_MS);
+    assert.ok(busy > 0);
+    goOn(WORKER_LOOK_MS);
+    goOn(5000);
+    assert.equal(busy, 0);
+    assert.equal(p.timers.length, 1);
+    // What an input asks for is waited for.
+    p.input();
+    goOn(1000);
+    assert.ok(busy > 0);
+    goOn(WORKER_LIMIT_MS);
+    p.pass(WORKER_SILENCE_MS);
+    assert.equal(p.timers.length, 0);
+    w.postMessage(1);
+    assert.equal(p.busy.length, 1);
+  });
+}
+
+test("a page's own kind of worker is made as it would be", () => {
   const p = page();
-  const w = new p.win.Worker("/game.js");
-  w.postMessage(0);
-  const goOn = (ms: number) => {
-    for (let at = 0; at < ms; at += 500) {
-      p.pass(500);
-      w.says();
-      w.postMessage(at);
-      p.runTasks();
+  class Mine extends p.win.Worker {
+    #heard: string[] = [];
+    override addEventListener(type: string, cb: () => void) {
+      this.#heard.push(type);
+      super.addEventListener(type, cb);
     }
-  };
-  goOn(WORKER_LIMIT_MS - 500);
-  assert.equal(p.busy.length, 1);
-  goOn(5000);
-  assert.deepEqual(p.busy, []);
-  p.pass(WORKER_SILENCE_MS);
+    get port() {
+      return this.#heard;
+    }
+  }
+  const w = new Mine("/a.js");
+  assert.deepEqual(w.port, []);
   w.postMessage(1);
   assert.equal(p.busy.length, 1);
+  w.says();
+  p.runTasks();
+  assert.deepEqual(p.busy, []);
 });
 
 test("a worker that is stopped or fails to load answers nothing more", () => {
@@ -123,6 +169,8 @@ test("a worker that is stopped or fails to load answers nothing more", () => {
   const stopped = new p.win.Worker("/a.js");
   stopped.postMessage(1);
   stopped.terminate();
+  assert.deepEqual(p.busy, []);
+  stopped.postMessage(2);
   assert.deepEqual(p.busy, []);
   const missing = new p.win.Worker("/b.js");
   missing.postMessage(1);

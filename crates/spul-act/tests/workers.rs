@@ -143,6 +143,20 @@ async fn a_page_waits_for_what_it_asked_a_worker() {
              w.port.postMessage([600, 'one ']);",
             "one ",
         ),
+        // A page can have a kind of worker of its own.
+        (
+            "class Mine extends Worker {\
+               #heard = [];\
+               addEventListener(type, then) {\
+                 this.#heard.push(type);\
+                 super.addEventListener(type, then);\
+               }\
+             }\
+             const w = new Mine('/worker.js');\
+             w.addEventListener('message', heard);\
+             w.postMessage([600, 'one ']);",
+            "one ",
+        ),
     ] {
         let Some((log, _)) = settled(script).await else {
             return;
@@ -166,6 +180,10 @@ async fn a_worker_with_no_answer_does_not_hold_the_page() {
         "const w = new Worker('/worker.js');\
          w.onmessage = () => w.postMessage([5, 'more ']);\
          w.postMessage([5, 'more ']);",
+        "const w = new Worker('/worker.js');\
+         const ask = () => w.postMessage([20, 'more ']);\
+         w.onmessage = () => setTimeout(ask, 50);\
+         ask();",
     ] {
         let Some((log, took)) = settled(script).await else {
             return;

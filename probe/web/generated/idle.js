@@ -314,6 +314,7 @@ var __spulIdle = (() => {
   }
 
   // src/workers.ts
+  var WORKER_LOOK_MS = 500;
   var WORKER_SILENCE_MS = 2e3;
   var WORKER_LIMIT_MS = 5e3;
   var Talk = class {
@@ -321,60 +322,69 @@ var __spulIdle = (() => {
     #tools;
     /** How many answers the worker owes the page. */
     #owed = 0;
-    /** Whether it says nothing, as far as anyone knows. */
-    #mute = false;
-    #spoke = false;
-    /** Whether a wait is on, though the page may no longer be busy with it. */
-    #waiting = false;
     /** Ends the busy reason, while there is one. */
     #end;
-    /** Counts the waits, and what is said in them: a timer is for one of each. */
-    #wait = 0;
-    #said = 0;
+    /** Whether the worker has ever said anything, and whether it is taken to say nothing. */
+    #spoke = false;
+    #mute = false;
+    /** Whether nothing will ever answer. */
+    #stopped = false;
+    /** Whether either has said something in the last while, so that this is looked at. */
+    #going = false;
+    /** How many looks it has gone on for, and for how many nothing was said. */
+    #looks = 0;
+    #quiet = 0;
+    #inputs = 0;
     constructor(reason, tools) {
       this.#reason = reason;
       this.#tools = tools;
     }
     asked() {
-      if (this.#mute) return;
+      if (this.#mute || this.#stopped) return;
       this.#owed++;
-      if (!this.#waiting) this.#begin();
-      this.#listen();
+      this.#quiet = 0;
+      const inputs = this.#tools.inputs();
+      if (!this.#going || inputs !== this.#inputs) this.#looks = 0;
+      this.#inputs = inputs;
+      if (!this.#going) this.#look();
+      if (!this.#isBackground()) this.#end ??= this.#tools.begin(this.#reason);
     }
     answered() {
       this.#spoke = true;
       this.#mute = false;
-      if (this.#owed === 0) return;
-      this.#owed--;
-      this.#listen();
-      if (this.#owed === 0) this.#tools.task(() => this.#owed === 0 && this.over());
+      this.#quiet = 0;
+      if (this.#owed === 0 || --this.#owed > 0) return;
+      this.#tools.task(() => {
+        if (this.#owed === 0) this.#letGo();
+      });
     }
-    /** Nothing more is waited for. */
-    over() {
-      this.#owed = 0;
-      this.#waiting = false;
-      this.#wait++;
+    /** The worker was stopped, or never started. */
+    stopped() {
+      this.#stopped = true;
       this.#letGo();
     }
-    #begin() {
-      this.#waiting = true;
-      this.#end = this.#tools.begin(this.#reason);
-      const wait = ++this.#wait;
-      this.#tools.setTimeout(() => {
-        if (wait === this.#wait) this.#letGo();
-      }, WORKER_LIMIT_MS);
+    /** Whether the two have gone on for too long to be waited for. */
+    #isBackground() {
+      return this.#looks * WORKER_LOOK_MS >= WORKER_LIMIT_MS;
     }
     #letGo() {
       this.#end?.();
       this.#end = void 0;
     }
-    #listen() {
-      const said = ++this.#said;
+    #look() {
+      this.#going = true;
       this.#tools.setTimeout(() => {
-        if (said !== this.#said || !this.#waiting) return;
-        this.#mute = !this.#spoke;
-        this.over();
-      }, WORKER_SILENCE_MS);
+        this.#looks++;
+        if (++this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+          this.#mute = !this.#spoke;
+          this.#owed = 0;
+          this.#going = false;
+          this.#letGo();
+          return;
+        }
+        if (this.#isBackground()) this.#letGo();
+        this.#look();
+      }, WORKER_LOOK_MS);
     }
   };
   function trackWorkers(win, tools) {
@@ -382,17 +392,20 @@ var __spulIdle = (() => {
     for (const name of ["Worker", "SharedWorker"]) {
       const Native = win[name];
       if (typeof Native !== "function") continue;
+      const { addEventListener } = Native.prototype;
+      const port = Object.getOwnPropertyDescriptor(Native.prototype, "port")?.get;
+      const hear = (on, type, heard) => Reflect.apply(addEventListener, on, [type, heard]);
       win[name] = new Proxy(Native, {
         construct(target, args, newTarget) {
           const worker = Reflect.construct(target, args, newTarget);
-          const speaker = worker.port ?? worker;
+          const speaker = port ? Reflect.apply(port, worker, []) : worker;
           const talk = new Talk(`worker ${shortened(String(args[0]))}`, tools);
           talks.set(speaker, talk);
           for (const type of ["message", "messageerror"]) {
-            speaker.addEventListener(type, () => talk.answered());
+            hear(speaker, type, () => talk.answered());
           }
-          worker.addEventListener("error", (e) => {
-            if (e.message === void 0) talk.over();
+          hear(worker, "error", (e) => {
+            if (e.message === void 0) talk.stopped();
             else talk.answered();
           });
           return worker;
@@ -414,7 +427,7 @@ var __spulIdle = (() => {
     made.terminate = new Proxy(made.terminate, {
       apply(target, self, args) {
         Reflect.apply(target, self, args);
-        talks.get(self)?.over();
+        talks.get(self)?.stopped();
       }
     });
   }
@@ -441,6 +454,7 @@ var __spulIdle = (() => {
     /** Whether something has changed since. */
     #late = false;
     /** How many times in a row a check has waited for another frame. */
+    #marks = 0;
     #waits = 0;
     /** Where the page has set off for, and what ends each wait. */
     #leaving = /* @__PURE__ */ new Set();
@@ -480,11 +494,16 @@ var __spulIdle = (() => {
     input() {
       this.mark(INPUT);
     }
+    /** How many times the page has been marked. */
+    get marks() {
+      return this.#marks;
+    }
     /**
      * Reports a busy with this single reason at once, then re-checks: an
      * input, or the virtual clock starting to run what fell due.
      */
     mark(reason) {
+      this.#marks++;
       this.#send({ type: "busy", reasons: [reason] });
       this.#last = JSON.stringify([reason]);
       this.#schedule();
@@ -1300,6 +1319,7 @@ var __spulIdle = (() => {
     let workerTasks;
     trackWorkers(win, {
       begin: (reason) => tracker.begin(reason),
+      inputs: () => tracker.marks,
       task: (then) => (workerTasks ??= taskQueue(win))(then),
       setTimeout
     });

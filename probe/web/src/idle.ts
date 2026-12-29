@@ -110,6 +110,7 @@ export class IdleTracker {
   /** Whether something has changed since. */
   #late = false;
   /** How many times in a row a check has waited for another frame. */
+  #marks = 0;
   #waits = 0;
   /** Where the page has set off for, and what ends each wait. */
   readonly #leaving = new Set<{ url: string; end: () => void }>();
@@ -159,11 +160,17 @@ export class IdleTracker {
     this.mark(INPUT);
   }
 
+  /** How many times the page has been marked. */
+  get marks(): number {
+    return this.#marks;
+  }
+
   /**
    * Reports a busy with this single reason at once, then re-checks: an
    * input, or the virtual clock starting to run what fell due.
    */
   mark(reason: string): void {
+    this.#marks++;
     this.#send({ type: "busy", reasons: [reason] });
     this.#last = JSON.stringify([reason]);
     this.#schedule();
@@ -1522,6 +1529,7 @@ export function installIdle(
   let workerTasks: ((cb: () => void) => void) | undefined;
   trackWorkers(win, {
     begin: (reason) => tracker.begin(reason),
+    inputs: () => tracker.marks,
     task: (then) => (workerTasks ??= taskQueue(win))(then),
     setTimeout,
   });

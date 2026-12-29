@@ -8,14 +8,18 @@
 // Some workers are told things that they do not answer. The page waits no
 // longer once a worker has said nothing for WORKER_SILENCE_MS, and does not
 // wait again for one that has never said anything until it does. A page and a
-// worker that go on and on are waited for WORKER_LIMIT_MS, and then not until
-// they have fallen quiet.
+// worker that go on and on are waited for WORKER_LIMIT_MS from the last input,
+// and then not until they have fallen quiet.
 //
-// These gaps remain. A worker that reports how far it is before it answers
-// is taken to have answered. One that the page waits to hear from without
-// having asked it anything is not waited for, and nor is one that is asked
-// through a port of a MessageChannel. An answer that takes longer than those
-// limits is missed: a worker's timers and work run on real time.
+// Nothing says which question an answer is for, so they are only counted. A
+// worker that says that it is ready, or how far it is, before it answers is
+// taken to have answered, and an answer that comes too late to be waited for
+// is taken for that to the next question. Nor is a worker waited for that the
+// page listens to without having asked it anything, or that is asked through
+// a port of a MessageChannel. What a worker does runs on real time.
+
+/** How often a talk between the page and a worker is looked at. */
+export const WORKER_LOOK_MS = 500;
 
 /** How long a worker may say nothing before the page stops waiting for it. */
 export const WORKER_SILENCE_MS = 2000;
@@ -26,8 +30,8 @@ export const WORKER_LIMIT_MS = 5000;
 /** What a worker is spoken to through: itself, or a shared worker's port. */
 type Speaker = Pick<EventTarget, "addEventListener"> & { postMessage: (...args: unknown[]) => void };
 
-type Constructor = (new (...args: unknown[]) => Speaker & { port?: Speaker }) & {
-  prototype: { postMessage: Speaker["postMessage"]; terminate?: () => void };
+type Constructor = (new (...args: unknown[]) => Speaker) & {
+  prototype: Speaker & { terminate?: () => void };
 };
 
 /** The parts of a window that make workers and speak to them. */
@@ -40,6 +44,8 @@ export interface WorkerWindow {
 export interface WorkerTools {
   /** Adds a busy reason; call what it returns to end it. */
   begin: (reason: string) => () => void;
+  /** How many inputs the page has been given. */
+  inputs: () => number;
   /** Runs something in a task of the probe's own. */
   task: (then: () => void) => void;
   /** Must not be tracked work. */
@@ -52,16 +58,19 @@ class Talk {
   readonly #tools: WorkerTools;
   /** How many answers the worker owes the page. */
   #owed = 0;
-  /** Whether it says nothing, as far as anyone knows. */
-  #mute = false;
-  #spoke = false;
-  /** Whether a wait is on, though the page may no longer be busy with it. */
-  #waiting = false;
   /** Ends the busy reason, while there is one. */
   #end: (() => void) | undefined;
-  /** Counts the waits, and what is said in them: a timer is for one of each. */
-  #wait = 0;
-  #said = 0;
+  /** Whether the worker has ever said anything, and whether it is taken to say nothing. */
+  #spoke = false;
+  #mute = false;
+  /** Whether nothing will ever answer. */
+  #stopped = false;
+  /** Whether either has said something in the last while, so that this is looked at. */
+  #going = false;
+  /** How many looks it has gone on for, and for how many nothing was said. */
+  #looks = 0;
+  #quiet = 0;
+  #inputs = 0;
 
   constructor(reason: string, tools: WorkerTools) {
     this.#reason = reason;
@@ -69,38 +78,37 @@ class Talk {
   }
 
   asked(): void {
-    if (this.#mute) return;
+    if (this.#mute || this.#stopped) return;
     this.#owed++;
-    if (!this.#waiting) this.#begin();
-    this.#listen();
+    this.#quiet = 0;
+    const inputs = this.#tools.inputs();
+    if (!this.#going || inputs !== this.#inputs) this.#looks = 0;
+    this.#inputs = inputs;
+    if (!this.#going) this.#look();
+    if (!this.#isBackground()) this.#end ??= this.#tools.begin(this.#reason);
   }
 
   answered(): void {
     this.#spoke = true;
     this.#mute = false;
-    if (this.#owed === 0) return;
-    this.#owed--;
-    this.#listen();
+    this.#quiet = 0;
+    if (this.#owed === 0 || --this.#owed > 0) return;
     // The page's own handler runs after this, in the same task, and may ask
     // for more.
-    if (this.#owed === 0) this.#tools.task(() => this.#owed === 0 && this.over());
+    this.#tools.task(() => {
+      if (this.#owed === 0) this.#letGo();
+    });
   }
 
-  /** Nothing more is waited for. */
-  over(): void {
-    this.#owed = 0;
-    this.#waiting = false;
-    this.#wait++;
+  /** The worker was stopped, or never started. */
+  stopped(): void {
+    this.#stopped = true;
     this.#letGo();
   }
 
-  #begin(): void {
-    this.#waiting = true;
-    this.#end = this.#tools.begin(this.#reason);
-    const wait = ++this.#wait;
-    this.#tools.setTimeout(() => {
-      if (wait === this.#wait) this.#letGo();
-    }, WORKER_LIMIT_MS);
+  /** Whether the two have gone on for too long to be waited for. */
+  #isBackground(): boolean {
+    return this.#looks * WORKER_LOOK_MS >= WORKER_LIMIT_MS;
   }
 
   #letGo(): void {
@@ -108,13 +116,20 @@ class Talk {
     this.#end = undefined;
   }
 
-  #listen(): void {
-    const said = ++this.#said;
+  #look(): void {
+    this.#going = true;
     this.#tools.setTimeout(() => {
-      if (said !== this.#said || !this.#waiting) return;
-      this.#mute = !this.#spoke;
-      this.over();
-    }, WORKER_SILENCE_MS);
+      this.#looks++;
+      if (++this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+        this.#mute = !this.#spoke;
+        this.#owed = 0;
+        this.#going = false;
+        this.#letGo();
+        return;
+      }
+      if (this.#isBackground()) this.#letGo();
+      this.#look();
+    }, WORKER_LOOK_MS);
   }
 }
 
@@ -124,19 +139,25 @@ export function trackWorkers(win: WorkerWindow, tools: WorkerTools): void {
   for (const name of ["Worker", "SharedWorker"] as const) {
     const Native = win[name] as Constructor | undefined;
     if (typeof Native !== "function") continue;
+    // The browser's own: a subclass of the page's may have others, which must
+    // not run before it is made.
+    const { addEventListener } = Native.prototype;
+    const port = Object.getOwnPropertyDescriptor(Native.prototype, "port")?.get;
+    const hear = (on: Speaker, type: string, heard: (e: Event) => void) =>
+      Reflect.apply(addEventListener, on, [type, heard]);
     win[name] = new Proxy(Native, {
       construct(target, args, newTarget) {
-        const worker = Reflect.construct(target, args, newTarget) as InstanceType<Constructor>;
-        const speaker = worker.port ?? worker;
+        const worker = Reflect.construct(target, args, newTarget) as Speaker;
+        const speaker = port ? (Reflect.apply(port, worker, []) as Speaker) : worker;
         const talk = new Talk(`worker ${shortened(String(args[0]))}`, tools);
         talks.set(speaker, talk);
         // Heard before the page's own handlers.
         for (const type of ["message", "messageerror"]) {
-          speaker.addEventListener(type, () => talk.answered());
+          hear(speaker, type, () => talk.answered());
         }
-        worker.addEventListener("error", (e) => {
+        hear(worker, "error", (e) => {
           // Its script did not load, or something in it failed.
-          if ((e as Partial<ErrorEvent>).message === undefined) talk.over();
+          if ((e as Partial<ErrorEvent>).message === undefined) talk.stopped();
           else talk.answered();
         });
         return worker;
@@ -159,7 +180,7 @@ export function trackWorkers(win: WorkerWindow, tools: WorkerTools): void {
   made.terminate = new Proxy(made.terminate, {
     apply(target, self: object, args) {
       Reflect.apply(target, self, args);
-      talks.get(self)?.over();
+      talks.get(self)?.stopped();
     },
   });
 }
