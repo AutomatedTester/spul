@@ -1,0 +1,26 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { test } from "node:test";
+import { steps, workflow } from "../src/workflow.ts";
+
+const page = readFileSync(resolve(import.meta.dirname, "../../docs/ci.md"), "utf8");
+
+test("the page's workflow has the whole history and keeps a failed run", () => {
+  const all = steps(workflow(page));
+  const using = (name: string) => all.find((step) => step.uses === name);
+  // Without it the earlier commits are missing, and a failure has no baseline.
+  assert.equal(using("actions/checkout")?.given["fetch-depth"], "0");
+  assert.equal(using("actions/upload-artifact")?.if, "failure()");
+  assert.deepEqual(using("actions/upload-artifact")?.given["path"]?.split("\n"), ["target/spul/timelines", "target/spul/logs"]);
+  assert.ok(all.some((step) => step.run === "npx spul ci"));
+});
+
+test("a workflow is read from an indented block too, and what cannot be played is refused", () => {
+  const yaml = "jobs:\n  a:\n    steps:\n      - run: one # why\n";
+  const indented = `Text\n\n   \`\`\`yaml\n${yaml.replace(/^(?=.)/gm, "   ")}   \`\`\`\n`;
+  assert.equal(workflow(indented), yaml);
+  assert.deepEqual(steps(yaml), [{ run: "one", given: {} }]);
+  assert.throws(() => workflow("```yaml\na: b\n```\n"), /no workflow/);
+  assert.throws(() => steps(`${yaml}        shell: bash\n`), /nothing here plays/);
+});

@@ -45,6 +45,10 @@ breaks the app, and the failure has to name what changed:
 node packaging/src/first.ts --packages /tmp/packages --app vite
 ```
 
+`ci.ts` plays the workflow of [docs/ci.md](../docs/ci.md) on such an app: a push
+that passes, then a pull request that breaks the app, which has to say what
+changed. It takes the same options.
+
 A `spul` built like this runs only on systems with your glibc or a newer one.
 `.github/workflows/packages.yml` builds for glibc 2.28, which Node.js needs
 too. It makes the packages for every system each night, and keeps them for a
