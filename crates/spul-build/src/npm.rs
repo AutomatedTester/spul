@@ -714,9 +714,16 @@ pub(crate) struct Reports {
 
 /// `report`, with each quotation mark escaped once. Before version 26 Node.js
 /// escapes them twice in an attribute, so `"` reads as `&quot;`. Such a report
-/// has none that is escaped once.
+/// has none that is escaped once, but in its comments, which hold what tests
+/// log as it is.
 fn quotes_once(report: String) -> String {
-    if report.contains("&quot;") {
+    let mut parts = report.split("<!--");
+    let first = parts.next().unwrap_or_default();
+    let after = parts.map(|p| p.split_once("-->").map_or("", |(_, rest)| rest));
+    if std::iter::once(first)
+        .chain(after)
+        .any(|p| p.contains("&quot;"))
+    {
         return report;
     }
     report.replace("&amp;quot;", "&quot;")
