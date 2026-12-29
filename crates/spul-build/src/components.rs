@@ -687,6 +687,7 @@ impl Components {
             .args(&tests)
             .current_dir(&self.root)
             .stdin(Stdio::null())
+            .env(crate::npm::PACKAGE, target)
             .env_remove("SPUL_DEP_HASH");
         if let Some(hash) = dep_hash {
             cmd.env("SPUL_DEP_HASH", hash);
