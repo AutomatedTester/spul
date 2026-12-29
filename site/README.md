@@ -16,6 +16,7 @@ npm test           # reads dist, so build first
 | `src/pages/index.astro` | The home page. `src/styles/home.css` is how it looks |
 | `src/lib/home.ts` | What the home page says, and the files that show it is true |
 | `../docs` | The guides. Each `docs/<name>.md` is the page `/docs/<name>/`, and one in a directory, such as `docs/frameworks/next.md`, is `/docs/frameworks/next/` |
+| `../docs/errors` | What each error code means: `docs/errors/<code>.md` is the page `/errors/<code>/`, the address that Spul prints. `src/pages/errors` lists them all |
 | `src/lib/guides.ts` | What makes a page of a guide: its title, its description and its links |
 | `src/lib/markdown.ts` | Each page in Markdown, at its address with `index.md` added, and `llms.txt`, which lists them ([the proposal](https://llmstxt.org)) |
 | `src/lib/repository.ts` | The repository's address, for every link the site has to it |

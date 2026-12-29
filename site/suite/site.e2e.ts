@@ -17,7 +17,7 @@ test("the home page leads to the guides, and a guide leads home", async (session
 test("the list of frameworks leads to the guide of each", async (session) => {
   const { app } = session;
   await open(session, "/docs/frameworks/");
-  await app.region("Supported frameworks").link("Rails").tap();
+  await app.role("main").link("Rails").tap();
   await expect(app.heading("Rails")).toBeVisible();
   await app.navigation("Main").link("Django").tap();
   await expect(app.heading("Django")).toBeVisible();
@@ -26,7 +26,7 @@ test("the list of frameworks leads to the guide of each", async (session) => {
 test("the list of error codes leads to what to do about one", async (session) => {
   const { app } = session;
   await open(session, "/errors/");
-  await app.region("Error codes").link("no-browser").tap();
+  await app.role("main").link("no-browser").tap();
   await expect(app.heading("no-browser: Spul has no browser to run in")).toBeVisible();
   await expect(app.heading("Fix")).toBeVisible();
   await app.navigation("Main").link("no-daemon").tap();

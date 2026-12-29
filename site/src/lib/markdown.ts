@@ -4,7 +4,7 @@
 import { parse, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
-import { byPart, linkFrom } from "./guides.ts";
+import { LIST, byPart, errorCodes, linkFrom } from "./guides.ts";
 import { DESCRIPTION, TITLE, caption, errors, frameworks, install, license, showing, steps, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
 
@@ -70,6 +70,17 @@ export const homeMarkdown = (): string =>
     block(errors.output),
     `${license.says}. [Its source is on GitHub](${REPOSITORY}).`,
   ].join("\n\n")}\n`;
+
+/** What the list of error codes says before the codes. */
+export const ABOUT_ERRORS =
+  "Spul gives an error a code when there is something you can do about it, and prints it, as in `error[no-browser]`. " +
+  "Each code has a page: what went wrong, why, and how to fix it. `spul explain no-browser` prints the same page in a terminal.";
+
+/** That list. */
+export const errorsMarkdown = (): string =>
+  `# ${LIST.title}\n\n${ABOUT_ERRORS}\n\n${errorCodes()
+    .map(({ code, says, address }) => `- [${code}](${SITE}${markdownOf(address)}): ${says}`)
+    .join("\n")}\n`;
 
 export interface Listed {
   title: string;

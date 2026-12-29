@@ -19,15 +19,16 @@ const codes = readdirSync(DIRECTORY)
 
 test("each code has a page at the address that Spul prints", () => {
   assert.ok(codes.length > 0);
-  for (const { code } of codes) assert.equal(fileAt(`/errors/${code}`), `errors/${code}/index.html`);
+  for (const { code } of codes) assert.equal(fileAt(`/errors/${code}/`), `errors/${code}/index.html`);
 });
 
 test("the list of codes has each one, and what it means", () => {
   const html = read("errors/index.html");
   const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
-  const links = attributes(main, "a", "href").filter((href) => /^\/errors\/[^/]+\/$/.test(href));
+  const list = /<ul>[\s\S]*?<\/ul>/.exec(main)?.[0] ?? "";
+  const links = attributes(list, "a", "href");
   assert.deepEqual(links, codes.map(({ code }) => `/errors/${code}/`));
-  const text = decoded(main.replace(/<[^>]+>/g, ""));
+  const text = decoded(list.replace(/<[^>]+>/g, ""));
   const markdown = read("errors/index.md");
   for (const { code, says } of codes) {
     assert.ok(text.includes(`${code}: ${says}`), `the list does not say what ${code} means`);
@@ -37,5 +38,5 @@ test("the list of codes has each one, and what it means", () => {
 
 test("the list of codes is for whoever met one, not for whoever adds one", () => {
   assert.doesNotMatch(read("errors/index.md"), /To add a code|codes\.rs/);
-  assert.ok(fileAt("/errors/README") === undefined);
+  assert.ok(fileAt("/errors/README/") === undefined);
 });
