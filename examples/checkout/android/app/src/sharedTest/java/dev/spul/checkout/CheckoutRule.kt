@@ -1,6 +1,7 @@
 package dev.spul.checkout
 
 import android.content.Context
+import android.view.WindowManager
 import android.widget.Button
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -53,6 +54,9 @@ class CheckoutRule : TestRule {
         saved.commit()
         this.answers = answers
         scenario = ActivityScenario.launch(MainActivity::class.java).onActivity {
+            // No keyboard on the screen. It comes up in its own time, which no
+            // test can see the end of, and moves what a test is about to tap.
+            it.window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
             work = ViewModelProvider(it)[CheckoutModel::class.java].viewModelScope.coroutineContext.job
         }
     }
