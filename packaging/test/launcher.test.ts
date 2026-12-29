@@ -16,9 +16,9 @@ const here = systems.find((s) => s.os === process.platform && s.cpu.includes(pro
 function installed({ program = true } = {}): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "spul-launcher-")));
   dirs.push(dir);
-  const spul = join(dir, "node_modules/spul");
+  const spul = join(dir, "node_modules/@spul/test");
   mkdirSync(join(spul, "bin"), { recursive: true });
-  writeFileSync(join(spul, "package.json"), '{"name":"spul","type":"module"}');
+  writeFileSync(join(spul, "package.json"), '{"name":"@spul/test","type":"module"}');
   copyFileSync(resolve(import.meta.dirname, "../launcher/spul.js"), join(spul, "bin/spul.js"));
   if (program) {
     const system = join(dir, "node_modules", packageOf(here));
@@ -45,7 +45,7 @@ test("a signal reaches the program, which says how it ends", { skip: process.pla
 
 test("a program that cannot run is said to be one, with no crash", { skip: process.platform === "win32" }, () => {
   const launcher = installed();
-  chmodSync(join(launcher, "../../..", packageOf(here), "bin", programOf(here)), 0o644);
+  chmodSync(join(launcher, "../../../..", packageOf(here), "bin", programOf(here)), 0o644);
   const ran = spawnSync(process.execPath, [launcher, "test"], { encoding: "utf8" });
   assert.equal(ran.status, 3);
   assert.match(ran.stderr, /^spul: .* is not a program that you may run/);

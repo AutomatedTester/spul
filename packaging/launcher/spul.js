@@ -34,7 +34,7 @@ function runnable(path) {
     accessSync(path, constants.X_OK);
     return { path };
   } catch {
-    return { why: `${path} is not a program that you may run. Install spul again.` };
+    return { why: `${path} is not a program that you may run. Install @spul/test again.` };
   }
 }
 
@@ -54,7 +54,7 @@ function program() {
   const libc = process.platform === "linux" ? ` ${GLIBC}` : "";
   return {
     why:
-      `the package ${name}, which has Spul's program for this system, is not installed. Install spul again here, ` +
+      `the package ${name}, which has Spul's program for this system, is not installed. Install @spul/test again here, ` +
       `with optional dependencies and not from a node_modules made on another system.${libc}`,
   };
 }

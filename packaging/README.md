@@ -1,8 +1,8 @@
 # The npm packages
 
-`npm install --save-dev spul` installs two packages:
+`npm install --save-dev @spul/test` installs two packages:
 
-- **`spul`** has the TypeScript client, which tests import from `spul`, and
+- **`@spul/test`** has the TypeScript client, which tests import from it, and
   the `spul` command. The command only starts the program of the other package.
 - **`@spul/<system>`**, such as `@spul/linux-x64`, has that program in `bin`.
   In `lib` it has what the program looks for beside itself: the probes for
@@ -13,9 +13,13 @@
 The second one depends on `@selenium/manager`, which gets the browser and its
 driver when no `SPUL_*` variable and nothing on `PATH` says where they are.
 
-All have the version and the repository's address in the root `Cargo.toml`. `spul` names every system's
-package, and Yarn installs none of them when one is missing from the registry.
-So a release has to have them all, with `spul` published last.
+npm has names too close to `spul` to allow a package of that name, so before
+the install the command is `npx @spul/test`, never `npx spul`.
+
+All have the version and the repository's address in the root `Cargo.toml`.
+`@spul/test` names every system's package, and Yarn installs none of them when
+one is missing from the registry. So a release has to have them all, with
+`@spul/test` published last.
 
 ## Making and trying them
 
@@ -27,11 +31,10 @@ node packaging/src/pack.ts --out /tmp/packages --program linux-x64=target/releas
 node packaging/src/try.ts --packages /tmp/packages
 ```
 
-`pack.ts` writes package files and publishes nothing. `try.ts` installs `spul`
-by name in a copy of [app](app), from a registry of its own that has those
-files and sends for every other package to npm's. It then runs the app's test,
-breaks the app, runs the test again and opens the live view. In a container
-where you are root, set `SPUL_CHROME_ARGS=--no-sandbox`.
+`pack.ts` writes package files and publishes nothing. `try.ts` installs
+`@spul/test` by name in a copy of [app](app), from a registry of its own that
+has those files and sends for every other package to npm's. It then runs the app's test,
+breaks the app, runs the test again and opens the live view.
 
 `first.ts` times what the README promises. It makes a new app with Vite's,
 Next.js' or Express' own starter and runs the README's commands in it, as they
