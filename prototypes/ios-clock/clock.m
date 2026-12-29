@@ -212,6 +212,8 @@ INTERPOSE(my_hid_time, IOHIDEventGetTimeStamp)
 // Every touch comes in through a callback on this client. Ours goes first, so
 // that a touch can be held before UIKit has it or any lock of its own.
 extern int IOHIDEventGetType(CFTypeRef event) __attribute__((weak_import));
+extern long IOHIDEventGetIntegerValue(CFTypeRef event, uint32_t field) __attribute__((weak_import));
+extern double IOHIDEventGetFloatValue(CFTypeRef event, uint32_t field) __attribute__((weak_import));
 typedef void (*HIDCallback)(void *target, void *refcon, void *sender, CFTypeRef event);
 extern void IOHIDEventSystemClientRegisterEventCallback(void *client, HIDCallback f, void *target, void *refcon) __attribute__((weak_import));
 typedef struct { HIDCallback f; void *target, *refcon; } Listener;
@@ -253,6 +255,9 @@ static uint64_t seq;
 
 static void hold(uint64_t due, uint64_t every, id of, void (^fire)(void)) {
   SpulTimer *t = [SpulTimer new];
+  // One that is set again for now while the clock moves would be for ever: SwiftUI
+  // finds its timer a fraction of a microsecond early, and sets it again.
+  if (moving && due <= moved) due = moved + 100000;
   t.due = due; t.every = every; t.of = of; t.fire = fire; t.by = made_by;
   os_unfair_lock_lock(&lock);
   t.seq = seq++;
@@ -567,6 +572,20 @@ static void fetch_event(CFTypeRef event) {
   fetched++;
   passed([NSString stringWithFormat:@"a HID event of type %d", type]);
   if (type != 11) return;  // no touch
+  // A finger that rests on the screen sends the same again some 60 times a
+  // second. Only what changes something waits, or they would queue up.
+  static long was_down;
+  static double was_x, was_y;
+  uint32_t field = 11 << 16;
+  long is_down = IOHIDEventGetIntegerValue(event, field | 9);
+  double x = IOHIDEventGetFloatValue(event, field), y = IOHIDEventGetFloatValue(event, field | 1);
+  bool changes = touch_seen != touches || is_down != was_down || x != was_x || y != was_y;
+  was_down = is_down; was_x = x; was_y = y;
+  passed([NSString stringWithFormat:@"a touch, %s, %s", is_down ? "down" : "up", changes ? "changed" : "the same"]);
+  if (!changes) {
+    last_real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    return;
+  }
   waiting++;
   if (touch_seen != touches) {
     down = last_stamp = stamp; handed_on = 0; down_at = allowed = moved; finger = true; last_real = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); touch_seen = touches;

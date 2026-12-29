@@ -51,7 +51,7 @@ def build():
         (app / "Info.plist").write_bytes(plistlib.dumps(info))
         run("codesign", "--force", "--sign", "-", app)
     run("xcrun", "-sdk", "iphonesimulator", "clang", "-target", TARGET, "-dynamiclib", "-fobjc-arc",
-        "-Wl,-U,_IOHIDEventGetTimeStamp,-U,_IOHIDEventSystemClientRegisterEventCallback,-U,_IOHIDEventGetType", "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
+        "-Wl,-U,_IOHIDEventGetTimeStamp,-U,_IOHIDEventSystemClientRegisterEventCallback,-U,_IOHIDEventGetType,-U,_IOHIDEventGetIntegerValue,-U,_IOHIDEventGetFloatValue", "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
         HERE / "clock.m", "-o", OUT / "clock.dylib")
     run("codesign", "--force", "--sign", "-", OUT / "clock.dylib")
 

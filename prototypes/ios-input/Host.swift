@@ -39,7 +39,8 @@ final class Host: XCTestCase {
                 // The script on the Mac looks at what the app is doing.
                 marked = true
                 try? Data().write(to: outFolder.appendingPathComponent("stuck-\(name)-\(notes.lastPathComponent.replacingOccurrences(of: ".notes", with: ""))"))
-                _ = until(6) { false }
+                let looked = outFolder.appendingPathComponent("looked-\(name)-\(notes.lastPathComponent.replacingOccurrences(of: ".notes", with: ""))").path
+                _ = until(90) { FileManager.default.fileExists(atPath: looked) }
             }
             return done ? ["landed": "at once", "ms": Date().timeIntervalSince(from) * 1000] : ["landed": "never"]
         }

@@ -43,7 +43,7 @@ def build():
                 {"UISceneConfigurationName": "Default", "UISceneDelegateClassName": "SceneDelegate"}]}}}))
     run("codesign", "--force", "--sign", "-", app)
     run("xcrun", "-sdk", "iphonesimulator", "clang", "-target", TARGET, "-dynamiclib", "-fobjc-arc",
-        "-Wl,-U,_IOHIDEventGetTimeStamp,-U,_IOHIDEventSystemClientRegisterEventCallback,-U,_IOHIDEventGetType", "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
+        "-Wl,-U,_IOHIDEventGetTimeStamp,-U,_IOHIDEventSystemClientRegisterEventCallback,-U,_IOHIDEventGetType,-U,_IOHIDEventGetIntegerValue,-U,_IOHIDEventGetFloatValue", "-framework", "UIKit", "-framework", "Foundation", "-framework", "QuartzCore",
         HERE.parent / "ios-clock" / "clock.m", "-o", OUT / "clock.dylib")
     run("codesign", "--force", "--sign", "-", OUT / "clock.dylib")
 
@@ -56,6 +56,7 @@ def look_at_stuck(device):
             done.add(mark)
             subprocess.run(["xcrun", "simctl", "io", device, "screenshot", str(OUT / (mark.name + ".png"))], capture_output=True)
             subprocess.run(["sample", "TapApp", "1", "-mayDie", "-file", str(OUT / (mark.name + ".sample"))], capture_output=True)
+            (OUT / mark.name.replace("stuck-", "looked-", 1)).touch()
         time.sleep(0.5)
 
 
