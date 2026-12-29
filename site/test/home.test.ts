@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { statements, steps } from "../src/lib/home.ts";
+import { errors, install, statements, steps } from "../src/lib/home.ts";
 import { ROOT } from "../src/lib/repository.ts";
 import { decoded, read } from "./pages.ts";
 
@@ -27,6 +27,7 @@ test("what the home page says is shown by the repository", () => {
 
 test("the home page says those things", () => {
   for (const { says } of statements) assert.ok(text.includes(says), `the page does not say "${says}"`);
+  for (const line of [...install.commands, ...errors.output.split("\n")]) assert.ok(text.includes(line.trim()), `the page does not show "${line}"`);
   for (const { differs } of steps) if (differs !== undefined) assert.ok(text.includes(differs), `the page does not say "${differs}"`);
 });
 
@@ -34,4 +35,17 @@ test("every sentence on the home page is one of those things", () => {
   const known = new Set(statements.map(({ says }) => says));
   const loose = text.filter((line) => /[a-z]{2,}[.!?]$/i.test(line) && !known.has(line));
   assert.deepEqual(loose.filter((line) => !line.startsWith("Spul: ")), []);
+});
+
+test("the site is tested again when a file that a statement names changes", () => {
+  const settings = readFileSync(join(ROOT, "spul.toml"), "utf8");
+  const inputs = /\[build\.targets\."npm:spul-site"\]\ninputs = \[([^\]]*)\]/.exec(settings)?.[1] ?? "";
+  const declared = [...inputs.matchAll(/"([^"]+)"/g)].map(([, path]) => path!);
+  const workflow = readFileSync(join(ROOT, ".github", "workflows", "ci.yml"), "utf8");
+  const pattern = /id: site\n[\s\S]*?pattern='([^']+)'/.exec(workflow)?.[1];
+  assert.ok(pattern, "ci.yml has no pattern for the website");
+  for (const file of new Set(statements.flatMap(({ shownBy }) => shownBy.map((one) => one.file)))) {
+    assert.ok(declared.some((path) => file === path || file.startsWith(`${path}/`)), `spul.toml does not name ${file}`);
+    assert.match(file, new RegExp(pattern), `ci.yml does not run the website's tests for ${file}`);
+  }
 });
