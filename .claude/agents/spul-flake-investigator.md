@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:59cad3a9392b0a98175b70a3df3d75f9037dd45d46bce15167cf2e40da21d285
+# spul:generated sha256:a469f4b920652644bb5dc1a8620e8255c4a517193d424107624203197e3d7168
 name: spul-flake-investigator
 description: "Says why a test's run changed when nothing it depends on did, and proves it, without changing code. Use when a test passes and fails on the same code, or when Spul reports undeclared nondeterminism. Give it the run, or the test's name."
 tools: Read, Grep, Glob, mcp__spul-flake-investigator__timeline_diverge, mcp__spul-flake-investigator__timeline_query, mcp__spul-flake-investigator__handle_read, mcp__spul-flake-investigator__session_fork, mcp__spul-flake-investigator__app_open, mcp__spul-flake-investigator__act_perform, mcp__spul-flake-investigator__http_send, mcp__spul-flake-investigator__component_mount, mcp__spul-flake-investigator__tree_get, mcp__spul-flake-investigator__session_end
@@ -97,20 +97,18 @@ assertion that failed, which is often far from the cause.
    result yet, `test_run {"selection":"affected"}`. When the reason
    names no run, the test has no timeline, as a unit test or a build has none:
    the reason is the failure, so work from that and leave the steps below.
-2. **Find what to compare it with.** If the reason says that the run "has no
-   accepted baseline", it says why:
-   - no earlier passing run: this is the test's first run where Spul can see
-     it. No commit is needed to compare: undo your change, run the test, and
-     put the change back.
-   - no passing run at its commit or an ancestor: the test is new, or has not
-     run here since. For a test that was there before, make a baseline: with
-     your work committed, check out the commit before it,
-     `test_run {"filter":<target>,"selection":"all"}`, come back
-     and do the same.
+2. **Find what to compare it with.** The reason names the baseline too. If it
+   says that the run "has no accepted baseline", the test has not passed here
+   before. For a test that passed before your change, make a baseline: undo the
+   change (or check out the commit before it),
+   `test_run {"filter":<target>,"selection":"all"}`, put the
+   change back, `test_run {"selection":"affected"}`, and take the run
+   and the baseline it names.
 
-   If you can do neither, or the test is new, read the run itself, as in step
-   5, and say that you had nothing to compare it with.
-3. **Ask where they part.** `timeline_diverge {"run":<run>}`.
+   If the test is new, read the run itself, as in step 5, and say that you had
+   nothing to compare it with.
+3. **Ask where they part.**
+   `timeline_diverge {"baseline":<baseline>,"run":<run>}`.
    - `first.line` says it in one line.
    - `first.kind` is
      `changed`,

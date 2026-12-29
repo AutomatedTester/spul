@@ -1,12 +1,12 @@
 //! The events in which a page loads an app's own code: scripts, styles and
 //! what else a build writes. See "An app's own code" in `spec/diverge.md`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 use spul_protocol::timeline::{Event, Stream};
 
-use crate::{causes, web_origin};
+use crate::web_origin;
 
 /// Where a run's timeline holds the app's own code, by `seq`.
 #[derive(Default)]
@@ -37,58 +37,106 @@ fn holds(mime: &str, path: &str) -> Option<Holds> {
         {
             Some(Holds::Code)
         }
-        _ if path.ends_with(".map") => Some(Holds::Code),
+        _ if path.ends_with(".map") || path.starts_with("/_nuxt/builds/") => Some(Holds::Code),
         _ => None,
     }
 }
 
-impl Code {
-    /// Finds the code of the app at `origin` in a run's events.
-    pub(crate) fn of(events: &[&Event], origin: &str) -> Code {
-        fn text<'a>(e: &'a Event, field: &str) -> Option<&'a str> {
-            e.body.get(field)?.as_str()
-        }
-        let browser = |e: &&&Event| e.stream == Stream::Network && causes::service(e).is_none();
-        let (mut code, mut requests, mut asked) = (Code::default(), HashSet::new(), HashSet::new());
-        for e in events.iter().filter(browser) {
-            let status = e.body.get("status").and_then(Value::as_u64);
-            if !matches!(status, Some(200..=299 | 304)) {
+/// A step of a request: its id, and how often it was redirected before.
+type Step<'a> = (&'a str, u64);
+
+/// What the pages of one run asked their app for with `GET`.
+struct Asked<'a> {
+    events: &'a [&'a Event],
+    /// The answers that are a file of the app's own code, by path.
+    files: Vec<(Step<'a>, &'a str)>,
+    /// The paths that had any other answer, or none.
+    others: HashSet<&'a str>,
+    pages: HashSet<u64>,
+}
+
+fn text<'a>(e: &'a Event, field: &str) -> Option<&'a str> {
+    e.body.get(field)?.as_str()
+}
+
+/// The step an event in the browser belongs to.
+fn step(e: &Event) -> Option<Step<'_>> {
+    let process = e.origin.as_ref().map(|o| o.process.as_str());
+    let in_browser = matches!(process, None | Some("browser"));
+    (e.stream == Stream::Network && in_browser).then_some(())?;
+    let redirects = e.body.get("redirect_count").and_then(Value::as_u64);
+    Some((text(e, "request")?, redirects.unwrap_or(0)))
+}
+
+impl<'a> Asked<'a> {
+    fn of(events: &'a [&'a Event], origin: &str) -> Asked<'a> {
+        let mut asked = Asked {
+            events,
+            files: vec![],
+            others: HashSet::new(),
+            pages: HashSet::new(),
+        };
+        let mut unanswered = HashMap::new();
+        for e in events {
+            let Some(step) = step(e).filter(|_| text(e, "method") == Some("GET")) else {
                 continue;
-            }
+            };
             let from_app = text(e, "url").and_then(web_origin);
             let Some((_, path)) = from_app.filter(|(own, _)| own == origin) else {
                 continue;
             };
-            match holds(text(e, "mime_type").unwrap_or_default(), path) {
+            if text(e, "phase") == Some("request") {
+                unanswered.insert(step, path);
+                continue;
+            }
+            unanswered.remove(&step);
+            let status = e.body.get("status").and_then(Value::as_u64);
+            let fine = matches!(status, Some(200..=299 | 304));
+            let holds = holds(text(e, "mime_type").unwrap_or_default(), path);
+            match holds.filter(|_| fine) {
+                Some(Holds::Code) => asked.files.push((step, path)),
                 Some(Holds::Page) => {
-                    code.pages.insert(e.seq);
+                    asked.pages.insert(e.seq);
+                    asked.others.insert(path);
                 }
-                Some(Holds::Code) => {
-                    requests.extend(text(e, "request"));
-                    asked.extend(text(e, "method").map(|method| (method, path)));
+                None => {
+                    asked.others.insert(path);
                 }
-                None => {}
             }
         }
-        let is_file = |e: &Event| match e.stream {
-            Stream::Network => {
-                causes::service(e).is_none()
-                    && text(e, "request").is_some_and(|r| requests.contains(r))
-            }
+        asked.others.extend(unanswered.into_values());
+        asked
+    }
+
+    /// The code among these events, less the paths that either run was
+    /// answered in another way.
+    fn code(&self, other: &Asked) -> Code {
+        let files = self
+            .files
+            .iter()
+            .filter(|(_, path)| !self.others.contains(path) && !other.others.contains(path));
+        let (steps, paths): (HashSet<Step>, HashSet<&str>) = files.copied().unzip();
+        let is_file = |e: &&&Event| match e.stream {
+            Stream::Network => step(e).is_some_and(|s| steps.contains(&s)),
             // The service that hands the file out.
             Stream::Service => {
                 text(e, "kind") == Some("request")
-                    && text(e, "method")
-                        .zip(text(e, "path"))
-                        .is_some_and(|step| asked.contains(&step))
+                    && text(e, "method") == Some("GET")
+                    && text(e, "path").is_some_and(|p| paths.contains(p))
             }
             _ => false,
         };
-        code.files = events
-            .iter()
-            .filter(|e| is_file(e))
-            .map(|e| e.seq)
-            .collect();
-        code
+        Code {
+            files: self.events.iter().filter(is_file).map(|e| e.seq).collect(),
+            pages: self.pages.clone(),
+        }
+    }
+}
+
+impl Code {
+    /// Finds the app's code in two runs' events, each with its app's origin.
+    pub(crate) fn of_both(run: (&[&Event], &str), baseline: (&[&Event], &str)) -> (Code, Code) {
+        let (a, b) = (Asked::of(run.0, run.1), Asked::of(baseline.0, baseline.1));
+        (a.code(&b), b.code(&a))
     }
 }

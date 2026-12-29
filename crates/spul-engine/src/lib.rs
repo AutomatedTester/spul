@@ -1046,7 +1046,9 @@ fn no_baseline(run: &Run) -> String {
     match (&run.test, run.commit.as_ref().or(run.changed_from.as_ref())) {
         (None, _) => "it records no test".to_string(),
         (Some(test), None) => format!("no earlier passing run of {test:?}"),
-        (Some(test), Some(_)) => format!("no passing run of {test:?} at its commit or an ancestor"),
+        (Some(test), Some(_)) => format!(
+            "no passing run of {test:?} at its commit or an ancestor, nor on files changed from one"
+        ),
     }
 }
 

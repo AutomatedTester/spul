@@ -426,19 +426,20 @@ fn same_inputs(run: &Run, baseline: &Run) -> bool {
 fn walk<'a>(run: Side<'a>, baseline: Side<'a>, options: &Options, apart: bool) -> DivergeResult {
     let (all_a, all_b) = (in_order(run.events), in_order(baseline.events));
     let (oa, ob) = (app_origin(&all_a), app_origin(&all_b));
-    let code = |all: &[&Event], origin: &Option<String>| match origin {
-        Some(origin) if apart => Code::of(all, origin),
-        _ => Code::default(),
+    let (ca, cb) = match (&oa, &ob) {
+        (Some(oa), Some(ob)) if apart => Code::of_both((&all_a, oa), (&all_b, ob)),
+        _ => Default::default(),
     };
-    let (ca, cb) = (code(&all_a, &oa), code(&all_b, &ob));
-    let part = |all: &[&'a Event], code: &Code| -> Vec<&'a Event> {
+    let part = |all: &[&'a Event]| -> Vec<&'a Event> {
         let kept = all.iter().copied();
-        kept.filter(|e| takes_part(e, options) && !code.files.contains(&e.seq))
-            .collect()
+        kept.filter(|e| takes_part(e, options)).collect()
     };
-    let (a, b) = (part(&all_a, &ca), part(&all_b, &cb));
+    let (mut a, mut b) = (part(&all_a), part(&all_b));
     let group = on_virtual_clock(&all_a) && on_virtual_clock(&all_b);
+    // With the app's own files still there: one stands between two trees.
     let (tra, trb) = (trees(&a, group), trees(&b, group));
+    a.retain(|e| !ca.files.contains(&e.seq));
+    b.retain(|e| !cb.files.contains(&e.seq));
     let keys = |side: &[&Event], tr: &Trees, code: &Code, origin: Option<&str>| -> Vec<Key> {
         side.iter()
             .map(|e| match tr.bodies.get(&e.seq) {

@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:1df14bd2c402eacdb3b9f00ff28b9cf8b179535da8dd353fe7237e0d72c5c693
+# spul:generated sha256:8cd99c5728b274801b90b5873408e99c989416a638f746c43fb8130d11499878
 name: spul-read-divergence
 description: "Finds the cause of a red test, or of a run that changed on the same inputs, from the first event that differs. Use when a test fails under Spul, or passes with a note about nondeterminism, before changing any code."
 license: Apache-2.0
@@ -19,20 +19,18 @@ assertion that failed, which is often far from the cause.
    result yet, `spul test run --selection affected --json`. When the reason
    names no run, the test has no timeline, as a unit test or a build has none:
    the reason is the failure, so work from that and leave the steps below.
-2. **Find what to compare it with.** If the reason says that the run "has no
-   accepted baseline", it says why:
-   - no earlier passing run: this is the test's first run where Spul can see
-     it. No commit is needed to compare: undo your change, run the test, and
-     put the change back.
-   - no passing run at its commit or an ancestor: the test is new, or has not
-     run here since. For a test that was there before, make a baseline: with
-     your work committed, check out the commit before it,
-     `spul test run --filter <target> --selection all --json`, come back
-     and do the same.
+2. **Find what to compare it with.** The reason names the baseline too. If it
+   says that the run "has no accepted baseline", the test has not passed here
+   before. For a test that passed before your change, make a baseline: undo the
+   change (or check out the commit before it),
+   `spul test run --filter <target> --selection all --json`, put the
+   change back, `spul test run --selection affected --json`, and take the run
+   and the baseline it names.
 
-   If you can do neither, or the test is new, read the run itself, as in step
-   5, and say that you had nothing to compare it with.
-3. **Ask where they part.** `spul timeline diverge --run <run> --json`.
+   If the test is new, read the run itself, as in step 5, and say that you had
+   nothing to compare it with.
+3. **Ask where they part.**
+   `spul timeline diverge --baseline <baseline> --run <run> --json`.
    - `first.line` says it in one line.
    - `first.kind` is
      `changed`,

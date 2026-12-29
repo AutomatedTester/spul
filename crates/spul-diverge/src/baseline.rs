@@ -18,14 +18,38 @@ pub trait Ancestry {
     fn distance(&self, ancestor: &str, commit: &str) -> ToolResult<Option<u64>>;
 }
 
-/// What `run` is compared with when the caller names no baseline: the
-/// [`accepted`] one, or for want of one the last pass before it on
-/// [`changed`] files.
+/// What `run` is compared with when the caller names no baseline. For a run
+/// on changed files that is the last pass before it on the same inputs, then
+/// the [`accepted`] baseline, then the last pass before it on [`changed`]
+/// files; a run of a commit's code has the last two. See `spec/diverge.md`.
 pub fn of<'a>(run: &Run, runs: &'a [Run], ancestry: &dyn Ancestry) -> ToolResult<Option<&'a Run>> {
+    if run.commit.is_none() && run.dep_hash.is_some() {
+        let same = before(run, runs).find(|c| c.dep_hash == run.dep_hash);
+        if same.is_some() {
+            return Ok(same);
+        }
+    }
     match accepted(run, runs, ancestry)? {
         Some(found) => Ok(Some(found)),
         None => changed(run, runs, ancestry),
     }
+}
+
+/// The passes `run` can be compared with that started before it, the last
+/// first. Of runs that started together, the earlier in `runs` is before.
+fn before<'a>(run: &Run, runs: &'a [Run]) -> impl Iterator<Item = &'a Run> {
+    let here = runs.iter().position(|r| r.id == run.id);
+    let start = |r: &Run, at: usize| (instant(&r.started_at), at);
+    let own = start(run, here.unwrap_or(0));
+    let mut passes: Vec<_> = runs
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| run.test.is_some() && comparable(run, c))
+        .map(|(at, c)| (start(c, at), c))
+        .filter(|(at, _)| *at < own)
+        .collect();
+    passes.sort_by_key(|(at, _)| Reverse(*at));
+    passes.into_iter().map(|(_, c)| c)
 }
 
 /// The commit `run`'s code is, or was changed from.
@@ -59,17 +83,7 @@ fn place(run: &Run) -> (PlatformName, Option<&str>) {
 /// commit's: changed from `run`'s own commit or an ancestor of it, or from
 /// none, as outside a repository.
 fn changed<'a>(run: &Run, runs: &'a [Run], ancestry: &dyn Ancestry) -> ToolResult<Option<&'a Run>> {
-    if run.test.is_none() {
-        return Ok(None);
-    }
-    let mut passes: Vec<&Run> = runs
-        .iter()
-        .filter(|c| c.commit.is_none() && comparable(run, c) && started_before(c, run))
-        .collect();
-    // The last first; among runs that started together, the later in `runs`.
-    passes.reverse();
-    passes.sort_by_key(|c| Reverse(instant(&c.started_at)));
-    for candidate in passes {
+    for candidate in before(run, runs).filter(|c| c.commit.is_none()) {
         let near = match (candidate.changed_from.as_deref(), started_from(run)) {
             (None, _) => true,
             (Some(_), None) => false,
