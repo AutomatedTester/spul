@@ -268,35 +268,38 @@ fn queuing_on(items: &[ServiceWork]) -> impl Iterator<Item = &str> {
 }
 
 impl Session {
-    /// Whether another process than `pid` has a job as work that it has yet
-    /// to say it queued. The job is `its`, on `queue`. A queue that names its
-    /// jobs itself may just have named this one, if nothing was heard of it.
-    fn is_being_queued(&self, its: &(String, String), queue: &str, pid: u64) -> bool {
+    /// Whether another process than `pid` has the job `its` as work that it
+    /// has yet to say it queued.
+    fn is_announced(&self, its: &(String, String), pid: u64) -> bool {
         let steps = self.jobs.get(its);
-        if steps.is_some_and(|s| s.announced.iter().any(|by| *by != pid)) {
-            return true;
-        }
-        let heard = |s: &Steps| s.taken || s.ahead.is_some() || !s.waits.is_empty();
-        if steps.is_some_and(heard) {
-            return false;
-        }
-        let others = self.processes.iter();
-        let mut others = others.filter(|((service, by), _)| *service == its.0 && *by != pid);
-        others.any(|(_, p)| {
-            !p.stuck.contains(queue)
-                && queuing_on(p.work.as_deref().unwrap_or_default()).any(|q| q == queue)
-        })
+        steps.is_some_and(|s| s.announced.iter().any(|by| *by != pid))
     }
 
-    /// Has no later start wait for what this one waited for.
-    fn give_up_on(&mut self, its: &(String, String), queue: &str) {
+    /// The processes other than `pid` that may be queuing the job `its`: those
+    /// that put jobs on `queue`, which names them itself and may just have
+    /// named this one. None, if it was heard of.
+    fn may_be_queuing(&self, its: &(String, String), queue: &str, pid: u64) -> BTreeSet<u64> {
+        let heard = |s: &Steps| s.taken || s.ahead.is_some() || !s.waits.is_empty();
+        if self.jobs.get(its).is_some_and(heard) {
+            return BTreeSet::new();
+        }
+        let others = self.processes.iter();
+        let others = others.filter(|((service, by), _)| *service == its.0 && *by != pid);
+        let queuing = others.filter(|(_, p)| {
+            !p.stuck.contains(queue)
+                && queuing_on(p.work.as_deref().unwrap_or_default()).any(|q| q == queue)
+        });
+        queuing.map(|((_, by), _)| *by).collect()
+    }
+
+    /// Has no later start wait for what this one waited for: the job itself,
+    /// and what the processes `queuing` put on `queue`.
+    fn give_up_on(&mut self, its: &(String, String), queue: &str, queuing: &BTreeSet<u64>) {
         if let Some(steps) = self.jobs.get_mut(its) {
             steps.announced.clear();
         }
-        for ((service, _), p) in &mut self.processes {
-            if *service == its.0
-                && queuing_on(p.work.as_deref().unwrap_or_default()).any(|q| q == queue)
-            {
+        for pid in queuing {
+            if let Some(p) = self.processes.get_mut(&(its.0.clone(), *pid)) {
                 p.stuck.insert(queue.to_owned());
             }
         }
@@ -358,14 +361,16 @@ impl Session {
         before: &BTreeMap<String, usize>,
         now: &BTreeMap<String, usize>,
     ) {
+        let clock = self.clock.position();
         let listed_before = |id: &String| before.get(id).copied().unwrap_or_default();
         let more = now.iter().filter(|(id, times)| **times > listed_before(id));
         for (id, _) in more {
             let its = (service.to_owned(), id.clone());
             let steps = self.jobs.entry(its).or_default();
             // One queued for later is listed once it is due, long after it
-            // was said to be queued.
-            if !steps.waits.iter().any(|wait| wait.pid == pid) {
+            // was said to be queued. Listed before that, it is queued anew.
+            let its = |wait: &Wait| wait.pid == pid && wait.is_due(clock);
+            if !steps.waits.iter().any(its) {
                 steps.announced.insert(pid);
             }
         }
@@ -999,17 +1004,22 @@ impl Hub {
         let its = (service.to_owned(), format!("{queue} {id}"));
         let being_queued = || {
             let state = self.lock();
-            let session = state.sessions.get(session);
-            session.is_some_and(|s| s.is_being_queued(&its, &queue, pid))
+            let session = state.sessions.get(session)?;
+            let queuing = session.may_be_queuing(&its, &queue, pid);
+            let waits = !queuing.is_empty() || session.is_announced(&its, pid);
+            waits.then_some(queuing)
         };
         let mut changes = self.changes();
         let until = Instant::now() + QUEUED_FIRST;
-        while being_queued() {
+        // Those that have been at it all along.
+        let mut stuck = being_queued().unwrap_or_default();
+        while let Some(queuing) = being_queued() {
+            stuck.retain(|by| queuing.contains(by));
             if !matches!(timeout_at(until, changes.changed()).await, Ok(Ok(()))) {
                 // It never will, and holds up no later start.
                 let mut state = self.lock();
                 if let Some(session) = state.sessions.get_mut(session) {
-                    session.give_up_on(&its, &queue);
+                    session.give_up_on(&its, &queue, &stuck);
                 }
                 return;
             }
