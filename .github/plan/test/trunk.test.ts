@@ -19,9 +19,12 @@ test("while trunk fails, the open issue hears of each run", () => {
   assert.equal(next([job("spul", "failure")], 7, run)?.do, "comment");
 });
 
-test("the issue closes when all of trunk passes, and not when a run was cut short", () => {
+test("the issue closes when all of trunk passes, and not when a job was cut short", () => {
   assert.equal(next([job("spul", "success"), job("left out", "skipped"), job("this", null)], 7, run)?.do, "close");
-  assert.equal(next([job("spul", "success"), job("Windows", "cancelled")], 7, run), undefined);
+  // This job does not run when someone cancels the run, so GitHub ended that
+  // one: it ran too long, or got no machine.
+  assert.equal(next([job("spul", "success"), job("Windows", "cancelled")], 7, run)?.do, "comment");
+  assert.equal(next([job("Windows", "cancelled")], undefined, run)?.do, "open");
 });
 
 test("nothing is said when trunk passes and no issue is open", () => {

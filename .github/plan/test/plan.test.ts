@@ -75,8 +75,10 @@ test("shared code of Spul runs a small check on Windows, and code for Unix none"
 });
 
 test("the small check is of what the change can affect", () => {
-  assert.deepEqual(names([["cargo:spul", CHECKS]], "small").windows, ["Rust rest"]);
-  assert.deepEqual(names([["py:spul-probe", CHECKS]], "small").windows, ["spul ci"]);
+  // A crate's own test file.
+  assert.deepEqual(names([["cargo:spul-engine", CHECKS]], "small").windows, ["Rust engine"]);
+  // A probe, whose own tests are in this part, though crates' tests load it too.
+  assert.deepEqual(names([["py:spul-probe", "cargo:spul", "cargo:spul-bench", CHECKS]], "small").windows, ["spul ci"]);
   assert.deepEqual(names([[]], "small").windows, []);
 });
 
@@ -106,6 +108,15 @@ test("a file's name or its code says what it needs on Windows", () => {
     // Which versions are installed can differ by platform.
     ["examples/shop-rails/Gemfile.lock", [""]],
     ["package-lock.json", [""]],
+    // How each service starts, which Windows does in its own way.
+    ["spul.toml", [""]],
+    // What it claims of Windows.
+    ["docs/frameworks.md", [""]],
+    ["examples/shop/scripts/gaps.ts", ['symlinkSync(a, b, "junction")']],
+    ["examples/shop-rails/test/test_helper.rb", ["Process.respond_to?(:fork)"]],
+    ["crates/a/src/a.rs", ["#[cfg(test)]\nmod tests {\n    #[cfg(windows)]\n    fn a() {}\n}\n"]],
+    ["crates/a/src/a.rs", ["#[cfg(test)]\nmod tests {\n}\n\n#[cfg(unix)]\nfn a() {}\n"]],
+    ["crates/a/tests/a.rs", ["if cfg!(windows) {}"]],
     [".github/workflows/windows.yml", [""]],
     [".gitattributes", [""]],
   ];
@@ -114,6 +125,9 @@ test("a file's name or its code says what it needs on Windows", () => {
     ["crates/a/src/a.rs", ["// On Windows this differs.\nfn a() {}"]],
     // How shared code picks the file for a platform.
     ["crates/a/src/a.rs", ['#[cfg_attr(windows, path = "a_windows.rs")]\n#[cfg_attr(not(windows), path = "a_unix.rs")]\nmod a;']],
+    // Windows never builds these tests.
+    ["crates/a/src/a.rs", ["fn a() {}\n\n#[cfg(test)]\nmod tests {\n    use std::os::unix::fs::symlink;\n    #[cfg(unix)]\n    fn a() {}\n    #[cfg(not(windows))]\n    fn b() {}\n}\n"]],
+    ["crates/a/tests/a.rs", ["#[cfg(target_os = \"linux\")]\nfn a() {}"]],
     ["liveview/src/view.ts", ["const windows = 1;"]],
   ];
   for (const [file, texts] of small) assert.equal(needed(file, ["x"], texts), "small", `${file}: ${texts}`);
@@ -124,6 +138,7 @@ test("a file's name or its code says what it needs on Windows", () => {
 
 test("a file with nothing to run needs nothing on Windows, and one nothing is known of needs all", () => {
   assert.equal(needed("README.md", [], ["os.name"]), "none");
+  assert.equal(needed("docs/adopting.md", ["cargo:spul"], [""]), "none");
   assert.equal(needed("new/thing.xyz", "everything", [""]), "all");
 });
 
