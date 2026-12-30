@@ -319,7 +319,8 @@ async fn the_page_hears_of_a_choice_from_the_browser_alone() {
     let chosen = match std::env::var("SPUL_BROWSER").as_deref() {
         // Its list hears no key of WebDriver's, so the <select> gets one.
         Ok("firefox") => "keydown, input, change All, keyup",
-        _ if cfg!(target_os = "macos") => "keydown, input, change All, keyup",
+        // Neither does this one, and Chrome ends the press again as it shuts.
+        _ if cfg!(target_os = "macos") => "mouseup, keydown, input, change All, keyup",
         // The browser's list sends a click of its own once Enter is down.
         _ => "input, change All, click, keyup",
     };
