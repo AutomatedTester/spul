@@ -69,6 +69,7 @@ use crate::{
     },
     faults::Applied,
     gate::{Decision, Gate, Mode},
+    paused::{Paused, PAUSED},
     services::{self, Answer, PageRequest, SendError, ServiceGate, BROWSER},
     tape,
 };
@@ -547,7 +548,7 @@ pub struct Interceptor {
     correct: Mutex<Option<Arc<Correct>>>,
     intercept: Option<String>,
     collector: Option<String>,
-    subscription: Option<String>,
+    subscriptions: Vec<String>,
     /// The parameters that let the browser use its cache again.
     cache: Option<Value>,
     task: Option<JoinHandle<()>>,
@@ -607,7 +608,7 @@ impl Interceptor {
             correct: Mutex::new(None),
             intercept: None,
             collector: None,
-            subscription: None,
+            subscriptions: Vec::new(),
             cache: None,
             task: None,
             stop: None,
@@ -620,7 +621,12 @@ impl Interceptor {
         let gate = Gate::new(&options.world, options.mode, options.tape.as_ref())?
             .in_repository(&options.root);
         let bidi = owner.bidi();
-        let events = bidi.events_where(is_network_event);
+        let paused = Paused::default();
+        let hearing = paused.clone();
+        let events = bidi.events_where(move |event| {
+            hearing.hear(event);
+            is_network_event(event)
+        });
         let scope = |mut params: Value| {
             if let Some(contexts) = &options.contexts {
                 params["contexts"] = json!(contexts);
@@ -687,10 +693,17 @@ impl Interceptor {
                 Err(_) => {}
             }
         }
+        // Of its own, since only Chrome knows the event. Firefox refuses it,
+        // and has no need of it.
+        let holds = bidi.ask("session.subscribe", scope(json!({"events": [PAUSED]})));
         let subscribed = bidi
             .command("session.subscribe", scope(json!({"events": wanted})))
             .await?;
-        me.subscription = subscribed["subscription"].as_str().map(str::to_owned);
+        let holds = holds.await.unwrap_or_default();
+        me.subscriptions = [subscribed, holds]
+            .iter()
+            .filter_map(|s| s["subscription"].as_str().map(str::to_owned))
+            .collect();
         let intercept = bidi
             .command("network.addIntercept", scope(json!({"phases": phases})))
             .await?;
@@ -745,6 +758,7 @@ impl Interceptor {
             tape: options.tape,
             tape_path: options.tape_path,
             told: me.told.clone(),
+            paused,
             asked_by: HashMap::new(),
             redirected: HashMap::new(),
             caught: HashMap::new(),
@@ -1130,10 +1144,11 @@ impl Interceptor {
                 .bidi()
                 .send_and_forget("network.setCacheBehavior", cache);
         }
-        if let Some(subscription) = self.subscription.take() {
+        let subscriptions = std::mem::take(&mut self.subscriptions);
+        if !subscriptions.is_empty() {
             commands.push((
                 "session.unsubscribe",
-                json!({"subscriptions": [subscription]}),
+                json!({"subscriptions": subscriptions}),
             ));
         }
         commands
@@ -1835,6 +1850,7 @@ struct Task {
     /// Every request and redirect hop whose response completed.
     done: HashSet<(String, u64)>,
     told: Arc<Told>,
+    paused: Paused,
     /// The `network.beforeRequestSent` of each request the gate has yet to
     /// answer.
     asked_by: HashMap<Hop, Value>,
@@ -1966,12 +1982,10 @@ impl Task {
                     lock(&self.state).flushing = true;
                     self.release().await;
                     self.asking.shutdown().await;
-                    for (id, _) in self.documents.drain() {
-                        let fail = self
-                            .owner
-                            .bidi()
-                            .command("network.failRequest", json!({"request": id}));
-                        let _ = fail.await;
+                    for (id, _) in std::mem::take(&mut self.documents) {
+                        let _ = self
+                            .answer("network.failRequest", json!({"request": id}))
+                            .await;
                     }
                     while self.bodies.join_next().await.is_some() {}
                     for (_, hop) in self.at_hand.drain() {
@@ -2667,6 +2681,12 @@ impl Task {
         });
     }
 
+    /// Sends a command that answers a request the browser holds.
+    async fn answer(&self, command: &str, args: Value) -> Result<Value, BidiError> {
+        let bidi = self.owner.bidi();
+        self.paused.command(bidi, command, args).await
+    }
+
     /// Tells the browser the answer for a blocked request. Gives whether
     /// the browser took it.
     async fn send(
@@ -2683,8 +2703,7 @@ impl Task {
         if self.caught.contains_key(&hop) {
             return self.answer_caught(hop, command, &args, redirect);
         }
-        let bidi = self.owner.bidi();
-        match bidi.command(command, args).await {
+        match self.answer(command, args).await {
             Ok(_) => {
                 self.redirected.extend(redirect.map(|r| (hop.clone(), r)));
                 true
@@ -2719,8 +2738,8 @@ impl Task {
                 }
                 // Never leave the request blocked: fail it, and the failure
                 // is Spul's, not the app's.
-                let _ = bidi
-                    .command("network.failRequest", json!({"request": id}))
+                let _ = self
+                    .answer("network.failRequest", json!({"request": id}))
                     .await;
                 false
             }
@@ -3186,14 +3205,16 @@ impl Task {
         if !self.ours(params) {
             return Ok(());
         }
-        let bidi = self.owner.bidi();
-        match bidi
-            .command("network.continueResponse", json!({"request": id}))
+        match self
+            .answer("network.continueResponse", json!({"request": id}))
             .await
         {
             Ok(_) => {}
             // Gone: the page went away, or the gate answered it itself.
             Err(BidiError::Command { error, .. }) if error == "no such request" => {}
+            // The same, in Chrome's words (see `send`).
+            Err(BidiError::Command { message, .. })
+                if message.contains("Invalid InterceptionId") => {}
             Err(e) => {
                 let url = params["request"]["url"].as_str().unwrap_or_default();
                 {
@@ -3205,8 +3226,8 @@ impl Task {
                 }
                 // Never leave the response blocked: fail it, and the
                 // failure is Spul's, not the app's.
-                let _ = bidi
-                    .command("network.failRequest", json!({"request": id}))
+                let _ = self
+                    .answer("network.failRequest", json!({"request": id}))
                     .await;
             }
         }
