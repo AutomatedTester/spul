@@ -357,7 +357,9 @@ async fn choose_with_keys(
             if stayed {
                 pressed?;
                 if done? != Value::Bool(true) {
-                    return Err(not_chosen("the browser did not take the option"));
+                    return Err(not_chosen(
+                        "the browser did not take the option, so look at which one it has now",
+                    ));
                 }
             }
         }

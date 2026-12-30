@@ -11,7 +11,7 @@ use std::{sync::Arc, time::Duration};
 use serde_json::Value;
 use spul_act::{settle, ActResult, Actor, SettleFrom};
 use spul_browser::{
-    browser::{Browser, LaunchOptions},
+    browser::{Browser, LaunchOptions, Tab},
     BrowserSession,
 };
 use spul_protocol::{
@@ -114,16 +114,27 @@ const PAGE: &str = "<!doctype html><title>Settings</title>
 /// More kinds of list. The log says all that the page hears of the lists, and
 /// whether a script sent it.
 const LISTS: &str = "<!doctype html><title>Lists</title>
-  <style>#own, #own::picker(select) { appearance: base-select }</style>
+  <style>#own, #own::picker(select), #due, #due::picker(select), #half { appearance: base-select }</style>
   <form><label>Plain <select><option>None<option>Some<option>All</select></label></form>
   <label>Own <select id=own><option>One<option>Two<option disabled>Three<option>Four</select></label>
   <label>Shut <select id=shut><option>One<option>Two<option>Three</select></label>
   <label>Year <select id=year></select></label>
   <label>Day <select><option>Mon<option>Tue<option disabled selected>Pick<option>Wed</select></label>
+  <label>Due <select id=due><option>Mon<option>Tue<option disabled selected>Pick<option>Wed</select></label>
+  <label>Half <select id=half><option hidden selected>Pick<option>Mon<option>Tue<option>Wed</select></label>
+  <label>Anew <select id=anew><option>One<option>Two<option>Three<option>Four</select></label>
+  <label>Held <select id=held><option>One<option>Two<option>Three<option>Four</select></label>
+  <label>Left <select dir=rtl><option>One<option>Two<option>Three</select></label>
   <p role=log id=log></p>
   <script>
     // The page keeps the browser's list shut, to draw its own.
     shut.onmousedown = (e) => e.preventDefault();
+    // Pages that draw the list again, or put back what was chosen, as a key goes down.
+    anew.onkeydown = () => anew.replaceChildren(...[...anew.options].map((o) => new Option(o.text)));
+    let kept = 'One';
+    held.onkeydown = () => { held.value = kept; };
+    held.onchange = () => { kept = held.value; };
+    for (const list of [anew, held]) list.onmousedown = (e) => e.preventDefault();
     for (let i = 2026; i > 1826; i--) year.add(new Option(i));
     const all = ['pointerdown', 'mousedown', 'mouseup', 'click', 'focus', 'blur', 'keydown', 'keyup', 'input', 'change', 'submit'];
     for (const type of all) addEventListener(type, (e) => {
@@ -143,7 +154,8 @@ fn text_of(root: &Node, role: &str) -> String {
 }
 
 struct Settings {
-    browser: Arc<Browser>,
+    whole: Arc<Browser>,
+    browser: Arc<Tab>,
     tree: WebTree,
 }
 
@@ -165,7 +177,10 @@ impl Settings {
                 return None;
             }
         };
-        let browser = Arc::new(within(Browser::launch(&options)).await.unwrap());
+        let whole = Arc::new(within(Browser::launch(&options)).await.unwrap());
+        // A tab of its own, as each session has. Firefox never gives its first
+        // tab the focus.
+        let browser = Arc::new(within(whole.isolated()).await.unwrap());
         let tree = within(WebTree::install(browser.clone())).await.unwrap();
         within(browser.add_preload_script(&format!(
             "(send) => {{\n{IDLE_PROBE}\n\
@@ -181,7 +196,11 @@ impl Settings {
         within(settle(browser.as_ref(), SettleFrom::Load, CEILING))
             .await
             .unwrap();
-        Some(Settings { browser, tree })
+        Some(Settings {
+            whole,
+            browser,
+            tree,
+        })
     }
 
     async fn choose(
@@ -241,9 +260,10 @@ impl Settings {
 
     async fn close(self) {
         drop(self.tree);
-        let browser =
-            Arc::try_unwrap(self.browser).unwrap_or_else(|_| panic!("browser still shared"));
-        within(browser.close()).await.unwrap();
+        let tab = Arc::try_unwrap(self.browser).unwrap_or_else(|_| panic!("tab still shared"));
+        within(tab.close()).await.unwrap();
+        let whole = Arc::try_unwrap(self.whole).unwrap_or_else(|_| panic!("browser still shared"));
+        within(whole.close()).await.unwrap();
     }
 }
 
@@ -295,7 +315,7 @@ async fn the_page_hears_of_a_choice_from_the_browser_alone() {
         return;
     };
     page.choose("combobox", "Plain", Some("All")).await.unwrap();
-    let opened = "pointerdown, mousedown, mouseup, click";
+    let opened = "pointerdown, mousedown, focus, mouseup, click";
     let chosen = match std::env::var("SPUL_BROWSER").as_deref() {
         // Its list hears no key of WebDriver's, so the <select> gets one.
         Ok("firefox") => "keydown, input, change All, keyup",
@@ -304,8 +324,6 @@ async fn the_page_hears_of_a_choice_from_the_browser_alone() {
         _ => "input, change All, click, keyup",
     };
     let heard = heard(&page, &mut String::new()).await;
-    // A page in Firefox hears of no focus unless its window has it.
-    let heard = heard.replace("focus, ", "");
     assert_eq!(heard, format!("{opened}, {chosen}"));
     page.close().await;
 }
@@ -330,6 +348,20 @@ async fn an_option_is_chosen_in_any_kind_of_select() {
         // Up and down from one that cannot be chosen.
         ("Day", "Tue", true),
         ("Day", "Wed", true),
+        ("Due", "Tue", true),
+        ("Due", "Wed", true),
+        ("Half", "Tue", true),
+        ("Half", "Wed", true),
+        ("Anew", "Four", true),
+        ("Held", "Four", true),
+        ("Held", "Two", true),
+        ("Left", "Three", true),
+        ("Left", "Two", true),
+        // The first letter of both is the same.
+        ("Left", "Three", true),
+        // One right after the other.
+        ("Year", "2025", true),
+        ("Year", "2024", true),
     ] {
         page.choose("combobox", list, Some(option)).await.unwrap();
         let heard = heard(&page, &mut before).await;

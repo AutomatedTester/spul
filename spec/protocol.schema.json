@@ -459,7 +459,7 @@
           "items": { "type": "string", "minLength": 1 }
         },
         "marks": {
-          "description": "How many inputs the probe marks as they are pressed: each key that the page hears, and the choice. 0 if the option is chosen already.",
+          "description": "How many inputs the probe marks as they are pressed: each key that the page hears, and the choice unless the option is chosen already.",
           "type": "integer",
           "minimum": 0
         }
