@@ -46,12 +46,19 @@ tests written for Spul: {{skill spul-run-tests}} is.
    when the suite passed and its recording is missing or not complete: then read
    what it says, and do not count the suite as recorded.
 
+   If the suite ends otherwise than it did without Spul, do not blame the app yet.
+   A file upload in Python fails with `se/file` unless the driver has
+   `file_detector = UselessFileDetector()`. An `alert` that no test answers stays
+   open, where the browser used to dismiss it.
+
 4. **Read the recording.** Give it the run:
 
    ```sh
    {{call timeline.query {"run": "<run>", "streams": ["action", "network", "log"]}}}
    ```
 
+   If the answer has a `{{field timeline.query next_seq}}`, there is more: go on from
+   there with `{{param timeline.query from_seq}}`. The failure is often at the end.
    Look for the last command before the failure, and then for what the app did
    under it: a request that failed or never went out, or an error in the console.
    Events with one `cause` belong to one command.
@@ -64,6 +71,7 @@ tests written for Spul: {{skill spul-run-tests}} is.
 - Which test failed: when the command fails, all of its runs say `fail`. A run is a
   browser, not a test. The suite's own output has the test, and so does each
   command of Cypress.
+- An error in the test's own code. If no command failed, read the suite's output.
 - What differs from a run that passed. The page has no probe and the clock is real,
   so two runs are never the same. That takes tests written for Spul.
 

@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:2482ee04aacc5be5a2b536eb790802aa25532ed28d1ed550eecb254bbb335e03
+# spul:generated sha256:d9cd4d37b184f4d0047a2a8961981bcc44c3ffe3c4e90b7f1212bd2f736f8068
 name: spul-record-suite
 description: "Record the WebdriverIO, Selenium or Cypress tests a project has, as they are, and read what happened in the browser. Use when a person asks to try Spul on the suite they have, or why one of its tests fails."
 license: Apache-2.0
@@ -49,12 +49,19 @@ tests written for Spul: spul-run-tests is.
    when the suite passed and its recording is missing or not complete: then read
    what it says, and do not count the suite as recorded.
 
+   If the suite ends otherwise than it did without Spul, do not blame the app yet.
+   A file upload in Python fails with `se/file` unless the driver has
+   `file_detector = UselessFileDetector()`. An `alert` that no test answers stays
+   open, where the browser used to dismiss it.
+
 4. **Read the recording.** Give it the run:
 
    ```sh
    spul timeline query --run <run> --streams '["action","network","log"]' --json
    ```
 
+   If the answer has a `next_seq`, there is more: go on from
+   there with `--from-seq`. The failure is often at the end.
    Look for the last command before the failure, and then for what the app did
    under it: a request that failed or never went out, or an error in the console.
    Events with one `cause` belong to one command.
@@ -67,6 +74,7 @@ tests written for Spul: spul-run-tests is.
 - Which test failed: when the command fails, all of its runs say `fail`. A run is a
   browser, not a test. The suite's own output has the test, and so does each
   command of Cypress.
+- An error in the test's own code. If no command failed, read the suite's output.
 - What differs from a run that passed. The page has no probe and the clock is real,
   so two runs are never the same. That takes tests written for Spul.
 
