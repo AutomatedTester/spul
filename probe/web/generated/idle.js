@@ -457,6 +457,7 @@ var __spulIdle = (() => {
       this.#spoke = true;
       this.#mute = false;
       this.#quiet = 0;
+      if (this.#going && this.#isBackground()) this.#tools.aside();
       if (this.#owed === 0 || --this.#owed > 0) return;
       this.#tools.task(() => {
         if (this.#owed === 0) this.#letGo();
@@ -1533,10 +1534,16 @@ var __spulIdle = (() => {
     }
     const frame = nextFrame(win, raf, setTimeout);
     const later = (cb) => isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
-    if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
+    let aside = false;
+    if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame, () => aside);
     trackWorkers(win, {
       begin: (reason) => tracker.begin(reason),
       inputs: () => tracker.marks,
+      aside: () => {
+        if (aside) return;
+        aside = true;
+        task(() => aside = false);
+      },
       task,
       setTimeout
     });
@@ -1567,13 +1574,13 @@ var __spulIdle = (() => {
     installInputs(win, tracker, isChild, later, setTimeout);
     return code;
   }
-  function trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame) {
+  function trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame, aside) {
     const timers = /* @__PURE__ */ new Map();
     let inTimer = false;
     const nativeSetTimeout = setTimeout;
     win.setTimeout = (cb, ms, ...args) => {
       const delay = Number(ms ?? 0) || 0;
-      if (typeof cb !== "function" || delay > TIMER_HORIZON_MS || inTimer) {
+      if (typeof cb !== "function" || delay > TIMER_HORIZON_MS || inTimer || aside()) {
         return nativeSetTimeout(cb, ms, ...args);
       }
       const end = tracker.begin(`timer ${delay}ms`);
@@ -1605,7 +1612,7 @@ var __spulIdle = (() => {
     const frames = /* @__PURE__ */ new Map();
     let inFrame = false;
     win.requestAnimationFrame = (cb) => {
-      if (inFrame) return raf(cb);
+      if (inFrame || aside()) return raf(cb);
       const end = tracker.begin("render");
       const id = raf((t) => {
         frames.delete(id);

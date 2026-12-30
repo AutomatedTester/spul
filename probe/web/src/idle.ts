@@ -1623,11 +1623,18 @@ export function installIdle(
   const frame = nextFrame(win, raf, setTimeout);
   const later = (cb: () => void) =>
     isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
-  if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
+  /** Whether what the page starts in this task is not waited for. */
+  let aside = false;
+  if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame, () => aside);
 
   trackWorkers(win, {
     begin: (reason) => tracker.begin(reason),
     inputs: () => tracker.marks,
+    aside: () => {
+      if (aside) return;
+      aside = true;
+      task(() => (aside = false));
+    },
     task,
     setTimeout,
   });
@@ -1677,13 +1684,14 @@ function trackTimers(
   clearTimeout: (id: number | undefined) => void,
   raf: (cb: (t: number) => void) => number,
   frame: (cb: () => void) => void,
+  aside: () => boolean,
 ): void {
   const timers = new Map<number, () => void>();
   let inTimer = false;
   const nativeSetTimeout = setTimeout as (cb: unknown, ms?: number, ...args: unknown[]) => number;
   win.setTimeout = (cb: unknown, ms?: number, ...args: unknown[]) => {
     const delay = Number(ms ?? 0) || 0;
-    if (typeof cb !== "function" || delay > TIMER_HORIZON_MS || inTimer) {
+    if (typeof cb !== "function" || delay > TIMER_HORIZON_MS || inTimer || aside()) {
       return nativeSetTimeout(cb, ms, ...args);
     }
     const end = tracker.begin(`timer ${delay}ms`);
@@ -1716,7 +1724,7 @@ function trackTimers(
   const frames = new Map<number, () => void>();
   let inFrame = false;
   win.requestAnimationFrame = (cb) => {
-    if (inFrame) return raf(cb);
+    if (inFrame || aside()) return raf(cb);
     const end = tracker.begin("render");
     const id = raf((t) => {
       frames.delete(id);

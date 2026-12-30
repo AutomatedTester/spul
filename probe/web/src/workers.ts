@@ -10,7 +10,8 @@
 // wait again for one that has never said anything until it does. That time
 // starts once its script has loaded, where the browser tells. A page and a
 // worker that go on and on are waited for WORKER_LIMIT_MS from the last input,
-// and then not until they have fallen quiet.
+// and then not until they have fallen quiet. Nor are the timers and frames that
+// the page then asks for as it hears the worker.
 //
 // Nothing says which question an answer is for, so they are only counted. A
 // worker that says that it is ready, or how far it is, before it answers is
@@ -49,6 +50,8 @@ export interface WorkerTools {
   begin: (reason: string) => () => void;
   /** How many inputs the page has been given. */
   inputs: () => number;
+  /** Has the page not wait for the timers and frames asked for in this task. */
+  aside: () => void;
   /** Runs something in a task of the probe's own. */
   task: (then: () => void) => void;
   /** Must not be tracked work. */
@@ -105,6 +108,9 @@ class Talk {
     this.#spoke = true;
     this.#mute = false;
     this.#quiet = 0;
+    // Or the page's next question, put from a timer, would hold the page in
+    // turns with the answer.
+    if (this.#going && this.#isBackground()) this.#tools.aside();
     if (this.#owed === 0 || --this.#owed > 0) return;
     // The page's own handler runs after this, in the same task, and may ask
     // for more.
