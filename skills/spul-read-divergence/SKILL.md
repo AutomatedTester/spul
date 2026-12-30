@@ -16,21 +16,18 @@ assertion that failed, which is often far from the cause.
    result yet, `{{call test.run {"selection": "affected"}}}`. When the reason
    names no run, the test has no timeline, as a unit test or a build has none:
    the reason is the failure, so work from that and leave the steps below.
-2. **Find what to compare it with.** If the reason says that the run "has no
-   accepted baseline", it says why:
-   - it records no commit: you have changed files that are not committed, so
-     Spul cannot tell what the run came from. If you may commit, commit your
-     own changes on a branch of your own, then
-     `{{call test.run {"selection": "affected"}}}` and take the run it names.
-   - no passing run at its commit or an ancestor: the test is new, or it
-     passed only with changes that were not committed. For a test that was
-     there before, make a baseline: with your work committed, check out the
-     commit before it, `{{call test.run {"selection": "all", "filter": "<target>"}}}`,
-     come back and do the same.
+2. **Find what to compare it with.** The reason names the baseline too. If it
+   says that the run "has no accepted baseline", the test has not passed here
+   before. For a test that passed before your change, make a baseline: undo the
+   change (or check out the commit before it),
+   `{{call test.run {"selection": "all", "filter": "<target>"}}}`, put the
+   change back, `{{call test.run {"selection": "affected"}}}`, and take the run
+   and the baseline it names.
 
-   If you may not commit, or the test is new, read the run itself, as in step
-   5, and say that you had nothing to compare it with.
-3. **Ask where they part.** `{{call timeline.diverge {"run": "<run>"}}}`.
+   If the test is new, read the run itself, as in step 5, and say that you had
+   nothing to compare it with.
+3. **Ask where they part.**
+   `{{call timeline.diverge {"run": "<run>", "baseline": "<baseline>"}}}`.
    - `{{field timeline.diverge first.line}}` says it in one line.
    - `{{field timeline.diverge first.kind}}` is
      `{{value timeline.diverge first.kind changed}}`,

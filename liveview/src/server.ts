@@ -42,9 +42,16 @@ tr.failed { color: #dc2626; }
 .trace li.selected { background: #2563eb1a; }
 .tree, .tree ul { list-style: none; padding-left: 1rem; }
 .states { opacity: 0.7; }
-.frame { max-width: 480px; border: 1px solid #8886; }
+.frame { box-sizing: border-box; max-width: min(480px, 100%); border: 1px solid #8886; }
 .body { background: #8881; padding: 0.5rem; overflow: auto; }
 .error { color: #dc2626; padding: 0 1rem; }
+@media (max-width: 45rem) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  main { overflow-wrap: anywhere; }
+  th, td { padding: 0.2rem; overflow-wrap: break-word; }
+  .network { overflow-x: auto; }
+  .network td:nth-child(3) { min-width: 12rem; }
+}
 `;
 
 export function page(): string {

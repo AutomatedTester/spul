@@ -3,9 +3,10 @@
 #![cfg(unix)]
 
 use std::{
-    io::{BufRead, BufReader},
+    io::Read,
     path::Path,
     process::{Command, Stdio},
+    time::Duration,
 };
 
 /// Makes a Selenium Manager that runs `script`. Another process writes it: a
@@ -68,33 +69,30 @@ fn without_selenium_manager_the_error_names_the_variables() {
 fn stopping_spul_stops_a_download() {
     let dir = tempfile::tempdir().unwrap();
     let manager = dir.path().join("selenium-manager");
-    let pid = dir.path().join("pid");
-    let made = Command::new("mkfifo").arg(&pid).status().unwrap();
+    let running = dir.path().join("running");
+    let made = Command::new("mkfifo").arg(&running).status().unwrap();
     assert!(made.success());
-    fake(
-        &manager,
-        &format!("echo $$ > '{}'\nexec /bin/sleep 300", pid.display()),
+    // It holds the pipe open for as long as it runs.
+    let download = format!(
+        "exec 3> '{}'\necho >&3\nexec /bin/sleep 300",
+        running.display()
     );
+    fake(&manager, &download);
     let mut spul = session_new(dir.path())
         .env("SE_MANAGER_PATH", &manager)
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    let mut running = std::fs::File::open(&running).unwrap();
     // Comes once Selenium Manager runs.
-    let mut downloading = String::new();
-    BufReader::new(std::fs::File::open(&pid).unwrap())
-        .read_line(&mut downloading)
-        .unwrap();
+    running.read_exact(&mut [0]).unwrap();
     let stop = Command::new("kill").arg(spul.id().to_string()).status();
     assert!(stop.unwrap().success());
     assert_eq!(spul.wait().unwrap().code(), Some(143));
-    let left = Command::new("kill")
-        .args(["-0", downloading.trim()])
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    // One that has ended may stay a moment, as nobody has asked how.
-    let zombie = std::fs::read_to_string(format!("/proc/{}/stat", downloading.trim()))
-        .is_ok_and(|stat| stat.contains(") Z "));
-    assert!(!left.success() || zombie, "{downloading} still runs");
+    // The pipe ends when the download does, which may be a moment after Spul:
+    // the system does not end a process at once.
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || ended.send(running.read_to_end(&mut Vec::new())));
+    let end = end.recv_timeout(Duration::from_secs(20));
+    assert!(end.is_ok(), "the download still runs");
 }

@@ -1,0 +1,64 @@
+/* The site's colours: film on a spool, as in the icon. Marigold is the
+ * ground, dark brown the ink, pale blue a frame of film, and red the frame
+ * where a failed run first differs. The --sl- names are Starlight's. */
+:root {
+  --marigold: #f6b01e;
+  --brown: #3b1712;
+  --sky: #bfe3ee;
+  --red: #d8321c;
+
+  --sl-font: "Schibsted Grotesk Variable";
+  --sl-font-mono: "Spline Sans Mono";
+
+  --sl-color-white: #fff6e6;
+  --sl-color-gray-1: #f6e7d3;
+  --sl-color-gray-2: #e6d2bf;
+  --sl-color-gray-3: #c3a798;
+  --sl-color-gray-4: #7d574c;
+  --sl-color-gray-5: #57302a;
+  --sl-color-gray-6: #3b1712;
+  --sl-color-black: #28100c;
+
+  --sl-color-accent-low: #57302a;
+  --sl-color-accent: #f6b01e;
+  --sl-color-accent-high: #ffc956;
+  --sl-color-text-invert: #28100c;
+  --sl-color-bg-nav: #3b1712;
+  --sl-color-bg-sidebar: #28100c;
+}
+
+:root[data-theme="light"] {
+  --sl-color-white: #3b1712;
+  --sl-color-gray-1: #3b1712;
+  --sl-color-gray-2: #4d2a24;
+  --sl-color-gray-3: #6e4b43;
+  --sl-color-gray-4: #96776e;
+  --sl-color-gray-5: #d5c3bc;
+  --sl-color-gray-6: #f1e9e6;
+  --sl-color-gray-7: #f8f4f2;
+  --sl-color-black: #ffffff;
+
+  --sl-color-accent-low: #fde6b3;
+  --sl-color-accent: #8f1105;
+  --sl-color-accent-high: #3b1712;
+  --sl-color-text-invert: #ffffff;
+  --sl-color-bg-nav: #f6b01e;
+  --sl-color-bg-sidebar: #ffffff;
+}
+
+/* The bar at the top is a colour of its own, so what is on it is too. */
+:root[data-theme="light"] header.header {
+  --sl-color-gray-3: #3b1712;
+  --sl-color-gray-5: #3b1712;
+  --sl-color-text-accent: #3b1712;
+  border-color: transparent;
+}
+
+h1,
+h2,
+h3,
+h4,
+.site-title {
+  font-weight: 800;
+  letter-spacing: -0.025em;
+}

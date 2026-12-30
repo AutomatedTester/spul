@@ -2,11 +2,18 @@
 //! environment names the original.
 
 use std::{
-    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::Command,
+};
+
+#[cfg_attr(windows, path = "lead/spelling_windows.rs")]
+#[cfg_attr(not(windows), path = "lead/spelling_unix.rs")]
+mod spelling;
+
+use spelling::{
+    after_place, drive_at, either_of, is_program, on_this_drive, plain, same_name, spelled,
 };
 
 /// Lists of directories, each led only where it was copied: the original's
@@ -111,32 +118,9 @@ impl Lead {
     }
 }
 
-/// Whether two variables are one: Windows does not look at the case of
-/// their names, and calls its list of programs `Path`.
-fn same_name(a: &OsStr, b: &OsStr) -> bool {
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a == b
-    }
-}
-
 /// Where `path` really is, if it is there.
 fn real(path: &Path) -> Option<PathBuf> {
     Some(plain(&path.canonicalize().ok()?))
-}
-
-/// `path` as others spell it. Windows answers with `\\?\C:\x` when asked
-/// where a path really is, which no variable has and many tools refuse.
-fn plain(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    if let Some(long) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
-        return match long.strip_prefix(r"UNC\") {
-            Some(host) => format!(r"\\{host}").into(),
-            None => long.into(),
-        };
-    }
-    path.to_path_buf()
 }
 
 /// `text` with each path that leads into one of `places` through links, as
@@ -162,7 +146,7 @@ fn moved_through_links(text: &str, places: &[(PathBuf, PathBuf)]) -> String {
             // `///x` comes after `file:`, and `//x` names a host.
             match path.len() - path.trim_start_matches('/').len() {
                 // One on the current drive.
-                0 if cfg!(windows) && path.starts_with('\\') && !path.starts_with(r"\\") => Some(0),
+                0 if on_this_drive(path) => Some(0),
                 0 | 2 => None,
                 1 => Some(0),
                 slashes => Some(slashes - 1),
@@ -185,19 +169,6 @@ fn moved_through_links(text: &str, places: &[(PathBuf, PathBuf)]) -> String {
     out
 }
 
-/// How long the drive that `text` starts with is, as in `C:\x`, with any
-/// slashes before it, as in `///C:/x`; 0 if there is none, as there never is
-/// on systems without them.
-fn drive_at(text: &str) -> usize {
-    let slashes = text.len() - text.trim_start_matches('/').len();
-    match text.as_bytes()[slashes..] {
-        [letter, b':', b'/' | b'\\', ..] if cfg!(windows) && letter.is_ascii_alphabetic() => {
-            slashes + "C:".len()
-        }
-        _ => 0,
-    }
-}
-
 /// What stands between the names in `path`: on Windows `\`, `/`, or the
 /// `\\` of a `\` in quotes.
 fn separator_in(path: &str) -> &'static str {
@@ -205,15 +176,6 @@ fn separator_in(path: &str) -> &'static str {
         Some(first) if first.starts_with(r"\\") => r"\\",
         Some(first) if first.starts_with('\\') => r"\",
         _ => "/",
-    }
-}
-
-/// `path` with `separator` between its names, on Windows.
-fn spelled<'a>(path: &'a str, separator: &str) -> Cow<'a, str> {
-    if cfg!(windows) {
-        path.replace('\\', "/").replace('/', separator).into()
-    } else {
-        path.into()
     }
 }
 
@@ -243,23 +205,6 @@ fn led(path: PathBuf, places: &[(PathBuf, PathBuf)]) -> PathBuf {
     copy.unwrap_or(path)
 }
 
-#[cfg(unix)]
-fn is_program(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_program(path: &Path) -> bool {
-    let runs = |e: &OsStr| {
-        ["exe", "cmd", "bat", "com"]
-            .iter()
-            .any(|r| e.eq_ignore_ascii_case(r))
-    };
-    path.is_file() && path.extension().is_some_and(runs)
-}
-
 /// `text` with each path into one of `places` leading to its copy. A path
 /// that only starts with the same letters, `/x/app-lib` for `/x/app`, is
 /// another place, and so is one that only ends with them, `/home/app` for
@@ -277,10 +222,7 @@ pub fn moved(text: &str, places: &[(PathBuf, PathBuf)]) -> String {
     let firsts: BTreeSet<char> = places
         .iter()
         .filter_map(|(f, _)| f.chars().next())
-        .flat_map(|c| match c {
-            '/' | '\\' if cfg!(windows) => ['/', '\\'],
-            _ => [c.to_ascii_lowercase(), c.to_ascii_uppercase()],
-        })
+        .flat_map(either_of)
         .collect();
     let mut out = String::new();
     let mut rest = text;
@@ -313,60 +255,6 @@ pub fn moved(text: &str, places: &[(PathBuf, PathBuf)]) -> String {
         }
     }
     out
-}
-
-/// What follows the path `place` in `text`, which starts with it, and what
-/// is between its names there.
-#[cfg(not(windows))]
-fn after_place<'a>(text: &'a str, place: &str) -> Option<(&'a str, &'static str)> {
-    Some((text.strip_prefix(place)?, "/"))
-}
-
-/// The same, whatever the case and the separators.
-#[cfg(windows)]
-fn after_place<'a>(text: &'a str, place: &str) -> Option<(&'a str, &'static str)> {
-    if let [_, b':'] | [_, b':', b'/' | b'\\'] = place.as_bytes() {
-        // A whole drive, whose separator is that of what follows. With none
-        // it is one only at the end: `d: 1` is no path.
-        let drive = text.get(..2)?;
-        let rest = &text[2..];
-        let is_path = rest.is_empty() || rest.starts_with(['/', '\\']);
-        let separator = if rest.starts_with(r"\\") {
-            r"\\"
-        } else if rest.starts_with('/') {
-            "/"
-        } else {
-            r"\"
-        };
-        return (is_path && drive.eq_ignore_ascii_case(&place[..2])).then_some((rest, separator));
-    }
-    // As it is, and in quotes, where each `\` is two.
-    let after = |quoted: bool| {
-        let mut rest = text;
-        for c in place.chars() {
-            let t = rest.chars().next()?;
-            if !matches!(c, '/' | '\\') {
-                if !c.to_lowercase().eq(t.to_lowercase()) {
-                    return None;
-                }
-                rest = &rest[t.len_utf8()..];
-            } else if quoted {
-                rest = rest.strip_prefix(r"\\")?;
-            } else {
-                rest = rest.strip_prefix(['/', '\\'])?;
-            }
-        }
-        Some(rest)
-    };
-    if let Some(rest) = after(true) {
-        return Some((rest, r"\\"));
-    }
-    let separator = if text[..text.len() - after(false)?.len()].contains('/') {
-        "/"
-    } else {
-        r"\"
-    };
-    Some((after(false)?, separator))
 }
 
 /// Whether a path can start after `before`: `file://`, `a=` and `-I`, but
@@ -408,168 +296,11 @@ mod tests {
         assert_eq!(led("src".into()), PathBuf::from("src"));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_tool_that_was_not_copied_is_still_found() {
-        let (root, copy) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = root.path().canonicalize().unwrap();
-        for file in ["tool", "both"] {
-            std::fs::write(root.join(file), "").unwrap();
-        }
-        std::fs::write(copy.path().join("both"), "").unwrap();
-        let lead = Lead::new(&root, copy.path(), &[("/srv/www".into(), "/c/www".into())]);
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(root.join("tool"), mode).unwrap();
-        std::fs::write(root.join("data"), "").unwrap();
-        let led = |file: &str| lead.value(OsStr::new("APP"), root.join(file).as_os_str());
-        assert_eq!(led("tool"), root.join("tool"));
-        assert_eq!(led("both"), copy.path().join("both"));
-        assert_eq!(led("data"), copy.path().join("data"));
-        assert_eq!(led("/srv/www/out"), Path::new("/c/www/out"));
-        // One that is yet to be written is written in the copy.
-        assert_eq!(led("new"), copy.path().join("new"));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_path_is_led_however_windows_spells_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let (root, copy) = (dir.path().join("My App"), dir.path().join("Copy"));
-        for d in ["My App/tools", "My App/target", "Copy/tools"] {
-            std::fs::create_dir_all(dir.path().join(d)).unwrap();
-        }
-        let link = dir.path().join("link");
-        let made = Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .args([&link, &root])
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-        let lead = Lead::new(&root, &copy, &[]);
-        let led = |name: &str, text: &str| {
-            let led = lead.value(OsStr::new(name), OsStr::new(text));
-            led.into_string().unwrap()
-        };
-        let ways: [fn(&str) -> String; 3] = [
-            |path| path.to_owned(),
-            |path| path.replace('\\', "/"),
-            |path| path.replace('\\', "\\\\"),
-        ];
-        let text = |path: &Path| path.to_str().unwrap().to_owned();
-        for way in ways {
-            let (root, copy, link) = (way(&text(&root)), way(&text(&copy)), way(&text(&link)));
-            let sep = &way("\\");
-            for from in [&root, &root.to_uppercase(), &root.to_lowercase(), &link] {
-                let said = format!("{from}{sep}new{sep}a.txt;{from}");
-                let wanted = format!("{copy}{sep}new{sep}a.txt;{copy}");
-                assert_eq!(led("OUT", &said), wanted);
-            }
-            let other = format!("{root}-2{sep}a.txt");
-            assert_eq!(led("OUT", &other), other);
-        }
-        assert_eq!(
-            led("CL", &format!("/nologo /Fo{}\\obj", text(&root))),
-            format!("/nologo /Fo{}\\obj", text(&copy))
-        );
-        let url = |path: &Path| format!("file:///{}", text(path).replace('\\', "/"));
-        for from in [&root, &link] {
-            assert_eq!(led("OUT", &url(from)), url(&copy));
-        }
-        // What Windows calls its list of programs, with one not copied.
-        let list = format!(
-            "{};{}",
-            text(&root.join("target")),
-            text(&root).to_lowercase() + "/TOOLS"
-        );
-        let wanted = format!(
-            "{};{}",
-            text(&root.join("target")),
-            text(&copy.join("tools"))
-        );
-        assert_eq!(led("Path", &list), wanted);
-    }
-
-    /// As a path is once Windows was asked where it really is.
-    #[cfg(windows)]
-    #[test]
-    fn a_long_path_leads_and_is_led_as_a_plain_one() {
-        let places = [(r"\\?\C:\lib".into(), r"\\?\C:\copy\lib".into())];
-        let lead = Lead::new(
-            Path::new(r"\\?\C:\app"),
-            Path::new(r"\\?\C:\copy\app"),
-            &places,
-        );
-        for (value, led) in [
-            (
-                r"file:C:/app/a.db?mode=rw",
-                r"file:C:/copy/app/a.db?mode=rw",
-            ),
-            (r"file:///C:/app/x", r"file:///C:/copy/app/x"),
-            (r"C:\lib\out", r"C:\copy\lib\out"),
-            (r"\\?\C:\app\new", r"\\?\C:\copy\app\new"),
-        ] {
-            assert_eq!(lead.value(OsStr::new("OUT"), OsStr::new(value)), led);
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_path_on_another_machine_is_led_however_it_is_spelled() {
-        let places = [(r"\\host\share\app".into(), r"\\host\share\copy".into())];
-        for (text, led) in [
-            (r"\\host\share\app\x", r"\\host\share\copy\x"),
-            (r"//HOST/share/app/x", r"//host/share/copy/x"),
-            (r"\\\\host\\share\\app", r"\\\\host\\share\\copy"),
-            (r"\\host\share\app-2", r"\\host\share\app-2"),
-        ] {
-            assert_eq!(moved(text, &places), led);
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_whole_drive_is_led_like_any_directory() {
-        for drive in [r"D:\", "D:"] {
-            let places = [(drive.into(), r"C:\copy\D".into())];
-            for (text, led) in [
-                (r"d:\src", r"C:\copy\D\src"),
-                ("D:/src", "C:/copy/D/src"),
-                (r"D:\\src", r"C:\\copy\\D\\src"),
-                (r"D:\", r"C:\copy\D\"),
-                ("d: 1", "d: 1"),
-                ("D:", r"C:\copy\D"),
-            ] {
-                assert_eq!(moved(text, &places), led);
-            }
-        }
-    }
-
-    /// Windows has one variable, whatever the case of its name.
-    #[cfg(windows)]
-    #[test]
-    fn what_a_command_is_given_wins_over_what_it_inherits_in_another_case() {
-        let root = std::env::var("USERPROFILE").unwrap();
-        let lead = Lead::new(Path::new(&root), Path::new("C:\\copy"), &[]);
-        let mut cmd = Command::new("true");
-        cmd.env("UserProfile", "D:\\mine");
-        lead.apply(&mut cmd);
-        let of = |cmd: &Command| {
-            let mut all = cmd.get_envs();
-            let is = |name: &OsStr| name.eq_ignore_ascii_case("userprofile");
-            all.find(|(n, _)| is(n)).unwrap().1.unwrap().to_owned()
-        };
-        assert_eq!(of(&cmd), "D:\\mine");
-    }
-
     #[test]
     fn what_a_command_is_given_and_inherits_names_the_copy() {
-        let [r, c] = if cfg!(windows) {
-            ["C:/r", "C:/c"]
-        } else {
-            ["/r", "/c"]
-        };
+        let [r, c] = ["/r", "/c"].map(|dir| format!("{}{dir}", spelling::DRIVE));
         let root = format!("{r}/app");
-        let lead = Lead::new(Path::new(&root), Path::new(c), &[]).set("SPUL_URL", "none");
+        let lead = Lead::new(Path::new(&root), Path::new(&c), &[]).set("SPUL_URL", "none");
         let mut cmd = Command::new("true");
         cmd.current_dir(format!("{c}/web"))
             .env("OUT_DIR", format!("{r}/app/data"))
@@ -616,24 +347,6 @@ mod tests {
         ] {
             assert_eq!(moved(text, &places), text);
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_path_through_a_link_is_led_as_well() {
-        let dir = tempfile::tempdir().unwrap();
-        let dir = dir.path().canonicalize().unwrap();
-        let (real, link) = (dir.join("data/app"), dir.join("app"));
-        std::fs::create_dir_all(&real).unwrap();
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let lead = Lead::new(&real, Path::new("/c"), &[]);
-        let led = |text: String| lead.value(OsStr::new("OUT"), OsStr::new(&text));
-        let link = link.display();
-        assert_eq!(led(format!("{link}")), "/c");
-        assert_eq!(led(format!("{link}/new/out.txt")), "/c/new/out.txt");
-        assert_eq!(led(format!("file:{link}/db?mode=rw")), "file:/c/db?mode=rw");
-        assert_eq!(led(format!("file://{link}/a,{link}/b")), "file:///c/a,/c/b");
-        assert_eq!(led(format!("http:/{link}")), *format!("http:/{link}"));
     }
 
     #[test]

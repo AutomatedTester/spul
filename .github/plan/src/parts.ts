@@ -20,8 +20,11 @@ export interface LinuxPart extends Part {
   tests?: string;
 }
 
-/** Everything but the parts below, and the static checks. */
-const REST = "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-";
+/**
+ * Everything but the parts below, and the static checks. The website has a job
+ * of its own in ci.yml.
+ */
+const REST = "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site";
 const CHECKOUT = "npm:@spul/checkout";
 const SKILLS = "npm:@spul/skill-scenarios";
 const BUILD = "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench";

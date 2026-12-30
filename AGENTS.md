@@ -41,6 +41,22 @@ test everything; read it too.
   crate or package that does it. Planning docs about the phases themselves
   live outside the repository.
 
+## Code for one platform
+
+Put new code that only one system needs in a file of its own, whose name says
+which: it ends in `_windows.rs`, `_unix.rs` (all but Windows), `_linux.rs` or
+`_macos.rs` (Unix without Linux's `/proc`). The files hold the same functions,
+and shared code picks one:
+
+```rust
+#[cfg_attr(windows, path = "browser/system_windows.rs")]
+#[cfg_attr(not(windows), path = "browser/system_unix.rs")]
+mod system;
+```
+
+Tests for one system go in its file too. Some older files still mix systems
+with `cfg`: move that code out when you change it.
+
 ## Who owns what
 
 Stay inside the paths of the area you work on. A change outside them goes
@@ -63,6 +79,7 @@ CONTRIBUTING.md; change both together.
 | `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
 | `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |
 | `examples/shop` | The end-to-end suite of a small shop that is written in every web framework Spul supports, and what each one has to do |
+| `packaging` | The npm packages people install Spul from: `@spul/test`, and one for each system with the program, the probes and the live view |
 | `starters` | Spul on a project fresh from each web framework's own starter command, each night |
 | `examples/shop-<stack>`, `examples/shop/stacks/<stack>` | That shop in one framework, and what runs the suite on it |
 | `probe/node`, `probe/python`, `probe/ruby`, `probe/conformance` | Service probes for Node.js, Python and Ruby, and their shared conformance suite |
@@ -70,6 +87,7 @@ CONTRIBUTING.md; change both together.
 | `crates/spul-gaps` | Changed code no test checks: corrupting functions in a copy of the repository |
 | `crates/spul-bench`, `budgets.toml` | Speed: the budgets Spul keeps to, and what measures them |
 | `crates/spul-mcp` | MCP server: one tool per protocol method |
+| `site` | The website: its pages, how it looks and its tests. The guides it shows are in `docs/` |
 | `skills`, `crates/spul-skills` | Agent skills: the skills, subagents and AGENTS.md block Spul ships, and what checks and writes them out |
 | `.agents`, `.claude`, the block in `AGENTS.md` | Written by `spul init` from `skills`: change them there, then run it again |
 
