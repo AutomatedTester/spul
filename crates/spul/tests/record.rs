@@ -34,6 +34,11 @@ const close = (id) => send("DELETE", `/session/${{id}}`);
 /// What `spul record` made of a suite, and the directory it ran in. `None`
 /// where there is no browser.
 fn record(then: &str) -> Option<(Output, tempfile::TempDir)> {
+    record_script(&suite(then))
+}
+
+/// Like [`record`], of any script.
+fn record_script(script: &str) -> Option<(Output, tempfile::TempDir)> {
     if LaunchOptions::from_env().is_none() {
         assert!(
             std::env::var_os("SPUL_REQUIRE_BROWSER").is_none(),
@@ -46,7 +51,7 @@ fn record(then: &str) -> Option<(Output, tempfile::TempDir)> {
     std::fs::write(repo.path().join("spul.toml"), "").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_spul"))
         .current_dir(repo.path())
-        .args(["record", "--", "node", "-e", &suite(then)])
+        .args(["record", "--", "node", "-e", script])
         .output()
         .unwrap();
     Some((out, repo))
@@ -63,6 +68,16 @@ fn runs(repo: &tempfile::TempDir) -> Vec<Value> {
         serde_json::from_str(&text).unwrap()
     })
     .collect()
+}
+
+/// The events of each run recorded in `repo`.
+fn events(repo: &tempfile::TempDir) -> Vec<String> {
+    let all = repo.path().join("target/spul/timelines/runs");
+    let of = |run: Value| {
+        let run = all.join(run["id"].as_str().unwrap());
+        std::fs::read_to_string(run.join("events.jsonl")).unwrap()
+    };
+    runs(repo).into_iter().map(of).collect()
 }
 
 #[test]
@@ -102,6 +117,72 @@ fn a_session_the_command_leaves_open_ends_with_it() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let outcomes: Vec<Value> = runs(&repo).iter().map(|r| r["outcome"].clone()).collect();
     assert_eq!(outcomes, ["pass"]);
+}
+
+/// Records `then` in the browsers of a Grid, for which another recording of
+/// Spul stands in: gives what came of both, the Grid's first. No browser can
+/// be started for the one that has the Grid.
+fn record_on_a_grid(then: &str) -> Option<[(Output, tempfile::TempDir); 2]> {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("spul.toml"), "").unwrap();
+    let spawn = format!(
+        r#"
+const none = {{ SPUL_CHROMEDRIVER: "/none", SPUL_CHROME: "/none", SPUL_FIREFOX: "/none", SPUL_GECKODRIVER: "/none" }};
+const args = ["record", "--grid", process.env.SPUL_WEBDRIVER_URL, "--", "node", "-e", {suite}];
+const {{ status, stdout, stderr }} = require("node:child_process").spawnSync({spul}, args, {{
+  cwd: {cwd}, env: {{ ...process.env, ...none }},
+}});
+process.stdout.write(stdout);
+process.stderr.write(stderr);
+process.exit(status);
+"#,
+        suite = Value::from(suite(then)),
+        spul = Value::from(env!("CARGO_BIN_EXE_spul")),
+        cwd = Value::from(repo.path().to_str().unwrap()),
+    );
+    let (out, grid) = record_script(&spawn)?;
+    Some([(out.clone(), grid), (out, repo)])
+}
+
+#[test]
+fn a_session_runs_in_a_browser_of_the_grid() {
+    let Some([(out, grid), (_, repo)]) = record_on_a_grid("await close(await open());") else {
+        return;
+    };
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(runs(&grid).len(), 1, "{out:?}");
+    let events = events(&repo);
+    assert_eq!(events.len(), 1, "{out:?}");
+    assert!(events[0].contains("<title>Shop</title>"), "{}", events[0]);
+    assert!(events[0].contains(r#""stream":"frame""#), "{}", events[0]);
+}
+
+/// Nobody else would: Spul has no process there to stop.
+#[test]
+fn a_session_left_open_on_the_grid_is_deleted_there() {
+    let Some([(out, grid), (_, repo)]) = record_on_a_grid("await open(); process.exit(5);") else {
+        return;
+    };
+    assert_eq!(out.status.code(), Some(5), "{out:?}");
+    assert_eq!(events(&repo).len(), 1, "{out:?}");
+    let events = events(&grid);
+    assert!(events[0].contains(r#""method":"DELETE""#), "{}", events[0]);
+}
+
+#[test]
+fn a_grid_that_is_not_there_is_named() {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("spul.toml"), "").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_spul"))
+        .current_dir(repo.path())
+        .args(["record", "--grid", "http://ada:secret@127.0.0.1:1", "--"])
+        .args(["node", "-e", &suite("await open();")])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(70), "{out:?}");
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("cannot reach 127.0.0.1:1"), "{said}");
+    assert!(!said.contains("secret"), "{said}");
 }
 
 /// Its tests may have passed, but in a browser that Spul never saw.
