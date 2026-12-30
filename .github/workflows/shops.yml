@@ -3,8 +3,10 @@
 # end-to-end suite on it. A shop is any examples/shop-<stack>, so a new one is
 # tested with no change here, but docs/frameworks.md needs a row for it. ci.yml
 # calls this with the shops that a pull request can affect, on Linux in both
-# browsers and, for code that Windows runs differently, on Windows in Chrome. Firefox on Windows takes far longer to start, so it runs each
-# night.
+# browsers and, for code that Windows runs differently, on Windows in Chrome.
+# Firefox on Windows takes far longer to start, so it runs each night, and so
+# do the shops with a patch in examples/shop/previous, on an earlier version of
+# their framework. shops-newest.yml calls this for the newest releases.
 name: Shops
 
 on:
@@ -14,7 +16,7 @@ on:
   workflow_call:
     inputs:
       when:
-        description: Which places to test in, change's or night's
+        description: Which tests, change's or night's or those of the newest releases
         type: string
         default: change
       stacks:
@@ -58,22 +60,30 @@ jobs:
           shops=(examples/shop-*/)
           stacks=$(printf '%s\n' "${shops[@]}" | sed -E 's|^examples/shop-(.*)/$|\1|' | jq -Rnc '[inputs | select(. != "")]')
           stacks=${STACKS:-$stacks}
-          if [ "$WHEN" = night ]; then
-            places='[{"os":"windows","browser":"firefox"}]'
-          else
-            places='[{"os":"ubuntu","browser":"chrome"},{"os":"ubuntu","browser":"firefox"},{"os":"windows","browser":"chrome"}]'
-          fi
-          tests=$(jq -nc --argjson stacks "$stacks" --argjson places "$places" --argjson windows "${WINDOWS:-$stacks}" \
-            '[$stacks[] as $stack | $places[] as $place | select($place.os != "windows" or ($windows | index($stack))) | {$stack, $place}]')
+          patches=(examples/shop/previous/*.patch)
+          previous=$(printf '%s\n' "${patches[@]}" | sed -E 's|^.*/(.*)\.patch$|\1|' | jq -Rnc '[inputs | select(. != "")]')
+          tests=$(jq -nc --arg when "$WHEN" --argjson stacks "$stacks" --argjson windows "${WINDOWS:-$stacks}" --argjson previous "$previous" '
+            def on($os; $browser; $versions): {stack: ., os: $os, browser: $browser, versions: $versions};
+            [ $stacks[]
+              | if $when == "night" then
+                  on("windows"; "firefox"; "own"),
+                  (select(IN($previous[])) | on("ubuntu"; "chrome"; "previous"))
+                elif $when == "newest" then
+                  on("ubuntu"; "chrome"; "newest")
+                else
+                  on("ubuntu"; "chrome"; "own"),
+                  on("ubuntu"; "firefox"; "own"),
+                  (select(IN($windows[])) | on("windows"; "chrome"; "own"))
+                end ]')
           echo "tests=$tests" | tee -a "$GITHUB_OUTPUT"
 
   shop:
-    name: ${{ matrix.stack }}, ${{ matrix.place.browser }} on ${{ matrix.place.os }}
+    name: ${{ matrix.stack }}${{ matrix.versions != 'own' && format(' ({0} versions)', matrix.versions) || '' }}, ${{ matrix.browser }} on ${{ matrix.os }}
     needs: find
     # A job skipped before this one, as ci.yml's `changes` is on trunk, must
     # not skip the shops.
     if: ${{ !cancelled() && needs.find.result == 'success' && needs.find.outputs.tests != '[]' }}
-    runs-on: ${{ matrix.place.os }}-latest
+    runs-on: ${{ matrix.os }}-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -81,18 +91,25 @@ jobs:
         include: ${{ fromJSON(needs.find.outputs.tests) }}
     steps:
       - uses: actions/checkout@v4
-      - if: matrix.place.os == 'ubuntu'
+      - if: matrix.os == 'ubuntu'
         uses: ./.github/actions/setup
         with:
-          browser: ${{ matrix.place.browser }}
+          browser: ${{ matrix.browser }}
           spul: ${{ inputs.spul }}
-      - if: matrix.place.os == 'windows'
+      - if: matrix.os == 'windows'
         uses: ./.github/actions/setup-windows
         with:
-          browser: ${{ matrix.place.browser }}
+          browser: ${{ matrix.browser }}
       - uses: ./.github/actions/setup-shop
         with:
           shop: examples/shop-${{ matrix.stack }}
+      - name: Other versions than its lockfile's
+        if: matrix.versions != 'own'
+        shell: bash
+        run: node examples/shop/scripts/versions.ts "$VERSIONS" "$STACK"
+        env:
+          VERSIONS: ${{ matrix.versions }}
+          STACK: ${{ matrix.stack }}
       # A shop that is not tested by the shared suite proves little, and a
       # package under another name would be left out in silence.
       - name: The shared suite runs on it
@@ -119,26 +136,37 @@ jobs:
           "$SPUL_BIN" ci --filter "shop-$STACK" | tee target/spul/ci.txt
         env:
           STACK: ${{ matrix.stack }}
+      # `spul ci` passes with a test that it could not decide. For the other
+      # versions the record that is kept below fails on that.
+      - name: The newest releases left no test undecided
+        if: matrix.versions == 'newest'
+        shell: bash
+        run: node examples/shop/scripts/frameworks.ts record --out "$RUNNER_TEMP/ran" --log target/spul/ci.txt --os linux --browser "$BROWSER" "shop-$STACK"
+        env:
+          BROWSER: ${{ matrix.browser }}
+          STACK: ${{ matrix.stack }}
       # A change that no test checks, made to a copy of the shop, has to be all
       # that the gap list names. No browser takes part, so once is enough.
       - name: The gap list has what no test checks, and nothing else
-        if: matrix.place.browser == 'chrome' && hashFiles(format('examples/shop/untested/{0}.patch', matrix.stack)) != ''
+        if: matrix.versions == 'own' && matrix.browser == 'chrome' && hashFiles(format('examples/shop/untested/{0}.patch', matrix.stack)) != ''
         shell: bash
         run: node examples/shop/scripts/gaps.ts "$STACK"
         env:
           STACK: ${{ matrix.stack }}
-      # A shop that the shared suite does not run on yet is no claim.
-      - if: hashFiles(format('examples/shop/stacks/{0}/package.json', matrix.stack)) != ''
+      # The newest releases are a warning, and no claim. Nor is a shop that the
+      # shared suite does not run on yet.
+      - if: matrix.versions != 'newest' && hashFiles(format('examples/shop/stacks/{0}/package.json', matrix.stack)) != ''
         uses: ./.github/actions/frameworks-ran
         with:
-          browser: ${{ matrix.place.browser }}
+          browser: ${{ matrix.browser }}
           log: target/spul/ci.txt
           shop: ${{ matrix.stack }}
+          previous: ${{ matrix.versions == 'previous' }}
       - name: Keep the run's timelines
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: spul-timelines-shop-${{ matrix.stack }}-${{ matrix.place.os }}-${{ matrix.place.browser }}
+          name: spul-timelines-shop-${{ matrix.stack }}${{ matrix.versions != 'own' && format('-{0}', matrix.versions) || '' }}-${{ matrix.os }}-${{ matrix.browser }}
           path: target/spul/timelines
           retention-days: 7
           if-no-files-found: ignore
@@ -146,7 +174,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: spul-logs-shop-${{ matrix.stack }}-${{ matrix.place.os }}-${{ matrix.place.browser }}
+          name: spul-logs-shop-${{ matrix.stack }}${{ matrix.versions != 'own' && format('-{0}', matrix.versions) || '' }}-${{ matrix.os }}-${{ matrix.browser }}
           path: target/spul/logs
           retention-days: 7
           if-no-files-found: ignore
