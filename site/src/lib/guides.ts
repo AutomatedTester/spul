@@ -96,16 +96,17 @@ interface Part {
 }
 
 const PARTS: Part[] = [
-  { label: "Guides", has: (slug) => /^docs\/[^/]+$/.test(slug) },
+  { label: "Guides", has: (slug) => /^docs\/(?!coming-from-)[^/]+$/.test(slug) },
+  { label: "Coming from another tool", has: (slug) => slug.startsWith("docs/coming-from-") },
   { label: "Frameworks", has: (slug) => slug.startsWith("docs/frameworks/") },
 ];
 
 /** `pages` by the part each belongs in, by its name. One that belongs in none
- * is an error, as nobody would find it. */
+ * is an error, as nobody would find it. A part with no pages is left out. */
 export function byPart<T>(pages: T[], slug: (page: T) => string): { label: string; pages: T[] }[] {
   const lost = pages.map(slug).find((name) => !PARTS.some(({ has }) => has(name)));
   if (lost !== undefined) throw new Error(`the menu has no part for ${lost}: add one to PARTS in guides.ts`);
-  return PARTS.map(({ label, has }) => ({ label, pages: pages.filter((page) => has(slug(page))) }));
+  return PARTS.map(({ label, has }) => ({ label, pages: pages.filter((page) => has(slug(page))) })).filter(({ pages }) => pages.length > 0);
 }
 
 /** The menu beside each guide. */
