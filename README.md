@@ -1,13 +1,36 @@
 # Spul
 
-One tool for building and testing web and mobile apps, including the
-services behind them. Spul, said "spool", replaces each guess a test
-makes with a fact: the app says when it is settled, the tool owns time,
-network and data, and every run is recorded.
+One tool for building and testing web apps, including the services behind
+them. A test never waits or retries: Spul answers once the app has settled.
+When a test fails, Spul names the first thing that differs from the run that
+passed.
 
-Goal: Spul builds and tests Spul.
+```sh
+npm install --save-dev @spul/test
+npx spul init
+npx spul test
+```
 
-## Layout
+**`@spul/test` is not on npm yet.** Until its first release,
+[packaging](packaging/README.md) says how to make the packages and try them.
+
+`spul init` finds your app, works out how to run it, and writes a first test of
+something on its front page. `spul test` builds the app and runs that test in
+Chrome, which Spul downloads if you have none, or in Firefox with
+`SPUL_BROWSER=firefox`. Then:
+
+- [Your first test](docs/first-test.md): what those commands did, a test that
+  uses the app, and what a failure looks like.
+- [Adopting Spul](docs/adopting.md): bringing in an app that has tests already.
+- [Frameworks](docs/frameworks.md): what CI tests Spul with, and where.
+
+Spul is said "spool". It needs Node.js 22.18 or newer, on Linux with glibc 2.28
+or newer, macOS or Windows. Apps in Python and Ruby work too, with tests in their own runners.
+
+## Working on Spul
+
+Spul builds and tests itself. [CONTRIBUTING.md](CONTRIBUTING.md) has the
+commands.
 
 ```
 crates/spul/             the spul binary: daemon + CLI
@@ -27,20 +50,8 @@ liveview/                timeline viewer (Spul's own app under test)
 e2e/                     Spul's end-to-end tests
 ```
 
-## Try it
-
-```sh
-cargo run -p spul -- mock-server --listen 127.0.0.1:7777
-```
-
-The mock server answers every protocol method with a canned, schema-valid
-reply. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to build and test.
-
-[docs/adopting.md](docs/adopting.md) says how an existing app takes up Spul,
-one rung at a time, and
-[docs/coming-from-webdriverio.md](docs/coming-from-webdriverio.md) how to move a
-WebdriverIO suite. [docs/frameworks.md](docs/frameworks.md) lists the web
-frameworks and versions that CI tests it with, and where.
+`cargo run -p spul -- mock-server --listen 127.0.0.1:7777` answers every
+protocol method with a canned, schema-valid reply, for building clients.
 
 ## License
 
