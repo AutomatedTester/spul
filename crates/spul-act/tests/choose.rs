@@ -73,7 +73,8 @@ fn data_url(html: &str) -> String {
     out
 }
 
-/// A shop's settings. The status says each event that a list was told of.
+/// A shop's settings. The status says each event that a list was told of, and
+/// whether a script sent it.
 const PAGE: &str = "<!doctype html><title>Settings</title>
   <p role=status id=said></p>
   <label>Theme <select>
@@ -98,7 +99,8 @@ const PAGE: &str = "<!doctype html><title>Settings</title>
   <script>
     const told = (e) => {
       if (!e.target.matches('select')) return;
-      said.textContent += `${e.type} ${e.target.selectedOptions[0]?.text}. `;
+      const by = e.isTrusted ? '' : ' by script';
+      said.textContent += `${e.type} ${e.target.selectedOptions[0]?.text}${by}. `;
     };
     // Lists that are filled again as they get the focus, or drawn anew.
     const refill = (list) => list.replaceChildren(...[...list.options].map((o) => new Option(o.text)));
@@ -109,6 +111,37 @@ const PAGE: &str = "<!doctype html><title>Settings</title>
     for (const type of ['input', 'change']) document.addEventListener(type, told);
   </script>";
 
+/// More kinds of list. The log says all that the page hears of the lists, and
+/// whether a script sent it.
+const LISTS: &str = "<!doctype html><title>Lists</title>
+  <style>#own, #own::picker(select) { appearance: base-select }</style>
+  <form><label>Plain <select><option>None<option>Some<option>All</select></label></form>
+  <label>Own <select id=own><option>One<option>Two<option disabled>Three<option>Four</select></label>
+  <label>Shut <select id=shut><option>One<option>Two<option>Three</select></label>
+  <label>Year <select id=year></select></label>
+  <label>Day <select><option>Mon<option>Tue<option disabled selected>Pick<option>Wed</select></label>
+  <p role=log id=log></p>
+  <script>
+    // The page keeps the browser's list shut, to draw its own.
+    shut.onmousedown = (e) => e.preventDefault();
+    for (let i = 2026; i > 1826; i--) year.add(new Option(i));
+    const all = ['pointerdown', 'mousedown', 'mouseup', 'click', 'focus', 'blur', 'keydown', 'keyup', 'input', 'change', 'submit'];
+    for (const type of all) addEventListener(type, (e) => {
+      if (!e.target.closest?.('select, form')) return;
+      const what = type === 'change' ? ` ${e.target.value}` : '';
+      log.textContent += `${e.isTrusted ? '' : 'script '}${type}${what}, `;
+    }, true);
+  </script>";
+
+/// The text of the node at the top of the page with this role.
+fn text_of(root: &Node, role: &str) -> String {
+    fn text(node: &Node) -> String {
+        let inside = node.children.iter().map(text);
+        inside.fold(node.name.clone(), |a, b| a + &b)
+    }
+    text(root.children.iter().find(|n| n.role == role).unwrap())
+}
+
 struct Settings {
     browser: Arc<Browser>,
     tree: WebTree,
@@ -117,6 +150,10 @@ struct Settings {
 impl Settings {
     /// The page in the browser that the environment names, if it names one.
     async fn open() -> Option<Settings> {
+        Self::open_page(PAGE).await
+    }
+
+    async fn open_page(html: &str) -> Option<Settings> {
         let options = match LaunchOptions::try_from_env() {
             Ok(options) => options,
             Err(missing) => {
@@ -140,7 +177,7 @@ impl Settings {
         )))
         .await
         .unwrap();
-        within(browser.navigate(&data_url(PAGE))).await.unwrap();
+        within(browser.navigate(&data_url(html))).await.unwrap();
         within(settle(browser.as_ref(), SettleFrom::Load, CEILING))
             .await
             .unwrap();
@@ -199,14 +236,7 @@ impl Settings {
         let (_, root) = within(self.tree.snapshot()).await.unwrap();
         let mut chosen = Vec::new();
         walk(&root, &mut chosen);
-        fn text(node: &Node) -> String {
-            node.children
-                .iter()
-                .map(text)
-                .fold(node.name.clone(), |a, b| a + &b)
-        }
-        let said = root.children.iter().find(|n| n.role == "status").unwrap();
-        (chosen, text(said))
+        (chosen, text_of(&root, "status"))
     }
 
     async fn close(self) {
@@ -247,6 +277,76 @@ async fn an_option_is_chosen_by_its_name() {
         chosen,
         ["Dark", "Small", "One", "Figs", "Visa", "S", "Standard", "Leeds"]
     );
+    page.close().await;
+}
+
+/// What the page heard since the last look at its log.
+async fn heard(page: &Settings, before: &mut String) -> String {
+    let (_, root) = within(page.tree.snapshot()).await.unwrap();
+    let all = text_of(&root, "log");
+    let new = all.strip_prefix(before.as_str()).unwrap().to_owned();
+    *before = all;
+    new.trim_matches([',', ' ']).to_owned()
+}
+
+#[tokio::test]
+async fn the_page_hears_of_a_choice_from_the_browser_alone() {
+    let Some(page) = Settings::open_page(LISTS).await else {
+        return;
+    };
+    page.choose("combobox", "Plain", Some("All")).await.unwrap();
+    let opened = "pointerdown, mousedown, mouseup, click";
+    let chosen = match std::env::var("SPUL_BROWSER").as_deref() {
+        // Its list hears no key of WebDriver's, so the <select> gets one.
+        Ok("firefox") => "keydown, input, change All, keyup",
+        _ if cfg!(target_os = "macos") => "keydown, input, change All, keyup",
+        // The browser's list sends a click of its own once Enter is down.
+        _ => "input, change All, click, keyup",
+    };
+    let heard = heard(&page, &mut String::new()).await;
+    // A page in Firefox hears of no focus unless its window has it.
+    let heard = heard.replace("focus, ", "");
+    assert_eq!(heard, format!("{opened}, {chosen}"));
+    page.close().await;
+}
+
+#[tokio::test]
+async fn an_option_is_chosen_in_any_kind_of_select() {
+    let Some(page) = Settings::open_page(LISTS).await else {
+        return;
+    };
+    let mut before = String::new();
+    for (list, option, changes) in [
+        ("Own", "Four", true),
+        ("Own", "One", true),
+        ("Own", "One", false),
+        ("Shut", "Three", true),
+        ("Shut", "One", true),
+        ("Year", "1827", true),
+        ("Year", "2026", true),
+        ("Plain", "None", false),
+        ("Plain", "All", true),
+        ("Plain", "Some", true),
+        // Up and down from one that cannot be chosen.
+        ("Day", "Tue", true),
+        ("Day", "Wed", true),
+    ] {
+        page.choose("combobox", list, Some(option)).await.unwrap();
+        let heard = heard(&page, &mut before).await;
+        let told: Vec<_> = heard
+            .split(", ")
+            .filter(|e| e.starts_with("change"))
+            .collect();
+        let change = format!("change {option}");
+        let expected = if changes {
+            vec![change.as_str()]
+        } else {
+            vec![]
+        };
+        assert_eq!(told, expected, "{list}: {heard}");
+        assert!(!heard.contains("script"), "{list}: {heard}");
+        assert!(!heard.contains("submit"), "{list}: {heard}");
+    }
     page.close().await;
 }
 
