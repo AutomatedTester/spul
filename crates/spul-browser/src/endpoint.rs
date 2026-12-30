@@ -232,6 +232,9 @@ impl Endpoint {
                         async move { Ok::<_, Infallible>(route(shared, request).await) }
                     });
                     let _ = hyper::server::conn::http1::Builder::new()
+                        // Without it, a request is dropped unseen if its client
+                        // left before it was read.
+                        .half_close(true)
                         .serve_connection(TokioIo::new(tcp), service)
                         .with_upgrades()
                         .await;

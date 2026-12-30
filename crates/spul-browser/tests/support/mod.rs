@@ -126,9 +126,6 @@ pub struct FakeTimeline {
     pub nondeterminism: Mutex<Vec<String>>,
     /// When set, every append fails with this message.
     pub fail_with: Mutex<Option<String>>,
-    /// When set, the next append waits until this has a word or its sender
-    /// goes. Only for tests with threads to spare.
-    pub held: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl FakeTimeline {
@@ -148,10 +145,6 @@ impl TimelineWriter for FakeTimeline {
         _origin: Option<&Origin>,
         body: Value,
     ) -> ToolResult<u64> {
-        let held = self.held.lock().unwrap().take();
-        if let Some(held) = held {
-            let _ = tokio::task::block_in_place(|| held.recv());
-        }
         if let Some(message) = self.fail_with.lock().unwrap().clone() {
             return Err(ToolError::Internal(message));
         }
