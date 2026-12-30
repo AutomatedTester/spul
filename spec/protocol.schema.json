@@ -1198,7 +1198,7 @@
       "items": { "type": "string" }
     },
     "DivergeParams": {
-      "description": "Aligns a run's timeline with a baseline's, event by event, and reports the first event that differs. baseline defaults to the accepted baseline: the last passing run of the same test at the nearest ancestor commit of the run's commit. With no baseline to compare against, it fails with not_found. max_bytes bounds the reply as in tree.get: an event body that does not fit is replaced by a BlobRef. spec/diverge.md says which events and fields are compared. Cut that far, it cuts its chain of causes, read back by handle; a max_bytes below the smallest reply fails with invalid_params whose next call has room for it.",
+      "description": "Aligns a run's timeline with a baseline's, event by event, and reports the first event that differs. baseline defaults to the accepted baseline: the last passing run of the same test, in the same browser, at the nearest ancestor commit of the run's commit; a run on changed files can also have an earlier pass on changed files. With no baseline to compare against, it fails with not_found. max_bytes bounds the reply as in tree.get: an event body that does not fit is replaced by a BlobRef. spec/diverge.md says which events and fields are compared. Cut that far, it cuts its chain of causes, read back by handle; a max_bytes below the smallest reply fails with invalid_params whose next call has room for it.",
       "type": "object",
       "required": ["run"],
       "properties": { "run": { "type": "string" }, "baseline": { "type": "string" }, "max_bytes": { "type": "integer", "minimum": 1 } },

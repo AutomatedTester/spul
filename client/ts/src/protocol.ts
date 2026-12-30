@@ -446,6 +446,11 @@ export interface Run {
   test?: string;
   /** The full git commit the run was built from. */
   commit?: string;
+  /**
+   * The full git commit checked out when the run started, where tracked files
+   * differed from it. Never beside commit.
+   */
+  changed_from?: string;
   /** What drove the run's app; absent means browser. */
   client?: SessionClient;
   /** Where the run's app ran; absent means web. */
