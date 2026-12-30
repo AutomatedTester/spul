@@ -376,6 +376,7 @@ function summarizeAction(body: Record<string, unknown>): string {
   }
   if (body["source"] === "bidi") return summarizeBidi(body);
   if (body["source"] === "webdriver") return summarizeWebDriver(body);
+  if (body["source"] === "cypress") return summarizeCypress(body);
   const intent = String(body["intent"]);
   const locator = body["locator"] ? describeLocator(body["locator"] as LocatorLike) : "";
   let what: string;
@@ -422,6 +423,18 @@ function summarizeWebDriver(body: Record<string, unknown>): string {
   else if (typeof sent.url === "string") what = ` ${sent.url}`;
   else if (typeof sent.text === "string") what = ` ${JSON.stringify(sent.text)}`;
   return `${String(body["method"])} ${path}${what}`;
+}
+
+/** A command of a Cypress suite, as the suite writes it, or how it ended. */
+function summarizeCypress(body: Record<string, unknown>): string {
+  if (body["command"] === undefined && body["reply_to"] === undefined) return `test failed: ${String(body["error"])}`;
+  if (body["reply_to"] !== undefined) {
+    const command = `command ${String(body["reply_to"])}`;
+    return body["ok"] === true ? `Cypress finished ${command}` : `${command} failed: ${String(body["error"])}`;
+  }
+  const args = Array.isArray(body["args"]) ? body["args"].map((arg) => JSON.stringify(arg)).join(", ") : "";
+  const test = typeof body["test"] === "string" ? ` in ${body["test"]}` : "";
+  return `cy.${String(body["command"])}(${args})${test}`;
 }
 
 function countOps(diff: TreeDiff): string {

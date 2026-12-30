@@ -7,9 +7,11 @@
 //
 // Some workers are told things that they do not answer. The page waits no
 // longer once a worker has said nothing for WORKER_SILENCE_MS, and does not
-// wait again for one that has never said anything until it does. A page and a
+// wait again for one that has never said anything until it does. That time
+// starts once its script has loaded, where the browser tells. A page and a
 // worker that go on and on are waited for WORKER_LIMIT_MS from the last input,
-// and then not until they have fallen quiet.
+// and then not until they have fallen quiet. Nor are the timers and frames that
+// the page then asks for as it hears the worker.
 //
 // Nothing says which question an answer is for, so they are only counted. A
 // worker that says that it is ready, or how far it is, before it answers is
@@ -39,6 +41,8 @@ export interface WorkerWindow {
   Worker?: unknown;
   SharedWorker?: unknown;
   MessagePort?: unknown;
+  PerformanceObserver?: unknown;
+  document?: { baseURI?: string };
 }
 
 export interface WorkerTools {
@@ -46,6 +50,11 @@ export interface WorkerTools {
   begin: (reason: string) => () => void;
   /** How many inputs the page has been given. */
   inputs: () => number;
+  /**
+   * Has the page not wait for the timers and frames asked for in this task, nor
+   * for those that they ask for.
+   */
+  aside: () => void;
   /** Runs something in a task of the probe's own. */
   task: (then: () => void) => void;
   /** Must not be tracked work. */
@@ -65,6 +74,8 @@ class Talk {
   #mute = false;
   /** Whether nothing will ever answer. */
   #stopped = false;
+  /** Whether its script is still on the way. */
+  #loading: boolean;
   /** Whether either has said something in the last while, so that this is looked at. */
   #going = false;
   /** How many looks it has gone on for, and for how many nothing was said. */
@@ -72,8 +83,9 @@ class Talk {
   #quiet = 0;
   #inputs = 0;
 
-  constructor(reason: string, tools: WorkerTools) {
+  constructor(reason: string, loading: boolean, tools: WorkerTools) {
     this.#reason = reason;
+    this.#loading = loading;
     this.#tools = tools;
   }
 
@@ -81,17 +93,27 @@ class Talk {
     if (this.#mute || this.#stopped) return;
     this.#owed++;
     this.#quiet = 0;
-    const inputs = this.#tools.inputs();
-    if (!this.#going || inputs !== this.#inputs) this.#looks = 0;
-    this.#inputs = inputs;
+    if (!this.#going) this.#looks = 0;
+    this.#sinceInput();
     if (!this.#going) this.#look();
     if (!this.#isBackground()) this.#end ??= this.#tools.begin(this.#reason);
   }
 
+  loaded(): void {
+    if (!this.#loading) return;
+    this.#loading = false;
+    this.#quiet = 0;
+  }
+
   answered(): void {
+    this.loaded();
     this.#spoke = true;
     this.#mute = false;
     this.#quiet = 0;
+    this.#sinceInput();
+    // Or the page's next question, put from a timer, would hold the page in
+    // turns with the answer.
+    if (this.#going && this.#isBackground()) this.#tools.aside();
     if (this.#owed === 0 || --this.#owed > 0) return;
     // The page's own handler runs after this, in the same task, and may ask
     // for more.
@@ -104,6 +126,13 @@ class Talk {
   stopped(): void {
     this.#stopped = true;
     this.#letGo();
+  }
+
+  /** Starts the time that the two may go on for again, if there was an input. */
+  #sinceInput(): void {
+    const inputs = this.#tools.inputs();
+    if (inputs !== this.#inputs) this.#looks = 0;
+    this.#inputs = inputs;
   }
 
   /** Whether the two have gone on for too long to be waited for. */
@@ -120,7 +149,12 @@ class Talk {
     this.#going = true;
     this.#tools.setTimeout(() => {
       this.#looks++;
-      if (++this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+      if (!this.#loading) this.#quiet++;
+      // The browser can name a script in words of its own, so one that has
+      // not loaded by the limit may never be said to.
+      const never = this.#loading && this.#isBackground();
+      if (never || this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+        this.#loading = false;
         this.#mute = !this.#spoke;
         this.#owed = 0;
         this.#going = false;
@@ -133,9 +167,66 @@ class Talk {
   }
 }
 
+type Observer = new (heard: Loaded) => { observe: (what: { type: string }) => void };
+type Loaded = (list: { getEntries: () => Array<{ name: string }> }) => void;
+
+/** The workers' scripts that are on the way. */
+class Loads {
+  readonly #win: WorkerWindow;
+  /** The browser's own, whatever the page puts in its place. */
+  readonly #Observer: Observer | undefined;
+  readonly #waiting = new Map<string, Array<() => void>>();
+  #observing = false;
+
+  constructor(win: WorkerWindow) {
+    this.#win = win;
+    this.#Observer = win.PerformanceObserver as Observer | undefined;
+  }
+
+  /**
+   * Calls `then` once the script at `url` has loaded, which the browser says
+   * before the worker's first word. Gives whether it will.
+   */
+  expect(url: string, then: () => void): boolean {
+    let script: URL;
+    try {
+      script = new URL(url, this.#win.document?.baseURI);
+    } catch {
+      return false;
+    }
+    if (!/^https?:$/.test(script.protocol) || !this.#observe()) return false;
+    script.hash = "";
+    const waiting = this.#waiting.get(script.href);
+    if (waiting) waiting.push(then);
+    else this.#waiting.set(script.href, [then]);
+    return true;
+  }
+
+  #observe(): boolean {
+    if (this.#observing) return true;
+    if (!this.#Observer) return false;
+    try {
+      new this.#Observer((list) => {
+        for (const { name } of list.getEntries()) {
+          const script = name.split("#", 1)[0] as string;
+          const waiting = this.#waiting.get(script);
+          this.#waiting.delete(script);
+          waiting?.forEach((then) => then());
+        }
+      }).observe({ type: "resource" });
+    } catch {
+      // The page makes its worker all the same.
+      return false;
+    }
+    this.#observing = true;
+    return true;
+  }
+}
+
 /** Keeps the page busy while a worker owes it an answer. */
 export function trackWorkers(win: WorkerWindow, tools: WorkerTools): void {
   const talks = new WeakMap<object, Talk>();
+  const loads = new Loads(win);
   for (const name of ["Worker", "SharedWorker"] as const) {
     const Native = win[name] as Constructor | undefined;
     if (typeof Native !== "function") continue;
@@ -149,7 +240,10 @@ export function trackWorkers(win: WorkerWindow, tools: WorkerTools): void {
       construct(target, args, newTarget) {
         const worker = Reflect.construct(target, args, newTarget) as Speaker;
         const speaker = port ? (Reflect.apply(port, worker, []) as Speaker) : worker;
-        const talk = new Talk(`worker ${shortened(String(args[0]))}`, tools);
+        const url = String(args[0]);
+        // Nothing tells of a shared worker's: another page may have loaded it.
+        const loading = !port && loads.expect(url, () => talk.loaded());
+        const talk: Talk = new Talk(`worker ${shortened(url)}`, loading, tools);
         talks.set(speaker, talk);
         // Heard before the page's own handlers.
         for (const type of ["message", "messageerror"]) {

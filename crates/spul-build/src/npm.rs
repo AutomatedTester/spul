@@ -354,6 +354,15 @@ impl Npm {
         }
     }
 
+    /// The name of the package in `dir`, a path from the root, or `None` when
+    /// Spul runs no package there.
+    pub fn package_in(&self, dir: &str) -> ToolResult<Option<String>> {
+        let dir = normalize(&self.root.join(dir));
+        let found = self.packages()?;
+        let mut found = found.into_iter().filter(|p| normalize(&p.dir) == dir);
+        Ok(found.next().map(|p| p.name))
+    }
+
     /// The names of all packages. Finding them reads every directory, so to
     /// look for more than one name, ask once.
     pub(crate) fn package_names(&self) -> ToolResult<BTreeSet<String>> {
