@@ -30,7 +30,9 @@ line: read what each test is about, and write that.
    it cannot run here, say so and go on.
 
 3. **Let Spul start the app.** If `spul.toml` runs it already, skip this. Otherwise
-   `{{command init --config}}` writes the tables for the web frameworks it knows.
+   `{{command init --config}}` writes the tables for the web frameworks it knows. In
+   a project without a `spul.toml` it also writes a first test and the
+   `{{literal test}}` script, unless one is there.
    For another app, write a `[services.<name>]` with `start`, `runtime` and
    `port`, a `[slices.<name>]` that lists it, and `slice` in `[world]`. That is
    what `baseUrl` and `onPrepare` did. Tests open the app at `http://<name>/`.
