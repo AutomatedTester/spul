@@ -1935,17 +1935,70 @@ async fn a_worker_that_asks_for_several_at_once_has_all_its_answers() {
     assert_eq!(app(&report.handled).len(), 2 + 20 * urls.len());
 }
 
-/// While a tape is recorded, the gate lets each response go on as well.
+/// While a tape is recorded, the gate lets each response go on as well: that of
+/// the network, for a fixture's is not held.
 #[tokio::test]
 async fn all_that_a_worker_asks_for_at_once_is_taped() {
     let Some(browser) = launch().await else {
         return;
     };
     let (origin, _) = serve().await;
-    let urls = ["a", "b", "c"].map(|name| format!("/?{name}"));
+    let urls = ["/?a", "/one?a", "/?b", "/one?b"].map(str::to_owned);
     let (report, said) = asked_by_a_worker(&browser, &origin, None, Mode::Record, &urls).await;
     assert_eq!(report.tool_errors, Vec::<String>::new());
-    assert_eq!(said, "<p>served</p>,<p>served</p>,<p>served</p>");
-    // The page as well.
-    assert_eq!(report.recorded.len(), 1 + 20 * urls.len());
+    assert_eq!(said, "<p>served</p>,1,<p>served</p>,1");
+    // The page as well, and nothing a fixture answered.
+    assert_eq!(report.recorded.len(), 1 + 20 * 2);
+}
+
+/// What a worker gives up on needs no answer, and is no error of Spul's.
+#[tokio::test]
+async fn what_a_worker_gives_up_on_is_no_tool_error() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let (origin, _) = serve().await;
+    for mode in [Mode::Replay, Mode::Record] {
+        let page = fixture(&format!("{origin}/one*"), html("1"));
+        let world = World {
+            fixtures: Some(BTreeMap::from([("one".into(), page)])),
+            pass_through: (mode == Mode::Replay).then(|| vec!["127.0.0.1:*".into()]),
+            ..Default::default()
+        };
+        let gate = within(Interceptor::start(
+            browser.clone(),
+            options(world, mode, None),
+        ))
+        .await
+        .unwrap();
+        within(browser.navigate(&format!("{origin}/")))
+            .await
+            .unwrap();
+        let script = format!(
+            "onmessage = async () => {{
+               for (let i = 0; i < 40; i++) {{
+                 const over = new AbortController();
+                 const ask = (path) => fetch('{origin}' + path + i, {{ signal: over.signal }});
+                 const asks = ['/one?a', '/?a', '/one?b', '/?b'].map((path) => ask(path));
+                 setTimeout(() => over.abort(), i % 8);
+                 await Promise.allSettled(asks);
+               }}
+               postMessage('done');
+             }};"
+        );
+        let said = eval(
+            &browser,
+            &format!(
+                "new Promise((done) => {{
+                   const worker = new Worker(URL.createObjectURL(new Blob([{script:?}])));
+                   worker.onmessage = (e) => done(e.data);
+                   worker.postMessage('go');
+                 }})"
+            ),
+        )
+        .await;
+        assert_eq!(said["value"], "done");
+        let report = within(gate.stop()).await;
+        assert_eq!(report.tool_errors, Vec::<String>::new(), "{mode:?}");
+    }
 }
