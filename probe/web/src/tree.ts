@@ -78,6 +78,12 @@ export interface Identified {
   explained: string | null;
 }
 
+/** The keys that choose an option; mirrors ProbeChoice in spec/protocol.schema.json. */
+export interface ProbeChoice {
+  keys: string[];
+  marks: number;
+}
+
 /** The browser whose accessibility tree the probe is compared with. */
 export type Browser = "chrome" | "firefox";
 
@@ -85,16 +91,17 @@ export interface TreeProbe {
   snapshot(): { version: number; root: TreeNode };
   hitTest(x: number, y: number): string | null;
   /**
-   * Gives the `<select>` with this id the focus. `mark` is called first. False,
-   * with nothing done, if there is none any more or it is disabled.
+   * Gets the `<select>` of the option with this id ready for the keys that
+   * choose it, and gives those. `mark` is called as the browser says that it
+   * is chosen, before the page hears of it. Null, with nothing done, if there
+   * is no such option any more that a person could choose.
    */
-  focus(id: string, mark?: () => void): boolean;
+  choose(id: string, mark?: () => void): ProbeChoice | null;
   /**
-   * Selects the option with this id in its `<select>`. `mark` is called first.
-   * False, with nothing done, if there is none any more that a person could
-   * choose.
+   * Ends what `choose` began, and closes the list. Says whether the browser
+   * told the page of the choice, or the option was chosen before.
    */
-  choose(id: string, mark?: () => void): boolean;
+  chosen(): boolean;
   /** The probe's ids for elements the browser's accessibility locator found. */
   identify(elements: Element[], browser: Browser): Identified[];
   /**
@@ -943,6 +950,113 @@ class Builder {
  * for changes, and sends a versioned diff whenever what a user can perceive
  * changes.
  */
+/** Whether a person could choose `option` in `select`. */
+function canChoose(option: HTMLOptionElement, select: HTMLSelectElement): boolean {
+  const win = select.ownerDocument.defaultView!;
+  const listed = (el: Element | null) => !el || win.getComputedStyle(el).display !== "none";
+  return !select.matches(":disabled") && !option.matches(":disabled") && listed(option) && listed(option.closest("optgroup"));
+}
+
+const KEYS = { down: "\uE015", up: "\uE013", enter: "\uE007", home: "\uE011", end: "\uE010" };
+
+/**
+ * Choosing in the list that the browser draws for a `<select>`, with keys that
+ * the daemon presses, so that the page hears the browser's own events.
+ *
+ * A click has opened the list. In Chrome the keys then go to it: arrows up to
+ * the option, and Enter. The page hears of the choice alone. In Firefox, and in
+ * Chrome on a Mac, where the system draws the list, no key of WebDriver's
+ * reaches the open list. It is closed there, the `<select>`
+ * stands just before the option, and one key takes it on to that. A script's
+ * change of what is selected tells the page nothing, so all it hears besides
+ * the choice is that key.
+ */
+class Choices {
+  readonly #win: Window;
+  #begun: { select: HTMLSelectElement; option: HTMLOptionElement; before: number; done: boolean; mark: (() => void) | undefined } | undefined;
+  /** Whether the page is not to hear that the focus goes and comes back. */
+  #unheard = false;
+
+  constructor(win: Window) {
+    this.#win = win;
+    // Before any listener of the page's.
+    for (const type of ["blur", "focusout", "focus", "focusin"]) {
+      win.addEventListener(type, (e) => this.#unheard && e.stopImmediatePropagation(), true);
+    }
+    win.addEventListener("input", (e) => {
+      const begun = this.#begun;
+      if (!e.isTrusted || !begun || begun.done || e.composedPath()[0] !== begun.select || !begun.option.selected) return;
+      begun.done = true;
+      begun.mark?.();
+    }, true);
+  }
+
+  begin(select: HTMLSelectElement, option: HTMLOptionElement, mark?: () => void): ProbeChoice {
+    const before = select.selectedIndex;
+    const already = option.selected;
+    this.#begun = { select, option, before, done: already, mark };
+    const others = [...select.options].filter((other) => canChoose(other, select));
+    // A list that the page draws, though it is the browser's: it takes keys everywhere.
+    const drawn = this.#win.getComputedStyle(select).getPropertyValue("appearance") === "base-select";
+    if (isOpen(select) && (drawn || !("mozInnerScreenX" in this.#win || this.#isMac()))) {
+      // How far on it is from the last one up to the one that is selected. If
+      // that one cannot be chosen, the way up has a step more.
+      const last = others.filter((other) => other.index <= before).length - 1;
+      const on = others.indexOf(option) - last;
+      const steps = on <= 0 && others[last]?.index !== before ? on - 1 : on;
+      const keys = [...Array(Math.abs(steps)).fill(steps < 0 ? KEYS.up : KEYS.down), KEYS.enter];
+      return { keys, marks: (drawn ? keys.length : 0) + (already ? 0 : 1) };
+    }
+    this.#close(select);
+    if (already) return { keys: [], marks: 0 };
+    select.selectedIndex = option.index - 1;
+    return { keys: [this.#keyTo(option, others)], marks: 2 };
+  }
+
+  end(): boolean {
+    const begun = this.#begun;
+    if (!begun) return false;
+    this.#begun = undefined;
+    const { select, option, before, done } = begun;
+    if (isOpen(select)) this.#close(select);
+    // The key did nothing: it is as it was.
+    if (!done && select.selectedIndex === option.index - 1) select.selectedIndex = before;
+    return done;
+  }
+
+  #isMac(): boolean {
+    return this.#win.navigator.platform.startsWith("Mac");
+  }
+
+  /** The key that goes to `option` from right before it, with the list closed. */
+  #keyTo(option: HTMLOptionElement, others: HTMLOptionElement[]): string {
+    if (!this.#isMac()) return KEYS.down;
+    if (option === others[0]) return KEYS.home;
+    const [first] = option.label.trim();
+    return first ?? KEYS.end;
+  }
+
+  /** Closes the list, with the focus where it was and the page none the wiser. */
+  #close(select: HTMLSelectElement): void {
+    this.#unheard = true;
+    try {
+      select.blur();
+      select.focus({ preventScroll: true });
+    } finally {
+      this.#unheard = false;
+    }
+  }
+}
+
+/** Whether the list of `select` is open. Browsers that cannot tell say no. */
+function isOpen(select: HTMLSelectElement): boolean {
+  try {
+    return select.matches(":open");
+  } catch {
+    return false;
+  }
+}
+
 export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void): TreeProbe {
   const win = doc.defaultView!;
   const ids = new WeakMap<Node, string>();
@@ -995,6 +1109,7 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
   // Changes that mutate nothing in the DOM. Property writes from script
   // (input.value = ...) and late custom-element upgrades raise no event at
   // all; snapshot() and hitTest() always rebuild, so they still see them.
+  const choices = new Choices(win);
   const docEvents = [
     "input",
     "change",
@@ -1042,27 +1157,14 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
       }
       return current.id;
     },
-    focus(id, mark) {
-      const select = byId.get(id) as HTMLSelectElement | undefined;
-      if (!select?.isConnected || !isElement(select) || tag(select) !== "select" || select.matches(":disabled")) return false;
-      mark?.();
-      select.focus({ preventScroll: true });
-      return true;
-    },
     choose(id, mark) {
       const option = byId.get(id) as HTMLOptionElement | undefined;
-      if (!option?.isConnected || !isElement(option) || tag(option) !== "option") return false;
+      if (!option?.isConnected || !isElement(option) || tag(option) !== "option") return null;
       const select = option.closest("select");
-      if (!select || select.matches(":disabled") || option.matches(":disabled")) return false;
-      const listed = (el: Element | null) => !el || win.getComputedStyle(el).display !== "none";
-      if (!listed(option) || !listed(option.closest("optgroup"))) return false;
-      mark?.();
-      if (option.selected) return true;
-      option.selected = true;
-      select.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
-      select.dispatchEvent(new win.Event("change", { bubbles: true }));
-      return true;
+      if (!select || !canChoose(option, select)) return null;
+      return choices.begin(select, option, mark);
     },
+    chosen: () => choices.end(),
     stop() {
       observer.disconnect();
       for (const e of docEvents) doc.removeEventListener(e, schedule, true);

@@ -6,7 +6,7 @@ use spul_protocol::{
     codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, Bounds, Error, ErrorKind, Intent, Locator, Method,
-        NextCall, Node, Outcome, ProbeCommand, TreeDiff, TreeOp,
+        NextCall, Node, Outcome, ProbeChoice, ProbeCommand, TreeDiff, TreeOp,
     },
     timeline::Stream,
 };
@@ -259,10 +259,13 @@ pub(crate) async fn perform(
 
 /// Asks the probe to mark an input it cannot see for itself.
 async fn mark(actor: &Actor<'_>) -> ActResult<()> {
-    let mark = serde_json::to_value(ProbeCommand::Mark { reason: None })
-        .expect("a probe command serialises");
-    actor.app.probe_call(mark).await?;
+    probe(actor, ProbeCommand::Mark { reason: None }).await?;
     Ok(())
+}
+
+async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
+    let command = serde_json::to_value(command).expect("a probe command serialises");
+    Ok(actor.app.probe_call(command).await?)
 }
 
 /// Presses and settles; says whether that loaded a new page. The browser
@@ -285,9 +288,10 @@ async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActR
     Ok(settled.navigated)
 }
 
-/// Has the probe choose an option of the `<select>` aimed at, and settles;
-/// says whether that loaded a new page. The page can fill the list again as
-/// the `<select>` gets the focus, or as the field before loses it, so the
+/// Chooses an option of the `<select>` aimed at with real input, and settles;
+/// says whether that loaded a new page. A press opens the list, and keys that
+/// the probe names choose the option. The page can fill the list again as the
+/// `<select>` is pressed, or as the field before loses the focus, so the
 /// option is looked up after that.
 async fn select(
     actor: &Actor<'_>,
@@ -296,14 +300,34 @@ async fn select(
     chosen: &mut Option<Chosen>,
     cause: &str,
 ) -> ActResult<bool> {
-    let session = params.session.as_str();
-    let not_chosen = |why: &str| {
-        not_actionable(
-            format!("nothing was chosen in {} \"{}\": {why}", aim.role, aim.name),
-            session,
-        )
+    let navigated = press(actor, aim, params.session.as_str(), cause).await?;
+    let done = match navigated {
+        true => Err(not_chosen(aim, params, "pressing it led to a new page")),
+        false => choose_with_keys(actor, aim, params, chosen, cause).await,
     };
-    let mut focused = false;
+    if done.is_err() {
+        // The list is not left open over the page. Another error came first.
+        let _ = probe(actor, ProbeCommand::Chosen).await;
+    }
+    done
+}
+
+fn not_chosen(aim: &Aim, params: &ActPerformParams, why: &str) -> Error {
+    not_actionable(
+        format!("nothing was chosen in {} \"{}\": {why}", aim.role, aim.name),
+        params.session.as_str(),
+    )
+}
+
+async fn choose_with_keys(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    params: &ActPerformParams,
+    chosen: &mut Option<Chosen>,
+    cause: &str,
+) -> ActResult<bool> {
+    let session = params.session.as_str();
+    let not_chosen = |why: &str| not_chosen(aim, params, why);
     for _ in 0..actor.config.max_attempts {
         let Look { document, root, .. } = actor.tree.look().await?;
         if document != aim.document {
@@ -312,43 +336,40 @@ async fn select(
         let target = choose(actor, &root, &document, &params.locator, session, chosen)?;
         let (list, option) = option_of(actor, &root, target, params)?;
         check_actionable(list, params.intent, session)?;
-        let Some(option) = option else {
+        let Some(node) = option else {
             return Err(not_chosen("the page put another list in its place"));
         };
-        let focus = !focused && !has(&list.states, "focused");
-        let command = match focus {
-            true => ProbeCommand::Focus {
-                node: list.id.clone(),
-            },
-            false => ProbeCommand::Choose { node: option },
-        };
-        let command = serde_json::to_value(command).expect("a probe command serialises");
-        let done = actor.app.probe_call(command).await;
-        if done == Ok(Value::Bool(false)) {
+        let choice = probe(actor, ProbeCommand::Choose { node }).await?;
+        let choice: Option<ProbeChoice> = serde_json::from_value(choice).map_err(|e| {
+            Error::new(
+                ErrorKind::ToolError,
+                format!("the probe's answer to choose makes no sense: {e}"),
+            )
+        })?;
+        let Some(ProbeChoice { keys, marks }) = choice else {
             continue; // The page changed since the look.
-        }
-        let settled = settle_and_log(actor, 1, Some(cause)).await;
-        // The page that this led to can come before the probe's answer.
-        let settled = match (done, settled) {
-            (Err(failed), settled) if !settled.as_ref().is_ok_and(|s| s.navigated) => {
-                return Err(failed.into())
-            }
-            (_, settled) => settled?,
         };
+        if !keys.is_empty() {
+            let pressed = actor.app.input(Input::Keys { keys }).await;
+            // An answer from another page says nothing of this one.
+            let done = probe(actor, ProbeCommand::Chosen).await;
+            let stayed = actor.app.document().await? == aim.document;
+            if stayed {
+                pressed?;
+                if done? != Value::Bool(true) {
+                    return Err(not_chosen("the browser did not take the option"));
+                }
+            }
+        }
+        // The page hears nothing if the option was chosen already.
+        if marks == 0 {
+            mark(actor).await?;
+        }
+        let settled = settle_and_log(actor, marks.max(1), Some(cause)).await?;
         if landed_elsewhere(&settled, aim) {
-            return Err(not_actionable(
-                format!(
-                    "the option was not chosen in {} \"{}\": a new page took its page's \
-                     place right before, and was told to choose instead",
-                    aim.role, aim.name
-                ),
-                session,
-            ));
+            return Err(not_chosen("a new page took its page's place"));
         }
-        if !focus {
-            return Ok(settled.navigated);
-        }
-        focused = true;
+        return Ok(settled.navigated);
     }
     Err(not_chosen("the page changed the list each time"))
 }
