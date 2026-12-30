@@ -39,7 +39,7 @@ export async function runPromoted(
   caller: Caller,
   name: string,
   options: PromotedOptions,
-  body: (session: Session) => Promise<void>,
+  body: (session: Session) => Promise<unknown>,
 ): Promise<void> {
   try {
     const params: Methods["session.new"]["params"] = {};
@@ -68,24 +68,36 @@ export async function runPromoted(
   }
 }
 
-/** A test written by session.promote. It talks to the daemon at
- * SPUL_URL, or ws://127.0.0.1:7777. */
+/** Runs a test's body in a session of its own on the daemon at SPUL_URL, or
+ * ws://127.0.0.1:7777. With no daemon to run on, `alone` can throw before that
+ * becomes a TODO. */
+export async function inSession(
+  t: Reporter,
+  name: string,
+  options: PromotedOptions,
+  body: (session: Session) => Promise<unknown>,
+  alone: (why: string) => void = () => {},
+): Promise<void> {
+  const url = process.env["SPUL_URL"] ?? "ws://127.0.0.1:7777";
+  let client: SpulClient;
+  try {
+    client = await SpulClient.connect(url);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    alone(why);
+    // Spul's failure, not the app's.
+    t.todo(`tool_error: ${why}`);
+    return;
+  }
+  try {
+    const depHash = process.env["SPUL_DEP_HASH"];
+    await runPromoted(t, client, name, depHash ? { depHash, ...options } : options, body);
+  } finally {
+    client.close();
+  }
+}
+
+/** A test written by session.promote. */
 export function promoted(name: string, body: (session: Session) => Promise<void>, options: PromotedOptions = {}): void {
-  nodeTest(name, async (t) => {
-    const url = process.env["SPUL_URL"] ?? "ws://127.0.0.1:7777";
-    let client: SpulClient;
-    try {
-      client = await SpulClient.connect(url);
-    } catch (error) {
-      // No daemon to run on: Spul's failure, not the app's.
-      t.todo(`tool_error: ${error instanceof Error ? error.message : String(error)}`);
-      return;
-    }
-    try {
-      const depHash = process.env["SPUL_DEP_HASH"];
-      await runPromoted(t, client, name, depHash ? { depHash, ...options } : options, body);
-    } finally {
-      client.close();
-    }
-  });
+  nodeTest(name, (t) => inSession(t, name, options, body));
 }

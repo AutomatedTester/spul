@@ -1,0 +1,191 @@
+// What a page has asked its web workers.
+//
+// A page hands a worker its slow work, such as a search, and shows the result
+// when the worker says it. The probe cannot see into a worker, but it sees
+// what the page posts to one and what comes back. So the page is busy with
+// `worker <url>` until the worker has answered as many times as it was asked.
+//
+// Some workers are told things that they do not answer. The page waits no
+// longer once a worker has said nothing for WORKER_SILENCE_MS, and does not
+// wait again for one that has never said anything until it does. A page and a
+// worker that go on and on are waited for WORKER_LIMIT_MS from the last input,
+// and then not until they have fallen quiet.
+//
+// Nothing says which question an answer is for, so they are only counted. A
+// worker that says that it is ready, or how far it is, before it answers is
+// taken to have answered, and an answer that comes too late to be waited for
+// is taken for that to the next question. Nor is a worker waited for that the
+// page listens to without having asked it anything, or that is asked through
+// a port of a MessageChannel. What a worker does runs on real time.
+
+/** How often a talk between the page and a worker is looked at. */
+export const WORKER_LOOK_MS = 500;
+
+/** How long a worker may say nothing before the page stops waiting for it. */
+export const WORKER_SILENCE_MS = 2000;
+
+/** How long the page waits for a worker that it goes on talking to. */
+export const WORKER_LIMIT_MS = 5000;
+
+/** What a worker is spoken to through: itself, or a shared worker's port. */
+type Speaker = Pick<EventTarget, "addEventListener"> & { postMessage: (...args: unknown[]) => void };
+
+type Constructor = (new (...args: unknown[]) => Speaker) & {
+  prototype: Speaker & { terminate?: () => void };
+};
+
+/** The parts of a window that make workers and speak to them. */
+export interface WorkerWindow {
+  Worker?: unknown;
+  SharedWorker?: unknown;
+  MessagePort?: unknown;
+}
+
+export interface WorkerTools {
+  /** Adds a busy reason; call what it returns to end it. */
+  begin: (reason: string) => () => void;
+  /** How many inputs the page has been given. */
+  inputs: () => number;
+  /** Runs something in a task of the probe's own. */
+  task: (then: () => void) => void;
+  /** Must not be tracked work. */
+  setTimeout: (cb: () => void, ms: number) => unknown;
+}
+
+/** The page's side of what it says to one worker. */
+class Talk {
+  readonly #reason: string;
+  readonly #tools: WorkerTools;
+  /** How many answers the worker owes the page. */
+  #owed = 0;
+  /** Ends the busy reason, while there is one. */
+  #end: (() => void) | undefined;
+  /** Whether the worker has ever said anything, and whether it is taken to say nothing. */
+  #spoke = false;
+  #mute = false;
+  /** Whether nothing will ever answer. */
+  #stopped = false;
+  /** Whether either has said something in the last while, so that this is looked at. */
+  #going = false;
+  /** How many looks it has gone on for, and for how many nothing was said. */
+  #looks = 0;
+  #quiet = 0;
+  #inputs = 0;
+
+  constructor(reason: string, tools: WorkerTools) {
+    this.#reason = reason;
+    this.#tools = tools;
+  }
+
+  asked(): void {
+    if (this.#mute || this.#stopped) return;
+    this.#owed++;
+    this.#quiet = 0;
+    const inputs = this.#tools.inputs();
+    if (!this.#going || inputs !== this.#inputs) this.#looks = 0;
+    this.#inputs = inputs;
+    if (!this.#going) this.#look();
+    if (!this.#isBackground()) this.#end ??= this.#tools.begin(this.#reason);
+  }
+
+  answered(): void {
+    this.#spoke = true;
+    this.#mute = false;
+    this.#quiet = 0;
+    if (this.#owed === 0 || --this.#owed > 0) return;
+    // The page's own handler runs after this, in the same task, and may ask
+    // for more.
+    this.#tools.task(() => {
+      if (this.#owed === 0) this.#letGo();
+    });
+  }
+
+  /** The worker was stopped, or never started. */
+  stopped(): void {
+    this.#stopped = true;
+    this.#letGo();
+  }
+
+  /** Whether the two have gone on for too long to be waited for. */
+  #isBackground(): boolean {
+    return this.#looks * WORKER_LOOK_MS >= WORKER_LIMIT_MS;
+  }
+
+  #letGo(): void {
+    this.#end?.();
+    this.#end = undefined;
+  }
+
+  #look(): void {
+    this.#going = true;
+    this.#tools.setTimeout(() => {
+      this.#looks++;
+      if (++this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+        this.#mute = !this.#spoke;
+        this.#owed = 0;
+        this.#going = false;
+        this.#letGo();
+        return;
+      }
+      if (this.#isBackground()) this.#letGo();
+      this.#look();
+    }, WORKER_LOOK_MS);
+  }
+}
+
+/** Keeps the page busy while a worker owes it an answer. */
+export function trackWorkers(win: WorkerWindow, tools: WorkerTools): void {
+  const talks = new WeakMap<object, Talk>();
+  for (const name of ["Worker", "SharedWorker"] as const) {
+    const Native = win[name] as Constructor | undefined;
+    if (typeof Native !== "function") continue;
+    // The browser's own: a subclass of the page's may have others, which must
+    // not run before it is made.
+    const { addEventListener } = Native.prototype;
+    const port = Object.getOwnPropertyDescriptor(Native.prototype, "port")?.get;
+    const hear = (on: Speaker, type: string, heard: (e: Event) => void) =>
+      Reflect.apply(addEventListener, on, [type, heard]);
+    win[name] = new Proxy(Native, {
+      construct(target, args, newTarget) {
+        const worker = Reflect.construct(target, args, newTarget) as Speaker;
+        const speaker = port ? (Reflect.apply(port, worker, []) as Speaker) : worker;
+        const talk = new Talk(`worker ${shortened(String(args[0]))}`, tools);
+        talks.set(speaker, talk);
+        // Heard before the page's own handlers.
+        for (const type of ["message", "messageerror"]) {
+          hear(speaker, type, () => talk.answered());
+        }
+        hear(worker, "error", (e) => {
+          // Its script did not load, or something in it failed.
+          if ((e as Partial<ErrorEvent>).message === undefined) talk.stopped();
+          else talk.answered();
+        });
+        return worker;
+      },
+    });
+  }
+  for (const Speaks of [win.Worker, win.MessagePort] as Array<Constructor | undefined>) {
+    const postMessage = Speaks?.prototype.postMessage;
+    if (!Speaks || !postMessage) continue;
+    Speaks.prototype.postMessage = new Proxy(postMessage, {
+      apply(target, self: object, args) {
+        // It throws for what cannot be sent.
+        Reflect.apply(target, self, args);
+        talks.get(self)?.asked();
+      },
+    });
+  }
+  const made = (win.Worker as Constructor | undefined)?.prototype;
+  if (!made?.terminate) return;
+  made.terminate = new Proxy(made.terminate, {
+    apply(target, self: object, args) {
+      Reflect.apply(target, self, args);
+      talks.get(self)?.stopped();
+    },
+  });
+}
+
+/** A worker made from a `data:` URL can have a huge one. */
+function shortened(url: string): string {
+  return url.length > 120 ? `${url.slice(0, 120)}…` : url;
+}

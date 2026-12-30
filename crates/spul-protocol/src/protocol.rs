@@ -3,6 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::codes::ErrorCode;
 use crate::timeline::{ClockMode, Event, Origin, ServiceBody, Stream};
 
 /// A field that must be present but may be `null`: unlike a plain
@@ -307,6 +308,12 @@ impl Error {
                 next: Vec::new(),
             }),
         }
+    }
+
+    /// Says which problem this is, so that `spul explain` can tell more.
+    pub fn with_code(mut self, code: ErrorCode) -> Self {
+        self.data.error_code = Some(code.as_str().to_string());
+        self
     }
 
     pub fn with_next(mut self, next: Vec<NextCall>) -> Self {
@@ -827,7 +834,9 @@ pub struct ServiceWork {
     /// Declared periodic work, which settling never waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub periodic: Option<bool>,
-    /// A job that waits to run, here or in another process of the service.
+    /// A job that waits to run, here or in another process of the service, or
+    /// a message that queues jobs which have no id yet and is named after the
+    /// queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1523,7 +1532,8 @@ pub struct SnapshotRecord {
 }
 
 /// Compares a run's timeline with a baseline's. `baseline` defaults to the
-/// last passing run of the same test at the nearest ancestor commit.
+/// last passing run of the same test at the nearest ancestor commit, or for
+/// a run on changed files an earlier pass on such files (`spec/diverge.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DivergeParams {

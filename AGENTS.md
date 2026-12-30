@@ -50,7 +50,7 @@ CONTRIBUTING.md; change both together.
 | Path | Area |
 | --- | --- |
 | `spec/`, `crates/spul-protocol` | Contracts |
-| `crates/spul-daemon`, `crates/spul` | Daemon, protocol server, CLI |
+| `crates/spul-daemon`, `crates/spul`, `docs/errors` | Daemon, protocol server, CLI, and what each error code means |
 | `crates/spul-timeline` | Timeline store and queries |
 | `crates/spul-browser` | Browser driver and BiDi endpoint |
 | `crates/spul-semantic`, `probe/web` (tree) | Semantic model for web |
@@ -58,7 +58,7 @@ CONTRIBUTING.md; change both together.
 | `crates/spul-build` | Build driver and hashed graph |
 | `crates/spul-process` | Ending the processes Spul started, on Windows |
 | `liveview`, `client/ts`, `e2e`, `testdata` | Live view, client, e2e suite |
-| `crates/spul-engine`, `.github/workflows` | Integration: the wired engine and CI |
+| `crates/spul-engine`, `.github` | Integration: the wired engine and CI |
 | `crates/spul-diverge` | First divergence |
 | `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
 | `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |

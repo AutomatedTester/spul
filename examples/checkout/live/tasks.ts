@@ -60,7 +60,7 @@ async function shell<M extends "build.run" | "test.run" | "graph.gaps">(project:
 async function testAll(project: Project): Promise<RunResult> {
   const result = await shell(project, "test.run", "--selection", "all", "--filter", TARGET);
   const items = result.items ?? [];
-  const unknown = items.find((i) => i.outcome === "tool_error" || i.reason?.startsWith("tool_error"));
+  const unknown = items.find((i) => i.outcome === "tool_error");
   if (unknown || items.length === 0) throw new Error(`tool_error: ${unknown ? `${unknown.name}: ${unknown.reason}` : JSON.stringify(result)}`);
   return result;
 }
