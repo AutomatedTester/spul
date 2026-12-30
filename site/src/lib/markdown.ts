@@ -5,7 +5,7 @@ import { parse, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
 import { linkFrom } from "./guides.ts";
-import { DESCRIPTION, TITLE, caption, errors, frameworks, install, license, recorded, recording, showing, steps, suite, suiteGuides, summary } from "./home.ts";
+import { DESCRIPTION, TITLE, caption, compared, errors, frameworks, install, license, recorded, recording, showing, steps, suite, suiteGuides, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
 
 export const SITE = "https://spul.dev";
@@ -68,7 +68,7 @@ export const homeMarkdown = (): string =>
     `${frameworks.says} See [each version](${SITE}${markdownOf("/docs/frameworks/")}).`,
     `## ${suite.says}`,
     block(suite.commands.join("\n")),
-    `${recording.says} ${recorded.says}`,
+    `${recording.says} ${recorded.says} ${compared.says}`,
     suiteGuides.map(({ tool, address, part }) => `- [Record a ${tool} suite](${SITE}${markdownOf(address)}${part})`).join("\n"),
     `## ${errors.says}`,
     block(errors.output),

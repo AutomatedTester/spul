@@ -87,6 +87,7 @@ import { REPOSITORY } from "../lib/repository.ts";
             <pre>{home.suite.commands.join("\n")}</pre>
             <p>{home.recording.says}</p>
             <p>{home.recorded.says}</p>
+            <p>{home.compared.says}</p>
             <p class="guides">
               {home.suiteGuides.map(({ tool, address, part }) => <a href={address + part}>{`Record a ${tool} suite`}</a>)}
             </p>

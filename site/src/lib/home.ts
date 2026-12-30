@@ -95,6 +95,15 @@ export const recording: Statement = {
   ],
 };
 
+/** What the headline promises, a recording alone does not do. */
+export const compared: Statement = {
+  says: "To see the first thing that changed between two runs, write the test with Spul.",
+  shownBy: [
+    { file: "docs/limits.md", has: "find what first differed between two runs" },
+    { file: "docs/coming-from-selenium.md", has: "Both can run beside each other" },
+  ],
+};
+
 export const recorded: Statement = {
   says: "Selenium and WebdriverIO suites need Spul’s address in their settings. Cypress suites need no change, and have to run in Firefox.",
   shownBy: [
@@ -154,4 +163,4 @@ export const license: Statement = {
 };
 
 /** Everything the page says. */
-export const statements: Statement[] = [headline, summary, showing, caption, ...steps, suite, recording, recorded, install, frameworks, errors, license];
+export const statements: Statement[] = [headline, summary, showing, caption, ...steps, suite, recording, recorded, compared, install, frameworks, errors, license];
