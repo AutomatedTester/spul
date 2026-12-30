@@ -169,7 +169,7 @@ jobs:
               sudo rm -rf /opt/google/chrome /usr/bin/google-chrome* /usr/bin/chromium* /usr/bin/chromedriver /usr/bin/firefox /usr/bin/geckodriver /usr/local/bin/chrome* /usr/local/bin/geckodriver /usr/local/share/chrom* ;;
             macOS)
               sudo rm -rf /Applications/*Chrome*.app /Applications/Firefox.app
-              rm -f "$(brew --prefix)"/bin/{chromedriver,geckodriver} ;;
+              sudo rm -f {"$(brew --prefix)",/usr/local}/bin/{chromedriver,geckodriver} ;;
             Windows)
               rm -rf "/c/Program Files/Google/Chrome" "/c/Program Files/Mozilla Firefox" /c/SeleniumWebDrivers ;;
           esac

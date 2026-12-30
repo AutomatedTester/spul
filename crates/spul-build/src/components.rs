@@ -1546,6 +1546,7 @@ fn item(name: &str, outcome: ItemOutcome, reason: Option<String>) -> RunItem {
         name: name.to_string(),
         outcome,
         reason,
+        error_code: None,
     }
 }
 

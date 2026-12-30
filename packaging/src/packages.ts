@@ -85,6 +85,10 @@ export function layOutSpul(repo: string, dir: string): Manifest {
     bin: { spul: "bin/spul.js" },
     exports: { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" }, "./package.json": "./package.json" },
     engines: { node: ">=22.18" },
+    // The system's package is what uses it. But all of what an optional package
+    // needs is optional too, and pnpm at times leaves it out: when it first
+    // meets it below the package of another system, which it skips.
+    dependencies: { "@selenium/manager": seleniumManager },
     optionalDependencies: Object.fromEntries(systems.map((system) => [packageOf(system), version])),
   });
 }
