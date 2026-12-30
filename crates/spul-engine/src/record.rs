@@ -22,9 +22,9 @@ use spul_timeline::{RunOptions, TimelineWriter};
 
 use crate::{now_rfc3339, Wired};
 
-/// How long ending the sessions that are still open may take: each asks its
-/// browser first, for 10 seconds.
-const STOPPING: Duration = Duration::from_secs(30);
+/// How long ending the sessions that are still open may take: one that is just
+/// starting is waited for, as its browser cannot be stopped before.
+const STOPPING: Duration = Duration::from_secs(90);
 
 /// A WebDriver endpoint whose sessions are recorded. Finish it: a run that is
 /// not finished has no verdict.

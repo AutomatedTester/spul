@@ -7,7 +7,7 @@ use spul_browser::browser::LaunchOptions;
 use spul_engine::record::Recorded;
 use spul_protocol::timeline::RunOutcome;
 
-use crate::{engine, stopped, system, BAD_REQUEST, FAIL, TOOL_ERROR};
+use crate::{engine, system, BAD_REQUEST, FAIL, TOOL_ERROR};
 
 /// Where the command finds the endpoint its sessions have to go to.
 const URL: &str = "SPUL_WEBDRIVER_URL";
@@ -31,8 +31,7 @@ pub(crate) async fn record(command: &[String]) -> u8 {
         Err(e) => return failed(&e.to_string()),
     };
     // Listened for from before the command starts until all has ended.
-    let signal = stopped();
-    tokio::pin!(signal);
+    let mut signals = system::Signals::new();
     let mut command = tokio::process::Command::new(system::program(program));
     command
         .args(args)
@@ -47,16 +46,21 @@ pub(crate) async fn record(command: &[String]) -> u8 {
             return BAD_REQUEST;
         }
     };
-    let mut signalled = false;
+    let mut stops = 0;
     let (mut code, outcome) = tokio::select! {
         ended = child.wait() => match ended {
             Ok(status) if status.success() => (0, RunOutcome::Pass),
             Ok(status) => (system::exit_code(status).unwrap_or(FAIL), RunOutcome::Fail),
             Err(e) => (failed(&e.to_string()), RunOutcome::ToolError),
         },
-        code = &mut signal => {
-            signalled = true;
-            system::end(&mut child).await;
+        code = signals.next() => {
+            stops += 1;
+            // A second time, it is not given the time to stop by itself.
+            let again = async {
+                signals.next().await;
+                stops += 1;
+            };
+            system::end(&mut child, again).await;
             (code, RunOutcome::ToolError)
         }
     };
@@ -65,10 +69,14 @@ pub(crate) async fn record(command: &[String]) -> u8 {
     let recorded = loop {
         tokio::select! {
             recorded = &mut finishing => break recorded,
-            // Heard, so that a second one ends Spul at once.
-            stopped = &mut signal, if !signalled => {
-                signalled = true;
+            stopped = signals.next() => {
+                stops += 1;
                 code = stopped;
+                // Ending the browsers takes a moment. A third time, nobody
+                // wants to wait for that either.
+                if stops > 2 {
+                    std::process::exit(i32::from(code));
+                }
             }
         }
     };
@@ -93,7 +101,9 @@ fn say(program: &str, recorded: &Recorded, outcome: RunOutcome) {
         println!("recorded {run}");
     }
     match recorded.runs.len() {
-        0 if outcome == RunOutcome::ToolError || !recorded.refused.is_empty() => {}
+        0 if outcome == RunOutcome::ToolError
+            || !recorded.refused.is_empty()
+            || !recorded.errors.is_empty() => {}
         0 => eprintln!(
             "spul: recorded nothing: {program} opened no browser session at the address in \
              {URL}. Have its settings use that address: \

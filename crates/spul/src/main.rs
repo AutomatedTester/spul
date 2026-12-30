@@ -78,8 +78,8 @@ enum Command {
     /// Run the browser tests you have, and record each browser session they
     /// open. The tests stay as they are. Their settings have to send
     /// WebDriver to the address in SPUL_WEBDRIVER_URL, which Spul sets for
-    /// the command. Exits with the command's own code, or 3 when nothing was
-    /// recorded. How to set up WebdriverIO:
+    /// the command. Exits with the command's own code, or 3 when it passed
+    /// but its recording is missing or not complete. How to set up WebdriverIO:
     /// https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md
     Record {
         /// The command that runs the tests, such as `npx wdio run wdio.conf.js`.

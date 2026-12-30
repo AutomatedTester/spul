@@ -2,6 +2,7 @@
 
 use std::{
     ffi::OsStr,
+    future::Future,
     path::PathBuf,
     process::{ExitStatus, Stdio},
 };
@@ -52,9 +53,9 @@ pub(crate) fn end_all_with_this_process() {
 /// Nothing: [`end`] finds what a command started.
 pub(crate) fn start_to_be_ended(_command: &mut Command) {}
 
-/// Kills `child` and what it started. Windows has no signal that asks a
-/// program in another process group.
-pub(crate) async fn end(child: &mut Child) {
+/// Kills `child` and what it started, whether or not `now` has resolved:
+/// Windows has no signal that asks a program to stop.
+pub(crate) async fn end(child: &mut Child, _now: impl Future<Output = ()>) {
     if let Some(id) = child.id() {
         let _ = Command::new("taskkill")
             .args(["/T", "/F", "/PID", &id.to_string()])

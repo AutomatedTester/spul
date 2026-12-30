@@ -1,9 +1,10 @@
 //! What the command does on every system but Windows.
 
 use std::{
+    future::Future,
     os::unix::process::ExitStatusExt,
     process::{ExitStatus, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use tokio::{
@@ -77,20 +78,26 @@ pub(crate) fn start_to_be_ended(command: &mut Command) {
     command.process_group(0);
 }
 
-/// Asks `child` and what it started to stop, and kills what is left.
-pub(crate) async fn end(child: &mut Child) {
+/// Asks `child` and what it started to stop, and kills what is left once
+/// `now` resolves, or after a while.
+pub(crate) async fn end(child: &mut Child, now: impl Future<Output = ()>) {
     let Some(group) = child.id() else { return };
-    signal_group(group, "TERM").await;
-    let deadline = Instant::now() + GRACE;
-    // An exited leader stays in its group until it is waited for.
-    while child.try_wait().is_ok() && signal_group(group, "0").await {
-        if Instant::now() >= deadline {
-            signal_group(group, "KILL").await;
-            break;
+    if signal_group(group, "TERM").await {
+        let ended = async {
+            // An exited leader stays in its group until it is waited for.
+            while child.try_wait().is_ok() && signal_group(group, "0").await {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::select! {
+            () = ended => {}
+            () = now => {}
+            () = tokio::time::sleep(GRACE) => {}
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        signal_group(group, "KILL").await;
     }
-    let _ = child.wait().await;
+    // Where there is no `kill` to run, this ends the command alone.
+    let _ = child.kill().await;
 }
 
 /// Sends a signal by the system's `kill`: the workspace allows no `unsafe`.

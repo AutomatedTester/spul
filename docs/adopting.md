@@ -36,8 +36,9 @@ spul view
 ```
 
 The live view then shows each session: every command, request and console
-message, with a picture after each navigation, click and typed text. The command's
-exit code is the suite's own, or 3 when no session reached Spul.
+message, with a picture after each navigation, click and typed text. The exit code is the
+suite's own, or 3 when the suite passed but its recording is missing or not
+complete.
 
 - **Spul starts the browser**, the one that `SPUL_BROWSER` names (Chrome unless
   you say `firefox`), so `browserName` has to be the same. Your other
