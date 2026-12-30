@@ -6,10 +6,10 @@ suite runs unchanged on all of them ([examples/shop](../examples/shop/README.md)
 Frameworks for servers have a small API instead, which takes a shop's returns,
 and a suite of its own ([samples](../probe/conformance/samples/README.md)).
 
-The tables are what CI tested, where and how often: on "each change" to Spul, or
-"each night". An earlier version that is still supported has a row of its own
-where it is tested too. A framework or a version that is not here may well
-work, but nothing shows that it does.
+The tables are what CI tested, where and how often: on "each change" to Spul that
+can affect it, or "each night". An earlier version that is still supported has a
+row of its own where it is tested too. A framework or a version that is not here
+may well work, but nothing shows that it does.
 
 <!-- From what CI ran, by examples/shop/scripts/frameworks.ts: do not edit. -->
 

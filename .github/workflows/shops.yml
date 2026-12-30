@@ -2,11 +2,11 @@
 # browser: `spul ci` builds the shop, runs its own tests and then the shared
 # end-to-end suite on it. A shop is any examples/shop-<stack>, so a new one is
 # tested with no change here, but docs/frameworks.md needs a row for it. ci.yml
-# calls this for every pull request, on Linux in both browsers and on Windows
-# in Chrome. Firefox on Windows takes far longer to start, so it runs each
-# night, and so do the shops with a patch in examples/shop/previous, on an
-# earlier version of their framework. shops-newest.yml calls this for the
-# newest releases.
+# calls this with the shops that a pull request can affect, on Linux in both
+# browsers and, for code that Windows runs differently, on Windows in Chrome.
+# Firefox on Windows takes far longer to start, so it runs each night, and so
+# do the shops with a patch in examples/shop/previous, on an earlier version of
+# their framework. shops-newest.yml calls this for the newest releases.
 name: Shops
 
 on:
@@ -19,6 +19,14 @@ on:
         description: Which tests, change's or night's or those of the newest releases
         type: string
         default: change
+      stacks:
+        description: The shops to test, as a JSON list such as ["rails"]. Without any, all of them
+        type: string
+        default: ""
+      windows:
+        description: Those of them to test on Windows too, as such a list. Without any list, all of them
+        type: string
+        default: ""
       spul:
         description: The run's artifact that holds spul for Linux. Without one, each job builds it
         type: string
@@ -45,13 +53,16 @@ jobs:
         # The input is there only when another workflow calls this one.
         env:
           WHEN: ${{ inputs.when || 'night' }}
+          STACKS: ${{ inputs.stacks }}
+          WINDOWS: ${{ inputs.windows }}
         run: |
           shopt -s nullglob
           shops=(examples/shop-*/)
           stacks=$(printf '%s\n' "${shops[@]}" | sed -E 's|^examples/shop-(.*)/$|\1|' | jq -Rnc '[inputs | select(. != "")]')
+          stacks=${STACKS:-$stacks}
           patches=(examples/shop/previous/*.patch)
           previous=$(printf '%s\n' "${patches[@]}" | sed -E 's|^.*/(.*)\.patch$|\1|' | jq -Rnc '[inputs | select(. != "")]')
-          tests=$(jq -nc --arg when "$WHEN" --argjson stacks "$stacks" --argjson previous "$previous" '
+          tests=$(jq -nc --arg when "$WHEN" --argjson stacks "$stacks" --argjson windows "${WINDOWS:-$stacks}" --argjson previous "$previous" '
             def on($os; $browser; $versions): {stack: ., os: $os, browser: $browser, versions: $versions};
             [ $stacks[]
               | if $when == "night" then
@@ -62,7 +73,7 @@ jobs:
                 else
                   on("ubuntu"; "chrome"; "own"),
                   on("ubuntu"; "firefox"; "own"),
-                  on("windows"; "chrome"; "own")
+                  (select(IN($windows[])) | on("windows"; "chrome"; "own"))
                 end ]')
           echo "tests=$tests" | tee -a "$GITHUB_OUTPUT"
 

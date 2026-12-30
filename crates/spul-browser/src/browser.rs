@@ -278,23 +278,29 @@ impl LaunchOptions {
     ///   one) and `SPUL_FIREFOX_ARGS`.
     ///
     /// Arguments are space separated. The error says what is missing.
+    /// [`LaunchOptions::find`] then asks Selenium Manager for it.
     pub fn try_from_env() -> Result<Self, String> {
         Self::from_vars(|name| std::env::var_os(name), on_path)
     }
 
-    fn from_vars(
+    /// The browser `SPUL_BROWSER` names, if Spul drives it.
+    pub(crate) fn kind_from(
+        var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Option<BrowserKind> {
+        var("SPUL_BROWSER").map_or(Some(BrowserKind::Chrome), |name| {
+            BrowserKind::from_name(&name.to_string_lossy())
+        })
+    }
+
+    pub(crate) fn from_vars(
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
         on_path: impl Fn(&str) -> Option<PathBuf>,
     ) -> Result<Self, String> {
-        let browser = match var("SPUL_BROWSER") {
-            None => BrowserKind::Chrome,
-            Some(name) => {
-                let name = name.to_string_lossy();
-                BrowserKind::from_name(&name).ok_or_else(|| {
-                    format!("SPUL_BROWSER is {name:?}; Spul drives \"chrome\" or \"firefox\"")
-                })?
-            }
-        };
+        let browser = Self::kind_from(&var).ok_or_else(|| {
+            let name = var("SPUL_BROWSER").unwrap_or_default();
+            let name = name.to_string_lossy();
+            format!("SPUL_BROWSER is {name:?}; Spul drives \"chrome\" or \"firefox\"")
+        })?;
         let path = |var_name: &str, program: &str| {
             var(var_name)
                 .map(PathBuf::from)
@@ -441,9 +447,9 @@ impl LaunchOptions {
     }
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
         .find(|path| path.is_file())
 }
 
