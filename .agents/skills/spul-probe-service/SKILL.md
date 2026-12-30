@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:e44090a098c0d8ae6a559efb28456bfbda84368fcf9ad2f23f60b3c47296b923
+# spul:generated sha256:cbfe9e113e736871621f4c08934cf34e121239a6b90412eff85da25ba60a78c3
 name: spul-probe-service
 description: "Give a service its Spul probe, so that runs record what it does and tests wait until it is done. Use when a run says a service has no probe, when Spul refuses a check because nothing records what a service does, or when you add a Node.js, Python or Ruby service or web framework to spul.toml."
 license: Apache-2.0
@@ -14,8 +14,8 @@ inputs can differ. Spul loads the probe when it starts the service, here
 | Runtime | Requests served | Queries | Jobs |
 | --- | --- | --- | --- |
 | Node.js 20.6 or later; 22.15 for queries and jobs of a service that uses `import` | `http` and `https`, and so Next.js, Nuxt, Express and NestJS | `pg`; ioredis and node-redis (not in a bundle) | pg-boss, BullMQ |
-| Python 3.10 or later | uvicorn, gunicorn and waitress, and so Django, FastAPI and Flask; aiohttp; `http.server` | asyncpg, psycopg 3 | Django's tasks in its database, Procrastinate |
-| Ruby 3.3 or later | Puma, and so Rails | `pg` | Active Job's, on Solid Queue and others |
+| Python 3.10 or later | uvicorn, gunicorn and waitress, and so Django, FastAPI and Flask; aiohttp; `http.server` | asyncpg, psycopg 3 | Celery 5.4 or later, Django's tasks in its database, Procrastinate |
+| Ruby 3.3 or later | Puma, and so Rails | `pg` | Sidekiq 7 or 8; Active Job's, on Solid Queue and others |
 
 A session lives as long as its daemon. Start one with `spul up` in the
 background, and add `--daemon` with its address to every command below. Start

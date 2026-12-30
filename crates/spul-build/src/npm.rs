@@ -391,7 +391,9 @@ impl Npm {
         // Only the node being tested names a hash; one Spul inherited
         // from a script that ran it would be another node's.
         cmd.env_remove("SPUL_DEP_HASH");
+        cmd.env_remove(PACKAGE);
         if let Some((reports, dep_hash)) = test {
+            cmd.env(PACKAGE, &p.name);
             if let Some(hash) = dep_hash {
                 cmd.env("SPUL_DEP_HASH", hash);
             }
@@ -712,6 +714,23 @@ pub(crate) struct Reports {
     dir: PathBuf,
 }
 
+/// `report`, with each quotation mark escaped once. Before version 26 Node.js
+/// escapes them twice in an attribute, so `"` reads as `&quot;`. Such a report
+/// has none that is escaped once, but in its comments, which hold what tests
+/// log as it is.
+fn quotes_once(report: String) -> String {
+    let mut parts = report.split("<!--");
+    let first = parts.next().unwrap_or_default();
+    let after = parts.map(|p| p.split_once("-->").map_or("", |(_, rest)| rest));
+    if std::iter::once(first)
+        .chain(after)
+        .any(|p| p.contains("&quot;"))
+    {
+        return report;
+    }
+    report.replace("&amp;quot;", "&quot;")
+}
+
 /// A node:test reporter that writes the JUnit report of its run to a file of
 /// its own in `DIR`, and nothing to its destination. Of a test that a hook
 /// failed, node's message says only which hook, so the hook's reason is added.
@@ -743,6 +762,10 @@ export default async function* spulJunit(source) {
   await new Promise((done, fail) => out.end((e) => (e ? fail(e) : done())));
 }
 "#;
+
+/// What a test script is told that its tests' results are named after, so
+/// that the client's `test` can name its runs as `<it>::<test>` too.
+pub(crate) const PACKAGE: &str = "SPUL_PACKAGE";
 
 impl Reports {
     pub(crate) fn new() -> ToolResult<Self> {
@@ -798,7 +821,7 @@ impl Reports {
 
     /// Every non-empty JUnit report the script's runs wrote, oldest first.
     pub(crate) fn read(&self) -> Vec<String> {
-        self.read_all("xml")
+        self.read_all("xml").into_iter().map(quotes_once).collect()
     }
 
     /// Those of the files ending in `kind`.
@@ -840,6 +863,7 @@ fn item(name: &str, outcome: ItemOutcome, reason: Option<String>) -> RunItem {
         name: name.to_string(),
         outcome,
         reason,
+        error_code: None,
     }
 }
 
@@ -1214,6 +1238,44 @@ mod tests {
     }
 
     #[test]
+    fn quotation_marks_in_names_and_reasons_are_read_as_written() {
+        let t = workspace();
+        write(
+            t.path(),
+            "packages/a/test/a.test.mjs",
+            "import { test } from 'node:test';\n\
+             test('says \"hi\" & <b>', () => { throw new Error('no \"Pay\" & <b>'); });\n",
+        );
+        let items = Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
+        assert_eq!(items[0].name, "@x/a::says \"hi\" & <b>");
+        assert_eq!(items[0].reason.as_deref(), Some("no \"Pay\" & <b>"));
+    }
+
+    /// Node.js 26 escapes each quotation mark once, as XML has it.
+    #[test]
+    fn a_report_that_escapes_quotation_marks_once_is_left_alone() {
+        let once = r#"<testcase name="a &quot;b&quot; &amp;quot;"/>"#;
+        assert_eq!(quotes_once(once.into()), once);
+        let twice = r#"<testcase name="a &amp;quot;b&amp;quot; &amp; c"/>"#;
+        assert_eq!(
+            quotes_once(twice.into()),
+            r#"<testcase name="a &quot;b&quot; &amp; c"/>"#
+        );
+    }
+
+    /// Node.js writes what a test logs into comments, as it is.
+    #[test]
+    fn what_a_test_logs_does_not_say_how_a_report_escapes() {
+        let logged = r#"<a name="&amp;quot;b"/><!-- &quot; --><!-- <i> -->"#;
+        assert_eq!(
+            quotes_once(logged.into()),
+            r#"<a name="&quot;b"/><!-- &quot; --><!-- <i> -->"#
+        );
+        let once = r#"<!-- x --><a name="&quot;b &amp;quot;"/>"#;
+        assert_eq!(quotes_once(once.into()), once);
+    }
+
+    #[test]
     fn a_hook_that_fails_a_test_is_named_with_its_own_reason() {
         let t = workspace();
         write(
@@ -1313,6 +1375,20 @@ mod tests {
         driver.test(&params).unwrap();
         let seen = fs::read_to_string(t.path().join("packages/a/hash.txt")).unwrap();
         assert_eq!(seen, node.hash);
+    }
+
+    /// The client's `test` names its runs by it, as the results are named.
+    #[test]
+    fn a_test_script_sees_what_its_results_are_named_after() {
+        let t = workspace();
+        write(
+            t.path(),
+            "packages/a/package.json",
+            r#"{"name":"@x/a","type":"module","scripts":{"test":"node -e \"require('fs').writeFileSync('of.txt', process.env.SPUL_PACKAGE ?? 'none')\""}}"#,
+        );
+        Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
+        let seen = fs::read_to_string(t.path().join("packages/a/of.txt")).unwrap();
+        assert_eq!(seen, "@x/a");
     }
 
     #[test]

@@ -12,6 +12,7 @@ use spul_protocol::services::Runtime;
 use spul_protocol::tool::{ToolError, ToolResult};
 
 use crate::plan::{Member, Planned};
+use crate::system;
 use crate::token::TokenKey;
 
 /// A name as it appears in an environment variable: upper-cased, with `-`
@@ -168,7 +169,7 @@ impl Environment {
     fn with_directory(&self, name: &str, dir: &Path) -> String {
         let dir = whole(dir).to_string_lossy().into_owned();
         match self.inherited.get(name).filter(|v| !v.is_empty()) {
-            Some(existing) => format!("{dir}{}{existing}", path_separator()),
+            Some(existing) => format!("{dir}{}{existing}", system::PATH_SEPARATOR),
             None => dir,
         }
     }
@@ -180,11 +181,7 @@ impl Environment {
 fn file_url(path: &Path) -> String {
     let path = whole(path);
     let path = path.to_string_lossy();
-    if cfg!(windows) {
-        windows_url(&path)
-    } else {
-        format!("file://{}", percent_encoded(&path))
-    }
+    system::file_url(&path)
 }
 
 /// A path that is relative to Spul's own directory, in full: a service has
@@ -196,26 +193,8 @@ fn whole(path: &Path) -> PathBuf {
     }
 }
 
-/// The URL of a path as Windows spells it: from a drive or a server, in
-/// either's long form (`\\?\`) too.
-fn windows_url(path: &str) -> String {
-    let path = path.replace('\\', "/");
-    let (server, path) = match path.strip_prefix("//?/") {
-        Some(long) => match long.strip_prefix("UNC/") {
-            Some(share) => (true, share),
-            None => (false, long),
-        },
-        None => match path.strip_prefix("//") {
-            Some(share) => (true, share),
-            None => (false, path.trim_start_matches('/')),
-        },
-    };
-    let start = if server { "file://" } else { "file:///" };
-    format!("{start}{}", percent_encoded(path))
-}
-
 /// A path with every byte that could mean something else in a URL escaped.
-fn percent_encoded(path: &str) -> String {
+pub(crate) fn percent_encoded(path: &str) -> String {
     let mut encoded = String::new();
     for byte in path.bytes() {
         match byte {
@@ -227,31 +206,9 @@ fn percent_encoded(path: &str) -> String {
     encoded
 }
 
-fn path_separator() -> char {
-    if cfg!(windows) {
-        ';'
-    } else {
-        ':'
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_windows_path_has_a_url() {
-        for (path, url) in [
-            (r"C:\spul\probe.js", "file:///C:/spul/probe.js"),
-            (r"\\?\D:\my spul\probe.js", "file:///D:/my%20spul/probe.js"),
-            (r"\\host\share\probe.js", "file://host/share/probe.js"),
-            (r"\\?\UNC\host\share\probe.js", "file://host/share/probe.js"),
-            ("C:/é#/probe.js", "file:///C:/%C3%A9%23/probe.js"),
-            ("/spul/probe.js", "file:///spul/probe.js"),
-        ] {
-            assert_eq!(windows_url(path), url);
-        }
-    }
 
     #[test]
     fn a_relative_path_is_from_spuls_own_directory() {

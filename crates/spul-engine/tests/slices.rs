@@ -1416,6 +1416,64 @@ async fn a_bullmq_job_runs_before_its_request_settles_or_when_the_clock_gets_the
 }
 
 #[tokio::test]
+async fn a_bullmq_job_is_recorded_queued_first_when_its_worker_is_quicker() {
+    let dir = shop_on_bullmq();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_redis(&e),
+    };
+    // What each job did, by its queue and its id.
+    let jobs = || {
+        let mut jobs = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for e in api.events(Stream::Service) {
+            if e.body["kind"] == "job" {
+                let word = |key: &str| e.body[key].as_str().unwrap().to_owned();
+                let job = format!("{} {}", word("queue"), word("id"));
+                jobs.entry(job).or_default().push(word("phase"));
+            }
+        }
+        jobs
+    };
+    let done = ["queued", "started", "finished"];
+    let ada = json!({"email": "ada@example.com"});
+    api.post("/orders/slow", ada).await;
+    let both = json!({"emails": ["ada@example.com", "bob@example.com"]});
+    api.post("/newsletters/slow", both).await;
+    // Those below another job, which is queued once they are done.
+    let parts = json!({"parts": ["cup", "saucer"]});
+    api.post("/packages/slow", parts).await;
+    let all = jobs();
+    assert_eq!(all.len(), 6, "{all:?}");
+    assert!(all.values().all(|steps| *steps == done), "{all:?}");
+    // One that failed and was tried again before the shop heard its id.
+    let failed = json!({"email": "bounces@example.com"});
+    let failed = api.post("/orders/slow", failed).await;
+    let job = format!("mail {}", failed["job"].as_str().unwrap());
+    let twice = ["queued", "started", "failed"].repeat(2);
+    assert_eq!(jobs()[&job], twice);
+    // One that failed, tried again by hand.
+    let failed = json!({"email": "bounces@example.com"});
+    let failed = api.post("/orders", failed).await;
+    let job = format!("mail {}", failed["job"].as_str().unwrap());
+    let before = jobs()[&job].len();
+    api.post("/failures/retry/slow", failed).await;
+    assert_eq!(jobs()[&job][before..], ["queued", "started", "failed"]);
+    // One that has an id of the shop's own, and ran before.
+    for times in 1..=2 {
+        api.post("/payments/slow", json!({"order": 1})).await;
+        assert_eq!(jobs()["mail payment-1"], done.repeat(times));
+    }
+    // One for later, that is wanted now.
+    let later = json!({"email": "ada@example.com", "hours": 1});
+    let later = api.post("/reminders", later).await;
+    api.post("/reminders/now/slow", later).await;
+    let steps = &jobs()["mail reminder-ada@example.com"];
+    assert_eq!(steps[..2], ["queued", "cancelled"]);
+    assert_eq!(steps[2..], done);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
 async fn a_shops_own_commands_to_redis_are_recorded_and_wait_by_the_clock() {
     let dir = shop_on_bullmq();
     let config = dir.path().join("spul.toml");
@@ -1718,13 +1776,19 @@ asyncio.run(work())
 const DJANGO: &str = r#"
 import os, subprocess, sys
 from celery import Celery
+from celery.schedules import crontab
 from django.http import HttpResponse
 from django.urls import path
 
 DEBUG, SECRET_KEY, ALLOWED_HOSTS, ROOT_URLCONF, USE_TZ = True, "x", ["*"], "site_app", True
 
 app = Celery("shop", broker=os.environ["REDIS_URL"], backend=os.environ["REDIS_URL"])
+app.conf.beat_schedule = {"report": {"task": "report", "schedule": crontab(hour=4, minute=0)}}
 sent = app.backend.client
+
+@app.task(name="report")
+def report():
+    sent.rpush("sent", "report")
 
 @app.task(name="receipt", bind=True)
 def receipt(self, email):
@@ -1773,19 +1837,23 @@ fn python_with_celery() -> Option<String> {
     None
 }
 
-#[tokio::test]
-async fn a_tap_settles_once_its_celery_task_has_run_and_a_retry_waits_for_the_clock() {
-    let Some(python) = python_with_celery() else {
-        return;
-    };
+/// That site with these Celery commands beside it, or `None` where there is
+/// no Celery.
+fn django_with(commands: &[&str]) -> Option<tempfile::TempDir> {
+    let python = python_with_celery()?;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("site_app.py"), DJANGO).unwrap();
     let port = free_port();
+    let celery = |command: &&str| {
+        let args: String = command.split(' ').map(|a| format!(", \"{a}\"")).collect();
+        format!("['{python}', \"-m\", \"celery\", \"-A\", \"site_app\"{args}]")
+    };
+    let workers: Vec<_> = commands.iter().map(celery).collect();
     let toml = format!(
         r#"
 [services.shop]
 start = ['{python}', "-m", "django", "runserver", "--noreload", "127.0.0.1:{port}"]
-workers = [['{python}', "-m", "celery", "-A", "site_app", "worker", "--concurrency=2"]]
+workers = [{}]
 runtime = "python"
 port = {port}
 database = "jobs"
@@ -1799,9 +1867,18 @@ services = ["shop"]
 
 [world]
 slice = "shop"
-"#
+"#,
+        workers.join(", ")
     );
     std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    Some(dir)
+}
+
+#[tokio::test]
+async fn a_tap_settles_once_its_celery_task_has_run_and_a_retry_waits_for_the_clock() {
+    let Some(dir) = django_with(&["worker --concurrency=2"]) else {
+        return;
+    };
     match start(dir.path()).await {
         Ok(api) => api.end().await,
         Err(e) => return cannot_run_redis(&e),
@@ -1843,6 +1920,52 @@ slice = "shop"
     let run = api.end().await;
     assert_eq!(run.outcome, RunOutcome::Pass);
     assert_eq!(run.nondeterminism, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_task_of_celery_s_schedule_runs_in_the_move_of_the_clock_that_passes_its_time() {
+    let Some(dir) = django_with(&["worker --concurrency=2", "beat"]) else {
+        return;
+    };
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => return cannot_run_redis(&e),
+        };
+        let clock = api.call(Method::ClockNow, json!({})).await.unwrap();
+        assert!(clock["next_due"].is_null(), "{clock:#}");
+        let hours = 3_600_000;
+        // The world begins at midnight.
+        api.advance(3 * hours).await;
+        assert_eq!(on_queues(&api), []);
+        api.advance(2 * hours).await;
+        assert_eq!(on_queues(&api).len(), 3, "it has run by now");
+        api.advance(24 * hours).await;
+        let day = 24 * 3600;
+        let step = |step: &str, at: u64| (format!("{step} celery"), at);
+        let nightly = |at| {
+            [
+                step("finished", at),
+                step("queued", at),
+                step("started", at),
+            ]
+        };
+        // Beat and the worker each say what they did, over connections of
+        // their own, so either can be heard first.
+        let mut steps = on_queues(&api);
+        steps.sort_by_key(|(step, at)| (*at, step.clone()));
+        assert_eq!(steps, [nightly(0), nightly(day)].concat());
+        let run = api.end().await;
+        assert_eq!(run.outcome, RunOutcome::Pass);
+        runs.push((run.clone(), api.events(Stream::Service)));
+    }
+    let side = |i: usize| spul_diverge::Side {
+        run: &runs[i].0,
+        events: &runs[i].1,
+    };
+    let result = spul_diverge::compare(side(0), side(1));
+    assert!(result.first.is_none(), "{result:?}");
 }
 
 /// A repository whose pricing service has a worker, and a table that goes on

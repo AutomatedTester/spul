@@ -80,6 +80,7 @@ fn roundtrip(def: &str, value: &Value) -> Value {
         "AssertHistoryParams" => roundtrip_as::<AssertHistoryParams>(value),
         "BuildRunParams" => roundtrip_as::<spul_protocol::protocol::BuildRunParams>(value),
         "RunResult" => roundtrip_as::<RunResult>(value),
+        "AssertResult" => roundtrip_as::<spul_protocol::protocol::AssertResult>(value),
         "ClockAdvanceParams" => roundtrip_as::<ClockAdvanceParams>(value),
         "ClockAdvanceResult" => roundtrip_as::<ClockAdvanceResult>(value),
         "ClockState" => roundtrip_as::<ClockState>(value),

@@ -6,8 +6,8 @@ suite runs unchanged on all of them ([examples/shop](../examples/shop/README.md)
 Frameworks for servers have a small API instead, which takes a shop's returns,
 and a suite of its own ([samples](../probe/conformance/samples/README.md)).
 
-The tables are what CI tested, where and how often: on "each change" to Spul, or
-"each night". A framework or a version that is not here may well work, but
+The tables are what CI tested, where and how often: on "each change" to Spul that
+can affect it, or "each night". A framework or a version that is not here may well work, but
 nothing shows that it does.
 
 <!-- From what CI ran, by examples/shop/scripts/frameworks.ts: do not edit. -->
@@ -27,6 +27,7 @@ nothing shows that it does.
 | --- | --- | --- | --- | --- | --- |
 | Express | 5 | pg 8 | node:test | each change | each change |
 | NestJS | 12 | TypeORM 1 | Vitest 5 | each change | each change |
+| Flask | 3 | SQLAlchemy 2 | pytest 9 | each change | each change |
 
 On Windows:
 

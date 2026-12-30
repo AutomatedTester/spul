@@ -1139,10 +1139,16 @@ async fn an_import_is_waited_for_while_the_browser_looks_up_its_proxy() {
         let url = event.params["request"]["url"].as_str();
         url.is_some_and(|url| !url.contains(".test:"))
     });
+    let mut failed = browser.browser().bidi().events_where(|event| {
+        let url = event.params["request"]["url"].as_str();
+        event.method == "network.fetchError" && url.is_some_and(|url| url.ends_with("/page.js"))
+    });
     open(&browser, &site).await;
     press(&browser).await;
     assert_eq!(read(&browser, "log").await, "failed");
-    assert_eq!(site.asked("/page.js"), 1);
+    // One that never got there failed on its way, and the browser says how.
+    let why = failed.try_recv().map(|e| e.params["errorText"].clone());
+    assert_eq!(site.asked("/page.js"), 1, "the browser says {why:?}");
     // What Spul itself asks for on the way is no part of what happened.
     let others = std::iter::from_fn(|| told.try_recv().ok());
     assert_eq!(others.collect::<Vec<_>>(), []);

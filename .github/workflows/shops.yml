@@ -2,8 +2,8 @@
 # browser: `spul ci` builds the shop, runs its own tests and then the shared
 # end-to-end suite on it. A shop is any examples/shop-<stack>, so a new one is
 # tested with no change here, but docs/frameworks.md needs a row for it. ci.yml
-# calls this for every pull request, on Linux in both browsers and on Windows
-# in Chrome. Firefox on Windows takes far longer to start, so it runs each
+# calls this with the shops that a pull request can affect, on Linux in both
+# browsers and, for code that Windows runs differently, on Windows in Chrome. Firefox on Windows takes far longer to start, so it runs each
 # night.
 name: Shops
 
@@ -17,6 +17,14 @@ on:
         description: Which places to test in, change's or night's
         type: string
         default: change
+      stacks:
+        description: The shops to test, as a JSON list such as ["rails"]. Without any, all of them
+        type: string
+        default: ""
+      windows:
+        description: Those of them to test on Windows too, as such a list. Without any list, all of them
+        type: string
+        default: ""
       spul:
         description: The run's artifact that holds spul for Linux. Without one, each job builds it
         type: string
@@ -35,8 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      stacks: ${{ steps.find.outputs.stacks }}
-      places: ${{ steps.find.outputs.places }}
+      tests: ${{ steps.find.outputs.tests }}
     steps:
       - uses: actions/checkout@v4
       - id: find
@@ -44,31 +51,34 @@ jobs:
         # The input is there only when another workflow calls this one.
         env:
           WHEN: ${{ inputs.when || 'night' }}
+          STACKS: ${{ inputs.stacks }}
+          WINDOWS: ${{ inputs.windows }}
         run: |
           shopt -s nullglob
           shops=(examples/shop-*/)
           stacks=$(printf '%s\n' "${shops[@]}" | sed -E 's|^examples/shop-(.*)/$|\1|' | jq -Rnc '[inputs | select(. != "")]')
+          stacks=${STACKS:-$stacks}
           if [ "$WHEN" = night ]; then
             places='[{"os":"windows","browser":"firefox"}]'
           else
             places='[{"os":"ubuntu","browser":"chrome"},{"os":"ubuntu","browser":"firefox"},{"os":"windows","browser":"chrome"}]'
           fi
-          echo "stacks=$stacks" | tee -a "$GITHUB_OUTPUT"
-          echo "places=$places" | tee -a "$GITHUB_OUTPUT"
+          tests=$(jq -nc --argjson stacks "$stacks" --argjson places "$places" --argjson windows "${WINDOWS:-$stacks}" \
+            '[$stacks[] as $stack | $places[] as $place | select($place.os != "windows" or ($windows | index($stack))) | {$stack, $place}]')
+          echo "tests=$tests" | tee -a "$GITHUB_OUTPUT"
 
   shop:
     name: ${{ matrix.stack }}, ${{ matrix.place.browser }} on ${{ matrix.place.os }}
     needs: find
     # A job skipped before this one, as ci.yml's `changes` is on trunk, must
     # not skip the shops.
-    if: ${{ !cancelled() && needs.find.result == 'success' && needs.find.outputs.stacks != '[]' }}
+    if: ${{ !cancelled() && needs.find.result == 'success' && needs.find.outputs.tests != '[]' }}
     runs-on: ${{ matrix.place.os }}-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        stack: ${{ fromJSON(needs.find.outputs.stacks) }}
-        place: ${{ fromJSON(needs.find.outputs.places) }}
+        include: ${{ fromJSON(needs.find.outputs.tests) }}
     steps:
       - uses: actions/checkout@v4
       - if: matrix.place.os == 'ubuntu'

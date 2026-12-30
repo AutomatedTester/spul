@@ -17,9 +17,9 @@ use spul_protocol::{
 use tempfile::TempDir;
 
 use crate::{
-    machine,
     samples::{self, Edit},
     spul::{Daemon, Spul},
+    system,
     turns::Turns,
 };
 
@@ -313,18 +313,7 @@ async fn platform(spul: &Spul) -> Result<Option<Platform>, String> {
     // Without it, who picks the browser is chromedriver, and it does not say.
     let binary = std::env::var_os(variable)
         .ok_or_else(|| format!("set {variable} to the {browser} to measure on"))?;
-    let said = if cfg!(windows) {
-        // Asked for its version there, Chrome opens a window and says nothing.
-        let script = "(Get-Item -LiteralPath $env:GIVEN).VersionInfo.ProductVersion";
-        machine::powershell(script, &binary.to_string_lossy())?
-    } else {
-        let out = tokio::process::Command::new(&binary)
-            .arg("--version")
-            .output()
-            .await
-            .map_err(|e| format!("cannot run {binary:?} for its version: {e}"))?;
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    };
+    let said = system::version_of(&binary).await?;
     let version = said
         .split_whitespace()
         .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))

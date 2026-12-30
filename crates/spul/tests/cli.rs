@@ -461,3 +461,40 @@ fn timings_of_a_file_that_is_not_there_is_a_bad_request() {
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("absent.jsonl"));
 }
+
+/// A package whose one test does `body`, in a repository of its own.
+fn package(scripts: &str, body: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+    write(
+        "package.json",
+        &format!(r#"{{"name":"app","type":"module","scripts":{{{scripts}}}}}"#),
+    );
+    write(
+        "app.test.js",
+        &format!("import {{ test }} from \"node:test\";\ntest(\"opens\", (t) => {{ {body} }});\n"),
+    );
+    dir
+}
+
+#[test]
+fn a_test_that_could_not_run_is_never_a_pass() {
+    let dir = package(
+        r#""test":"node --test""#,
+        r#"t.todo("tool_error: no browser");"#,
+    );
+    let out = spul().arg("test").current_dir(dir.path()).output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(said.contains("tool_error app::opens: no browser"), "{said}");
+    assert!(said.contains(": tool_error (1 could not run)"), "{said}");
+}
+
+#[test]
+fn a_test_run_with_no_tests_says_what_to_add() {
+    let dir = package("", "");
+    let out = spul().arg("test").current_dir(dir.path()).output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(3), "{said}");
+    assert!(said.contains("\"test\" script"), "{said}");
+}

@@ -61,6 +61,8 @@ globalThis.__spulProbe = {
   | --- | --- |
   | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
+  | `focus` | `true` or `false` |
+  | `choose` | `true` or `false` |
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
@@ -68,6 +70,7 @@ globalThis.__spulProbe = {
   | `navigation.ended` | `null` |
   | `import.started` | `null` |
   | `import.ended` | `null` |
+  | `answer.taken` | `true`, `false` or `null` |
 
   `hitTest`'s `x` and `y` are viewport CSS pixels, the same space as a
   `Node`'s `bounds`. `register` declares app work: periodic work is never
@@ -75,6 +78,18 @@ globalThis.__spulProbe = {
   work registered through it keeps the page busy until the page unloads;
   the daemon sends `register` only for periodic work. Non-periodic work is
   declared by the app in the page, where it gets a function that ends it.
+
+- `focus` and `choose` choose an option of a `<select>`. The browser draws its
+  list outside the page, and WebDriver has no input that reaches it, so the
+  probe selects the option by script, as WebDriver's own Element Click does.
+  `focus` gives the `<select>` `node` the focus. The page may fill the list
+  again as it hears of that, so the daemon waits until the page has settled
+  and looks the option up in the tree it has then. `choose` selects the
+  option `node`, and fires `input` and `change` on its `<select>` if that
+  changed anything. Each marks an input before the page hears of it, and
+  replies `true`. It replies `false`, and has done nothing, if the page has
+  no such node any more or a person could not do that to it: it is disabled
+  or hidden, or no `<select>`, or no option of one.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
@@ -91,8 +106,15 @@ globalThis.__spulProbe = {
   brought the code. The page then stays busy until that code has run (see
   "Code on demand").
 
+- `answer.taken` asks a document what becomes of a `fetch` or an
+  `XMLHttpRequest` of its own, by the request's method and absolute URL (the
+  first URL, if it is redirected). The probe compares URLs without their
+  fragments, and methods in upper case. It replies once it can tell (see
+  "Answers the page takes").
+
 - A missing hook, a missing handler, a thrown error or a rejected promise
-  is a tool error, never a pass or a fail.
+  is a tool error, never a pass or a fail,
+  except for `answer.taken`.
 
 ## Busy reasons
 
@@ -145,6 +167,20 @@ meaning (`ProbeBusyReason`), and the daemon's settling depends on them:
 - `hydration`: the document came from a server, and the framework that will
   take over its markup has not done so yet (see "Hydration").
 
+A page is busy with `read <method> <url>` while it waits for the body of a
+`fetch`'s answer. If it reads the body as a stream, it is busy only while it
+waits for the next part, and no longer once the stream has sent nothing for two
+seconds or has gone on for five. With `pipeTo` only the end is seen, so only the
+five seconds count. A stream of events (`text/event-stream`, asked for with
+GET) that is read as a stream does not keep the page busy.
+
+A page is busy with `worker <url>` from when it posts a message to a `Worker`
+or a `SharedWorker` until one has come back for it. The wait ends once the
+worker has said nothing for two seconds. One that has never said anything is
+then not waited for again until it speaks. A page and a worker that go on for
+five seconds after the last input are not waited for until they fall quiet.
+Nor is a worker that was stopped, or whose script did not load.
+
 ### Code on demand
 
 Code a page loads on demand is work too, from when it is asked for until it
@@ -179,6 +215,37 @@ own timer), and settling does not wait for that answer. So neither
 left are requests whose answers wait for the clock: the page may be held up
 by them, and only `clock.advance` can end it. An `import` is such a request
 itself, and its reason names it as a `fetch`'s does.
+
+### Answers the page takes
+
+The browser can say that an answer has arrived before the page has seen it.
+What the page does with it can decide what becomes of the next one, so the
+network gate gives a page one answer at a time, and waits until the page has
+taken it ([world.md](world.md), "Holding responses"). The probe says so in its
+reply to `answer.taken`:
+
+- `true`: the page has taken the answer. It has read as much of the body as it
+  began to read, and has then run the tasks that it had posted itself on a
+  `MessageChannel` and, under a virtual clock, the timers due now. The probe
+  looks for those up to twenty times after each step, once a task, so a page
+  that goes on posting itself tasks is not waited for. A page that reads no
+  body, or whose request failed, has taken the answer in the same way once it
+  has been told of the response or the failure.
+- `false`: the page gave up on the request before it had a response.
+- `null`: the page made no such request, or the daemon has already asked about
+  each one it made.
+
+The daemon asks once about each such request that the browser tells it of,
+whether or not the gate holds it, as soon as it hears of it. Several with the
+same method and URL are told apart by that order. Of some the browser tells
+nothing, so the probe forgets one that has been over for two seconds. Chrome can tell of one that
+the page gave up on at once only after the next one like it, and those two are
+then taken for each other.
+
+A document with no such handler, one that has gone and a call that fails count
+as `null`. For this command that is no tool error: the browser's word that the
+answer has arrived is enough then. The same goes for tasks the probe cannot
+see, such as a `setTimeout` under a real clock or an animation frame.
 
 ## Hydration
 
@@ -412,6 +479,16 @@ without a probe.
   has taken it, so one that a queue drops as a duplicate, and says so, is not
   waited for. If a queue drops one in silence, settling waits for a job that
   never starts, and `not_idle` names it.
+- A worker can start a job before the process that queued it has recorded it
+  `queued`. So that the timeline has the two in one order in each run, a probe
+  reports the job's item before it asks the queue to take the job, and the
+  daemon then holds the record that it `started` until the other is there, for
+  a second at most. Some queues give a job its `id` only as they take it. For
+  those, a probe reports a `message` with `queued` true whose `id` is the
+  queue, and leaves it out once it has recorded what it queued. While another
+  process of the service reports one, the daemon holds the start of a job on
+  that queue that it has heard nothing of yet. After a start has waited its
+  second, no other waits for that process until it has left the message out.
 - Where the queue has room for it, the probe sends the trace along with the
   job, so the job runs in the trace it was queued in. A job queued for
   later, such as one that is tried again in ten minutes, is not work until it

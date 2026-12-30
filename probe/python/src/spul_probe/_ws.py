@@ -60,6 +60,9 @@ class Socket:
         except OSError:
             pass
 
+    def fileno(self):
+        return self._sock.fileno()
+
     def settimeout(self, seconds):
         self._sock.settimeout(seconds)
 

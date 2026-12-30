@@ -154,16 +154,40 @@ itself (its look for messages, its heartbeats, time and rate limits, and Redis's
 visibility timeout and expiry of results) keeps real time and is neither work nor
 recorded.
 
+`celery beat`, which is a worker of its own in `spul.toml`, sleeps until the clock gets to
+the next task of its schedule, and is work from then until it has sent what is due. A
+schedule is no reason to move the clock. After a move past several times of a task, beat sends it
+once, as it does after a computer has slept. It keeps its schedule in memory in place of its
+file, which would hold the times of an earlier run. A scheduler that keeps it in the
+application's database, as django-celery-beat's does (2.9 was tried, by hand), starts from what is
+there. It hears of changes at a move of the clock by 5 seconds or more.
+
 - Tested with Redis as the broker and the store of results, and the `prefork`, `solo` and
   `threads` pools. Celery does not support Windows, so none of it is tested there.
-- `celery beat` is not followed: it sleeps in real time until the next task is due, so
-  a move of the clock does not wake it.
+- `celery beat` counts from when it first looks, so Spul waits for it to start. It knows it by that
+  command. Started another way, such as by `celery worker --beat` or a script, beat misses
+  what falls due in a move of the clock before it is ready.
 - With RabbitMQ's quorum queues the broker itself holds a task for later, in real time.
 - Under the `gevent` and `eventlet` pools, sleeps keep real time, as elsewhere.
 - Spul waits for tasks that `control.purge()` deletes, as Celery does not say which they were.
 - A chord whose results are kept elsewhere than in Redis can have to look again each
   second whether its parts are done, which takes a move of the clock each time.
 - Messages of Celery's first protocol (`task_protocol = 1`) are reported as `escaped`.
+
+A quick worker in another process can start one of these jobs before the call
+that queued it is back. So that the job is never recorded as started before it is
+recorded as queued, Spul is told that it waits before the message goes out or the
+transaction commits, and that it does not if that fails. Outside a transaction,
+Procrastinate's connector for Django queues jobs in one for this, so Django logs a
+`BEGIN` and a `COMMIT` around the insert. Not covered yet:
+
+- Jobs you report with `job(...).queued()`.
+- Connections and pools for Procrastinate that you open with `autocommit`, a
+  transaction you commit with a `COMMIT` statement of your own, and manual commits
+  in Django.
+- A job of Procrastinate's that is tried again by its id, from Django or in the
+  process that queued it first.
+- A message of Celery's that a task puts back with `reject(requeue=True)`.
 
 Not yet: other ASGI and WSGI servers (hypercorn, daphne, uWSGI), asyncpg's
 `executemany`, cursors and `copy_*`, psycopg's server-side cursors,
