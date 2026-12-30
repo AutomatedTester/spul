@@ -1243,10 +1243,13 @@ const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async () =>
 }
 
 /// A page that a synchronous request holds up cannot say that it has taken the
-/// answers before that one. Spul waits for its word once, not for each.
+/// answers before that one. Firefox still says that they have arrived, so Spul
+/// waits for the page's word once. Chrome says nothing until the page goes on,
+/// so Spul waits its second for each of the six.
 #[tokio::test]
-async fn a_page_that_is_held_up_costs_one_wait() {
+async fn a_page_that_is_held_up_costs_no_more_waits_than_it_has_to() {
     let Some(options) = browser() else { return };
+    let firefox = options.browser == BrowserKind::Firefox;
     let html = r#"<p id="out">waiting</p><script>
 const from = performance.now();
 const asks = [];
@@ -1256,10 +1259,11 @@ xhr.open('GET', '/value?now', false);
 xhr.send();
 Promise.all(asks).then(() => {
   const took = performance.now() - from;
-  document.getElementById('out').textContent = took < 4000 ? 'Quick' : `Took ${took} ms`;
+  document.getElementById('out').textContent = took < LIMIT ? 'Quick' : `Took ${took} ms`;
 });
-</script>"#;
-    let mut world = page_fixture("page", "http://app.test/", html);
+</script>"#
+        .replace("LIMIT", if firefox { "4000" } else { "9000" });
+    let mut world = page_fixture("page", "http://app.test/", &html);
     world.push_str(
         "[world.fixtures.value]\nmatch = { url = \"http://app.test/value*\" }\n\
          response = { json = { value = 1 } }\n",
