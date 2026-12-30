@@ -101,7 +101,7 @@ impl Ends {
     /// Ends a session, if it has not ended already. `deleted` says the
     /// client deleted it, so the browser has already closed.
     async fn end(&self, id: &str, deleted: bool) {
-        // On a task of its own: a client that leaves drops what answers it.
+        // On a task of its own, so that whoever waits for it may leave.
         let (ends, id) = (self.clone(), id.to_owned());
         let ending = tokio::spawn(async move {
             // Before it is out of the table, where closing looks for it.
@@ -393,8 +393,19 @@ impl Classic {
                     &format!("{method} {path} is not a WebDriver command"),
                 ),
                 Some((id, Some(busy))) => {
-                    self.command(&id, &busy.0, method, &path, &target, body)
-                        .await
+                    let classic = Arc::clone(self);
+                    // On a task of its own: a driver carries out what it was
+                    // asked for, also when the client leaves meanwhile.
+                    let running = tokio::spawn(async move {
+                        let session = &busy.0;
+                        classic
+                            .command(&id, session, method, &path, &target, body)
+                            .await
+                    });
+                    running.await.unwrap_or_else(|e| {
+                        let status = StatusCode::INTERNAL_SERVER_ERROR;
+                        error(status, "unknown error", &e.to_string())
+                    })
                 }
                 Some((_, None)) => error(
                     StatusCode::NOT_FOUND,
@@ -588,8 +599,6 @@ impl Classic {
             .await;
         let deleting =
             method == Method::DELETE && path.trim_end_matches('/') == format!("/session/{id}");
-        // Cleared however this ends, so a client that hangs up mid-DELETE
-        // leaves the session to end when its browser goes.
         let _deleting = deleting.then(|| Deleting::start(&session.deleting));
         let result = self
             .forward(session.port, method.clone(), target, body)
