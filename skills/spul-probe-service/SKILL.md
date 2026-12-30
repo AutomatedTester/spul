@@ -114,8 +114,8 @@ it again after a change to `[world]` or an environment variable.
 | Spul says | Why | Do |
 | --- | --- | --- |
 | "its probe never connected" | The start command drops the variable that loads the probe: `NODE_OPTIONS` for Node.js, `PYTHONPATH` for Python, `RUBYOPT` for Ruby. `python -E` does, and so does a script that sets it again | Change `start`, or have the script add to the variable. If `start` is fine, correct or unset `SPUL_PROBE_PYTHON` |
-| "needs the Node.js probe", or the Python or Ruby one | Spul cannot find its probe | Set `SPUL_PROBE_NODE` to the built `dist/probe.js`, or `SPUL_PROBE_PYTHON` or `SPUL_PROBE_RUBY` to the directory that holds `spul_probe`, where Spul starts and not in the service's `env` |
-| "exited (…) before it was ready" or "as the session started" | The service or a worker failed, and its output is in the message. If that says the probe was not found, `SPUL_PROBE_NODE` or `SPUL_PROBE_RUBY` is wrong | Fix that first |
+| "needs the Node.js probe", or the Python or Ruby one | Spul cannot find its probe, or its variable names a path that does not exist (`{{command explain no-probe}}`) | Set `SPUL_PROBE_NODE` to the built `dist/probe.js`, or `SPUL_PROBE_PYTHON` or `SPUL_PROBE_RUBY` to the directory that holds `spul_probe`, where Spul starts and not in the service's `env` |
+| "exited (…) before it was ready" or "as the session started" | The service or a worker failed, and its output is in the message. If that says `spul_probe` was not found, `SPUL_PROBE_RUBY` names the wrong directory | Fix that first |
 
 ## Work the probe cannot see
 

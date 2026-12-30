@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:cbfe9e113e736871621f4c08934cf34e121239a6b90412eff85da25ba60a78c3
+# spul:generated sha256:5b994a210296c45642c53200cff895aabf57ba8aeecf1b447a66480127a21036
 name: spul-probe-service
 description: "Give a service its Spul probe, so that runs record what it does and tests wait until it is done. Use when a run says a service has no probe, when Spul refuses a check because nothing records what a service does, or when you add a Node.js, Python or Ruby service or web framework to spul.toml."
 license: Apache-2.0
@@ -114,8 +114,8 @@ it again after a change to `[world]` or an environment variable.
 | Spul says | Why | Do |
 | --- | --- | --- |
 | "its probe never connected" | The start command drops the variable that loads the probe: `NODE_OPTIONS` for Node.js, `PYTHONPATH` for Python, `RUBYOPT` for Ruby. `python -E` does, and so does a script that sets it again | Change `start`, or have the script add to the variable. If `start` is fine, correct or unset `SPUL_PROBE_PYTHON` |
-| "needs the Node.js probe", or the Python or Ruby one | Spul cannot find its probe | Set `SPUL_PROBE_NODE` to the built `dist/probe.js`, or `SPUL_PROBE_PYTHON` or `SPUL_PROBE_RUBY` to the directory that holds `spul_probe`, where Spul starts and not in the service's `env` |
-| "exited (…) before it was ready" or "as the session started" | The service or a worker failed, and its output is in the message. If that says the probe was not found, `SPUL_PROBE_NODE` or `SPUL_PROBE_RUBY` is wrong | Fix that first |
+| "needs the Node.js probe", or the Python or Ruby one | Spul cannot find its probe, or its variable names a path that does not exist (`spul explain no-probe`) | Set `SPUL_PROBE_NODE` to the built `dist/probe.js`, or `SPUL_PROBE_PYTHON` or `SPUL_PROBE_RUBY` to the directory that holds `spul_probe`, where Spul starts and not in the service's `env` |
+| "exited (…) before it was ready" or "as the session started" | The service or a worker failed, and its output is in the message. If that says `spul_probe` was not found, `SPUL_PROBE_RUBY` names the wrong directory | Fix that first |
 
 ## Work the probe cannot see
 
