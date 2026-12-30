@@ -135,15 +135,15 @@ export function record(root: string, project: string, place: Place, previous: bo
 
 /**
  * Throws unless the shared suite ran whole, by what `spul ci` printed. A test
- * that Spul could not decide is no failure of the app, so the job may pass
- * with it, and yet it shows nothing about the framework.
+ * that was skipped does not fail the job, and one that Spul could not decide
+ * is no failure of the app, and yet neither shows that the framework works.
  */
 export function suiteRan(log: string, project: string): void {
   const suite = kindOf(project) === "sample" ? "@spul/samples" : `@spul/${project}`;
   // The samples share a package, and each test's name starts with its sample's.
   const mine = kindOf(project) === "sample" ? `${project.slice("sample-".length)}: ` : "";
-  const outcomes = [...log.matchAll(/^(pass|skipped) +(\S+?)::(.*)$/gm)].filter((m) => m[2] === suite && m[3]!.startsWith(mine));
-  const undecided = outcomes.filter((m) => m[1] === "skipped").map((m) => m[3]);
+  const outcomes = [...log.matchAll(/^(pass|skipped|tool_error) +(\S+?)::(.*)$/gm)].filter((m) => m[2] === suite && m[3]!.startsWith(mine));
+  const undecided = outcomes.filter((m) => m[1] !== "pass").map((m) => m[3]);
   if (undecided.length) throw new Error(`not every test of ${suite} was decided, so ${project} is not shown to work: ${undecided.join("; ")}`);
   if (!outcomes.length) throw new Error(`no test of ${suite} ran, so nothing shows that ${project} works`);
 }
