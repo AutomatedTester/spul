@@ -6,7 +6,7 @@ app has settled.
 
 ```sh
 npm install --save-dev @spul/test
-npx spul init --config
+npx spul init
 npx spul test
 ```
 
