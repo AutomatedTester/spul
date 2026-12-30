@@ -458,6 +458,16 @@ without a probe.
   has taken it, so one that a queue drops as a duplicate, and says so, is not
   waited for. If a queue drops one in silence, settling waits for a job that
   never starts, and `not_idle` names it.
+- A worker can start a job before the process that queued it has recorded it
+  `queued`. So that the timeline has the two in one order in each run, a probe
+  reports the job's item before it asks the queue to take the job, and the
+  daemon then holds the record that it `started` until the other is there, for
+  a second at most. Some queues give a job its `id` only as they take it. For
+  those, a probe reports a `message` with `queued` true whose `id` is the
+  queue, and leaves it out once it has recorded what it queued. While another
+  process of the service reports one, the daemon holds the start of a job on
+  that queue that it has heard nothing of yet. After a start has waited its
+  second, no other waits for that process until it has left the message out.
 - Where the queue has room for it, the probe sends the trace along with the
   job, so the job runs in the trace it was queued in. A job queued for
   later, such as one that is tried again in ten minutes, is not work until it

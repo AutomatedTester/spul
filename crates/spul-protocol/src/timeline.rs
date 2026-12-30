@@ -125,6 +125,10 @@ pub struct Run {
     /// The git commit the run was built from, in full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+    /// The git commit checked out when the run started, in full, where
+    /// tracked files differed from it. Never beside `commit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_from: Option<String>,
     /// What drove the run's app; a browser when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<crate::protocol::SessionClient>,

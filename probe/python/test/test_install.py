@@ -268,7 +268,8 @@ class TestInstall:
             timer = threading.Timer(0, background)
             timer.daemon = True
             timer.start()
-            while clock.next_due() is None:
+            # Its wait is there a moment before its work ends.
+            while work or clock.next_due() is None:
                 time.sleep(0)
             print(work, clock.state()["pending"])
             """
