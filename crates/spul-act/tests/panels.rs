@@ -267,6 +267,12 @@ async fn what_is_further_down_a_panel_is_tapped_as_a_person_does_it() {
             format!("<div style=\"height:200px;overflow:auto\"><nav aria-label=Sizes style=\"padding-bottom:200px\">{items}</nav><div id=map style=\"position:sticky;bottom:60px;height:80px;width:100%;background:#eee\"></div></div>{tall}<script>map.addEventListener('wheel', (e) => e.preventDefault(), {{passive: false}})</script>"),
             false,
         ),
+        // The page does not scroll: its body does.
+        (
+            "below the fold of a body that scrolls",
+            format!("<style>html,body{{height:100%;overflow-x:hidden}}</style><div style=\"height:2000px\"></div><div style=\"height:120px;overflow:auto\">{items}</div>{tall}"),
+            false,
+        ),
         (
             "shadow root",
             format!("<x-menu></x-menu>{tall}<script>document.querySelector('x-menu').attachShadow({{mode: 'open'}}).innerHTML = '<div style=\"height:120px;overflow:auto\">{items}</div>'</script>"),
@@ -429,4 +435,139 @@ async fn a_scroll_to_a_text_in_a_panel_brings_the_text_into_view() {
             assert_eq!(eval(&browser, &shown).await, true, "{i}: Line {line}");
         }
     }
+}
+
+/// Something can start just where a panel's border or scrollbar does.
+#[tokio::test]
+async fn what_lies_under_a_panels_own_edge_is_brought_into_view() {
+    let Some((browser, tree)) = start().await else {
+        return;
+    };
+    let items = items();
+    let pages = [
+        format!("<div style=\"height:120px;border:1px solid;overflow:auto\">{items}</div>"),
+        format!("<div style=\"height:120px;border:12px solid;overflow:scroll\">{items}</div>"),
+    ];
+    let url = serve(pages.iter().map(|html| page(html)).collect()).await;
+    for i in 0..pages.len() {
+        for item in 1..=8 {
+            open(&browser, &format!("{url}{i}")).await;
+            let item = format!("Item {item}");
+            let done = act(&browser, &tree, Intent::Tap, &item).await;
+            assert!(done.is_ok(), "{i}, {item}: {done:?}");
+            let said = eval(&browser, "window.taps.join()").await;
+            assert_eq!(said, format!("{item} true false"), "{i}");
+        }
+    }
+}
+
+/// A panel only moves what lies in its own flow.
+#[tokio::test]
+async fn a_closed_sheet_inside_a_panel_stays_hidden() {
+    let Some((browser, tree)) = start().await else {
+        return;
+    };
+    let main = "<main style=\"height:100vh;overflow:auto\"><button>Item 40</button><div style=\"height:2000px\"></div>";
+    let sheet = "<button>Item 40</button><button>Item 2</button></div></main>";
+    let pages = [
+        format!("{main}<div style=\"position:fixed;left:0;right:0;bottom:0;height:200px;transform:translateY(100%)\">{sheet}"),
+        format!("{main}<div style=\"position:fixed;top:100%;height:200px\">{sheet}"),
+        format!("{main}<div style=\"position:absolute;top:100%;height:200px\">{sheet}"),
+    ];
+    let url = serve(pages.iter().map(|html| page(html)).collect()).await;
+    for i in 0..pages.len() {
+        open(&browser, &format!("{url}{i}")).await;
+        let (kind, why) = act(&browser, &tree, Intent::Tap, "Item 2")
+            .await
+            .unwrap_err();
+        assert_eq!(kind, ErrorKind::NotActionable, "{i}: {why}");
+        assert!(why.contains("not visible"), "{i}: {why}");
+        let top = "document.querySelector('main').scrollTop";
+        assert_eq!(eval(&browser, top).await, 0, "{i}");
+        let done = act(&browser, &tree, Intent::Tap, "Item 40").await;
+        assert!(done.is_ok(), "{i}: {done:?}");
+    }
+}
+
+/// It is not in the window, so no hit-test says what covers it.
+#[tokio::test]
+async fn a_dialog_covers_a_panel_below_the_fold_too() {
+    let Some((browser, tree)) = start().await else {
+        return;
+    };
+    let html = format!(
+        "<div style=\"height:2000px\"></div><div style=\"height:120px;overflow:auto\">{}</div>\
+         <dialog><p>Sizes</p><button>Item 40</button></dialog>\
+         <script>document.querySelector('dialog').showModal()</script>",
+        items()
+    );
+    let url = serve(vec![page(&html)]).await;
+    open(&browser, &format!("{url}0")).await;
+    act(&browser, &tree, Intent::Tap, "Item 40").await.unwrap();
+}
+
+/// What a panel can be scrolled to can still be cut off by what holds the panel.
+#[tokio::test]
+async fn the_end_of_a_panel_that_is_cut_off_for_good_stays_hidden() {
+    let Some((browser, tree)) = start().await else {
+        return;
+    };
+    let items = items();
+    let html = format!(
+        "<div style=\"height:300px;overflow:hidden\"><div style=\"height:60px\"></div>\
+         <div id=menu style=\"height:300px;overflow:auto\">{items}<button style=\"display:block;height:30px\">End</button></div></div>"
+    );
+    let url = serve(vec![page(&html)]).await;
+    open(&browser, &format!("{url}0")).await;
+    let (_, why) = act(&browser, &tree, Intent::Tap, "End").await.unwrap_err();
+    assert!(why.contains("not visible"), "{why}");
+    assert_eq!(eval(&browser, "menu.scrollTop").await, 0);
+    act(&browser, &tree, Intent::Tap, "Item 20").await.unwrap();
+}
+
+/// A list is often longer than the window, and what it scrolls in a little
+/// taller than what is left of it under a header.
+#[tokio::test]
+async fn a_scroll_to_something_longer_than_its_panel_goes_to_its_middle() {
+    let Some((browser, tree)) = start().await else {
+        return;
+    };
+    let rows = "<button style=\"display:block;height:30px\">Row</button>".repeat(300);
+    let html = format!(
+        "<header style=\"height:60px\">Shop</header>\
+         <main style=\"height:100vh;overflow:auto\"><button style=\"display:block;width:200px;height:9000px\">Item 1</button>{rows}</main>"
+    );
+    let url = serve(vec![page(&html)]).await;
+    for intent in [Intent::Scroll, Intent::Hover] {
+        open(&browser, &format!("{url}0")).await;
+        let done = act(&browser, &tree, intent, "Item 1").await;
+        assert!(done.is_ok(), "{done:?}");
+    }
+    let top = eval(&browser, "document.querySelector('main').scrollTop").await;
+    assert!(top.as_f64().unwrap() > 3000.0, "{top}");
+}
+
+/// A carousel can keep the wheel, and half of a card is in view.
+#[tokio::test]
+async fn a_scroll_to_what_shows_in_part_passes_if_no_wheel_moves_it() {
+    let Some((browser, tree)) = start().await else {
+        return;
+    };
+    let cards: String = (1..=5)
+        .map(|i| format!("<button style=\"flex:0 0 200px;height:100px\">Item {i}</button>"))
+        .collect();
+    let html = format!(
+        "<div id=menu style=\"width:290px;overflow-x:auto;display:flex\">{cards}</div>\
+         <script>menu.addEventListener('wheel', (e) => e.preventDefault(), {{passive: false}})</script>"
+    );
+    let url = serve(vec![page(&html)]).await;
+    open(&browser, &format!("{url}0")).await;
+    act(&browser, &tree, Intent::Scroll, "Item 2")
+        .await
+        .unwrap();
+    // Nothing of this one shows.
+    let (_, why) = act(&browser, &tree, Intent::Scroll, "Item 4")
+        .await
+        .unwrap_err();
+    assert!(why.contains("could not scroll"), "{why}");
 }
