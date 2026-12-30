@@ -92,15 +92,23 @@ export const frameworks: Statement = {
   ],
 };
 
+/** What Spul prints for the example in docs/errors/missing-fixture.md, where
+ * the fixture is named cdn and its directory public/cdn. */
 export const errors: Statement & { output: string } = {
-  says: "Errors say what to do next",
+  says: "Each error code comes with a cause and a fix",
   output: [
-    "error[no-browser]: Spul has no browser to run this test in",
-    "  help:  run `spul init` to download one",
-    "  more:  spul explain no-browser",
+    "$ spul test",
+    "error[missing-fixture]: spul.toml: the directory fixture cdn serves, public/cdn, does not exist",
+    "  more: spul explain missing-fixture",
   ].join("\n"),
-  shownBy: [],
-  awaits: "`spul explain`, and errors that carry a code",
+  shownBy: [
+    { file: "crates/spul/tests/explain.rs", has: '["## Example", "## Why", "## Fix"]' },
+    { file: "crates/spul/tests/explain.rs", has: "example_gives(ErrorCode::MissingFixture" },
+    { file: "crates/spul/src/client.rs", has: '"\\n  more: spul explain {code}"' },
+    { file: "crates/spul-build/src/world.rs", has: '"directory fixture {name} serves, {dir}"' },
+    { file: "crates/spul-build/src/world.rs", has: '"spul.toml: the {what}, does not exist"' },
+    { file: "docs/errors/missing-fixture.md", has: 'response = { dir = "site" }' },
+  ],
 };
 
 export const license: Statement = {
