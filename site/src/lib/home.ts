@@ -79,7 +79,7 @@ export const steps: Step[] = [
  * recording is there to be read. */
 export const suite: Statement & { commands: string[] } = {
   says: "Keep the suite you have, and record it",
-  commands: ["spul record -- pytest", "spul view"],
+  commands: ["npx spul record -- pytest", "npx spul view"],
   shownBy: [
     { file: "docs/adopting.md", has: "`spul record` runs the browser tests you have, as they are" },
     { file: "docs/coming-from-selenium.md", has: "spul record -- pytest" },
