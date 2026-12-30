@@ -36,6 +36,9 @@ pub mod rerun;
 pub mod ruby;
 mod runners;
 pub mod services;
+#[cfg_attr(windows, path = "system_windows.rs")]
+#[cfg_attr(not(windows), path = "system_unix.rs")]
+mod system;
 pub mod timing;
 mod vite;
 pub mod world;

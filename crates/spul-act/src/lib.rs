@@ -23,6 +23,8 @@ mod choices;
 mod clock;
 mod diff;
 mod pipeline;
+#[cfg_attr(target_os = "macos", path = "select_all_macos.rs")]
+mod select_all;
 mod settle;
 
 #[cfg(test)]

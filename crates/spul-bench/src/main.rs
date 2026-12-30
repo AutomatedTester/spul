@@ -16,10 +16,12 @@ use spul_bench::{
     Run,
 };
 use spul_protocol::performance::BudgetResult;
-#[cfg(unix)]
-use tokio::signal::unix::{signal, Signal, SignalKind};
-#[cfg(windows)]
-use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close, CtrlBreak, CtrlC, CtrlClose};
+
+#[cfg_attr(windows, path = "signals_windows.rs")]
+#[cfg_attr(not(windows), path = "signals_unix.rs")]
+mod signals;
+
+use signals::Signals;
 
 const BAD_REQUEST: u8 = 2;
 
@@ -100,59 +102,6 @@ async fn main() -> ExitCode {
         code = signals.next() => code,
     };
     ExitCode::from(code)
-}
-
-/// The signals that stop a program, listened for from when it is made.
-#[cfg(unix)]
-struct Signals([(Signal, u8); 3]);
-
-/// The same on Windows: Ctrl-C, Ctrl-Break, and the console being closed.
-#[cfg(windows)]
-struct Signals(CtrlC, CtrlBreak, CtrlClose);
-
-#[cfg(windows)]
-impl Signals {
-    fn new() -> Self {
-        let why = "a console event can be listened for";
-        Self(
-            ctrl_c().expect(why),
-            ctrl_break().expect(why),
-            ctrl_close().expect(why),
-        )
-    }
-
-    async fn next(&mut self) -> u8 {
-        tokio::select! {
-            _ = self.0.recv() => 130,
-            _ = self.1.recv() => 143,
-            _ = self.2.recv() => 129,
-        }
-    }
-}
-
-#[cfg(unix)]
-impl Signals {
-    fn new() -> Self {
-        let of = |kind, code| {
-            let signal = signal(kind).expect("a signal can be listened for");
-            (signal, code)
-        };
-        Self([
-            of(SignalKind::interrupt(), 130),
-            of(SignalKind::terminate(), 143),
-            of(SignalKind::hangup(), 129),
-        ])
-    }
-
-    /// Waits for one, and gives the exit code of a program it stopped.
-    async fn next(&mut self) -> u8 {
-        let [(int, a), (term, b), (hup, c)] = &mut self.0;
-        tokio::select! {
-            _ = int.recv() => *a,
-            _ = term.recv() => *b,
-            _ = hup.recv() => *c,
-        }
-    }
 }
 
 async fn measure(args: MeasureArgs) -> Result<u8, String> {

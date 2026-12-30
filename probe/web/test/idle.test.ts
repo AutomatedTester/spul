@@ -1444,11 +1444,53 @@ test("an image that fails to load is no longer busy", async () => {
   assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
 });
 
-test("a lazy image is not waited for: it may never load", async () => {
+test("a lazy image is not waited for where nothing says what is in view", async () => {
   const p = withImages([{ complete: false, src: "http://app.test/below.png", loading: "lazy" }]);
   p.t.recheck();
   await tick();
   assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a lazy image is waited for while it is in view, or may be", async () => {
+  const image = { complete: false, src: "http://app.test/a.png", loading: "lazy" };
+  const w = fakeWindow();
+  const seen = new Set<unknown>();
+  let report: (entries: unknown[]) => void = () => {};
+  class Observer {
+    constructor(cb: typeof report) {
+      report = cb;
+    }
+    observe(target: unknown) {
+      seen.add(target);
+    }
+    unobserve(target: unknown) {
+      seen.delete(target);
+    }
+  }
+  Object.assign(w.win, { IntersectionObserver: Observer });
+  Object.assign(w.win.document, { images: [image] });
+  const { t, sent } = tracker();
+  installIdle(w.win as never, t);
+  const boundingClientRect = { width: 9, height: 9 };
+  const now = async (isIntersecting?: boolean, width = 9) => {
+    const intersectionRect = { width, height: 9 };
+    if (isIntersecting === undefined) t.recheck();
+    else report([{ target: image, isIntersecting, intersectionRect, boundingClientRect }]);
+    await tick();
+    return sent.at(-1)!.type;
+  };
+  assert.equal(await now(), "busy");
+  assert.ok(seen.has(image));
+  assert.equal(await now(false), "idle");
+  assert.equal(await now(true), "busy");
+  // It only touches the view.
+  assert.equal(await now(true, 0), "idle");
+  // It has no size until it loads.
+  boundingClientRect.width = 0;
+  assert.equal(await now(true, 0), "busy");
+  image.complete = true;
+  assert.equal(await now(), "idle");
+  assert.equal(seen.size, 0);
 });
 
 test("an image that stops loading without an event is looked at again", async () => {

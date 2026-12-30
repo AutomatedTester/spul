@@ -46,6 +46,9 @@ export function ruled(file: string): Reach | undefined {
   const [, language] = /^probe\/(node|python)\/test\/[^/]+\.(?:ts|py)$/.exec(file) ?? [];
   if (language) return [language === "node" ? "npm:@spul/probe-node" : "py:spul-probe", CHECKS];
   if (SPUL.some((rule) => rule.test(file))) return "everything";
+  // The website has a job of its own, which ci.yml picks. The tests of
+  // spul-build read this repository's build graph, and packages make that.
+  if (file.startsWith("site/")) return /\/package(-lock)?\.json$/.test(file) ? ["cargo:spul-build", CHECKS] : [];
   // CI writes these afresh and compares them.
   if (/^(\.agents|\.claude)\/|^(AGENTS|CLAUDE)\.md$/.test(file)) return [CHECKS];
   return undefined;

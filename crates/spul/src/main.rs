@@ -14,6 +14,9 @@ mod mcp;
 mod methods;
 #[cfg(all(test, unix))]
 mod skills_check;
+#[cfg_attr(windows, path = "system_windows.rs")]
+#[cfg_attr(not(windows), path = "system_unix.rs")]
+mod system;
 mod tapes;
 mod timings;
 mod watch;
@@ -152,7 +155,8 @@ enum Command {
         /// The run id, as build, test or session.new reported it.
         run: String,
         /// The run to compare with. Default: the accepted baseline, the last
-        /// passing run of the same test at the nearest ancestor commit.
+        /// passing run of the same test at the nearest ancestor commit, or an
+        /// earlier one on changed files.
         #[arg(long)]
         baseline: Option<String>,
         /// Byte budget for the reply.
@@ -393,7 +397,7 @@ fn build() -> Option<String> {
 /// first polled: a signal that comes as soon as the daemon says it is
 /// listening still stops it cleanly.
 fn stopped() -> impl std::future::Future<Output = u8> {
-    let mut signals = Signals::new();
+    let mut signals = system::Signals::new();
     async move {
         let code = signals.next().await;
         tokio::spawn(async move {
@@ -413,97 +417,6 @@ async fn stdin_closed() {
         let _ = tell.send(());
     });
     let _ = closed.await;
-}
-
-/// The signals that stop Spul, listened for from when it is made. Each
-/// is listened for on its own, so one that cannot be leaves the others.
-struct Signals {
-    #[cfg(unix)]
-    term: Option<tokio::signal::unix::Signal>,
-    #[cfg(unix)]
-    int: Option<tokio::signal::unix::Signal>,
-    #[cfg(unix)]
-    hup: Option<tokio::signal::unix::Signal>,
-    #[cfg(windows)]
-    int: Option<tokio::signal::windows::CtrlC>,
-    /// Ctrl-Break, the one a program can send.
-    #[cfg(windows)]
-    stop: Option<tokio::signal::windows::CtrlBreak>,
-    /// The console window closed.
-    #[cfg(windows)]
-    close: Option<tokio::signal::windows::CtrlClose>,
-}
-
-impl Signals {
-    fn new() -> Self {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{signal, SignalKind};
-            let hup = if hangups_may_stop_us() {
-                signal(SignalKind::hangup()).ok()
-            } else {
-                None
-            };
-            Self {
-                term: signal(SignalKind::terminate()).ok(),
-                int: signal(SignalKind::interrupt()).ok(),
-                hup,
-            }
-        }
-        #[cfg(windows)]
-        {
-            use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
-            Self {
-                int: ctrl_c().ok(),
-                stop: ctrl_break().ok(),
-                close: ctrl_close().ok(),
-            }
-        }
-    }
-
-    /// The next signal's exit code.
-    async fn next(&mut self) -> u8 {
-        #[cfg(unix)]
-        {
-            let Signals { term, int, hup } = self;
-            if term.is_none() && int.is_none() && hup.is_none() {
-                // Without signal handlers, only an outright kill stops it.
-                return std::future::pending().await;
-            }
-            tokio::select! {
-                Some(()) = async { term.as_mut()?.recv().await } => 143,
-                Some(()) = async { int.as_mut()?.recv().await } => 130,
-                Some(()) = async { hup.as_mut()?.recv().await } => 129,
-            }
-        }
-        #[cfg(windows)]
-        {
-            let Signals { int, stop, close } = self;
-            tokio::select! {
-                Some(()) = async { int.as_mut()?.recv().await } => 130,
-                Some(()) = async { stop.as_mut()?.recv().await } => 143,
-                Some(()) = async { close.as_mut()?.recv().await } => 129,
-                else => std::future::pending().await,
-            }
-        }
-    }
-}
-
-/// Whether a hangup would stop this process: false when it was started
-/// with hangups ignored (`nohup`), which listening for them would undo.
-/// Read from the kernel's view of the process where there is one (Linux);
-/// elsewhere Spul cannot tell, so it leaves hangups as they were.
-#[cfg(unix)]
-fn hangups_may_stop_us() -> bool {
-    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
-        return false;
-    };
-    status
-        .lines()
-        .find_map(|line| line.strip_prefix("SigIgn:"))
-        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
-        // SIGHUP is signal 1, the mask's lowest bit.
-        .is_some_and(|mask| mask & 1 == 0)
 }
 
 /// The repository the command runs in (see [`repo_root`]).
@@ -613,10 +526,7 @@ fn parse_ceiling(list: &str) -> Result<Ceiling, String> {
 #[tokio::main]
 async fn main() -> ExitCode {
     // Browsers, services and builds must not outlive a Spul that is killed.
-    #[cfg(windows)]
-    if let Err(e) = spul_process::end_all_with_this_process() {
-        eprintln!("spul: what it starts may run on after it: {e}");
-    }
+    system::end_all_with_this_process();
     // The commands this runs, in other directories, write to the same file.
     if let Some(file) = spul_build::timing::file() {
         if let Ok(file) = std::path::absolute(file) {

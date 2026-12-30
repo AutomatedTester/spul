@@ -41,7 +41,7 @@ use spul_gaps::{corrupt::can_read, Verdict};
 use spul_protocol::{
     protocol::{
         Capability, Error, ErrorKind, GapFinding, GapList, GraphGapsParams, GraphGapsResult,
-        Method, NextCall, Node,
+        Method, NextCall, Node, Platform,
     },
     timeline::{Run, RunOutcome, Stream},
     tool::ToolResult,
@@ -623,12 +623,19 @@ fn unexercised_in(
     // The commit each test's baseline ran at.
     let mut baselines: HashMap<&str, &str> = HashMap::new();
     for test in &before {
-        // Asked as if the test ran at the base.
+        // Asked as if the test ran at the base, in any browser: they show
+        // the same controls.
+        let one = *current.values().next().expect("not empty");
         let at_base = Run {
+            platform: one
+                .platform
+                .clone()
+                .map(|p| Platform { browser: None, ..p }),
             test: Some((*test).to_owned()),
             commit: Some(base.to_owned()),
+            changed_from: None,
             id: String::new(),
-            ..(*current.values().next().expect("not empty")).clone()
+            ..one.clone()
         };
         let Some(run) = baseline::accepted(&at_base, runs, history)? else {
             continue;
