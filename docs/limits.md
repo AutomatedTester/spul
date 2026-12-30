@@ -45,10 +45,10 @@ and where, is in [Supported frameworks](frameworks.md).
   Selenium is tried in Python, JavaScript and Java. Spul does not wait for the
   app in those tests, or find what first differed between two runs. Nor does it
   know which of them failed: when the suite fails, all its runs are marked as
-  failed. For the rest, a test has to use Spul's client.
-- **Spul's client finds elements by role and name.** There are no CSS selectors, XPath or
-  test ids. A control that has no accessible name needs one, unless it is the
-  only one of its role.
+  failed. For all of that, a test has to use Spul's client.
+- **Spul's client finds elements by role and name.** There are no CSS
+  selectors, XPath or test ids. A control that has no accessible name needs one,
+  unless it is the only one of its role.
 - **Its actions are tap, type, choose, scroll and hover.** There is none yet to
   drag something, to choose a file for an upload or to press a key by itself.
 - **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
