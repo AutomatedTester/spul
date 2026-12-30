@@ -275,7 +275,9 @@ test("what a page starts as it hears a worker is set aside once the two go on fo
   assert.equal(p.asides(), 0);
   talk(WORKER_LOOK_MS);
   assert.equal(p.asides(), 1);
+  // It may be for the input that the page starts something as it hears this.
+  w.postMessage(1);
   p.input();
-  talk(WORKER_LOOK_MS);
+  w.says();
   assert.equal(p.asides(), 1);
 });

@@ -204,6 +204,10 @@ async fn a_worker_with_no_answer_does_not_hold_the_page() {
          const ask = () => w.postMessage([0, 'more ']);\
          w.onmessage = () => setTimeout(ask, 50);\
          ask();",
+        "const w = new Worker('/worker.js');\
+         const ask = () => w.postMessage([0, 'more ']);\
+         w.onmessage = () => requestAnimationFrame(() => setTimeout(ask, 200));\
+         ask();",
     ] {
         let Some((log, took)) = settled(script).await else {
             return;
