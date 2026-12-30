@@ -1001,6 +1001,91 @@ async fn workers_that_still_list_each_other_s_jobs_do_not_hold_up_their_starts()
     assert!(asked.elapsed() < Duration::from_millis(600));
 }
 
+/// What each says of its own queueing comes behind its start, which is held.
+#[tokio::test]
+async fn workers_that_queue_jobs_as_they_start_others_do_not_wait_for_each_other() {
+    let (hub, mut events, url) = hub().await;
+    let (mut one, _) = connect_as(&url, &hub, Member::worker("cart", 0), 1).await;
+    let (mut two, _) = connect_as(&url, &hub, Member::worker("cart", 1), 2).await;
+    let asked = std::time::Instant::now();
+    send(&mut one, job_step("cart", "started", "1")).await;
+    send(&mut two, job_step("cart", "started", "2")).await;
+    let ids = [asked_now(&mut one).await, asked_now(&mut two).await];
+    for ((worker, next), id) in [(&mut one, "3"), (&mut two, "4")].into_iter().zip(ids) {
+        send(worker, queuing(&["mail"], &[])).await;
+        send(worker, queuing(&["mail"], &[next])).await;
+        send(worker, job_step("cart", "queued", next)).await;
+        send(worker, job_work(&[], true)).await;
+        answer_now(worker, id).await;
+    }
+    steps(&mut events, 4).await;
+    assert!(asked.elapsed() < Duration::from_millis(500));
+}
+
+#[tokio::test]
+async fn a_process_that_queues_again_while_a_start_is_held_is_waited_for_by_the_next() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut worker, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    // Too busy to answer.
+    let (_other, _) = connect_as(&url, &hub, Member::worker("cart", 1), 3).await;
+    send(&mut web, queuing(&["mail"], &[])).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut worker, job_step("cart", "started", "8")).await;
+    let id = asked_now(&mut web).await;
+    answer_now(&mut web, id).await;
+    send(&mut web, queuing(&[], &[])).await;
+    send(&mut web, queuing(&["mail"], &[])).await;
+    assert_eq!(steps(&mut events, 1).await, ["started 8"]);
+    send(&mut worker, job_step("cart", "started", "9")).await;
+    let id = asked_now(&mut web).await;
+    answer_now(&mut web, id).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    send(&mut web, job_step("cart", "queued", "9")).await;
+    assert_eq!(steps(&mut events, 2).await, ["queued 9", "started 9"]);
+}
+
+#[tokio::test]
+async fn a_start_does_not_wait_for_a_process_that_has_gone() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut one, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    let (mut two, _) = connect_as(&url, &hub, Member::worker("cart", 1), 3).await;
+    send(&mut web, job_work(&["1"], true)).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    let asked = std::time::Instant::now();
+    // Held back, so that its connection has more to say after it ended.
+    send(&mut one, job_step("cart", "started", "1")).await;
+    drop(one);
+    send(&mut two, job_step("cart", "started", "2")).await;
+    let id = asked_now(&mut web).await;
+    answer_now(&mut web, id).await;
+    assert_eq!(steps(&mut events, 1).await, ["started 2"]);
+    assert!(asked.elapsed() < Duration::from_millis(500));
+}
+
+#[tokio::test]
+async fn a_queueing_that_was_read_behind_a_held_start_comes_before_its_own() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut one, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    let (mut two, _) = connect_as(&url, &hub, Member::worker("cart", 1), 3).await;
+    send(&mut web, job_work(&["1"], true)).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut one, job_step("cart", "started", "1")).await;
+    send(&mut two, job_step("cart", "started", "2")).await;
+    let ids = [asked_now(&mut web).await, asked_now(&mut one).await];
+    // Not listed as work first.
+    send(&mut one, job_step("cart", "queued", "2")).await;
+    for (probe, id) in [&mut web, &mut one].into_iter().zip(ids) {
+        answer_now(probe, id).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    send(&mut web, job_step("cart", "queued", "1")).await;
+    let steps = steps(&mut events, 4).await;
+    assert_eq!(steps, ["queued 1", "started 1", "queued 2", "started 2"]);
+}
+
 #[tokio::test]
 async fn a_start_waits_for_no_other_process_once_its_job_was_queued() {
     let (hub, mut events, url) = hub().await;
