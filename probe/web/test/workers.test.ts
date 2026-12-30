@@ -46,6 +46,7 @@ function page(observes = false) {
   const tasks: Array<() => void> = [];
   let now = 0;
   let inputs = 0;
+  let asides = 0;
   const timers: Array<{ at: number; cb: () => void }> = [];
   trackWorkers(win, {
     begin: (reason) => {
@@ -53,6 +54,7 @@ function page(observes = false) {
       return () => busy.splice(busy.indexOf(reason), 1);
     },
     inputs: () => inputs,
+    aside: () => asides++,
     task: (then) => tasks.push(then),
     setTimeout: (cb, ms) => timers.push({ at: now + ms, cb }),
   });
@@ -62,6 +64,7 @@ function page(observes = false) {
     load: (...names: string[]) => loads.forEach((tell) => tell(names)),
     runTasks: () => tasks.splice(0).forEach((then) => then()),
     input: () => inputs++,
+    asides: () => asides,
     timers,
     pass: (ms: number) => {
       for (const until = now + ms; now < until; ) {
@@ -253,6 +256,26 @@ test("a browser that cannot tell what loads makes workers all the same", () => {
   }
   const p = page(true);
   p.win.PerformanceObserver = Broken;
-  trackWorkers(p.win, { begin: () => () => {}, inputs: () => 0, task: () => {}, setTimeout: () => 0 });
+  trackWorkers(p.win, { begin: () => () => {}, inputs: () => 0, aside: () => {}, task: () => {}, setTimeout: () => 0 });
   new p.win.Worker("/search.js").postMessage(1);
+});
+
+test("what a page starts as it hears a worker is set aside once the two go on for too long", () => {
+  const p = page();
+  const w = new p.win.Worker("/poll.js");
+  const talk = (ms: number) => {
+    for (let at = 0; at < ms; at += WORKER_LOOK_MS) {
+      w.postMessage(1);
+      w.says();
+      p.runTasks();
+      p.pass(WORKER_LOOK_MS);
+    }
+  };
+  talk(WORKER_LIMIT_MS);
+  assert.equal(p.asides(), 0);
+  talk(WORKER_LOOK_MS);
+  assert.equal(p.asides(), 1);
+  p.input();
+  talk(WORKER_LOOK_MS);
+  assert.equal(p.asides(), 1);
 });

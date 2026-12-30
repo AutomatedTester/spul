@@ -199,6 +199,11 @@ async fn a_worker_with_no_answer_does_not_hold_the_page() {
          const ask = () => w.postMessage([20, 'more ']);\
          w.onmessage = () => setTimeout(ask, 50);\
          ask();",
+        // One that answers at once, so the page is never still for a frame.
+        "const w = new Worker('/worker.js');\
+         const ask = () => w.postMessage([0, 'more ']);\
+         w.onmessage = () => setTimeout(ask, 50);\
+         ask();",
     ] {
         let Some((log, took)) = settled(script).await else {
             return;
