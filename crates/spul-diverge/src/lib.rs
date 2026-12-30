@@ -11,6 +11,7 @@ pub mod baseline;
 mod causes;
 mod code;
 mod line;
+mod walk;
 
 use serde_json::{json, Value};
 use spul_protocol::{
@@ -344,7 +345,7 @@ fn units(events: &[&Event], group: bool) -> Vec<Unit> {
     let mut out = vec![];
     for moment in all.chunk_by(|&i, &j| events[i].t == events[j].t) {
         let (own, rest): (Unit, Unit) = moment.iter().partition(|&&i| own_work(events[i]));
-        for block in rest.chunk_by(|&i, &j| events[i].cause == events[j].cause) {
+        for block in blocks(events, &rest) {
             let (concurrent, other): (Unit, Unit) = block
                 .iter()
                 .partition(|&&i| matches!(events[i].stream, Stream::Network | Stream::Service));
@@ -360,16 +361,34 @@ fn units(events: &[&Event], group: bool) -> Vec<Unit> {
     out
 }
 
-/// Pairs the events of two units, each with an equal one, in `seq` order.
-/// Returns the unmatched positions on each side.
-fn pair_up(a: &[String], b: &[String]) -> (Vec<usize>, Vec<usize>) {
-    let (mut pairs_a, mut pairs_b) = (vec![None; a.len()], vec![None; b.len()]);
-    causes::pair_equal(a, b, &mut pairs_a, &mut pairs_b);
-    let left = |pairs: &[Option<usize>]| {
-        let alone = pairs.iter().enumerate().filter(|(_, p)| p.is_none());
-        alone.map(|(i, _)| i).collect()
-    };
-    (left(&pairs_a), left(&pairs_b))
+/// Splits the events of one moment, `rest`, into blocks of one cause. What
+/// can be late ([`walk::floats`]) ends no block of another cause: it joins
+/// the last one of its own, or is a block itself.
+fn blocks(events: &[&Event], rest: &[usize]) -> Vec<Unit> {
+    let mut blocks: Vec<Unit> = vec![];
+    // The block that the last event which cannot be late is in.
+    let mut current: Option<usize> = None;
+    for &i in rest {
+        let of_its_cause = |b: &Unit| events[b[0]].cause == events[i].cause;
+        if walk::floats(events[i]) {
+            match blocks.iter().rposition(of_its_cause) {
+                Some(n) => blocks[n].push(i),
+                None => blocks.push(vec![i]),
+            }
+        } else if let Some(n) = current.filter(|&n| of_its_cause(&blocks[n])) {
+            blocks[n].push(i);
+        } else {
+            // Where the block stands is where its first such event does.
+            let late = blocks
+                .iter()
+                .rposition(|b| of_its_cause(b) && b.iter().all(|&j| walk::floats(events[j])));
+            let mut block = late.map_or_else(Vec::new, |n| blocks.remove(n));
+            block.push(i);
+            blocks.push(block);
+            current = Some(blocks.len() - 1);
+        }
+    }
+    blocks
 }
 
 /// `events` by reference, in `seq` order.
@@ -388,7 +407,8 @@ const LOOKAHEAD: usize = 8;
 ///
 /// On a virtual clock, network and service events in a row with the same `t` and
 /// `cause` are compared as one group, in any order, and so is what services
-/// did by themselves at one `t` (see `spec/diverge.md`).
+/// did by themselves at one `t`. An answer can come at a later `t` than
+/// what it answers (see `spec/diverge.md`).
 ///
 /// At the first mismatch, the difference is `changed` when the timelines
 /// line up again just after it; `extra` when this run's next few events
@@ -471,26 +491,18 @@ fn walk<'a>(run: Side<'a>, baseline: Side<'a>, options: &Options, apart: bool) -
         skipped(&a, &tra, units(&a, group)),
         skipped(&b, &trb, units(&b, group)),
     );
-    // Each event's key as text, and each unit's sorted, so two units match,
-    // in any order, when their sorted keys are equal.
     let text = |k: &Key| serde_json::to_string(k).unwrap_or_default();
     let (ta, tb): (Vec<String>, Vec<String>) =
         (ka.iter().map(text).collect(), kb.iter().map(text).collect());
-    let sorted = |units: &[Unit], texts: &[String]| -> Vec<Vec<String>> {
-        units
-            .iter()
-            .map(|u| {
-                let mut v: Vec<String> = u.iter().map(|&i| texts[i].clone()).collect();
-                v.sort_unstable();
-                v
-            })
-            .collect()
+    let side = |events, keys, texts, units| walk::Side {
+        events,
+        keys,
+        texts,
+        units,
     };
-    let (sa, sb) = (sorted(&ua, &ta), sorted(&ub, &tb));
-    let same = |i: usize, j: usize| sa[i] == sb[j];
-    let n = (0..ua.len().min(ub.len()))
-        .take_while(|&i| same(i, i))
-        .count();
+    let (mut wa, mut wb) = walk::walk(side(&a, &ka, &ta, ua), side(&b, &kb, &tb, ub), group);
+    let n = wa.matched();
+    let (mut ua, mut ub) = (wa.units(), wb.units());
     let same_inputs = same_inputs(run.run, baseline.run);
     let mut result = DivergeResult {
         run: run.run.id.clone(),
@@ -507,44 +519,91 @@ fn walk<'a>(run: Side<'a>, baseline: Side<'a>, options: &Options, apart: bool) -
         return result;
     }
 
-    // Both walks resume together at units (i, j): both ended, or the
-    // units there match.
-    let resumes = |i: usize, j: usize| {
-        (i == ua.len() && j == ub.len()) || (i < ua.len() && j < ub.len() && same(i, j))
+    // Where the two runs line up again, by whole units first. Where both
+    // have an event here that cannot be late, what can be is then left out.
+    // Two units match, in any order, when their sorted keys are equal.
+    let steady = |side: &[&Event], u: &Unit| -> Unit {
+        let steady = u.iter().copied().filter(|&i| !walk::floats(side[i]));
+        steady.collect()
     };
+    let left = |side: &[&Event], units: &[Unit], texts: &[String], whole: bool| {
+        let left = units[n..].iter();
+        let left = left.map(|u| if whole { u.clone() } else { steady(side, u) });
+        let left = left.filter(|u| !u.is_empty()).map(|u| {
+            let mut v: Vec<String> = u.iter().map(|&i| texts[i].clone()).collect();
+            v.sort_unstable();
+            v
+        });
+        left.take(LOOKAHEAD + 2).collect::<Vec<_>>()
+    };
+    let lines_up = |whole: bool| {
+        let (la, lb) = (left(&a, &ua, &ta, whole), left(&b, &ub, &tb, whole));
+        // Both walks resume together this many units on: both ended, or the
+        // units there match.
+        let resumes = |i: usize, j: usize| match (la.get(i), lb.get(j)) {
+            (Some(x), Some(y)) => x == y,
+            (None, None) => i == la.len() && j == lb.len(),
+            _ => false,
+        };
+        if resumes(1, 1) || (!whole && resumes(0, 0)) {
+            return Some(DivergenceKind::Changed);
+        }
+        (1..=LOOKAHEAD).find_map(|k| {
+            if resumes(k, 0) {
+                Some(DivergenceKind::Extra)
+            } else if resumes(0, k) {
+                Some(DivergenceKind::Missing)
+            } else {
+                None
+            }
+        })
+    };
+    let has_steady = |side: &[&Event], units: &[Unit]| !steady(side, &units[n]).is_empty();
     let unit_kind = if n == ua.len() {
         DivergenceKind::Missing
     } else if n == ub.len() {
         DivergenceKind::Extra
-    } else if resumes(n + 1, n + 1) {
-        DivergenceKind::Changed
     } else {
-        (1..=LOOKAHEAD)
-            .find_map(|k| {
-                if resumes(n + k, n) {
-                    Some(DivergenceKind::Extra)
-                } else if resumes(n, n + k) {
-                    Some(DivergenceKind::Missing)
-                } else {
-                    None
-                }
+        lines_up(true)
+            .or_else(|| {
+                let both = group && has_steady(&a, &ua) && has_steady(&b, &ub);
+                both.then(|| lines_up(false))?
             })
-            .unwrap_or(DivergenceKind::Changed)
+            .unwrap_or_else(|| walk::apart(&wa, &wb, group))
     };
     // The differing event in each run, as positions in `a` and `b`.
     // With them, every event there without a match.
     let (kind, at_a, at_b, alone_a, alone_b) = match unit_kind {
-        DivergenceKind::Extra => (unit_kind, Some(ua[n][0]), None, ua[n].clone(), vec![]),
-        DivergenceKind::Missing => (unit_kind, None, Some(ub[n][0]), vec![], ub[n].clone()),
+        DivergenceKind::Extra => {
+            let only = walk::only(&wa, &mut wb, group);
+            match walk::about(&wb, &wa, &only, group) {
+                Some(y) => (
+                    DivergenceKind::Changed,
+                    Some(only[0]),
+                    Some(y),
+                    only,
+                    vec![y],
+                ),
+                None => (unit_kind, Some(only[0]), None, only, vec![]),
+            }
+        }
+        DivergenceKind::Missing => {
+            let only = walk::only(&wb, &mut wa, group);
+            match walk::about(&wa, &wb, &only, group) {
+                Some(x) => (
+                    DivergenceKind::Changed,
+                    Some(x),
+                    Some(only[0]),
+                    vec![x],
+                    only,
+                ),
+                None => (unit_kind, None, Some(only[0]), vec![], only),
+            }
+        }
         DivergenceKind::Changed => {
-            let (ra, rb) = (&ua[n], &ub[n]);
-            let pick = |u: &Unit, texts: &[String]| -> Vec<String> {
-                u.iter().map(|&i| texts[i].clone()).collect()
-            };
-            let (left, right) = pair_up(&pick(ra, &ta), &pick(rb, &tb));
-            result.aligned += (ra.len() - left.len()) as u64;
-            let left: Unit = left.into_iter().map(|i| ra[i]).collect();
-            let right: Unit = right.into_iter().map(|j| rb[j]).collect();
+            let (left, right) = walk::gather(&mut wa, &mut wb, group);
+            (ua, ub) = (wa.units(), wb.units());
+            result.aligned += (ua[n].len() - left.len()) as u64;
             let (x, y) = (left.first().copied(), right.first().copied());
             let kind = match (x, y) {
                 (Some(_), Some(_)) => DivergenceKind::Changed,
@@ -603,7 +662,7 @@ fn walk<'a>(run: Side<'a>, baseline: Side<'a>, options: &Options, apart: bool) -
             skipped: &skip_b,
         },
         &Found {
-            kind: unit_kind,
+            kind,
             run: &alone_a,
             baseline: &alone_b,
             grouped: group,

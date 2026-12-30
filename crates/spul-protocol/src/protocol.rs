@@ -816,7 +816,9 @@ pub struct ServiceWork {
     /// Declared periodic work, which settling never waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub periodic: Option<bool>,
-    /// A job that waits to run, here or in another process of the service.
+    /// A job that waits to run, here or in another process of the service, or
+    /// a message that queues jobs which have no id yet and is named after the
+    /// queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
