@@ -2,9 +2,7 @@ package dev.spul.checkout
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextInput
 import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
@@ -61,7 +59,7 @@ class CheckoutTest {
         checkout.open("client--a-discount-code-takes-its-percentage-off-before-VAT")
         checkout.add("Enamel mug").tap()
         checkout.add("Enamel mug").tap()
-        checkout.code().performScrollTo().performTextInput("welcome10")
+        checkout.code().type("welcome10")
         checkout.applyCode().tap()
         checkout.note("WELCOME10 applied.").performScrollTo().assertIsDisplayed()
         checkout.total("Discount WELCOME10 (10%) −£2.40").performScrollTo().assertIsDisplayed()
@@ -76,7 +74,7 @@ class CheckoutTest {
         )
         checkout.add("Enamel mug").tap()
         checkout.add("Enamel mug").tap()
-        checkout.code().performScrollTo().performTextInput("welcome10")
+        checkout.code().type("welcome10")
         checkout.applyCode().tap()
         checkout.removeCode("WELCOME10").tap()
         checkout.note("WELCOME10 applied.").assertDoesNotExist()
@@ -86,8 +84,8 @@ class CheckoutTest {
     @Test fun aCodeTheShopDoesNotKnowIsRefusedByName() {
         checkout.open("client--a-code-the-shop-does-not-know-is-refused-by-name")
         checkout.add("Enamel mug").tap()
-        checkout.code().performScrollTo().performTextInput("SAVE99")
-        checkout.code().performImeAction() // Done, on the keyboard
+        checkout.code().type("SAVE99")
+        checkout.code().done()
         checkout.problem("SAVE99 is not a discount code.").performScrollTo().assertIsDisplayed()
         checkout.total("Total £14.40").performScrollTo().assertIsDisplayed()
     }
@@ -95,7 +93,7 @@ class CheckoutTest {
     @Test fun aCodeBelowItsLowestTierSaysHowMuchMoreToSpend() {
         checkout.open("client--a-code-below-its-lowest-tier-says-how-much-more-to-spend")
         checkout.add("Hand grinder").tap()
-        checkout.code().performScrollTo().performTextInput("BULK")
+        checkout.code().type("BULK")
         checkout.applyCode().tap()
         checkout.problem("BULK needs a subtotal of £50.00 or more.").performScrollTo().assertIsDisplayed()
     }
