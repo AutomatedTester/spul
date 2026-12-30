@@ -40,11 +40,13 @@ Keep these tests in WebdriverIO. Spul has nothing for them yet:
 
    ```sh
    npm install --save-dev @spul/test
-   npx spul init --config
+   npx spul init
    ```
 
-   This says in `spul.toml` how your app starts. If Spul does not know your
-   framework, write it yourself. This is a server in Node.js:
+   If Spul knows your framework, this says in `spul.toml` how your app starts. It
+   also writes a first test and the script of step 3, unless `package.json` has a
+   `test` script already. For any other app, write `spul.toml` yourself. This is a
+   server in Node.js:
 
    ```toml
    [services.shop]
