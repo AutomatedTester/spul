@@ -25,10 +25,18 @@ use std::{
 };
 
 use serde_json::Value;
-use spul_protocol::tool::{ToolError, ToolResult};
+use spul_protocol::{
+    codes::ErrorCode,
+    tool::{ToolError, ToolResult},
+};
 use tokio::{process::Command, sync::Mutex, time::timeout};
 
-use crate::browser::{internal, on_path, BrowserKind, LaunchOptions};
+use crate::browser::{on_path, BrowserKind, LaunchOptions};
+
+/// There is no browser to run in, and why.
+fn no_browser(why: impl std::fmt::Display) -> ToolError {
+    ToolError::known(ErrorCode::NoBrowser, format!("no browser to run in: {why}"))
+}
 
 /// How long to look before saying so: longer than finding what is there
 /// takes, so it is said when something is being downloaded.
@@ -115,8 +123,8 @@ impl Finder {
     pub async fn find(&self) -> ToolResult<LaunchOptions> {
         match &self.0 {
             From::Given(options) => options.clone().ok_or_else(|| {
-                internal(
-                    "no browser: set SPUL_CHROMEDRIVER to a chromedriver matching your Chrome \
+                no_browser(
+                    "set SPUL_CHROMEDRIVER to a chromedriver matching your Chrome \
                      (and SPUL_CHROME to that Chrome)",
                 )
             }),
@@ -144,10 +152,10 @@ impl LaunchOptions {
         };
         // Not when SPUL_BROWSER names no browser that Spul drives.
         let Some(kind) = Self::kind_from(var) else {
-            return Err(internal(missing));
+            return Err(no_browser(missing));
         };
         let Some(manager) = manager() else {
-            return Err(internal(missing));
+            return Err(no_browser(missing));
         };
         let options = Self::ask(&manager, kind, var).await?;
         Ok(options.for_sandbox(sandbox_in_doubt(), on_path).await)
@@ -204,7 +212,7 @@ impl LaunchOptions {
             })
         };
         Self::from_vars(filled, |_| None).map_err(|_| {
-            internal(format!(
+            no_browser(format!(
                 "Selenium Manager named no {kind} that Spul can start: set {browser_var} and \
                  {driver_var}"
             ))
@@ -285,7 +293,7 @@ async fn run(manager: &Path, kind: BrowserKind, browser: Option<OsString>) -> To
     if let Some(browser) = browser {
         command.arg("--browser-path").arg(browser);
     }
-    let failed = |why: String| internal(format!("Selenium Manager could not find {kind}: {why}"));
+    let failed = |why: String| no_browser(format!("Selenium Manager could not find {kind}: {why}"));
     let running = command
         .spawn()
         .map_err(|e| failed(format!("cannot run {}: {e}", manager.display())))?
@@ -359,6 +367,7 @@ fn manager_near(program: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::browser::internal;
 
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -423,7 +432,9 @@ mod tests {
         let given = LaunchOptions::chrome("/cd");
         let found = Finder::from(Some(given.clone())).find().await.unwrap();
         assert_eq!(found, given);
-        let none = Finder::from(None).find().await.unwrap_err().to_string();
+        let none = Finder::from(None).find().await.unwrap_err();
+        assert_eq!(none.code(), Some(ErrorCode::NoBrowser));
+        let none = none.to_string();
         assert!(none.contains("SPUL_CHROMEDRIVER"), "{none}");
     }
 
@@ -576,7 +587,9 @@ mod tests {
             let no = r#"{"result": {"code": 65, "message": "no network"}}"#;
             let manager = fake(dir.path(), no);
             let err = LaunchOptions::ask(&manager, BrowserKind::Chrome, |_| None).await;
-            let err = err.unwrap_err().to_string();
+            let err = err.unwrap_err();
+            assert_eq!(err.code(), Some(ErrorCode::NoBrowser));
+            let err = err.to_string();
             assert!(err.contains("could not find chrome: no network"), "{err}");
         }
     }

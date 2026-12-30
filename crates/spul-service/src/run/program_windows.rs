@@ -4,21 +4,31 @@
 //! `npm.cmd` only by its whole name, and has a Python environment's programs
 //! in `Scripts` rather than `bin`.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// What a program's name may end in, the first that is there being it.
 const ENDINGS: [&str; 4] = ["exe", "com", "cmd", "bat"];
 
-/// Where `program`, started in `dir`, is on Windows: `path` is the service's
-/// `PATH`. Without one, `program` itself is for the system to find, or to
-/// say that it cannot.
-pub(crate) fn on_windows(program: &str, dir: &Path, path: Option<&OsStr>) -> PathBuf {
+/// Where `program`, started in `dir` with `vars` added to Spul's own
+/// environment, is.
+pub(super) fn found(program: &str, dir: &Path, vars: &BTreeMap<String, String>) -> PathBuf {
+    let path = vars
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+    let path = path.map_or_else(|| std::env::var_os("PATH"), |(_, p)| Some(p.into()));
+    on_path(program, dir, path.as_deref())
+}
+
+/// The same, where `path` is the service's `PATH`. Without one, `program`
+/// itself is for the system to find, or to say that it cannot.
+fn on_path(program: &str, dir: &Path, path: Option<&OsStr>) -> PathBuf {
     if !program.contains(['/', '\\']) {
         return path
             .into_iter()
             .flat_map(std::env::split_paths)
-            .find_map(|on_path| runnable(&on_path.join(program)))
+            .find_map(|dir| runnable(&dir.join(program)))
             .unwrap_or_else(|| program.into());
     }
     let at = dir.join(program);
@@ -86,7 +96,7 @@ mod tests {
             ("tools/none", "tools/none"),
             ("./run.sh", "run.sh"),
         ] {
-            let found = on_windows(program, dir.path(), None);
+            let found = on_path(program, dir.path(), None);
             assert_eq!(found, dir.path().join(file), "{program}");
         }
     }
@@ -110,7 +120,7 @@ mod tests {
             // No environment, so what it says.
             ("go/bin/tool", "go/bin/tool"),
         ] {
-            let found = on_windows(program, dir.path(), None);
+            let found = on_path(program, dir.path(), None);
             assert_eq!(found, dir.path().join(file), "{program}");
         }
     }
@@ -120,7 +130,7 @@ mod tests {
         let dir = holding(&["a/other.exe", "b/npm", "b/npm.cmd", "c/npm.exe"]);
         let dirs = ["a", "b", "c"].map(|d| dir.path().join(d));
         let path = std::env::join_paths(&dirs).unwrap();
-        let find = |program| on_windows(program, dir.path(), Some(&path));
+        let find = |program| on_path(program, dir.path(), Some(&path));
         assert_eq!(find("npm"), dirs[1].join("npm.cmd"));
         assert_eq!(find("npm.exe"), dirs[2].join("npm.exe"));
         assert_eq!(find("none"), Path::new("none"));

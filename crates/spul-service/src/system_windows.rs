@@ -1,0 +1,53 @@
+//! What running services needs to know of Windows.
+
+use std::time::Duration;
+
+use crate::env::percent_encoded;
+
+/// How long a connection to the loopback may take. Windows tries a port that
+/// nothing listens on again and again, for two seconds.
+pub(crate) const CONNECT: Duration = Duration::from_millis(100);
+
+/// What is between the directories a variable lists.
+pub(crate) const PATH_SEPARATOR: char = ';';
+
+/// What else to say where no Redis is found.
+pub(crate) const NO_REDIS: &str =
+    " Redis has no build of its own for Windows: a compatible server works.";
+
+/// The URL of a path as Windows spells it: from a drive or a server, in
+/// either's long form (`\\?\`) too.
+pub(crate) fn file_url(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let (server, path) = match path.strip_prefix("//?/") {
+        Some(long) => match long.strip_prefix("UNC/") {
+            Some(share) => (true, share),
+            None => (false, long),
+        },
+        None => match path.strip_prefix("//") {
+            Some(share) => (true, share),
+            None => (false, path.trim_start_matches('/')),
+        },
+    };
+    let start = if server { "file://" } else { "file:///" };
+    format!("{start}{}", percent_encoded(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_windows_path_has_a_url() {
+        for (path, url) in [
+            (r"C:\spul\probe.js", "file:///C:/spul/probe.js"),
+            (r"\\?\D:\my spul\probe.js", "file:///D:/my%20spul/probe.js"),
+            (r"\\host\share\probe.js", "file://host/share/probe.js"),
+            (r"\\?\UNC\host\share\probe.js", "file://host/share/probe.js"),
+            ("C:/é#/probe.js", "file:///C:/%C3%A9%23/probe.js"),
+            ("/spul/probe.js", "file:///spul/probe.js"),
+        ] {
+            assert_eq!(file_url(path), url);
+        }
+    }
+}

@@ -1416,6 +1416,64 @@ async fn a_bullmq_job_runs_before_its_request_settles_or_when_the_clock_gets_the
 }
 
 #[tokio::test]
+async fn a_bullmq_job_is_recorded_queued_first_when_its_worker_is_quicker() {
+    let dir = shop_on_bullmq();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_redis(&e),
+    };
+    // What each job did, by its queue and its id.
+    let jobs = || {
+        let mut jobs = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for e in api.events(Stream::Service) {
+            if e.body["kind"] == "job" {
+                let word = |key: &str| e.body[key].as_str().unwrap().to_owned();
+                let job = format!("{} {}", word("queue"), word("id"));
+                jobs.entry(job).or_default().push(word("phase"));
+            }
+        }
+        jobs
+    };
+    let done = ["queued", "started", "finished"];
+    let ada = json!({"email": "ada@example.com"});
+    api.post("/orders/slow", ada).await;
+    let both = json!({"emails": ["ada@example.com", "bob@example.com"]});
+    api.post("/newsletters/slow", both).await;
+    // Those below another job, which is queued once they are done.
+    let parts = json!({"parts": ["cup", "saucer"]});
+    api.post("/packages/slow", parts).await;
+    let all = jobs();
+    assert_eq!(all.len(), 6, "{all:?}");
+    assert!(all.values().all(|steps| *steps == done), "{all:?}");
+    // One that failed and was tried again before the shop heard its id.
+    let failed = json!({"email": "bounces@example.com"});
+    let failed = api.post("/orders/slow", failed).await;
+    let job = format!("mail {}", failed["job"].as_str().unwrap());
+    let twice = ["queued", "started", "failed"].repeat(2);
+    assert_eq!(jobs()[&job], twice);
+    // One that failed, tried again by hand.
+    let failed = json!({"email": "bounces@example.com"});
+    let failed = api.post("/orders", failed).await;
+    let job = format!("mail {}", failed["job"].as_str().unwrap());
+    let before = jobs()[&job].len();
+    api.post("/failures/retry/slow", failed).await;
+    assert_eq!(jobs()[&job][before..], ["queued", "started", "failed"]);
+    // One that has an id of the shop's own, and ran before.
+    for times in 1..=2 {
+        api.post("/payments/slow", json!({"order": 1})).await;
+        assert_eq!(jobs()["mail payment-1"], done.repeat(times));
+    }
+    // One for later, that is wanted now.
+    let later = json!({"email": "ada@example.com", "hours": 1});
+    let later = api.post("/reminders", later).await;
+    api.post("/reminders/now/slow", later).await;
+    let steps = &jobs()["mail reminder-ada@example.com"];
+    assert_eq!(steps[..2], ["queued", "cancelled"]);
+    assert_eq!(steps[2..], done);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
 async fn a_shops_own_commands_to_redis_are_recorded_and_wait_by_the_clock() {
     let dir = shop_on_bullmq();
     let config = dir.path().join("spul.toml");

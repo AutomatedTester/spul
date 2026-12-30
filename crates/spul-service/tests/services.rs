@@ -784,15 +784,19 @@ async fn stopping_a_service_stops_the_processes_it_started() {
 #[tokio::test]
 async fn a_service_that_exits_while_it_runs_says_how() {
     let port = free_port();
-    let server = "import http.server, os, threading\n\
-        threading.Timer(0.3, lambda: os._exit(3)).start()\n\
-        http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])), \
-        http.server.SimpleHTTPRequestHandler).serve_forever()\n";
+    // It exits when it is asked for a page, so it is ready before that.
+    let server = "import http.server, os\n\
+        class Exits(http.server.BaseHTTPRequestHandler):\n    \
+            def do_GET(self):\n        \
+                os._exit(3)\n\
+        http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])), Exits).serve_forever()\n";
     let (_dir, planned) = python_service(port, None, server);
     let vars = Environment::default().for_service(&planned).unwrap();
     let mut running = start(&planned, &vars, Duration::from_secs(20))
         .await
         .unwrap();
+    let mut asks = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    std::io::Write::write_all(&mut asks, b"GET / HTTP/1.0\r\n\r\n").unwrap();
     let exited = async {
         loop {
             match running.exited() {
