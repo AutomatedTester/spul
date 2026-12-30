@@ -387,7 +387,7 @@ The Angular pages are built with `npm ci --prefix crates/spul-build/tests/sample
 | Path | Area |
 | --- | --- |
 | `spec/`, `crates/spul-protocol` | Contracts |
-| `crates/spul-daemon`, `crates/spul` | Daemon, protocol server, CLI |
+| `crates/spul-daemon`, `crates/spul`, `docs/errors` | Daemon, protocol server, CLI, and what each error code means |
 | `crates/spul-timeline` | Timeline store and queries |
 | `crates/spul-browser` | Browser driver and BiDi endpoint |
 | `crates/spul-semantic`, `probe/web` (tree) | Semantic model for web |
