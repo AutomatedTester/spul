@@ -1,0 +1,10 @@
+[services.hello]
+start = ["node", "server.js"]
+runtime = "node"
+port = 4001
+
+[slices.hello]
+services = ["hello"]
+
+[world]
+slice = "hello"
