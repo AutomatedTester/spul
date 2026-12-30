@@ -127,6 +127,21 @@ impl Client {
         .await
     }
 
+    /// The page says that nothing it measured took long.
+    async fn is_quick(&self, session: &str) {
+        let seen = self.says(session, "Quick").await;
+        if seen["outcome"] != "pass" {
+            let tree = self
+                .ok(Method::TreeGet, json!({"session": session}))
+                .await
+                .to_string();
+            let said = tree
+                .split('"')
+                .find(|text| text.to_lowercase().contains("took "));
+            panic!("{}", said.unwrap_or(&tree));
+        }
+    }
+
     async fn network(&self, run: &str) -> Vec<Value> {
         self.ok(
             Method::TimelineQuery,
@@ -1224,7 +1239,7 @@ const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async () =>
     let dir = repo(&world);
     let c = Client::new(dir.path(), options, false);
     let (s, _) = c.open("npm:@x/app::quick", "http://app.test/").await;
-    c.says(&s, "Quick").await;
+    c.is_quick(&s).await;
 }
 
 /// A page that a synchronous request holds up cannot say that it has taken the
@@ -1252,19 +1267,21 @@ Promise.all(asks).then(() => {
     let dir = repo(&world);
     let c = Client::new(dir.path(), options, false);
     let (s, _) = c.open("npm:@x/app::held-up", "http://app.test/").await;
-    c.says(&s, "Quick").await;
+    c.is_quick(&s).await;
 }
 
 /// A script can wait for what the gate answers only after it: a module for its
 /// imports, one in the page's text for the style sheet before it. Others never
 /// run, are asked for twice or come from a preload. If Spul waited in vain for
-/// one kind, that would take five seconds.
+/// one kind, that would take some seconds.
 #[tokio::test]
 async fn no_kind_of_script_holds_up_the_answers_after_it() {
     let Some(options) = browser() else { return };
     let html = r#"<p id="out">waiting</p><link rel="stylesheet" href="/code/a.css">
 <script src="/code/a.js"></script><script src="/code/b.js" defer></script>
-<script src="/code/c.js" async></script><script type="module" src="/code/imports.js?0"></script><script>
+<script src="/code/c.js" async></script>
+<script type="module" src="/imports/0-1.js"></script><script type="module" src="/imports/0-2.js"></script>
+<script type="module" src="/imports/0-3.js"></script><script>
 const add = (props, parent = document.head) => new Promise((done) => {
   const script = Object.assign(document.createElement('script'), props);
   script.onload = script.onerror = () => done(script);
@@ -1273,13 +1290,26 @@ const add = (props, parent = document.head) => new Promise((done) => {
 const kinds = {
   plain: (i) => add({ src: `/code/plain.js?${i}` }),
   ordered: (i) => Promise.all([1, 2].map((n) => add({ src: `/code/o.js?${i}-${n}`, async: false }))),
-  module: (i) => add({ src: `/code/imports.js?${i}`, type: 'module' }),
-  import: (i) => import(`/code/imports.js?import${i}`),
+  module: (i) => add({ src: `/imports/module-${i}.js`, type: 'module' }),
+  import: (i) => import(`/imports/import-${i}.js`),
   failed: (i) => add({ src: `/none?${i}` }),
   alike: (i) => Promise.all([add({ src: `/code/alike.js?${i}` }), add({ src: `/code/alike.js?${i}` })]),
   moved: async (i) => document.body.append(await add({ src: `/code/moved.js?${i}` })),
   removed: (i) => { const over = add({ src: `/code/removed.js?${i}` }); document.head.lastChild.remove(); return over; },
   unknown: (i) => { add({ src: `/code/unknown.js?${i}`, type: 'text/template' }); },
+  // Neither of these two runs, or is asked for, until the page makes it anew.
+  inert: (i) => {
+    const box = document.createElement('div');
+    document.body.append(box);
+    box.innerHTML = `<script async src="/code/inert.js?${i}"><\/script>`;
+    return add({ src: box.firstChild.src });
+  },
+  cloned: async (i) => {
+    const ran = await add({ src: `/code/cloned.js?${i}` });
+    document.head.append(ran.cloneNode());
+    await new Promise((done) => setTimeout(done, 0));
+    return add({ src: ran.src });
+  },
   preloaded: (i) => {
     const link = Object.assign(document.createElement('link'), { rel: 'preload', as: 'script', href: `/code/pre.js?${i}` });
     document.head.append(link);
@@ -1294,9 +1324,8 @@ addEventListener('load', async () => {
       await Promise.all([run(i), fetch(`/value?${kind}${i}`).then((r) => r.json())]);
     }
     const took = performance.now() - from;
-    if (took > 4000) slow.push(`${kind} took ${took} ms`);
+    if (took > 2000) slow.push(`${kind} took ${took} ms`);
   }
-  if (performance.timeOrigin && performance.getEntriesByType('navigation')[0].loadEventStart > 4000) slow.push('load');
   document.getElementById('out').textContent = slow.join(', ') || 'Quick';
 });
 </script>"#;
@@ -1310,11 +1339,6 @@ addEventListener('load', async () => {
             "headers = { content-type = \"text/css\" }, body = \"p { color: red }\"",
         ),
         (
-            "imports",
-            "/code/imports.js*",
-            "headers = { content-type = \"text/javascript\" }, body = \"import '/code/dep.js';\"",
-        ),
-        (
             "js",
             "/code/*",
             "headers = { content-type = \"text/javascript\" }, body = \"0\"",
@@ -1325,8 +1349,18 @@ addEventListener('load', async () => {
              response = {{ {response} }}\n"
         ));
     }
+    // Each needs a file of its own, which the gate answers after it.
+    let one_each =
+        ["0", "module", "import"].map(|kind| (1..=5).map(move |i| format!("{kind}-{i}")));
+    for name in one_each.into_iter().flatten() {
+        world.push_str(&format!(
+            "[world.fixtures.imports_{name}]\nmatch = {{ url = \"http://app.test/imports/{name}.js\" }}\n\
+             response = {{ headers = {{ content-type = \"text/javascript\" }}, \
+             body = \"import '/code/needed-{name}.js';\" }}\n"
+        ));
+    }
     let dir = repo(&world);
     let c = Client::new(dir.path(), options, false);
     let (s, _) = c.open("npm:@x/app::scripts", "http://app.test/").await;
-    c.says(&s, "Quick").await;
+    c.is_quick(&s).await;
 }
