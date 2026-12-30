@@ -2481,7 +2481,9 @@ impl Task {
             // One the gate or this task reports is told once.
             let mut state = lock(&self.state);
             if !state.unanswered.contains(e) {
-                state.unanswered.push(e.clone());
+                let asked = &state.handled[index];
+                let named = format!("{} {}: {e}", asked.method, asked.url);
+                state.unanswered.push(named);
             }
             state.handled[index].verdict = Verdict::ToolError(e.clone());
         }
@@ -2704,18 +2706,22 @@ impl Task {
                 false
             }
             Err(e) => {
+                // Said first, so that no check of the page can come between.
+                let e = format!("{what}: the browser refused {command}: {e}");
+                {
+                    let mut state = lock(&self.state);
+                    state.unanswered(e.clone());
+                    state.handled[index].verdict = Verdict::ToolError(e);
+                    let hop = (id.clone(), redirect_count);
+                    if let Some((slot, _)) = state.waiting.remove(&hop) {
+                        state.slots[slot] = None;
+                    }
+                }
                 // Never leave the request blocked: fail it, and the failure
                 // is Spul's, not the app's.
                 let _ = bidi
                     .command("network.failRequest", json!({"request": id}))
                     .await;
-                let e = format!("{what}: the browser refused {command}: {e}");
-                let mut state = lock(&self.state);
-                state.unanswered(e.clone());
-                state.handled[index].verdict = Verdict::ToolError(e);
-                if let Some((slot, _)) = state.waiting.remove(&(id, redirect_count)) {
-                    state.slots[slot] = None;
-                }
                 false
             }
         }
@@ -3189,17 +3195,19 @@ impl Task {
             // Gone: the page went away, or the gate answered it itself.
             Err(BidiError::Command { error, .. }) if error == "no such request" => {}
             Err(e) => {
+                let url = params["request"]["url"].as_str().unwrap_or_default();
+                {
+                    let mut state = lock(&self.state);
+                    state.waiting.remove(&key);
+                    state.unanswered(format!(
+                        "{url}: the browser refused network.continueResponse: {e}"
+                    ));
+                }
                 // Never leave the response blocked: fail it, and the
                 // failure is Spul's, not the app's.
                 let _ = bidi
                     .command("network.failRequest", json!({"request": id}))
                     .await;
-                let url = params["request"]["url"].as_str().unwrap_or_default();
-                let mut state = lock(&self.state);
-                state.waiting.remove(&key);
-                state.unanswered(format!(
-                    "{url}: the browser refused network.continueResponse: {e}"
-                ));
             }
         }
         Ok(())

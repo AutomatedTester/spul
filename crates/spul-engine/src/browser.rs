@@ -2407,13 +2407,21 @@ impl Live {
 
 impl Live {
     /// Spul's error in the place of any answer once a request got past the
-    /// gate (`spec/world.md`), or Spul could not answer one: the page shows
-    /// what the real network or that error made of it, so nothing seen there
-    /// passes or fails the app.
+    /// gate (`spec/world.md`), or Spul could not answer one, of the page or of
+    /// its services: the page shows what the real network or that error made
+    /// of it, so nothing seen there passes or fails the app.
     async fn unless_misled<T>(&self, result: EngineResult<T>) -> EngineResult<T> {
-        let gate = self.gate.lock().await;
-        match gate.as_ref().and_then(SessionGate::misled) {
-            Some(why) => Err(why.into()),
+        if let Some(why) = self
+            .gate
+            .lock()
+            .await
+            .as_ref()
+            .and_then(SessionGate::misled)
+        {
+            return Err(why.into());
+        }
+        match self.slice().and_then(|slice| slice.unanswered()) {
+            Some(why) => Err(ToolError::Internal(why).into()),
             None => result,
         }
     }
