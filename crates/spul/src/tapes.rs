@@ -102,7 +102,7 @@ pub async fn check(root: &Path, paths: Vec<PathBuf>) -> u8 {
             left_out += 1;
         }
     }
-    let options = match LaunchOptions::try_from_env() {
+    let options = match LaunchOptions::find().await {
         Ok(options) => options,
         Err(missing) => {
             eprintln!("spul: tapes check replays requests in a browser, but {missing}");

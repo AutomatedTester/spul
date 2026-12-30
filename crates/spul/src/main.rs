@@ -6,6 +6,7 @@
 //! a session denied a capability exits 3 too, spec/agents.md).
 
 mod client;
+mod explain;
 mod frameworks;
 mod gaps;
 mod init;
@@ -69,6 +70,12 @@ enum Command {
         /// in this repo, else in the Spul checkout spul was built from.
         #[arg(long, value_name = "DIR")]
         assets: Option<std::path::PathBuf>,
+    },
+    /// Say what an error's code means and how to fix it. Lists the codes
+    /// when none is given.
+    Explain {
+        /// The code, such as no-browser in error[no-browser].
+        code: Option<String>,
     },
     /// Build targets with each project's own compiler.
     Build {
@@ -684,6 +691,7 @@ async fn main() -> ExitCode {
             },
             Err(code) => code,
         },
+        Command::Explain { code } => explain::explain(code.as_deref()),
         Command::Timings { file } => match timings::report(&file) {
             Ok(said) => {
                 print!("{said}");
@@ -970,7 +978,7 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
             None => println!("{word:<10} {}", item.name),
         }
     }
-    let parts: Vec<String> = ["passed", "failed", "tool errors", "skipped"]
+    let parts: Vec<String> = ["passed", "failed", "could not run", "skipped"]
         .iter()
         .zip(counts)
         .filter(|(_, n)| *n > 0)
@@ -987,6 +995,12 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
         Outcome::ToolError => ("tool_error", TOOL_ERROR),
     };
     println!("{label} {}: {word} ({detail})", result.run);
+    if label == "test" && result.outcome == Outcome::ToolError && result.items.is_empty() {
+        println!(
+            "Nothing here has tests that Spul can find. A JavaScript package's are what its \
+             \"test\" script in package.json runs, such as \"node --test\"."
+        );
+    }
     code
 }
 

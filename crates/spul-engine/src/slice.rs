@@ -31,6 +31,7 @@ use spul_daemon::{
     handle::Handle,
 };
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         AssertHistoryParams, AssertResult, Choice, ClockAdvanceParams, ClockAdvanceResult,
         ClockState, ClockTarget, Error, ErrorKind, HttpFailure, HttpOutcome, HttpSendParams,
@@ -2589,27 +2590,44 @@ fn recipes(
 
 /// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE`,
 /// `SPUL_PROBE_PYTHON` and `SPUL_PROBE_RUBY` give, then the repository's own
-/// copy, then the source tree this Spul was built from. One that is needed and not there
-/// is a tool error that says so.
+/// copy, then the source tree this Spul was built from. One that is needed
+/// and not there is a tool error that says so.
 fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
     use spul_protocol::services::Runtime;
     let built_from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let find = |runtime: Runtime, var: &str, paths: &[&str], what: &str| {
+        let needed = planned
+            .iter()
+            .find(|p| p.service.runtime == runtime && p.service.has_probe());
         if let Some(given) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-            return Ok(PathBuf::from(given));
+            // From `spul.toml`, wherever each service runs.
+            let given = root.join(given);
+            return match needed {
+                Some(service) if !given.exists() => Err(ToolError::known(
+                    ErrorCode::NoProbe,
+                    format!(
+                        "service {} needs the {what}, and {var} names {}, which does not exist",
+                        service.name,
+                        given.display()
+                    ),
+                )),
+                _ => Ok(given),
+            };
         }
         let found = [root, &built_from]
             .iter()
             .flat_map(|dir| paths.iter().map(|p| dir.join(p)))
             .find(|p| p.exists());
-        let needed = |p: &&Planned| p.service.runtime == runtime && p.service.has_probe();
-        match (found, planned.iter().find(needed)) {
+        match (found, needed) {
             (Some(path), _) => Ok(path.canonicalize().unwrap_or(path)),
             (None, None) => Ok(PathBuf::new()),
-            (None, Some(service)) => Err(internal(format!(
-                "service {} needs the {what}, which is not here: set {var} to it",
-                service.name
-            ))),
+            (None, Some(service)) => Err(ToolError::known(
+                ErrorCode::NoProbe,
+                format!(
+                    "service {} needs the {what}, which is not here: set {var} to it",
+                    service.name
+                ),
+            )),
         }
     };
     Ok(ProbeLoad {

@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:0ed39a0d12e94b8fc0a7e8144188bb3df81cca31fb09cd8e434ae3ed4db088fa
+# spul:generated sha256:6cfb5b0c6aa6673a0ff5c94984fd104d117b0747fb20e44e816cc097aca3f78d
 name: spul-close-gap
 description: "Find what a code change leaves untested with Spul, and turn each gap into a test that fails when the code is broken. Use after changing an app's code, before calling the change done."
 license: Apache-2.0
@@ -26,8 +26,8 @@ and stop it at the end.
    spul test run --selection affected --json
    ```
 
-   If a test fails, stop and use spul-read-divergence. If one is
-   skipped for a tool error, it has not run: fix the cause and test again.
+   If a test fails, stop and use spul-read-divergence. A
+   `tool_error` has not run: fix why, and test again.
 
 2. **List the gaps.** Give the branch or commit the change started from:
 

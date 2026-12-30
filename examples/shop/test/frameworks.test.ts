@@ -76,6 +76,19 @@ test("each place that was tested is claimed, and no other", () => {
   ]);
 });
 
+test("a run that left some frameworks out says nothing of those", () => {
+  const doc = update(EMPTY, [next("linux chrome"), django("linux chrome"), django("windows chrome")], "change");
+  assert.equal(update(doc, [next("linux chrome")], "change", undefined, true), doc);
+  // Nor of the places it left out.
+  assert.equal(update(doc, [django("linux chrome")], "change", undefined, true), doc);
+  // A new version has to be tested in every place that the table claims.
+  assert.throws(() => update(doc, [django("linux chrome", "6.2.0")], "change", undefined, true), /two versions/);
+  assert.equal(
+    update(doc, [django("linux chrome", "6.2.0"), django("windows chrome", "6.2.0")], "change", undefined, true),
+    update(EMPTY, [next("linux chrome"), django("linux chrome", "6.2.0"), django("windows chrome", "6.2.0")], "change"),
+  );
+});
+
 test("a table that says what ran stays as it is, whatever the order of the records", () => {
   const ran = [django("windows chrome"), next("linux chrome"), django("linux chrome")];
   const doc = update(EMPTY, ran, "change");
@@ -154,7 +167,7 @@ test("a framework that is a project here no more loses its row", () => {
 test("a job shows nothing when a test of the suite was not decided, or none ran", () => {
   const passed = "pass       @spul/shop-next::the catalogue lists every product\n";
   suiteRan(passed, "shop-next");
-  assert.throws(() => suiteRan(`${passed}skipped    @spul/shop-next::an order: tool_error: the browser went away\n`, "shop-next"), /not every test/);
+  assert.throws(() => suiteRan(`${passed}tool_error @spul/shop-next::an order: the browser went away\n`, "shop-next"), /not every test/);
   assert.throws(() => suiteRan("pass       shop-next::pounds.test.ts > formats\n", "shop-next"), /no test of @spul\/shop-next ran/);
   suiteRan("pass       @spul/samples::express: a return is booked\nskipped    npm:@spul/shop: no build script\n", "sample-express");
   assert.throws(() => suiteRan("pass       @spul/samples::express: a return is booked\n", "sample-flask"), /no test of @spul\/samples ran, so nothing shows that sample-flask/);
