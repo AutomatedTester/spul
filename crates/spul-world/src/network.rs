@@ -1501,6 +1501,29 @@ struct Answered {
     index: usize,
 }
 
+/// What Firefox says of a request that the page gave up as it got its answer,
+/// as BiDi says it. Firefox says that the response is held, though the request
+/// is gone, and then every answer to it fails with `NS_ERROR_UNEXPECTED`.
+///
+/// A way around a bug in Firefox: once the Firefox versions that Spul supports
+/// have the fix, remove this and its use.
+fn given_up(e: BidiError) -> BidiError {
+    match e {
+        BidiError::Command {
+            method,
+            error,
+            message,
+        } if error == "unknown error" && message.contains("(NS_ERROR_UNEXPECTED)") => {
+            BidiError::Command {
+                method,
+                error: "no such request".into(),
+                message,
+            }
+        }
+        other => other,
+    }
+}
+
 /// The redirect that `args`, for `network.provideResponse`, gives the request
 /// in `asked`, if a caught request can come of it.
 fn redirect(asked: Value, args: &Value) -> Option<Redirect> {
@@ -2662,7 +2685,8 @@ impl Task {
     /// Sends a command that answers a request the browser holds.
     async fn answer(&self, command: &str, args: Value) -> Result<Value, BidiError> {
         let bidi = self.owner.bidi();
-        self.paused.command(bidi, command, args).await
+        let done = self.paused.command(bidi, command, args).await;
+        done.map_err(given_up)
     }
 
     /// Tells the browser the answer for a blocked request. Gives whether
