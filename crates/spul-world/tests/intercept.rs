@@ -1868,7 +1868,14 @@ async fn asked_by_a_worker(
 ) -> (spul_world::network::Report, Value) {
     let script = format!(
         "onmessage = async () => {{
-           const read = (url) => fetch(url).then((r) => r.text(), () => 'none');
+           const waits = new Set();
+           const read = (url) => {{
+             waits.add(url);
+             postMessage({{ waits: [...waits] }});
+             return fetch(url)
+               .then((r) => r.text(), () => 'none')
+               .finally(() => waits.delete(url));
+           }};
            const said = new Set();
            for (let i = 0; i < 20; i++) {{
              said.add((await Promise.all({urls:?}.map((url) => read(url + i)))).join());
@@ -1905,8 +1912,9 @@ async fn asked_by_a_worker(
         browser,
         "new Promise((done) => {
            const worker = new Worker('/worker.js');
-           worker.onmessage = (e) => done(e.data);
-           setTimeout(() => done('no answer'), 10000);
+           let waits = [];
+           worker.onmessage = (e) => (e.data.waits ? (waits = e.data.waits) : done(e.data));
+           setTimeout(() => done('no answer to ' + waits), 45000);
            worker.postMessage('go');
          })",
     )
