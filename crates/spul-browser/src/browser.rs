@@ -82,6 +82,45 @@ const PROBE_CALL: &str = "async (json) => {\
     return JSON.stringify(reply === undefined ? null : reply);\
     }";
 
+/// How long Chrome may take over an input before Spul asks whether it answers
+/// at all. A page that is busy can take as long.
+const INPUT_SLOW: Duration = Duration::from_secs(5);
+
+/// How long it then has. A page that is busy does not hold up the answer, but
+/// all that the page has already logged comes before it.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Said when Chrome answers nothing any more.
+const CHROME_IS_SILENT: &str = "Chrome stopped answering during this action. Before version 160 \
+     it does so when a page whose requests Spul answers opens a new tab, as a link with \
+     target=\"_blank\" does: if that is what the action did, use Chrome and chromedriver 160 \
+     or later";
+
+/// Whether the browser that a `session.new` result names is one that stops
+/// answering when a page opens a tab. It is a fault of chromium-bidi, which
+/// runs inside chromedriver, seen from 159.0.8154 and fixed in 160.0.8186:
+/// <https://chromium-review.googlesource.com/c/chromium/src/+/8851481>.
+fn falls_silent(kind: BrowserKind, session: &Value) -> bool {
+    let version = session["capabilities"]["browserVersion"].as_str();
+    let mut parts = version
+        .unwrap_or_default()
+        .split('.')
+        .map(str::parse::<u32>);
+    let mut next = || parts.next().and_then(Result::ok);
+    match (kind, next(), next(), next()) {
+        (BrowserKind::Chrome, Some(major), _, Some(build)) => (major, build) < (160, 8186),
+        _ => false,
+    }
+}
+
+/// See [`Browser::silent`].
+async fn silent(bidi: &BidiClient, falls_silent: bool) -> Option<ToolError> {
+    if !falls_silent || bidi.still_there(ANSWERS_WITHIN).await {
+        return None;
+    }
+    Some(internal(CHROME_IS_SILENT))
+}
+
 /// Wraps a preload script so that every probe of a page sends over one link,
 /// which [`RECONNECT`] can renew: a page that the back-forward cache puts
 /// aside loses its BiDi channels for good. What the page says from then on is
@@ -456,6 +495,8 @@ pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
 #[derive(Debug)]
 pub struct Browser {
     kind: BrowserKind,
+    /// See [`falls_silent`].
+    falls_silent: bool,
     pid: Option<u32>,
     bidi: BidiClient,
     context: String,
@@ -797,6 +838,7 @@ impl Browser {
         };
         Ok(Some(Self {
             kind: options.browser,
+            falls_silent: falls_silent(options.browser, &session),
             pid,
             bidi,
             context,
@@ -816,6 +858,12 @@ impl Browser {
     /// Which browser this is.
     pub fn kind(&self) -> BrowserKind {
         self.kind
+    }
+
+    /// What is wrong, for the action that did not end, if the browser answers
+    /// nothing any more. It is given up then, so that nothing else waits for it.
+    pub async fn silent(&self) -> Option<ToolError> {
+        silent(&self.bidi, self.falls_silent).await
     }
 
     /// The BiDi connection, for callers that need more than the trait.
@@ -1056,6 +1104,7 @@ impl Tab {
             history: &self.history,
             lane: self.browser.lane.as_ref(),
             kind: self.browser.kind,
+            falls_silent: self.browser.falls_silent,
         }
     }
 }
@@ -1516,6 +1565,7 @@ struct Driving<'a> {
     /// asks the cookie store, as in Chrome.
     lane: Option<&'a Lane>,
     kind: BrowserKind,
+    falls_silent: bool,
 }
 
 impl Driving<'_> {
@@ -1820,13 +1870,19 @@ impl Driving<'_> {
         // Firefox delivers input only to the frame it is sent to, and
         // Chrome on macOS only sometimes reaches a cross-origin frame.
         let (context, actions) = self.input.route(self.bidi, self.context, actions).await?;
-        self.bidi
-            .command(
-                "input.performActions",
-                json!({"context": context, "actions": actions}),
-            )
-            .await?;
-        Ok(())
+        let performed = self.bidi.command(
+            "input.performActions",
+            json!({"context": context, "actions": actions}),
+        );
+        tokio::pin!(performed);
+        let performed = match tokio::time::timeout(INPUT_SLOW, &mut performed).await {
+            Ok(performed) => performed,
+            Err(_) => match silent(self.bidi, self.falls_silent).await {
+                Some(silent) => return Err(silent),
+                None => performed.await,
+            },
+        };
+        Ok(performed.map(drop)?)
     }
 
     async fn capture_frame(&self) -> ToolResult<Vec<u8>> {
@@ -1927,6 +1983,7 @@ impl Browser {
             history: &self.history,
             lane: None,
             kind: self.kind,
+            falls_silent: self.falls_silent,
         }
     }
 }
@@ -1984,6 +2041,20 @@ pub fn remote_value_to_json(value: &Value) -> Value {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_chrome_with_the_fault_is_taken_to_fall_silent() {
+        let of = |kind, version: &str| {
+            falls_silent(kind, &json!({"capabilities": {"browserVersion": version}}))
+        };
+        assert!(of(BrowserKind::Chrome, "159.0.8154.112"));
+        assert!(of(BrowserKind::Chrome, "160.0.8185.0"));
+        assert!(!of(BrowserKind::Chrome, "160.0.8186.0"));
+        assert!(!of(BrowserKind::Chrome, "161.0.8219.4"));
+        assert!(!of(BrowserKind::Chrome, "unknown"));
+        assert!(!of(BrowserKind::Firefox, "140.0.1"));
+        assert!(!falls_silent(BrowserKind::Chrome, &json!({})));
+    }
 
     /// What [`first_tab`] makes of a browser that answers with these tabs.
     async fn first_of(tabs: Value) -> ToolResult<Option<String>> {
