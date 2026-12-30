@@ -9,6 +9,10 @@ inputs = ["spec"]
 [build.targets."cargo:spul-mcp"]
 inputs = ["spec"]
 
+# The pages of `spul explain`, which it compiles in.
+[build.targets."cargo:spul"]
+inputs = ["docs/errors"]
+
 # The skills it compiles in are in skills/, and are checked against the spec.
 [build.targets."cargo:spul-skills"]
 inputs = ["skills", "spec"]
@@ -36,6 +40,10 @@ env = [
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
+
+# The website makes a page of each guide in docs/.
+[build.targets."npm:spul-site"]
+inputs = ["docs"]
 
 # The checkout reference app's suite drives its web client through the
 # spul binary's daemon, in the world below, with the services answered
