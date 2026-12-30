@@ -86,6 +86,7 @@ CONTRIBUTING.md; change both together.
 | `crates/spul-gaps` | Changed code no test checks: corrupting functions in a copy of the repository |
 | `crates/spul-bench`, `budgets.toml` | Speed: the budgets Spul keeps to, and what measures them |
 | `crates/spul-mcp` | MCP server: one tool per protocol method |
+| `site` | The website: its pages, how it looks and its tests. The guides it shows are in `docs/` |
 | `skills`, `crates/spul-skills` | Agent skills: the skills, subagents and AGENTS.md block Spul ships, and what checks and writes them out |
 | `.agents`, `.claude`, the block in `AGENTS.md` | Written by `spul init` from `skills`: change them there, then run it again |
 
