@@ -175,7 +175,7 @@ test("a skill runs its scenarios, the command line's tests and the check that th
         "spul ci, chrome", "spul ci, firefox", "skills 1, chrome", "skills 2, chrome", "skills 1, firefox", "skills 2, firefox",
         "Rust rest, chrome", "Rust rest, firefox",
       ],
-      windows: ["spul ci"],
+      windows: ["spul ci", "Rust rest"],
       shops: [],
     }, file);
   }
