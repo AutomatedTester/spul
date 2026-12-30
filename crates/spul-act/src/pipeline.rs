@@ -1142,7 +1142,7 @@ mod tests {
 
     /// Select all: Control+A, or Command+A on a Mac.
     fn select_all() -> [Value; 2] {
-        [json!(crate::app::SELECT_ALL_MODIFIER), json!("a")]
+        [json!(crate::select_all::SELECT_ALL_MODIFIER), json!("a")]
     }
 
     #[tokio::test]

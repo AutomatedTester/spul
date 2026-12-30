@@ -256,11 +256,12 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
 
   // A job that starts here waits for the calls that have still to say what
   // they did to it, so that it is always recorded queued before it is started.
-  // (The daemon sees to that for one another process starts.) It waits for no
-  // other: one may be stuck, on a server that does not answer.
+  // It waits for no other: one may be stuck, on a server that does not answer.
+  // For a job that another process starts, the daemon sees to that: it is told
+  // which queues (`onto`) get jobs, as Redis is still to number the jobs.
   const pending = new Set<Pending>();
-  const changing = async <T>(id: string, about: Pending["about"], fn: () => Promise<T>): Promise<T> => {
-    const end = probe.work.add({ kind: "message", id });
+  const changing = async <T>(id: string, about: Pending["about"], fn: () => Promise<T>, onto: Iterable<string> = []): Promise<T> => {
+    const ends = [probe.work.add({ kind: "message", id }), ...[...onto].map((queue) => probe.work.add({ kind: "message", id: queue, queued: true }))];
     const it = fn();
     const mine = { about, done: it.catch(() => {}) };
     pending.add(mine);
@@ -268,9 +269,24 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
       return await it;
     } finally {
       pending.delete(mine);
-      end();
+      for (const end of ends) end();
     }
   };
+  /**
+   * Has a start of these jobs in another process wait until this has said
+   * what it did to them: `fn` may queue each.
+   */
+  const queuing = async <T>(jobs: Steps[], fn: () => Promise<T>): Promise<T> => {
+    const ends = jobs.map((it) => it.queuing());
+    try {
+      return await fn();
+    } finally {
+      for (const end of ends) end();
+    }
+  };
+  /** Those of the jobs to be added to a queue that the application has named. */
+  const namedIn = (queue: string, jobs: Array<{ name: string; opts?: Options | undefined }>) =>
+    jobs.flatMap(({ name, opts }) => (opts?.jobId ? [probe.steps(queue, name, String(opts.jobId))] : []));
   const told = async (job: Job) => {
     const about = [...pending].filter((it) => it.about(job)).map((it) => it.done);
     if (!about.length) return;
@@ -326,9 +342,9 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
    * Adds jobs, and says which are queued: not one that was there before, nor
    * one that was never added. Those they took the place of are cancelled.
    */
-  const adding = (queue: Queue, given: Array<Options | undefined>, run: () => Promise<Job[]>) => {
-    const keys = keysOf(queue, given);
-    return inTurn(keys, async () => {
+  const adding = (queue: Queue, given: Array<{ name: string; opts?: Options | undefined }>, run: () => Promise<Job[]>) => {
+    const keys = keysOf(queue, given.map((it) => it.opts));
+    const add = async () => {
       const last = keys.length ? await look(async () => (await clientOf(queue)).eval(LAST_EVENT, 1, queue.toKey("events")) as Promise<string>) : undefined;
       const jobs = await run();
       const ids = [...new Set(jobs.map((it) => String(it.id)))];
@@ -352,7 +368,8 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
         steps(job).queued(due(job.delay));
       }
       return jobs;
-    });
+    };
+    return inTurn(keys, () => queuing(namedIn(queue.name, given), add));
   };
 
   // Queuing.
@@ -360,10 +377,10 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
   patch(modules.Job, "create", (create) => async (self, queue: Queue, name: string, data: unknown, options?: Options) => {
     const call = newCall();
     const run = async () => [(await create(self, queue, name, data, carrying(options, call))) as Job];
-    const [job] = await changing(`a BullMQ job for ${queue.name}`, (job) => callOf(job) === call, () => adding(queue, [options], run));
+    const [job] = await changing(`a BullMQ job for ${queue.name}`, (job) => callOf(job) === call, () => adding(queue, [{ name, opts: options }], run), [queue.name]);
     return job;
   });
-  patch(modules.Job, "createBulk", (create) => (self, queue: Queue, jobs: Array<{ opts?: Options }>, ...rest: unknown[]) => {
+  patch(modules.Job, "createBulk", (create) => (self, queue: Queue, jobs: Array<{ name: string; opts?: Options }>, ...rest: unknown[]) => {
     const calls = new Set<unknown>();
     const each = jobs.map((it) => {
       const call = newCall();
@@ -371,8 +388,7 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
       return { ...it, opts: carrying(it.opts, call) };
     });
     const run = async () => (await create(self, queue, each, ...rest)) as Job[];
-    const given = jobs.map((it) => it.opts);
-    return changing(`BullMQ jobs for ${queue.name}`, (job) => calls.has(callOf(job)), () => adding(queue, given, run));
+    return changing(`BullMQ jobs for ${queue.name}`, (job) => calls.has(callOf(job)), () => adding(queue, jobs, run), [queue.name]);
   });
 
   // A flow's jobs run once those below them have: only the lowest are queued.
@@ -393,14 +409,16 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
     const nodes = traced.flatMap(all);
     const calls = new Set(nodes.map((it) => callOf({ opts: it.opts ?? {} })));
     const queues = new Set(nodes.map((it) => it.queueName));
-    return changing(`a BullMQ flow for ${flows[0]?.queueName}`, (job) => calls.has(callOf(job)) && queues.has(job.queueName), async () => {
+    const named = nodes.filter((it) => !it.children?.length).flatMap((it) => namedIn(it.queueName, [it]));
+    const add = async () => {
       const trees = await run(traced);
       for (const job of trees.flatMap(lowest)) {
         const there = job.opts.jobId === undefined ? undefined : await look(() => modules.Job.fromId(queueBehind(job), String(job.id)));
         if (!there || callOf(there) === callOf(job)) steps(job).queued(due(job.delay));
       }
       return trees;
-    });
+    };
+    return changing(`a BullMQ flow for ${flows[0]?.queueName}`, (job) => calls.has(callOf(job)) && queues.has(job.queueName), () => queuing(named, add), queues);
   };
   patch(modules.FlowProducer.prototype, "add", (add) => async (producer, flow: Node, ...rest: unknown[]) => {
     // What is not a flow is BullMQ's to refuse.
@@ -475,7 +493,7 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
         // Another process may have set it at the same time.
         if (next && (await first(queue, String(next.id)))) probe.trace.run(undefined, () => steps(next).queued(due(next.delay)));
         return job;
-      })),
+      }), [queue.name]),
     );
   }
   if (has(scheduler, "removeJobScheduler")) {
@@ -501,22 +519,22 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
   }
   // Only one that is over can be, and by now it may be again.
   patch(jobs, "retry", (retry) => (job: Job, ...args: unknown[]) =>
-    changing(`a BullMQ job of ${job.queueName}`, ofFamily(job), async () => {
+    changing(`a BullMQ job of ${job.queueName}`, ofFamily(job), () => queuing([steps(job)], async () => {
       const result = await retry(job, ...args);
       steps(job).queued();
       return result;
-    }),
+    })),
   );
   // It waits before and after, but for another time.
   for (const method of ["promote", "changeDelay"]) {
     patch(jobs, method, (run) => (job: Job, ...args: unknown[]) =>
-      changing(`a BullMQ job of ${job.queueName}`, ofFamily(job), async () => {
+      changing(`a BullMQ job of ${job.queueName}`, ofFamily(job), () => queuing([steps(job)], async () => {
         const result = await run(job, ...args);
         const [name, delay] = [steps(job), method === "promote" ? 0 : args[0]];
         name.cancelled();
         name.queued(due(delay));
         return result;
-      }),
+      })),
     );
   }
   patch(queueProto, "remove", (remove) => (queue: Queue, id: string, ...rest: unknown[]) =>
@@ -546,16 +564,19 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
     patch(queueProto, method, (run) => (queue: Queue, ...args: unknown[]) =>
       changing(`the BullMQ queue ${queue.name}`, ofQueue(queue.name), async () => {
         const before = (await look(() => queue.getJobs([...from]))) ?? [];
-        const result = await run(queue, ...args);
-        for (const job of before) {
-          const now = job && (await look(() => modules.Job.fromId(queue, String(job.id))));
-          const state = now && (await look(() => now.getState()));
-          // One that has run again by now may be as it was.
-          if (!job || !now || (now.attemptsMade === job.attemptsMade && (from as readonly unknown[]).includes(state))) continue;
-          if (method === "promoteJobs") steps(job).cancelled();
-          steps(job).queued();
-        }
-        return result;
+        const jobs = before.flatMap((it) => (it ? [steps(it)] : []));
+        return queuing(jobs, async () => {
+          const result = await run(queue, ...args);
+          for (const job of before) {
+            const now = job && (await look(() => modules.Job.fromId(queue, String(job.id))));
+            const state = now && (await look(() => now.getState()));
+            // One that has run again by now may be as it was.
+            if (!job || !now || (now.attemptsMade === job.attemptsMade && (from as readonly unknown[]).includes(state))) continue;
+            if (method === "promoteJobs") steps(job).cancelled();
+            steps(job).queued();
+          }
+          return result;
+        });
       }),
     );
   }
@@ -578,11 +599,12 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
     if (isScheduled(job)) void forget(queueBehind(job), String(job.id));
     return attempt;
   };
+  const nameIn = (queueKey: string) => queueKey.slice(queueKey.lastIndexOf(":") + 1);
   const attemptOf = (job: Job) => attempts.get(job) ?? taken.get(nameOf(job)) ?? start(job);
   /** Says that a job is queued, if it waited for its children and Redis has queued it since. */
   const release = async (queue: QueueLike, { id, queueKey }: NonNullable<Job["parent"]>, waits = false) => {
     await look(async () => {
-      const name = queueKey.slice(queueKey.lastIndexOf(":") + 1);
+      const name = nameIn(queueKey);
       const found = (await (await clientOf(queue)).eval(RELEASED, 2, `${queueKey}:${id}`, `${queueKey}:waiting-children`, id, waits ? "1" : "0")) as string[] | null;
       if (!found) return;
       const [job, options, delay] = found as [string, string, string];
@@ -680,7 +702,8 @@ export function instrumentBullmq(modules: BullModules, probe: BullProbe): void {
   const settling = <T>(job: Job, fn: () => Promise<T>) => {
     if (!job.parent && !job.opts.deduplication?.keepLastIfActive) return fn();
     const about = job.parent ? ofFamily(job) : ofQueue(job.queueName);
-    return changing(`a BullMQ job of ${job.queueName}`, about, fn);
+    const onto = job.parent ? nameIn(job.parent.queueKey) : job.queueName;
+    return changing(`a BullMQ job of ${job.queueName}`, about, fn, [onto]);
   };
   const settled = async (job: Job) => {
     await parentOf(queueBehind(job), job);

@@ -9,6 +9,9 @@ inputs:
   kinds:
     description: What they test, shop or sample or both
     default: shop sample
+  partial:
+    description: Whether this run left some of them out, so that it says nothing of those
+    default: "false"
 
 runs:
   using: composite
@@ -24,7 +27,9 @@ runs:
       env:
         WHEN: ${{ inputs.when }}
         KINDS: ${{ inputs.kinds }}
+        PARTIAL: ${{ inputs.partial }}
       run: |
         kinds=()
         for kind in $KINDS; do kinds+=(--kind "$kind"); done
-        node examples/shop/scripts/frameworks.ts check --results frameworks-ran --when "$WHEN" "${kinds[@]}"
+        if [ "$PARTIAL" = true ]; then partial=(--partial); else partial=(); fi
+        node examples/shop/scripts/frameworks.ts check --results frameworks-ran --when "$WHEN" "${kinds[@]}" "${partial[@]}"

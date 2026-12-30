@@ -31,7 +31,7 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 
-use crate::{files, one_by_one, BuildAdapter, Commands, Target, TargetKind, Timed};
+use crate::{files, one_by_one, system, BuildAdapter, Commands, Target, TargetKind, Timed};
 
 const PREFIX: &str = "rb:";
 
@@ -548,7 +548,8 @@ impl Ruby {
         // No test ran, so this is no second try at one.
         let mut done = Vec::new();
         while p.is_rails() && !out.status.success() && reported.items.is_empty() {
-            let Some(task) = missing(&said(&out), cfg!(windows)).filter(|t| !done.contains(t))
+            let Some(task) =
+                missing(&said(&out), system::RAILS_LEAVES_DATABASES).filter(|t| !done.contains(t))
             else {
                 break;
             };

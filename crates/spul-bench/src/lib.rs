@@ -12,6 +12,9 @@ pub mod report;
 pub mod samples;
 pub mod spul;
 pub mod stats;
+#[cfg_attr(windows, path = "system_windows.rs")]
+#[cfg_attr(not(windows), path = "system_unix.rs")]
+mod system;
 pub mod turns;
 pub mod verdict;
 
