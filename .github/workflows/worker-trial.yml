@@ -1,0 +1,33 @@
+# A trial, not for merging: the tests of a worker's requests on Windows in Chrome, again and again.
+name: Worker requests trial on Windows
+on:
+  push:
+    branches: [claude/project-thread-c1lj3c-worker-trial]
+permissions:
+  contents: read
+concurrency:
+  group: worker-trial
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+defaults:
+  run:
+    shell: bash
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix: { machine: [1, 2] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-windows
+        with: { browser: chrome, save-cache: false }
+      - run: cargo test -p spul-world --test intercept --no-run
+      - name: again and again
+        run: node .github/worker-trial.mjs
+        env: { SPUL_BROWSER: chrome }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "out-${{ matrix.machine }}", path: out }
