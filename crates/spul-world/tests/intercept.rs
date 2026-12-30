@@ -1855,3 +1855,97 @@ async fn each_page_asks_once_for_a_file_that_may_be_kept() {
         .collect();
     assert_eq!(urls, expected);
 }
+
+/// Has a worker ask for `urls` all at once, 20 times over with a query of its
+/// own, and gives what the gate says and the different answers it had. Its page
+/// comes from the server at `origin`; a fixture answers `/one` with `1`.
+async fn asked_by_a_worker(
+    browser: &Arc<Browser>,
+    origin: &str,
+    pass_through: Option<Vec<String>>,
+    mode: Mode,
+    urls: &[String],
+) -> (spul_world::network::Report, Value) {
+    let script = format!(
+        "onmessage = async () => {{
+           const read = (url) => fetch(url).then((r) => r.text(), () => 'none');
+           const said = new Set();
+           for (let i = 0; i < 20; i++) {{
+             said.add((await Promise.all({urls:?}.map((url) => read(url + i)))).join());
+           }}
+           postMessage([...said].join(' and '));
+         }};"
+    );
+    let script = FixtureResponse {
+        headers: Some(BTreeMap::from([(
+            "content-type".into(),
+            "text/javascript".into(),
+        )])),
+        body: Some(script),
+        ..Default::default()
+    };
+    let world = World {
+        fixtures: Some(BTreeMap::from([
+            ("one".into(), fixture(&format!("{origin}/one*"), html("1"))),
+            (
+                "worker".into(),
+                fixture(&format!("{origin}/worker.js"), script),
+            ),
+        ])),
+        pass_through,
+        ..Default::default()
+    };
+    let options = options(world, mode, None);
+    let gate = within(Interceptor::start(browser.clone(), options)).await;
+    let gate = gate.unwrap();
+    within(browser.navigate(&format!("{origin}/")))
+        .await
+        .unwrap();
+    let said = eval(
+        browser,
+        "new Promise((done) => {
+           const worker = new Worker('/worker.js');
+           worker.onmessage = (e) => done(e.data);
+           setTimeout(() => done('no answer'), 10000);
+           worker.postMessage('go');
+         })",
+    )
+    .await;
+    (within(gate.stop()).await, said["value"].clone())
+}
+
+/// What a worker asks for all at once is answered as what its page asks for is:
+/// by a fixture, by the network, or not at all.
+#[tokio::test]
+async fn a_worker_that_asks_for_several_at_once_has_all_its_answers() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let (origin, _) = serve().await;
+    let urls = [
+        "/one?a".to_owned(),
+        "http://app.test/undeclared?".to_owned(),
+        "/?".to_owned(),
+        "/one?b".to_owned(),
+    ];
+    let through = Some(vec!["127.0.0.1:*".into()]);
+    let (report, said) = asked_by_a_worker(&browser, &origin, through, Mode::Replay, &urls).await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+    assert_eq!(said, "1,none,<p>served</p>,1");
+    assert_eq!(app(&report.handled).len(), 2 + 20 * urls.len());
+}
+
+/// While a tape is recorded, the gate lets each response go on as well.
+#[tokio::test]
+async fn all_that_a_worker_asks_for_at_once_is_taped() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let (origin, _) = serve().await;
+    let urls = ["a", "b", "c"].map(|name| format!("/?{name}"));
+    let (report, said) = asked_by_a_worker(&browser, &origin, None, Mode::Record, &urls).await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+    assert_eq!(said, "<p>served</p>,<p>served</p>,<p>served</p>");
+    // The page as well.
+    assert_eq!(report.recorded.len(), 1 + 20 * urls.len());
+}
