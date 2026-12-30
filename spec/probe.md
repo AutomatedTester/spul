@@ -176,10 +176,16 @@ GET) that is read as a stream does not keep the page busy.
 
 A page is busy with `worker <url>` from when it posts a message to a `Worker`
 or a `SharedWorker` until one has come back for it. The wait ends once the
-worker has said nothing for two seconds. One that has never said anything is
+worker has said nothing for two seconds. Those start once its script has
+loaded, where the browser tells the page so: for a `Worker` made from an http or
+https URL. One that has never said anything is
 then not waited for again until it speaks. A page and a worker that go on for
 five seconds after the last input are not waited for until they fall quiet.
 Nor is a worker that was stopped, or whose script did not load.
+
+A page is busy with `image <url>` while an image in the document loads. A lazy
+image (`loading="lazy"`) counts only while some of it is in view, as the browser
+may never load one that is not. A page that is hidden waits for no lazy image.
 
 ### Code on demand
 
