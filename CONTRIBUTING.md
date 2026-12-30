@@ -174,7 +174,9 @@ that test, which then first runs on `trunk`.
 
 CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
-skills' scenarios, the checkout's tests, and everything else.
+skills' scenarios, the checkout's tests, and everything else. The own tests of
+the Node.js, Python and Ruby probes use no browser, so they run on Chrome's side
+only.
 `.github/plan/src/parts.ts` lists the parts. A job should take no more than ten
 minutes, so split one that gets close. On Linux one job builds `spul` for the
 others. Those that measure its speed take both sides of the comparison from

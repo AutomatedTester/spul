@@ -139,7 +139,8 @@ jobs:
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
-      - if: (matrix.part == 'spul ci' || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
+      # Firefox's `spul ci` leaves the probes' own tests to Chrome's.
+      - if: ((matrix.part == 'spul ci' && matrix.browser == 'chrome') || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
         uses: ./.github/actions/setup-ruby-probe
       # The tests that build and mount an Angular component, in spul-build and
       # spul-engine. It is a project of its own, too big for every job.
