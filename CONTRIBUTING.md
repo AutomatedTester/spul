@@ -177,8 +177,10 @@ skills' scenarios, the checkout's tests, and everything else.
 `.github/plan/src/parts.ts` lists the parts. A job should take no more than ten
 minutes, so split one that gets close. On Linux one job builds `spul` for the
 others, except those that measure its speed and the one that saves the Rust
-cache. The plays of a skill with a step cut out have a job that runs for a
-pull request that touches the skills or their scenarios, and each night.
+cache. A pull request plays each skill whole. The plays with a step cut out
+run only each night on `trunk` (`.github/workflows/skills-replays.yml`): after a
+change to a skill's steps, run them on your branch with
+`gh workflow run skills-replays.yml --ref <branch>`.
 `.github/workflows/mac-nightly.yml` runs `spul test --filter spul-act` in real
 Chrome on a Mac, because typing selects a field's text with Command+A there. Mac
 runners are scarce, so it runs only each night on `trunk`: after a change to

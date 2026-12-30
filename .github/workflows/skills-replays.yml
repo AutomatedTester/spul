@@ -1,23 +1,17 @@
 # Plays each of Spul's skills again with a step cut out, for each step its
-# scenario says is needed (examples/checkout/skills/README.md). ci.yml calls it
-# for a pull request that touches the skills or what plays them; this also runs
-# each night, in case something else changed what a step is worth.
+# scenario says is needed (examples/checkout/skills/README.md). They take too
+# long for a pull request, which plays each skill whole, so they run each night
+# on trunk. After a change to a skill's steps, run them on your branch with
+# `gh workflow run skills-replays.yml --ref <branch>`.
 #
 # A play with a step cut out has to fall short, which shows nothing if the
-# whole skill falls short too. A pull request's skills job plays the whole
-# skills beside this one; the nightly run plays them itself.
+# whole skill falls short too, so this plays the whole skills as well.
 name: Skills without a step
 
 on:
   schedule:
     - cron: "13 4 * * *" # nightly, 04:13 UTC
   workflow_dispatch:
-  workflow_call:
-    inputs:
-      spul:
-        description: The run's artifact that holds spul for Linux. Without one, it is built here
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -40,11 +34,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           browser: chrome
-          spul: ${{ inputs.spul }}
-      - name: Play the skills with a step cut out, and whole each night
+      - name: Play the skills whole, and with a step cut out
         run: ./target/release/spul ci --filter npm:@spul/skill-scenarios
-        env:
-          SPUL_SKILL_REPLAYS: ${{ github.event_name == 'pull_request' && 'only' || '' }}
       - name: Keep what each command printed
         if: always()
         uses: actions/upload-artifact@v4

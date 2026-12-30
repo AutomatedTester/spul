@@ -22,7 +22,7 @@ export type Reach = "everything" | string[];
 export const CHECKS = "repo:checks";
 
 /** The workflows that no pull request runs. */
-const NOT_FOR_PULL_REQUESTS = /^\.github\/workflows\/(mac-nightly|skills-live|speed-nightly|speed-noise|starters|tapes-drift)\.yml$/;
+const NOT_FOR_PULL_REQUESTS = /^\.github\/workflows\/(mac-nightly|skills-live|skills-replays|speed-nightly|speed-noise|starters|tapes-drift)\.yml$/;
 
 /**
  * Spul itself, what builds it, and what decides or sets up the jobs. The graph
@@ -30,9 +30,17 @@ const NOT_FOR_PULL_REQUESTS = /^\.github\/workflows\/(mac-nightly|skills-live|sp
  * scripts also read that file as text.
  */
 const SPUL = [
-  /^(crates|skills|spec|probe\/web|\.github)\//,
+  /^(crates|spec|probe\/web|\.github)\//,
   /^(spul\.toml|Cargo\.(toml|lock)|rust-toolchain\.toml|package(-lock)?\.json|tsconfig\.base\.json|\.gitignore|\.gitattributes)$/,
 ];
+
+/**
+ * What reads the skills in skills/. Spul ships them compiled in, so the graph
+ * says that they feed all that runs Spul. But they are only text there: the
+ * command line writes them out, the MCP server hands them on, and no other
+ * test reads them.
+ */
+const READ_SKILLS = ["cargo:spul-skills", "cargo:spul-mcp", "cargo:spul", "npm:@spul/skill-scenarios"];
 
 /** What the rules alone say of `file`; undefined when it is the graph's to say. */
 export function ruled(file: string): Reach | undefined {
@@ -46,6 +54,7 @@ export function ruled(file: string): Reach | undefined {
   const [, language] = /^probe\/(node|python)\/test\/[^/]+\.(?:ts|py)$/.exec(file) ?? [];
   if (language) return [language === "node" ? "npm:@spul/probe-node" : "py:spul-probe", CHECKS];
   if (SPUL.some((rule) => rule.test(file))) return "everything";
+  if (file.startsWith("skills/")) return [...READ_SKILLS, CHECKS];
   // CI writes these afresh and compares them.
   if (/^(\.agents|\.claude)\/|^(AGENTS|CLAUDE)\.md$/.test(file)) return [CHECKS];
   return undefined;
