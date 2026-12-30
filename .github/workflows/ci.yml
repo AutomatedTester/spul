@@ -5,14 +5,20 @@
 # SPUL_BROWSER picks which one every browser test and daemon uses.
 #
 # Each browser's run is split into parts that run side by side, each a
-# `spul ci --filter`. On each browser one part is the rest: it names only
-# what the others test (`!cargo:`), so a target added later is tested there,
-# and the parts leave nothing out between them. The Rust parts do the same
-# with a rest of their own, and shops.yml finds the shops to test by itself.
+# `spul ci --filter`. .github/plan/src/parts.ts lists them, for Windows too.
+#
+# A pull request runs only the parts and the shops that it can affect, which
+# .github/plan works out from Spul's build graph. A change to Spul itself,
+# other than to a crate's own tests, runs them all, and so does one whose reach
+# is not known. A push to trunk always
+# runs everything, so what a pull request left out is tested there.
+#
+# On Windows, code that is for Windows runs all of those, shared code a small
+# check, and code for Unix none (.github/plan/src/windows.ts).
 #
 # A pull request that changes only files in spec/ needs next to none of this:
 # its schemas and examples get one job, and its prose, which nothing reads,
-# none but the build. A push to trunk still runs everything.
+# none but the build.
 name: CI
 
 on:
@@ -29,8 +35,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A run started by hand must not take the place of a push that waits.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  # Only a run of trunk tests what pull requests left out, so it finishes. The
+  # pushes that come meanwhile wait, and the newest of them is tested next.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/trunk' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -42,12 +51,24 @@ jobs:
   # they compare has to come from one machine and one compiler. It waits for
   # nothing, so that a long queue for machines is waited in once, by this and
   # `changes` side by side.
+  #
+  # It then asks that spul which jobs the run needs.
   build:
     name: Build spul
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    outputs:
+      everything: ${{ steps.plan.outputs.everything }}
+      linux: ${{ steps.plan.outputs.linux }}
+      windows: ${{ steps.plan.outputs.windows }}
+      shops: ${{ steps.plan.outputs.shops }}
+      windows-shops: ${{ steps.plan.outputs.windows-shops }}
     steps:
+      # A pull request is checked out merged into its base, which is the
+      # merge's first parent: what differs is the pull request's own.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Install toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup toolchain install
       # The cache of the other Linux jobs (.github/actions/setup).
@@ -63,43 +84,33 @@ jobs:
           # As long as GitHub can run a failed job again.
           retention-days: 30
           if-no-files-found: error
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The job's summary says what each file affects.
+      - name: Which jobs this run needs
+        id: plan
+        shell: bash
+        env:
+          WHAT: ${{ github.event_name == 'pull_request' && '--base=HEAD^1' || '--everything' }}
+        run: node .github/plan/src/main.ts "$WHAT" | tee -a "$GITHUB_OUTPUT"
 
   spul:
     name: Spul builds and tests Spul (${{ matrix.part }}, ${{ matrix.browser }})
     needs: [changes, build]
-    # Not knowing what a pull request touches is a reason to test it all. A
-    # push to trunk skips `changes`, so it tests it all too.
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.spec_only != 'true' }}
+    # A push to trunk skips `changes`, which must not skip this.
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.linux != '[]' && needs.changes.outputs.spec_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Everything but the parts below, and the static checks.
-          - { browser: chrome, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-" }
-          - { browser: firefox, part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-" }
-          - { browser: chrome, part: checkout, filter: "npm:@spul/checkout" }
-          - { browser: firefox, part: checkout, filter: "npm:@spul/checkout" }
-          # The scenarios play one at a time, so two machines share the files.
-          - { browser: chrome, part: skills 1, filter: "npm:@spul/skill-scenarios", node: "--test-shard=1/2" }
-          - { browser: chrome, part: skills 2, filter: "npm:@spul/skill-scenarios", node: "--test-shard=2/2" }
-          - { browser: firefox, part: skills 1, filter: "npm:@spul/skill-scenarios", node: "--test-shard=1/2" }
-          - { browser: firefox, part: skills 2, filter: "npm:@spul/skill-scenarios", node: "--test-shard=2/2" }
-          - { browser: chrome, part: Rust engine, filter: "cargo:spul-engine" }
-          - { browser: chrome, part: "Rust build, gaps and bench", filter: "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench" }
-          - { browser: chrome, part: Rust rest, filter: "cargo:,!cargo:spul-engine,!cargo:spul-build,!cargo:spul-gaps,!cargo:spul-bench" }
-          # Firefox takes three times as long to start as Chrome, and most
-          # browser tests start one. So spul-engine's tests are shared out by
-          # file, with the second part the rest of them, and spul-act and
-          # spul-browser have a part of their own.
-          - { browser: firefox, part: Rust engine 1, filter: "cargo:spul-engine", tests: "binary(=slices) | binary(=components) | binary(=snapshots)" }
-          - { browser: firefox, part: Rust engine 2, filter: "cargo:spul-engine", tests: "not (binary(=slices) | binary(=components) | binary(=snapshots))" }
-          - { browser: firefox, part: Rust act and browser, filter: "cargo:spul-act,cargo:spul-browser" }
-          - { browser: firefox, part: "Rust build, gaps and bench", filter: "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench" }
-          - { browser: firefox, part: Rust rest, filter: "cargo:,!cargo:spul-engine,!cargo:spul-act,!cargo:spul-browser,!cargo:spul-build,!cargo:spul-gaps,!cargo:spul-bench" }
+        include: ${{ fromJSON(needs.build.outputs.linux) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The earlier commits, to find a failing test's baseline among them.
+          fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
           browser: ${{ matrix.browser }}
@@ -302,6 +313,7 @@ jobs:
       schemas: ${{ steps.spec.outputs.schemas }}
       skills: ${{ steps.skills.outputs.touched }}
       speed: ${{ steps.speed.outputs.touched }}
+      site: ${{ steps.site.outputs.touched }}
     steps:
       # A file that moved counts by its old name too. No test and no build
       # reads the Markdown in spec/.
@@ -344,7 +356,26 @@ jobs:
             echo "touched=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # The other way round from the one above: this names what no budget
+      # The website shows the guides in docs/, whose links to other files have to
+      # lead somewhere: so a file that goes, or moves, counts wherever it is.
+      - name: Does it touch the website or what it shows?
+        id: site
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
+          gone=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | select(.status == "removed" or .status == "renamed") | .filename')
+          pattern='^((site|docs|crates/spul-build)/|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
+          if [ -n "$gone" ] || grep -qE "$pattern" <<< "$files"; then
+            echo "touched=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "touched=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The other way round from the two above: this names what no budget
       # runs, so that anything new is measured. A file that moved counts by its
       # old name too. The example apps are not in it: Spul works out the build
       # graph of the whole repository, and each app adds packages to that. The
@@ -378,24 +409,65 @@ jobs:
   shops:
     name: Shops
     needs: [changes, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.spec_only != 'true' }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.shops != '[]' && needs.changes.outputs.spec_only != 'true' }}
     uses: ./.github/workflows/shops.yml
     with:
+      stacks: ${{ needs.build.outputs.shops }}
+      windows: ${{ needs.build.outputs.windows-shops }}
       spul: spul-linux
+
+  # The website, for a pull request that changes it or what it shows, and for
+  # every push to trunk.
+  site:
+    name: Spul builds and tests its website
+    needs: [changes, build]
+    # Not knowing what a pull request touches is a reason to test it.
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.site != 'false' && needs.changes.outputs.spec_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          browser: chrome
+          spul: spul-linux
+      - name: Spul builds and tests the website
+        run: ./target/release/spul ci --filter npm:spul-site
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+      # To look at it before it merges: unpack it, and serve the directory.
+      - name: Keep the website as it was built
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: website
+          path: site/dist
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Keep what each command printed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-logs-site
+          path: target/spul/logs
+          retention-days: 7
+          if-no-files-found: ignore
 
   windows:
     name: Spul on Windows
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.spec_only != 'true' }}
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build.outputs.windows != '[]' && needs.changes.outputs.spec_only != 'true' }}
     uses: ./.github/workflows/windows.yml
     with:
+      parts: ${{ needs.build.outputs.windows }}
       browser: chrome
 
-  # Only a run in which they all passed can say what the table may claim.
+  # Only a run in which none failed can say what the table may claim. One that
+  # left some out says it of the frameworks it tested.
   frameworks:
     name: The table of supported frameworks says what ran
-    needs: [spul, shops, windows]
-    if: ${{ !cancelled() && needs.spul.result == 'success' && needs.shops.result == 'success' && needs.windows.result == 'success' }}
+    needs: [build, spul, shops, windows]
+    if: ${{ !cancelled() && needs.build.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.spul.result == 'success' || needs.shops.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -403,3 +475,27 @@ jobs:
       - uses: ./.github/actions/frameworks-table
         with:
           when: change
+          partial: ${{ needs.build.outputs.everything != 'true' }}
+
+  # What a pull request left out can fail once it has merged, when nobody waits
+  # for it: an issue stays open from then until trunk passes.
+  trunk:
+    name: Say whether trunk passes
+    needs: [build, spul, site, shops, windows, frameworks]
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node .github/plan/src/trunk.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}

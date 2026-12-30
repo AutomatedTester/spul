@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { test } from "node:test";
+import { guideSlugs, isElsewhere, isGuide, linkFrom, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
+import { BRANCH, REPOSITORY, ROOT } from "../src/lib/repository.ts";
+
+const adopting = join(ROOT, "docs", "adopting.md");
+
+test("a guide's title is its first heading, as plain text", () => {
+  assert.equal(titleOf("# Adopting `spul`\n\n## More\n", "docs/a.md"), "Adopting spul");
+  assert.equal(titleOf("# See [adopting](adopting.md)\n", "docs/a.md"), "See adopting");
+  assert.throws(() => titleOf("## Only a part\n", "docs/a.md"), /docs\/a\.md has no "# " heading/);
+});
+
+test("a guide says what it is about in its first sentence", () => {
+  const guide = "# Adopting Spul\n\nTake `spul` up\n[slowly](a.md). Then faster.\n\nMore.\n";
+  assert.equal(summaryOf(guide, "docs/a.md"), "Take spul up slowly.");
+  assert.equal(summaryOf("# Start\n\n```sh\n# first\n\nnpm install\n```\n\nThat is all.\n", "docs/a.md"), "That is all.");
+  assert.throws(() => summaryOf("# Only a title\n", "docs/a.md"), /docs\/a\.md has no paragraph/);
+});
+
+test("a link to another guide leads to its page", () => {
+  assert.equal(linkFrom(adopting, "frameworks.md"), "/docs/frameworks/");
+  assert.equal(linkFrom(adopting, "../docs/frameworks.md#on-windows"), "/docs/frameworks/#on-windows");
+});
+
+test("a link to any other file leads to the repository", () => {
+  assert.equal(linkFrom(adopting, "../CONTRIBUTING.md#test-first"), `${REPOSITORY}/blob/${BRANCH}/CONTRIBUTING.md#test-first`);
+  assert.equal(linkFrom(adopting, "../examples/shop/"), `${REPOSITORY}/tree/${BRANCH}/examples/shop`);
+});
+
+test("a link that names no file stays as it is", () => {
+  for (const url of ["#using-other-services", "https://example.com/a.md", "mailto:a@example.com", "/docs/adopting/"]) {
+    assert.equal(linkFrom(adopting, url), url);
+  }
+});
+
+test("a link to a file that is not there stops the build", () => {
+  assert.throws(() => linkFrom(adopting, "gone.md"), /docs\/adopting\.md links to gone\.md, which is not in the repository/);
+  assert.throws(() => linkFrom(adopting, "../../outside.md"), /not in the repository/);
+});
+
+test("a guide's page has its title once, and its links lead somewhere", () => {
+  const link: Node = { type: "link", url: "frameworks.md", children: [] };
+  const tree: Node = {
+    type: "root",
+    children: [
+      { type: "heading", depth: 1, children: [] },
+      { type: "paragraph", children: [link] },
+      { type: "heading", depth: 2, children: [] },
+    ],
+  };
+  toPage(tree, adopting);
+  assert.deepEqual(tree.children?.map((node) => node.type), ["paragraph", "heading"]);
+  assert.equal(link.url, "/docs/frameworks/");
+});
+
+test("the guides are the files in docs/", () => {
+  assert.ok(guideSlugs().includes("docs/adopting"));
+  assert.ok(isGuide(adopting));
+  assert.ok(!isGuide(join(ROOT, "site", "content", "index.md")));
+});
+
+test("only the site and the guides are watched for edits", () => {
+  for (const path of ["", "docs/adopting.md", "site/content/index.md", "../elsewhere"]) assert.ok(!isElsewhere(join(ROOT, path)), path);
+  for (const path of ["target", "target/debug/spul", "crates/spul"]) assert.ok(isElsewhere(join(ROOT, path)), path);
+});

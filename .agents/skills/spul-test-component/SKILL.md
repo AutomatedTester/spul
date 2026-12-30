@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:751d420b09e0084fc6e2966ff0ec50cf598707bf7b77a343fda7499739de3f4b
+# spul:generated sha256:c801224dd06e12ce1ecd6a9cb8a15ace6c324c9eea4d78bcb5fcf151bcfc1711
 name: spul-test-component
 description: "Write a test that mounts one UI component alone in a real browser with Spul and drives it by role and name. Use when a change adds or touches one component."
 license: Apache-2.0
@@ -119,8 +119,8 @@ below. Stop it when you are done.
 
    Every test you wrote must be in `items` with the outcome
    `pass`. One that is missing is not listed in
-   `tests`. One that is skipped with a tool error as its reason has not run: fix
-   the cause and run it again.
+   `tests`. A
+   `tool_error` has not run: fix why, and run it again.
 
 6. **See it fail.** Break what the test is about in the component, such as its
    limit, and call `spul test run` as in step 5. The test must be
