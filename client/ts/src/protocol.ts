@@ -196,6 +196,8 @@ export type ProbeMessage =
 export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
+  /** How to scroll this node into view if a panel, not the page, cuts it off. */
+  | { type: "wheel"; node: string }
   /** Gives the <select> of this node id the focus. False if there is none, or it is disabled. */
   | { type: "focus"; node: string }
   /** Selects the option of this node id in its <select>. False if there is none, or it is disabled or hidden. */
@@ -225,6 +227,9 @@ export interface ProbeSnapshot {
 /** The reply to a hitTest command: the node id at the point, or null. */
 export type ProbeHitTest = string | null;
 
+/** The reply to a wheel command: turn the wheel at x and y, viewport CSS pixels, by dx and dy. Null if no panel cuts the node off, or none can be reached. */
+export type ProbeWheel = { x: number; y: number; dx: number; dy: number } | null;
+
 /** The clock probe's reply to clock.advance and clock.now. Times are Date.now values. */
 export interface ProbeClockState {
   now_ms: number;
@@ -247,6 +252,7 @@ export interface ProbeClockConfig {
 export interface ProbeReplies {
   snapshot: ProbeSnapshot;
   hitTest: ProbeHitTest;
+  wheel: ProbeWheel;
   focus: boolean;
   choose: boolean;
   register: null;

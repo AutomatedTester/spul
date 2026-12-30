@@ -61,6 +61,7 @@ globalThis.__spulProbe = {
   | --- | --- |
   | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
+  | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
   | `focus` | `true` or `false` |
   | `choose` | `true` or `false` |
   | `register` | `null` |
@@ -78,6 +79,18 @@ globalThis.__spulProbe = {
   work registered through it keeps the page busy until the page unloads;
   the daemon sends `register` only for periodic work. Non-periodic work is
   declared by the app in the page, where it gets a function that ends it.
+
+- `wheel` asks how to bring `node` into view if a panel, not the page, cuts it
+  off. A panel is an element that a person can scroll (`overflow` `auto` or
+  `scroll`, with more in it than it shows). The reply is the next turn of the
+  wheel: at `x` and `y`, viewport CSS pixels, by `dx` and `dy`. If the panel is
+  itself out of view, the turn brings the panel into view first. It is `null`
+  if no panel cuts off the node's middle, or none can be reached. The probe
+  scrolls nothing itself: the daemon turns the browser's own wheel, and asks
+  again until the reply is `null`.
+
+  So a node that a person can scroll a panel to is not `hidden` in the tree, as
+  one further down the page is not. One that `overflow: hidden` cuts off is.
 
 - `focus` and `choose` choose an option of a `<select>`. The browser draws its
   list outside the page, and WebDriver has no input that reaches it, so the
