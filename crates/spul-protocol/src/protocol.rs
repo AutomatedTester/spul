@@ -638,7 +638,8 @@ pub const BUSY_LIFECYCLE: &str = "lifecycle";
 pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
-/// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, `true` or `false` for
+/// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeWheel`] or
+/// `null` for `wheel`, `true` or `false` for
 /// `focus` and `choose`, a [`ProbeClockState`] for `clock.advance` and `clock.now`, `true`, `false` or `null` for
 /// `answer.taken`, and `null` for `register`, `mark`, `navigation.ended`,
 /// `import.started` and `import.ended`.
@@ -649,6 +650,11 @@ pub enum ProbeCommand {
     Snapshot,
     #[serde(rename = "hitTest")]
     HitTest { x: f64, y: f64 },
+    /// Asks how to scroll the node `node` into view if a panel, not the page,
+    /// cuts it off. Replies with the next turn of the wheel, or null if no
+    /// panel does, or none can be reached.
+    #[serde(rename = "wheel")]
+    Wheel { node: String },
     /// Gives the `<select>` `node` the focus. Marks an input first and replies
     /// true. Replies false, with nothing done, if there is no such `<select>`
     /// any more, or it is disabled.
@@ -714,6 +720,17 @@ pub struct ProbeSnapshot {
 /// The probe's reply to [`ProbeCommand::HitTest`]: the id of the node at
 /// the point, or `None` when no node is there.
 pub type ProbeHitTest = Option<String>;
+
+/// The probe's reply to [`ProbeCommand::Wheel`]: turn the wheel at `x` and
+/// `y`, viewport CSS pixels, by `dx` and `dy`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeWheel {
+    pub x: f64,
+    pub y: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
 
 /// The clock probe's reply to `clock.advance` and `clock.now`. Times are
 /// `Date.now` values.
