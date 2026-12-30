@@ -220,6 +220,15 @@ test("summary describes the commands of a suite that Spul records as it is", () 
   assert.equal(action({ source: "webdriver", reply_to: 3, status: 404 }), "request 3 failed: 404");
 });
 
+test("summary describes the commands of a Cypress suite", () => {
+  const action = (body: Record<string, unknown>) => summary({ seq: 0, t: 0, stream: "action", run: "r", body: { source: "cypress", ...body } });
+  assert.equal(action({ id: 1, command: "type", args: ["ada", { force: true }], test: "shop > signs in" }), 'cy.type("ada", {"force":true}) in shop > signs in');
+  assert.equal(action({ id: 2, command: "click", args: [] }), "cy.click()");
+  assert.equal(action({ id: 3, command: "then", args: ["function"] }), 'cy.then("function")');
+  assert.equal(action({ reply_to: 1, ok: true }), "Cypress finished command 1");
+  assert.equal(action({ reply_to: 1, ok: false, error: "never found it" }), "command 1 failed: never found it");
+});
+
 const span = (seq: number, id: string, parent?: string, attributes?: Record<string, unknown>): TimelineEvent => ({
   seq,
   t: 0,
