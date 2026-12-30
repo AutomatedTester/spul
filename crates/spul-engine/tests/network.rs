@@ -1103,6 +1103,13 @@ const BY_XHR: &str = "(url) => new Promise((done) => {
   xhr.onload = () => done(JSON.parse(xhr.response));
   xhr.send();
 })";
+/// As a bundler gets the code of a page that is shown next.
+const BY_SCRIPT: &str = "(url) => new Promise((done) => {
+  const script = document.createElement('script');
+  script.src = `${url}.js`;
+  script.onload = done;
+  document.head.append(script);
+})";
 const AT_ONCE: &str = "(run) => run()";
 /// As React does it: one task draws, and a later one runs the effects.
 const IN_AN_EFFECT: &str = "(run) => new Promise((done) => {
@@ -1137,6 +1144,8 @@ async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
         ("never", gives_up(NEVER_MADE, BY_FETCH, IN_AN_EFFECT)),
         ("xhr", gives_up("", BY_XHR, AT_ONCE)),
         ("timer", gives_up("", BY_FETCH, IN_A_TIMER)),
+        ("script", gives_up("", BY_SCRIPT, AT_ONCE)),
+        ("code", gives_up("", BY_SCRIPT, IN_AN_EFFECT)),
     ];
     let mut world = String::new();
     for (name, html) in &pages {
@@ -1149,6 +1158,10 @@ async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
              response = {{ json = {{ value = 1 }} }}\n"
         ));
     }
+    world.push_str(
+        "[world.fixtures.first_js]\nmatch = { url = \"http://app.test/first.js\" }\n\
+         response = { headers = { content-type = \"text/javascript\" }, body = \"0\" }\n",
+    );
     let dir = repo(&world);
     // Only a virtual clock says that a timer is due now.
     let virtual_clock = format!("[world]\nclock = {{ mode = \"virtual\" }}\n{world}");
@@ -1239,5 +1252,81 @@ Promise.all(asks).then(() => {
     let dir = repo(&world);
     let c = Client::new(dir.path(), options, false);
     let (s, _) = c.open("npm:@x/app::held-up", "http://app.test/").await;
+    c.says(&s, "Quick").await;
+}
+
+/// A script can wait for what the gate answers only after it: a module for its
+/// imports, one in the page's text for the style sheet before it. Others never
+/// run, are asked for twice or come from a preload. If Spul waited in vain for
+/// one kind, that would take five seconds.
+#[tokio::test]
+async fn no_kind_of_script_holds_up_the_answers_after_it() {
+    let Some(options) = browser() else { return };
+    let html = r#"<p id="out">waiting</p><link rel="stylesheet" href="/code/a.css">
+<script src="/code/a.js"></script><script src="/code/b.js" defer></script>
+<script src="/code/c.js" async></script><script type="module" src="/code/imports.js?0"></script><script>
+const add = (props, parent = document.head) => new Promise((done) => {
+  const script = Object.assign(document.createElement('script'), props);
+  script.onload = script.onerror = () => done(script);
+  parent.append(script);
+});
+const kinds = {
+  plain: (i) => add({ src: `/code/plain.js?${i}` }),
+  ordered: (i) => Promise.all([1, 2].map((n) => add({ src: `/code/o.js?${i}-${n}`, async: false }))),
+  module: (i) => add({ src: `/code/imports.js?${i}`, type: 'module' }),
+  import: (i) => import(`/code/imports.js?import${i}`),
+  failed: (i) => add({ src: `/none?${i}` }),
+  alike: (i) => Promise.all([add({ src: `/code/alike.js?${i}` }), add({ src: `/code/alike.js?${i}` })]),
+  moved: async (i) => document.body.append(await add({ src: `/code/moved.js?${i}` })),
+  removed: (i) => { const over = add({ src: `/code/removed.js?${i}` }); document.head.lastChild.remove(); return over; },
+  unknown: (i) => { add({ src: `/code/unknown.js?${i}`, type: 'text/template' }); },
+  preloaded: (i) => {
+    const link = Object.assign(document.createElement('link'), { rel: 'preload', as: 'script', href: `/code/pre.js?${i}` });
+    document.head.append(link);
+    return add({ src: link.href });
+  },
+};
+addEventListener('load', async () => {
+  const slow = [];
+  for (const [kind, run] of Object.entries(kinds)) {
+    const from = performance.now();
+    for (let i = 1; i <= 5; i++) {
+      await Promise.all([run(i), fetch(`/value?${kind}${i}`).then((r) => r.json())]);
+    }
+    const took = performance.now() - from;
+    if (took > 4000) slow.push(`${kind} took ${took} ms`);
+  }
+  if (performance.timeOrigin && performance.getEntriesByType('navigation')[0].loadEventStart > 4000) slow.push('load');
+  document.getElementById('out').textContent = slow.join(', ') || 'Quick';
+});
+</script>"#;
+    let mut world = page_fixture("page", "http://app.test/", html);
+    for (name, url, response) in [
+        ("value", "/value*", "json = { value = 1 }"),
+        ("none", "/none*", "status = 404"),
+        (
+            "css",
+            "/code/a.css",
+            "headers = { content-type = \"text/css\" }, body = \"p { color: red }\"",
+        ),
+        (
+            "imports",
+            "/code/imports.js*",
+            "headers = { content-type = \"text/javascript\" }, body = \"import '/code/dep.js';\"",
+        ),
+        (
+            "js",
+            "/code/*",
+            "headers = { content-type = \"text/javascript\" }, body = \"0\"",
+        ),
+    ] {
+        world.push_str(&format!(
+            "[world.fixtures.{name}]\nmatch = {{ url = \"http://app.test{url}\" }}\n\
+             response = {{ {response} }}\n"
+        ));
+    }
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let (s, _) = c.open("npm:@x/app::scripts", "http://app.test/").await;
     c.says(&s, "Quick").await;
 }
