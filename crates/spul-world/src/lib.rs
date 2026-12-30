@@ -29,6 +29,7 @@ pub mod host;
 pub mod internet;
 pub mod network;
 pub mod overrides;
+mod paused;
 mod proxy;
 pub mod requests;
 pub mod services;
