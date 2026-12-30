@@ -106,9 +106,9 @@ globalThis.__spulProbe = {
   brought the code. The page then stays busy until that code has run (see
   "Code on demand").
 
-- `answer.taken` asks a document what becomes of a `fetch` or an
-  `XMLHttpRequest` of its own, by the request's method and absolute URL (the
-  first URL, if it is redirected). The probe compares URLs without their
+- `answer.taken` asks a document what becomes of a `fetch`, an
+  `XMLHttpRequest` or a script element of its own, by the request's method and
+  absolute URL (the first URL, if it is redirected). The probe compares URLs without their
   fragments, and methods in upper case. It replies once it can tell (see
   "Answers the page takes").
 
@@ -236,10 +236,15 @@ reply to `answer.taken`:
   looks for those up to twenty times after each step, once a task, so a page
   that goes on posting itself tasks is not waited for. A page that reads no
   body, or whose request failed, has taken the answer in the same way once it
-  has been told of the response or the failure.
+  has been told of the response or the failure. A script element that runs as
+  soon as it comes (a classic one whose `async` is true, as it is for one that
+  a script creates) has taken its answer in the same way once it has run or
+  failed.
 - `false`: the page gave up on the request before it had a response.
 - `null`: the page made no such request, or the daemon has already asked about
-  each one it made.
+  each one it made. It is the reply for any other script too (a module, or one
+  that is deferred, ordered or holds up the parser): that can wait for an
+  answer that the gate holds behind its own.
 
 The daemon asks once about each such request that the browser tells it of,
 whether or not the gate holds it, as soon as it hears of it. Several with the

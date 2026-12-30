@@ -213,7 +213,7 @@ export type ProbeCommand =
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
   | { type: "import.ended"; url: string; loaded: boolean }
-  /** What becomes of a fetch or an XMLHttpRequest of the document's: replies once it has taken the answer, or given up. */
+  /** What becomes of a fetch, an XMLHttpRequest or a script element of the document's: replies once it has taken the answer, or given up. */
   | { type: "answer.taken"; method: string; url: string };
 
 /** The reply to a snapshot command. */

@@ -430,7 +430,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Asks what becomes of the document's fetch or XMLHttpRequest of this method and URL (the first one, if it is redirected). Replies true once the page has taken the answer: read its body, and run the tasks that this set off. Replies false if the page gave up on the request, and null if it knows of none that it was not asked about before. See Answers the page takes in spec/probe.md.",
+          "description": "Asks what becomes of the document's fetch, XMLHttpRequest or script element of this method and URL (the first one, if it is redirected). Replies true once the page has taken the answer: read its body, or run the script, and run the tasks that this set off. Replies false if the page gave up on the request, and null if it knows of none that it was not asked about before. See Answers the page takes in spec/probe.md.",
           "type": "object",
           "required": ["type", "method", "url"],
           "properties": { "type": { "const": "answer.taken" }, "method": { "type": "string" }, "url": { "type": "string" } },
