@@ -115,10 +115,11 @@ since they last passed. It runs tests that need no world before those that
 drive an app in it, and skips those of the second kind, as `blocked`, that
 depend on something whose tests failed among the first. `spul query <run>` prints a run's events.
 `spul diverge <run>` compares a run with its baseline (`--baseline`, or
-the last passing run of the same test at the nearest ancestor commit) and
-prints the first event that differs, in one line. A run records its commit
-only when no tracked file had changed, and the default baseline also needs
-the run to record its test. When Spul opens the repo (at most once an hour), it
+the last passing run of the same test at the nearest ancestor commit, or on
+changed files) and prints the first event that differs, in one line. A run
+records its commit only when no tracked file had changed, and otherwise the
+one they changed from. The default baseline also needs the run to record its
+test. `spec/diverge.md` has the rules. When Spul opens the repo (at most once an hour), it
 prunes what divergence no longer needs and is over a day old: passes of a
 test at a commit behind the last two, and blobs no remaining run names,
 such as bodies a `timeline.diverge` reply stored to fit its budget.
@@ -202,6 +203,19 @@ The table in [docs/frameworks.md](docs/frameworks.md) has to say what these jobs
 tested, and the last job of a run fails when it does not. It prints the table
 to put there after a framework moves to a new minor version. A new shop needs
 an entry in `examples/shop/scripts/frameworks.ts` first.
+
+### The website
+
+`site/` is the source of Spul's website, a project of its own with
+[Astro](https://astro.build/) and
+[Starlight](https://starlight.astro.build/). It makes a page of each guide in
+`docs/`, whose title is the guide's first heading and whose links lead to other
+pages, or else to the file on GitHub. [site/README.md](site/README.md) says how
+to run it.
+
+In CI it has a job of its own. A pull request runs it when it changes `site/`,
+`docs/` or what builds them, or when it moves or removes any file, as a guide
+may link to it. Each push to `trunk` runs it too.
 
 ### Speed budgets
 
@@ -407,6 +421,7 @@ The Angular pages are built with `npm ci --prefix crates/spul-build/tests/sample
 | `crates/spul-gaps` | Changed code no test checks: corrupting functions in a copy of the repository |
 | `crates/spul-bench`, `budgets.toml` | Speed: the budgets Spul keeps to, and what measures them |
 | `crates/spul-mcp` | MCP server: one tool per protocol method |
+| `site` | The website: its pages, how it looks and its tests. The guides it shows are in `docs/` |
 | `skills`, `crates/spul-skills` | Agent skills: the skills, subagents and AGENTS.md block Spul ships, and what checks and writes them out |
 | `.agents`, `.claude`, the block in `AGENTS.md` | Written by `spul init` from `skills`: change them there, then run it again |
 

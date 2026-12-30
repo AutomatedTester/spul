@@ -408,6 +408,128 @@ var __spulIdle = (() => {
     };
   }
 
+  // src/workers.ts
+  var WORKER_LOOK_MS = 500;
+  var WORKER_SILENCE_MS = 2e3;
+  var WORKER_LIMIT_MS = 5e3;
+  var Talk = class {
+    #reason;
+    #tools;
+    /** How many answers the worker owes the page. */
+    #owed = 0;
+    /** Ends the busy reason, while there is one. */
+    #end;
+    /** Whether the worker has ever said anything, and whether it is taken to say nothing. */
+    #spoke = false;
+    #mute = false;
+    /** Whether nothing will ever answer. */
+    #stopped = false;
+    /** Whether either has said something in the last while, so that this is looked at. */
+    #going = false;
+    /** How many looks it has gone on for, and for how many nothing was said. */
+    #looks = 0;
+    #quiet = 0;
+    #inputs = 0;
+    constructor(reason, tools) {
+      this.#reason = reason;
+      this.#tools = tools;
+    }
+    asked() {
+      if (this.#mute || this.#stopped) return;
+      this.#owed++;
+      this.#quiet = 0;
+      const inputs = this.#tools.inputs();
+      if (!this.#going || inputs !== this.#inputs) this.#looks = 0;
+      this.#inputs = inputs;
+      if (!this.#going) this.#look();
+      if (!this.#isBackground()) this.#end ??= this.#tools.begin(this.#reason);
+    }
+    answered() {
+      this.#spoke = true;
+      this.#mute = false;
+      this.#quiet = 0;
+      if (this.#owed === 0 || --this.#owed > 0) return;
+      this.#tools.task(() => {
+        if (this.#owed === 0) this.#letGo();
+      });
+    }
+    /** The worker was stopped, or never started. */
+    stopped() {
+      this.#stopped = true;
+      this.#letGo();
+    }
+    /** Whether the two have gone on for too long to be waited for. */
+    #isBackground() {
+      return this.#looks * WORKER_LOOK_MS >= WORKER_LIMIT_MS;
+    }
+    #letGo() {
+      this.#end?.();
+      this.#end = void 0;
+    }
+    #look() {
+      this.#going = true;
+      this.#tools.setTimeout(() => {
+        this.#looks++;
+        if (++this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+          this.#mute = !this.#spoke;
+          this.#owed = 0;
+          this.#going = false;
+          this.#letGo();
+          return;
+        }
+        if (this.#isBackground()) this.#letGo();
+        this.#look();
+      }, WORKER_LOOK_MS);
+    }
+  };
+  function trackWorkers(win, tools) {
+    const talks = /* @__PURE__ */ new WeakMap();
+    for (const name of ["Worker", "SharedWorker"]) {
+      const Native = win[name];
+      if (typeof Native !== "function") continue;
+      const { addEventListener } = Native.prototype;
+      const port = Object.getOwnPropertyDescriptor(Native.prototype, "port")?.get;
+      const hear = (on, type, heard) => Reflect.apply(addEventListener, on, [type, heard]);
+      win[name] = new Proxy(Native, {
+        construct(target, args, newTarget) {
+          const worker = Reflect.construct(target, args, newTarget);
+          const speaker = port ? Reflect.apply(port, worker, []) : worker;
+          const talk = new Talk(`worker ${shortened(String(args[0]))}`, tools);
+          talks.set(speaker, talk);
+          for (const type of ["message", "messageerror"]) {
+            hear(speaker, type, () => talk.answered());
+          }
+          hear(worker, "error", (e) => {
+            if (e.message === void 0) talk.stopped();
+            else talk.answered();
+          });
+          return worker;
+        }
+      });
+    }
+    for (const Speaks of [win.Worker, win.MessagePort]) {
+      const postMessage = Speaks?.prototype.postMessage;
+      if (!Speaks || !postMessage) continue;
+      Speaks.prototype.postMessage = new Proxy(postMessage, {
+        apply(target, self, args) {
+          Reflect.apply(target, self, args);
+          talks.get(self)?.asked();
+        }
+      });
+    }
+    const made = win.Worker?.prototype;
+    if (!made?.terminate) return;
+    made.terminate = new Proxy(made.terminate, {
+      apply(target, self, args) {
+        Reflect.apply(target, self, args);
+        talks.get(self)?.stopped();
+      }
+    });
+  }
+  function shortened(url) {
+    return url.length > 120 ? `${url.slice(0, 120)}…` : url;
+  }
+
   // src/idle.ts
   var INPUT = "input";
   var LOAD = "load";
@@ -427,6 +549,7 @@ var __spulIdle = (() => {
     /** Whether something has changed since. */
     #late = false;
     /** How many times in a row a check has waited for another frame. */
+    #marks = 0;
     #waits = 0;
     /** Where the page has set off for, and what ends each wait. */
     #leaving = /* @__PURE__ */ new Set();
@@ -466,11 +589,16 @@ var __spulIdle = (() => {
     input() {
       this.mark(INPUT);
     }
+    /** How many times the page has been marked. */
+    get marks() {
+      return this.#marks;
+    }
     /**
      * Reports a busy with this single reason at once, then re-checks: an
      * input, or the virtual clock starting to run what fell due.
      */
     mark(reason) {
+      this.#marks++;
       this.#send({ type: "busy", reasons: [reason] });
       this.#last = JSON.stringify([reason]);
       this.#schedule();
@@ -605,19 +733,20 @@ var __spulIdle = (() => {
     }
   }
   var REASON_URL = 120;
-  function shortened(url) {
+  function shortened2(url) {
     return url.length > REASON_URL ? `${url.slice(0, REASON_URL)}…` : url;
   }
-  function trackImages(win, tracker, later) {
+  function trackImages(win, tracker, later, setTimeout) {
     const doc = win.document;
     if (!doc?.images) return;
+    const loads = lazyLoads(win, tracker, setTimeout);
     tracker.addCheck(() => {
       const reasons = [];
       const images = doc.images;
       for (let i = 0; i < images.length; i++) {
         const image = images[i];
-        if (!image.complete && image.loading !== "lazy") {
-          reasons.push(`image ${shortened(image.currentSrc || image.src)}`);
+        if (image.loading === "lazy" ? loads(image) : !image.complete) {
+          reasons.push(`image ${shortened2(image.currentSrc || image.src)}`);
         }
       }
       if (reasons.length > 0) later(() => tracker.recheck());
@@ -626,6 +755,42 @@ var __spulIdle = (() => {
     const settled = () => tracker.recheck();
     doc.addEventListener?.("load", settled, { capture: true });
     doc.addEventListener?.("error", settled, { capture: true });
+  }
+  function lazyLoads(win, tracker, setTimeout) {
+    const Observer = win.IntersectionObserver;
+    if (!Observer) return () => false;
+    const inView = /* @__PURE__ */ new WeakMap();
+    const area = ({ width, height }) => width * height;
+    const observer = new Observer(
+      (entries) => {
+        for (const { target, isIntersecting, intersectionRect, boundingClientRect } of entries) {
+          if (!inView.has(target)) continue;
+          const shows = area(intersectionRect) > 0 || area(boundingClientRect) === 0;
+          inView.set(target, isIntersecting && shows);
+        }
+        tracker.recheck();
+      },
+      { threshold: [0, 1e-6] }
+    );
+    const forget = (image) => {
+      if (inView.delete(image)) observer.unobserve(image);
+    };
+    return (image) => {
+      if (image.complete || win.document?.hidden) {
+        forget(image);
+        return false;
+      }
+      if (!inView.has(image)) {
+        inView.set(image, void 0);
+        observer.observe(image);
+        setTimeout(() => {
+          if (!inView.has(image) || inView.get(image) !== void 0) return;
+          inView.set(image, false);
+          tracker.recheck();
+        }, VIEW_REPORT_MS);
+      }
+      return inView.get(image) ?? true;
+    };
   }
   var RUN_FRAMES = 2;
   var AWAIT_FRAMES = 30;
@@ -1035,7 +1200,7 @@ var __spulIdle = (() => {
           }, FRAME_LOAD_MS);
           iframe.addEventListener?.("load", () => loaded(frame));
         }
-        reasons.push(`iframe ${shortened(src || "about:blank")}`);
+        reasons.push(`iframe ${shortened2(src || "about:blank")}`);
       }
       if (reasons.length > 0) later(() => tracker.recheck());
       return reasons;
@@ -1307,7 +1472,13 @@ var __spulIdle = (() => {
     const frame = nextFrame(win, raf, setTimeout);
     const later = (cb) => isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
     if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
-    trackImages(win, tracker, later);
+    trackWorkers(win, {
+      begin: (reason) => tracker.begin(reason),
+      inputs: () => tracker.marks,
+      task,
+      setTimeout
+    });
+    trackImages(win, tracker, later, setTimeout);
     const getAnimations = win.document?.getAnimations;
     if (getAnimations) {
       tracker.addCheck(() => {

@@ -290,11 +290,14 @@ class TestInstall:
                         self.finished.wait(self.interval)
             timer = RunsFirst(5, None)
             timer.start()
-            clock.advance(START + 14_000)
+            # A step at a time: a busy machine can keep the thread from its next
+            # wait until the clock is past the time that wait begins.
+            for due in 2_000, 7_000, 9_000, 14_000, 16_000:
+                while clock.next_due() != START + due:
+                    _clock._real_sleep(0.001)
+                if due < 16_000:
+                    clock.advance(START + due)
             print(ran)
-            # A machine that stands still can keep it from its sleep meanwhile.
-            while clock.next_due() != START + 16_000:
-                _clock._real_sleep(0.001)
             timer.finished.set()
             clock.advance(START + 16_000)
             timer.join()

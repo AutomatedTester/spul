@@ -71,7 +71,6 @@ scenario("spul-read-divergence", "a wrong total on the screen is a row in pricin
   seed: async (project) => {
     project.write("examples/checkout/suite/total.e2e.ts", SUITE);
     project.commit("Test the total");
-    await passes(project);
     // Meant for a new code, and not committed yet.
     project.edit(TIERS, "  ('WELCOME10', 0, 10),\n", "  ('WELCOME10', 0, 10),\n  ('WELCOME10', 1000, 5),\n");
   },
@@ -83,8 +82,10 @@ scenario("spul-read-divergence", "a wrong total on the screen is a row in pricin
       agent.keep("run", runIn(item.reason));
     },
     "Find what to compare it with": async (agent) => {
-      if (!agent.kept<string>("reason").includes("it records no commit")) return;
-      project.commit("Work in progress");
+      if (!agent.kept<string>("reason").includes("has no accepted baseline")) return;
+      project.git("stash");
+      assert.equal(only(await agent.call("test.run", { ...RUN, selection: "all" })).outcome, "pass");
+      project.git("stash", "pop");
       agent.keep("run", runIn(only(await agent.call("test.run", RUN)).reason));
     },
     "Ask where they part": compare,
