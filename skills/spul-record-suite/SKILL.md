@@ -1,0 +1,74 @@
+---
+name: spul-record-suite
+description: Record the WebdriverIO, Selenium or Cypress tests a project has, as they are, and read what happened in the browser. Use when a person asks to try Spul on the suite they have, or why one of its tests fails.
+---
+# Record the suite a project has
+
+Spul records each browser that the suite opens: every command, request and console
+message, with pictures. The tests stay as they are. This is not the way to run
+tests written for Spul: {{skill spul-run-tests}} is.
+
+## Steps
+
+1. **Find where it opens the browser.** Look for the dependency (`webdriverio`,
+   `selenium-webdriver`, `selenium`, `selenium-java`, `cypress`) and the one place
+   that starts the browser: `wdio.conf.*`, or the fixture or base class that makes
+   the driver. Note the command that runs one spec file, and see that it runs
+   without Spul first. Playwright and Puppeteer cannot be recorded.
+
+2. **Send it to Spul.** The next step's command sets `SPUL_WEBDRIVER_URL` for the suite. Use it
+   where it is set and change nothing where it is not:
+
+   - WebdriverIO: in `wdio.conf.*`, last in `config`, so that it wins:
+
+     ```js
+     const spul = process.env.SPUL_WEBDRIVER_URL && new URL(process.env.SPUL_WEBDRIVER_URL);
+     export const config = {
+       // what was there
+       ...(spul && { protocol: "http", hostname: spul.hostname, port: Number(spul.port), path: "/" }),
+     };
+     ```
+
+   - Selenium: a remote driver at that address, with the options it has now:
+     `webdriver.Remote(command_executor=url, options=options)`,
+     `builder.usingServer(url)` or `new RemoteWebDriver(url, options)`.
+   - Cypress: change nothing. It is recorded in Firefox only.
+
+3. **Record one spec file.** Put its command after `--`:
+
+   ```sh
+   {{command record -- <command>}}
+   ```
+
+   Spul drives Chrome. For a suite in Firefox, and always for Cypress, set
+   `SPUL_BROWSER=firefox`; Cypress needs `--browser firefox` as well. It prints
+   `recorded` and a run for each browser. The exit code is the suite's own, or 3
+   when the suite passed and its recording is missing or not complete: then read
+   what it says, and do not count the suite as recorded.
+
+4. **Read the recording.** Give it the run:
+
+   ```sh
+   {{call timeline.query {"run": "<run>", "streams": ["action", "network", "log"]}}}
+   ```
+
+   Look for the last command before the failure, and then for what the app did
+   under it: a request that failed or never went out, or an error in the console.
+   Events with one `cause` belong to one command.
+
+5. **Hand it over.** Say what failed and which event shows it, what you changed in
+   the suite, and that `{{command view}}` shows the steps with their pictures.
+
+## What a recording cannot tell
+
+- Which test failed: when the command fails, all of its runs say `fail`. A run is a
+  browser, not a test. The suite's own output has the test, and so does each
+  command of Cypress.
+- What differs from a run that passed. The page has no probe and the clock is real,
+  so two runs are never the same. That takes tests written for Spul.
+
+## Never
+
+- Change what a test does, or how long it waits, to have it recorded.
+- Share a recording without asking: it holds all that the tests typed, passwords too.
+- Move the suite to Spul's own tests unless the person asked for that.
