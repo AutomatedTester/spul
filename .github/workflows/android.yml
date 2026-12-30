@@ -43,9 +43,16 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-            ~/.m2/repository/org/robolectric
           key: gradle-${{ hashFiles('examples/checkout/android/**/*.gradle.kts', 'examples/checkout/android/gradle/wrapper/*') }}
           restore-keys: gradle-
+      # Apart from the rest: only one of the two jobs has it, and the other
+      # may be the first to save what they share.
+      - uses: actions/cache@v4
+        if: matrix.image == 'android-36'
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('examples/checkout/android/**/*.gradle.kts', 'examples/checkout/android/**/robolectric.properties') }}
+          restore-keys: robolectric-
       # The same whatever the emulator, so one of the two jobs does it.
       - name: Test on this machine
         if: matrix.image == 'android-36'
