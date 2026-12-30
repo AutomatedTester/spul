@@ -261,6 +261,25 @@ async fn a_client_that_leaves_before_its_delete_is_answered_has_its_recording_fi
     assert_eq!(using(&profile), Vec::<String>::new());
 }
 
+/// The client has left before the browser has been told of its command.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_is_carried_out_although_its_client_left_at_once() {
+    let Some((endpoint, timeline)) = endpoint_with(EndpointConfig { idle_timeout: None }).await
+    else {
+        return;
+    };
+    let addr = endpoint.local_addr();
+    let (id, _) = new_session(addr, false).await;
+    // A command is recorded before the browser is told of it.
+    let (let_go, held) = std::sync::mpsc::channel();
+    *timeline.held.lock().unwrap() = Some(held);
+    send_and_leave(addr, "DELETE", &format!("/session/{id}"), "").await;
+    // That the client left is known once a later connection has been answered.
+    within(http(addr, "GET", "/status", None)).await;
+    let_go.send(()).unwrap();
+    within(endpoint.next_finished()).await.unwrap();
+}
+
 #[tokio::test]
 async fn a_closed_endpoint_says_which_sessions_the_browser_refused() {
     let Some((endpoint, _)) = endpoint_with(EndpointConfig { idle_timeout: None }).await else {
