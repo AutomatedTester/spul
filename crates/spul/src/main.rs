@@ -21,7 +21,7 @@ mod tapes;
 mod timings;
 mod watch;
 
-use std::{net::SocketAddr, process::ExitCode, sync::Arc};
+use std::{collections::BTreeSet, net::SocketAddr, process::ExitCode, sync::Arc};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use client::{Client, Failure};
@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 use spul_daemon::Daemon;
 use spul_engine::Wired;
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         Capability, DivergeOutcome, DivergeParams, DivergeResult, Error, ErrorKind,
         GraphGapsParams, ItemOutcome, Method, Outcome, RunResult, TimelineQueryResult,
@@ -871,8 +872,8 @@ async fn run(
     Ok(print_run(label, &result))
 }
 
-/// Prints each item of a run and a summary, and returns the exit code for
-/// the run's outcome.
+/// Prints each item of a run, a summary, and where the codes of its errors
+/// are explained. Returns the exit code for the run's outcome.
 fn print_run(label: &str, result: &RunResult) -> u8 {
     let mut counts = [0usize; 4];
     for item in &result.items {
@@ -883,8 +884,8 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
             ItemOutcome::Skipped => (3, "skipped"),
         };
         counts[index] += 1;
-        match &item.reason {
-            Some(reason) => println!("{word:<10} {}: {reason}", item.name),
+        match told(item.error_code.as_deref(), item.reason.as_deref()) {
+            Some(told) => println!("{word:<10} {}: {told}", item.name),
             None => println!("{word:<10} {}", item.name),
         }
     }
@@ -905,13 +906,30 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
         Outcome::ToolError => ("tool_error", TOOL_ERROR),
     };
     println!("{label} {}: {word} ({detail})", result.run);
-    if label == "test" && result.outcome == Outcome::ToolError && result.items.is_empty() {
-        println!(
-            "Nothing here has tests that Spul can find. A JavaScript package's are what its \
-             \"test\" script in package.json runs, such as \"node --test\"."
-        );
+    if let Some(told) = told(result.error_code.as_deref(), result.reason.as_deref()) {
+        println!("{told}");
+    }
+    let codes = result.items.iter().map(|item| &item.error_code);
+    // A newer daemon's code may be one this spul cannot explain.
+    let explained: BTreeSet<&str> = codes
+        .chain([&result.error_code])
+        .flatten()
+        .filter_map(|code| ErrorCode::of(code))
+        .map(|code| code.as_str())
+        .collect();
+    for code in explained {
+        println!("  more: spul explain {code}");
     }
     code
+}
+
+/// Why an item or a run came out as it did, after its error's code.
+fn told(code: Option<&str>, reason: Option<&str>) -> Option<String> {
+    match (code, reason) {
+        (Some(code), Some(reason)) => Some(format!("error[{code}]: {reason}")),
+        (Some(code), None) => Some(format!("error[{code}]")),
+        (None, reason) => reason.map(str::to_string),
+    }
 }
 
 /// Prints the first divergence of a run from its baseline.
