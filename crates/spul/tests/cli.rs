@@ -498,7 +498,10 @@ fn a_test_run_with_no_tests_says_what_to_add() {
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(said.contains("\"test\" script"), "{said}");
     assert!(said.contains("\nerror[no-tests]: found no tests"), "{said}");
-    assert!(said.ends_with("\n  more: spul explain no-tests\n"), "{said}");
+    assert!(
+        said.ends_with("\n  more: spul explain no-tests\n"),
+        "{said}"
+    );
 }
 
 #[test]
