@@ -18,7 +18,8 @@ line: read what each test is about, and write that.
    - a file upload, a drag, or a key pressed by itself (Enter after typing works);
    - what is inside an iframe, or a link that opens a new tab;
    - a yes to the browser's own `alert`, `confirm` or `prompt`;
-   - screenshots that are compared.
+   - screenshots that are compared;
+   - Cucumber: there is nothing that runs `.feature` files.
 
    Tell the person which these are, with the reason. Of the rest, start with the
    spec that needs the least set up, unless they named one.
@@ -35,7 +36,8 @@ line: read what each test is about, and write that.
    what `baseUrl` and `onPrepare` did. Tests open the app at `http://<name>/`.
    Spul runs the `{{literal test}}` script of `package.json`. If that is WebdriverIO, name it
    `test:wdio` and give `{{literal test}}` to the new tests:
-   `node --test --test-concurrency=1 "e2e/**/*.test.ts"`.
+   `node --test --test-concurrency=1 "e2e/**/*.test.ts"`. If it runs unit tests, keep
+   them: put `&&` and that command after them.
 
 4. **Read the page.** Do what the test does, one action at a time, and read the
    roles and names that are there:
@@ -75,6 +77,8 @@ line: read what each test is about, and write that.
    If the project already has a helper for Spul tests, use that. The table below
    has the commands. Each test starts in a new browser: what a `before`
    or an earlier `it` did, the test does itself, through a function they share.
+   `toBeHidden()` passes for a name that was never there, so first check the same
+   element with `toBeVisible()`, while it is.
 
 7. **Run it.** `{{call test.run {"selection": "affected"}}}`. Each test you wrote
    must be in `{{field test.run items}}` with the outcome
@@ -98,17 +102,22 @@ line: read what each test is about, and write that.
 | `$("button=Pay")`, `$("aria/Pay")`, a CSS selector | `session.app.button("Pay")`, or `session.app.role(role, name)`. The whole name, not a part |
 | `$(a).$(b)`, `$$(a)[1]` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
 | `click`, `moveTo`, `scrollIntoView` | `tap()`, `hover()`, `scroll()` |
-| `setValue(v)`, `addValue(v)`, `clearValue()` | `type(v)`, which replaces what is there; `type("")` |
+| `setValue(v)`, `clearValue()` | `type(v)`, which replaces what is there; `type("")` |
+| `addValue(v)` | `type(old + v)` |
 | `keys("Enter")` after typing | `type("mug\n")` |
 | `selectByVisibleText(v)` | `choose(v)` |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
-| `waitForDisplayed`, `waitUntil`, `pause` | Nothing. For a timer of the app that is longer than 300 ms: `session.caller.call("{{tool clock.advance}}", { session: session.id, ms })` |
+| `waitForDisplayed`, `waitUntil`, `pause` | Nothing if it only waited. If it checks something, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
+| `pause(ms)` for a timer of the app, longer than 300 ms | `session.caller.call("{{literal clock.advance}}", { session: session.id, ms })` |
 | `toBeDisplayed`, `not.toExist` | `toBeVisible()`, `toBeHidden()` |
-| `toHaveText(t)` | `toBeVisible()` on `role("text", t)`, inside what holds it |
+| `toHaveText(t)`, `getText()` | On a heading, button, link or cell: `toBeVisible()` on that role and name. Otherwise on `role("text", t)`, one for each part if there is markup inside |
 | `toHaveValue`, `toBeEnabled`, `toBeDisabled` | The same |
+| `toHaveTitle(t)` | `toBeVisible()` on `role("document", t)` |
+| `toBeSelected`, `toBeChecked` | No assertion yet. `session.tree()` has `checked` in the `states` of a node |
+| `toHaveUrl`, `toHaveAttribute` | Nothing. Check what the page shows for it |
 | `toBeElementsArrayOfSize(n)` | What must be there and what must not, by name |
-| `browser.mock` of another host | `[world.fixtures.<name>]`, with `match` and `response` |
-| `browser.mock` of a service Spul runs | A fault of the kind `answer` in `[[world.overrides]]`, for that test |
+| `browser.mock` of another host | `[world.fixtures.<name>]`, with `match` and `response`. For the page's own request, with `headers = { "access-control-allow-origin" = "*" }` |
+| `browser.mock` of a service Spul runs | A fault of the kind `answer` in `[[world.overrides]]`, for that test. Its `tests` is `<package>::<title>`, or `<package>::<describe> > <title>` |
 | `browser.execute`, `getCSSProperty` | What a person would see of it. If there is nothing, say so |
 | `retries`, `specFileRetries` | Nothing |
 
