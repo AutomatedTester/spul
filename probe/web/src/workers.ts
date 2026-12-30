@@ -50,7 +50,10 @@ export interface WorkerTools {
   begin: (reason: string) => () => void;
   /** How many inputs the page has been given. */
   inputs: () => number;
-  /** Has the page not wait for the timers and frames asked for in this task. */
+  /**
+   * Has the page not wait for the timers and frames asked for in this task, nor
+   * for those that they ask for.
+   */
   aside: () => void;
   /** Runs something in a task of the probe's own. */
   task: (then: () => void) => void;
@@ -90,9 +93,8 @@ class Talk {
     if (this.#mute || this.#stopped) return;
     this.#owed++;
     this.#quiet = 0;
-    const inputs = this.#tools.inputs();
-    if (!this.#going || inputs !== this.#inputs) this.#looks = 0;
-    this.#inputs = inputs;
+    if (!this.#going) this.#looks = 0;
+    this.#sinceInput();
     if (!this.#going) this.#look();
     if (!this.#isBackground()) this.#end ??= this.#tools.begin(this.#reason);
   }
@@ -108,6 +110,7 @@ class Talk {
     this.#spoke = true;
     this.#mute = false;
     this.#quiet = 0;
+    this.#sinceInput();
     // Or the page's next question, put from a timer, would hold the page in
     // turns with the answer.
     if (this.#going && this.#isBackground()) this.#tools.aside();
@@ -123,6 +126,13 @@ class Talk {
   stopped(): void {
     this.#stopped = true;
     this.#letGo();
+  }
+
+  /** Starts the time that the two may go on for again, if there was an input. */
+  #sinceInput(): void {
+    const inputs = this.#tools.inputs();
+    if (inputs !== this.#inputs) this.#looks = 0;
+    this.#inputs = inputs;
   }
 
   /** Whether the two have gone on for too long to be waited for. */

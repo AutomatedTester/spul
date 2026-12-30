@@ -441,9 +441,8 @@ var __spulIdle = (() => {
       if (this.#mute || this.#stopped) return;
       this.#owed++;
       this.#quiet = 0;
-      const inputs = this.#tools.inputs();
-      if (!this.#going || inputs !== this.#inputs) this.#looks = 0;
-      this.#inputs = inputs;
+      if (!this.#going) this.#looks = 0;
+      this.#sinceInput();
       if (!this.#going) this.#look();
       if (!this.#isBackground()) this.#end ??= this.#tools.begin(this.#reason);
     }
@@ -457,6 +456,7 @@ var __spulIdle = (() => {
       this.#spoke = true;
       this.#mute = false;
       this.#quiet = 0;
+      this.#sinceInput();
       if (this.#going && this.#isBackground()) this.#tools.aside();
       if (this.#owed === 0 || --this.#owed > 0) return;
       this.#tools.task(() => {
@@ -467,6 +467,12 @@ var __spulIdle = (() => {
     stopped() {
       this.#stopped = true;
       this.#letGo();
+    }
+    /** Starts the time that the two may go on for again, if there was an input. */
+    #sinceInput() {
+      const inputs = this.#tools.inputs();
+      if (inputs !== this.#inputs) this.#looks = 0;
+      this.#inputs = inputs;
     }
     /** Whether the two have gone on for too long to be waited for. */
     #isBackground() {
@@ -1534,15 +1540,14 @@ var __spulIdle = (() => {
     }
     const frame = nextFrame(win, raf, setTimeout);
     const later = (cb) => isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
-    let aside = false;
-    if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame, () => aside);
+    let aside;
+    if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame, () => aside === tracker.marks);
     trackWorkers(win, {
       begin: (reason) => tracker.begin(reason),
       inputs: () => tracker.marks,
       aside: () => {
-        if (aside) return;
-        aside = true;
-        task(() => aside = false);
+        if (aside === void 0) task(() => aside = void 0);
+        aside = tracker.marks;
       },
       task,
       setTimeout
@@ -1577,11 +1582,23 @@ var __spulIdle = (() => {
   function trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame, aside) {
     const timers = /* @__PURE__ */ new Map();
     let inTimer = false;
+    let isAside = false;
+    const asAside = (cb) => (...args) => {
+      isAside = true;
+      try {
+        cb(...args);
+      } finally {
+        isAside = false;
+      }
+    };
     const nativeSetTimeout = setTimeout;
     win.setTimeout = (cb, ms, ...args) => {
       const delay = Number(ms ?? 0) || 0;
-      if (typeof cb !== "function" || delay > TIMER_HORIZON_MS || inTimer || aside()) {
+      if (typeof cb !== "function" || delay > TIMER_HORIZON_MS || inTimer) {
         return nativeSetTimeout(cb, ms, ...args);
+      }
+      if (isAside || aside()) {
+        return nativeSetTimeout(asAside(cb), ms, ...args);
       }
       const end = tracker.begin(`timer ${delay}ms`);
       const id = nativeSetTimeout(
@@ -1612,7 +1629,8 @@ var __spulIdle = (() => {
     const frames = /* @__PURE__ */ new Map();
     let inFrame = false;
     win.requestAnimationFrame = (cb) => {
-      if (inFrame || aside()) return raf(cb);
+      if (inFrame) return raf(cb);
+      if (isAside || aside()) return raf(asAside(cb));
       const end = tracker.begin("render");
       const id = raf((t) => {
         frames.delete(id);
