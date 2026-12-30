@@ -19,7 +19,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use spul_protocol::tool::ToolResult;
 
-use crate::{files, output::is_cache};
+use crate::{files, output::is_cache, system::stamp};
 
 /// The builds of one adapter, kept in a file between runs.
 #[derive(Debug, Clone)]
@@ -69,19 +69,6 @@ impl Files {
         }
         Ok(Files(found))
     }
-}
-
-#[cfg(unix)]
-fn stamp(m: &std::fs::Metadata) -> String {
-    use std::os::unix::fs::MetadataExt;
-    // The time of the last change too, which a tool cannot set back.
-    let (written, changed) = ((m.mtime(), m.mtime_nsec()), (m.ctime(), m.ctime_nsec()));
-    format!("{} {written:?} {changed:?}", m.len())
-}
-
-#[cfg(not(unix))]
-fn stamp(m: &std::fs::Metadata) -> String {
-    format!("{} {:?}", m.len(), m.modified().ok())
 }
 
 impl Built {

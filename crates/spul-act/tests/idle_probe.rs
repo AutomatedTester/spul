@@ -39,11 +39,19 @@ async fn launch() -> Option<Browser> {
     };
     let browser = within(Browser::launch(&options)).await.unwrap();
     // The idle probe in every document, frames included, the way the
-    // daemon's preload installs it.
+    // daemon's preload installs it. `story` replies what the page's probe
+    // has said, and what the page has heard from its frames, which it can
+    // only listen for before the probe does.
     within(browser.add_preload_script(&format!(
-        "(send) => {{\n{IDLE_PROBE}\n\
+        "(sent) => {{\n\
+         const story = [];\n\
+         const tell = (what, m) =>\n\
+           story.push(`${{Math.round(performance.now())}}ms ${{what}} ${{JSON.stringify(m)}}`);\n\
+         const send = (m) => {{ tell('said', m); sent(m); }};\n\
+         if (window === top) addEventListener('message', (e) => tell('heard', e.data), true);\n\
+         {IDLE_PROBE}\n\
          globalThis.__spulProbe ??= {{\n\
-           handlers: {{}},\n\
+           handlers: {{ story: () => story.join('\\n') }},\n\
            call(command) {{ return this.handlers[command.type](command); }},\n\
          }};\n\
          __spulIdle.startIdle(window, send, () => 1);\n}}"
@@ -167,9 +175,11 @@ async fn the_mark_command_lets_a_hover_settle() {
 }
 
 /// A frame whose button finishes its work 300ms after the click, then tells
-/// the page, which records it where the probe can read it back.
+/// the page, which records it where the probe can read it back. It tells of
+/// the click too, for the page's story.
 const LATE_FRAME: &str = "<button style='width:200px;height:100px' \
-     onclick='setTimeout(() => parent.postMessage(\"done\", \"*\"), 300)'>Go</button>";
+     onclick='parent.postMessage(\"clicked\", \"*\"); \
+              setTimeout(() => parent.postMessage(\"done\", \"*\"), 300)'>Go</button>";
 
 /// The page around a frame: `done` replies whether the frame has finished.
 fn page_with_frame(frame_attr: &str) -> &'static str {
@@ -188,6 +198,23 @@ fn page_with_frame(frame_attr: &str) -> &'static str {
     )
 }
 
+/// Checks that the frame has finished. If not, the page's story tells
+/// whether the click was lost or the page went idle too soon.
+async fn assert_done(browser: &Browser) {
+    let done = within(browser.probe_call(json!({"type": "done"})))
+        .await
+        .unwrap();
+    if done != json!(true) {
+        let story = within(browser.probe_call(json!({"type": "story"})))
+            .await
+            .unwrap();
+        panic!(
+            "settled before the frame's timer ran:\n{}",
+            story.as_str().unwrap_or_default()
+        );
+    }
+}
+
 #[tokio::test]
 async fn work_a_click_starts_inside_a_frame_is_waited_for() {
     let Some(browser) = launch().await else {
@@ -199,10 +226,7 @@ async fn work_a_click_starts_inside_a_frame_is_waited_for() {
     within(settle(&browser, SettleFrom::Input { inputs: 1 }, CEILING))
         .await
         .unwrap();
-    let done = within(browser.probe_call(json!({"type": "done"})))
-        .await
-        .unwrap();
-    assert_eq!(done, json!(true), "settled before the frame's timer ran");
+    assert_done(&browser).await;
     within(browser.close()).await.unwrap();
 }
 
@@ -219,10 +243,7 @@ async fn work_a_click_starts_inside_a_cross_origin_frame_is_waited_for() {
     within(settle(&browser, SettleFrom::Input { inputs: 1 }, CEILING))
         .await
         .unwrap();
-    let done = within(browser.probe_call(json!({"type": "done"})))
-        .await
-        .unwrap();
-    assert_eq!(done, json!(true), "settled before the frame's timer ran");
+    assert_done(&browser).await;
     within(browser.close()).await.unwrap();
 }
 

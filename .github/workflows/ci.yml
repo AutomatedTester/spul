@@ -108,6 +108,9 @@ jobs:
         include: ${{ fromJSON(needs.build.outputs.linux) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The earlier commits, to find a failing test's baseline among them.
+          fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
           browser: ${{ matrix.browser }}
@@ -366,7 +369,7 @@ jobs:
         run: |
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
           gone=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | select(.status == "removed" or .status == "renamed") | .filename')
-          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills))/|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
+          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills))/|crates/spul/(src/client|tests/explain)\.rs$|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
           if [ -n "$gone" ] || grep -qE "$pattern" <<< "$files"; then
             echo "touched=true" >> "$GITHUB_OUTPUT"
           else
