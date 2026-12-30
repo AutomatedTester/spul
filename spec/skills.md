@@ -19,6 +19,7 @@ The sources live in `skills/`, and the `spul` binary carries them:
 | Skill | An agent uses it when |
 | --- | --- |
 | `spul-run-tests` | it runs any test, or meets a tool error |
+| `spul-record-suite` | a person asks to see what their WebdriverIO, Selenium or Cypress tests do |
 | `spul-read-divergence` | a test went red, or its run changed on the same inputs |
 | `spul-close-gap` | a change leaves something no test checks |
 | `spul-refresh-tapes` | a tape is missing or stale, or a request was refused |
