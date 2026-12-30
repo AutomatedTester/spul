@@ -478,7 +478,7 @@ jobs:
   # for it: an issue stays open from then until trunk passes.
   trunk:
     name: Say whether trunk passes
-    needs: [build, spul, shops, windows, frameworks]
+    needs: [build, spul, site, shops, windows, frameworks]
     if: ${{ !cancelled() && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
