@@ -147,8 +147,9 @@ Any other pull request runs the jobs that it can affect. `.github/plan` asks
 Spul's build graph which tests each changed file feeds, and picks the jobs that
 run them. A change to Spul itself or to `spul.toml` runs every job, and so does
 a file that nothing is known of. A crate's or a probe's own test file runs only
-its tests and the static checks. The summary of the job "Build spul" says what
-each file affects. To see it for what you have committed, before you push:
+its tests and the static checks. A skill in `skills/` runs the skills'
+scenarios, the tests of the crates that ship it and the static checks. The
+summary of the job "Build spul" says what each file affects. To see it for what you have committed, before you push:
 
 ```sh
 SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merge-base origin/trunk HEAD)"
