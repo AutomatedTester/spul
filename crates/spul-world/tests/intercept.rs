@@ -1908,17 +1908,40 @@ async fn asked_by_a_worker(
     within(browser.navigate(&format!("{origin}/")))
         .await
         .unwrap();
+    let mut errors = browser
+        .bidi()
+        .events_where(|e| e.method == "network.fetchError");
+    let make = if std::env::var_os("X_PAGE").is_some() {
+        "await fetch('/worker.js').then((r) => r.text()).then((code) => {
+           const w = { postMessage: () => self.onmessage() };
+           const post = (data) => w.onmessage({ data });
+           new Function('postMessage', code.replace('onmessage =', 'self.onmessage ='))(post);
+           return w;
+         })"
+    } else {
+        "new Worker('/worker.js')"
+    };
     let said = eval(
         browser,
-        "new Promise((done) => {
-           const worker = new Worker('/worker.js');
+        &"new Promise(async (done) => {
+           const worker = MAKE;
            let waits = [];
            worker.onmessage = (e) => (e.data.waits ? (waits = e.data.waits) : done(e.data));
            setTimeout(() => done('no answer to ' + waits), 45000);
            worker.postMessage('go');
-         })",
+         })"
+        .replace("MAKE", make),
     )
     .await;
+    while let Ok(e) = errors.try_recv() {
+        let url = e.params["request"]["url"].as_str().unwrap_or_default();
+        if !url.contains("undeclared") {
+            eprintln!(
+                "fetchError {url} {} blocked={}",
+                e.params["errorText"], e.params["isBlocked"]
+            );
+        }
+    }
     (within(gate.stop()).await, said["value"].clone())
 }
 

@@ -16,7 +16,7 @@ const one = (name, test) =>
       clearTimeout(stuck);
       const took = Date.now() - from;
       writeFileSync(`out/${code === 0 ? "ok" : "FAIL"}-${name}.log`, `${took} ms\n${out}`);
-      if (code !== 0) console.log(name, test, took, out.split("\n").filter((l) => /left|right|panicked|tool/.test(l)).join("\n").slice(0, 1500));
+      if (code !== 0) console.log(name, test, took, out.split("\n").filter((l) => /left|right|panicked|tool|fetchError/.test(l)).join("\n").slice(0, 1500));
       done([code === 0, took]);
     });
   });
@@ -37,7 +37,9 @@ const phase = async (name, parallel, load, ms) => {
   times.sort((a, b) => a - b);
   console.log(name, JSON.stringify(tally), "median", times[times.length >> 1], "ms, longest", times.at(-1));
 };
-for (let round = 0; round < 3; round++) {
-  await phase(`four-${round}`, 4, 0, 150_000);
-  await phase(`busy-${round}`, 4, 6, 150_000);
+for (let round = 0; round < 5; round++) {
+  delete process.env.X_PAGE;
+  await phase(`worker-${round}`, 4, 0, 200_000);
+  process.env.X_PAGE = "1";
+  await phase(`page-${round}`, 4, 0, 200_000);
 }
