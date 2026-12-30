@@ -1,15 +1,16 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { defineCollection } from "astro:content";
 import { glob, type Loader } from "astro/loaders";
 import { docsSchema } from "@astrojs/starlight/schema";
 import { summaryOf, titleOf } from "./lib/guides.ts";
 import { ROOT } from "./lib/repository.ts";
 
-/** The site's own pages, in site/content, and the guides, in docs/. */
+/** The guides. */
 const files = glob({
-  base: ROOT,
-  pattern: ["site/content/**/*.{md,mdx}", "docs/*.md"],
-  generateId: ({ entry }) => entry.replace(/^site\/content\//, "").replace(/\.mdx?$/, ""),
+  base: join(ROOT, "docs"),
+  pattern: "*.md",
+  generateId: ({ entry }) => `docs/${entry.replace(/\.md$/, "")}`,
 });
 
 /** Those files, where one that names no title has its first heading for one,

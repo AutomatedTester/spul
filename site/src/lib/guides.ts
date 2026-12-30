@@ -84,13 +84,6 @@ export const guideSlugs = (): string[] =>
 /** Whether `file` is one of the guides. */
 export const isGuide = (file: string): boolean => !relative(join(ROOT, "docs"), file).startsWith("..");
 
-/** Whether `path` is in the repository, but neither the site nor the guides. */
-export const isElsewhere = (path: string): boolean => {
-  const from = relative(ROOT, path);
-  const [first = ""] = from.split(sep);
-  return from !== "" && first !== ".." && !isAbsolute(from) && first !== "site" && first !== "docs";
-};
-
 /** The Markdown plugin that does so for the guides, and leaves the site's own
  * pages as they are. */
 export function guides() {
