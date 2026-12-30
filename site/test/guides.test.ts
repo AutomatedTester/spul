@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileOf, guideSlugs, isGuide, linkFrom, menu, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
+import { byPart, fileOf, guideSlugs, isGuide, linkFrom, menu, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
 import { BRANCH, REPOSITORY, ROOT } from "../src/lib/repository.ts";
 
 const adopting = join(ROOT, "docs", "adopting.md");
@@ -70,4 +70,13 @@ test("the menu has each guide once, and the frameworks in a part of their own", 
   assert.deepEqual([...parts.values()].flat().sort(), guideSlugs().sort());
   assert.ok(parts.get("Guides")!.includes("docs/limits"));
   assert.ok(parts.get("Frameworks")!.includes("docs/frameworks/next"));
+});
+
+test("the guides for those who come from another tool are a part, once there is one", () => {
+  const parts = (...slugs: string[]) => byPart(slugs, (slug) => slug).map(({ label, pages }) => [label, ...pages]);
+  assert.deepEqual(parts("docs/adopting", "docs/coming-from-webdriverio"), [
+    ["Guides", "docs/adopting"],
+    ["Coming from another tool", "docs/coming-from-webdriverio"],
+  ]);
+  assert.deepEqual(parts("docs/adopting"), [["Guides", "docs/adopting"]]);
 });
