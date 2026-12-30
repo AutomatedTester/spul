@@ -401,6 +401,26 @@ var __spulIdle = (() => {
       return `${method.toUpperCase()} ${whole.split("#", 1)[0]}`;
     }
   };
+  var runsAlone = ({ type, async, noModule }) => async === true && !noModule && (!type || /^(text|application)\/(java|ecma)script$/i.test(type));
+  function trackScripts(win, answers) {
+    const { document: doc, MutationObserver: Observer } = win;
+    if (!doc || !Observer) return;
+    const known = /* @__PURE__ */ new WeakSet();
+    const observer = new Observer((changes) => {
+      for (const { addedNodes } of changes) {
+        for (const script of Array.from(addedNodes)) {
+          if (script.localName !== "script" || known.has(script)) continue;
+          if (typeof script.src !== "string" || !script.src || !runsAlone(script)) continue;
+          known.add(script);
+          const taking = answers.asks("GET", script.src);
+          for (const type of ["load", "error"]) {
+            script.addEventListener?.(type, taking.answered);
+          }
+        }
+      }
+    });
+    observer.observe(doc, { childList: true, subtree: true });
+  }
   function registerAnswers(probe, answers) {
     probe.handlers["answer.taken"] = (command) => {
       const { method, url } = command;
@@ -1386,6 +1406,7 @@ var __spulIdle = (() => {
     const isAtWork = () => hasTasks() || clock.virtual && clock.reasons().length > 0;
     const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
     registerAnswers(probeGlobal(target), answers);
+    trackScripts(win, answers);
     const fetch = win.fetch;
     if (fetch) {
       win.fetch = function(input, init) {

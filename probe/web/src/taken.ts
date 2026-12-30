@@ -44,7 +44,7 @@ interface Asked {
   tell?: (taken: boolean) => void;
 }
 
-/** The requests that the page has made with `fetch` and `XMLHttpRequest`. */
+/** The requests that the page has made, of the kinds it can tell of. */
 export class Answers {
   /** Those the gate has not asked about, by method and URL, oldest first. */
   readonly #asked = new Map<string, Asked[]>();
@@ -141,6 +141,55 @@ export class Answers {
     }
     return `${method.toUpperCase()} ${whole.split("#", 1)[0]}`;
   }
+}
+
+/** A script element, as far as this looks at one. */
+interface Script {
+  localName?: string;
+  src?: unknown;
+  type?: string;
+  async?: boolean;
+  noModule?: boolean;
+  addEventListener?: (type: "load" | "error", cb: () => void) => void;
+}
+
+/** Whether a script runs as soon as it has come. */
+const runsAlone = ({ type, async, noModule }: Script) =>
+  async === true && !noModule && (!type || /^(text|application)\/(java|ecma)script$/i.test(type));
+
+/**
+ * A page has the answer to a script that it adds once the script has run.
+ *
+ * That is so for one that runs as soon as it comes, which is what a bundler
+ * adds for the code of another page. Any other can wait for an answer that the
+ * gate gives only after its own: a module for what it imports, and one in the
+ * page's own text for the scripts and style sheets before it. For those the
+ * browser's word is enough.
+ */
+export function trackScripts(win: object, answers: Answers): void {
+  const { document: doc, MutationObserver: Observer } = win as {
+    document?: object;
+    MutationObserver?: new (
+      cb: (changes: Array<{ addedNodes: ArrayLike<Script> }>) => void,
+    ) => { observe: (target: object, options: object) => void };
+  };
+  if (!doc || !Observer) return;
+  // One that is moved is not asked for again.
+  const known = new WeakSet<Script>();
+  const observer = new Observer((changes) => {
+    for (const { addedNodes } of changes) {
+      for (const script of Array.from(addedNodes)) {
+        if (script.localName !== "script" || known.has(script)) continue;
+        if (typeof script.src !== "string" || !script.src || !runsAlone(script)) continue;
+        known.add(script);
+        const taking = answers.asks("GET", script.src);
+        for (const type of ["load", "error"] as const) {
+          script.addEventListener?.(type, taking.answered);
+        }
+      }
+    }
+  });
+  observer.observe(doc, { childList: true, subtree: true });
 }
 
 /** Adds the gate's question to the shared probe object. */
