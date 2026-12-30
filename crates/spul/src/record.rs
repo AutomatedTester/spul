@@ -27,7 +27,7 @@ const STAND_IN: &str = "geckodriver";
 
 /// Runs `command`, whose browsers are on `grid` if there is one, and gives its
 /// exit code, or Spul's own when Spul could not record it.
-pub(crate) async fn record(grid: Option<Grid>, command: &[String]) -> u8 {
+pub(crate) async fn record(grid: Option<String>, command: &[String]) -> u8 {
     let Some((program, args)) = command.split_first() else {
         return BAD_REQUEST;
     };
@@ -35,8 +35,14 @@ pub(crate) async fn record(grid: Option<Grid>, command: &[String]) -> u8 {
         Ok(engine) => engine,
         Err(e) => return failed(&e),
     };
-    let browsers = match grid {
-        Some(grid) => Browsers::On(grid),
+    let browsers = match grid.map(|grid| grid.parse::<Grid>()) {
+        Some(Ok(grid)) => Browsers::On(grid),
+        // Said here, as the address may hold a password, and the parser of the
+        // command line repeats what it refuses.
+        Some(Err(why)) => {
+            eprintln!("spul: --grid: {why}");
+            return BAD_REQUEST;
+        }
         None => match LaunchOptions::find().await {
             Ok(options) => Browsers::Here(options),
             Err(e) => return failed(&e.to_string()),
@@ -44,6 +50,7 @@ pub(crate) async fn record(grid: Option<Grid>, command: &[String]) -> u8 {
     };
     let firefox =
         matches!(&browsers, Browsers::Here(options) if options.browser == BrowserKind::Firefox);
+    let on_a_grid = matches!(&browsers, Browsers::On(_));
     let recording = match engine.record(browsers).await {
         Ok(recording) => recording,
         Err(e) => return failed(&e.to_string()),
@@ -106,7 +113,7 @@ pub(crate) async fn record(grid: Option<Grid>, command: &[String]) -> u8 {
             }
         }
     };
-    say(program, &recorded, outcome);
+    say(program, &recorded, outcome, on_a_grid);
     if code == 0 && (recorded.runs.is_empty() || !recorded.errors.is_empty()) {
         return TOOL_ERROR;
     }
@@ -193,7 +200,7 @@ fn value<'a>(args: &'a [String], names: &[&str]) -> Option<&'a str> {
 }
 
 /// Tells what was recorded, and what was not.
-fn say(program: &str, recorded: &Recorded, outcome: RunOutcome) {
+fn say(program: &str, recorded: &Recorded, outcome: RunOutcome, on_a_grid: bool) {
     for error in &recorded.errors {
         eprintln!("spul: the recording is not complete: {error}");
     }
@@ -205,13 +212,18 @@ fn say(program: &str, recorded: &Recorded, outcome: RunOutcome) {
     for run in &recorded.runs {
         println!("recorded {run}");
     }
+    let cypress = if on_a_grid {
+        "without --grid"
+    } else {
+        "in Firefox, with SPUL_BROWSER=firefox"
+    };
     match recorded.runs.len() {
         0 if outcome == RunOutcome::ToolError
             || !recorded.refused.is_empty()
             || !recorded.errors.is_empty() => {}
         0 => eprintln!(
             "spul: recorded nothing: {program} opened no browser session at the address in \
-             {URL}. Have its settings use that address, or run Cypress in Firefox, with SPUL_BROWSER=firefox: \
+             {URL}. Have its settings use that address, or run Cypress {cypress}: \
              https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md"
         ),
         n => {

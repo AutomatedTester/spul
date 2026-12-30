@@ -92,7 +92,7 @@ enum Command {
         /// such as http://grid.example:4444, or http://user:password@host if
         /// it has a login.
         #[arg(long, value_name = "ADDRESS")]
-        grid: Option<spul_browser::server::Grid>,
+        grid: Option<String>,
         /// The command that runs the tests, such as `npx wdio run wdio.conf.js`.
         #[arg(required = true, last = true, value_name = "COMMAND")]
         command: Vec<String>,

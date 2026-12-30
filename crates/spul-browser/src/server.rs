@@ -56,7 +56,17 @@ impl FromStr for Grid {
 
     /// The error does not repeat the address, as it may hold a password.
     fn from_str(address: &str) -> Result<Self, String> {
-        let form = "it has to be like http://grid.example:4444";
+        let form = "a Grid's address has to be like http://grid.example:4444";
+        // Such a login ends the host too early: a part of it would be taken
+        // for the host, and be shown as that.
+        let rest = address.split_once("://").map_or(address, |(_, rest)| rest);
+        let (_, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        if path.contains(['?', '#', '@']) {
+            return Err(format!(
+                "{form}, with nothing after the path. In a login, write / as %2F, ? as %3F, \
+                 # as %23 and @ as %40"
+            ));
+        }
         let uri: Uri = address.parse().map_err(|_| form.to_owned())?;
         match uri.scheme_str() {
             Some("http") => {}
@@ -69,8 +79,12 @@ impl FromStr for Grid {
             None => (None, authority),
         };
         let login = login.map(|login| {
+            let has_password = login.contains(':');
             // As a browser sends it: with the escapes of the address undone.
-            let login = percent_encoding::percent_decode_str(login).collect::<Vec<u8>>();
+            let mut login = percent_encoding::percent_decode_str(login).collect::<Vec<u8>>();
+            if !has_password {
+                login.push(b':');
+            }
             let login = base64::engine::general_purpose::STANDARD.encode(login);
             let mut login = HeaderValue::from_str(&format!("Basic {login}")).expect("is ASCII");
             login.set_sensitive(true);
@@ -133,6 +147,8 @@ impl Grid {
             login,
         } = &self.0;
         let path = said.path();
+        // The old address of a Grid's sessions, at which it has no WebSockets.
+        let base = base.strip_suffix("/wd/hub").unwrap_or(base);
         let base = if path.starts_with(&format!("{base}/")) {
             ""
         } else {
@@ -176,6 +192,21 @@ mod tests {
         assert_eq!(request.uri(), "ws://grid/hub/session/1/se/bidi");
         let request = at("http://grid/hub", "ws://grid/hub/session/1/se/bidi");
         assert_eq!(request.uri(), "ws://grid/hub/session/1/se/bidi");
+        for old in ["http://grid/wd/hub", "http://grid/wd/hub/"] {
+            let request = at(old, inside);
+            assert_eq!(request.uri(), "ws://grid/session/1/se/bidi");
+        }
+        let request = at("http://grid/hub/wd/hub", inside);
+        assert_eq!(request.uri(), "ws://grid/hub/session/1/se/bidi");
+    }
+
+    #[test]
+    fn a_login_without_a_password_has_an_empty_one() {
+        let grid: Grid = "http://token@grid:4444".parse().unwrap();
+        let request = grid.server().request(Method::GET, "/status");
+        let request = request.body(()).unwrap();
+        // token:
+        assert_eq!(request.headers()[AUTHORIZATION], "Basic dG9rZW46");
     }
 
     #[test]
@@ -186,9 +217,13 @@ mod tests {
             "http://",
             "",
             "ada:secret@grid",
+            "http://ada:sec/ret@grid",
+            "http://ada:sec#ret@grid",
+            "http://ada:sec?ret@grid",
+            "http://grid/?token=secret",
         ] {
             let why = address.parse::<Grid>().unwrap_err();
-            assert!(why.contains("http") && !why.contains("secret"), "{why}");
+            assert!(why.contains("http") && !why.contains("sec"), "{why}");
         }
     }
 }

@@ -25,10 +25,14 @@ use hyper::Request;
 use serde_json::{json, Value};
 use spul_protocol::tool::ToolError;
 use tokio::{
+    net::TcpStream,
     sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
-use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+use tokio_tungstenite::{
+    tungstenite::{client::IntoClientRequest, Message},
+    MaybeTlsStream, WebSocketStream,
+};
 
 /// How long Spul waits for the answer to one of its own commands. Well
 /// above any wait Spul asks of the browser (a page load may take 30
@@ -177,6 +181,28 @@ impl Corrections {
     }
 }
 
+/// Waits for `time`, or for ever without one.
+async fn quiet_for(time: Option<Duration>) {
+    match time {
+        Some(time) => tokio::time::sleep(time).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Opens the WebSocket that `request` asks for, waiting for it no longer than
+/// for a command.
+pub(crate) async fn open_socket(
+    request: Request<()>,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, BidiError> {
+    let url = request.uri().clone();
+    let failed = |why: String| BidiError::Transport(format!("{url}: {why}"));
+    match tokio::time::timeout(COMMAND_CEILING, tokio_tungstenite::connect_async(request)).await {
+        Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Err(e)) => Err(failed(e.to_string())),
+        Err(_) => Err(failed("no answer".into())),
+    }
+}
+
 /// Forgets a command's entry if its caller stops waiting for the reply.
 struct Forget<'a> {
     pending: &'a Mutex<Pending>,
@@ -194,16 +220,16 @@ impl BidiClient {
     /// `ws://127.0.0.1:9515/session`.
     pub async fn connect(url: &str) -> Result<Self, BidiError> {
         let failed = |e| BidiError::Transport(format!("{url}: {e}"));
-        Self::connect_as(url.into_client_request().map_err(failed)?).await
+        Self::connect_as(url.into_client_request().map_err(failed)?, None).await
     }
 
-    /// Like [`BidiClient::connect`], with the headers of `request`.
-    pub(crate) async fn connect_as(request: Request<()>) -> Result<Self, BidiError> {
-        let url = request.uri().clone();
-        let (socket, _) = tokio_tungstenite::connect_async(request)
-            .await
-            .map_err(|e| BidiError::Transport(format!("{url}: {e}")))?;
-        let (mut sink, mut stream) = socket.split();
+    /// Like [`BidiClient::connect`], with the headers of `request`, and a
+    /// ping every `ping`, for what closes a connection that is quiet.
+    pub(crate) async fn connect_as(
+        request: Request<()>,
+        ping: Option<Duration>,
+    ) -> Result<Self, BidiError> {
+        let (mut sink, mut stream) = open_socket(request).await?.split();
         let pending = Arc::new(Mutex::new(Pending {
             open: true,
             waiting: HashMap::new(),
@@ -218,7 +244,14 @@ impl BidiClient {
             let pending = Arc::clone(&pending);
             let closed = Arc::clone(&closed);
             tokio::spawn(async move {
-                while let Some(message) = queue.recv().await {
+                loop {
+                    let message = tokio::select! {
+                        message = queue.recv() => message,
+                        () = quiet_for(ping) => Some(Message::Ping(Vec::new().into())),
+                    };
+                    let Some(message) = message else {
+                        break;
+                    };
                     let closing = matches!(message, Message::Close(_));
                     if sink.send(message).await.is_err() || closing {
                         break;
@@ -516,6 +549,25 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_quiet_connection_is_pinged() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let other = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(tcp).await.unwrap()
+        });
+        let request = url.into_client_request().unwrap();
+        let _client = BidiClient::connect_as(request, Some(Duration::from_secs(20)))
+            .await
+            .unwrap();
+        let mut other = other.await.unwrap();
+        // Time now passes by itself when there is nothing to do.
+        tokio::time::pause();
+        let message = other.next().await.unwrap().unwrap();
+        assert!(matches!(message, Message::Ping(_)), "{message:?}");
+    }
 
     #[test]
     fn a_tap_whose_queue_is_gone_is_dropped_even_if_nothing_matches_it() {

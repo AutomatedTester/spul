@@ -51,7 +51,7 @@ use tokio::{process::Child, time::timeout};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
-    bidi::BidiClient,
+    bidi::{open_socket, BidiClient},
     browser::{
         internal, keep_profile_in, remove_profile, start_driver, BrowserGuard, BrowserKind, Driver,
         Profile,
@@ -77,6 +77,10 @@ const BIDI_CHANGES_SCREEN: [&str; 4] = [
 const FRAME: Duration = Duration::from_secs(5);
 /// How long deleting an idle session may take before the browser is killed.
 const SESSION_END: Duration = Duration::from_secs(10);
+
+/// How often Spul pings a Grid, so that no proxy on the way closes a quiet
+/// connection: many do after a minute.
+const PING: Duration = Duration::from_secs(20);
 
 pub(crate) type Body = Full<Bytes>;
 
@@ -123,15 +127,32 @@ impl Ends {
     /// Ends a session whose browser went away, unless its client is
     /// deleting it: the DELETE then ends it once the driver answers.
     async fn browser_gone(&self, id: &str) {
-        let deleting = self
+        let session = self
             .sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(id)
-            .is_some_and(|session| session.deleting.load(Ordering::SeqCst));
-        if !deleting {
-            self.end(id, false).await;
+            .map(Arc::clone);
+        let Some(session) = session else {
+            return;
+        };
+        if session.deleting.load(Ordering::SeqCst) {
+            return;
         }
+        if session.on_a_grid && self.still_there(&session.server, id).await {
+            // Only the connection went away. The client needs the session.
+            let why = "the connection to the Grid that a session is recorded over was closed";
+            let _ = self.finished.send(Err(internal(why)));
+            return;
+        }
+        self.end(id, false).await;
+    }
+
+    /// Whether a session's browser still answers.
+    async fn still_there(&self, server: &Server, id: &str) -> bool {
+        let path = format!("/session/{id}/window/handles");
+        let asking = forward(&self.http, server, Method::GET, &path, Bytes::new());
+        matches!(timeout(SESSION_END, asking).await, Ok(Ok((status, _))) if status.is_success())
     }
 
     /// Takes a session that has been idle for at least `timeout` out of
@@ -267,6 +288,7 @@ impl Drop for Busy {
 /// One classic session and the browser behind it.
 struct Session {
     server: Server,
+    on_a_grid: bool,
     activity: Mutex<Activity>,
     /// Signalled when the last command or socket using the session ends.
     unused: tokio::sync::Notify,
@@ -540,9 +562,12 @@ impl Classic {
             .to_owned();
         let host = wants_bidi.then(|| host.map_or_else(|| self.addr.to_string(), str::to_owned));
         let on_a_grid = driver.is_none();
-        let followed = self
-            .follow(&id, server.clone(), driver, created, body, host)
-            .await;
+        let followed = tokio::select! {
+            biased;
+            followed = self.follow(&id, server.clone(), driver, created, body, host) => followed,
+            // Nobody waits for the session any more, and a Grid may not answer.
+            () = self.ends.open.closing(), if on_a_grid => Err(internal(CLOSING)),
+        };
         if on_a_grid && followed.is_err() {
             // A browser that Spul started has stopped by now.
             self.ends.delete(&server, &id).await;
@@ -590,11 +615,11 @@ impl Classic {
                     self.name()
                 ))
             })?;
-        let upstream = match &self.browsers {
-            Browsers::Here(_) => server::socket(upstream)?,
-            Browsers::On(grid) => grid.socket(upstream)?,
+        let (upstream, ping) = match &self.browsers {
+            Browsers::Here(_) => (server::socket(upstream)?, None),
+            Browsers::On(grid) => (grid.socket(upstream)?, Some(PING)),
         };
-        let bidi = Arc::new(BidiClient::connect_as(upstream.clone()).await?);
+        let bidi = Arc::new(BidiClient::connect_as(upstream.clone(), ping).await?);
         let events = bidi.events();
         record::subscribe_everywhere(&bidi).await?;
         let writer = (self.timelines)()?;
@@ -633,6 +658,7 @@ impl Classic {
                 id.to_owned(),
                 Arc::new(Session {
                     server,
+                    on_a_grid: driver.is_none(),
                     activity: Mutex::new(Activity {
                         last: Instant::now(),
                         open: 0,
@@ -676,11 +702,16 @@ impl Classic {
         let n = session.next_id.fetch_add(1, Ordering::Relaxed);
         let caused = cause(n);
         session.recorder.set_cause(Some(caused.clone())).await;
+        let mut sent = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        // A file for the machine that the browser is on, whole.
+        if path.ends_with("/file") {
+            sent = shortened(sent);
+        }
         let _ = session
             .recorder
             .action(json!({
                 "source": "webdriver", "id": n, "method": method.as_str(), "path": path,
-                "body": serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+                "body": sent,
             }))
             .await;
         let deleting =
@@ -710,6 +741,10 @@ impl Classic {
             self.ends.end(id, status.is_success()).await;
         }
         match result {
+            Ok((status, Value::Null)) if !status.is_success() => {
+                let why = format!("{} answered {status}", self.name());
+                error(status, "unknown error", &why)
+            }
             Ok((status, value)) => json_response(status, value),
             Err(e) => error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -745,8 +780,7 @@ impl Classic {
     /// be reaped between the upgrade and this call.
     pub(crate) async fn bidi(&self, busy: Busy, id: &str, client: Socket) {
         let session = Arc::clone(&busy.0);
-        let Ok((upstream, _)) = tokio_tungstenite::connect_async(session.upstream.clone()).await
-        else {
+        let Ok(upstream) = open_socket(session.upstream.clone()).await else {
             return;
         };
         let (mut up_sink, mut up_stream) = upstream.split();
