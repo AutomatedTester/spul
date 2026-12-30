@@ -49,3 +49,12 @@ test("each page offers its Markdown", async (session) => {
   await open(session, "/docs/adopting/");
   await expect(session.app.link("This page in Markdown")).toBeVisible();
 });
+
+test("a search finds the part of a guide that has the word", async (session) => {
+  const { app } = session;
+  await open(session, "/docs/frameworks/");
+  await app.button("Search").tap();
+  await app.dialog("Search").textbox("Search").type("slow");
+  await app.dialog("Search").link("Finding out why a run is slow").tap();
+  await expect(app.heading("Adopting Spul")).toBeVisible();
+});

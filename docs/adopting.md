@@ -137,19 +137,29 @@ code may reach.
 
 ## Setting up an app in a web framework
 
-`spul init` looks for the web apps in your repository and prints what each one
+`spul init` looks for the web apps in your repository and works out what each one
 needs in `spul.toml`: how its server and workers start, its Postgres database
 and the command that migrates it, or the directory its build is served from. It
 knows Next.js, Nuxt, React, Vue and Svelte with Vite, Angular, NestJS, Express,
 Django, FastAPI, Flask and Rails.
 
 ```sh
-spul init --config
+npm install --save-dev @spul/test
+npx spul init
+npx spul test
 ```
 
-adds that to `spul.toml`, at its end, and makes the file if there is none.
-Read the comments in it: they name what your files do not settle, such as a
-variable the app cannot start without. An app that `spul.toml` names already is
+In a project with no `spul.toml`, it writes the file and has git ignore
+`target/spul/`. Read the comments in `spul.toml`: they name what your files do
+not settle, such as a variable the app cannot start without. For one app that
+runs on Node.js or is built with it, it also builds the app, opens it in a
+browser, and writes a test of something on its front page, with a `test` script
+that runs it. It is left out where the package has a test script or
+files in `e2e/` already. `--no-test` leaves it out too, and then nothing is
+built or opened.
+
+A `spul.toml` that is there is yours: `spul init` prints what it would add, and
+`spul init --config` adds it at the end. An app that the file names already is
 left alone, so run it again when you add one.
 
 ## Agents that work on your project
