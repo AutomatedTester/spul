@@ -2228,6 +2228,84 @@ var __spulTree = (() => {
       return { left, top, right, bottom };
     }
   };
+  function canChoose(option, select) {
+    const win = select.ownerDocument.defaultView;
+    const listed = (el) => !el || win.getComputedStyle(el).display !== "none";
+    return !select.matches(":disabled") && !option.matches(":disabled") && listed(option) && listed(option.closest("optgroup"));
+  }
+  var KEYS = { down: "", up: "", enter: "", home: "", end: "" };
+  var Choices = class {
+    #win;
+    #begun;
+    /** Whether the page is not to hear that the focus goes and comes back. */
+    #unheard = false;
+    constructor(win) {
+      this.#win = win;
+      for (const type of ["blur", "focusout", "focus", "focusin"]) {
+        win.addEventListener(type, (e) => this.#unheard && e.stopImmediatePropagation(), true);
+      }
+      win.addEventListener("input", (e) => {
+        const begun = this.#begun;
+        if (!e.isTrusted || !begun || begun.done || e.composedPath()[0] !== begun.select || !begun.option.selected) return;
+        begun.done = true;
+        begun.mark?.();
+      }, true);
+    }
+    begin(select, option, mark) {
+      const before = select.selectedIndex;
+      const already = option.selected;
+      this.#begun = { select, option, before, done: already, mark };
+      const others = [...select.options].filter((other) => canChoose(other, select));
+      const drawn = this.#win.getComputedStyle(select).getPropertyValue("appearance") === "base-select";
+      if (isOpen(select) && (drawn || !("mozInnerScreenX" in this.#win || this.#isMac()))) {
+        const last = others.filter((other) => other.index <= before).length - 1;
+        const on = others.indexOf(option) - last;
+        const steps = on <= 0 && others[last]?.index !== before ? on - 1 : on;
+        const keys = [...Array(Math.abs(steps)).fill(steps < 0 ? KEYS.up : KEYS.down), KEYS.enter];
+        return { keys, marks: (drawn ? keys.length : 0) + (already ? 0 : 1) };
+      }
+      this.#close(select);
+      if (already) return { keys: [], marks: 0 };
+      select.selectedIndex = option.index - 1;
+      return { keys: [this.#keyTo(option, others)], marks: 2 };
+    }
+    end() {
+      const begun = this.#begun;
+      if (!begun) return false;
+      this.#begun = void 0;
+      const { select, option, before, done } = begun;
+      if (isOpen(select)) this.#close(select);
+      if (!done && select.selectedIndex === option.index - 1) select.selectedIndex = before;
+      return done;
+    }
+    #isMac() {
+      return this.#win.navigator.platform.startsWith("Mac");
+    }
+    /** The key that goes to `option` from right before it, with the list closed. */
+    #keyTo(option, others) {
+      if (!this.#isMac()) return KEYS.down;
+      if (option === others[0]) return KEYS.home;
+      const [first] = option.label.trim();
+      return first ?? KEYS.end;
+    }
+    /** Closes the list, with the focus where it was and the page none the wiser. */
+    #close(select) {
+      this.#unheard = true;
+      try {
+        select.blur();
+        select.focus({ preventScroll: true });
+      } finally {
+        this.#unheard = false;
+      }
+    }
+  };
+  function isOpen(select) {
+    try {
+      return select.matches(":open");
+    } catch {
+      return false;
+    }
+  }
   function createTreeProbe(doc, send) {
     const win = doc.defaultView;
     const ids = /* @__PURE__ */ new WeakMap();
@@ -2271,6 +2349,7 @@ var __spulTree = (() => {
       if (pending === void 0) pending = win.setTimeout(flush, 0);
     }
     observer.observe(doc, options);
+    const choices = new Choices(win);
     const docEvents = [
       "input",
       "change",
@@ -2315,6 +2394,14 @@ var __spulTree = (() => {
         }
         return current.id;
       },
+      choose(id, mark) {
+        const option = byId.get(id);
+        if (!option?.isConnected || !isElement2(option) || tag(option) !== "option") return null;
+        const select = option.closest("select");
+        if (!select || !canChoose(option, select)) return null;
+        return choices.begin(select, option, mark);
+      },
+      chosen: () => choices.end(),
       stop() {
         observer.disconnect();
         for (const e of docEvents) doc.removeEventListener(e, schedule, true);

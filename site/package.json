@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build --force",
+    "ready": "node src/ready.ts",
     "typecheck": "astro check",
     "test": "node --test \"test/**/*.test.ts\""
   },
