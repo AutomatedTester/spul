@@ -724,7 +724,7 @@ pub struct ProbeChoice {
     /// there are none.
     pub keys: Vec<String>,
     /// How many inputs the probe marks as they are pressed: each key that the
-    /// page hears, and the choice. 0 if the option is chosen already.
+    /// page hears, and the choice unless the option is chosen already.
     pub marks: usize,
 }
 
