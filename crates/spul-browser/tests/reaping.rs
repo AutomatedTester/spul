@@ -176,3 +176,130 @@ async fn an_open_bidi_socket_keeps_its_session_until_it_closes() {
     drop(socket);
     within(endpoint.next_finished()).await.unwrap();
 }
+
+/// The browser processes that use `profile`. Linux alone tells.
+#[cfg(target_os = "linux")]
+fn using(profile: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for process in std::fs::read_dir("/proc").unwrap().flatten() {
+        let command = std::fs::read(process.path().join("cmdline")).unwrap_or_default();
+        let command = String::from_utf8_lossy(&command).into_owned();
+        if command.contains(profile.to_str().unwrap()) {
+            found.push(command);
+        }
+    }
+    found
+}
+
+/// Sends a request and hangs up without waiting for its answer.
+async fn send_and_leave(addr: std::net::SocketAddr, method: &str, path: &str, body: &str) {
+    use tokio::io::AsyncWriteExt;
+    let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let head = format!("host: {addr}\r\ncontent-length: {}\r\n", body.len());
+    let request = format!("{method} {path} HTTP/1.1\r\n{head}\r\n{body}");
+    tcp.write_all(request.as_bytes()).await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_the_endpoint_ends_the_sessions_that_are_open() {
+    let Some((endpoint, _)) = endpoint_with(EndpointConfig { idle_timeout: None }).await else {
+        return;
+    };
+    let addr = endpoint.local_addr();
+    let (_, first) = new_session(addr, false).await;
+    let (_, second) = new_session(addr, true).await;
+    let (mut bidi, _) = tokio_tungstenite::connect_async(endpoint.url())
+        .await
+        .unwrap();
+    let new = json!({"id": 1, "method": "session.new", "params": {"capabilities": {}}});
+    bidi.send(Message::Text(new.to_string().into()))
+        .await
+        .unwrap();
+    let answer = within(bidi.next()).await.unwrap().unwrap();
+    assert!(answer.to_text().unwrap().contains("success"), "{answer}");
+    let closed = within(endpoint.close()).await;
+    assert_eq!(closed.ended, [Ok(()), Ok(()), Ok(())]);
+    assert_eq!(closed.refused, Vec::<String>::new());
+    for created in [first, second] {
+        let profile = profile_dir(&created);
+        assert!(!profile.exists(), "{}", profile.display());
+    }
+}
+
+/// The client is gone before it hears of its session, so nobody else ends it.
+#[tokio::test]
+async fn closing_the_endpoint_ends_a_session_that_is_just_starting() {
+    let Some((endpoint, timeline)) = endpoint_with(EndpointConfig { idle_timeout: None }).await
+    else {
+        return;
+    };
+    let addr = endpoint.local_addr();
+    send_and_leave(addr, "POST", "/session", r#"{"capabilities": {}}"#).await;
+    // The connection has been read once another on it has been answered.
+    within(http(addr, "GET", "/status", None)).await;
+    let closed = within(endpoint.close()).await;
+    if timeline.events().is_empty() {
+        // It was refused: closing came first.
+        assert_eq!(closed.ended, []);
+        return;
+    }
+    assert_eq!(closed.ended, [Ok(())]);
+}
+
+#[tokio::test]
+async fn a_client_that_leaves_before_its_delete_is_answered_has_its_recording_finished() {
+    let Some((endpoint, _)) = endpoint_with(EndpointConfig { idle_timeout: None }).await else {
+        return;
+    };
+    let addr = endpoint.local_addr();
+    let (id, created) = new_session(addr, false).await;
+    send_and_leave(addr, "DELETE", &format!("/session/{id}"), "").await;
+    within(endpoint.next_finished()).await.unwrap();
+    let profile = profile_dir(&created);
+    assert!(!profile.exists(), "{}", profile.display());
+    #[cfg(target_os = "linux")]
+    assert_eq!(using(&profile), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_closed_endpoint_says_which_sessions_the_browser_refused() {
+    let Some((endpoint, _)) = endpoint_with(EndpointConfig { idle_timeout: None }).await else {
+        return;
+    };
+    let caps = json!({"capabilities": {"alwaysMatch": {"browserName": "netscape"}}});
+    let (status, _) = within(http(endpoint.local_addr(), "POST", "/session", Some(caps))).await;
+    assert_ne!(status, 200);
+    let closed = within(endpoint.close()).await;
+    assert_eq!(closed.ended, []);
+    assert_eq!(closed.refused.len(), 1, "{:?}", closed.refused);
+}
+
+#[tokio::test]
+async fn typing_is_followed_by_a_frame() {
+    let Some((endpoint, timeline)) = endpoint_with(EndpointConfig::default()).await else {
+        return;
+    };
+    let addr = endpoint.local_addr();
+    let (id, _) = new_session(addr, false).await;
+    let url = support::serve("<input autofocus>").await;
+    let post = |path: String, body: Value| async move {
+        let (status, body) = within(http(addr, "POST", &path, Some(body))).await;
+        assert_eq!(status, 200, "{path}: {body}");
+        body["value"].clone()
+    };
+    post(format!("/session/{id}/url"), json!({ "url": url })).await;
+    let css = json!({"using": "css selector", "value": "input"});
+    let input = post(format!("/session/{id}/element"), css).await;
+    let input = input.as_object().unwrap().values().next().unwrap();
+    let input = format!("/session/{id}/element/{}", input.as_str().unwrap());
+    for (path, body) in [("value", json!({"text": "ada"})), ("clear", json!({}))] {
+        let before = frames(&timeline);
+        post(format!("{input}/{path}"), body).await;
+        assert_eq!(frames(&timeline), before + 1, "{path}");
+    }
+}
+
+fn frames(timeline: &support::FakeTimeline) -> usize {
+    let events = timeline.events();
+    events.iter().filter(|e| e.stream == Stream::Frame).count()
+}
