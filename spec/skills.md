@@ -25,6 +25,7 @@ The sources live in `skills/`, and the `spul` binary carries them:
 | `spul-test-component` | a change touches one UI component |
 | `spul-probe-service` | a service in a slice runs without a probe |
 | `spul-set-up-ci` | a person asks to run Spul in CI |
+| `spul-move-from-webdriverio` | a person asks to move WebdriverIO tests to Spul |
 
 A skill's source is front matter (`SkillHeader`: `name` and `description`,
 each on a line of its own, its value the rest of the line as it is) and a
