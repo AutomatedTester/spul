@@ -84,7 +84,8 @@ spul record --grid http://grid.example:4444 -- pytest
 
 The suite picks its browser as it does now, by the options it asks for, and can use
 Chrome and Firefox in one run. `SPUL_BROWSER` changes nothing here. For a Grid with a
-login, use `http://user:password@grid.example:4444`. The recording does not hold it.
+login, use `http://user:password@grid.example:4444`. The recording does not hold it. Write a
+`/`, `?`, `#` or `@` in the password as `%2F`, `%3F`, `%23` or `%40`.
 
 - **The address has to be `http`.** Spul does not reach a Grid over `https` yet, so
   not the hosted ones either.
