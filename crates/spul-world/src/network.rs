@@ -1505,8 +1505,9 @@ struct Answered {
 /// as BiDi says it. Firefox says that the response is held, though the request
 /// is gone, and then every answer to it fails with `NS_ERROR_UNEXPECTED`.
 ///
-/// A way around a bug in Firefox: once the Firefox versions that Spul supports
-/// have the fix, remove this and its use.
+/// A way around <https://bugzilla.mozilla.org/show_bug.cgi?id=2112446>: once
+/// the Firefox versions that Spul supports have the fix, remove this and its
+/// use.
 fn given_up(e: BidiError) -> BidiError {
     match e {
         BidiError::Command {
