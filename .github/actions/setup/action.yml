@@ -12,7 +12,9 @@ inputs:
     description: Whether this job saves the Rust cache, which every job restores
     default: "false"
   spul:
-    description: The run's artifact that holds spul, a release build of this commit. Without one, it is built here
+    description: >-
+      The run's artifact that holds spul, a release build of this commit. The one with -debug after its name
+      holds the debug build of Spul's crates. Without it, both are built here
     default: ""
 
 runs:
@@ -90,6 +92,22 @@ runs:
     - if: inputs.spul != ''
       shell: bash
       run: chmod +x target/release/spul
+    # `spul ci` builds Spul's crates before it tests anything that runs Spul,
+    # and most jobs do. A job that is run again days later finds this gone, and
+    # builds them.
+    - name: Take the debug build of Spul's crates
+      if: inputs.spul != ''
+      id: debug
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.spul }}-debug
+        path: ${{ runner.temp }}/spul-debug
+    - if: inputs.spul != '' && steps.debug.outcome == 'success'
+      shell: bash
+      run: |
+        bash .github/actions/setup/built.sh take "$RUNNER_TEMP/spul-debug"
+        rm -r "$RUNNER_TEMP/spul-debug"
     # The program alone: Spul starts a server for each session. The package
     # starts one of its own, which nothing uses.
     - name: Install Redis
