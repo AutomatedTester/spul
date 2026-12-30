@@ -492,3 +492,16 @@ async fn a_dialog_stays_open_for_the_client_to_answer() {
     let frames = events.iter().filter(|e| e.stream == Stream::Frame);
     assert_eq!(frames.count(), 1);
 }
+
+/// One that asked for BiDi gets what a browser does with dialogs over BiDi.
+#[tokio::test]
+async fn a_client_that_asks_for_bidi_has_its_dialogs_dismissed() {
+    let Some((endpoint, _)) = endpoint().await else {
+        return;
+    };
+    let caps = json!({"capabilities": {"alwaysMatch": {"webSocketUrl": true}}});
+    let created = http(endpoint.local_addr(), "POST", "/session", Some(caps));
+    let (_, created) = within(created).await;
+    let prompts = &created["value"]["capabilities"]["unhandledPromptBehavior"];
+    assert_eq!(prompts, "dismiss and notify");
+}

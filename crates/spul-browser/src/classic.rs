@@ -472,11 +472,15 @@ impl Classic {
         }
         caps["alwaysMatch"]["webSocketUrl"] = json!(true);
         // Over BiDi a browser dismisses each dialog as it opens, unless told
-        // otherwise. Then a client that is about to answer one finds none.
+        // otherwise. A client that did not ask for BiDi would find none when
+        // it is about to answer one.
         const PROMPTS: &str = "unhandledPromptBehavior";
         let first_match = caps["firstMatch"].as_array();
         let says = |entry: &Value| entry.get(PROMPTS).is_some();
-        if !says(&caps["alwaysMatch"]) && !first_match.is_some_and(|all| all.iter().any(says)) {
+        if !wants_bidi
+            && !says(&caps["alwaysMatch"])
+            && !first_match.is_some_and(|all| all.iter().any(says))
+        {
             caps["alwaysMatch"][PROMPTS] = json!("ignore");
         }
 
