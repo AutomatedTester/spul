@@ -374,7 +374,8 @@ jobs:
           fi
 
       # The website shows the guides in docs/, whose links to other files have to
-      # lead somewhere: so a file that goes, or moves, counts wherever it is.
+      # lead somewhere: so a file that goes, or moves, counts wherever it is. Its
+      # home page names the files that show it is true, which are here as well.
       - name: Does it touch the website or what it shows?
         id: site
         shell: bash
@@ -385,7 +386,7 @@ jobs:
         run: |
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
           gone=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | select(.status == "removed" or .status == "renamed") | .filename')
-          pattern='^((site|docs|crates/spul-build)/|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
+          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills))/|crates/spul/(src/client|tests/explain)\.rs$|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
           if [ -n "$gone" ] || grep -qE "$pattern" <<< "$files"; then
             echo "touched=true" >> "$GITHUB_OUTPUT"
           else

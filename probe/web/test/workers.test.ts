@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { trackWorkers, WORKER_LIMIT_MS, WORKER_LOOK_MS, WORKER_SILENCE_MS } from "../src/workers.ts";
 
 /** A page with workers that say what the test has them say. */
-function page() {
+function page(observes = false) {
   class Port extends EventTarget {
     posted: unknown[] = [];
     postMessage(data: unknown) {
@@ -28,11 +28,25 @@ function page() {
       return this.#port;
     }
   }
-  const win = { Worker: FakeWorker, SharedWorker: FakeShared, MessagePort: Port };
+  const loads: Array<(names: string[]) => void> = [];
+  class Observer {
+    constructor(heard: (list: { getEntries: () => Array<{ name: string }> }) => void) {
+      loads.push((names) => heard({ getEntries: () => names.map((name) => ({ name })) }));
+    }
+    observe() {}
+  }
+  const win = {
+    Worker: FakeWorker,
+    SharedWorker: FakeShared,
+    MessagePort: Port,
+    PerformanceObserver: (observes ? Observer : undefined) as unknown,
+    document: { baseURI: "http://app.test/docs/" },
+  };
   const busy: string[] = [];
   const tasks: Array<() => void> = [];
   let now = 0;
   let inputs = 0;
+  let asides = 0;
   const timers: Array<{ at: number; cb: () => void }> = [];
   trackWorkers(win, {
     begin: (reason) => {
@@ -40,14 +54,17 @@ function page() {
       return () => busy.splice(busy.indexOf(reason), 1);
     },
     inputs: () => inputs,
+    aside: () => asides++,
     task: (then) => tasks.push(then),
     setTimeout: (cb, ms) => timers.push({ at: now + ms, cb }),
   });
   return {
     win,
     busy,
+    load: (...names: string[]) => loads.forEach((tell) => tell(names)),
     runTasks: () => tasks.splice(0).forEach((then) => then()),
     input: () => inputs++,
+    asides: () => asides,
     timers,
     pass: (ms: number) => {
       for (const until = now + ms; now < until; ) {
@@ -197,4 +214,70 @@ test("a message that cannot be sent asks nothing", () => {
   const w = new p.win.Worker("/a.js");
   assert.throws(() => w.postMessage(() => {}));
   assert.deepEqual(p.busy, []);
+});
+
+test("a worker has its silence from when its script has loaded", () => {
+  const p = page(true);
+  // The page's own does not count.
+  p.win.PerformanceObserver = () => {};
+  const w = new p.win.Worker("search.js#one");
+  w.postMessage(1);
+  p.pass(WORKER_SILENCE_MS + WORKER_LOOK_MS);
+  assert.equal(p.busy.length, 1);
+  p.load("http://app.test/other.js", "http://app.test/docs/search.js");
+  p.pass(WORKER_SILENCE_MS - WORKER_LOOK_MS);
+  assert.equal(p.busy.length, 1);
+  p.pass(WORKER_LOOK_MS);
+  assert.deepEqual(p.busy, []);
+  // Nothing tells when one that the page made itself has loaded.
+  new p.win.Worker("blob:http://app.test/1").postMessage(1);
+  p.pass(WORKER_SILENCE_MS);
+  assert.deepEqual(p.busy, []);
+});
+
+test("a worker whose script is never said to load is waited for once, for as long as any", () => {
+  const p = page(true);
+  const w = new p.win.Worker("/never.js");
+  w.postMessage(1);
+  p.pass(WORKER_LIMIT_MS - WORKER_LOOK_MS);
+  assert.equal(p.busy.length, 1);
+  p.pass(WORKER_LOOK_MS);
+  assert.deepEqual([p.busy, p.timers], [[], []]);
+  p.input();
+  w.postMessage(2);
+  assert.deepEqual(p.busy, []);
+});
+
+test("a browser that cannot tell what loads makes workers all the same", () => {
+  class Broken {
+    observe() {
+      throw new Error("not here");
+    }
+  }
+  const p = page(true);
+  p.win.PerformanceObserver = Broken;
+  trackWorkers(p.win, { begin: () => () => {}, inputs: () => 0, aside: () => {}, task: () => {}, setTimeout: () => 0 });
+  new p.win.Worker("/search.js").postMessage(1);
+});
+
+test("what a page starts as it hears a worker is set aside once the two go on for too long", () => {
+  const p = page();
+  const w = new p.win.Worker("/poll.js");
+  const talk = (ms: number) => {
+    for (let at = 0; at < ms; at += WORKER_LOOK_MS) {
+      w.postMessage(1);
+      w.says();
+      p.runTasks();
+      p.pass(WORKER_LOOK_MS);
+    }
+  };
+  talk(WORKER_LIMIT_MS);
+  assert.equal(p.asides(), 0);
+  talk(WORKER_LOOK_MS);
+  assert.equal(p.asides(), 1);
+  // It may be for the input that the page starts something as it hears this.
+  w.postMessage(1);
+  p.input();
+  w.says();
+  assert.equal(p.asides(), 1);
 });

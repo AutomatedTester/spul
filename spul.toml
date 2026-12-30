@@ -46,9 +46,14 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
-# The website makes a page of each guide in docs/.
+# The website makes a page of each guide in docs/. The rest is what shows that
+# its home page is true (site/src/lib/home.ts), and where its tests look for it.
 [build.targets."npm:spul-site"]
-inputs = ["docs"]
+inputs = [
+  "docs", "examples/checkout/suite", "examples/checkout/skills", "spec/platforms.md", "LICENSE",
+  "crates/spul/src/client.rs", "crates/spul/tests/explain.rs", "crates/spul-build/src/world.rs",
+  "spul.toml", ".github/workflows/ci.yml",
+]
 
 # The checkout reference app's suite drives its web client through the
 # spul binary's daemon, in the world below, with the services answered
@@ -69,29 +74,16 @@ env = [
 
 # The end-to-end suite that each framework's shop runs. It uses e2e's
 # helpers and its lint, and checks that the changes in its untested and
-# previous directories still fit the shops' files.
+# previous directories still fit the shops' files, and that the guides in
+# docs/frameworks show what `spul init` writes for each shop and sample.
 [build.targets."npm:@spul/shop"]
 inputs = [
-  "e2e/src",
-  "examples/shop-angular/package.json",
-  "examples/shop-angular/src/app/basket/basket.ts",
-  "examples/shop-angular/src/app/shared/shop-titles.ts",
-  "examples/shop-angular/tsconfig.json",
-  "examples/shop-django/basket/models.py",
-  "examples/shop-django/config/settings.py",
-  "examples/shop-django/orders/tasks.py",
-  "examples/shop-django/pyproject.toml",
-  "examples/shop-rails/Gemfile",
-  "examples/shop-rails/README.md",
-  "examples/shop-rails/app/models/basket.rb",
-  "examples/shop-rails/app/models/checkout.rb",
-  "examples/shop-rails/bin",
-  "examples/shop-rails/config",
-  "examples/shop-rails/db/migrate",
-  "examples/shop-rails/db/schema.rb",
-  "examples/shop-react/src/pages/BasketPage.tsx",
-  "examples/shop-vue/src/components/BasketLine.vue",
+  "e2e/src", "docs/frameworks", "docs/frameworks.md", "probe/conformance/samples",
+  "examples/shop-angular", "examples/shop-django", "examples/shop-fastapi", "examples/shop-next",
+  "examples/shop-nuxt", "examples/shop-rails", "examples/shop-react", "examples/shop-vue",
 ]
+deps = ["cargo:spul"]
+env = ["SPUL_BIN"]
 
 # The React shop: the suite on the single-page app's production build
 # (examples/shop-react), in front of the checkout's services.

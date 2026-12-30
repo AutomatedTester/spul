@@ -5,7 +5,7 @@ mod support;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use spul_protocol::timeline::Stream;
-use support::{endpoint, serve, within};
+use support::{endpoint, http, serve, within};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
@@ -456,4 +456,52 @@ async fn a_firefox_whose_tab_never_has_an_id_gives_the_client_no_session() {
     assert!(message.contains("gave its first tab no id"), "{message}");
     within(endpoint.next_finished()).await.unwrap_err();
     assert_eq!(asked_and_answered(&timeline), (1, 1));
+}
+
+/// A browser that speaks BiDi dismisses a dialog as it opens, unless it is
+/// told not to: the client did not ask for BiDi, so it does not know.
+#[tokio::test]
+async fn a_dialog_stays_open_for_the_client_to_answer() {
+    let Some((endpoint, timeline)) = endpoint().await else {
+        return;
+    };
+    let addr = endpoint.local_addr();
+    let send = |method: &'static str, path: String, body: Option<Value>| async move {
+        let (status, body) = within(http(addr, method, &path, body)).await;
+        assert_eq!(status, 200, "{path}: {body}");
+        body["value"].clone()
+    };
+    let session = send("POST", "/session".into(), Some(json!({"capabilities": {}}))).await;
+    let session = format!("/session/{}", session["sessionId"].as_str().unwrap());
+    let url = serve("<button onclick=\"document.title = confirm('Pay?')\">Pay</button>").await;
+    send(
+        "POST",
+        format!("{session}/url"),
+        Some(json!({ "url": url })),
+    )
+    .await;
+    let css = json!({"using": "css selector", "value": "button"});
+    let button = send("POST", format!("{session}/element"), Some(css)).await;
+    let button = button.as_object().unwrap().values().next().unwrap().clone();
+    let click = format!("{session}/element/{}/click", button.as_str().unwrap());
+    send("POST", click, Some(json!({}))).await;
+    send("POST", format!("{session}/alert/accept"), Some(json!({}))).await;
+    assert_eq!(send("GET", format!("{session}/title"), None).await, "true");
+    // The page before the click has its frame; the dialog's has none.
+    let events = timeline.events();
+    let frames = events.iter().filter(|e| e.stream == Stream::Frame);
+    assert_eq!(frames.count(), 1);
+}
+
+/// One that asked for BiDi gets what a browser does with dialogs over BiDi.
+#[tokio::test]
+async fn a_client_that_asks_for_bidi_has_its_dialogs_dismissed() {
+    let Some((endpoint, _)) = endpoint().await else {
+        return;
+    };
+    let caps = json!({"capabilities": {"alwaysMatch": {"webSocketUrl": true}}});
+    let created = http(endpoint.local_addr(), "POST", "/session", Some(caps));
+    let (_, created) = within(created).await;
+    let prompts = &created["value"]["capabilities"]["unhandledPromptBehavior"];
+    assert_eq!(prompts, "dismiss and notify");
 }

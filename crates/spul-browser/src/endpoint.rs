@@ -79,6 +79,9 @@ const FRAME: Duration = Duration::from_secs(5);
 /// How long ending an abandoned session may take before the browser is killed.
 const SESSION_END: Duration = Duration::from_secs(10);
 
+/// Said to a client that asks for a session too late.
+pub(crate) const CLOSING: &str = "Spul is stopping";
+
 /// Events Spul follows to know the browsing context tree, so that the
 /// client's context-scoped subscriptions also cover child frames.
 const TREE_EVENTS: [&str; 2] = [
@@ -120,6 +123,53 @@ pub struct Endpoint {
     addr: SocketAddr,
     finished: tokio::sync::Mutex<mpsc::UnboundedReceiver<ToolResult<()>>>,
     accept: JoinHandle<()>,
+    shared: Arc<Shared>,
+}
+
+/// What became of an endpoint's sessions: see [`Endpoint::close`].
+#[derive(Debug, Default)]
+pub struct Closed {
+    /// How each session's recording went, but for those that
+    /// [`Endpoint::next_finished`] gave already.
+    pub ended: Vec<ToolResult<()>>,
+    /// Why each session asked for over HTTP that could not start did not. One
+    /// asked for over BiDi has a recording by then, so it is in `ended`.
+    pub refused: Vec<String>,
+}
+
+/// Whether new sessions may start, and what has to be over before every
+/// session is known to have ended.
+#[derive(Debug, Default)]
+pub(crate) struct Open {
+    closing: tokio::sync::watch::Sender<bool>,
+    /// Read for as long as a session is starting or ending, or is one of a
+    /// client that speaks only BiDi.
+    busy: Arc<tokio::sync::RwLock<()>>,
+    refused: Mutex<Vec<String>>,
+}
+
+pub(crate) type Working = tokio::sync::OwnedRwLockReadGuard<()>;
+
+impl Open {
+    /// Held while a session starts. `None` once the endpoint is closing.
+    pub(crate) async fn start(&self) -> Option<Working> {
+        let working = self.end().await;
+        (!*self.closing.borrow()).then_some(working)
+    }
+
+    /// Held while a session ends.
+    pub(crate) async fn end(&self) -> Working {
+        Arc::clone(&self.busy).read_owned().await
+    }
+
+    pub(crate) fn refused(&self, why: String) {
+        let mut refused = self.refused.lock().unwrap_or_else(|e| e.into_inner());
+        refused.push(why);
+    }
+
+    async fn closing(&self) {
+        let _ = self.closing.subscribe().wait_for(|closing| *closing).await;
+    }
 }
 
 impl std::fmt::Debug for Endpoint {
@@ -157,27 +207,34 @@ impl Endpoint {
         let listener = TcpListener::bind(addr).await.map_err(internal)?;
         let addr = listener.local_addr().map_err(internal)?;
         let (report, finished) = mpsc::unbounded_channel();
+        let open = Arc::new(Open::default());
         let shared = Arc::new(Shared {
-            classic: Classic::new(
+            classic: Arc::new(Classic::new(
                 options.clone(),
                 Arc::clone(&timelines),
                 addr,
                 report.clone(),
                 config.idle_timeout.map(|t| t.max(MIN_IDLE_TIMEOUT)),
-            ),
+                Arc::clone(&open),
+            )),
+            open,
             options,
             timelines,
             report,
         });
+        let serving = Arc::clone(&shared);
         let accept = tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
-                let shared = Arc::clone(&shared);
+                let shared = Arc::clone(&serving);
                 tokio::spawn(async move {
                     let service = hyper::service::service_fn(move |request| {
                         let shared = Arc::clone(&shared);
                         async move { Ok::<_, Infallible>(route(shared, request).await) }
                     });
                     let _ = hyper::server::conn::http1::Builder::new()
+                        // Without it, a request is dropped unseen if its client
+                        // left before it was read.
+                        .half_close(true)
                         .serve_connection(TokioIo::new(tcp), service)
                         .with_upgrades()
                         .await;
@@ -188,6 +245,7 @@ impl Endpoint {
             addr,
             finished: tokio::sync::Mutex::new(finished),
             accept,
+            shared,
         })
     }
 
@@ -199,6 +257,22 @@ impl Endpoint {
     /// The URL a BiDi client connects to: `ws://<addr>/session`.
     pub fn url(&self) -> String {
         format!("ws://{}/session", self.local_addr())
+    }
+
+    /// Starts no more sessions and ends those there are, also the ones that are
+    /// just starting, as if their clients had left.
+    pub async fn close(self) -> Closed {
+        let open = &self.shared.open;
+        open.closing.send_replace(true);
+        // Whatever is starting is in the table by then, or was refused.
+        drop(open.busy.write().await);
+        self.shared.classic.end_all().await;
+        // One that its client had begun to end is over by then too.
+        drop(open.busy.write().await);
+        let mut finished = self.finished.lock().await;
+        let ended = std::iter::from_fn(|| finished.try_recv().ok()).collect();
+        let refused = std::mem::take(&mut *open.refused.lock().unwrap_or_else(|e| e.into_inner()));
+        Closed { ended, refused }
     }
 
     /// Waits for the next client session to end and its recording to be
@@ -218,7 +292,8 @@ struct Shared {
     options: LaunchOptions,
     timelines: Timelines,
     report: mpsc::UnboundedSender<ToolResult<()>>,
-    classic: Classic,
+    classic: Arc<Classic>,
+    open: Arc<Open>,
 }
 
 /// Sends WebSocket upgrades to the BiDi side and everything else to the
@@ -279,10 +354,11 @@ async fn route(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body
         match classic_id.zip(claimed) {
             Some((id, busy)) => shared.classic.bidi(busy, &id, socket).await,
             None => {
-                if let Some(outcome) = connection(
+                if let Some((outcome, _working)) = connection(
                     socket,
                     shared.options.clone(),
                     Arc::clone(&shared.timelines),
+                    &shared.open,
                 )
                 .await
                 {
@@ -396,12 +472,13 @@ fn parse(text: &str) -> Result<Command, Message> {
 }
 
 /// Serves one client connection. Returns the session's outcome if one was
-/// started.
+/// started, and what to hold until that is reported.
 async fn connection(
     socket: Socket,
     options: LaunchOptions,
     timelines: Timelines,
-) -> Option<ToolResult<()>> {
+    open: &Open,
+) -> Option<(ToolResult<()>, Working)> {
     let (mut sink, mut incoming) = socket.split();
     let (to_client, mut outgoing) = mpsc::unbounded_channel::<Message>();
     tokio::spawn(async move {
@@ -450,13 +527,19 @@ async fn connection(
         }
     };
 
+    let working = match open.start().await {
+        Some(working) => working,
+        None => {
+            let _ = to_client.send(error_reply(Some(first.id), "session not created", CLOSING));
+            return None;
+        }
+    };
     let session = match Session::start(&options, &timelines, &first, &to_client).await {
         Ok(session) => session,
         Err(Failed::Refused { error, message }) => {
             let _ = to_client.send(error_reply(Some(first.id), &error, &message));
-            return Some(Err(internal(format!(
-                "session.new failed with {error}: {message}"
-            ))));
+            let why = format!("session.new failed with {error}: {message}");
+            return Some((Err(internal(why)), working));
         }
         Err(Failed::Tool(e)) => {
             let _ = to_client.send(error_reply(
@@ -464,10 +547,10 @@ async fn connection(
                 "session not created",
                 &e.to_string(),
             ));
-            return Some(Err(e));
+            return Some((Err(e), working));
         }
     };
-    Some(session.run(incoming).await)
+    Some((session.run(incoming, open).await, working))
 }
 
 /// Why a session could not start: the browser refused it (passed to the client
@@ -644,6 +727,7 @@ impl Session {
     async fn run(
         mut self,
         mut incoming: futures_util::stream::SplitStream<Socket>,
+        open: &Open,
     ) -> ToolResult<()> {
         let mut commands = JoinSet::new();
         let mut ended = false;
@@ -651,6 +735,7 @@ impl Session {
             let message = tokio::select! {
                 message = incoming.next() => message,
                 _ = self.bidi.closed() => break,
+                () = open.closing() => break,
             };
             let text = match message {
                 Some(Ok(Message::Text(text))) => text,
