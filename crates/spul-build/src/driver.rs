@@ -1765,7 +1765,7 @@ mod tests {
     #[test]
     fn a_tests_code_is_on_its_item_in_the_run() {
         let mut repo = Repo::new();
-        repo.fake.todo = Some("tool_error: error[no-browser]: none here");
+        repo.fake.second = Some((ItemOutcome::ToolError, "error[no-browser]: none here"));
         let r = repo.driver().test(&affected()).unwrap();
         let second = r.items.iter().find(|i| i.name.ends_with("::two")).unwrap();
         assert_eq!(second.error_code.as_deref(), Some("no-browser"));
