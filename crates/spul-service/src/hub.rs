@@ -143,15 +143,17 @@ struct Process {
     /// `None` until the probe first reports its work: until then the
     /// process counts as busy.
     work: Option<Vec<ServiceWork>>,
+    /// The queues it has said it puts jobs on for so long that no start
+    /// waits for that any more.
+    stuck: BTreeSet<String>,
     next_due_ms: Option<f64>,
     commands: mpsc::UnboundedSender<Message>,
     replies: BTreeMap<u64, oneshot::Sender<Result<Value, String>>>,
-    /// The jobs that wait by its last work report read, and how often each is
-    /// listed there.
-    listed: BTreeMap<String, usize>,
-    /// The jobs that reports read, but not taken in yet, newly say wait, and
-    /// how many of those reports say it of each.
-    unread: BTreeMap<String, usize>,
+    /// What its last work report read says of jobs being queued, and how often.
+    listed: BTreeMap<Said, usize>,
+    /// What reports read, but not taken in yet, newly say of that, and how
+    /// many of them say it.
+    unread: BTreeMap<Said, usize>,
     /// Who waits to hear that all it had sent by then has been read.
     heard: BTreeMap<u64, oneshot::Sender<()>>,
     /// Whether it let such a wait run out, and has answered nothing since.
@@ -268,18 +270,90 @@ fn waiting_jobs(items: &[ServiceWork]) -> BTreeMap<String, usize> {
     times
 }
 
-/// The jobs of `now` listed more often than in `before`.
-fn newly_waiting<'a>(
-    before: &'a BTreeMap<String, usize>,
-    now: &'a BTreeMap<String, usize>,
-) -> impl Iterator<Item = &'a String> {
-    let listed_before = |id: &String| before.get(id).copied().unwrap_or_default();
+/// What a work report says of jobs that are being queued.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Said {
+    /// The job with this id waits.
+    Waits(String),
+    /// This queue is being given jobs whose ids are not known yet.
+    Queuing(String),
+}
+
+/// All that `items` say of jobs being queued, and how often.
+fn said(items: &[ServiceWork]) -> BTreeMap<Said, usize> {
+    let mut said = BTreeMap::new();
+    for (id, times) in waiting_jobs(items) {
+        said.insert(Said::Waits(id), times);
+    }
+    for queue in queuing_on(items) {
+        *said.entry(Said::Queuing(queue.to_owned())).or_default() += 1;
+    }
+    said
+}
+
+/// What `now` lists more often than `before`.
+fn newly_listed<'a, T: Ord>(
+    before: &'a BTreeMap<T, usize>,
+    now: &'a BTreeMap<T, usize>,
+) -> impl Iterator<Item = &'a T> {
+    let listed_before = |it: &T| before.get(it).copied().unwrap_or_default();
     let more = now.iter();
-    let more = more.filter(move |(id, times)| **times > listed_before(id));
-    more.map(|(id, _)| id)
+    let more = more.filter(move |(it, times)| **times > listed_before(it));
+    more.map(|(it, _)| it)
+}
+
+/// The queues that are being given jobs, among `items`, whose ids are not
+/// known yet.
+fn queuing_on(items: &[ServiceWork]) -> impl Iterator<Item = &str> {
+    let messages = items.iter();
+    let messages = messages.filter(|w| w.kind == WorkKind::Message && w.queued == Some(true));
+    messages.map(|w| w.id.as_str())
 }
 
 impl Session {
+    /// Whether another process than `pid` has the job `its` as work that it
+    /// has yet to say it queued.
+    fn is_announced(&self, its: &(String, String), pid: u64) -> bool {
+        let steps = self.jobs.get(its);
+        let mut others = self.processes.iter();
+        steps.is_some_and(|s| s.announced.iter().any(|by| *by != pid))
+            || others.any(|((service, by), p)| {
+                let said = Said::Waits(its.1.clone());
+                *service == its.0 && *by != pid && p.unread.contains_key(&said)
+            })
+    }
+
+    /// The processes other than `pid` that may be queuing the job `its`: those
+    /// that put jobs on `queue`, which names them itself and may just have
+    /// named this one. None, if it was heard of.
+    fn may_be_queuing(&self, its: &(String, String), queue: &str, pid: u64) -> BTreeSet<u64> {
+        let heard = |s: &Steps| s.taken || s.ahead.is_some() || !s.waits.is_empty();
+        if self.jobs.get(its).is_some_and(heard) {
+            return BTreeSet::new();
+        }
+        let others = self.processes.iter();
+        let others = others.filter(|((service, by), _)| *service == its.0 && *by != pid);
+        let queuing = others.filter(|(_, p)| {
+            let work = p.work.as_deref().unwrap_or_default();
+            !p.stuck.contains(queue) && queuing_on(work).any(|q| q == queue)
+                || p.unread.contains_key(&Said::Queuing(queue.to_owned()))
+        });
+        queuing.map(|((_, by), _)| *by).collect()
+    }
+
+    /// Has no later start wait for what this one waited for: the job itself,
+    /// and what the processes `queuing` put on `queue`.
+    fn give_up_on(&mut self, its: &(String, String), queue: &str, queuing: &BTreeSet<u64>) {
+        if let Some(steps) = self.jobs.get_mut(its) {
+            steps.announced.clear();
+        }
+        for pid in queuing {
+            if let Some(p) = self.processes.get_mut(&(its.0.clone(), *pid)) {
+                p.stuck.insert(queue.to_owned());
+            }
+        }
+    }
+
     /// Whether `work`, of the process `pid`, is a job said to wait that has
     /// started or been cancelled since, as far as the records so far
     /// tell. The process that queued it may not know.
@@ -336,12 +410,14 @@ impl Session {
         before: &BTreeMap<String, usize>,
         now: &BTreeMap<String, usize>,
     ) {
-        for id in newly_waiting(before, now) {
+        let clock = self.clock.position();
+        for id in newly_listed(before, now) {
             let its = (service.to_owned(), id.clone());
             let steps = self.jobs.entry(its).or_default();
             // One queued for later is listed once it is due, long after it
-            // was said to be queued.
-            if !steps.waits.iter().any(|wait| wait.pid == pid) {
+            // was said to be queued. Listed before that, it is queued anew.
+            let its = |wait: &Wait| wait.pid == pid && wait.is_due(clock);
+            if !steps.waits.iter().any(its) {
                 steps.announced.insert(pid);
             }
         }
@@ -788,6 +864,7 @@ impl Hub {
                     worker,
                     conn,
                     work: None,
+                    stuck: BTreeSet::new(),
                     next_due_ms: None,
                     commands: tx.clone(),
                     replies: BTreeMap::new(),
@@ -833,18 +910,18 @@ impl Hub {
             let (hub, session, service) = (self.clone(), session.clone(), service.clone());
             tokio::spawn(async move {
                 while let Some(text) = next_text(&mut source).await {
-                    let waiting = hub.read(&session, &service, pid, conn, &text);
-                    if read.send((text, waiting)).is_err() {
+                    let new = hub.read(&session, &service, pid, conn, &text);
+                    if read.send((text, new)).is_err() {
                         break;
                     }
                 }
             })
         };
         let _reader = Listener(reader.abort_handle());
-        while let Some((text, waiting)) = texts.recv().await {
+        while let Some((text, new)) = texts.recv().await {
             self.queued_first(&session, &service, pid, &text).await;
             let received = self.receive(&session, &service, pid, conn, &text);
-            self.taken_in(&session, &service, pid, conn, &waiting);
+            self.taken_in(&session, &service, pid, conn, &new);
             if let Err(reason) = received {
                 if let Some(reason) = reason {
                     let _ = tx.send(refuse(reason));
@@ -981,22 +1058,22 @@ impl Hub {
     }
 
     /// Notes what other processes may wait to hear of a message as soon as it
-    /// is read, which can be before it is taken in: the jobs it newly says
-    /// wait, which it returns, and that it answers [`Hub::all_heard`].
-    fn read(&self, session: &str, service: &str, pid: u64, conn: u64, text: &str) -> Vec<String> {
+    /// is read, which can be before it is taken in: what it newly says of jobs
+    /// being queued, which it returns, and that it answers [`Hub::all_heard`].
+    fn read(&self, session: &str, service: &str, pid: u64, conn: u64, text: &str) -> Vec<Said> {
         if !text.contains("\"work\"") && !text.contains("\"reply\"") {
             return Vec::new();
         }
         let message = serde_json::from_str(text);
         self.with_process(session, service, pid, conn, |process| match message {
             Ok(ServiceProbeMessage::Work { items, .. }) => {
-                let listed = waiting_jobs(&items);
-                let jobs: Vec<_> = newly_waiting(&process.listed, &listed).cloned().collect();
+                let listed = said(&items);
+                let new: Vec<_> = newly_listed(&process.listed, &listed).cloned().collect();
                 process.listed = listed;
-                for id in &jobs {
-                    *process.unread.entry(id.clone()).or_default() += 1;
+                for said in &new {
+                    *process.unread.entry(said.clone()).or_default() += 1;
                 }
-                jobs
+                new
             }
             Ok(ServiceProbeMessage::Reply { id, .. }) => {
                 process.silent = false;
@@ -1010,17 +1087,17 @@ impl Hub {
         .unwrap_or_default()
     }
 
-    /// The message that said `jobs` wait has been taken in.
-    fn taken_in(&self, session: &str, service: &str, pid: u64, conn: u64, jobs: &[String]) {
-        if jobs.is_empty() {
+    /// The message that newly said `new` has been taken in.
+    fn taken_in(&self, session: &str, service: &str, pid: u64, conn: u64, new: &[Said]) {
+        if new.is_empty() {
             return;
         }
         self.with_process(session, service, pid, conn, |process| {
-            for id in jobs {
-                if let Some(times) = process.unread.get_mut(id) {
+            for said in new {
+                if let Some(times) = process.unread.get_mut(said) {
                     *times -= 1;
                     if *times == 0 {
-                        process.unread.remove(id);
+                        process.unread.remove(said);
                     }
                 }
             }
@@ -1080,9 +1157,10 @@ impl Hub {
     }
 
     /// Holds back a message that says a job started until another process has
-    /// said that it queued it, if that one has the job as work already: a
-    /// worker can be quicker than the process that queued the job, and the
-    /// timeline would then have them in an order that differs between runs.
+    /// said that it queued it, if that one has the job as work already, or is
+    /// queuing one that this may be: a worker can be quicker than the process
+    /// that queued the job, and the timeline would then have them in an order
+    /// that differs between runs.
     ///
     /// Each process has a connection of its own, so that one may have said so
     /// before the start and still be read after it. If nobody is known to
@@ -1105,42 +1183,43 @@ impl Hub {
             return;
         };
         let its = (service.to_owned(), format!("{queue} {id}"));
-        let announced = || {
+        let being_queued = || {
             let state = self.lock();
-            let Some(s) = state.sessions.get(session) else {
-                return false;
-            };
-            let steps = s.jobs.get(&its);
-            let mut others = s.processes.iter().filter(|((_, by), _)| *by != pid);
-            steps.is_some_and(|steps| steps.announced.iter().any(|by| *by != pid))
-                || others.any(|((of, _), p)| of == service && p.unread.contains_key(&its.1))
+            let session = state.sessions.get(session)?;
+            let queuing = session.may_be_queuing(&its, &queue, pid);
+            let waits = !queuing.is_empty() || session.is_announced(&its, pid);
+            waits.then_some(queuing)
         };
-        let queued = || {
+        let known = || {
             let state = self.lock();
             state.sessions.get(session).is_some_and(|s| {
                 // The clock may be on its way to the time the job is due.
                 let now = s.clock.position().max(s.moving_to_ms.unwrap_or(f64::MIN));
                 let steps = s.jobs.get(&its);
-                steps.is_some_and(|steps| steps.waits.iter().any(|wait| wait.is_due(now)))
+                let queued =
+                    steps.is_some_and(|steps| steps.waits.iter().any(|wait| wait.is_due(now)));
+                queued || s.is_announced(&its, pid)
             })
         };
         let mut changes = self.changes();
         let until = Instant::now() + QUEUED_FIRST;
-        if !announced() && !queued() {
+        // Those that have been at it all along.
+        let mut stuck = being_queued().unwrap_or_default();
+        if !known() {
             let mut changes = self.changes();
-            let was_queued = async { while !queued() && changes.changed().await.is_ok() {} };
+            let is_known = async { while !known() && changes.changed().await.is_ok() {} };
             tokio::select! {
                 () = self.all_heard(session, service, pid, until) => {}
-                () = was_queued => {}
+                () = is_known => {}
             }
         }
-        while announced() {
+        while let Some(queuing) = being_queued() {
+            stuck.retain(|by| queuing.contains(by));
             if !matches!(timeout_at(until, changes.changed()).await, Ok(Ok(()))) {
                 // It never will, and holds up no later start.
                 let mut state = self.lock();
-                let session = state.sessions.get_mut(session);
-                if let Some(steps) = session.and_then(|s| s.jobs.get_mut(&its)) {
-                    steps.announced.clear();
+                if let Some(session) = state.sessions.get_mut(session) {
+                    session.give_up_on(&its, &queue, &stuck);
                 }
                 return;
             }
@@ -1191,6 +1270,8 @@ impl Hub {
                 if let Some(s) = state.sessions.get_mut(session) {
                     if let Some(p) = s.processes.get_mut(&(service.to_string(), pid)) {
                         let waiting = waiting_jobs(&items);
+                        p.stuck
+                            .retain(|queue| queuing_on(&items).any(|q| q == queue));
                         let before = p.work.replace(items).unwrap_or_default();
                         p.next_due_ms = next_due_ms;
                         s.announce(service, pid, &waiting_jobs(&before), &waiting);

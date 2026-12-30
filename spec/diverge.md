@@ -9,7 +9,27 @@ a baseline's and reports the first event that differs, in one line.
 Without `baseline`, it is the accepted baseline: the last passing run of the
 same test (`Run.test`) on the same platform (`Run.platform`, web when
 absent) at the nearest ancestor commit (`Run.commit`) of the run's commit,
-never chosen by branch name. With none, the call fails with `not_found`.
+never chosen by branch name. The same platform is the same `name` and the same
+`browser`: two browsers do not ask for the same things, nor say the same of
+them. A run that does not say its browser may be compared with one in any.
+
+A run on changed files is of no commit's code. It starts from the commit
+that was checked out (`Run.changed_from`), and its baseline is the first of
+these that exists:
+
+1. the last pass before it on the same inputs (the same `dep_hash`), as then no
+   change can be what made them differ;
+2. the accepted baseline of the commit it started from;
+3. the last pass before it that is itself on changed files, and whose
+   `changed_from` is that same commit or an ancestor of it, or that names no
+   commit, as outside git or where the run was recorded before it said.
+
+A run of a commit's code with no accepted baseline has the third too. So a new
+project has a first divergence before its first commit. All of them are of the
+same test, platform and browser. Of runs that started at the same time,
+the one the store lists first is before the other.
+
+With none, the call fails with `not_found`.
 
 ## What is compared
 
@@ -128,6 +148,32 @@ own run, paired with the baseline's first unmatched event when both runs
 have one. `aligned` counts the events matched before it, including those
 matched in its group. When the run without an event is inside a group,
 its frames are those around the end of its group.
+
+### An app's own code
+
+When the code of an app changes, so do the files it is built into, and a
+page asks for those before it shows anything. That they differ is the change
+that was made and not what it did. So unless `same_inputs` is true, the two
+timelines are first compared without them:
+
+- the events, in the browser, of a `GET` for a file: a request to the run's
+  own app origin that was answered with a 2xx or 304 status and a script, a
+  stylesheet, a font, WebAssembly, a source map or what Nuxt says of its builds
+  (`/_nuxt/builds/`). Of a redirect, only the step to such a file;
+- a service's `request` events for the same path as such a request, which are
+  the service handing the file out;
+- the `response_body` of HTML (`text/html`) or React's server components
+  (`text/x-component`) that a `GET` in the browser had from the app origin,
+  as it names those files. What a page shows is in its tree. The rest of the
+  event is compared.
+
+A path that was answered in any other way in either run, such as with a 404, is
+compared in both: the app misses the file. A file left out still stands
+between two tree events, so what the app shows while it loads one counts.
+
+Only when that finds no difference are they compared in full, so a change that
+reached nothing else is still reported. `aligned` counts the events matched
+in the comparison that the reply is from.
 
 ## Following the cause
 

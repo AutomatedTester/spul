@@ -934,6 +934,20 @@ async fn a_start_that_is_read_before_the_job_is_said_to_wait_is_recorded_after_i
     assert_eq!(steps(&mut events, 2).await, ["queued 1", "started 1"]);
 }
 
+#[tokio::test]
+async fn a_start_that_is_read_before_its_queue_is_said_to_be_given_jobs_waits_too() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut worker, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    send(&mut worker, job_step("cart", "started", "1")).await;
+    let id = asked_now(&mut web).await;
+    send(&mut web, queuing(&["mail"], &[])).await;
+    answer_now(&mut web, id).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    send(&mut web, job_step("cart", "queued", "1")).await;
+    assert_eq!(steps(&mut events, 2).await, ["queued 1", "started 1"]);
+}
+
 /// The answer of each comes behind a start that is itself held back, and so
 /// does what the first says of a job that it queues.
 #[tokio::test]
@@ -1079,6 +1093,111 @@ async fn a_job_queued_again_is_recorded_so_before_a_quick_worker_started_it() {
         }
     }
     assert_eq!(phases, ["queued", "started"]);
+}
+
+/// The work of a process that is queuing jobs on `queues`, which are to give
+/// them their ids, and lists the jobs `ids`.
+fn queuing(queues: &[&str], ids: &[&str]) -> Value {
+    let mut work = job_work(ids, true);
+    for queue in queues {
+        let item = json!({"kind": "message", "id": queue, "queued": true});
+        work["items"].as_array_mut().unwrap().push(item);
+    }
+    work
+}
+
+#[tokio::test]
+async fn a_job_that_its_queue_names_is_recorded_queued_before_a_quick_worker_started_it() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut worker, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    send(&mut worker, job_work(&[], true)).await;
+    send(&mut web, queuing(&["mail"], &[])).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut worker, job_step("cart", "started", "1")).await;
+    send(&mut worker, job_step("cart", "finished", "1")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // It queues another by now, for which this one does not wait.
+    send(&mut web, queuing(&["mail"], &["1"])).await;
+    send(&mut web, job_step("cart", "queued", "1")).await;
+    let mut phases = Vec::new();
+    while phases.len() < 3 {
+        if let HubEvent::Record { body, .. } = events.recv().await.unwrap() {
+            phases.push(serde_json::to_value(body).unwrap()["phase"].clone());
+        }
+    }
+    assert_eq!(phases, ["queued", "started", "finished"]);
+
+    // Nor does a job that has run before, or one on another queue.
+    let id = asked_now(&mut web).await;
+    answer_now(&mut web, id).await;
+    let asked = std::time::Instant::now();
+    send(&mut worker, job_step("cart", "started", "1")).await;
+    let id = asked_now(&mut web).await;
+    answer_now(&mut web, id).await;
+    send(&mut web, queuing(&["parcels"], &[])).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut worker, job_step("cart", "started", "2")).await;
+    let id = asked_now(&mut web).await;
+    answer_now(&mut web, id).await;
+    jobs(&hub, &mut events, &mut [&mut worker]).await;
+    assert!(asked.elapsed() < Duration::from_millis(500));
+}
+
+#[tokio::test]
+async fn a_process_that_never_ends_queuing_holds_up_one_start_and_not_the_next() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut worker, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    send(&mut worker, job_work(&[], true)).await;
+    send(&mut web, queuing(&["mail"], &[])).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut worker, job_step("cart", "started", "1")).await;
+    jobs(&hub, &mut events, &mut [&mut worker]).await;
+    // Its work changes, and it is still at that.
+    send(&mut web, queuing(&["mail"], &["9"])).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    let asked = std::time::Instant::now();
+    send(&mut worker, job_step("cart", "started", "2")).await;
+    jobs(&hub, &mut events, &mut [&mut worker]).await;
+    assert!(asked.elapsed() < Duration::from_millis(500));
+
+    // Once it ended, the next time counts again.
+    send(&mut web, queuing(&[], &[])).await;
+    send(&mut web, queuing(&["mail"], &[])).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    let asked = std::time::Instant::now();
+    send(&mut worker, job_step("cart", "started", "3")).await;
+    jobs(&hub, &mut events, &mut [&mut worker]).await;
+    assert!(asked.elapsed() >= Duration::from_millis(500));
+}
+
+#[tokio::test]
+async fn a_job_for_later_that_is_queued_for_now_waits_to_be_recorded_so() {
+    let (hub, mut events, url) = hub().await;
+    let (mut web, _) = connect(&url, &hub, "cart", 1).await;
+    let (mut worker, _) = connect_as(&url, &hub, Member::worker("cart", 0), 2).await;
+    send(&mut worker, job_work(&[], true)).await;
+    let mut later = job_step("cart", "queued", "1");
+    later["body"]["due_ms"] = json!(4_000_000_000_000_f64);
+    send(&mut web, later).await;
+    send(&mut web, job_work(&["1"], true)).await;
+    jobs(&hub, &mut events, &mut [&mut web]).await;
+    send(&mut worker, job_step("cart", "started", "1")).await;
+    send(&mut worker, job_step("cart", "finished", "1")).await;
+    send(&mut worker, job_work(&[], true)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    send(&mut web, job_step("cart", "cancelled", "1")).await;
+    send(&mut web, job_step("cart", "queued", "1")).await;
+    let mut phases = Vec::new();
+    while phases.len() < 4 {
+        if let HubEvent::Record { body, .. } = events.recv().await.unwrap() {
+            phases.push(serde_json::to_value(body).unwrap()["phase"].clone());
+        }
+    }
+    assert_eq!(phases, ["cancelled", "queued", "started", "finished"]);
+    jobs(&hub, &mut events, &mut [&mut web, &mut worker]).await;
+    assert!(hub.idle("s1"));
 }
 
 #[tokio::test]
