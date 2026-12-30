@@ -44,6 +44,7 @@ crates/spul-semantic/    semantic tree and locator resolution
 crates/spul-act/         actions, settling and assertions
 crates/spul-build/       build driver and hashed dependency graph
 docs/                    guides for teams that adopt Spul
+docs/errors/             what each error code means, as `spul explain` prints it
 spec/                    JSON Schemas for the protocol and the timeline
 client/ts/               thin TypeScript client
 probe/web/               in-page web probe

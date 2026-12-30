@@ -54,8 +54,10 @@ use serde_json::json;
 use spul_browser::finder::Finder;
 use spul_build::driver::{Driver, Report};
 use spul_daemon::engine::{Engine, EngineResult, KeptRun, PromoteTarget, Session, Written};
+use spul_diverge::baseline::CheckedOut;
 use spul_protocol::protocol::{GraphGapsParams, GraphGapsResult};
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, BuildRunParams,
@@ -373,21 +375,21 @@ impl Wired {
     }
 
     /// How a run with no browser to wait for starts: now, at the commit checked out when no tracked
-    /// file has changed (otherwise the run is of no commit's code).
+    /// file has changed (otherwise the run is changed from it).
     pub(crate) async fn run_options(&self) -> RunOptions {
-        let commit = self.commit().await;
+        let code = self.code().await.unwrap_or_default();
         RunOptions {
             started_at: now_rfc3339(),
-            commit: commit.ok().flatten(),
+            commit: code.commit,
+            changed_from: code.changed_from,
             ..RunOptions::default()
         }
     }
 
-    /// Asks git, from now on in the background, for the commit checked out
-    /// when no tracked file has changed.
-    fn commit(&self) -> tokio::task::JoinHandle<Option<String>> {
+    /// Asks git, from now on in the background, what code is checked out.
+    fn code(&self) -> tokio::task::JoinHandle<CheckedOut> {
         let git = spul_diverge::baseline::Git::new(self.root.clone());
-        tokio::task::spawn_blocking(move || git.clean_head())
+        tokio::task::spawn_blocking(move || git.checked_out())
     }
 
     /// Runs `work` on the driver off the async threads, recording each item
@@ -560,7 +562,7 @@ impl Engine for Wired {
         // Git takes about as long as a warm browser does: neither waits for
         // the other. After the key, so that an edit made while that was
         // worked out leaves the run of no commit.
-        let commit = self.commit();
+        let code = self.code();
         let run = RunOptions {
             test: if building || forked {
                 None
@@ -582,7 +584,7 @@ impl Engine for Wired {
             _ => session.test.clone(),
         };
         self.browsers
-            .start(&self.store, session, run, commit, world, tape.as_deref())
+            .start(&self.store, session, run, code, world, tape.as_deref())
             .await?;
         let Some(key) = key else { return Ok(None) };
         if saved {
@@ -1010,7 +1012,7 @@ fn diverge_among(
                 }
             };
             let git = spul_diverge::baseline::Git::new(root);
-            let found = spul_diverge::baseline::accepted(&run, runs, &git)?;
+            let found = spul_diverge::baseline::of(&run, runs, &git)?;
             found.cloned().ok_or_else(|| {
                 Error::new(
                     ErrorKind::NotFound,
@@ -1020,6 +1022,7 @@ fn diverge_among(
                         no_baseline(&run)
                     ),
                 )
+                .with_code(ErrorCode::NoBaseline)
             })?
         }
     };
@@ -1051,10 +1054,12 @@ fn diverge_among(
 
 /// Why `run` has no accepted baseline.
 fn no_baseline(run: &Run) -> String {
-    match (&run.test, &run.commit) {
+    match (&run.test, run.commit.as_ref().or(run.changed_from.as_ref())) {
         (None, _) => "it records no test".to_string(),
-        (_, None) => "it records no commit (it ran outside git or on changed files)".to_string(),
-        (Some(test), Some(_)) => format!("no passing run of {test:?} at its commit or an ancestor"),
+        (Some(test), None) => format!("no earlier passing run of {test:?}"),
+        (Some(test), Some(_)) => format!(
+            "no passing run of {test:?} at its commit or an ancestor, nor on files changed from one"
+        ),
     }
 }
 
@@ -1116,7 +1121,8 @@ fn first_divergences(
                 baseline: None,
                 max_bytes: None,
             };
-            let note = match diverge_among(store, root, &params, all) {
+            let earlier = all.map(|all| before(all, &infos, run));
+            let note = match diverge_among(store, root, &params, earlier.as_deref()) {
                 Ok(result) => match result.first {
                     Some(first) => {
                         let mut note = format!(
@@ -1155,6 +1161,14 @@ fn first_divergences(
         .collect()
 }
 
+/// The runs of `all` that `run` may be compared with: the baseline is an
+/// earlier invocation's, as a test that opens several sessions makes runs
+/// that differ from each other by design. `infos` are this invocation's.
+fn before(all: &[Run], infos: &[Run], run: &Run) -> Vec<Run> {
+    let other = |r: &&Run| r.id == run.id || !infos.iter().any(|i| i.id == r.id);
+    all.iter().filter(other).cloned().collect()
+}
+
 /// `item`, a passing test, with a reason when its run's timeline differs
 /// from its accepted baseline's on the same inputs: undeclared
 /// nondeterminism that the outcome alone would hide. Left as it was when
@@ -1176,8 +1190,6 @@ fn changed_timeline(
     if run.dep_hash.is_none() {
         return item;
     }
-    // The baseline is an earlier invocation's: a test that opens several
-    // sessions makes runs that differ from each other by design.
     let read;
     let all = match all {
         Some(all) => all,
@@ -1189,11 +1201,7 @@ fn changed_timeline(
             Err(_) => return item,
         },
     };
-    let earlier: Vec<Run> = all
-        .iter()
-        .filter(|r| r.id == run.id || !infos.iter().any(|i| i.id == r.id))
-        .cloned()
-        .collect();
+    let earlier = before(all, infos, run);
     let all = Some(earlier.as_slice());
     let params = DivergeParams {
         run: run.id.clone(),

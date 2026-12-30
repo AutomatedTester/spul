@@ -10,7 +10,7 @@
   the package for the system it runs on. [src/systems.ts](src/systems.ts) lists
   them.
 
-The second one depends on `@selenium/manager`, which gets the browser and its
+Both depend on `@selenium/manager`, which gets the browser and its
 driver when no `SPUL_*` variable and nothing on `PATH` says where they are.
 
 npm has names too close to `spul` to allow a package of that name, so before

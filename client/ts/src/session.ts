@@ -28,33 +28,45 @@ export interface Caller {
   call<M extends Method>(method: M, params: Methods[M]["params"]): Promise<Methods[M]["result"]>;
 }
 
+/** An error's message, after its code if it has one. A test runner reports
+ * only the message, so this is how the code reaches Spul's result for the test. */
+export function coded(message: string, code: string | undefined): string {
+  return code === undefined ? message : `error[${code}]: ${message}`;
+}
+
 /** The daemon judged the app wrong: an action or assertion failed. */
 export class SpulFailure extends Error {
   readonly events: number[];
-  constructor(detail: string, events: number[] = []) {
-    super(detail);
+  /** The problem, in words, when it has a code. */
+  readonly errorCode: string | undefined;
+  constructor(detail: string, events: number[] = [], errorCode?: string) {
+    super(coded(detail, errorCode));
     this.name = "SpulFailure";
     this.events = events;
+    this.errorCode = errorCode;
   }
 }
 
 /** Spul itself failed. This is neither a pass nor a fail of the app. */
 export class SpulToolError extends Error {
   readonly events: number[];
-  constructor(detail: string, events: number[] = []) {
-    super(detail);
+  /** The problem, in words, such as no-browser, when it has a code. */
+  readonly errorCode: string | undefined;
+  constructor(detail: string, events: number[] = [], errorCode?: string) {
+    super(coded(detail, errorCode));
     this.name = "SpulToolError";
     this.events = events;
+    this.errorCode = errorCode;
   }
 }
 
-function verdict(outcome: Outcome, detail: string, events?: number[]): void {
-  if (outcome === "fail") throw new SpulFailure(detail, events);
-  if (outcome === "tool_error") throw new SpulToolError(detail, events);
+function verdict(outcome: Outcome, detail: string, events?: number[], code?: string): void {
+  if (outcome === "fail") throw new SpulFailure(detail, events, code);
+  if (outcome === "tool_error") throw new SpulToolError(detail, events, code);
 }
 
 function assertion(result: AssertResult): AssertResult {
-  verdict(result.outcome, result.detail, result.events);
+  verdict(result.outcome, result.detail, result.events, result.error_code);
   return result;
 }
 

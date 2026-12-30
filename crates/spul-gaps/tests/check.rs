@@ -540,7 +540,7 @@ fn a_test_that_can_no_longer_tell_is_not_one_that_passes() {
     };
     // The app never settles once the function is wrong.
     let found = app(NODE_TEST, TAX, &test("tax() !== 1")).check("app/main.js");
-    let said = "with it wrong, app::shown could not tell (tool_error: the app is busy)";
+    let said = "with it wrong, app::shown could not tell (the app is busy)";
     assert_eq!(why(&found[0].1), said);
 
     // Another test of that name that never runs is not it.
@@ -560,8 +560,7 @@ fn a_test_that_can_no_longer_tell_is_not_one_that_passes() {
     fs::create_dir_all(project.0.path().join("target")).unwrap();
     fs::write(project.0.path().join("target/here"), "").unwrap();
     let found = project.check("app/main.js");
-    let said =
-        "in a copy of the repository, app::shown could not tell (tool_error: the app is busy)";
+    let said = "in a copy of the repository, app::shown could not tell (the app is busy)";
     assert_eq!(why(&found[0].1), said);
 }
 

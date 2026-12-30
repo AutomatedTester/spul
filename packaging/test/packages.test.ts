@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { cratesIn } from "../src/notices.ts";
-import { addressOf, layOutSpul, layOutSystem, versionOf } from "../src/packages.ts";
+import { addressOf, layOutSpul, layOutSystem, seleniumManager, versionOf } from "../src/packages.ts";
 import { packageOf, systems } from "../src/systems.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -47,6 +47,8 @@ test("@spul/test has the client and depends on every system's package at its own
   assert.deepEqual([manifest.name, manifest.version], ["@spul/test", version]);
   // Without it npm refuses the first release of a scoped package.
   assert.deepEqual(manifest["publishConfig"], { access: "public" });
+  // The system's package needs it too. See layOutSpul for why both name it.
+  assert.deepEqual(manifest["dependencies"], { "@selenium/manager": seleniumManager });
   assert.deepEqual(manifest["optionalDependencies"], Object.fromEntries(systems.map((s) => [packageOf(s), version])));
   assert.deepEqual(manifest["repository"], { type: "git", url: `git+${addressOf(root)}.git` });
   assert.ok(readFileSync(join(dir, "README.md"), "utf8").includes(`[repository](${addressOf(root)})`));

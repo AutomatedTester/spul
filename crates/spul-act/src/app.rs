@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use spul_browser::BrowserSession;
 use spul_protocol::{protocol::ProbeMessage, tool::ToolResult};
 
+use crate::select_all::SELECT_ALL_MODIFIER;
+
 /// One input to the app. Points are in the tree's coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
@@ -150,15 +152,6 @@ fn pointer(actions: Vec<Value>) -> Value {
         "actions": actions,
     }])
 }
-
-/// The modifier that selects all with A: Command on a Mac, else Control.
-/// The daemon launches Chrome on its own machine, so its OS is the
-/// browser's. CI runs tests/type_text.rs on macOS too.
-pub(crate) const SELECT_ALL_MODIFIER: &str = if cfg!(target_os = "macos") {
-    "\u{E03D}"
-} else {
-    "\u{E009}"
-};
 
 /// The WebDriver Backspace key.
 const BACKSPACE: &str = "\u{E003}";
