@@ -160,18 +160,38 @@ fn a_command_that_a_signal_ends_has_the_code_a_shell_gives_it() {
 #[cfg(unix)]
 #[test]
 fn stopping_spul_stops_what_the_command_started() {
-    use std::io::{BufRead, BufReader, Read};
-    if record("").is_none() {
-        return;
-    }
-    let repo = tempfile::tempdir().unwrap();
-    std::fs::write(repo.path().join("spul.toml"), "").unwrap();
     let then = r#"
       await open();
       const { spawn } = require("node:child_process");
       spawn("sh", ["-c", "echo started; sleep 20; echo survived"], { stdio: "inherit" });
       await new Promise((done) => setTimeout(done, 60_000));
     "#;
+    stop(then, &["started\n"]);
+}
+
+/// The second time is for a command that does not stop when it is asked.
+#[cfg(unix)]
+#[test]
+fn stopping_spul_twice_stops_at_once() {
+    let then = r#"
+      await open();
+      process.on("SIGTERM", () => console.log("asked"));
+      setTimeout(() => console.log("survived"), 9_000);
+      console.log("started");
+    "#;
+    stop(then, &["started\n", "asked\n"]);
+}
+
+/// Records a suite, and stops Spul each time that the suite says one of
+/// `says`. All has to have ended before the suite can say "survived".
+#[cfg(unix)]
+fn stop(then: &str, says: &[&str]) {
+    use std::io::{BufRead, BufReader, Read};
+    if record("").is_none() {
+        return;
+    }
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("spul.toml"), "").unwrap();
     let mut spul = Command::new(env!("CARGO_BIN_EXE_spul"))
         .current_dir(repo.path())
         .args(["record", "--", "node", "-e", &suite(then)])
@@ -179,13 +199,15 @@ fn stopping_spul_stops_what_the_command_started() {
         .spawn()
         .unwrap();
     let mut out = BufReader::new(spul.stdout.take().unwrap());
-    let mut line = String::new();
-    out.read_line(&mut line).unwrap();
-    assert_eq!(line, "started\n");
-    let killed = Command::new("kill")
-        .args(["-TERM", &spul.id().to_string()])
-        .status();
-    assert!(killed.unwrap().success());
+    for say in says {
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        assert_eq!(line, *say);
+        let killed = Command::new("kill")
+            .args(["-TERM", &spul.id().to_string()])
+            .status();
+        assert!(killed.unwrap().success());
+    }
     // Everything that could write to it has ended by then.
     let mut rest = String::new();
     out.read_to_string(&mut rest).unwrap();
