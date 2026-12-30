@@ -142,8 +142,8 @@ responses at the same points:
    place in line. Concurrent fetches therefore resolve in the order the
    page started them.
 
-   The page has taken an answer once it has read the body, or run the script,
-   and then run the tasks that this set off, as far as its probe can tell ([probe.md](probe.md),
+   The page has taken an answer once it has read the body, or run the script
+   or heard that it failed, and then run the tasks that this set off, as far as its probe can tell ([probe.md](probe.md),
    "Answers the page takes"). So what a page does with one answer comes
    before the next: when it gives up on a second request because of the
    answer to a first, the second is not answered, whether or not its answer
