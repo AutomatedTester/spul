@@ -3,7 +3,12 @@
 
 use std::{collections::BTreeSet, path::PathBuf, process::Stdio};
 
-use spul_browser::browser::LaunchOptions;
+use tokio::{
+    io::AsyncReadExt,
+    net::{TcpListener, TcpStream},
+};
+
+use spul_browser::browser::{BrowserKind, LaunchOptions};
 use spul_engine::record::Recorded;
 use spul_protocol::timeline::RunOutcome;
 
@@ -31,6 +36,7 @@ pub(crate) async fn record(command: &[String]) -> u8 {
         Ok(options) => options,
         Err(e) => return failed(&e.to_string()),
     };
+    let firefox = options.browser == BrowserKind::Firefox;
     let recording = match engine.record(options).await {
         Ok(recording) => recording,
         Err(e) => return failed(&e.to_string()),
@@ -45,9 +51,12 @@ pub(crate) async fn record(command: &[String]) -> u8 {
     command
         .args(args)
         .env(URL, format!("http://{}", recording.local_addr()))
-        .env(DRIVER, stand_in.path().join(system::file(STAND_IN)))
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    if firefox {
+        let stand_in = stand_in.path().join(system::file(STAND_IN));
+        command.env(DRIVER, stand_in);
+    }
     system::start_to_be_ended(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -119,35 +128,61 @@ pub(crate) fn stands_in() -> Option<String> {
 }
 
 /// Is a geckodriver whose sessions are those of the endpoint at `endpoint`:
-/// passes on all that comes to the port in its arguments.
+/// passes on all that comes to the port in its arguments, for as long as Spul
+/// is there.
 pub(crate) async fn pass_on(endpoint: String) -> u8 {
-    let args: Vec<String> = std::env::args().collect();
-    let value = |name: &str| {
-        let at = args.iter().position(|arg| arg.starts_with(name))?;
-        match args[at].split_once('=') {
-            Some((_, value)) => Some(value),
-            None => args.get(at + 1).map(String::as_str),
-        }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--version" || arg == "-V") {
+        println!("geckodriver {} (spul record)", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
+    let host = value(&args, &["--host"]).unwrap_or("127.0.0.1");
+    let port = value(&args, &["--port", "-p"]).unwrap_or("4444");
+    let Ok(at) = port.parse::<u16>() else {
+        return failed(&format!("{port} is no port"));
     };
-    let (host, port) = (value("--host"), value("--port"));
-    let at = format!("{}:{}", host.unwrap_or("127.0.0.1"), port.unwrap_or("4444"));
-    let listener = match tokio::net::TcpListener::bind(&at).await {
+    let listener = match TcpListener::bind((host, at)).await {
         Ok(listener) => listener,
-        Err(e) => return failed(&format!("cannot listen on {at}: {e}")),
+        Err(e) => return failed(&format!("cannot listen on {host}:{port}: {e}")),
+    };
+    // Whoever started this may forget to stop it. Spul closes this one when
+    // it ends, and sends nothing over it before.
+    let Ok(mut spul) = TcpStream::connect(&endpoint).await else {
+        return failed("spul record has ended");
     };
     // As geckodriver says it, for whoever waits to read it.
-    println!("1\tgeckodriver\tINFO\tListening on {at}");
+    println!("1\tgeckodriver\tINFO\tListening on {host}:{port}");
+    let mut nothing = [0; 1];
     loop {
-        let Ok((mut client, _)) = listener.accept().await else {
+        let client = tokio::select! {
+            _ = spul.read(&mut nothing) => return 0,
+            client = listener.accept() => client,
+        };
+        let Ok((mut client, _)) = client else {
             continue;
         };
         let endpoint = endpoint.clone();
         tokio::spawn(async move {
-            if let Ok(mut spul) = tokio::net::TcpStream::connect(endpoint).await {
+            if let Ok(mut spul) = TcpStream::connect(endpoint).await {
                 let _ = tokio::io::copy_bidirectional(&mut client, &mut spul).await;
             }
         });
     }
+}
+
+/// The value in `args` of an option that goes by `names`.
+fn value<'a>(args: &'a [String], names: &[&str]) -> Option<&'a str> {
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        if names.contains(&name) {
+            return value.or_else(|| rest.next().map(String::as_str));
+        }
+    }
+    None
 }
 
 /// Tells what was recorded, and what was not.
@@ -169,7 +204,7 @@ fn say(program: &str, recorded: &Recorded, outcome: RunOutcome) {
             || !recorded.errors.is_empty() => {}
         0 => eprintln!(
             "spul: recorded nothing: {program} opened no browser session at the address in \
-             {URL}. Have its settings use that address, or run Cypress in Firefox: \
+             {URL}. Have its settings use that address, or run Cypress in Firefox, with SPUL_BROWSER=firefox: \
              https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md"
         ),
         n => {

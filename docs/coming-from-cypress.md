@@ -31,6 +31,8 @@ missing or not complete.
   app.
 - **What runs inside `cy.origin()` is one step.** The commands in it are not
   recorded one by one.
+- **Spul uses its own geckodriver.** It sets `GECKODRIVER_PATH` for the suite, so to
+  name a geckodriver of your own, use `SPUL_GECKODRIVER`.
 - **A suite takes longer while it is recorded**, as each command waits for its
   picture.
 - **A recording holds what the tests typed**, passwords included. It stays in

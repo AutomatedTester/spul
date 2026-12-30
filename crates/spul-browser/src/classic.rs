@@ -696,8 +696,7 @@ impl Classic {
                             if !cypress.load(Ordering::Relaxed)
                                 && cypress::opens_a_spec(method, &command["params"])
                             {
-                                let follows =
-                                    cypress::follow(&session.bidi, &recorder, FRAME).await;
+                                let follows = cypress::follow(&session.bidi, &recorder).await;
                                 cypress.store(follows.is_ok(), Ordering::Relaxed);
                             }
                             if !cypress.load(Ordering::Relaxed) {

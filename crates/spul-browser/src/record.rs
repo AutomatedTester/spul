@@ -62,8 +62,8 @@ enum Op {
     /// A frame, with the cause to use instead of the current one, if any.
     Frame(Vec<u8>, Option<String>, oneshot::Sender<ToolResult<u64>>),
     Action(Value, Option<String>, oneshot::Sender<ToolResult<u64>>),
-    /// Records no request whose address this is true for.
-    LeaveOut(fn(&str) -> bool, oneshot::Sender<()>),
+    /// Records nothing of the browser that this is true for.
+    LeaveOut(fn(&Value) -> bool, oneshot::Sender<()>),
     Stop(oneshot::Sender<Option<ToolError>>),
 }
 
@@ -73,7 +73,7 @@ struct Task {
     events: broadcast::Receiver<BidiEvent>,
     cause: Option<String>,
     failure: Option<ToolError>,
-    leaves_out: fn(&str) -> bool,
+    leaves_out: fn(&Value) -> bool,
 }
 
 impl Task {
@@ -91,7 +91,7 @@ impl Task {
         let Some((stream, body)) = to_timeline(event) else {
             return;
         };
-        if body["url"].as_str().is_some_and(self.leaves_out) {
+        if (self.leaves_out)(&body) {
             return;
         }
         if let Err(e) = self.writer.append(stream, self.cause.as_deref(), body) {
@@ -199,8 +199,9 @@ impl Recorder {
         }
     }
 
-    /// Records no request from now on whose address `which` is true for.
-    pub(crate) async fn leave_out(&self, which: fn(&str) -> bool) {
+    /// Records nothing from now on of what the browser does and `which` is
+    /// true for.
+    pub(crate) async fn leave_out(&self, which: fn(&Value) -> bool) {
         let (done, wait) = oneshot::channel();
         if self.ops.send(Op::LeaveOut(which, done)).is_ok() {
             let _ = wait.await;

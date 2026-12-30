@@ -4,11 +4,12 @@
 //! WebDriver. That page tells of each command instead, and each becomes an
 //! action:
 //! `{source: "cypress", id, command, args, test}` and then
-//! `{source: "cypress", reply_to, ok}`, with `error` for one that failed.
+//! `{source: "cypress", reply_to, ok}`, with `error` for one that failed. A
+//! failure between two commands has no `reply_to`.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use spul_protocol::tool::ToolResult;
 use tokio::time::timeout;
 
@@ -20,6 +21,8 @@ use crate::{
 /// What tells Spul of the commands, in the page.
 const SCRIPT: &str = include_str!("cypress.js");
 const CHANNEL: &str = "spul-cypress";
+/// How long a picture may take. The page waits no longer than this either.
+const FRAME: Duration = Duration::from_millis(1500);
 /// Tells the page that what it said has been recorded.
 const ANSWER: &str = "(id) => window[Symbol.for('spul.answer')](id)";
 
@@ -29,22 +32,22 @@ pub(crate) fn opens_a_spec(method: &str, params: &Value) -> bool {
     method == "browsingContext.navigate" && url.contains("#/specs/runner?file=")
 }
 
-/// Whether Cypress made a request to run itself: the app did not.
-pub(crate) fn is_its_own(url: &str) -> bool {
+/// Whether what was recorded is Cypress running itself: a request for its own
+/// files, or a message about one.
+pub(crate) fn is_its_own(body: &Value) -> bool {
+    let about = |key: &str| body[key].as_str().unwrap_or_default();
+    let (url, text) = (about("url"), about("text"));
     let path = url.split_once("://").map_or(url, |(_, rest)| rest);
     let path = path.split_once('/').map_or("", |(_, path)| path);
-    ["__/", "__cypress/", "__socket"]
+    let page = path.split(['?', '#']).next() == Some("__/");
+    let file = ["__/assets/", "__cypress/", "__socket"]
         .iter()
-        .any(|own| path.starts_with(own))
+        .any(|own| path.starts_with(own));
+    page || file || text.contains("/__/assets/")
 }
 
-/// Records the commands of every spec file that opens from now on. A picture
-/// may take `frame`.
-pub(crate) async fn follow(
-    bidi: &Arc<BidiClient>,
-    recorder: &Arc<Recorder>,
-    frame: Duration,
-) -> ToolResult<()> {
+/// Records the commands of every spec file that opens from now on.
+pub(crate) async fn follow(bidi: &Arc<BidiClient>, recorder: &Arc<Recorder>) -> ToolResult<()> {
     let mut said = bidi.events_where(|e| {
         e.method == "script.message" && e.params["channel"].as_str() == Some(CHANNEL)
     });
@@ -58,42 +61,50 @@ pub(crate) async fn follow(
     bidi.command("script.addPreloadScript", script).await?;
     let (bidi, recorder) = (Arc::clone(bidi), Arc::clone(recorder));
     tokio::spawn(async move {
-        let mut step = 0;
+        let mut steps = Steps::default();
         while let Some(message) = said.recv().await {
-            hear(&bidi, &recorder, &message, &mut step, frame).await;
+            hear(&bidi, &recorder, &message, &mut steps).await;
         }
     });
     Ok(())
 }
 
+/// The commands so far. Each spec file has a page of its own, which counts
+/// from 1 again.
+#[derive(Default)]
+struct Steps {
+    last: u64,
+    /// By the page's own number, the recording's.
+    ids: HashMap<u64, u64>,
+}
+
 /// Records what the page said, and answers it: the page waits.
-async fn hear(
-    bidi: &BidiClient,
-    recorder: &Recorder,
-    message: &BidiEvent,
-    step: &mut u64,
-    frame: Duration,
-) {
+async fn hear(bidi: &BidiClient, recorder: &Recorder, message: &BidiEvent, steps: &mut Steps) {
     let context = &message.params["source"]["context"];
     let said = message.params["data"]["value"].as_str().unwrap_or_default();
     let Ok(Value::Object(mut said)) = serde_json::from_str(said) else {
         return;
     };
-    let asked = said.remove("id");
+    let asked = said.remove("asked");
     said.insert("source".into(), json!("cypress"));
-    if said.contains_key("command") {
-        *step += 1;
-        said.insert("id".into(), json!(step));
-        recorder.set_cause(Some(format!("cypress-{step}"))).await;
+    let number = |said: &Map<String, Value>, key| said.get(key).and_then(Value::as_u64);
+    if let Some(id) = number(&said, "id") {
+        steps.last += 1;
+        steps.ids.insert(id, steps.last);
+        said.insert("id".into(), json!(steps.last));
+        let cause = format!("cypress-{}", steps.last);
+        recorder.set_cause(Some(cause)).await;
         let _ = recorder.action(Value::Object(said)).await;
     } else {
-        said.insert("reply_to".into(), json!(step));
+        if let Some(step) = number(&said, "reply_to").and_then(|id| steps.ids.get(&id)) {
+            said.insert("reply_to".into(), json!(step));
+        }
         let _ = recorder.action(Value::Object(said)).await;
         let shot = bidi.command(
             "browsingContext.captureScreenshot",
             json!({ "context": context }),
         );
-        let shot = timeout(frame, shot).await.ok().and_then(Result::ok);
+        let shot = timeout(FRAME, shot).await.ok().and_then(Result::ok);
         let png = shot.and_then(|shot| {
             use base64::Engine as _;
             let data = shot["data"].as_str()?;
