@@ -56,6 +56,7 @@ use spul_build::driver::{Driver, Report};
 use spul_daemon::engine::{Engine, EngineResult, KeptRun, PromoteTarget, Session, Written};
 use spul_protocol::protocol::{GraphGapsParams, GraphGapsResult};
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, BuildRunParams,
@@ -1020,6 +1021,7 @@ fn diverge_among(
                         no_baseline(&run)
                     ),
                 )
+                .with_code(ErrorCode::NoBaseline)
             })?
         }
     };

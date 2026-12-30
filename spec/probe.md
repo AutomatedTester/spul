@@ -61,6 +61,8 @@ globalThis.__spulProbe = {
   | --- | --- |
   | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
+  | `focus` | `true` or `false` |
+  | `choose` | `true` or `false` |
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
@@ -76,6 +78,18 @@ globalThis.__spulProbe = {
   work registered through it keeps the page busy until the page unloads;
   the daemon sends `register` only for periodic work. Non-periodic work is
   declared by the app in the page, where it gets a function that ends it.
+
+- `focus` and `choose` choose an option of a `<select>`. The browser draws its
+  list outside the page, and WebDriver has no input that reaches it, so the
+  probe selects the option by script, as WebDriver's own Element Click does.
+  `focus` gives the `<select>` `node` the focus. The page may fill the list
+  again as it hears of that, so the daemon waits until the page has settled
+  and looks the option up in the tree it has then. `choose` selects the
+  option `node`, and fires `input` and `change` on its `<select>` if that
+  changed anything. Each marks an input before the page hears of it, and
+  replies `true`. It replies `false`, and has done nothing, if the page has
+  no such node any more or a person could not do that to it: it is disabled
+  or hidden, or no `<select>`, or no option of one.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
@@ -159,6 +173,13 @@ waits for the next part, and no longer once the stream has sent nothing for two
 seconds or has gone on for five. With `pipeTo` only the end is seen, so only the
 five seconds count. A stream of events (`text/event-stream`, asked for with
 GET) that is read as a stream does not keep the page busy.
+
+A page is busy with `worker <url>` from when it posts a message to a `Worker`
+or a `SharedWorker` until one has come back for it. The wait ends once the
+worker has said nothing for two seconds. One that has never said anything is
+then not waited for again until it speaks. A page and a worker that go on for
+five seconds after the last input are not waited for until they fall quiet.
+Nor is a worker that was stopped, or whose script did not load.
 
 ### Code on demand
 

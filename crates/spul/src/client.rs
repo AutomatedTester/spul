@@ -2,16 +2,20 @@
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use spul_protocol::protocol::{Error, ErrorKind, Method, Response, JSONRPC};
+use spul_protocol::{
+    codes::ErrorCode,
+    protocol::{Error, ErrorKind, Method, Response, JSONRPC},
+    tool::ToolError,
+};
 use tokio::net::TcpStream;
 use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
 /// Why a call produced no result.
 #[derive(Debug)]
 pub enum Failure {
-    /// The daemon could not be reached or the connection broke.
+    /// The connection to the daemon broke, or it sent what cannot be read.
     Transport(String),
-    /// The daemon answered with an error.
+    /// The daemon answered with an error, or could not be reached.
     Rpc(Error),
 }
 
@@ -39,12 +43,17 @@ impl Failure {
         }
     }
 
-    /// What to print on stderr: the message, then each valid next call.
+    /// What to print on stderr: the message, with its code if it has one,
+    /// each valid next call, and where the code is explained.
     pub fn report(&self) -> String {
         match self {
             Failure::Transport(e) => format!("spul: {e}"),
             Failure::Rpc(e) => {
-                let mut text = format!("spul: {}", e.message);
+                let code = e.data.error_code.as_deref();
+                let mut text = match code {
+                    Some(code) => format!("error[{code}]: {}", e.message),
+                    None => format!("spul: {}", e.message),
+                };
                 if let Some(choices) = e.data.choices.as_ref().filter(|c| !c.is_empty()) {
                     let listed: Vec<String> = choices
                         .iter()
@@ -68,6 +77,10 @@ impl Failure {
                     if let Some(why) = &next.why {
                         text.push_str(&format!("  # {why}"));
                     }
+                }
+                // A newer daemon's code may be one this spul cannot explain.
+                if let Some(code) = code.and_then(ErrorCode::of) {
+                    text.push_str(&format!("\n  more: spul explain {code}"));
                 }
                 text
             }
@@ -114,9 +127,10 @@ pub struct Client {
 
 impl Client {
     pub async fn connect(url: &str) -> Result<Client, Failure> {
-        let (socket, _) = tokio_tungstenite::connect_async(url)
-            .await
-            .map_err(|e| Failure::Transport(format!("cannot reach the daemon at {url}: {e}")))?;
+        let (socket, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| {
+            let why = format!("cannot reach the daemon at {url}: {e}");
+            Failure::Rpc(ToolError::known(ErrorCode::NoDaemon, why).into())
+        })?;
         Ok(Client { socket, next_id: 1 })
     }
 

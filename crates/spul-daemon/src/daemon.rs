@@ -14,6 +14,7 @@ use async_trait::async_trait;
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, Capability, DivergeParams, Error, ErrorKind,
         HandleReadParams, HttpSendParams, ItemOutcome, Method, NextCall, Node, Outcome, RunItem,
@@ -1426,7 +1427,12 @@ impl Daemon {
                 let budget = params.max_bytes;
                 let run = self.next_id("r");
                 let items = self.engine.test(&run, params).await?;
-                self.bounded(run_result(run, items), &["/items"], budget)
+                let mut result = run_result(run, items);
+                if result.items.is_empty() {
+                    result.reason = Some(NO_TESTS.into());
+                    result.error_code = Some(ErrorCode::NoTests.to_string());
+                }
+                self.bounded(result, &["/items"], budget)
             }
             Method::ContractCheck => {
                 let params: spul_protocol::protocol::ContractCheckParams = decode(method, params)?;
@@ -1483,6 +1489,10 @@ fn stored_bytes(
         why: Some("the same read with room for the whole of it".into()),
     }]))
 }
+
+/// Why a test run with no items checked nothing.
+const NO_TESTS: &str = "found no tests to run; a JavaScript package needs a test script in its \
+                        package.json";
 
 /// A run fails if any item failed. Otherwise a tool error in any item makes
 /// the run a tool error: Spul could not tell. A run with no items at all is

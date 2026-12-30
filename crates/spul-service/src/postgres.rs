@@ -21,19 +21,18 @@ use tokio::process::Command;
 
 mod clock;
 #[cfg_attr(windows, path = "postgres/server_windows.rs")]
+#[cfg_attr(not(windows), path = "postgres/server_unix.rs")]
 mod server;
 
 pub use clock::DatabaseClock;
-use server::{serve, Server};
+use server::{serve, Server, DELETE_GRACE};
 
 /// How often a start is tried again on another port, when something else
 /// took the free one first.
 const PORT_TRIES: usize = 3;
 
-/// How long a stopped server's directory has to be deleted. Windows deletes
-/// no file that a process of the server's still has open as it ends.
-const DELETE_GRACE: Duration = Duration::from_secs(if cfg!(windows) { 5 } else { 0 });
-/// How often that is tried.
+/// How often it is tried to delete a stopped server's directory, until
+/// [`DELETE_GRACE`] is up.
 const DELETE_EVERY: Duration = Duration::from_millis(20);
 
 /// A running server. Dropping it stops the server and deletes its data;
@@ -169,12 +168,7 @@ impl Postgres {
         psql.args(["--tuples-only", "--no-align", "--command", sql]);
         let out = run(psql, what).await?;
         let out = out.trim_end();
-        // psql ends its lines so there.
-        Ok(if cfg!(windows) {
-            out.replace("\r\n", "\n")
-        } else {
-            out.to_owned()
-        })
+        Ok(server::lines(out))
     }
 
     fn psql(&self, database: &str) -> Command {
@@ -308,11 +302,7 @@ async fn find() -> ToolResult<PathBuf> {
             candidates.push(String::from_utf8_lossy(&out.stdout).trim().into());
         }
     }
-    let lib = if cfg!(windows) {
-        PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join("PostgreSQL")
-    } else {
-        "/usr/lib/postgresql".into()
-    };
+    let lib = server::installed();
     let mut versions: Vec<u32> = std::fs::read_dir(&lib)
         .into_iter()
         .flatten()
