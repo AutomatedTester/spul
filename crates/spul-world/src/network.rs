@@ -3388,4 +3388,34 @@ mod tests {
             (Some("/w==".into()), Some(BodyEncoding::Base64))
         );
     }
+
+    /// The words are Firefox 162's.
+    #[test]
+    fn what_a_page_gave_up_in_firefox_is_no_such_request() {
+        let refused = |error: &str, message: &str| BidiError::Command {
+            method: "network.continueResponse".into(),
+            error: error.into(),
+            message: message.into(),
+        };
+        let kind = |e| match given_up(e) {
+            BidiError::Command { error, .. } => error,
+            other => panic!("{other:?}"),
+        };
+        let unexpected = "[Exception... \"Unexpected error\"  nsresult: \"0x8000ffff \
+                          (NS_ERROR_UNEXPECTED)\"  location: \"JS frame :: network.sys.mjs :: \
+                          continueResponse :: line 1074\"  data: no]";
+        assert_eq!(
+            kind(refused("unknown error", unexpected)),
+            "no such request"
+        );
+        // Any other error stays what it is.
+        assert_eq!(
+            kind(refused("unknown error", "[Exception... ]")),
+            "unknown error"
+        );
+        assert_eq!(
+            kind(refused("invalid argument", unexpected)),
+            "invalid argument"
+        );
+    }
 }
