@@ -7,7 +7,8 @@
 //
 // Some workers are told things that they do not answer. The page waits no
 // longer once a worker has said nothing for WORKER_SILENCE_MS, and does not
-// wait again for one that has never said anything until it does. A page and a
+// wait again for one that has never said anything until it does. That time
+// starts once its script has loaded, where the browser tells. A page and a
 // worker that go on and on are waited for WORKER_LIMIT_MS from the last input,
 // and then not until they have fallen quiet.
 //
@@ -39,6 +40,8 @@ export interface WorkerWindow {
   Worker?: unknown;
   SharedWorker?: unknown;
   MessagePort?: unknown;
+  PerformanceObserver?: unknown;
+  document?: { baseURI?: string };
 }
 
 export interface WorkerTools {
@@ -65,6 +68,8 @@ class Talk {
   #mute = false;
   /** Whether nothing will ever answer. */
   #stopped = false;
+  /** Whether its script is still on the way. */
+  #loading: boolean;
   /** Whether either has said something in the last while, so that this is looked at. */
   #going = false;
   /** How many looks it has gone on for, and for how many nothing was said. */
@@ -72,8 +77,9 @@ class Talk {
   #quiet = 0;
   #inputs = 0;
 
-  constructor(reason: string, tools: WorkerTools) {
+  constructor(reason: string, loading: boolean, tools: WorkerTools) {
     this.#reason = reason;
+    this.#loading = loading;
     this.#tools = tools;
   }
 
@@ -88,7 +94,14 @@ class Talk {
     if (!this.#isBackground()) this.#end ??= this.#tools.begin(this.#reason);
   }
 
+  loaded(): void {
+    if (!this.#loading) return;
+    this.#loading = false;
+    this.#quiet = 0;
+  }
+
   answered(): void {
+    this.loaded();
     this.#spoke = true;
     this.#mute = false;
     this.#quiet = 0;
@@ -120,7 +133,8 @@ class Talk {
     this.#going = true;
     this.#tools.setTimeout(() => {
       this.#looks++;
-      if (++this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+      if (!this.#loading) this.#quiet++;
+      if (this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
         this.#mute = !this.#spoke;
         this.#owed = 0;
         this.#going = false;
@@ -133,9 +147,60 @@ class Talk {
   }
 }
 
+type Loaded = (list: { getEntries: () => Array<{ name: string }> }) => void;
+
+/** The workers' scripts that are on the way. */
+class Loads {
+  readonly #win: WorkerWindow;
+  readonly #waiting = new Map<string, Array<() => void>>();
+  #observing = false;
+
+  constructor(win: WorkerWindow) {
+    this.#win = win;
+  }
+
+  /**
+   * Calls `then` once the script at `url` has loaded, which the browser says
+   * before the worker's first word. Gives whether it will.
+   */
+  expect(url: string, then: () => void): boolean {
+    let script: URL;
+    try {
+      script = new URL(url, this.#win.document?.baseURI);
+    } catch {
+      return false;
+    }
+    if (!/^https?:$/.test(script.protocol) || !this.#observe()) return false;
+    script.hash = "";
+    const waiting = this.#waiting.get(script.href);
+    if (waiting) waiting.push(then);
+    else this.#waiting.set(script.href, [then]);
+    return true;
+  }
+
+  #observe(): boolean {
+    if (this.#observing) return true;
+    const Observer = this.#win.PerformanceObserver as
+      | (new (heard: Loaded) => { observe: (what: { type: string }) => void })
+      | undefined;
+    if (!Observer) return false;
+    new Observer((list) => {
+      for (const { name } of list.getEntries()) {
+        const script = name.split("#", 1)[0] as string;
+        const waiting = this.#waiting.get(script);
+        this.#waiting.delete(script);
+        waiting?.forEach((then) => then());
+      }
+    }).observe({ type: "resource" });
+    this.#observing = true;
+    return true;
+  }
+}
+
 /** Keeps the page busy while a worker owes it an answer. */
 export function trackWorkers(win: WorkerWindow, tools: WorkerTools): void {
   const talks = new WeakMap<object, Talk>();
+  const loads = new Loads(win);
   for (const name of ["Worker", "SharedWorker"] as const) {
     const Native = win[name] as Constructor | undefined;
     if (typeof Native !== "function") continue;
@@ -149,7 +214,10 @@ export function trackWorkers(win: WorkerWindow, tools: WorkerTools): void {
       construct(target, args, newTarget) {
         const worker = Reflect.construct(target, args, newTarget) as Speaker;
         const speaker = port ? (Reflect.apply(port, worker, []) as Speaker) : worker;
-        const talk = new Talk(`worker ${shortened(String(args[0]))}`, tools);
+        const url = String(args[0]);
+        // Nothing tells of a shared worker's: another page may have loaded it.
+        const loading = !port && loads.expect(url, () => talk.loaded());
+        const talk: Talk = new Talk(`worker ${shortened(url)}`, loading, tools);
         talks.set(speaker, talk);
         // Heard before the page's own handlers.
         for (const type of ["message", "messageerror"]) {

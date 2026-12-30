@@ -424,14 +424,17 @@ var __spulIdle = (() => {
     #mute = false;
     /** Whether nothing will ever answer. */
     #stopped = false;
+    /** Whether its script is still on the way. */
+    #loading;
     /** Whether either has said something in the last while, so that this is looked at. */
     #going = false;
     /** How many looks it has gone on for, and for how many nothing was said. */
     #looks = 0;
     #quiet = 0;
     #inputs = 0;
-    constructor(reason, tools) {
+    constructor(reason, loading, tools) {
       this.#reason = reason;
+      this.#loading = loading;
       this.#tools = tools;
     }
     asked() {
@@ -444,7 +447,13 @@ var __spulIdle = (() => {
       if (!this.#going) this.#look();
       if (!this.#isBackground()) this.#end ??= this.#tools.begin(this.#reason);
     }
+    loaded() {
+      if (!this.#loading) return;
+      this.#loading = false;
+      this.#quiet = 0;
+    }
     answered() {
+      this.loaded();
       this.#spoke = true;
       this.#mute = false;
       this.#quiet = 0;
@@ -470,7 +479,8 @@ var __spulIdle = (() => {
       this.#going = true;
       this.#tools.setTimeout(() => {
         this.#looks++;
-        if (++this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+        if (!this.#loading) this.#quiet++;
+        if (this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
           this.#mute = !this.#spoke;
           this.#owed = 0;
           this.#going = false;
@@ -482,8 +492,50 @@ var __spulIdle = (() => {
       }, WORKER_LOOK_MS);
     }
   };
+  var Loads = class {
+    #win;
+    #waiting = /* @__PURE__ */ new Map();
+    #observing = false;
+    constructor(win) {
+      this.#win = win;
+    }
+    /**
+     * Calls `then` once the script at `url` has loaded, which the browser says
+     * before the worker's first word. Gives whether it will.
+     */
+    expect(url, then) {
+      let script;
+      try {
+        script = new URL(url, this.#win.document?.baseURI);
+      } catch {
+        return false;
+      }
+      if (!/^https?:$/.test(script.protocol) || !this.#observe()) return false;
+      script.hash = "";
+      const waiting = this.#waiting.get(script.href);
+      if (waiting) waiting.push(then);
+      else this.#waiting.set(script.href, [then]);
+      return true;
+    }
+    #observe() {
+      if (this.#observing) return true;
+      const Observer = this.#win.PerformanceObserver;
+      if (!Observer) return false;
+      new Observer((list) => {
+        for (const { name } of list.getEntries()) {
+          const script = name.split("#", 1)[0];
+          const waiting = this.#waiting.get(script);
+          this.#waiting.delete(script);
+          waiting?.forEach((then) => then());
+        }
+      }).observe({ type: "resource" });
+      this.#observing = true;
+      return true;
+    }
+  };
   function trackWorkers(win, tools) {
     const talks = /* @__PURE__ */ new WeakMap();
+    const loads = new Loads(win);
     for (const name of ["Worker", "SharedWorker"]) {
       const Native = win[name];
       if (typeof Native !== "function") continue;
@@ -494,7 +546,9 @@ var __spulIdle = (() => {
         construct(target, args, newTarget) {
           const worker = Reflect.construct(target, args, newTarget);
           const speaker = port ? Reflect.apply(port, worker, []) : worker;
-          const talk = new Talk(`worker ${shortened(String(args[0]))}`, tools);
+          const url = String(args[0]);
+          const loading = !port && loads.expect(url, () => talk.loaded());
+          const talk = new Talk(`worker ${shortened(url)}`, loading, tools);
           talks.set(speaker, talk);
           for (const type of ["message", "messageerror"]) {
             hear(speaker, type, () => talk.answered());
