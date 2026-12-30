@@ -169,7 +169,7 @@ fn say(program: &str, recorded: &Recorded, outcome: RunOutcome) {
             || !recorded.errors.is_empty() => {}
         0 => eprintln!(
             "spul: recorded nothing: {program} opened no browser session at the address in \
-             {URL}. Have its settings use that address: \
+             {URL}. Have its settings use that address, or run Cypress in Firefox: \
              https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md"
         ),
         n => {

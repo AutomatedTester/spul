@@ -444,6 +444,18 @@ impl Classic {
             || caps["firstMatch"]
                 .as_array()
                 .is_some_and(|all| all.iter().any(|c| c["webSocketUrl"] == true));
+        // The driver would only say that nothing matched.
+        let wanted = caps["alwaysMatch"]["browserName"].as_str();
+        let driven = self.options.browser;
+        if let Some(wanted) = wanted.and_then(BrowserKind::from_name) {
+            if wanted != driven {
+                return Err(internal(format!(
+                    "it asks for {wanted}, and Spul drives {driven}: set SPUL_BROWSER={wanted}",
+                    wanted = wanted.name(),
+                    driven = driven.name(),
+                )));
+            }
+        }
         self.options.apply_for_driver(caps);
         // Spul records over BiDi whether or not the client asked for it.
         // A key may not be in both alwaysMatch and firstMatch.

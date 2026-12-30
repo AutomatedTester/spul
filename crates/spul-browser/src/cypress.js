@@ -4,6 +4,9 @@
 (tell) => {
   if (window.top !== window) return;
 
+  // Commands that Cypress adds to those of a test.
+  const OWN = new Set(["end-logGroup", "within-restore"]);
+
   let asked = 0;
   const waiting = new Map();
   Object.defineProperty(window, Symbol.for("spul.answer"), {
@@ -38,8 +41,11 @@
   const follow = (cypress) => {
     if (typeof cypress?.on !== "function") return;
     let picture;
+    let told = false;
     cypress.on("command:start:async", async (command) => {
       await picture;
+      told = !OWN.has(command.get("name"));
+      if (!told) return;
       await say({
         command: command.get("name"),
         args: plain([...(command.get("args") ?? [])]),
@@ -47,7 +53,7 @@
       });
     });
     cypress.on("command:end", () => {
-      picture = say({ ok: true });
+      if (told) picture = say({ ok: true });
     });
     cypress.on("command:failed", (_command, error) => {
       picture = say({ ok: false, error: String(error?.message ?? error) });
