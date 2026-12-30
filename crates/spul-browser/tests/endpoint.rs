@@ -458,8 +458,8 @@ async fn a_firefox_whose_tab_never_has_an_id_gives_the_client_no_session() {
     assert_eq!(asked_and_answered(&timeline), (1, 1));
 }
 
-/// WebDriver takes a dialog away when a screenshot is asked for, and the
-/// client that is about to answer it finds none.
+/// A browser that speaks BiDi dismisses a dialog as it opens, unless it is
+/// told not to: the client did not ask for BiDi, so it does not know.
 #[tokio::test]
 async fn a_dialog_stays_open_for_the_client_to_answer() {
     let Some((endpoint, timeline)) = endpoint().await else {
