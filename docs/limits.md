@@ -38,8 +38,13 @@ and where, is in [Supported frameworks](frameworks.md).
 ## Your tests
 
 - **Tests written with Spul's client are in TypeScript or JavaScript.** Your unit
-  tests stay in the language and the runner they have, and
-  [a WebDriver BiDi suite](adopting.md) can stay as it is.
+  tests stay in the language and the runner they have.
+- **A suite in another tool is recorded, and no more.** `spul record` runs a
+  [WebdriverIO](adopting.md#record-the-suite-you-have) or
+  [Selenium](coming-from-selenium.md) suite once its settings point at Spul.
+  Selenium is tried in Python, JavaScript and Java. Spul does not wait for the
+  app in those tests, find what first differed between two runs of one, or know
+  which of them failed. For that, a test has to use Spul's client.
 - **Elements are found by role and name.** There are no CSS selectors, XPath or
   test ids. A control that has no accessible name needs one, unless it is the
   only one of its role.
