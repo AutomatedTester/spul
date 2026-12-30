@@ -24,13 +24,22 @@ test("a filter keeps what spul's own does", () => {
 });
 
 test("each target that is no shop's is tested by one part on each system and browser", () => {
-  const targets = ["cargo:spul", "cargo:spul-act", "cargo:spul-bench", "cargo:spul-browser", "cargo:spul-build", "cargo:spul-new", "npm:@spul/checkout", "npm:@spul/skill-scenarios", "npm:@spul/new", "py:spul-probe", CHECKS];
+  const targets = ["cargo:spul", "cargo:spul-act", "cargo:spul-bench", "cargo:spul-browser", "cargo:spul-build", "cargo:spul-new", "npm:@spul/checkout", "npm:@spul/skill-scenarios", "npm:@spul/new", CHECKS];
   // Shards and parts of one crate share a filter, so filters are what counts.
   const places = [linux.filter((p) => p.browser === "chrome"), linux.filter((p) => p.browser === "firefox"), windows];
   for (const parts of places) {
     const filters = [...new Set(parts.map((p) => p.filter))];
     for (const target of targets) assert.equal(filters.filter((f) => keeps(f, target)).length, 1, target);
   }
+});
+
+test("the service probes' own tests, which use no browser, run once on each system", () => {
+  for (const target of ["py:spul-probe", "rb:ruby", "npm:@spul/probe-node", "npm:@spul/probe-conformance"]) {
+    assert.deepEqual(linux.filter((p) => keeps(p.filter, target)).map((p) => `${p.part}, ${p.browser}`), ["spul ci, chrome"], target);
+    assert.deepEqual(windows.filter((p) => keeps(p.filter, target)).map((p) => p.part), ["spul ci"], target);
+  }
+  // The web probe's do.
+  assert.equal(linux.filter((p) => keeps(p.filter, "npm:@spul/probe-web")).length, 2);
 });
 
 test("a change to Spul itself, or to how CI runs, runs everything", () => {
@@ -56,6 +65,16 @@ test("a probe's own test file runs that probe's tests, not each service with the
   for (const file of ["probe/python/test/test_install.py", "probe/node/test/clock.test.ts"]) {
     assert.deepEqual(names([reach(file, ["npm:@spul/shop-vue", "npm:@spul/checkout"], SHOPS)]), { linux: ["spul ci, chrome", "spul ci, firefox"], windows: ["spul ci"], shops: [] }, file);
   }
+});
+
+test("a change to the website runs none of these, as it has a job of its own", () => {
+  for (const file of ["site/src/pages/new.astro", "site/README.md", "site/public/icon.svg"]) {
+    assert.deepEqual(names([reach(file, ["npm:spul-site"], SHOPS)]), { linux: [], windows: [], shops: [] }, file);
+    assert.deepEqual(reach(file, [], SHOPS), [], file);
+  }
+  // But for its packages, which are part of the build graph that a test reads.
+  assert.ok(names([reach("site/package.json", ["npm:spul-site"], SHOPS)]).linux.includes("Rust build, gaps and bench, chrome"));
+  for (const parts of [linux, windows]) assert.ok(!parts.some(({ filter }) => keeps(filter, "npm:spul-site")));
 });
 
 test("a change to one shop runs that shop", () => {

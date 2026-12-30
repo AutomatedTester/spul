@@ -47,8 +47,10 @@ env:
 
 jobs:
   # The release build of spul that the Linux jobs run, so that each of them
-  # does not spend two minutes on it. The speed jobs build their own: what
-  # they compare has to come from one machine and one compiler. It waits for
+  # does not spend two minutes on it, and the debug build of Spul's crates that
+  # `spul ci` starts with, which takes each half a minute. The speed jobs take
+  # theirs from `speed-build`: one machine and one compiler has to build both
+  # that they compare. This waits for
   # nothing, so that a long queue for machines is waited in once, by this and
   # `changes` side by side.
   #
@@ -84,6 +86,22 @@ jobs:
           # As long as GitHub can run a failed job again.
           retention-days: 30
           if-no-files-found: error
+      # In the two steps that `spul ci` builds them in: cargo builds a crate
+      # again when the others in its command ask for other features of what it
+      # uses.
+      - name: Build Spul's crates as spul ci does
+        run: |
+          cargo build --workspace --exclude spul-engine --exclude spul --exclude spul-bench
+          cargo build -p spul-engine -p spul
+          bash .github/actions/setup/built.sh keep "$RUNNER_TEMP/spul-debug"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spul-linux-debug
+          path: ${{ runner.temp }}/spul-debug
+          # It is big, and a job that finds it gone builds the crates itself.
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -115,15 +133,14 @@ jobs:
         with:
           browser: ${{ matrix.browser }}
           save-cache: ${{ matrix.part == 'spul ci' && matrix.browser == 'chrome' }}
-          # The job that saves the cache builds spul itself, so that the cache
-          # has what a release build needs.
-          spul: ${{ !(matrix.part == 'spul ci' && matrix.browser == 'chrome') && 'spul-linux' || '' }}
+          spul: spul-linux
       # The Bundler adapter's tests: the machine's own Ruby has no Bundler.
       - if: startsWith(matrix.part, 'Rust build')
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
-      - if: (matrix.part == 'spul ci' || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
+      # Firefox's `spul ci` leaves the probes' own tests to Chrome's.
+      - if: ((matrix.part == 'spul ci' && matrix.browser == 'chrome') || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
         uses: ./.github/actions/setup-ruby-probe
       # The tests that build and mount an Angular component, in spul-build and
       # spul-engine. It is a project of its own, too big for every job.
@@ -244,11 +261,42 @@ jobs:
   # on the same machine, by the budgets in budgets.toml (spec/performance.md).
   # A count blocks once it has a limit. Times are only reported while their budgets say
   # `blocks = false`. The nightly run on trunk is speed-nightly.yml.
-  speed:
-    name: Spul keeps to its speed budgets (${{ matrix.part }})
+  #
+  # This builds both, and spul-bench, once for all of those jobs.
+  speed-build:
+    name: Build both sides of the speed comparison
     needs: changes
     # Not knowing what a pull request touches is a reason to measure it.
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.speed != 'false' && needs.changes.outputs.spec_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The merge of the pull request into its base, whose first parent is
+      # the base: the pull request's own changes are all that differs.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      # The cache of the other Linux jobs (.github/actions/setup).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spul
+          save-if: false
+      - run: bash .github/actions/speed-checkouts/sides.sh build HEAD^1 "$RUNNER_TEMP" "$RUNNER_TEMP/built"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spul-speed
+          path: ${{ runner.temp }}/built
+          # As long as GitHub can run a failed job again.
+          retention-days: 30
+          if-no-files-found: error
+
+  speed:
+    name: Spul keeps to its speed budgets (${{ matrix.part }})
+    needs: speed-build
+    # `changes` can have failed, which must not skip this.
+    if: ${{ !cancelled() && needs.speed-build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -270,6 +318,9 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           browser: ${{ matrix.browser }}
+          spul: spul-speed
+          # Nothing here runs `spul ci`.
+          crates: "false"
       # For the Ruby sample: the machine's own Ruby has no Bundler.
       - if: startsWith(matrix.part, 'no app')
         uses: ruby/setup-ruby@v1
@@ -279,6 +330,7 @@ jobs:
         uses: ./.github/actions/speed-checkouts
         with:
           base: HEAD^1
+          built: target/release
       - name: Measure the pull request and its base in turn
         env:
           OURS: ${{ steps.commits.outputs.ours }}
@@ -313,6 +365,7 @@ jobs:
       schemas: ${{ steps.spec.outputs.schemas }}
       skills: ${{ steps.skills.outputs.touched }}
       speed: ${{ steps.speed.outputs.touched }}
+      site: ${{ steps.site.outputs.touched }}
     steps:
       # A file that moved counts by its old name too. No test and no build
       # reads the Markdown in spec/.
@@ -355,7 +408,27 @@ jobs:
             echo "touched=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # The other way round from the one above: this names what no budget
+      # The website shows the guides in docs/, whose links to other files have to
+      # lead somewhere: so a file that goes, or moves, counts wherever it is. Its
+      # home page names the files that show it is true, which are here as well.
+      - name: Does it touch the website or what it shows?
+        id: site
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
+          gone=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | select(.status == "removed" or .status == "renamed") | .filename')
+          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills))/|crates/spul/(src/client|tests/explain)\.rs$|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
+          if [ -n "$gone" ] || grep -qE "$pattern" <<< "$files"; then
+            echo "touched=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "touched=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The other way round from the two above: this names what no budget
       # runs, so that anything new is measured. A file that moved counts by its
       # old name too. The example apps are not in it: Spul works out the build
       # graph of the whole repository, and each app adds packages to that. The
@@ -396,6 +469,43 @@ jobs:
       windows: ${{ needs.build.outputs.windows-shops }}
       spul: spul-linux
 
+  # The website, for a pull request that changes it or what it shows, and for
+  # every push to trunk.
+  site:
+    name: Spul builds and tests its website
+    needs: [changes, build]
+    # Not knowing what a pull request touches is a reason to test it.
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.site != 'false' && needs.changes.outputs.spec_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          browser: chrome
+          spul: spul-linux
+      - name: Spul builds and tests the website
+        run: ./target/release/spul ci --filter npm:spul-site
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+      # To look at it before it merges: unpack it, and serve the directory.
+      - name: Keep the website as it was built
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: website
+          path: site/dist
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Keep what each command printed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-logs-site
+          path: target/spul/logs
+          retention-days: 7
+          if-no-files-found: ignore
+
   windows:
     name: Spul on Windows
     needs: [changes, build]
@@ -424,7 +534,7 @@ jobs:
   # for it: an issue stays open from then until trunk passes.
   trunk:
     name: Say whether trunk passes
-    needs: [build, spul, shops, windows, frameworks]
+    needs: [build, spul, site, shops, windows, frameworks]
     if: ${{ !cancelled() && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -424,30 +424,40 @@ var __spulIdle = (() => {
     #mute = false;
     /** Whether nothing will ever answer. */
     #stopped = false;
+    /** Whether its script is still on the way. */
+    #loading;
     /** Whether either has said something in the last while, so that this is looked at. */
     #going = false;
     /** How many looks it has gone on for, and for how many nothing was said. */
     #looks = 0;
     #quiet = 0;
     #inputs = 0;
-    constructor(reason, tools) {
+    constructor(reason, loading, tools) {
       this.#reason = reason;
+      this.#loading = loading;
       this.#tools = tools;
     }
     asked() {
       if (this.#mute || this.#stopped) return;
       this.#owed++;
       this.#quiet = 0;
-      const inputs = this.#tools.inputs();
-      if (!this.#going || inputs !== this.#inputs) this.#looks = 0;
-      this.#inputs = inputs;
+      if (!this.#going) this.#looks = 0;
+      this.#sinceInput();
       if (!this.#going) this.#look();
       if (!this.#isBackground()) this.#end ??= this.#tools.begin(this.#reason);
     }
+    loaded() {
+      if (!this.#loading) return;
+      this.#loading = false;
+      this.#quiet = 0;
+    }
     answered() {
+      this.loaded();
       this.#spoke = true;
       this.#mute = false;
       this.#quiet = 0;
+      this.#sinceInput();
+      if (this.#going && this.#isBackground()) this.#tools.aside();
       if (this.#owed === 0 || --this.#owed > 0) return;
       this.#tools.task(() => {
         if (this.#owed === 0) this.#letGo();
@@ -457,6 +467,12 @@ var __spulIdle = (() => {
     stopped() {
       this.#stopped = true;
       this.#letGo();
+    }
+    /** Starts the time that the two may go on for again, if there was an input. */
+    #sinceInput() {
+      const inputs = this.#tools.inputs();
+      if (inputs !== this.#inputs) this.#looks = 0;
+      this.#inputs = inputs;
     }
     /** Whether the two have gone on for too long to be waited for. */
     #isBackground() {
@@ -470,7 +486,10 @@ var __spulIdle = (() => {
       this.#going = true;
       this.#tools.setTimeout(() => {
         this.#looks++;
-        if (++this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+        if (!this.#loading) this.#quiet++;
+        const never = this.#loading && this.#isBackground();
+        if (never || this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+          this.#loading = false;
           this.#mute = !this.#spoke;
           this.#owed = 0;
           this.#going = false;
@@ -482,8 +501,56 @@ var __spulIdle = (() => {
       }, WORKER_LOOK_MS);
     }
   };
+  var Loads = class {
+    #win;
+    /** The browser's own, whatever the page puts in its place. */
+    #Observer;
+    #waiting = /* @__PURE__ */ new Map();
+    #observing = false;
+    constructor(win) {
+      this.#win = win;
+      this.#Observer = win.PerformanceObserver;
+    }
+    /**
+     * Calls `then` once the script at `url` has loaded, which the browser says
+     * before the worker's first word. Gives whether it will.
+     */
+    expect(url, then) {
+      let script;
+      try {
+        script = new URL(url, this.#win.document?.baseURI);
+      } catch {
+        return false;
+      }
+      if (!/^https?:$/.test(script.protocol) || !this.#observe()) return false;
+      script.hash = "";
+      const waiting = this.#waiting.get(script.href);
+      if (waiting) waiting.push(then);
+      else this.#waiting.set(script.href, [then]);
+      return true;
+    }
+    #observe() {
+      if (this.#observing) return true;
+      if (!this.#Observer) return false;
+      try {
+        new this.#Observer((list) => {
+          for (const { name } of list.getEntries()) {
+            const script = name.split("#", 1)[0];
+            const waiting = this.#waiting.get(script);
+            this.#waiting.delete(script);
+            waiting?.forEach((then) => then());
+          }
+        }).observe({ type: "resource" });
+      } catch {
+        return false;
+      }
+      this.#observing = true;
+      return true;
+    }
+  };
   function trackWorkers(win, tools) {
     const talks = /* @__PURE__ */ new WeakMap();
+    const loads = new Loads(win);
     for (const name of ["Worker", "SharedWorker"]) {
       const Native = win[name];
       if (typeof Native !== "function") continue;
@@ -494,7 +561,9 @@ var __spulIdle = (() => {
         construct(target, args, newTarget) {
           const worker = Reflect.construct(target, args, newTarget);
           const speaker = port ? Reflect.apply(port, worker, []) : worker;
-          const talk = new Talk(`worker ${shortened(String(args[0]))}`, tools);
+          const url = String(args[0]);
+          const loading = !port && loads.expect(url, () => talk.loaded());
+          const talk = new Talk(`worker ${shortened(url)}`, loading, tools);
           talks.set(speaker, talk);
           for (const type of ["message", "messageerror"]) {
             hear(speaker, type, () => talk.answered());
@@ -736,15 +805,16 @@ var __spulIdle = (() => {
   function shortened2(url) {
     return url.length > REASON_URL ? `${url.slice(0, REASON_URL)}…` : url;
   }
-  function trackImages(win, tracker, later) {
+  function trackImages(win, tracker, later, setTimeout) {
     const doc = win.document;
     if (!doc?.images) return;
+    const loads = lazyLoads(win, tracker, setTimeout);
     tracker.addCheck(() => {
       const reasons = [];
       const images = doc.images;
       for (let i = 0; i < images.length; i++) {
         const image = images[i];
-        if (!image.complete && image.loading !== "lazy") {
+        if (image.loading === "lazy" ? loads(image) : !image.complete) {
           reasons.push(`image ${shortened2(image.currentSrc || image.src)}`);
         }
       }
@@ -754,6 +824,42 @@ var __spulIdle = (() => {
     const settled = () => tracker.recheck();
     doc.addEventListener?.("load", settled, { capture: true });
     doc.addEventListener?.("error", settled, { capture: true });
+  }
+  function lazyLoads(win, tracker, setTimeout) {
+    const Observer = win.IntersectionObserver;
+    if (!Observer) return () => false;
+    const inView = /* @__PURE__ */ new WeakMap();
+    const area = ({ width, height }) => width * height;
+    const observer = new Observer(
+      (entries) => {
+        for (const { target, isIntersecting, intersectionRect, boundingClientRect } of entries) {
+          if (!inView.has(target)) continue;
+          const shows = area(intersectionRect) > 0 || area(boundingClientRect) === 0;
+          inView.set(target, isIntersecting && shows);
+        }
+        tracker.recheck();
+      },
+      { threshold: [0, 1e-6] }
+    );
+    const forget = (image) => {
+      if (inView.delete(image)) observer.unobserve(image);
+    };
+    return (image) => {
+      if (image.complete || win.document?.hidden) {
+        forget(image);
+        return false;
+      }
+      if (!inView.has(image)) {
+        inView.set(image, void 0);
+        observer.observe(image);
+        setTimeout(() => {
+          if (!inView.has(image) || inView.get(image) !== void 0) return;
+          inView.set(image, false);
+          tracker.recheck();
+        }, VIEW_REPORT_MS);
+      }
+      return inView.get(image) ?? true;
+    };
   }
   var RUN_FRAMES = 2;
   var AWAIT_FRAMES = 30;
@@ -1434,14 +1540,19 @@ var __spulIdle = (() => {
     }
     const frame = nextFrame(win, raf, setTimeout);
     const later = (cb) => isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
-    if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
+    let aside;
+    if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame, () => aside === tracker.marks);
     trackWorkers(win, {
       begin: (reason) => tracker.begin(reason),
       inputs: () => tracker.marks,
+      aside: () => {
+        if (aside === void 0) task(() => aside = void 0);
+        aside = tracker.marks;
+      },
       task,
       setTimeout
     });
-    trackImages(win, tracker, later);
+    trackImages(win, tracker, later, setTimeout);
     const getAnimations = win.document?.getAnimations;
     if (getAnimations) {
       tracker.addCheck(() => {
@@ -1468,14 +1579,26 @@ var __spulIdle = (() => {
     installInputs(win, tracker, isChild, later, setTimeout);
     return code;
   }
-  function trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame) {
+  function trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame, aside) {
     const timers = /* @__PURE__ */ new Map();
     let inTimer = false;
+    let isAside = false;
+    const asAside = (cb) => (...args) => {
+      isAside = true;
+      try {
+        cb(...args);
+      } finally {
+        isAside = false;
+      }
+    };
     const nativeSetTimeout = setTimeout;
     win.setTimeout = (cb, ms, ...args) => {
       const delay = Number(ms ?? 0) || 0;
       if (typeof cb !== "function" || delay > TIMER_HORIZON_MS || inTimer) {
         return nativeSetTimeout(cb, ms, ...args);
+      }
+      if (isAside || aside()) {
+        return nativeSetTimeout(asAside(cb), ms, ...args);
       }
       const end = tracker.begin(`timer ${delay}ms`);
       const id = nativeSetTimeout(
@@ -1507,6 +1630,7 @@ var __spulIdle = (() => {
     let inFrame = false;
     win.requestAnimationFrame = (cb) => {
       if (inFrame) return raf(cb);
+      if (isAside || aside()) return raf(asAside(cb));
       const end = tracker.begin("render");
       const id = raf((t) => {
         frames.delete(id);

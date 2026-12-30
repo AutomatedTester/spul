@@ -61,8 +61,8 @@ globalThis.__spulProbe = {
   | --- | --- |
   | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
-  | `focus` | `true` or `false` |
-  | `choose` | `true` or `false` |
+  | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
+  | `chosen` | `true` or `false` |
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
@@ -79,17 +79,35 @@ globalThis.__spulProbe = {
   the daemon sends `register` only for periodic work. Non-periodic work is
   declared by the app in the page, where it gets a function that ends it.
 
-- `focus` and `choose` choose an option of a `<select>`. The browser draws its
-  list outside the page, and WebDriver has no input that reaches it, so the
-  probe selects the option by script, as WebDriver's own Element Click does.
-  `focus` gives the `<select>` `node` the focus. The page may fill the list
-  again as it hears of that, so the daemon waits until the page has settled
-  and looks the option up in the tree it has then. `choose` selects the
-  option `node`, and fires `input` and `change` on its `<select>` if that
-  changed anything. Each marks an input before the page hears of it, and
-  replies `true`. It replies `false`, and has done nothing, if the page has
-  no such node any more or a person could not do that to it: it is disabled
-  or hidden, or no `<select>`, or no option of one.
+- `choose` and `chosen` choose an option of a `<select>`, with input that the
+  browser itself sends the page, so that its events are trusted
+  (`isTrusted`). The daemon clicks the `<select>`, which opens its list. The
+  page may fill the list again as it hears of that, so the daemon waits until
+  the page has settled and looks the option up in the tree it has then.
+  `choose` gets the `<select>` ready for the keys that take it to the option
+  `node`, and replies with those. The daemon presses them.
+
+  Which keys they are depends on the browser. Where keys of WebDriver's reach
+  the open list, they are those that go to the option, and Enter. The page hears
+  of the choice and not of the way there, unless it styles the list itself
+  (`appearance: base-select`): then it hears each key. Keys do not reach a list
+  that the browser draws in Firefox, nor in Chrome on macOS. There the probe
+  shuts the list and replies with the one key that goes on to the option from
+  right before it. The `<select>` stands there only once the page has heard of
+  that key, and the page hears one `input` and `change`. It must not hear that
+  the probe moved the focus to shut the list.
+
+  `marks` says how many inputs the probe marks: each of the keys that the page
+  hears, and the choice, as the browser says that it is made and before the page
+  hears of it. An option that is chosen already is no choice, and with no marks
+  the daemon asks for one. `choose` replies `null`, and has done nothing, if the
+  page has no such option any more or a person could not choose it: it is
+  disabled or hidden.
+
+  `chosen` ends that, once the keys are pressed or if they will not be. It shuts
+  the list if it is open, and replies whether the option was chosen. If it was
+  not, the `<select>` is as it was before, unless the page has heard of another
+  choice: that one stays.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
@@ -106,9 +124,9 @@ globalThis.__spulProbe = {
   brought the code. The page then stays busy until that code has run (see
   "Code on demand").
 
-- `answer.taken` asks a document what becomes of a `fetch` or an
-  `XMLHttpRequest` of its own, by the request's method and absolute URL (the
-  first URL, if it is redirected). The probe compares URLs without their
+- `answer.taken` asks a document what becomes of a `fetch`, an
+  `XMLHttpRequest` or a script element of its own, by the request's method and
+  absolute URL (the first URL, if it is redirected). The probe compares URLs without their
   fragments, and methods in upper case. It replies once it can tell (see
   "Answers the page takes").
 
@@ -176,10 +194,16 @@ GET) that is read as a stream does not keep the page busy.
 
 A page is busy with `worker <url>` from when it posts a message to a `Worker`
 or a `SharedWorker` until one has come back for it. The wait ends once the
-worker has said nothing for two seconds. One that has never said anything is
+worker has said nothing for two seconds. Those start once its script has
+loaded, where the browser tells the page so: for a `Worker` made from an http or
+https URL. One that has never said anything is
 then not waited for again until it speaks. A page and a worker that go on for
 five seconds after the last input are not waited for until they fall quiet.
 Nor is a worker that was stopped, or whose script did not load.
+
+A page is busy with `image <url>` while an image in the document loads. A lazy
+image (`loading="lazy"`) counts only while some of it is in view, as the browser
+may never load one that is not. A page that is hidden waits for no lazy image.
 
 ### Code on demand
 
@@ -230,10 +254,17 @@ reply to `answer.taken`:
   looks for those up to twenty times after each step, once a task, so a page
   that goes on posting itself tasks is not waited for. A page that reads no
   body, or whose request failed, has taken the answer in the same way once it
-  has been told of the response or the failure.
+  has been told of the response or the failure. A script element that runs as
+  soon as it comes (a classic one whose `async` is true, as it is for one that
+  a script creates) has taken its answer in the same way once it has run or
+  failed.
 - `false`: the page gave up on the request before it had a response.
 - `null`: the page made no such request, or the daemon has already asked about
-  each one it made.
+  each one it made. It is the reply for any other script too (a module, or one
+  that is deferred, ordered or holds up the parser): that can wait for an
+  answer that the gate holds behind its own. So it is for a script that the
+  probe does not see: one inside another element that is added, or in a shadow
+  root.
 
 The daemon asks once about each such request that the browser tells it of,
 whether or not the gate holds it, as soon as it hears of it. Several with the

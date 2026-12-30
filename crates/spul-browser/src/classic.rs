@@ -55,13 +55,14 @@ use crate::{
         internal, keep_profile_in, remove_profile, start_driver, BrowserGuard, BrowserKind,
         LaunchOptions, Profile,
     },
-    endpoint::{Socket, Timelines},
+    cypress,
+    endpoint::{Open, Socket, Timelines, CLOSING},
     record::{self, Recorder},
 };
 
 /// HTTP commands after whose success the endpoint records a frame.
-const CHANGES_SCREEN: [&str; 6] = [
-    "/url", "/back", "/forward", "/refresh", "/click", "/actions",
+const CHANGES_SCREEN: [&str; 8] = [
+    "/url", "/back", "/forward", "/refresh", "/click", "/value", "/clear", "/actions",
 ];
 /// BiDi commands after whose success the endpoint records a frame.
 const BIDI_CHANGES_SCREEN: [&str; 4] = [
@@ -94,21 +95,27 @@ pub(crate) struct Classic {
 struct Ends {
     sessions: Arc<Mutex<HashMap<String, Arc<Session>>>>,
     finished: tokio::sync::mpsc::UnboundedSender<ToolResult<()>>,
+    open: Arc<Open>,
 }
 
 impl Ends {
     /// Ends a session, if it has not ended already. `deleted` says the
     /// client deleted it, so the browser has already closed.
     async fn end(&self, id: &str, deleted: bool) {
-        let Some(session) = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id)
-        else {
-            return;
-        };
-        self.finish(&session, deleted).await;
+        // On a task of its own: a client that leaves drops what answers it.
+        let (ends, id) = (self.clone(), id.to_owned());
+        let ending = tokio::spawn(async move {
+            // Before it is out of the table, where closing looks for it.
+            let _working = ends.open.end().await;
+            let session = {
+                let mut sessions = ends.sessions.lock().unwrap_or_else(|e| e.into_inner());
+                sessions.remove(&id)
+            };
+            if let Some(session) = session {
+                ends.finish(&session, deleted).await;
+            }
+        });
+        let _ = ending.await;
     }
 
     /// Ends a session whose browser went away, unless its client is
@@ -251,7 +258,7 @@ struct Session {
     /// must not stop geckodriver mid-reply.
     deleting: AtomicBool,
     /// Spul's own BiDi connection, for recording.
-    _bidi: Arc<BidiClient>,
+    bidi: Arc<BidiClient>,
     /// The browser's BiDi socket for this session, as the driver gave it:
     /// chromedriver serves it on its own port, Firefox on another.
     upstream: String,
@@ -295,6 +302,7 @@ impl Classic {
         addr: SocketAddr,
         finished: tokio::sync::mpsc::UnboundedSender<ToolResult<()>>,
         idle_timeout: Option<Duration>,
+        open: Arc<Open>,
     ) -> Self {
         let browser = options.browser;
         Self {
@@ -304,6 +312,7 @@ impl Classic {
             ends: Ends {
                 sessions: Arc::new(Mutex::new(HashMap::new())),
                 finished,
+                open,
             },
             // geckodriver closes each connection after its reply, so a
             // pooled connection would fail the next request.
@@ -315,6 +324,17 @@ impl Classic {
                 .build_http(),
             idle_timeout,
         }
+    }
+
+    /// Ends every session that is open.
+    pub(crate) async fn end_all(&self) {
+        let open: Vec<String> = {
+            let sessions = self.ends.sessions.lock();
+            let sessions = sessions.unwrap_or_else(|e| e.into_inner());
+            sessions.keys().cloned().collect()
+        };
+        let all = open.iter().map(|id| self.ends.end(id, false));
+        futures_util::future::join_all(all).await;
     }
 
     /// A session, marked busy until the guard drops, so it cannot be
@@ -330,7 +350,7 @@ impl Classic {
     }
 
     /// Answers one classic HTTP request.
-    pub(crate) async fn handle(&self, request: Request<Incoming>) -> Response<Body> {
+    pub(crate) async fn handle(self: &Arc<Self>, request: Request<Incoming>) -> Response<Body> {
         let method = request.method().clone();
         // Forwarded with its query, matched without.
         let target = request
@@ -357,14 +377,16 @@ impl Classic {
                 StatusCode::OK,
                 json!({"value": {"ready": true, "message": "Spul starts a browser for each new session"}}),
             ),
-            (&Method::POST, "/session") => match self.new_session(&body, host.as_deref()).await {
-                Ok(response) => response,
-                Err(e) => error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "session not created",
-                    &e.to_string(),
-                ),
-            },
+            (&Method::POST, "/session") => {
+                let classic = Arc::clone(self);
+                // On a task of its own, so that the browser which is starting
+                // is known, and can be stopped, also when the client leaves.
+                let starting =
+                    tokio::spawn(async move { classic.start(&body, host.as_deref()).await });
+                starting
+                    .await
+                    .unwrap_or_else(|e| not_created(&e.to_string()))
+            }
             _ => match claimed {
                 None => error(
                     StatusCode::NOT_FOUND,
@@ -396,6 +418,16 @@ impl Classic {
         forward(&self.http, port, method, path, body).await
     }
 
+    async fn start(&self, body: &Bytes, host: Option<&str>) -> Response<Body> {
+        let Some(_working) = self.ends.open.start().await else {
+            return not_created(CLOSING);
+        };
+        self.new_session(body, host).await.unwrap_or_else(|e| {
+            self.ends.open.refused(e.to_string());
+            not_created(&e.to_string())
+        })
+    }
+
     async fn new_session(&self, body: &Bytes, host: Option<&str>) -> ToolResult<Response<Body>> {
         let mut request: Value = match serde_json::from_slice(body) {
             Ok(value @ Value::Object(_)) => value,
@@ -412,6 +444,18 @@ impl Classic {
             || caps["firstMatch"]
                 .as_array()
                 .is_some_and(|all| all.iter().any(|c| c["webSocketUrl"] == true));
+        // The driver would only say that nothing matched.
+        let wanted = caps["alwaysMatch"]["browserName"].as_str();
+        let driven = self.options.browser;
+        if let Some(wanted) = wanted.and_then(BrowserKind::from_name) {
+            if wanted != driven {
+                return Err(internal(format!(
+                    "it asks for {wanted}, and Spul drives {driven}: set SPUL_BROWSER={wanted}",
+                    wanted = wanted.name(),
+                    driven = driven.name(),
+                )));
+            }
+        }
         self.options.apply_for_driver(caps);
         // Spul records over BiDi whether or not the client asked for it.
         // A key may not be in both alwaysMatch and firstMatch.
@@ -427,6 +471,18 @@ impl Classic {
             caps["alwaysMatch"] = json!({});
         }
         caps["alwaysMatch"]["webSocketUrl"] = json!(true);
+        // Over BiDi a browser dismisses each dialog as it opens, unless told
+        // otherwise. A client that did not ask for BiDi would find none when
+        // it is about to answer one.
+        const PROMPTS: &str = "unhandledPromptBehavior";
+        let first_match = caps["firstMatch"].as_array();
+        let says = |entry: &Value| entry.get(PROMPTS).is_some();
+        if !wants_bidi
+            && !says(&caps["alwaysMatch"])
+            && !first_match.is_some_and(|all| all.iter().any(says))
+        {
+            caps["alwaysMatch"][PROMPTS] = json!("ignore");
+        }
 
         // Until the session is stored, a failure kills the driver and the
         // browser on drop, and no timeline has been started.
@@ -444,6 +500,8 @@ impl Classic {
             )
             .await?;
         if status != StatusCode::OK {
+            let why = value["value"]["message"].as_str().unwrap_or_default();
+            self.ends.open.refused(why.to_owned());
             return Ok(json_response(status, value));
         }
         let created = &mut value["value"];
@@ -479,7 +537,7 @@ impl Classic {
         recorder
             .action(
                 json!({"source": "webdriver", "id": 0, "method": "POST", "path": "/session",
-                           "body": serde_json::from_slice::<Value>(body).unwrap_or(Value::Null)}),
+                           "body": shortened(serde_json::from_slice(body).unwrap_or(Value::Null))}),
             )
             .await?;
         recorder
@@ -511,7 +569,7 @@ impl Classic {
                     recorder,
                     next_id: AtomicU64::new(1),
                     deleting: AtomicBool::new(false),
-                    _bidi: Arc::clone(&bidi),
+                    bidi: Arc::clone(&bidi),
                     upstream,
                     browser: Mutex::new(browser),
                     driver: tokio::sync::Mutex::new(driver.process),
@@ -555,8 +613,6 @@ impl Classic {
             .await;
         let deleting =
             method == Method::DELETE && path.trim_end_matches('/') == format!("/session/{id}");
-        // Cleared however this ends, so a client that hangs up mid-DELETE
-        // leaves the session to end when its browser goes.
         let _deleting = deleting.then(|| Deleting::start(&session.deleting));
         let result = self
             .forward(session.port, method.clone(), target, body)
@@ -625,6 +681,9 @@ impl Classic {
         let recorder = Arc::clone(&session.recorder);
         // Commands sent and not yet answered that change the screen.
         let changing = Mutex::new(std::collections::HashSet::<u64>::new());
+        // Whether the client is Cypress. What it sends is how it runs its
+        // tests, and not what they do.
+        let cypress = AtomicBool::new(false);
         let to_browser = async {
             while let Some(Ok(message)) = client_stream.next().await {
                 if let Message::Text(text) = &message {
@@ -632,13 +691,21 @@ impl Classic {
                         if let (Some(n), Some(method)) =
                             (command["id"].as_u64(), command["method"].as_str())
                         {
-                            if BIDI_CHANGES_SCREEN.contains(&method) {
-                                changing.lock().unwrap_or_else(|e| e.into_inner()).insert(n);
+                            if !cypress.load(Ordering::Relaxed)
+                                && cypress::opens_a_spec(method, &command["params"])
+                            {
+                                let follows = cypress::follow(&session.bidi, &recorder).await;
+                                cypress.store(follows.is_ok(), Ordering::Relaxed);
                             }
-                            recorder.set_cause(Some(bidi_cause(n))).await;
-                            let _ = recorder
-                                .action(json!({"source": "bidi", "command": method, "id": n, "params": command["params"]}))
-                                .await;
+                            if !cypress.load(Ordering::Relaxed) {
+                                if BIDI_CHANGES_SCREEN.contains(&method) {
+                                    changing.lock().unwrap_or_else(|e| e.into_inner()).insert(n);
+                                }
+                                recorder.set_cause(Some(bidi_cause(n))).await;
+                                let _ = recorder
+                                    .action(json!({"source": "bidi", "command": method, "id": n, "params": command["params"]}))
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -652,7 +719,8 @@ impl Classic {
             while let Some(Ok(message)) = up_stream.next().await {
                 if let Message::Text(text) = &message {
                     if let Ok(reply) = serde_json::from_str::<Value>(text) {
-                        if let Some(n) = reply["id"].as_u64() {
+                        let recorded = !cypress.load(Ordering::Relaxed);
+                        if let Some(n) = reply["id"].as_u64().filter(|_| recorded) {
                             let mut body = json!({"source": "bidi", "reply_to": n, "ok": reply["type"] == "success"});
                             if reply["type"] == "error" {
                                 body["error"] = reply["error"].clone();
@@ -715,17 +783,46 @@ async fn forward(
     Ok((status, value))
 }
 
+fn not_created(why: &str) -> Response<Body> {
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "session not created",
+        why,
+    )
+}
+
+/// `value` without the long texts in it: a client can send a whole browser
+/// profile among its capabilities, which says nothing to a reader.
+fn shortened(value: Value) -> Value {
+    const LONGEST: usize = 1000;
+    match value {
+        Value::String(text) if text.len() > LONGEST => {
+            json!(format!("({} bytes, left out)", text.len()))
+        }
+        Value::Array(all) => all.into_iter().map(shortened).collect(),
+        Value::Object(all) => all.into_iter().map(|(k, v)| (k, shortened(v))).collect(),
+        other => other,
+    }
+}
+
 /// Ends a session once it has been idle for `timeout`: deletes it in
 /// the driver, so the browser closes, records why, and finishes the
 /// recording. Returns when the session has ended, however it ended.
 async fn reap(ends: Ends, http: Client<HttpConnector, Body>, id: String, timeout: Duration) {
-    let (session, idle) = loop {
+    let (session, idle, _working) = loop {
+        let working = ends.open.end().await;
         match ends.take_if_idle(&id, timeout) {
             None => return,
-            Some(Idle::Taken(session, idle)) => break (session, idle),
-            Some(Idle::For(wait)) => tokio::time::sleep(wait).await,
+            Some(Idle::Taken(session, idle)) => break (session, idle, working),
+            Some(Idle::For(wait)) => {
+                drop(working);
+                tokio::time::sleep(wait).await;
+            }
             // Every user holds a `Busy`, whose drop wakes this.
-            Some(Idle::InUse(session)) => session.unused.notified().await,
+            Some(Idle::InUse(session)) => {
+                drop(working);
+                session.unused.notified().await;
+            }
         }
     };
     session.recorder.set_cause(None).await;
@@ -753,4 +850,19 @@ fn cause(n: u64) -> String {
 
 fn bidi_cause(n: u64) -> String {
     format!("bidi-{n}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_among_the_capabilities_is_not_recorded() {
+        let options = |profile: &str| json!({"alwaysMatch": {"moz:firefoxOptions": {"args": ["-headless"], "profile": profile}}});
+        assert_eq!(
+            shortened(options(&"UEsDB".repeat(1000))),
+            options("(5000 bytes, left out)")
+        );
+        assert_eq!(shortened(options("UEsDB")), options("UEsDB"));
+    }
 }

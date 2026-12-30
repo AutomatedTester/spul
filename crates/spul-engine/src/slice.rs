@@ -1168,7 +1168,9 @@ impl Live {
             .expect("sending lock")
             .spawn(async move {
                 let answer = gate.send(out).await;
-                let failed = matches!(&answer, Err(SendError::Service(_)));
+                // A service that Spul left without an answer may fail of it.
+                let failed =
+                    matches!(&answer, Err(SendError::Service(_))) && gate.unanswered().is_empty();
                 // Here, as the caller may have left with it still waiting.
                 if failed && !scribe.closed.load(Ordering::SeqCst) {
                     scribe.verdict.fail();
@@ -1221,7 +1223,12 @@ impl Live {
 
     /// `http.send`, with how it went noted on the run.
     pub(crate) async fn http_send(&self, params: HttpSendParams) -> EngineResult<HttpSendResult> {
-        let result = self.send(params).await;
+        let mut result = self.send(params).await;
+        if matches!(&result, Ok(r) if r.outcome == HttpOutcome::Failed) {
+            if let Some(why) = self.unanswered() {
+                result = Err(internal(why).into());
+            }
+        }
         // A service not in the slice is the caller's mistake, not the
         // app's; so is a request HTTP cannot carry.
         if !matches!(&result, Err(e) if e.data.kind == ErrorKind::NotFound) {
@@ -1242,6 +1249,11 @@ impl Live {
             false => Vec::new(),
         };
         self.told.fail(assert, &self.refused(), &unrecorded);
+    }
+
+    /// Why the first call that Spul could not answer went without, if any.
+    pub(crate) fn unanswered(&self) -> Option<String> {
+        self.gate.unanswered().into_iter().next()
     }
 
     /// What the services asked so far that nothing answers, each named
@@ -1911,6 +1923,10 @@ impl Slices {
             .and_then(|()| spul_act::assert_history(store, &session.run, &params));
         if let Ok(assert) = &mut result {
             live.with_refusals(assert);
+        }
+        if let Some(why) = live.unanswered() {
+            // What the services did since says nothing about them.
+            result = Err(internal(why).into());
         }
         live.scribe.verdict.note(&result, |r| r.outcome);
         result
@@ -2589,12 +2605,12 @@ fn recipes(
 }
 
 /// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE`,
-/// `SPUL_PROBE_PYTHON` and `SPUL_PROBE_RUBY` give, then the repository's own
-/// copy, then the source tree this Spul was built from. One that is needed
-/// and not there is a tool error that says so.
+/// `SPUL_PROBE_PYTHON` and `SPUL_PROBE_RUBY` give, or else where Spul's own
+/// files are (see [`crate::home`]). One that is needed and not there is a tool
+/// error that says so.
 fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
     use spul_protocol::services::Runtime;
-    let built_from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let homes = crate::home::homes(root);
     let find = |runtime: Runtime, var: &str, paths: &[&str], what: &str| {
         let needed = planned
             .iter()
@@ -2614,7 +2630,7 @@ fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
                 _ => Ok(given),
             };
         }
-        let found = [root, &built_from]
+        let found = homes
             .iter()
             .flat_map(|dir| paths.iter().map(|p| dir.join(p)))
             .find(|p| p.exists());

@@ -3,7 +3,8 @@
  *
  * On each system and browser one part is the rest: it names only what the
  * others test (`!cargo:`), so a target added later is tested there, and the
- * parts leave nothing out between them. The Rust parts do the same with a rest
+ * parts leave nothing out between them. Only Firefox's leaves something out,
+ * which needs no browser and Chrome's has. The Rust parts do the same with a rest
  * of their own. The shops have jobs of their own (shops.yml).
  */
 
@@ -20,8 +21,13 @@ export interface LinuxPart extends Part {
   tests?: string;
 }
 
-/** Everything but the parts below, and the static checks. */
-const REST = "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-";
+/**
+ * Everything but the parts below, and the static checks. The website has a job
+ * of its own in ci.yml.
+ */
+const REST = "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site";
+/** The service probes' own tests. They use no browser, so on Linux only Chrome's rest has them. */
+const PROBES = "py:spul-probe,rb:ruby,npm:@spul/probe-node,npm:@spul/probe-conformance";
 const CHECKOUT = "npm:@spul/checkout";
 const SKILLS = "npm:@spul/skill-scenarios";
 const BUILD = "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench";
@@ -33,7 +39,7 @@ const ENGINE_1 = "binary(=slices) | binary(=components) | binary(=snapshots)";
 
 export const linux: LinuxPart[] = [
   { browser: "chrome", part: "spul ci", filter: REST },
-  { browser: "firefox", part: "spul ci", filter: REST },
+  { browser: "firefox", part: "spul ci", filter: `${REST},${without(PROBES)}` },
   { browser: "chrome", part: "checkout", filter: CHECKOUT },
   { browser: "firefox", part: "checkout", filter: CHECKOUT },
   // The scenarios play one at a time, so two machines share the files.

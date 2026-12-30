@@ -1,0 +1,30 @@
+{
+  "name": "spul-site",
+  "private": true,
+  "version": "0.0.0",
+  "license": "Apache-2.0",
+  "description": "The website of Spul: the home page, the guides in docs/ and what links them",
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build --force",
+    "ready": "node src/ready.ts",
+    "typecheck": "astro check",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@astrojs/markdown-remark": "^7.4.0",
+    "@astrojs/starlight": "^0.43.4",
+    "@fontsource-variable/schibsted-grotesk": "^6.0.1",
+    "@fontsource/spline-sans-mono": "^6.0.1",
+    "astro": "^7.5.4",
+    "micromark": "^4.0.3",
+    "micromark-extension-gfm": "^3.0.0",
+    "micromark-util-decode-string": "^2.0.1"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@types/node": "^22.20.8",
+    "typescript": "^6.0.3"
+  }
+}

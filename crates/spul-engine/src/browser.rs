@@ -37,14 +37,15 @@ use spul_browser::{
 };
 use spul_build::components::page_url;
 use spul_daemon::engine::{EngineResult, Session};
+use spul_diverge::baseline::CheckedOut;
 use spul_protocol::{
     protocol::{
         ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, Choice,
         ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
         ComponentMountResult, Error, ErrorKind, EventMatcher, HttpSendParams, HttpSendResult,
-        Lifecycle, Node, Outcome, ProbeClockConfig, SnapshotInfo, SnapshotRestoreParams,
-        SnapshotSaveParams, SnapshotState,
+        Lifecycle, Node, Outcome, Platform, PlatformName, ProbeClockConfig, SnapshotInfo,
+        SnapshotRestoreParams, SnapshotSaveParams, SnapshotState,
     },
     timeline::{
         ClockBody, ClockMode, ComponentMountedBody, ComponentMountedEvent, LifecycleBody,
@@ -1084,14 +1085,14 @@ impl Browsers {
     }
 
     /// Starts the session's browser and run, in what `world` is for its
-    /// test. The run is of `commit`, once that is known. `tape` names the test whose
+    /// test. The run is of `code`, once that is known. `tape` names the test whose
     /// tape the session's requests are answered from (or recorded to).
     pub(crate) async fn start(
         &self,
         store: &Store,
         session: &Session,
         run: RunOptions,
-        commit: tokio::task::JoinHandle<Option<String>>,
+        code: tokio::task::JoinHandle<CheckedOut>,
         world: Option<World>,
         tape: Option<&str>,
     ) -> EngineResult<()> {
@@ -1124,7 +1125,7 @@ impl Browsers {
                     store,
                     session,
                     run,
-                    commit,
+                    code,
                     (&session_clock, seed),
                 )
                 .await;
@@ -1178,7 +1179,16 @@ impl Browsers {
         // event's t is where the clock stood), so the run is not
         // nondeterministic for its wall clock.
         let mut run = run;
-        run.commit = commit.await.ok().flatten();
+        CheckedOut {
+            commit: run.commit,
+            changed_from: run.changed_from,
+        } = code.await.unwrap_or_default();
+        run.platform = Some(Platform {
+            name: PlatformName::Web,
+            browser: Some(browser.kind().name().into()),
+            version: None,
+            form: None,
+        });
         let clock = run_on(&session_clock, &mut run);
         let seed = world.as_ref().and_then(|w| w.seed).unwrap_or(0);
         let started_at = run.started_at.clone();
@@ -1328,7 +1338,7 @@ impl Browsers {
         store: &Store,
         session: &Session,
         mut run: RunOptions,
-        commit: tokio::task::JoinHandle<Option<String>>,
+        code: tokio::task::JoinHandle<CheckedOut>,
         (session_clock, seed): (&SessionClock, u32),
     ) -> EngineResult<()> {
         let _underway = self.underway.read().await;
@@ -1340,8 +1350,11 @@ impl Browsers {
         let started_at = run.started_at.clone();
         let mut writer = None;
         let result = async {
-            let commit = async { EngineResult::Ok(commit.await.ok().flatten()) };
-            run.commit = self.unless_stopping(commit).await?;
+            let code = async { EngineResult::Ok(code.await.unwrap_or_default()) };
+            CheckedOut {
+                commit: run.commit,
+                changed_from: run.changed_from,
+            } = self.unless_stopping(code).await?;
             if let (Some(clock), Place::Native(app)) = (&clock, &place) {
                 let app = Restarts(app.as_ref());
                 self.unless_stopping(app.start_with(&clock.probe_config()))
@@ -1578,7 +1591,7 @@ impl Browsers {
             Ok(AppOpenResult { version })
         }
         .await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |_| Outcome::Pass);
         result
@@ -1616,10 +1629,10 @@ impl Browsers {
                 .await;
             match done {
                 Ok(done) => live.settle_slice().await.map(|()| done),
-                Err(e) => Err(explain(&front, e)),
+                Err(e) => Err(live.unless_silent(explain(&front, e)).await),
             }
         };
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |r| r.outcome);
         let cause = live
@@ -1663,7 +1676,7 @@ impl Browsers {
             }
         };
         let result = go(&live, params.event, step, name).await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |_| Outcome::Pass);
         let cause = live
@@ -1697,7 +1710,7 @@ impl Browsers {
         let live = self.get(session).await?;
         let result = actor(&live).assert_state(&params).await;
         let result = live.with_refusals(result).await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.note(&result, |r| r.outcome);
         with_evidence(&live, result).await
     }
@@ -1731,7 +1744,7 @@ impl Browsers {
             spul_act::assert_history(store, &session.run, &params)
         };
         let result = live.with_refusals(result).await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.note(&result, |r| r.outcome);
         with_evidence(&live, result).await
     }
@@ -2151,7 +2164,7 @@ async fn mount(
         })
     }
     .await;
-    let result = live.unless_escaped(result).await;
+    let result = live.unless_misled(result).await;
     live.end_trace().await;
     live.note(&result, |_| Outcome::Pass);
     let cause = live
@@ -2406,13 +2419,37 @@ impl Live {
 }
 
 impl Live {
+    /// `error`, unless the page did not settle because its browser answers
+    /// nothing any more. That browser is given up, so nothing else waits for it.
+    async fn unless_silent(&self, error: Error) -> Error {
+        let Place::Page(page) = &self.place else {
+            return error;
+        };
+        if error.data.kind != ErrorKind::NotIdle {
+            return error;
+        }
+        match page.tab.browser().silent().await {
+            Some(silent) => silent.into(),
+            None => error,
+        }
+    }
+
     /// Spul's error in the place of any answer once a request got past the
-    /// gate (`spec/world.md`): the page shows what the real network made of
-    /// it, so nothing seen there passes or fails the app.
-    async fn unless_escaped<T>(&self, result: EngineResult<T>) -> EngineResult<T> {
-        let gate = self.gate.lock().await;
-        match gate.as_ref().and_then(SessionGate::escaped) {
-            Some(escaped) => Err(escaped.into()),
+    /// gate (`spec/world.md`), or Spul could not answer one, of the page or of
+    /// its services: the page shows what the real network or that error made
+    /// of it, so nothing seen there passes or fails the app.
+    async fn unless_misled<T>(&self, result: EngineResult<T>) -> EngineResult<T> {
+        if let Some(why) = self
+            .gate
+            .lock()
+            .await
+            .as_ref()
+            .and_then(SessionGate::misled)
+        {
+            return Err(why.into());
+        }
+        match self.slice().and_then(|slice| slice.unanswered()) {
+            Some(why) => Err(ToolError::Internal(why).into()),
             None => result,
         }
     }
