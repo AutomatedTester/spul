@@ -497,4 +497,31 @@ fn a_test_run_with_no_tests_says_what_to_add() {
     let said = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(said.contains("\"test\" script"), "{said}");
+    assert!(said.contains("\nerror[no-tests]: found no tests"), "{said}");
+    assert!(said.ends_with("\n  more: spul explain no-tests\n"), "{said}");
+}
+
+#[test]
+fn a_test_run_prints_each_items_code_and_where_it_is_explained_once() {
+    let dir = package(
+        r#""test":"node --test""#,
+        r#"t.todo("tool_error: error[no-browser]: found none"); });
+test("pays", () => { throw new Error("error[element-not-found]: no button"); });
+test("ships", () => { throw new Error("error[element-not-found]: no link"); });
+test("later", () => { throw new Error("error[from-a-newer-spul]: what is new");"#,
+    );
+    let out = spul().arg("test").current_dir(dir.path()).output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    for line in [
+        "tool_error app::opens: error[no-browser]: found none",
+        "fail       app::pays: error[element-not-found]: no button",
+        "fail       app::ships: error[element-not-found]: no link",
+        "fail       app::later: error[from-a-newer-spul]: what is new",
+    ] {
+        assert!(said.contains(line), "no {line:?} in {said}");
+    }
+    let end = "(3 failed, 1 could not run)\n  more: spul explain element-not-found\n  \
+               more: spul explain no-browser\n";
+    assert!(said.ends_with(end), "{said}");
 }
