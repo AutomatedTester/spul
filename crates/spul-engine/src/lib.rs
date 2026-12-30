@@ -29,6 +29,7 @@ mod kept;
 mod native;
 mod promote;
 mod quiet;
+pub mod record;
 mod shared;
 mod slice;
 mod snapshots;
