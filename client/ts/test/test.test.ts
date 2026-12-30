@@ -95,7 +95,7 @@ nodeTest("without Spul a test fails, and says what to run", async () => {
 nodeTest("a daemon that Spul named and that is gone is Spul's failure", async () => {
   const { code, out } = await run(NOBODY, { SPUL_URL: "ws://here" });
   assert.equal(code, 0, out);
-  assert.match(out, /# TODO tool_error: cannot connect to ws:\/\/here/);
+  assert.match(out, /# TODO tool_error: error\[no-daemon\]: cannot connect to ws:\/\/here/);
 });
 
 nodeTest("an error of Spul's own is neither a pass nor a failure of the app", async () => {

@@ -3,8 +3,9 @@
 // The probe tells the daemon when the page is busy and when it is idle, so
 // the daemon settles on a signal instead of a sleep. The page is idle when
 // nothing is pending: no fetch or XHR, no timer due, no frame requested, no
-// finite animation running, no image loading (unless lazy), no message on
-// its way between two ports of the page's own, no registered one-off work.
+// finite animation running, no image loading (unless it is lazy and out of
+// view), no message on its way between two ports of the page's own, no
+// registered one-off work.
 // Declared periodic work (setInterval, infinite animations,
 // `register(work, true)`) never keeps it busy.
 //
@@ -355,7 +356,7 @@ interface IdleWindow {
     querySelectorAll?: (selector: string) => ArrayLike<{ src?: unknown; href?: unknown }>;
     readyState?: string;
     getElementsByTagName?: (name: "iframe") => ArrayLike<AddedFrame>;
-    images?: ArrayLike<{ complete: boolean; src: string; currentSrc?: string; loading?: string }>;
+    images?: ArrayLike<HTMLImageElement>;
     addEventListener?: (type: string, cb: (e?: unknown) => void, options?: unknown) => void;
     baseURI?: string;
     getAnimations?: () => Array<{
@@ -428,21 +429,29 @@ function shortened(url: string): string {
 /**
  * An image in the document that is still loading keeps the page busy, so
  * a tree is never taken before its image has laid out. A lazy image is
- * not waited for: one out of view may never load. An image whose response
- * never ends holds the page until the daemon's ceiling, as a fetch does.
+ * waited for while some of it is in view, where the browser loads it: one out
+ * of view may never load, and one near the view may be loading unseen. An
+ * image whose response never ends holds the page until the daemon's ceiling,
+ * as a fetch does.
  * Its load or error does not reach the window, so the document listens;
  * an image can also stop loading unheard (removed, or its src dropped),
  * so while any is pending the check looks again each frame, untracked.
  */
-function trackImages(win: IdleWindow, tracker: IdleTracker, later: (cb: () => void) => void): void {
+function trackImages(
+  win: IdleWindow,
+  tracker: IdleTracker,
+  later: (cb: () => void) => void,
+  setTimeout: (cb: () => void, ms: number) => unknown,
+): void {
   const doc = win.document;
   if (!doc?.images) return;
+  const loads = lazyLoads(win, tracker, setTimeout);
   tracker.addCheck(() => {
     const reasons: string[] = [];
     const images = doc.images!;
     for (let i = 0; i < images.length; i++) {
       const image = images[i]!;
-      if (!image.complete && image.loading !== "lazy") {
+      if (image.loading === "lazy" ? loads(image) : !image.complete) {
         reasons.push(`image ${shortened(image.currentSrc || image.src)}`);
       }
     }
@@ -452,6 +461,59 @@ function trackImages(win: IdleWindow, tracker: IdleTracker, later: (cb: () => vo
   const settled = () => tracker.recheck();
   doc.addEventListener?.("load", settled, { capture: true });
   doc.addEventListener?.("error", settled, { capture: true });
+}
+
+/**
+ * Says whether a lazy image is on its way: it has not loaded, and is in view
+ * or the browser has yet to say whether it is. The page's own observer is
+ * asked, so that idle waits for what it says after each frame (see
+ * `viewReports`): a scroll can bring an image into view.
+ */
+function lazyLoads(
+  win: IdleWindow,
+  tracker: IdleTracker,
+  setTimeout: (cb: () => void, ms: number) => unknown,
+): (image: HTMLImageElement) => boolean {
+  const Observer = win.IntersectionObserver;
+  if (!Observer) return () => false;
+  /** Whether each image that has yet to load is in view, once that is known. */
+  const inView = new WeakMap<Element, boolean | undefined>();
+  const area = ({ width, height }: DOMRectReadOnly) => width * height;
+  // The second threshold is for one that touched the view and now shows.
+  const observer = new Observer(
+    (entries) => {
+      for (const { target, isIntersecting, intersectionRect, boundingClientRect } of entries) {
+        if (!inView.has(target)) continue;
+        // One with a size that only touches the view, or is clipped away, is
+        // said to be in view too, and Chrome may not load it.
+        const shows = area(intersectionRect) > 0 || area(boundingClientRect) === 0;
+        inView.set(target, isIntersecting && shows);
+      }
+      tracker.recheck();
+    },
+    { threshold: [0, 1e-6] },
+  );
+  const forget = (image: Element) => {
+    if (inView.delete(image)) observer.unobserve(image);
+  };
+  return (image) => {
+    // A hidden page is not drawn, so it loads none and is told of nothing.
+    if (image.complete || win.document?.hidden) {
+      forget(image);
+      return false;
+    }
+    if (!inView.has(image)) {
+      inView.set(image, undefined);
+      observer.observe(image);
+      // A frame that is out of view may never be told.
+      setTimeout(() => {
+        if (!inView.has(image) || inView.get(image) !== undefined) return;
+        inView.set(image, false);
+        tracker.recheck();
+      }, VIEW_REPORT_MS);
+    }
+    return inView.get(image) ?? true;
+  };
 }
 
 /** How many frames code that is there has to run in, when nothing says that it has. */
@@ -1569,7 +1631,7 @@ export function installIdle(
     task,
     setTimeout,
   });
-  trackImages(win, tracker, later);
+  trackImages(win, tracker, later, setTimeout);
 
   const getAnimations = win.document?.getAnimations;
   if (getAnimations) {
