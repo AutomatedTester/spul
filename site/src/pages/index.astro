@@ -17,6 +17,8 @@ import { REPOSITORY } from "../lib/repository.ts";
     <meta name="description" content={home.summary.says} />
     <link rel="canonical" href={Astro.site} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="alternate" type="text/markdown" href="/index.md" />
+    <link rel="describedby" type="text/plain" href="/llms.txt" />
     <script is:inline>
       // Light or dark as it was chosen in the guides, or else as the system is.
       try {
@@ -89,7 +91,11 @@ import { REPOSITORY } from "../lib/repository.ts";
     </div>
     <footer>
       <span>{home.license.says}</span>
-      <a href={REPOSITORY}>Its source is on GitHub</a>
+      <span class="links">
+        <a href="/index.md">This page in Markdown</a>
+        <a href="/llms.txt">llms.txt</a>
+        <a href={REPOSITORY}>Its source is on GitHub</a>
+      </span>
     </footer>
   </body>
 </html>

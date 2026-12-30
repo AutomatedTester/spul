@@ -240,3 +240,9 @@ footer {
   color: var(--foot-ink);
   font-size: 15px;
 }
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+}
