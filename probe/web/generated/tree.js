@@ -1824,17 +1824,42 @@ var __spulTree = (() => {
     { overflow: "overflowX", start: "left", end: "right", size: "width", at: "scrollLeft", all: "scrollWidth", shown: "clientWidth", box: "offsetWidth" },
     { overflow: "overflowY", start: "top", end: "bottom", size: "height", at: "scrollTop", all: "scrollHeight", shown: "clientHeight", box: "offsetHeight" }
   ];
-  function* cutters(doc, n) {
+  function holdsFixed(style) {
+    const isSet = (value) => !!value && value !== "none";
+    return [style.transform, style.translate, style.scale, style.rotate, style.perspective, style.filter].some(isSet) || isSet(style.getPropertyValue("backdrop-filter")) || /transform|translate|scale|rotate|perspective|filter/.test(style.willChange) || /paint|layout|strict|content/.test(style.contain);
+  }
+  function* cutters(doc, n, withBody = false) {
+    let out = isElement2(n) ? getComputedStyle(n).position : "";
     for (let p = flatParent(n); p && isElement2(p); p = flatParent(p)) {
-      if (p === doc.scrollingElement || p === doc.body) continue;
+      if (p === doc.scrollingElement) continue;
       const style = getComputedStyle(p);
-      if (style.overflowX !== "visible" || style.overflowY !== "visible") yield { el: p, style };
+      const isOut = out === "fixed" || out === "absolute";
+      const moves = !isOut || holdsFixed(style) || out === "absolute" && style.position !== "static";
+      if (moves) out = style.position;
+      if (p === doc.body && !(withBody && isOwnScroller(doc, p, style))) continue;
+      if (style.overflowX !== "visible" || style.overflowY !== "visible") yield { el: p, style, moves };
     }
+  }
+  function isOwnScroller(doc, body, style) {
+    const root = getComputedStyle(doc.documentElement);
+    if (root.overflowX === "visible" && root.overflowY === "visible") return false;
+    return AXES.some((axis) => reach(body, style, axis).some((far) => far !== 0));
+  }
+  function insideOf(panel, style) {
+    const box = panel.getBoundingClientRect();
+    if (style.display === "inline") return box;
+    const [x, y] = [scale(panel, box, AXES[0]), scale(panel, box, AXES[1])];
+    return new DOMRect(
+      box.x + panel.clientLeft * x,
+      box.y + panel.clientTop * y,
+      panel.clientWidth * x,
+      panel.clientHeight * y
+    );
   }
   function uncut(doc, n, area) {
     const left = { ...area };
     for (const { el: p, style } of cutters(doc, n)) {
-      const box = p.getBoundingClientRect();
+      const box = insideOf(p, style);
       for (const { overflow, start, end } of AXES) {
         if (style[overflow] === "visible") continue;
         left[start] = Math.max(left[start], box[start]);
@@ -1864,34 +1889,34 @@ var __spulTree = (() => {
   function keptBy(doc, n, r, isOpen) {
     const box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
     let isMoved = false;
-    for (const { el: p, style } of cutters(doc, n)) {
-      const c = p.getBoundingClientRect();
+    for (const { el: p, style, moves } of cutters(doc, n)) {
+      const c = insideOf(p, style);
       for (const axis of AXES) {
         const { overflow, start, end } = axis;
         if (style[overflow] === "visible") continue;
-        const isPast = box[start] >= c[end];
         if (Math.min(box[end], c[end]) - Math.max(box[start], c[start]) >= 1) continue;
-        const [back, on] = reach(p, style, axis).map((far) => far * scale(p, c, axis));
-        const reaches = box[start] > c[start] ? on > box[start] - c[end] && on > 0 : back < box[end] - c[start] && back < 0;
-        if (reaches && isOpen(p)) {
+        const [back, on] = moves ? reach(p, style, axis) : [0, 0];
+        const by = scale(p, p.getBoundingClientRect(), axis);
+        const from = Math.max(c[start], box[start] - on * by);
+        const to = Math.min(c[end], box[end] - back * by);
+        if ((back !== 0 || on !== 0) && to - from >= 1 && isOpen(p)) {
           isMoved = true;
-          box[start] = c[start];
-          box[end] = c[end];
-        } else if (isPast || box[end] <= c[start]) {
+          box[start] = from;
+          box[end] = to;
+        } else if (box[start] >= c[end] || box[end] <= c[start]) {
           return void 0;
         }
       }
     }
     return isMoved ? box : r;
   }
-  function seenOf(doc, panel) {
+  function seenOf(doc, panel, inside) {
     const { width, height } = viewportSize(doc);
-    const c = panel.getBoundingClientRect();
     return uncut(doc, panel, {
-      left: Math.max(0, c.left),
-      top: Math.max(0, c.top),
-      right: Math.min(width, c.right),
-      bottom: Math.min(height, c.bottom)
+      left: Math.max(0, inside.left),
+      top: Math.max(0, inside.top),
+      right: Math.min(width, inside.right),
+      bottom: Math.min(height, inside.bottom)
     });
   }
   var isEmpty = (e) => e.right - e.left < 1 || e.bottom - e.top < 1;
@@ -1904,8 +1929,9 @@ var __spulTree = (() => {
       if (hit && contains(panel, hit)) yield { x, y, hit };
     }
   }
-  function isTurnable(doc, panel) {
-    const seen = seenOf(doc, panel);
+  function isTurnable(doc, panel, modals) {
+    if (modals.length > 0 && !modals.some((modal) => contains(modal, panel))) return false;
+    const seen = seenOf(doc, panel, insideOf(panel, getComputedStyle(panel)));
     return isEmpty(seen) || !pointsOver(doc, panel, seen).next().done;
   }
   function wheelTowards(doc, n, r) {
@@ -1917,9 +1943,11 @@ var __spulTree = (() => {
     let target = r;
     let lacks = [];
     let atLeast = null;
-    for (const { el: p, style } of cutters(doc, n)) {
-      const c = p.getBoundingClientRect();
-      const seen = seenOf(doc, p);
+    for (const { el: p, style, moves } of cutters(doc, n, true)) {
+      if (!moves) continue;
+      const box = p.getBoundingClientRect();
+      const c = insideOf(p, style);
+      const seen = seenOf(doc, p, c);
       const by2 = { left: 0, top: 0 };
       const short = [];
       for (const axis of AXES) {
@@ -1927,17 +1955,18 @@ var __spulTree = (() => {
         const at = middle(target, axis);
         if (lacks.length > 0 ? !lacks.includes(axis) : at >= c[start] && at < c[end]) continue;
         const [back, on] = reach(p, style, axis);
-        const fits = seen[end] - seen[start] >= Math.min(c[size], Math.max(1, target[end] - target[start]));
-        const far = (at - middle(fits ? seen : c, axis)) / scale(p, c, axis);
+        const needed = Math.max(1, target[end] - target[start]);
+        const fits = seen[end] - seen[start] >= (needed < c[size] ? needed : c[size] / 2);
+        const far = (at - middle(fits ? seen : c, axis)) / scale(p, box, axis);
         by2[start] = Math.min(on, Math.max(back, far));
         if (Math.abs(by2[start]) < 1) by2[start] = 0;
         else if (!fits) short.push(axis);
       }
       if (by2.left === 0 && by2.top === 0) continue;
       for (const axis of AXES) if (seen[axis.end] - seen[axis.start] < 1 && !short.includes(axis)) short.push(axis);
-      const turn = isEmpty(seen) ? null : turnOver(doc, p, seen, by2);
-      if (short.length === 0) return turn;
-      atLeast ??= turn;
+      const turn2 = isEmpty(seen) ? null : turnOver(doc, p, seen, by2, atLeast === null);
+      if (short.length === 0) return turn2 ?? atLeast;
+      atLeast ??= turn2;
       target = c;
       lacks = short;
     }
@@ -1951,14 +1980,15 @@ var __spulTree = (() => {
       by[axis.start] = Math.min(on, Math.max(back, middle(target, axis) - (axis.start === "left" ? width : height) / 2));
     }
     if (Math.abs(by.left) < 1 && Math.abs(by.top) < 1) return atLeast;
-    return { x: Math.floor(width / 2), y: Math.floor(height / 2), dx: by.left, dy: by.top };
+    const turn = turnOver(doc, page, { left: 0, top: 0, right: width, bottom: height }, by, false);
+    return turn ?? atLeast ?? { x: Math.floor(width / 2), y: Math.floor(height / 2), dx: by.left, dy: by.top };
   }
-  function turnOver(doc, panel, seen, by) {
+  function turnOver(doc, panel, seen, by, orInside) {
     let any = null;
     for (const { x, y, hit } of pointsOver(doc, panel, seen)) {
       const turn = { x, y, dx: by.left, dy: by.top };
       if (!isTakenInside(doc, panel, hit, by)) return turn;
-      any ??= turn;
+      if (orInside) any ??= turn;
     }
     return any;
   }
@@ -2048,6 +2078,7 @@ var __spulTree = (() => {
     opacity = /* @__PURE__ */ new Map();
     paint = /* @__PURE__ */ new Map();
     open = /* @__PURE__ */ new Map();
+    modals;
     /** Elements that are nodes of the snapshot; text under any other element belongs to its nearest one. */
     nodes = /* @__PURE__ */ new Set();
     emitted = /* @__PURE__ */ new Map();
@@ -2321,7 +2352,7 @@ var __spulTree = (() => {
     }
     isOpen(panel) {
       let open = this.open.get(panel);
-      if (open === void 0) this.open.set(panel, open = isTurnable(this.doc, panel));
+      if (open === void 0) this.open.set(panel, open = isTurnable(this.doc, panel, this.modals ??= [...this.doc.querySelectorAll(":modal")]));
       return open;
     }
     /** Whether `self` is what can be seen at a point of the viewport. */

@@ -452,20 +452,68 @@ const AXES = [
 ] as const;
 type Axis = (typeof AXES)[number];
 
-/** The ancestors of a node that cut off what lies outside them, nearest first. The page is none. */
-function* cutters(doc: Document, n: Node): Generator<{ el: Element; style: CSSStyleDeclaration }> {
+/** Whether an element holds the `position: fixed` boxes in it, as one with a transform does. */
+function holdsFixed(style: CSSStyleDeclaration): boolean {
+  const isSet = (value: string | undefined) => !!value && value !== "none";
+  return (
+    [style.transform, style.translate, style.scale, style.rotate, style.perspective, style.filter].some(isSet) ||
+    isSet(style.getPropertyValue("backdrop-filter")) ||
+    /transform|translate|scale|rotate|perspective|filter/.test(style.willChange) ||
+    /paint|layout|strict|content/.test(style.contain)
+  );
+}
+
+interface Cutter {
+  el: Element;
+  style: CSSStyleDeclaration;
+  /** Whether the node moves as this one is scrolled: a `position: fixed` one does not. */
+  moves: boolean;
+}
+
+/**
+ * The ancestors of a node that cut off what lies outside them, nearest first.
+ * The page is none, nor is its body, unless `withBody` is set and the body
+ * scrolls in place of the page.
+ */
+function* cutters(doc: Document, n: Node, withBody = false): Generator<Cutter> {
+  /** The `position` that takes the node out of what holds it, until its containing block. */
+  let out = isElement(n) ? getComputedStyle(n).position : "";
   for (let p = flatParent(n); p && isElement(p); p = flatParent(p)) {
-    if (p === doc.scrollingElement || p === doc.body) continue;
+    if (p === doc.scrollingElement) continue;
     const style = getComputedStyle(p);
-    if (style.overflowX !== "visible" || style.overflowY !== "visible") yield { el: p, style };
+    const isOut = out === "fixed" || out === "absolute";
+    const moves = !isOut || holdsFixed(style) || (out === "absolute" && style.position !== "static");
+    if (moves) out = style.position;
+    if (p === doc.body && !(withBody && isOwnScroller(doc, p, style))) continue;
+    if (style.overflowX !== "visible" || style.overflowY !== "visible") yield { el: p, style, moves };
   }
+}
+
+/** The page takes the body's `overflow` for its own, unless the root has one too. */
+function isOwnScroller(doc: Document, body: Element, style: CSSStyleDeclaration): boolean {
+  const root = getComputedStyle(doc.documentElement);
+  if (root.overflowX === "visible" && root.overflowY === "visible") return false;
+  return AXES.some((axis) => reach(body, style, axis).some((far) => far !== 0));
+}
+
+/** What a panel shows what it holds in: its box less its borders and scrollbars. */
+function insideOf(panel: Element, style: CSSStyleDeclaration): DOMRect {
+  const box = panel.getBoundingClientRect();
+  if (style.display === "inline") return box;
+  const [x, y] = [scale(panel, box, AXES[0]), scale(panel, box, AXES[1])];
+  return new DOMRect(
+    box.x + panel.clientLeft * x,
+    box.y + panel.clientTop * y,
+    panel.clientWidth * x,
+    panel.clientHeight * y,
+  );
 }
 
 /** What of `area` the ancestors of a node leave. */
 function uncut(doc: Document, n: Node, area: Edges): Edges {
   const left = { ...area };
   for (const { el: p, style } of cutters(doc, n)) {
-    const box = p.getBoundingClientRect();
+    const box = insideOf(p, style);
     for (const { overflow, start, end } of AXES) {
       if (style[overflow] === "visible") continue;
       left[start] = Math.max(left[start], box[start]);
@@ -511,22 +559,23 @@ function scale(panel: Element, box: DOMRect, axis: Axis): number {
 function keptBy(doc: Document, n: Node, r: DOMRect, isOpen: (panel: Element) => boolean): Edges | undefined {
   const box: Edges = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
   let isMoved = false;
-  for (const { el: p, style } of cutters(doc, n)) {
-    const c = p.getBoundingClientRect();
+  for (const { el: p, style, moves } of cutters(doc, n)) {
+    const c = insideOf(p, style);
     for (const axis of AXES) {
       const { overflow, start, end } = axis;
       if (style[overflow] === "visible") continue;
-      const isPast = box[start] >= c[end];
       // Less than a pixel is not seen (see `hiddenAt`).
       if (Math.min(box[end], c[end]) - Math.max(box[start], c[start]) >= 1) continue;
-      const [back, on] = reach(p, style, axis).map((far) => far * scale(p, c, axis)) as [number, number];
-      const reaches = box[start] > c[start] ? on > box[start] - c[end] && on > 0 : back < box[end] - c[start] && back < 0;
-      if (reaches && isOpen(p)) {
-        // Scrolled there, it is somewhere in the panel.
+      const [back, on] = moves ? reach(p, style, axis) : [0, 0];
+      const by = scale(p, p.getBoundingClientRect(), axis);
+      // All of the panel that some of it can be scrolled to.
+      const from = Math.max(c[start], box[start] - on * by);
+      const to = Math.min(c[end], box[end] - back * by);
+      if ((back !== 0 || on !== 0) && to - from >= 1 && isOpen(p)) {
         isMoved = true;
-        box[start] = c[start];
-        box[end] = c[end];
-      } else if (isPast || box[end] <= c[start]) {
+        box[start] = from;
+        box[end] = to;
+      } else if (box[start] >= c[end] || box[end] <= c[start]) {
         return undefined;
       }
     }
@@ -535,14 +584,13 @@ function keptBy(doc: Document, n: Node, r: DOMRect, isOpen: (panel: Element) => 
 }
 
 /** What of a panel shows in the window, if nothing covers it. */
-function seenOf(doc: Document, panel: Element): Edges {
+function seenOf(doc: Document, panel: Element, inside: DOMRect): Edges {
   const { width, height } = viewportSize(doc);
-  const c = panel.getBoundingClientRect();
   return uncut(doc, panel, {
-    left: Math.max(0, c.left),
-    top: Math.max(0, c.top),
-    right: Math.min(width, c.right),
-    bottom: Math.min(height, c.bottom),
+    left: Math.max(0, inside.left),
+    top: Math.max(0, inside.top),
+    right: Math.min(width, inside.right),
+    bottom: Math.min(height, inside.bottom),
   });
 }
 
@@ -561,9 +609,13 @@ function* pointsOver(doc: Document, panel: Element, seen: Edges): Generator<{ x:
   }
 }
 
-/** Whether a person can turn the wheel over a panel, or could once it is in the window. */
-function isTurnable(doc: Document, panel: Element): boolean {
-  const seen = seenOf(doc, panel);
+/**
+ * Whether a person can turn the wheel over a panel, or could once it is in the
+ * window. `modals` are the open dialogs that leave nothing else to be used.
+ */
+function isTurnable(doc: Document, panel: Element, modals: Element[]): boolean {
+  if (modals.length > 0 && !modals.some((modal) => contains(modal, panel))) return false;
+  const seen = seenOf(doc, panel, insideOf(panel, getComputedStyle(panel)));
   return isEmpty(seen) || !pointsOver(doc, panel, seen).next().done;
 }
 
@@ -593,9 +645,11 @@ function wheelTowards(doc: Document, n: Node, r: DOMRect): Wheel | null {
   /** Along which axes a panel shows too little: it is the target then. */
   let lacks: Axis[] = [];
   let atLeast: Wheel | null = null;
-  for (const { el: p, style } of cutters(doc, n)) {
-    const c = p.getBoundingClientRect();
-    const seen = seenOf(doc, p);
+  for (const { el: p, style, moves } of cutters(doc, n, true)) {
+    if (!moves) continue;
+    const box = p.getBoundingClientRect();
+    const c = insideOf(p, style);
+    const seen = seenOf(doc, p, c);
     const by: By = { left: 0, top: 0 };
     const short: Axis[] = [];
     for (const axis of AXES) {
@@ -603,16 +657,19 @@ function wheelTowards(doc: Document, n: Node, r: DOMRect): Wheel | null {
       const at = middle(target, axis);
       if (lacks.length > 0 ? !lacks.includes(axis) : at >= c[start] && at < c[end]) continue;
       const [back, on] = reach(p, style, axis);
-      const fits = seen[end] - seen[start] >= Math.min(c[size], Math.max(1, target[end] - target[start]));
-      const far = (at - middle(fits ? seen : c, axis)) / scale(p, c, axis);
+      // Something larger than the panel never fits: half of the panel will do.
+      const needed = Math.max(1, target[end] - target[start]);
+      const fits = seen[end] - seen[start] >= (needed < c[size] ? needed : c[size] / 2);
+      const far = (at - middle(fits ? seen : c, axis)) / scale(p, box, axis);
       by[start] = Math.min(on, Math.max(back, far));
       if (Math.abs(by[start]) < 1) by[start] = 0;
       else if (!fits) short.push(axis);
     }
     if (by.left === 0 && by.top === 0) continue;
     for (const axis of AXES) if (seen[axis.end] - seen[axis.start] < 1 && !short.includes(axis)) short.push(axis);
-    const turn = isEmpty(seen) ? null : turnOver(doc, p, seen, by);
-    if (short.length === 0) return turn;
+    const turn: Wheel | null = isEmpty(seen) ? null : turnOver(doc, p, seen, by, atLeast === null);
+    // Where the panel inside would take the turn, turn that one after all.
+    if (short.length === 0) return turn ?? atLeast;
     atLeast ??= turn;
     target = c;
     lacks = short;
@@ -627,16 +684,20 @@ function wheelTowards(doc: Document, n: Node, r: DOMRect): Wheel | null {
     by[axis.start] = Math.min(on, Math.max(back, middle(target, axis) - (axis.start === "left" ? width : height) / 2));
   }
   if (Math.abs(by.left) < 1 && Math.abs(by.top) < 1) return atLeast;
-  return { x: Math.floor(width / 2), y: Math.floor(height / 2), dx: by.left, dy: by.top };
+  const turn = turnOver(doc, page, { left: 0, top: 0, right: width, bottom: height }, by, false);
+  return turn ?? atLeast ?? { x: Math.floor(width / 2), y: Math.floor(height / 2), dx: by.left, dy: by.top };
 }
 
-/** A turn of the wheel over a panel, where no panel inside it takes the turn if there is such a point. */
-function turnOver(doc: Document, panel: Element, seen: Edges, by: By): Wheel | null {
+/**
+ * A turn of the wheel over a panel, where no panel inside it takes the turn. If
+ * there is no such point, it is over one of those if `orInside` is set.
+ */
+function turnOver(doc: Document, panel: Element, seen: Edges, by: By, orInside: boolean): Wheel | null {
   let any: Wheel | null = null;
   for (const { x, y, hit } of pointsOver(doc, panel, seen)) {
     const turn = { x, y, dx: by.left, dy: by.top };
     if (!isTakenInside(doc, panel, hit, by)) return turn;
-    any ??= turn;
+    if (orInside) any ??= turn;
   }
   return any;
 }
@@ -746,6 +807,7 @@ class Builder {
   private opacity = new Map<Element, boolean>();
   private paint = new Map<Element, Paint>();
   private open = new Map<Element, boolean>();
+  private modals: Element[] | undefined;
   /** Elements that are nodes of the snapshot; text under any other element belongs to its nearest one. */
   private nodes = new Set<Element>();
   emitted = new Map<Node, string>();
@@ -1064,7 +1126,7 @@ class Builder {
 
   private isOpen(panel: Element): boolean {
     let open = this.open.get(panel);
-    if (open === undefined) this.open.set(panel, (open = isTurnable(this.doc, panel)));
+    if (open === undefined) this.open.set(panel, (open = isTurnable(this.doc, panel, (this.modals ??= [...this.doc.querySelectorAll(":modal")]))));
     return open;
   }
 

@@ -101,6 +101,7 @@ pub(crate) async fn perform(
         } else {
             turn = actor.tree.wheel(&target.id).await?;
         }
+        let mut next = None;
         if !in_view || turn.is_some() {
             // A turn that moved the target starts afresh; one that did not
             // is tried again from another point, until none is left.
@@ -122,13 +123,31 @@ pub(crate) async fn perform(
                 }
                 turns.extend(towards(&target.bounds, points));
             }
-            let next = turns.into_iter().find(|(at, _)| !tried.contains(at));
-            let Some((at, by)) = next.filter(|_| wheels < MAX_WHEELS) else {
-                return Err(not_actionable(
-                    format!("could not scroll {} into view", describe(target)),
-                    session,
-                ));
-            };
+            next = turns
+                .into_iter()
+                .find(|(at, _)| !tried.contains(at))
+                .filter(|_| wheels < MAX_WHEELS);
+            // A page can keep the wheel. A scroll is done if some of the
+            // target shows all the same.
+            if next.is_none() {
+                let shows = if in_view && params.intent == Intent::Scroll {
+                    pick_point(actor, &root, target, session).await.map(|_| ())
+                } else {
+                    Err(not_actionable(String::new(), session))
+                };
+                match shows {
+                    Ok(()) => {}
+                    Err(e) if e.data.kind != ErrorKind::NotActionable => return Err(e),
+                    Err(_) => {
+                        return Err(not_actionable(
+                            format!("could not scroll {} into view", describe(target)),
+                            session,
+                        ))
+                    }
+                }
+            }
+        }
+        if let Some((at, by)) = next {
             wheels += 1;
             tried.push(at);
             scrolled_from = Some(target.bounds);
