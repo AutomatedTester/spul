@@ -18,7 +18,7 @@ use tokio::{
 };
 use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
-use crate::machine;
+use crate::system;
 
 /// How long a daemon gets to close its browsers when it is stopped.
 const STOPPING: Duration = Duration::from_secs(20);
@@ -72,11 +72,7 @@ impl Spul {
         let notes = tempfile::NamedTempFile::new()
             .map_err(|e| format!("cannot make a timings file: {e}"))?;
         let mut command = self.command(repo, &["up", "--listen", "127.0.0.1:0"]);
-        if cfg!(windows) {
-            command.arg("--until-stdin-closes").stdin(Stdio::piped());
-        } else {
-            command.stdin(Stdio::null());
-        }
+        system::can_be_stopped(&mut command);
         let mut process = command
             .env("SPUL_TIMINGS_FILE", notes.path())
             .stdout(Stdio::piped())
@@ -176,7 +172,7 @@ impl Daemon {
     /// Linux. Windows does not say how many share it, so there it is left out.
     pub fn memory(&self) -> Result<u64, String> {
         let root = self.process.id().ok_or("the daemon has ended")?;
-        memory_of(root)
+        system::memory_of(root)
     }
 }
 
@@ -200,88 +196,6 @@ fn asked_in_all(notes: &str, what: &str) -> Result<u64, String> {
     Ok(known.iter().sum())
 }
 
-/// The memory of process `root` and its descendants: on Linux, their
-/// proportional shares.
-fn memory_of(root: u32) -> Result<u64, String> {
-    if cfg!(windows) {
-        return held(&machine::powershell(PROCESSES, "")?, root)
-            .ok_or_else(|| format!("Windows does not list process {root}"));
-    }
-    let entries = std::fs::read_dir("/proc").map_err(|_| {
-        "memory can be measured only where there is a /proc (Linux) or on Windows".to_owned()
-    })?;
-    let parents: BTreeMap<u32, u32> = entries
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-        .filter_map(|pid: u32| {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            Some((pid, parent(&stat)?))
-        })
-        .collect();
-    let ours = |pid: u32| {
-        std::iter::successors(Some(pid), |pid| parents.get(pid).copied()).any(|pid| pid == root)
-    };
-    let mut bytes = 0;
-    for pid in parents.keys().copied().filter(|pid| ours(*pid)) {
-        let path = format!("/proc/{pid}/smaps_rollup");
-        match std::fs::read_to_string(&path) {
-            Ok(rollup) => bytes += proportional(&rollup).unwrap_or(0),
-            // It ended meanwhile.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) if e.raw_os_error() == Some(3) => {}
-            Err(e) => return Err(format!("cannot read {path}: {e}")),
-        }
-    }
-    Ok(bytes)
-}
-
-/// Has Windows list its processes, a line each: the process, its parent, for
-/// how many seconds it has run, and the memory in use that it shares with none.
-const PROCESSES: &str =
-    "Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | ForEach-Object {
-\"$($_.IDProcess) $($_.CreatingProcessID) $($_.ElapsedTime) $($_.WorkingSetPrivate)\" }";
-
-/// The memory in `listed`, what `PROCESSES` prints, of `root` and its
-/// descendants.
-fn held(listed: &str, root: u32) -> Option<u64> {
-    let processes: BTreeMap<u32, [u64; 3]> = listed
-        .lines()
-        .filter_map(|line| {
-            let all: Result<Vec<u64>, _> = line.split_whitespace().map(str::parse).collect();
-            let [pid, rest @ ..] = <[u64; 4]>::try_from(all.ok()?).ok()?;
-            Some((pid as u32, rest))
-        })
-        .collect();
-    let mut ours = BTreeMap::from([(root, processes.get(&root)?)]);
-    let mut todo = vec![root];
-    while let Some(parent) = todo.pop() {
-        let [_, age, _] = ours[&parent];
-        for (pid, process) in &processes {
-            // Windows gives an ended process's number to a new one, which is
-            // then younger than those the ended one started.
-            if process[0] == u64::from(parent) && process[1] <= *age && !ours.contains_key(pid) {
-                ours.insert(*pid, process);
-                todo.push(*pid);
-            }
-        }
-    }
-    Some(ours.values().map(|[_, _, bytes]| bytes).sum())
-}
-
-/// The parent in a `/proc/<pid>/stat`, whose second field is a name in
-/// brackets that can hold anything.
-fn parent(stat: &str) -> Option<u32> {
-    let (_, rest) = stat.rsplit_once(')')?;
-    rest.split_whitespace().nth(1)?.parse().ok()
-}
-
-/// The `Pss` of a `smaps_rollup`, in bytes.
-fn proportional(rollup: &str) -> Option<u64> {
-    let line = rollup.lines().find_map(|line| line.strip_prefix("Pss:"))?;
-    let kb: u64 = line.trim().trim_end_matches(" kB").parse().ok()?;
-    Some(kb * 1024)
-}
-
 /// Stops the daemon as Ctrl-C does, or on Windows by closing its input, so that it closes its browsers and ends
 /// the commands it runs, however the measuring ended. Killed outright, it
 /// would leave them behind, to slow what is measured next.
@@ -296,14 +210,7 @@ impl Daemon {
         let Some(pid) = self.process.id() else {
             return;
         };
-        if cfg!(windows) {
-            drop(self.process.stdin.take());
-        } else {
-            // Without unsafe code, only a command can send a signal.
-            let _ = std::process::Command::new("kill")
-                .args(["-TERM", &pid.to_string()])
-                .status();
-        }
+        system::ask_to_stop(&mut self.process, pid);
         let asked = Instant::now();
         while asked.elapsed() < STOPPING {
             if !matches!(self.process.try_wait(), Ok(None)) {
@@ -344,32 +251,6 @@ mod tests {
         assert!(asked_in_all(&notes, "browser_starts").is_err());
         assert_eq!(asked_in_all(&(notes + &end(1, 3)), "browser_starts"), Ok(4));
         assert!(asked_in_all("", "browser_starts").is_err());
-    }
-
-    #[test]
-    fn memory_is_read_from_what_linux_says_of_a_process() {
-        assert_eq!(parent("41 (a) b) S 7 41 41 0"), Some(7));
-        assert_eq!(
-            proportional("55d0-7ffd ---p [rollup]\nRss: 9 kB\nPss:     120 kB\nPss_Dirty: 4 kB\n"),
-            Some(120 * 1024)
-        );
-    }
-
-    #[test]
-    fn on_windows_memory_is_that_of_a_process_and_those_it_started() {
-        // 7 is ours, with a child and a grandchild. 9 names 7 as its parent and
-        // is older, so its parent was another 7. 1 and 2 are each other's.
-        let listed = "0 0 900 5\r\n7 1 50 100\r\n8 7 40 20\r\n10 8 40 3\r\n\
-                      9 7 60 1000\r\n1 2 90 1000\r\n2 1 90 1000\r\n";
-        assert_eq!(held(listed, 7), Some(123));
-        assert_eq!(held(listed, 1), Some(2123));
-        assert_eq!(held(listed, 11), None);
-    }
-
-    #[cfg(any(target_os = "linux", windows))]
-    #[test]
-    fn a_process_holds_memory() {
-        assert!(memory_of(std::process::id()).unwrap() > 100_000);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The server as Spul's own child, which signals stop.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -20,6 +20,19 @@ const STOP_GRACE: Duration = Duration::from_secs(5);
 const FINISH_GRACE: Duration = Duration::from_secs(30);
 /// How long dropping a server waits for it to stop before it is killed.
 const DROP_GRACE: Duration = Duration::from_secs(1);
+
+/// How long a stopped server's directory has to be deleted: once is enough.
+pub(super) const DELETE_GRACE: Duration = Duration::ZERO;
+
+/// Where each version of Postgres is installed, by its number.
+pub(super) fn installed() -> PathBuf {
+    "/usr/lib/postgresql".into()
+}
+
+/// What `psql` said, as it is.
+pub(super) fn lines(said: &str) -> String {
+    said.to_owned()
+}
 
 /// Starts the server on `port` and waits until it accepts connections.
 pub(super) async fn serve(bin: &Path, dir: &Path, data: &Path, port: u16) -> ToolResult<Server> {

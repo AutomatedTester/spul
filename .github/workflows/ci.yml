@@ -108,6 +108,9 @@ jobs:
         include: ${{ fromJSON(needs.build.outputs.linux) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The earlier commits, to find a failing test's baseline among them.
+          fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
           browser: ${{ matrix.browser }}

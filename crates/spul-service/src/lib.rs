@@ -14,9 +14,11 @@ pub mod hub;
 pub mod otlp;
 pub mod plan;
 pub mod postgres;
-mod program;
 pub mod redis;
 pub mod run;
+#[cfg_attr(windows, path = "system_windows.rs")]
+#[cfg_attr(not(windows), path = "system_unix.rs")]
+mod system;
 pub mod token;
 
 pub use databases::{Databases, Recipe};
