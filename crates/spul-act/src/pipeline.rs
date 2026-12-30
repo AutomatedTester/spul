@@ -88,6 +88,9 @@ pub(crate) async fn perform(
         if in_view && params.intent != Intent::Scroll {
             match pick_point(actor, &root, target, session).await {
                 Ok(point) => aimed = Some(point),
+                Err(covered) if covered.data.kind != ErrorKind::NotActionable => {
+                    return Err(covered)
+                }
                 Err(covered) => {
                     turn = actor.tree.wheel(&target.id).await?;
                     if turn.is_none() {
@@ -107,11 +110,18 @@ pub(crate) async fn perform(
             // Over the panel that cuts it off, or the viewport's centre
             // first; other points only once a turn there has moved nothing,
             // as finding them costs hit-tests.
-            let turns = match turn {
+            let mut turns = match turn {
                 Some(turn) => vec![((turn.x, turn.y), (turn.dx, turn.dy))],
-                None if tried.is_empty() => towards(&target.bounds, vec![viewport_centre(&root)]),
-                None => towards(&target.bounds, wheel_points(actor, &root, target).await?),
+                None => towards(&target.bounds, vec![viewport_centre(&root)]),
             };
+            if !tried.is_empty() {
+                let mut points = wheel_points(actor, &root, target).await?;
+                if turn.is_some() {
+                    // The page is not what cuts it off.
+                    points.retain(|at| *at != viewport_centre(&root));
+                }
+                turns.extend(towards(&target.bounds, points));
+            }
             let next = turns.into_iter().find(|(at, _)| !tried.contains(at));
             let Some((at, by)) = next.filter(|_| wheels < MAX_WHEELS) else {
                 return Err(not_actionable(
@@ -503,7 +513,7 @@ fn viewport_centre(root: &Node) -> (f64, f64) {
 
 /// Where to turn the wheel to scroll the target into view: the viewport's
 /// centre, then the visible centre of each node around the target, nearest
-/// first, where a hit-test lands inside that node. The tree leaves out
+/// first, and of one node in each, where a hit-test lands inside that node. The tree leaves out
 /// plain wrappers, so a node here is not always the element that scrolls,
 /// but a turn over the target's own table or list reaches the scroller
 /// holding it whenever something else sits under the viewport's centre.
@@ -513,18 +523,26 @@ async fn wheel_points(actor: &Actor<'_>, root: &Node, target: &Node) -> ActResul
     let mut points = vec![viewport_centre(root)];
     // around[0] is the root, whose box is the viewport.
     for container in around.iter().skip(1).rev() {
-        let b = clip(&container.bounds, &root.bounds);
-        if b.width < 1.0 || b.height < 1.0 {
-            continue;
-        }
-        let (x, y) = centre(&b);
-        let point = (x.round(), y.round());
-        if points.contains(&point) {
-            continue;
-        }
-        if let Some(id) = actor.tree.hit_test(point.0, point.1).await? {
-            if find(container, &id).is_some() {
+        // Then what it holds, up to the first that can be seen: something
+        // else can lie over the centre and keep the wheel, as a map does.
+        for n in std::iter::once(*container).chain(&container.children) {
+            let b = clip(&n.bounds, &root.bounds);
+            if b.width < 1.0 || b.height < 1.0 {
+                continue;
+            }
+            let (x, y) = centre(&b);
+            let point = (x.round(), y.round());
+            if points.contains(&point) {
+                continue;
+            }
+            let Some(id) = actor.tree.hit_test(point.0, point.1).await? else {
+                continue;
+            };
+            if find(n, &id).is_some() {
                 points.push(point);
+                if n.id != container.id {
+                    break;
+                }
             }
         }
     }

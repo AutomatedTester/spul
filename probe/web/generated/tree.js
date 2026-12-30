@@ -1821,8 +1821,8 @@ var __spulTree = (() => {
     return { width: root?.clientWidth || win.innerWidth, height: root?.clientHeight || win.innerHeight };
   }
   var AXES = [
-    { overflow: "overflowX", start: "left", end: "right", size: "width", at: "scrollLeft", all: "scrollWidth", shown: "clientWidth" },
-    { overflow: "overflowY", start: "top", end: "bottom", size: "height", at: "scrollTop", all: "scrollHeight", shown: "clientHeight" }
+    { overflow: "overflowX", start: "left", end: "right", size: "width", at: "scrollLeft", all: "scrollWidth", shown: "clientWidth", box: "offsetWidth" },
+    { overflow: "overflowY", start: "top", end: "bottom", size: "height", at: "scrollTop", all: "scrollHeight", shown: "clientHeight", box: "offsetHeight" }
   ];
   function* cutters(doc, n) {
     for (let p = flatParent(n); p && isElement2(p); p = flatParent(p)) {
@@ -1831,9 +1831,9 @@ var __spulTree = (() => {
       if (style.overflowX !== "visible" || style.overflowY !== "visible") yield { el: p, style };
     }
   }
-  function uncut(doc, el, area) {
+  function uncut(doc, n, area) {
     const left = { ...area };
-    for (const { el: p, style } of cutters(doc, el)) {
+    for (const { el: p, style } of cutters(doc, n)) {
       const box = p.getBoundingClientRect();
       for (const { overflow, start, end } of AXES) {
         if (style[overflow] === "visible") continue;
@@ -1843,81 +1843,131 @@ var __spulTree = (() => {
     }
     return left;
   }
+  function isReversed(style, axis) {
+    const upright = !/^(vertical|sideways)/.test(style.writingMode);
+    const flows = /flex/.test(style.display) ? style.flexDirection : "";
+    return axis.start === "left" === upright ? style.direction === "rtl" !== (flows === "row-reverse") : /-rl$/.test(style.writingMode) !== (flows === "column-reverse");
+  }
   function reach(panel, style, axis) {
     const shown = panel[axis.shown];
     if (!/^(auto|scroll)$/.test(style[axis.overflow]) || shown <= 1) return [0, 0];
-    const most = panel[axis.all] - shown;
-    const at = panel[axis.at];
-    return axis.start === "left" && style.direction === "rtl" ? [-most - at, -at] : [-at, most - at];
+    return range(panel, style, axis);
   }
-  function keptBy(doc, el, r) {
+  function range(panel, style, axis) {
+    const most = panel[axis.all] - panel[axis.shown];
+    const at = panel[axis.at];
+    return at < 0 || isReversed(style, axis) ? [-most - at, -at] : [-at, most - at];
+  }
+  function scale(panel, box, axis) {
+    return box[axis.size] / panel[axis.box] || 1;
+  }
+  function keptBy(doc, n, r, isOpen) {
     const box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
     let isMoved = false;
-    for (const { el: p, style } of cutters(doc, el)) {
+    for (const { el: p, style } of cutters(doc, n)) {
       const c = p.getBoundingClientRect();
       for (const axis of AXES) {
         const { overflow, start, end } = axis;
         if (style[overflow] === "visible") continue;
-        const past = box[start] >= c[end];
-        const sliver = Math.min(box[end], c[end]) - Math.max(box[start], c[start]) < 1;
-        if (!sliver) continue;
-        const [back, on] = reach(p, style, axis);
+        const isPast = box[start] >= c[end];
+        if (Math.min(box[end], c[end]) - Math.max(box[start], c[start]) >= 1) continue;
+        const [back, on] = reach(p, style, axis).map((far) => far * scale(p, c, axis));
         const reaches = box[start] > c[start] ? on > box[start] - c[end] && on > 0 : back < box[end] - c[start] && back < 0;
-        if (reaches) {
+        if (reaches && isOpen(p)) {
           isMoved = true;
           box[start] = c[start];
           box[end] = c[end];
-        } else if (past || box[end] <= c[start]) {
+        } else if (isPast || box[end] <= c[start]) {
           return void 0;
         }
       }
     }
     return isMoved ? box : r;
   }
-  function wheelTowards(doc, el) {
+  function seenOf(doc, panel) {
     const { width, height } = viewportSize(doc);
-    const view = { left: 0, top: 0, right: width, bottom: height };
+    const c = panel.getBoundingClientRect();
+    return uncut(doc, panel, {
+      left: Math.max(0, c.left),
+      top: Math.max(0, c.top),
+      right: Math.min(width, c.right),
+      bottom: Math.min(height, c.bottom)
+    });
+  }
+  var isEmpty = (e) => e.right - e.left < 1 || e.bottom - e.top < 1;
+  function* pointsOver(doc, panel, seen) {
+    for (const [fx, fy] of [...SAMPLES, [0.5, 1], [0.5, 0], [1, 0.5], [0, 0.5]]) {
+      const inset = (from, to, f) => to - from < 4 ? (from + to) / 2 : Math.floor(from + 1 + (to - from - 3) * f);
+      const x = inset(seen.left, seen.right, fx);
+      const y = inset(seen.top, seen.bottom, fy);
+      const hit = deepElementFromPoint(doc, x, y);
+      if (hit && contains(panel, hit)) yield { x, y, hit };
+    }
+  }
+  function isTurnable(doc, panel) {
+    const seen = seenOf(doc, panel);
+    return isEmpty(seen) || !pointsOver(doc, panel, seen).next().done;
+  }
+  function wheelTowards(doc, n, r) {
     const middle = (e, axis) => (e[axis.start] + e[axis.end]) / 2;
-    let target = el.getBoundingClientRect();
-    let isPanel = false;
-    for (const { el: p, style } of cutters(doc, el)) {
+    const { width, height } = viewportSize(doc);
+    const [mx, my] = [middle(r, AXES[0]), middle(r, AXES[1])];
+    const inSight = mx >= 0 && my >= 0 && mx < width && my < height && deepElementFromPoint(doc, mx, my);
+    if (inSight && contains(isElement2(n) ? n : flatParent(n), inSight)) return null;
+    let target = r;
+    let lacks = [];
+    let atLeast = null;
+    for (const { el: p, style } of cutters(doc, n)) {
       const c = p.getBoundingClientRect();
-      const by = { left: 0, top: 0 };
-      const seen = uncut(doc, p, view);
-      let fits = true;
+      const seen = seenOf(doc, p);
+      const by2 = { left: 0, top: 0 };
+      const short = [];
       for (const axis of AXES) {
         const { start, end, size } = axis;
-        seen[start] = Math.max(seen[start], c[start]);
-        seen[end] = Math.min(seen[end], c[end]);
-        if (seen[end] - seen[start] < Math.min(c[size], Math.max(1, target[end] - target[start]))) fits = false;
         const at = middle(target, axis);
-        if (at >= c[start] && at < c[end]) continue;
+        if (lacks.length > 0 ? !lacks.includes(axis) : at >= c[start] && at < c[end]) continue;
         const [back, on] = reach(p, style, axis);
-        by[start] = Math.min(on, Math.max(back, at - middle(fits ? seen : c, axis)));
+        const fits = seen[end] - seen[start] >= Math.min(c[size], Math.max(1, target[end] - target[start]));
+        const far = (at - middle(fits ? seen : c, axis)) / scale(p, c, axis);
+        by2[start] = Math.min(on, Math.max(back, far));
+        if (Math.abs(by2[start]) < 1) by2[start] = 0;
+        else if (!fits) short.push(axis);
       }
-      if (by.left === 0 && by.top === 0) continue;
-      if (!fits) {
-        target = c;
-        isPanel = true;
-        continue;
-      }
-      for (const [fx, fy] of [...SAMPLES, [0.5, 1], [0.5, 0], [1, 0.5], [0, 0.5]]) {
-        const x2 = Math.floor(seen.left + 1 + (seen.right - seen.left - 3) * fx);
-        const y2 = Math.floor(seen.top + 1 + (seen.bottom - seen.top - 3) * fy);
-        if (turnsAt(doc, x2, y2, p, by)) return { x: x2, y: y2, dx: by.left, dy: by.top };
-      }
-      return null;
+      if (by2.left === 0 && by2.top === 0) continue;
+      for (const axis of AXES) if (seen[axis.end] - seen[axis.start] < 1 && !short.includes(axis)) short.push(axis);
+      const turn = isEmpty(seen) ? null : turnOver(doc, p, seen, by2);
+      if (short.length === 0) return turn;
+      atLeast ??= turn;
+      target = c;
+      lacks = short;
     }
-    if (!isPanel) return null;
-    const [x, y] = [Math.floor(width / 2), Math.floor(height / 2)];
-    return { x, y, dx: middle(target, AXES[0]) - x, dy: middle(target, AXES[1]) - y };
+    const page = doc.scrollingElement;
+    if (lacks.length === 0 || !page) return atLeast;
+    const styles = [page, doc.body].map((e) => getComputedStyle(e));
+    const by = { left: 0, top: 0 };
+    for (const axis of lacks) {
+      if (styles.some((style) => /^(hidden|clip)$/.test(style[axis.overflow]))) continue;
+      const [back, on] = range(page, styles[0], axis);
+      by[axis.start] = Math.min(on, Math.max(back, middle(target, axis) - (axis.start === "left" ? width : height) / 2));
+    }
+    if (Math.abs(by.left) < 1 && Math.abs(by.top) < 1) return atLeast;
+    return { x: Math.floor(width / 2), y: Math.floor(height / 2), dx: by.left, dy: by.top };
   }
-  function turnsAt(doc, x, y, panel, by) {
-    for (let n = deepElementFromPoint(doc, x, y); n; n = flatParent(n)) {
-      if (n === panel) return true;
+  function turnOver(doc, panel, seen, by) {
+    let any = null;
+    for (const { x, y, hit } of pointsOver(doc, panel, seen)) {
+      const turn = { x, y, dx: by.left, dy: by.top };
+      if (!isTakenInside(doc, panel, hit, by)) return turn;
+      any ??= turn;
+    }
+    return any;
+  }
+  function isTakenInside(doc, panel, hit, by) {
+    for (let n = hit; n && n !== panel; n = flatParent(n)) {
       if (!isElement2(n) || n === doc.body) continue;
-      const style = getComputedStyle(n);
-      if (AXES.some((axis) => by[axis.start] !== 0 && reach(n, style, axis).some((far) => far !== 0))) return false;
+      const el = n;
+      const style = getComputedStyle(el);
+      if (AXES.some((axis) => by[axis.start] !== 0 && reach(el, style, axis).some((far) => far !== 0))) return true;
     }
     return false;
   }
@@ -1997,6 +2047,7 @@ var __spulTree = (() => {
     focused;
     opacity = /* @__PURE__ */ new Map();
     paint = /* @__PURE__ */ new Map();
+    open = /* @__PURE__ */ new Map();
     /** Elements that are nodes of the snapshot; text under any other element belongs to its nearest one. */
     nodes = /* @__PURE__ */ new Set();
     emitted = /* @__PURE__ */ new Map();
@@ -2067,9 +2118,9 @@ var __spulTree = (() => {
     renderedText(t) {
       const parent = t.parentElement;
       if (parent && getComputedStyle(parent).visibility !== "visible") return false;
-      const range = this.doc.createRange();
-      range.selectNodeContents(t);
-      return range.getClientRects().length > 0;
+      const range2 = this.doc.createRange();
+      range2.selectNodeContents(t);
+      return range2.getClientRects().length > 0;
     }
     /**
      * The tree nodes for a snapshot node's children. A plain unnamed wrapper
@@ -2131,9 +2182,9 @@ var __spulTree = (() => {
       }
       let boxes;
       if (getComputedStyle(el).display === "contents") {
-        const range = this.doc.createRange();
-        range.selectNodeContents(el);
-        boxes = [...range.getClientRects()];
+        const range2 = this.doc.createRange();
+        range2.selectNodeContents(el);
+        boxes = [...range2.getClientRects()];
       } else {
         boxes = [...el.getClientRects()];
       }
@@ -2158,15 +2209,15 @@ var __spulTree = (() => {
       let r;
       let hidden = false;
       if (t && end) {
-        const range = this.doc.createRange();
-        range.setStart(t, 0);
-        range.setEnd(end, end.length);
-        boxes = [...range.getClientRects()];
-        r = range.getBoundingClientRect();
+        const range2 = this.doc.createRange();
+        range2.setStart(t, 0);
+        range2.setEnd(end, end.length);
+        boxes = [...range2.getClientRects()];
+        r = range2.getBoundingClientRect();
         const parent = flatParent(t);
         const owner = parent && isElement2(parent) ? parent : holder;
         const self = t.parentElement && t.parentElement !== owner ? [owner, t.parentElement] : [owner];
-        hidden = this.hiddenAt(owner, boxes, self);
+        hidden = this.hiddenAt(owner, boxes, self, t);
       } else {
         const boxes2 = [...holder.getClientRects()];
         r = holder.getBoundingClientRect();
@@ -2227,9 +2278,10 @@ var __spulTree = (() => {
      * Rendered but not really visible: zero size, transparent, inert, placed
      * off the page, clipped away by an overflow container, or covered at every
      * sample point by something that paints. `boxes` are the element's client rects (several when
-     * inline content wraps); `self` is what a hit-test must land in.
+     * inline content wraps); `self` is what a hit-test must land in. `from` is
+     * the node itself, if that is a text in `el`.
      */
-    hiddenAt(el, boxes, self) {
+    hiddenAt(el, boxes, self, from = el) {
       const sized = boxes.filter((b) => b.width > 0 && b.height > 0);
       if (sized.length === 0) return true;
       if (this.transparent(el)) {
@@ -2239,7 +2291,7 @@ var __spulTree = (() => {
       if (el.closest("[inert]")) return true;
       const win = this.doc.defaultView;
       const r = union(sized);
-      const kept = keptBy(this.doc, el, r);
+      const kept = keptBy(this.doc, from, r, (panel) => this.isOpen(panel));
       if (!kept) return true;
       if (kept.right + win.scrollX <= 0 || kept.bottom + win.scrollY <= 0) return true;
       if (kept !== r) return false;
@@ -2256,7 +2308,7 @@ var __spulTree = (() => {
         }
       }
       if (!inView) return false;
-      const seen = uncut(this.doc, el, { left: 0, top: 0, right: width, bottom: height });
+      const seen = uncut(this.doc, from, { left: 0, top: 0, right: width, bottom: height });
       for (const b of sized) {
         const left = Math.max(b.left, seen.left);
         const top = Math.max(b.top, seen.top);
@@ -2266,6 +2318,11 @@ var __spulTree = (() => {
         if (SAMPLES.some(([fx, fy]) => this.seenAt(left + w * fx, top + h * fy, self))) return false;
       }
       return true;
+    }
+    isOpen(panel) {
+      let open = this.open.get(panel);
+      if (open === void 0) this.open.set(panel, open = isTurnable(this.doc, panel));
+      return open;
     }
     /** Whether `self` is what can be seen at a point of the viewport. */
     seenAt(x, y, self) {
@@ -2395,8 +2452,11 @@ var __spulTree = (() => {
       wheel(id) {
         flush();
         const n = byId.get(id);
-        const el = n && !isElement2(n) ? flatParent(n) : n;
-        return el && isElement2(el) ? wheelTowards(doc, el) : null;
+        if (!n) return null;
+        if (isElement2(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
+        const range2 = doc.createRange();
+        range2.selectNodeContents(n);
+        return wheelTowards(doc, n, range2.getBoundingClientRect());
       },
       stop() {
         observer.disconnect();
