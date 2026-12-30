@@ -13,7 +13,7 @@
 //! `--no-sandbox`, and says so on standard error.
 //!
 //! Spul finds Selenium Manager in the npm package `@selenium/manager`,
-//! which the `spul` package depends on, or where `SE_MANAGER_PATH` says, as
+//! which Spul's npm package depends on, or where `SE_MANAGER_PATH` says, as
 //! Selenium does. It never sends usage statistics for Spul.
 
 use std::{
