@@ -155,7 +155,8 @@ enum Command {
         /// The run id, as build, test or session.new reported it.
         run: String,
         /// The run to compare with. Default: the accepted baseline, the last
-        /// passing run of the same test at the nearest ancestor commit.
+        /// passing run of the same test at the nearest ancestor commit, or an
+        /// earlier one on changed files.
         #[arg(long)]
         baseline: Option<String>,
         /// Byte budget for the reply.
