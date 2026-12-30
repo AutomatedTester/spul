@@ -3,8 +3,9 @@ mod common;
 use std::{collections::HashMap, path::Path, process::Command};
 
 use common::run;
-use spul_diverge::baseline::{accepted, Ancestry, Git};
+use spul_diverge::baseline::{self, accepted, Ancestry, CheckedOut, Git};
 use spul_protocol::{
+    protocol::{Platform, PlatformName},
     timeline::{Run, RunOutcome},
     tool::ToolResult,
 };
@@ -270,4 +271,179 @@ fn removing_superseded_runs_never_changes_an_accepted_baseline() {
         let after = accepted(run, &kept, &h).unwrap().map(|r| r.id.clone());
         assert_eq!(before, after, "{}", run.id);
     }
+}
+
+/// A run on files changed from `commit`, or on ones no commit is known of.
+fn changed(id: &str, commit: Option<&str>, outcome: RunOutcome, started: &str) -> Run {
+    Run {
+        commit: None,
+        changed_from: commit.map(str::to_owned),
+        ..at(id, "t", "", outcome, started)
+    }
+}
+
+fn within(browser: &str, run: Run) -> Run {
+    Run {
+        platform: Some(Platform {
+            name: PlatformName::Web,
+            browser: Some(browser.into()),
+            version: None,
+            form: None,
+        }),
+        ..run
+    }
+}
+
+fn found<'a>(run: &Run, runs: &'a [Run]) -> Option<&'a str> {
+    let found = baseline::of(run, runs, &History::new()).unwrap();
+    found.map(|r| r.id.as_str())
+}
+
+#[test]
+fn a_run_on_changed_files_has_the_baseline_of_the_commit_they_started_from() {
+    let me = changed("r9", Some("c2"), RunOutcome::Fail, "12:00:00");
+    let runs = vec![
+        at("r1", "t", "c1", RunOutcome::Pass, "09:00:00"),
+        at("r2", "t", "c2", RunOutcome::Pass, "10:00:00"),
+        at("r3", "t", "c3", RunOutcome::Pass, "11:00:00"),
+        changed("r4", Some("c2"), RunOutcome::Pass, "11:30:00"),
+    ];
+    assert_eq!(found(&me, &runs), Some("r2"));
+}
+
+#[test]
+fn with_no_pass_at_a_commit_it_is_the_last_one_before_on_changed_files() {
+    let runs = vec![
+        changed("r1", Some("c1"), RunOutcome::Pass, "09:00:00"),
+        changed("r2", Some("c1"), RunOutcome::Pass, "10:00:00"),
+        changed("r3", Some("c1"), RunOutcome::Fail, "10:30:00"),
+        changed("r4", Some("s1"), RunOutcome::Pass, "11:00:00"),
+        changed("r5", Some("c2"), RunOutcome::Pass, "13:00:00"),
+    ];
+    let me = changed("r9", Some("c2"), RunOutcome::Fail, "12:00:00");
+    assert_eq!(found(&me, &runs), Some("r2"), "s1 is no ancestor, r5 later");
+    let me = at("r9", "t", "c2", RunOutcome::Fail, "12:00:00");
+    assert_eq!(found(&me, &runs), Some("r2"), "committed since");
+    let me = changed("r9", Some("c0"), RunOutcome::Fail, "12:00:00");
+    assert_eq!(found(&me, &runs), None);
+}
+
+#[test]
+fn before_a_first_commit_it_is_the_last_pass() {
+    let runs = vec![
+        changed("r1", None, RunOutcome::Pass, "09:00:00"),
+        changed("r2", None, RunOutcome::Pass, "10:00:00"),
+    ];
+    let me = changed("r9", None, RunOutcome::Fail, "12:00:00");
+    assert_eq!(found(&me, &runs), Some("r2"));
+    let me = at("r9", "t", "c0", RunOutcome::Fail, "12:00:00");
+    assert_eq!(found(&me, &runs), Some("r2"), "committed since");
+}
+
+#[test]
+fn a_baseline_is_from_the_same_browser_and_platform() {
+    let pass = |id, commit| at(id, "t", commit, RunOutcome::Pass, "09:00:00");
+    let native = Run {
+        platform: Some(Platform {
+            name: PlatformName::Ios,
+            browser: None,
+            version: None,
+            form: None,
+        }),
+        ..pass("r4", "c3")
+    };
+    let runs = vec![
+        pass("r1", "c0"),
+        within("firefox", pass("r2", "c1")),
+        within("chrome", pass("r3", "c2")),
+        native,
+    ];
+    let me = at("r9", "t", "c3", RunOutcome::Fail, "12:00:00");
+    assert_eq!(found(&within("firefox", me.clone()), &runs), Some("r2"));
+    assert_eq!(found(&within("chrome", me.clone()), &runs), Some("r3"));
+    assert_eq!(found(&me, &runs), Some("r3"), "one that says no browser");
+    let old = &runs[..1];
+    assert_eq!(found(&within("chrome", me), old), Some("r1"));
+}
+
+#[test]
+fn passes_in_one_browser_do_not_supersede_those_in_another() {
+    let pass = |id, time| at(id, "t", "c2", RunOutcome::Pass, time);
+    let runs = vec![
+        within("firefox", pass("f", "08:00:00")),
+        within("chrome", pass("a", "09:00:00")),
+        within("chrome", pass("b", "10:00:00")),
+        within("chrome", pass("c", "11:00:00")),
+    ];
+    assert_eq!(ids(superseded(&runs)), ["a"]);
+}
+
+#[test]
+fn git_says_which_commit_changed_files_started_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = Git::new(dir.path());
+    assert_eq!(git.checked_out(), CheckedOut::default(), "no repository");
+    let run = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    run(&["init", "-q"]);
+    assert_eq!(git.checked_out(), CheckedOut::default(), "no commit yet");
+    std::fs::write(dir.path().join("a"), "1").unwrap();
+    run(&["add", "a"]);
+    run(&["commit", "-q", "--no-gpg-sign", "-m", "a"]);
+    let head = git.head();
+    assert!(head.is_some());
+    let clean = git.checked_out();
+    assert_eq!((clean.commit, clean.changed_from), (head.clone(), None));
+    std::fs::write(dir.path().join("a"), "2").unwrap();
+    let edited = git.checked_out();
+    assert_eq!((edited.commit, edited.changed_from), (None, head));
+}
+
+#[test]
+fn an_earlier_pass_on_the_same_inputs_goes_before_a_commit_s() {
+    let on = |hash: &str, run: Run| Run {
+        dep_hash: Some(hash.into()),
+        ..run
+    };
+    let runs = vec![
+        on("old", at("r1", "t", "c2", RunOutcome::Pass, "09:00:00")),
+        on(
+            "new",
+            changed("r2", Some("c2"), RunOutcome::Pass, "10:00:00"),
+        ),
+        on(
+            "other",
+            changed("r3", Some("c2"), RunOutcome::Pass, "10:30:00"),
+        ),
+    ];
+    let me = on(
+        "new",
+        changed("r9", Some("c2"), RunOutcome::Fail, "12:00:00"),
+    );
+    assert_eq!(found(&me, &runs), Some("r2"), "no change did it");
+    let me = on(
+        "newer",
+        changed("r9", Some("c2"), RunOutcome::Fail, "12:00:00"),
+    );
+    assert_eq!(found(&me, &runs), Some("r1"));
+}
+
+/// Start times are in whole seconds.
+#[test]
+fn of_runs_that_started_together_the_first_in_the_store_is_before() {
+    let runs = vec![
+        changed("r1", None, RunOutcome::Pass, "09:00:00"),
+        changed("r2", None, RunOutcome::Pass, "12:00:00"),
+        changed("r3", None, RunOutcome::Fail, "12:00:00"),
+        changed("r4", None, RunOutcome::Pass, "12:00:00"),
+    ];
+    assert_eq!(found(&runs[2], &runs), Some("r2"));
 }

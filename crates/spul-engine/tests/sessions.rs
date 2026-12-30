@@ -121,6 +121,7 @@ impl Client {
 #[tokio::test]
 async fn a_session_opens_the_app_acts_on_it_and_checks_what_happened() {
     let Some(options) = browser() else { return };
+    let kind = options.browser;
     let c = Client::new(Some(options));
     let new = c.ok(Method::SessionNew, json!({})).await;
     let (s, run) = (
@@ -165,6 +166,9 @@ async fn a_session_opens_the_app_acts_on_it_and_checks_what_happened() {
 
     let record = c.run(run);
     assert_eq!(record.outcome, RunOutcome::Pass);
+    let ran_in = record.platform.expect("where it ran");
+    assert_eq!(ran_in.name, spul_protocol::protocol::PlatformName::Web);
+    assert_eq!(ran_in.browser.as_deref(), Some(kind.name()));
     let events = c.ok(Method::TimelineQuery, json!({"run": run})).await;
     let streams: Vec<&str> = events["events"]
         .as_array()

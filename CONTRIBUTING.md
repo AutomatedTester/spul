@@ -115,10 +115,11 @@ since they last passed. It runs tests that need no world before those that
 drive an app in it, and skips those of the second kind, as `blocked`, that
 depend on something whose tests failed among the first. `spul query <run>` prints a run's events.
 `spul diverge <run>` compares a run with its baseline (`--baseline`, or
-the last passing run of the same test at the nearest ancestor commit) and
-prints the first event that differs, in one line. A run records its commit
-only when no tracked file had changed, and the default baseline also needs
-the run to record its test. When Spul opens the repo (at most once an hour), it
+the last passing run of the same test at the nearest ancestor commit, or on
+changed files) and prints the first event that differs, in one line. A run
+records its commit only when no tracked file had changed, and otherwise the
+one they changed from. The default baseline also needs the run to record its
+test. `spec/diverge.md` has the rules. When Spul opens the repo (at most once an hour), it
 prunes what divergence no longer needs and is over a day old: passes of a
 test at a commit behind the last two, and blobs no remaining run names,
 such as bodies a `timeline.diverge` reply stored to fit its budget.
@@ -190,6 +191,10 @@ each night. The plays with a step cut out run only on Linux.
 `.github/workflows/starters.yml` makes a project with each framework's own
 starter each night, and has Spul build and test it unchanged
 ([starters](starters/README.md)).
+`.github/workflows/packages.yml` makes the npm packages people install Spul
+from, and tries them on machines with no browser and none of this repository
+([packaging](packaging/README.md)): on Linux and Windows for a pull request that
+changes them, and on every system each night.
 `.github/workflows/shops.yml` gives each `examples/shop-<stack>` jobs of its
 own, on Linux in both browsers and on Windows in Chrome, with Windows in
 Firefox each night. It finds the shops by their directories, and keeps to the
@@ -202,6 +207,11 @@ The table in [docs/frameworks.md](docs/frameworks.md) has to say what these jobs
 tested, and the last job of a run fails when it does not. It prints the table
 to put there after a framework moves to a new minor version. A new shop needs
 an entry in `examples/shop/scripts/frameworks.ts` first.
+Each night a shop with a patch in `examples/shop/previous` is also tested on an
+earlier version of its framework, and `.github/workflows/shops-newest.yml`
+tests every shop on the newest releases its manifest allows. When a change to a
+shop makes `npm test -w examples/shop` say that a patch no longer fits, bring
+the patch up to date with it.
 
 ### The website
 
@@ -415,6 +425,7 @@ The Angular pages are built with `npm ci --prefix crates/spul-build/tests/sample
 | `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
 | `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |
 | `examples/shop` | The end-to-end suite of a small shop that is written in every web framework Spul supports, and what each one has to do |
+| `packaging` | The npm packages people install Spul from: `@spul/test`, and one for each system with the program, the probes and the live view |
 | `starters` | Spul on a project fresh from each web framework's own starter command, each night |
 | `examples/shop-<stack>`, `examples/shop/stacks/<stack>` | That shop in one framework, and what runs the suite on it |
 | `probe/node`, `probe/python`, `probe/ruby`, `probe/conformance` | Service probes for Node.js, Python and Ruby, and their shared conformance suite |

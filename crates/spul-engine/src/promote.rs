@@ -21,8 +21,11 @@ use serde_json::{json, Value};
 /// test there imports it by path, since the package is not installed.
 const CLIENT_IN_REPO: &str = "client/ts/src/index.ts";
 
-/// The client's package name.
-const CLIENT_PACKAGE: &str = "@spul/client";
+/// The client's package name there.
+const CLIENT_IN_REPO_PACKAGE: &str = "@spul/client";
+
+/// The npm package a project installs, which has the client in it.
+const PACKAGE: &str = "@spul/test";
 
 /// A test file's ending when its package's test script names none.
 const TEST_SUFFIX: &str = ".test.ts";
@@ -75,7 +78,7 @@ pub(crate) fn target(
             n => format!("{}{CLIENT_IN_REPO}", "../".repeat(n)),
         }
     } else {
-        CLIENT_PACKAGE.to_owned()
+        PACKAGE.to_owned()
     };
     Ok(PromoteTarget {
         path: slashed(&path),
@@ -258,7 +261,7 @@ fn workspace_package_of(root: &Path, dir: &Path) -> Option<(String, PathBuf)> {
 /// by name, so tests import it by path.
 fn is_spul(root: &Path) -> bool {
     root.join(CLIENT_IN_REPO).is_file()
-        && manifest(&root.join("client/ts")).is_some_and(|m| m["name"] == CLIENT_PACKAGE)
+        && manifest(&root.join("client/ts")).is_some_and(|m| m["name"] == CLIENT_IN_REPO_PACKAGE)
 }
 
 fn manifest(dir: &Path) -> Option<Value> {
