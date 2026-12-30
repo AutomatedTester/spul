@@ -88,12 +88,14 @@ globalThis.__spulProbe = {
   `node`, and replies with those. The daemon presses them.
 
   Which keys they are depends on the browser. Where keys of WebDriver's reach
-  the open list, they are arrows up to the option, and Enter. The page hears of
-  the choice and not of the way there. They do not reach it in Firefox, nor in
-  Chrome on macOS. There the probe closes the list, has the `<select>` stand
-  right before the option, and replies with the one key that goes on to it. The
-  page hears that key and one `input` and `change`. It must not hear that the
-  probe moved the focus to close the list.
+  the open list, they are those that go to the option, and Enter. The page hears
+  of the choice and not of the way there, unless it styles the list itself
+  (`appearance: base-select`): then it hears each key. Keys do not reach a list
+  that the browser draws in Firefox, nor in Chrome on macOS. There the probe
+  shuts the list and replies with the one key that goes on to the option from
+  right before it. The `<select>` stands there only once the page has heard of
+  that key, and the page hears one `input` and `change`. It must not hear that
+  the probe moved the focus to shut the list.
 
   `marks` says how many inputs the probe marks: each of the keys that the page
   hears, and the choice, as the browser says that it is made and before the page
@@ -102,9 +104,10 @@ globalThis.__spulProbe = {
   page has no such option any more or a person could not choose it: it is
   disabled or hidden.
 
-  `chosen` ends that, once the keys are pressed or if they will not be. It closes
+  `chosen` ends that, once the keys are pressed or if they will not be. It shuts
   the list if it is open, and replies whether the option was chosen. If it was
-  not, the `<select>` is as it was before.
+  not, the `<select>` is as it was before, unless the page has heard of another
+  choice: that one stays.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
