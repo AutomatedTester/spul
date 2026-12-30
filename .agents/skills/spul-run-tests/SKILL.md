@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:56517041397b809fab006f109750eaa9319b13a41e41edddac78be91fa3af155
+# spul:generated sha256:71fcb8c3fa00c164844060f368e7ab003ce1b97c34aac45c94f95872fdab962f
 name: spul-run-tests
 description: "Builds and tests a project through Spul and reads the outcome. Use whenever you would run a build or any test in a repository that uses Spul, and when Spul answers with a tool error."
 license: Apache-2.0
@@ -34,8 +34,8 @@ its mind.
    go on from there with `--from-seq`.
 4. **Sort every item.** Use its `items.outcome` and
    `items.reason`, as the table below says. Do not go by
-   `outcome` alone: it can be a pass while a test could not
-   run.
+   `outcome` alone: it is a fail when one test failed, even
+   if others could not run.
 5. **Find each failure's cause.** Use spul-read-divergence before
    you change any code. A test that passed with a reason needs it too.
 6. **Clear what kept a test from running.** For each item that Spul could
@@ -59,7 +59,6 @@ its mind.
 | `fail` | what failed, then the first divergence where its run has one | The app or the test is wrong. |
 | `skipped` | "unchanged at ..., passed last run" | It passed before, and nothing it depends on has changed. |
 | `skipped` | starts with "blocked" | Something it depends on failed. Fix that, and it runs. |
-| `skipped` | starts with "tool_error" | Spul could not tell. Not a pass, and not a fail. |
 | `skipped` | anything else, or none | The test skipped itself, so it checked nothing. |
 | `tool_error` | what went wrong | Spul could not tell. Not a pass, and not a fail. |
 
