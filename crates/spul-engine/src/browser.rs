@@ -1629,7 +1629,7 @@ impl Browsers {
                 .await;
             match done {
                 Ok(done) => live.settle_slice().await.map(|()| done),
-                Err(e) => Err(explain(&front, e)),
+                Err(e) => Err(live.unless_silent(explain(&front, e)).await),
             }
         };
         let result = live.unless_escaped(result).await;
@@ -2419,6 +2419,21 @@ impl Live {
 }
 
 impl Live {
+    /// `error`, unless the page did not settle because its browser answers
+    /// nothing any more. That browser is given up, so nothing else waits for it.
+    async fn unless_silent(&self, error: Error) -> Error {
+        let Place::Page(page) = &self.place else {
+            return error;
+        };
+        if error.data.kind != ErrorKind::NotIdle {
+            return error;
+        }
+        match page.tab.browser().silent().await {
+            Some(silent) => silent.into(),
+            None => error,
+        }
+    }
+
     /// Spul's error in the place of any answer once a request got past the
     /// gate (`spec/world.md`): the page shows what the real network made of
     /// it, so nothing seen there passes or fails the app.
