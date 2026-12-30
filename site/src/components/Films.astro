@@ -1,0 +1,73 @@
+---
+// The home page's picture: two strips of film come off one reel, and part
+// where the failed run does something else.
+interface Props {
+  viewBox: string;
+  label: string;
+  /** The path of the run that passed, and of the one that failed. */
+  passed: string;
+  failed: string;
+  /** How thick the film is, where 1 is 54 units. */
+  thick: number;
+  reel: { x: number; y: number; r: number };
+  class: string;
+}
+const { viewBox, label, passed, failed, thick, reel, class: name } = Astro.props;
+const holes = [0, 1, 2, 3, 4].map((turn) => {
+  const angle = ((72 * turn - 90) * Math.PI) / 180;
+  return { x: reel.x + 0.59 * reel.r * Math.cos(angle), y: reel.y + 0.59 * reel.r * Math.sin(angle) };
+});
+const strips = [
+  { d: failed, run: "failed" },
+  { d: passed, run: "passed" },
+];
+const dashes = (on: number, off: number) => `${on * thick} ${off * thick}`;
+---
+
+<svg class={name} {viewBox} role="img" aria-label={label}>
+  {
+    strips.map(({ d, run }) => (
+      <g class={run} fill="none">
+        <path class="film" {d} stroke-width={54 * thick} />
+        <path class="hole" {d} stroke-width={44 * thick} stroke-dasharray={dashes(8, 10)} />
+        <path class="film" {d} stroke-width={30 * thick} />
+        <path class="frame" {d} stroke-width={24 * thick} stroke-dasharray={dashes(48, 6)} />
+      </g>
+    ))
+  }
+  <circle class="reel" cx={reel.x} cy={reel.y} r={reel.r}></circle>
+  {holes.map(({ x, y }) => <circle class="gap" cx={x.toFixed(1)} cy={y.toFixed(1)} r={0.255 * reel.r} />)}
+  <circle class="hub" cx={reel.x} cy={reel.y} r={0.13 * reel.r}></circle>
+</svg>
+
+<style>
+  svg {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .passed .film {
+    stroke: var(--film);
+  }
+  .passed .frame {
+    stroke: var(--frame);
+  }
+  .failed .film {
+    stroke: var(--red);
+  }
+  .failed .frame {
+    stroke: var(--red-frame);
+  }
+  .hole {
+    stroke: var(--ground);
+  }
+  .reel {
+    fill: var(--film);
+  }
+  .gap {
+    fill: var(--ground);
+  }
+  .hub {
+    fill: var(--red);
+  }
+</style>
