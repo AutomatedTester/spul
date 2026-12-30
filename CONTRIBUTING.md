@@ -157,7 +157,8 @@ SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merg
 
 Windows takes nearly half of the machine time, so there a change to shared code
 runs a small check: the Rust tests of builds, services and the CLI for a change
-to Spul, and the part named `spul ci` for one to a probe or another package. A
+to Spul, the part named `spul ci` for one to a probe or another package, and both the
+CLI's tests and that part for one to a skill. A
 file with code for Windows runs all that it can affect, and one for Unix alone
 runs nothing. CI goes by the file's name, such as `system_windows.rs` or
 `system_unix.rs`, and else by what is in it, such as `cfg(windows)` or `win32`.

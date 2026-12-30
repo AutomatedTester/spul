@@ -115,6 +115,9 @@ function onWindows(picked: Part[], { reach, windows: need }: Effect): Part[] {
   if (reach === "everything") return picked.filter(({ part }) => SMALL_WINDOWS.includes(part));
   // A crate's own test file needs its crate's part. The tests of any other
   // package are in the rest, whatever else loads it.
+  // Skills need both: the crates that ship them, and the check of what the
+  // command line writes.
+  if (reach.includes("cargo:spul-skills")) return picked.filter(({ filter }) => keeps(filter, CHECKS) || keeps(filter, "cargo:spul-skills"));
   const rust = reach.every((target) => target.startsWith("cargo:") || target === CHECKS);
   return picked.filter(({ filter }) => keeps(filter, CHECKS) !== rust);
 }
