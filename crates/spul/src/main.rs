@@ -7,6 +7,7 @@
 
 mod client;
 mod explain;
+mod first_test;
 mod frameworks;
 mod gaps;
 mod init;
@@ -22,7 +23,10 @@ mod tapes;
 mod timings;
 mod watch;
 
-use std::{collections::BTreeSet, net::SocketAddr, process::ExitCode, sync::Arc};
+use std::{
+    collections::BTreeSet, io::Write as _, net::SocketAddr, path::Path, process::ExitCode,
+    sync::Arc,
+};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use client::{Client, Failure};
@@ -205,10 +209,9 @@ enum Command {
         #[command(flatten)]
         daemon: DaemonArg,
     },
-    /// Write Spul's skills for agents, its subagents and a block of rules
-    /// in AGENTS.md into this repository, or bring them up to date
-    /// (spec/skills.md). It changes nothing outside its block, and keeps
-    /// skill files you changed.
+    /// Set Spul up in this repository: how to run its web apps (spul.toml),
+    /// a first test, and rules and skills for coding agents. Run it again to
+    /// bring those up to date: it keeps what you changed (spec/skills.md).
     Init {
         /// Whose files to write, comma-separated. Default: agents, and
         /// claude where there is a .claude directory.
@@ -218,10 +221,15 @@ enum Command {
         /// would.
         #[arg(long)]
         check: bool,
-        /// Add the tables that run the web apps found here to spul.toml,
-        /// which is made if there is none. Without it they are printed.
+        /// Add the tables that run the web apps found here to the spul.toml
+        /// that is there. Without it they are printed. Where there is none,
+        /// one is written either way.
         #[arg(long)]
         config: bool,
+        /// In a project with no spul.toml yet, write no first test, and so
+        /// build, open and download nothing.
+        #[arg(long)]
+        no_test: bool,
     },
     /// Serve MCP on stdin and stdout: one tool per protocol method, each
     /// call forwarded to the daemon (spec/agents.md). For agents. The
@@ -633,7 +641,20 @@ async fn main() -> ExitCode {
             agents,
             check,
             config,
-        } => init::init(&here_root(), agents, check, config),
+            no_test,
+        } => {
+            let root = here_root();
+            let options = init::Options {
+                agents,
+                check,
+                config,
+                no_test,
+            };
+            match init::init(&root, options) {
+                (code, None) => code,
+                (_, Some(first)) => first_test(&root, first).await,
+            }
+        }
         Command::Mcp { daemon, limits } => {
             let (url, ours) = match daemon.daemon {
                 Some(url) => {
@@ -868,6 +889,43 @@ async fn in_process(limits: Limits) -> Result<(String, Arc<Daemon>), Failure> {
         spul_engine::timed::timed(daemon.clone()),
     ));
     Ok((format!("ws://{addr}"), daemon))
+}
+
+/// Writes the first test of a new project, from what a daemon of its own
+/// sees on the app's front page. One that is stopped still leaves a test for
+/// the script it wrote.
+async fn first_test(root: &Path, first: first_test::FirstTest) -> u8 {
+    eprintln!("spul: building the app and opening it, to write a first test");
+    let limits = Limits {
+        capabilities: None,
+        record_tapes: false,
+    };
+    let mut code = 0;
+    let seen = match in_process(limits).await {
+        Ok((url, daemon)) => {
+            let seen = tokio::select! {
+                seen = first.look(&url) => seen,
+                signal = stopped() => {
+                    code = signal;
+                    Err(Failure::Transport("it was stopped".into()))
+                }
+            };
+            daemon.shutdown().await;
+            seen
+        }
+        Err(failure) => Err(failure),
+    };
+    match first.write(root, seen.map_err(|failure| failure.report())) {
+        Ok(said) => {
+            // A closed pipe is not a failure.
+            let _ = std::io::stdout().write_all(said.as_bytes());
+            code
+        }
+        Err(e) => {
+            eprintln!("spul: cannot write {}: {e}", first.path);
+            TOOL_ERROR
+        }
+    }
 }
 
 /// Calls a run method, prints each item and a summary, and returns the exit

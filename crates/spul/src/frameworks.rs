@@ -76,6 +76,8 @@ struct Service {
     env: Vec<(&'static str, &'static str)>,
     workers: Vec<Vec<String>>,
     database: Option<Database>,
+    /// The path its pages are under, when that is not `/`.
+    base: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -106,6 +108,20 @@ impl App {
             Runs::Unknown(why) => Some(why),
             _ => None,
         }
+    }
+
+    /// Whether Node.js runs it, or what builds it.
+    pub fn on_node(&self) -> bool {
+        match &self.runs {
+            Runs::Service(service) => service.runtime == "node",
+            Runs::Files(_) => true,
+            Runs::Unknown(_) => false,
+        }
+    }
+
+    /// Whether it may answer with no page at all.
+    pub fn may_have_no_page(&self) -> bool {
+        matches!(self.framework, "Express" | "NestJS")
     }
 
     /// Where it is, to say to a person.
@@ -199,9 +215,10 @@ fn within(inner: &str, outer: &str) -> bool {
     outer.is_empty() || rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// The tables that run `apps`, to go at the end of `config`; empty when
-/// there are none.
-pub fn tables(apps: &[App], config: &toml::Table) -> String {
+/// The tables that run `apps`, to go at the end of `config`, empty when
+/// there are none, and the address a test opens each app of them at.
+pub fn tables<'a>(apps: &'a [App], config: &toml::Table) -> (String, Vec<(&'a App, String)>) {
+    let mut opens = Vec::new();
     let mut taken = Taken::of(config);
     let mut out = String::new();
     let mut services = Vec::new();
@@ -209,7 +226,7 @@ pub fn tables(apps: &[App], config: &toml::Table) -> String {
         if let Runs::Service(service) = &app.runs {
             let name = taken.name(&app.name);
             let port = taken.port();
-            app.heading(&mut out, &name);
+            opens.push((app, app.heading(&mut out, &name)));
             write_service(&mut out, &name, &app.dir, port, service);
             services.push(name);
         }
@@ -236,8 +253,8 @@ pub fn tables(apps: &[App], config: &toml::Table) -> String {
         ));
         match world {
             None => out.push_str(&format!(
-                "# Every test runs against these services. A request to anything else needs a\n\
-                 # fixture or a tape.\n[world]\nslice = {}\n\n",
+                "# Every test runs with these services started. A request to any other address\n\
+                 # fails the test, until this file says what answers it.\n[world]\nslice = {}\n\n",
                 quoted(slice)
             )),
             Some(_) => out.push_str(&format!(
@@ -262,15 +279,16 @@ pub fn tables(apps: &[App], config: &toml::Table) -> String {
         };
         if !gated {
             out.push_str(
-                "# With a [world], a test's requests are all held: each needs a fixture or a tape.\n",
+                "# A test reaches only what is named here. A request to any other address fails\n\
+                 # it, until this file says what answers it.\n",
             );
             gated = true;
         }
-        app.heading(&mut out, host);
+        opens.push((app, app.heading(&mut out, host)));
         if host == &name && !files.back_end.is_empty() {
             out.push_str(&format!(
                 "# It sends {} to a back end. Put the back end's service in the url below, or\n\
-                 # answer those requests with fixtures or tapes.\n",
+                 # say here what answers those requests.\n",
                 files.back_end.join(" and ")
             ));
         }
@@ -279,26 +297,30 @@ pub fn tables(apps: &[App], config: &toml::Table) -> String {
     while out.ends_with("\n\n") {
         out.pop();
     }
-    out
+    (out, opens)
 }
 
 impl App {
-    fn heading(&self, out: &mut String, host: &str) {
+    /// Gives the address it says tests open.
+    fn heading(&self, out: &mut String, host: &str) -> String {
         let place = match self.dir.as_str() {
             "" => String::new(),
             dir => format!(", in {dir}"),
         };
         let base = match &self.runs {
             Runs::Files(files) => files.base.as_deref().unwrap_or("/"),
-            _ => "/",
+            Runs::Service(service) => service.base.as_deref().unwrap_or("/"),
+            Runs::Unknown(_) => "/",
         };
+        let address = format!("http://{host}{base}");
         out.push_str(&format!(
-            "# {}{place}. Tests open http://{host}{base}.\n",
+            "# {}{place}. Tests open {address}.\n",
             self.framework
         ));
         for note in &self.notes {
             out.push_str(&format!("# {}\n", note.replace("{name}", host)));
         }
+        address
     }
 }
 
@@ -779,9 +801,6 @@ fn next(project: &Project, package: &Package, notes: &mut Vec<String>) -> Option
             None => Runs::Unknown(OUTSIDE),
         });
     }
-    if let Some(base) = base {
-        notes.push(format!("Its pages are under {base}."));
-    }
     let own = package.json["scripts"]["start"].as_str();
     let start = if let Some(own) = package.node(&["start:prod", "start"]) {
         own
@@ -807,7 +826,10 @@ fn next(project: &Project, package: &Package, notes: &mut Vec<String>) -> Option
         let next = project.installed("next/dist/bin/next");
         vec!["node".into(), next, "start".into()]
     };
-    Some(node_service(project, package, start, notes))
+    Some(match node_service(project, package, start, notes) {
+        Runs::Service(service) => Runs::Service(Service { base, ..service }),
+        runs => runs,
+    })
 }
 
 fn nuxt(project: &Project, package: &Package, notes: &mut Vec<String>) -> Option<Runs> {
@@ -976,6 +998,7 @@ fn node_service(
             .into_iter()
             .collect(),
         database,
+        base: None,
     })
 }
 
@@ -1112,7 +1135,7 @@ fn angular(project: &Project) -> Vec<App> {
 
 /// `text` without its comments that have lines of their own, and those
 /// between `/*` and `*/` that start one.
-fn uncommented(text: &str, mark: &str) -> String {
+pub fn uncommented(text: &str, mark: &str) -> String {
     let mut inside = false;
     let lines = text.lines().filter(|line| {
         let line = line.trim();
