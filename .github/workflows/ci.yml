@@ -48,8 +48,9 @@ env:
 jobs:
   # The release build of spul that the Linux jobs run, so that each of them
   # does not spend two minutes on it, and the debug build of Spul's crates that
-  # `spul ci` starts with, which takes each half a minute. The speed jobs build their own: what
-  # they compare has to come from one machine and one compiler. It waits for
+  # `spul ci` starts with, which takes each half a minute. The speed jobs take
+  # theirs from `speed-build`: one machine and one compiler has to build both
+  # that they compare. This waits for
   # nothing, so that a long queue for machines is waited in once, by this and
   # `changes` side by side.
   #
@@ -132,9 +133,7 @@ jobs:
         with:
           browser: ${{ matrix.browser }}
           save-cache: ${{ matrix.part == 'spul ci' && matrix.browser == 'chrome' }}
-          # The job that saves the cache builds spul itself, so that the cache
-          # has what a release build needs.
-          spul: ${{ !(matrix.part == 'spul ci' && matrix.browser == 'chrome') && 'spul-linux' || '' }}
+          spul: spul-linux
       # The Bundler adapter's tests: the machine's own Ruby has no Bundler.
       - if: startsWith(matrix.part, 'Rust build')
         uses: ruby/setup-ruby@v1
@@ -261,11 +260,42 @@ jobs:
   # on the same machine, by the budgets in budgets.toml (spec/performance.md).
   # A count blocks once it has a limit. Times are only reported while their budgets say
   # `blocks = false`. The nightly run on trunk is speed-nightly.yml.
-  speed:
-    name: Spul keeps to its speed budgets (${{ matrix.part }})
+  #
+  # This builds both, and spul-bench, once for all of those jobs.
+  speed-build:
+    name: Build both sides of the speed comparison
     needs: changes
     # Not knowing what a pull request touches is a reason to measure it.
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.speed != 'false' && needs.changes.outputs.spec_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The merge of the pull request into its base, whose first parent is
+      # the base: the pull request's own changes are all that differs.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      # The cache of the other Linux jobs (.github/actions/setup).
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spul
+          save-if: false
+      - run: bash .github/actions/speed-checkouts/sides.sh build HEAD^1 "$RUNNER_TEMP" "$RUNNER_TEMP/built"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spul-speed
+          path: ${{ runner.temp }}/built
+          # As long as GitHub can run a failed job again.
+          retention-days: 30
+          if-no-files-found: error
+
+  speed:
+    name: Spul keeps to its speed budgets (${{ matrix.part }})
+    needs: speed-build
+    # `changes` can have failed, which must not skip this.
+    if: ${{ !cancelled() && needs.speed-build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -287,6 +317,9 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           browser: ${{ matrix.browser }}
+          spul: spul-speed
+          # Nothing here runs `spul ci`.
+          crates: "false"
       # For the Ruby sample: the machine's own Ruby has no Bundler.
       - if: startsWith(matrix.part, 'no app')
         uses: ruby/setup-ruby@v1
@@ -296,6 +329,7 @@ jobs:
         uses: ./.github/actions/speed-checkouts
         with:
           base: HEAD^1
+          built: target/release
       - name: Measure the pull request and its base in turn
         env:
           OURS: ${{ steps.commits.outputs.ours }}
