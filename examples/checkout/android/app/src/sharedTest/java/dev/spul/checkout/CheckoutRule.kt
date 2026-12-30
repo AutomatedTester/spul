@@ -1,9 +1,9 @@
 package dev.spul.checkout
 
 import android.content.Context
-import android.view.WindowManager
 import android.widget.Button
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.IdlingResource
 import androidx.compose.ui.test.SemanticsMatcher
@@ -16,6 +16,8 @@ import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ActivityScenario
@@ -54,9 +56,6 @@ class CheckoutRule : TestRule {
         saved.commit()
         this.answers = answers
         scenario = ActivityScenario.launch(MainActivity::class.java).onActivity {
-            // No keyboard on the screen. It comes up in its own time, which no
-            // test can see the end of, and moves what a test is about to tap.
-            it.window.addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)
             work = ViewModelProvider(it)[CheckoutModel::class.java].viewModelScope.coroutineContext.job
         }
     }
@@ -135,3 +134,11 @@ class CheckoutRule : TestRule {
 }
 
 fun SemanticsNodeInteraction.tap() = performScrollTo().performClick()
+
+// A field is written in as a screen reader does it, and does not get the focus.
+// With it the keyboard comes up, in its own time, which no test can see the end
+// of, and moves what a test is about to tap.
+fun SemanticsNodeInteraction.type(text: String) = performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString(text)) }
+
+/** The keyboard's Done. */
+fun SemanticsNodeInteraction.done() = performSemanticsAction(SemanticsActions.OnImeAction)
