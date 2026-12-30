@@ -46,8 +46,12 @@ tests written for Spul: {{skill spul-run-tests}} is.
    when the suite passed and its recording is missing or not complete: then read
    what it says, and do not count the suite as recorded.
 
+   If the suite runs on a Selenium Grid and needs the browsers there, name the Grid
+   by its `http` address: `{{command record --grid http://grid:4444 -- <command>}}`.
+   Its options then choose the browser, not `SPUL_BROWSER`.
+
    If the suite ends otherwise than it did without Spul, do not blame the app yet.
-   A file upload in Python fails with `se/file` unless the driver has
+   A file upload in Python fails with `se/file` where there is no Grid, unless the driver has
    `file_detector = UselessFileDetector()`. An `alert` that no test answers stays
    open, where the browser used to dismiss it.
 

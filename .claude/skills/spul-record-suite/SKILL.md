@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:d9cd4d37b184f4d0047a2a8961981bcc44c3ffe3c4e90b7f1212bd2f736f8068
+# spul:generated sha256:9010c6088d0259c5a5c58d7a6d6dc2c435ce51bc14a79581202a41ac61d79d48
 name: spul-record-suite
 description: "Record the WebdriverIO, Selenium or Cypress tests a project has, as they are, and read what happened in the browser. Use when a person asks to try Spul on the suite they have, or why one of its tests fails."
 license: Apache-2.0
@@ -49,8 +49,12 @@ tests written for Spul: spul-run-tests is.
    when the suite passed and its recording is missing or not complete: then read
    what it says, and do not count the suite as recorded.
 
+   If the suite runs on a Selenium Grid and needs the browsers there, name the Grid
+   by its `http` address: `spul record --grid http://grid:4444 -- <command>`.
+   Its options then choose the browser, not `SPUL_BROWSER`.
+
    If the suite ends otherwise than it did without Spul, do not blame the app yet.
-   A file upload in Python fails with `se/file` unless the driver has
+   A file upload in Python fails with `se/file` where there is no Grid, unless the driver has
    `file_detector = UselessFileDetector()`. An `alert` that no test answers stays
    open, where the browser used to dismiss it.
 
