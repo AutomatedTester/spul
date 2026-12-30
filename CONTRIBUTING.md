@@ -174,11 +174,14 @@ that test, which then first runs on `trunk`.
 
 CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
-skills' scenarios, the checkout's tests, and everything else.
+skills' scenarios, the checkout's tests, and everything else. The own tests of
+the Node.js, Python and Ruby probes use no browser, so they run on Chrome's side
+only.
 `.github/plan/src/parts.ts` lists the parts. A job should take no more than ten
 minutes, so split one that gets close. On Linux one job builds `spul` for the
-others, except those that measure its speed and the one that saves the Rust
-cache. It hands them the debug build of Spul's crates too
+others. Those that measure its speed take both sides of the comparison from
+another (`.github/actions/speed-checkouts/sides.sh`), as one machine has to
+build both. The first also hands out the debug build of Spul's crates
 (`.github/actions/setup/built.sh`), which `spul ci` would else make in each.
 The plays of a skill with a step cut out have a job that runs for a
 pull request that touches the skills or their scenarios, and each night.
