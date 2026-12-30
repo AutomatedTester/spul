@@ -72,13 +72,18 @@ export class Answers {
     this.#setTimeout = setTimeout;
   }
 
-  /** The page asks for something. */
-  asks(method: string, url: string): Taking {
+  /**
+   * The page asks for something. If it only may, as nobody can tell whether a
+   * script element will run, the gate has a while to ask about it: it does so
+   * at once if there is a request.
+   */
+  asks(method: string, url: string, onlyMay = false): Taking {
     const key = this.#key(method, url);
     const asked: Asked = {};
     const alike = this.#asked.get(key);
     if (alike) alike.push(asked);
     else this.#asked.set(key, [asked]);
+    if (onlyMay) this.#setTimeout(() => this.#forget(key, asked), UNASKED_MS);
     let reading = 0;
     /** Which of the page's steps came last: it goes on after each. */
     let step = 0;
@@ -164,7 +169,12 @@ const runsAlone = ({ type, async, noModule }: Script) =>
  * adds for the code of another page. Any other can wait for an answer that the
  * gate gives only after its own: a module for what it imports, and one in the
  * page's own text for the scripts and style sheets before it. For those the
- * browser's word is enough.
+ * browser's word is enough. One inside another element that is added, or in a
+ * shadow root, is not seen.
+ *
+ * One made by `innerHTML`, or a copy of one that ran, never runs, and nothing
+ * tells it from the others. The gate may take the request of the next one with
+ * its URL for its own, so it is over when that one is.
  */
 export function trackScripts(win: object, answers: Answers): void {
   const { document: doc, MutationObserver: Observer } = win as {
@@ -176,15 +186,24 @@ export function trackScripts(win: object, answers: Answers): void {
   if (!doc || !Observer) return;
   // One that is moved is not asked for again.
   const known = new WeakSet<Script>();
+  /** Those that have not run, by URL, in the order they were added. */
+  const waiting = new Map<string, Taking[]>();
+  const over = (url: string, taking: Taking) => {
+    const all = waiting.get(url) ?? [];
+    for (const one of all.splice(0, all.indexOf(taking) + 1)) one.answered();
+    if (all.length === 0) waiting.delete(url);
+  };
   const observer = new Observer((changes) => {
     for (const { addedNodes } of changes) {
       for (const script of Array.from(addedNodes)) {
         if (script.localName !== "script" || known.has(script)) continue;
         if (typeof script.src !== "string" || !script.src || !runsAlone(script)) continue;
         known.add(script);
-        const taking = answers.asks("GET", script.src);
+        const url = script.src;
+        const taking = answers.asks("GET", url, true);
+        waiting.set(url, [...(waiting.get(url) ?? []), taking]);
         for (const type of ["load", "error"] as const) {
-          script.addEventListener?.(type, taking.answered);
+          script.addEventListener?.(type, () => over(url, taking));
         }
       }
     }

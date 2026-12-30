@@ -336,13 +336,18 @@ var __spulIdle = (() => {
       this.#isAtWork = isAtWork;
       this.#setTimeout = setTimeout;
     }
-    /** The page asks for something. */
-    asks(method, url) {
+    /**
+     * The page asks for something. If it only may, as nobody can tell whether a
+     * script element will run, the gate has a while to ask about it: it does so
+     * at once if there is a request.
+     */
+    asks(method, url, onlyMay = false) {
       const key = this.#key(method, url);
       const asked = {};
       const alike = this.#asked.get(key);
       if (alike) alike.push(asked);
       else this.#asked.set(key, [asked]);
+      if (onlyMay) this.#setTimeout(() => this.#forget(key, asked), UNASKED_MS);
       let reading = 0;
       let step = 0;
       const over = (taken) => {
@@ -406,15 +411,23 @@ var __spulIdle = (() => {
     const { document: doc, MutationObserver: Observer } = win;
     if (!doc || !Observer) return;
     const known = /* @__PURE__ */ new WeakSet();
+    const waiting = /* @__PURE__ */ new Map();
+    const over = (url, taking) => {
+      const all = waiting.get(url) ?? [];
+      for (const one of all.splice(0, all.indexOf(taking) + 1)) one.answered();
+      if (all.length === 0) waiting.delete(url);
+    };
     const observer = new Observer((changes) => {
       for (const { addedNodes } of changes) {
         for (const script of Array.from(addedNodes)) {
           if (script.localName !== "script" || known.has(script)) continue;
           if (typeof script.src !== "string" || !script.src || !runsAlone(script)) continue;
           known.add(script);
-          const taking = answers.asks("GET", script.src);
+          const url = script.src;
+          const taking = answers.asks("GET", url, true);
+          waiting.set(url, [...waiting.get(url) ?? [], taking]);
           for (const type of ["load", "error"]) {
-            script.addEventListener?.(type, taking.answered);
+            script.addEventListener?.(type, () => over(url, taking));
           }
         }
       }
