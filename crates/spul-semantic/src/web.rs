@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use spul_browser::{browser::BrowserKind, BrowserSession};
 use spul_protocol::{
-    protocol::{Node, ProbeCommand},
+    protocol::{Node, ProbeCommand, ProbeWheel},
     tool::{ToolError, ToolResult},
 };
 
@@ -56,6 +56,7 @@ const tree = __spulTree.createTreeProbe(document, (message) => {{
 spul.tree = tree;
 spul.handlers.snapshot = () => tree.snapshot();
 spul.handlers.hitTest = (command) => tree.hitTest(command.x, command.y);
+spul.handlers.wheel = (command) => tree.wheel(command.node);
 }}"#
     )
 }
@@ -112,6 +113,13 @@ impl TreeSource for WebTree {
                 "the probe's hit-test answer {other} is not an id"
             ))),
         }
+    }
+
+    async fn wheel(&self, node: &str) -> ToolResult<Option<ProbeWheel>> {
+        let node = node.to_owned();
+        let reply = self.call(ProbeCommand::Wheel { node }).await?;
+        serde_json::from_value(reply.clone())
+            .map_err(|e| internal(format!("the probe's turn of the wheel {reply}: {e}")))
     }
 }
 

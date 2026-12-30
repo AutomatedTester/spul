@@ -1820,7 +1820,107 @@ var __spulTree = (() => {
     const root = doc.scrollingElement ?? (doc.compatMode === "CSS1Compat" ? doc.documentElement : null);
     return { width: root?.clientWidth || win.innerWidth, height: root?.clientHeight || win.innerHeight };
   }
-  var EVERYWHERE = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+  var AXES = [
+    { overflow: "overflowX", start: "left", end: "right", size: "width", at: "scrollLeft", all: "scrollWidth", shown: "clientWidth" },
+    { overflow: "overflowY", start: "top", end: "bottom", size: "height", at: "scrollTop", all: "scrollHeight", shown: "clientHeight" }
+  ];
+  function* cutters(doc, n) {
+    for (let p = flatParent(n); p && isElement2(p); p = flatParent(p)) {
+      if (p === doc.scrollingElement || p === doc.body) continue;
+      const style = getComputedStyle(p);
+      if (style.overflowX !== "visible" || style.overflowY !== "visible") yield { el: p, style };
+    }
+  }
+  function uncut(doc, el, area) {
+    const left = { ...area };
+    for (const { el: p, style } of cutters(doc, el)) {
+      const box = p.getBoundingClientRect();
+      for (const { overflow, start, end } of AXES) {
+        if (style[overflow] === "visible") continue;
+        left[start] = Math.max(left[start], box[start]);
+        left[end] = Math.min(left[end], box[end]);
+      }
+    }
+    return left;
+  }
+  function reach(panel, style, axis) {
+    const shown = panel[axis.shown];
+    if (!/^(auto|scroll)$/.test(style[axis.overflow]) || shown <= 1) return [0, 0];
+    const most = panel[axis.all] - shown;
+    const at = panel[axis.at];
+    return axis.start === "left" && style.direction === "rtl" ? [-most - at, -at] : [-at, most - at];
+  }
+  function keptBy(doc, el, r) {
+    const box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    let isMoved = false;
+    for (const { el: p, style } of cutters(doc, el)) {
+      const c = p.getBoundingClientRect();
+      for (const axis of AXES) {
+        const { overflow, start, end } = axis;
+        if (style[overflow] === "visible") continue;
+        const past = box[start] >= c[end];
+        const sliver = Math.min(box[end], c[end]) - Math.max(box[start], c[start]) < 1;
+        if (!sliver) continue;
+        const [back, on] = reach(p, style, axis);
+        const reaches = box[start] > c[start] ? on > box[start] - c[end] && on > 0 : back < box[end] - c[start] && back < 0;
+        if (reaches) {
+          isMoved = true;
+          box[start] = c[start];
+          box[end] = c[end];
+        } else if (past || box[end] <= c[start]) {
+          return void 0;
+        }
+      }
+    }
+    return isMoved ? box : r;
+  }
+  function wheelTowards(doc, el) {
+    const { width, height } = viewportSize(doc);
+    const view = { left: 0, top: 0, right: width, bottom: height };
+    const middle = (e, axis) => (e[axis.start] + e[axis.end]) / 2;
+    let target = el.getBoundingClientRect();
+    let isPanel = false;
+    for (const { el: p, style } of cutters(doc, el)) {
+      const c = p.getBoundingClientRect();
+      const by = { left: 0, top: 0 };
+      const seen = uncut(doc, p, view);
+      let fits = true;
+      for (const axis of AXES) {
+        const { start, end, size } = axis;
+        seen[start] = Math.max(seen[start], c[start]);
+        seen[end] = Math.min(seen[end], c[end]);
+        if (seen[end] - seen[start] < Math.min(c[size], Math.max(1, target[end] - target[start]))) fits = false;
+        const at = middle(target, axis);
+        if (at >= c[start] && at < c[end]) continue;
+        const [back, on] = reach(p, style, axis);
+        by[start] = Math.min(on, Math.max(back, at - middle(fits ? seen : c, axis)));
+      }
+      if (by.left === 0 && by.top === 0) continue;
+      if (!fits) {
+        target = c;
+        isPanel = true;
+        continue;
+      }
+      for (const [fx, fy] of [...SAMPLES, [0.5, 1], [0.5, 0], [1, 0.5], [0, 0.5]]) {
+        const x2 = Math.floor(seen.left + 1 + (seen.right - seen.left - 3) * fx);
+        const y2 = Math.floor(seen.top + 1 + (seen.bottom - seen.top - 3) * fy);
+        if (turnsAt(doc, x2, y2, p, by)) return { x: x2, y: y2, dx: by.left, dy: by.top };
+      }
+      return null;
+    }
+    if (!isPanel) return null;
+    const [x, y] = [Math.floor(width / 2), Math.floor(height / 2)];
+    return { x, y, dx: middle(target, AXES[0]) - x, dy: middle(target, AXES[1]) - y };
+  }
+  function turnsAt(doc, x, y, panel, by) {
+    for (let n = deepElementFromPoint(doc, x, y); n; n = flatParent(n)) {
+      if (n === panel) return true;
+      if (!isElement2(n) || n === doc.body) continue;
+      const style = getComputedStyle(n);
+      if (AXES.some((axis) => by[axis.start] !== 0 && reach(n, style, axis).some((far) => far !== 0))) return false;
+    }
+    return false;
+  }
   var SAMPLES = [
     [0.5, 0.5],
     [0.25, 0.25],
@@ -2139,8 +2239,10 @@ var __spulTree = (() => {
       if (el.closest("[inert]")) return true;
       const win = this.doc.defaultView;
       const r = union(sized);
-      if (r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0) return true;
-      if (this.clipped(el, r)) return true;
+      const kept = keptBy(this.doc, el, r);
+      if (!kept) return true;
+      if (kept.right + win.scrollX <= 0 || kept.bottom + win.scrollY <= 0) return true;
+      if (kept !== r) return false;
       if (getComputedStyle(el).pointerEvents === "none") return false;
       const { width, height } = viewportSize(this.doc);
       let inView = false;
@@ -2154,7 +2256,7 @@ var __spulTree = (() => {
         }
       }
       if (!inView) return false;
-      const seen = this.uncut(el, { left: 0, top: 0, right: width, bottom: height });
+      const seen = uncut(this.doc, el, { left: 0, top: 0, right: width, bottom: height });
       for (const b of sized) {
         const left = Math.max(b.left, seen.left);
         const top = Math.max(b.top, seen.top);
@@ -2201,31 +2303,6 @@ var __spulTree = (() => {
       if (paint === void 0) this.paint.set(el, paint = paintOf(el));
       if (paint !== "box") return paint === "all";
       return [...el.getClientRects()].some((b) => x >= b.left && x < b.right && y >= b.top && y < b.bottom);
-    }
-    /** Whether an overflow-clipping ancestor cuts the box away entirely. */
-    clipped(el, r) {
-      const { left, top, right, bottom } = this.uncut(el, EVERYWHERE);
-      return r.right <= left || r.left >= right || r.bottom <= top || r.top >= bottom;
-    }
-    /** What of `area` the overflow-clipping ancestors of an element leave. */
-    uncut(el, area) {
-      let { left, top, right, bottom } = area;
-      const scroller = this.doc.scrollingElement;
-      for (let p = flatParent(el); p && isElement2(p); p = flatParent(p)) {
-        if (p === scroller || p === this.doc.body) continue;
-        const st = getComputedStyle(p);
-        if (st.overflowX === "visible" && st.overflowY === "visible") continue;
-        const c = p.getBoundingClientRect();
-        if (st.overflowX !== "visible") {
-          left = Math.max(left, c.left);
-          right = Math.min(right, c.right);
-        }
-        if (st.overflowY !== "visible") {
-          top = Math.max(top, c.top);
-          bottom = Math.min(bottom, c.bottom);
-        }
-      }
-      return { left, top, right, bottom };
     }
   };
   function createTreeProbe(doc, send) {
@@ -2314,6 +2391,12 @@ var __spulTree = (() => {
           if (id) return id;
         }
         return current.id;
+      },
+      wheel(id) {
+        flush();
+        const n = byId.get(id);
+        const el = n && !isElement2(n) ? flatParent(n) : n;
+        return el && isElement2(el) ? wheelTowards(doc, el) : null;
       },
       stop() {
         observer.disconnect();

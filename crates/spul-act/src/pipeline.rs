@@ -79,30 +79,50 @@ pub(crate) async fn perform(
         check_actionable(target, params.intent, session)?;
 
         let viewport = root.bounds;
-        if !in_view(&target.bounds, &viewport) {
+        let in_view = in_view(&target.bounds, &viewport);
+        // A panel can cut off what lies in the window too. That costs a
+        // question, so it is asked only once aiming has failed; a scroll
+        // does not aim.
+        let mut aimed = None;
+        let mut turn = None;
+        if in_view && params.intent != Intent::Scroll {
+            match pick_point(actor, &root, target, session).await {
+                Ok(point) => aimed = Some(point),
+                Err(covered) => {
+                    turn = actor.tree.wheel(&target.id).await?;
+                    if turn.is_none() {
+                        return Err(covered);
+                    }
+                }
+            }
+        } else {
+            turn = actor.tree.wheel(&target.id).await?;
+        }
+        if !in_view || turn.is_some() {
             // A turn that moved the target starts afresh; one that did not
             // is tried again from another point, until none is left.
             if scrolled_from != Some(target.bounds) {
                 tried.clear();
             }
-            // The viewport's centre first; other points only once a turn
-            // there has moved nothing, as finding them costs hit-tests.
-            let points = if tried.is_empty() {
-                vec![viewport_centre(&root)]
-            } else {
-                wheel_points(actor, &root, target).await?
+            // Over the panel that cuts it off, or the viewport's centre
+            // first; other points only once a turn there has moved nothing,
+            // as finding them costs hit-tests.
+            let turns = match turn {
+                Some(turn) => vec![((turn.x, turn.y), (turn.dx, turn.dy))],
+                None if tried.is_empty() => towards(&target.bounds, vec![viewport_centre(&root)]),
+                None => towards(&target.bounds, wheel_points(actor, &root, target).await?),
             };
-            let next = points.into_iter().find(|p| !tried.contains(p));
-            let Some(point) = next.filter(|_| wheels < MAX_WHEELS) else {
+            let next = turns.into_iter().find(|(at, _)| !tried.contains(at));
+            let Some((at, by)) = next.filter(|_| wheels < MAX_WHEELS) else {
                 return Err(not_actionable(
                     format!("could not scroll {} into view", describe(target)),
                     session,
                 ));
             };
             wheels += 1;
-            tried.push(point);
+            tried.push(at);
             scrolled_from = Some(target.bounds);
-            scroll_towards(actor, &target.bounds, point).await?;
+            turn_wheel(actor, at, by).await?;
             continue; // Scrolling can re-render: look again.
         }
         // Only aiming counts against a tree that will not hold still.
@@ -118,7 +138,7 @@ pub(crate) async fn perform(
             };
         }
 
-        let point = pick_point(actor, &root, target, session).await?;
+        let point = aimed.expect("only a scroll does not aim");
         if params.intent == Intent::Hover {
             // The move is the hover itself: it waits for the action event,
             // so all it sets off comes after that event and names it.
@@ -460,11 +480,15 @@ fn in_view(b: &Bounds, viewport: &Bounds) -> bool {
 /// The most wheel turns one action makes to bring its target into view.
 const MAX_WHEELS: u32 = 20;
 
-/// Turns the wheel at `at`, by enough to bring the target's centre there,
-/// then settles.
-async fn scroll_towards(actor: &Actor<'_>, b: &Bounds, at: (f64, f64)) -> ActResult<()> {
-    let (tx, ty) = centre(b);
-    let by = (tx - at.0, ty - at.1);
+/// The turn at each point that brings the centre of `b` there.
+fn towards(b: &Bounds, points: Vec<(f64, f64)>) -> Vec<((f64, f64), (f64, f64))> {
+    let (x, y) = centre(b);
+    let turn = |at: (f64, f64)| (at, (x - at.0, y - at.1));
+    points.into_iter().map(turn).collect()
+}
+
+/// Turns the wheel at `at`, then settles.
+async fn turn_wheel(actor: &Actor<'_>, at: (f64, f64), by: (f64, f64)) -> ActResult<()> {
     let scroll = Input::Scroll { at, by };
     let marks = actor.app.marks(&scroll);
     actor.app.input(scroll).await?;

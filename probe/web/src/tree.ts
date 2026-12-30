@@ -84,6 +84,8 @@ export type Browser = "chrome" | "firefox";
 export interface TreeProbe {
   snapshot(): { version: number; root: TreeNode };
   hitTest(x: number, y: number): string | null;
+  /** The next turn of the wheel towards a node that a panel cuts off, or null. */
+  wheel(id: string): Wheel | null;
   /** The probe's ids for elements the browser's accessibility locator found. */
   identify(elements: Element[], browser: Browser): Identified[];
   /**
@@ -442,6 +444,142 @@ function viewportSize(doc: Document): { width: number; height: number } {
 type Edges = { left: number; top: number; right: number; bottom: number };
 
 const EVERYWHERE: Edges = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+
+/** An axis, by the names its measures have. */
+const AXES = [
+  { overflow: "overflowX", start: "left", end: "right", size: "width", at: "scrollLeft", all: "scrollWidth", shown: "clientWidth" },
+  { overflow: "overflowY", start: "top", end: "bottom", size: "height", at: "scrollTop", all: "scrollHeight", shown: "clientHeight" },
+] as const;
+type Axis = (typeof AXES)[number];
+
+/** The ancestors of a node that cut off what lies outside them, nearest first. The page is none. */
+function* cutters(doc: Document, n: Node): Generator<{ el: Element; style: CSSStyleDeclaration }> {
+  for (let p = flatParent(n); p && isElement(p); p = flatParent(p)) {
+    if (p === doc.scrollingElement || p === doc.body) continue;
+    const style = getComputedStyle(p);
+    if (style.overflowX !== "visible" || style.overflowY !== "visible") yield { el: p, style };
+  }
+}
+
+/** What of `area` the ancestors of an element leave. */
+function uncut(doc: Document, el: Element, area: Edges): Edges {
+  const left = { ...area };
+  for (const { el: p, style } of cutters(doc, el)) {
+    const box = p.getBoundingClientRect();
+    for (const { overflow, start, end } of AXES) {
+      if (style[overflow] === "visible") continue;
+      left[start] = Math.max(left[start], box[start]);
+      left[end] = Math.min(left[end], box[end]);
+    }
+  }
+  return left;
+}
+
+/** How far a person can scroll a panel along an axis, back (at most 0) and on. */
+function reach(panel: Element, style: CSSStyleDeclaration, axis: Axis): [number, number] {
+  const shown = panel[axis.shown];
+  if (!/^(auto|scroll)$/.test(style[axis.overflow]) || shown <= 1) return [0, 0];
+  const most = panel[axis.all] - shown;
+  const at = panel[axis.at];
+  // From right to left, the start is at 0 and the end at less.
+  return axis.start === "left" && style.direction === "rtl" ? [-most - at, -at] : [-at, most - at];
+}
+
+/**
+ * Where a person can bring an element's box `r` by scrolling the panels that
+ * cut it off now: `r` itself if none does, and undefined if one does for good.
+ */
+function keptBy(doc: Document, el: Element, r: DOMRect): Edges | undefined {
+  const box: Edges = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+  let isMoved = false;
+  for (const { el: p, style } of cutters(doc, el)) {
+    const c = p.getBoundingClientRect();
+    for (const axis of AXES) {
+      const { overflow, start, end } = axis;
+      if (style[overflow] === "visible") continue;
+      const past = box[start] >= c[end];
+      // Less than a pixel is not seen (see `hiddenAt`).
+      const sliver = Math.min(box[end], c[end]) - Math.max(box[start], c[start]) < 1;
+      if (!sliver) continue;
+      const [back, on] = reach(p, style, axis);
+      const reaches = box[start] > c[start] ? on > box[start] - c[end] && on > 0 : back < box[end] - c[start] && back < 0;
+      if (reaches) {
+        // Scrolled there, it is somewhere in the panel.
+        isMoved = true;
+        box[start] = c[start];
+        box[end] = c[end];
+      } else if (past || box[end] <= c[start]) {
+        return undefined;
+      }
+    }
+  }
+  return isMoved ? box : r;
+}
+
+/** Where to turn the wheel, and by how much. */
+export interface Wheel {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
+
+/**
+ * The next turn of the wheel towards an element that a panel cuts off: over
+ * the panel, or over what the panel itself has to be scrolled in, the page at
+ * last. Null if none cuts off its middle, or none can be turned over.
+ */
+function wheelTowards(doc: Document, el: Element): Wheel | null {
+  const { width, height } = viewportSize(doc);
+  const view: Edges = { left: 0, top: 0, right: width, bottom: height };
+  const middle = (e: Edges, axis: Axis) => (e[axis.start] + e[axis.end]) / 2;
+  let target: Edges = el.getBoundingClientRect();
+  let isPanel = false;
+  for (const { el: p, style } of cutters(doc, el)) {
+    const c = p.getBoundingClientRect();
+    const by = { left: 0, top: 0 };
+    // What of the panel can be seen is where the target is to go.
+    const seen = uncut(doc, p, view);
+    let fits = true;
+    for (const axis of AXES) {
+      const { start, end, size } = axis;
+      seen[start] = Math.max(seen[start], c[start]);
+      seen[end] = Math.min(seen[end], c[end]);
+      if (seen[end] - seen[start] < Math.min(c[size], Math.max(1, target[end] - target[start]))) fits = false;
+      const at = middle(target, axis);
+      if (at >= c[start] && at < c[end]) continue;
+      const [back, on] = reach(p, style, axis);
+      by[start] = Math.min(on, Math.max(back, at - middle(fits ? seen : c, axis)));
+    }
+    if (by.left === 0 && by.top === 0) continue;
+    if (!fits) {
+      target = c;
+      isPanel = true;
+      continue;
+    }
+    // Another panel can take up most of this one: its edges are tried last.
+    for (const [fx, fy] of [...SAMPLES, [0.5, 1], [0.5, 0], [1, 0.5], [0, 0.5]]) {
+      const x = Math.floor(seen.left + 1 + (seen.right - seen.left - 3) * fx!);
+      const y = Math.floor(seen.top + 1 + (seen.bottom - seen.top - 3) * fy!);
+      if (turnsAt(doc, x, y, p, by)) return { x, y, dx: by.left, dy: by.top };
+    }
+    return null;
+  }
+  if (!isPanel) return null;
+  const [x, y] = [Math.floor(width / 2), Math.floor(height / 2)];
+  return { x, y, dx: middle(target, AXES[0]) - x, dy: middle(target, AXES[1]) - y };
+}
+
+/** Whether the wheel, turned at a point, scrolls this panel and not one inside it. */
+function turnsAt(doc: Document, x: number, y: number, panel: Element, by: { left: number; top: number }): boolean {
+  for (let n: Node | null = deepElementFromPoint(doc, x, y); n; n = flatParent(n)) {
+    if (n === panel) return true;
+    if (!isElement(n) || n === doc.body) continue;
+    const style = getComputedStyle(n);
+    if (AXES.some((axis) => by[axis.start] !== 0 && reach(n as Element, style, axis).some((far) => far !== 0))) return false;
+  }
+  return false;
+}
 
 /** Where in a box the visibility check hit-tests: centre first, then inset corners. */
 const SAMPLES: [number, number][] = [
@@ -815,8 +953,11 @@ class Builder {
     if (el.closest("[inert]")) return true;
     const win = this.doc.defaultView!;
     const r = union(sized);
-    if (r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0) return true;
-    if (this.clipped(el, r)) return true;
+    const kept = keptBy(this.doc, el, r);
+    if (!kept) return true;
+    if (kept.right + win.scrollX <= 0 || kept.bottom + win.scrollY <= 0) return true;
+    // A person can scroll a panel to it, as they would the page.
+    if (kept !== r) return false;
     if (getComputedStyle(el).pointerEvents === "none") return false;
     // A point on a scrollbar hits no element, so it says nothing about
     // what covers the box: sample only inside the viewport proper.
@@ -837,7 +978,7 @@ class Builder {
     // close that the browser rounds them to past it: look at the part that
     // shows. Less than a pixel, such as the next slide's where widths are
     // fractions, is not seen.
-    const seen = this.uncut(el, { left: 0, top: 0, right: width, bottom: height });
+    const seen = uncut(this.doc, el, { left: 0, top: 0, right: width, bottom: height });
     for (const b of sized) {
       const left = Math.max(b.left, seen.left);
       const top = Math.max(b.top, seen.top);
@@ -897,33 +1038,6 @@ class Builder {
     if (paint === undefined) this.paint.set(el, (paint = paintOf(el)));
     if (paint !== "box") return paint === "all";
     return [...el.getClientRects()].some((b) => x >= b.left && x < b.right && y >= b.top && y < b.bottom);
-  }
-
-  /** Whether an overflow-clipping ancestor cuts the box away entirely. */
-  private clipped(el: Element, r: DOMRect): boolean {
-    const { left, top, right, bottom } = this.uncut(el, EVERYWHERE);
-    return r.right <= left || r.left >= right || r.bottom <= top || r.top >= bottom;
-  }
-
-  /** What of `area` the overflow-clipping ancestors of an element leave. */
-  private uncut(el: Element, area: Edges): Edges {
-    let { left, top, right, bottom } = area;
-    const scroller = this.doc.scrollingElement;
-    for (let p = flatParent(el); p && isElement(p); p = flatParent(p)) {
-      if (p === scroller || p === this.doc.body) continue;
-      const st = getComputedStyle(p);
-      if (st.overflowX === "visible" && st.overflowY === "visible") continue;
-      const c = p.getBoundingClientRect();
-      if (st.overflowX !== "visible") {
-        left = Math.max(left, c.left);
-        right = Math.min(right, c.right);
-      }
-      if (st.overflowY !== "visible") {
-        top = Math.max(top, c.top);
-        bottom = Math.min(bottom, c.bottom);
-      }
-    }
-    return { left, top, right, bottom };
   }
 }
 
@@ -1030,6 +1144,12 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
         if (id) return id;
       }
       return current.id;
+    },
+    wheel(id) {
+      flush();
+      const n = byId.get(id);
+      const el = n && !isElement(n) ? flatParent(n) : n;
+      return el && isElement(el) ? wheelTowards(doc, el) : null;
     },
     stop() {
       observer.disconnect();
