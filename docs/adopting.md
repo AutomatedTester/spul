@@ -17,7 +17,8 @@ next.
 browser session they open. The one change is in their settings: they have to
 open their sessions at the address in `SPUL_WEBDRIVER_URL`, which Spul sets for
 the command. [Coming from Selenium](coming-from-selenium.md) has the lines for
-Selenium. In WebdriverIO they go in `wdio.conf.js`:
+Selenium. [Cypress](coming-from-cypress.md) needs no change, and is recorded in
+Firefox. In WebdriverIO the settings are in `wdio.conf.js`:
 
 ```js
 const spul = process.env.SPUL_WEBDRIVER_URL && new URL(process.env.SPUL_WEBDRIVER_URL);

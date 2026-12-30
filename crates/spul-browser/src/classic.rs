@@ -55,6 +55,7 @@ use crate::{
         internal, keep_profile_in, remove_profile, start_driver, BrowserGuard, BrowserKind,
         LaunchOptions, Profile,
     },
+    cypress,
     endpoint::{Open, Socket, Timelines, CLOSING},
     record::{self, Recorder},
 };
@@ -257,7 +258,7 @@ struct Session {
     /// must not stop geckodriver mid-reply.
     deleting: AtomicBool,
     /// Spul's own BiDi connection, for recording.
-    _bidi: Arc<BidiClient>,
+    bidi: Arc<BidiClient>,
     /// The browser's BiDi socket for this session, as the driver gave it:
     /// chromedriver serves it on its own port, Firefox on another.
     upstream: String,
@@ -443,6 +444,18 @@ impl Classic {
             || caps["firstMatch"]
                 .as_array()
                 .is_some_and(|all| all.iter().any(|c| c["webSocketUrl"] == true));
+        // The driver would only say that nothing matched.
+        let wanted = caps["alwaysMatch"]["browserName"].as_str();
+        let driven = self.options.browser;
+        if let Some(wanted) = wanted.and_then(BrowserKind::from_name) {
+            if wanted != driven {
+                return Err(internal(format!(
+                    "it asks for {wanted}, and Spul drives {driven}: set SPUL_BROWSER={wanted}",
+                    wanted = wanted.name(),
+                    driven = driven.name(),
+                )));
+            }
+        }
         self.options.apply_for_driver(caps);
         // Spul records over BiDi whether or not the client asked for it.
         // A key may not be in both alwaysMatch and firstMatch.
@@ -524,7 +537,7 @@ impl Classic {
         recorder
             .action(
                 json!({"source": "webdriver", "id": 0, "method": "POST", "path": "/session",
-                           "body": serde_json::from_slice::<Value>(body).unwrap_or(Value::Null)}),
+                           "body": shortened(serde_json::from_slice(body).unwrap_or(Value::Null))}),
             )
             .await?;
         recorder
@@ -556,7 +569,7 @@ impl Classic {
                     recorder,
                     next_id: AtomicU64::new(1),
                     deleting: AtomicBool::new(false),
-                    _bidi: Arc::clone(&bidi),
+                    bidi: Arc::clone(&bidi),
                     upstream,
                     browser: Mutex::new(browser),
                     driver: tokio::sync::Mutex::new(driver.process),
@@ -668,6 +681,9 @@ impl Classic {
         let recorder = Arc::clone(&session.recorder);
         // Commands sent and not yet answered that change the screen.
         let changing = Mutex::new(std::collections::HashSet::<u64>::new());
+        // Whether the client is Cypress. What it sends is how it runs its
+        // tests, and not what they do.
+        let cypress = AtomicBool::new(false);
         let to_browser = async {
             while let Some(Ok(message)) = client_stream.next().await {
                 if let Message::Text(text) = &message {
@@ -675,13 +691,21 @@ impl Classic {
                         if let (Some(n), Some(method)) =
                             (command["id"].as_u64(), command["method"].as_str())
                         {
-                            if BIDI_CHANGES_SCREEN.contains(&method) {
-                                changing.lock().unwrap_or_else(|e| e.into_inner()).insert(n);
+                            if !cypress.load(Ordering::Relaxed)
+                                && cypress::opens_a_spec(method, &command["params"])
+                            {
+                                let follows = cypress::follow(&session.bidi, &recorder).await;
+                                cypress.store(follows.is_ok(), Ordering::Relaxed);
                             }
-                            recorder.set_cause(Some(bidi_cause(n))).await;
-                            let _ = recorder
-                                .action(json!({"source": "bidi", "command": method, "id": n, "params": command["params"]}))
-                                .await;
+                            if !cypress.load(Ordering::Relaxed) {
+                                if BIDI_CHANGES_SCREEN.contains(&method) {
+                                    changing.lock().unwrap_or_else(|e| e.into_inner()).insert(n);
+                                }
+                                recorder.set_cause(Some(bidi_cause(n))).await;
+                                let _ = recorder
+                                    .action(json!({"source": "bidi", "command": method, "id": n, "params": command["params"]}))
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -695,7 +719,8 @@ impl Classic {
             while let Some(Ok(message)) = up_stream.next().await {
                 if let Message::Text(text) = &message {
                     if let Ok(reply) = serde_json::from_str::<Value>(text) {
-                        if let Some(n) = reply["id"].as_u64() {
+                        let recorded = !cypress.load(Ordering::Relaxed);
+                        if let Some(n) = reply["id"].as_u64().filter(|_| recorded) {
                             let mut body = json!({"source": "bidi", "reply_to": n, "ok": reply["type"] == "success"});
                             if reply["type"] == "error" {
                                 body["error"] = reply["error"].clone();
@@ -766,6 +791,20 @@ fn not_created(why: &str) -> Response<Body> {
     )
 }
 
+/// `value` without the long texts in it: a client can send a whole browser
+/// profile among its capabilities, which says nothing to a reader.
+fn shortened(value: Value) -> Value {
+    const LONGEST: usize = 1000;
+    match value {
+        Value::String(text) if text.len() > LONGEST => {
+            json!(format!("({} bytes, left out)", text.len()))
+        }
+        Value::Array(all) => all.into_iter().map(shortened).collect(),
+        Value::Object(all) => all.into_iter().map(|(k, v)| (k, shortened(v))).collect(),
+        other => other,
+    }
+}
+
 /// Ends a session once it has been idle for `timeout`: deletes it in
 /// the driver, so the browser closes, records why, and finishes the
 /// recording. Returns when the session has ended, however it ended.
@@ -811,4 +850,19 @@ fn cause(n: u64) -> String {
 
 fn bidi_cause(n: u64) -> String {
     format!("bidi-{n}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_among_the_capabilities_is_not_recorded() {
+        let options = |profile: &str| json!({"alwaysMatch": {"moz:firefoxOptions": {"args": ["-headless"], "profile": profile}}});
+        assert_eq!(
+            shortened(options(&"UEsDB".repeat(1000))),
+            options("(5000 bytes, left out)")
+        );
+        assert_eq!(shortened(options("UEsDB")), options("UEsDB"));
+    }
 }
