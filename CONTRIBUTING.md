@@ -115,10 +115,11 @@ since they last passed. It runs tests that need no world before those that
 drive an app in it, and skips those of the second kind, as `blocked`, that
 depend on something whose tests failed among the first. `spul query <run>` prints a run's events.
 `spul diverge <run>` compares a run with its baseline (`--baseline`, or
-the last passing run of the same test at the nearest ancestor commit) and
-prints the first event that differs, in one line. A run records its commit
-only when no tracked file had changed, and the default baseline also needs
-the run to record its test. When Spul opens the repo (at most once an hour), it
+the last passing run of the same test at the nearest ancestor commit, or on
+changed files) and prints the first event that differs, in one line. A run
+records its commit only when no tracked file had changed, and otherwise the
+one they changed from. The default baseline also needs the run to record its
+test. `spec/diverge.md` has the rules. When Spul opens the repo (at most once an hour), it
 prunes what divergence no longer needs and is over a day old: passes of a
 test at a commit behind the last two, and blobs no remaining run names,
 such as bodies a `timeline.diverge` reply stored to fit its budget.
@@ -143,10 +144,38 @@ app run once it is on `trunk`. Types that go with a schema change are
 outside `spec/`, so a pull request that has them runs everything, and so
 does every push to `trunk`.
 
+Any other pull request runs the jobs that it can affect. `.github/plan` asks
+Spul's build graph which tests each changed file feeds, and picks the jobs that
+run them. A change to Spul itself or to `spul.toml` runs every job, and so does
+a file that nothing is known of. A crate's or a probe's own test file runs only
+its tests and the static checks. The summary of the job "Build spul" says what
+each file affects. To see it for what you have committed, before you push:
+
+```sh
+SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merge-base origin/trunk HEAD)"
+```
+
+Windows takes nearly half of the machine time, so there a change to shared code
+runs a small check: the Rust tests of builds, services and the CLI for a change
+to Spul, and the part named `spul ci` for one to a probe or another package. A
+file with code for Windows runs all that it can affect, and one for Unix alone
+runs nothing. CI goes by the file's name, such as `system_windows.rs` or
+`system_unix.rs`, and else by what is in it, such as `cfg(windows)` or `win32`.
+So keep code for one platform in a file of its own.
+
+What a pull request left out runs on `trunk`. When that fails, CI opens an issue
+named "CI fails on trunk", with what merged since it last passed, and closes it
+once `trunk` passes.
+
+When a test or a job reads a file outside its own package, name the file in the
+target's `inputs` in `spul.toml`, or add it to the rules in
+`.github/plan/src/plan.ts`. Otherwise a pull request that changes the file skips
+that test, which then first runs on `trunk`.
+
 CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
 skills' scenarios, the checkout's tests, and everything else.
-`.github/workflows/ci.yml` lists the parts. A job should take no more than ten
+`.github/plan/src/parts.ts` lists the parts. A job should take no more than ten
 minutes, so split one that gets close. On Linux one job builds `spul` for the
 others, except those that measure its speed and the one that saves the Rust
 cache. The plays of a skill with a step cut out have a job that runs for a
@@ -157,8 +186,8 @@ runners are scarce, so it runs only each night on `trunk`: after a change to
 typing, run it on your branch with
 `gh workflow run mac-nightly.yml --ref <branch>`.
 `.github/workflows/windows.yml` runs `spul ci` on Windows too, split in much
-the same way, in Chrome for every pull request and in Firefox each night. The
-plays with a step cut out run only on Linux.
+the same way, in Chrome for the pull requests that can affect it and in Firefox
+each night. The plays with a step cut out run only on Linux.
 `.github/workflows/starters.yml` makes a project with each framework's own
 starter each night, and has Spul build and test it unchanged
 ([starters](starters/README.md)).
@@ -178,6 +207,24 @@ The table in [docs/frameworks.md](docs/frameworks.md) has to say what these jobs
 tested, and the last job of a run fails when it does not. It prints the table
 to put there after a framework moves to a new minor version. A new shop needs
 an entry in `examples/shop/scripts/frameworks.ts` first.
+Each night a shop with a patch in `examples/shop/previous` is also tested on an
+earlier version of its framework, and `.github/workflows/shops-newest.yml`
+tests every shop on the newest releases its manifest allows. When a change to a
+shop makes `npm test -w examples/shop` say that a patch no longer fits, bring
+the patch up to date with it.
+
+### The website
+
+`site/` is the source of Spul's website, a project of its own with
+[Astro](https://astro.build/) and
+[Starlight](https://starlight.astro.build/). It makes a page of each guide in
+`docs/`, whose title is the guide's first heading and whose links lead to other
+pages, or else to the file on GitHub. [site/README.md](site/README.md) says how
+to run it.
+
+In CI it has a job of its own. A pull request runs it when it changes `site/`,
+`docs/` or what builds them, or when it moves or removes any file, as a guide
+may link to it. Each push to `trunk` runs it too.
 
 ### Speed budgets
 
@@ -363,7 +410,7 @@ The Angular pages are built with `npm ci --prefix crates/spul-build/tests/sample
 | Path | Area |
 | --- | --- |
 | `spec/`, `crates/spul-protocol` | Contracts |
-| `crates/spul-daemon`, `crates/spul` | Daemon, protocol server, CLI |
+| `crates/spul-daemon`, `crates/spul`, `docs/errors` | Daemon, protocol server, CLI, and what each error code means |
 | `crates/spul-timeline` | Timeline store and queries |
 | `crates/spul-browser` | Browser driver and BiDi endpoint |
 | `crates/spul-semantic`, `probe/web` (tree) | Semantic model for web |
@@ -371,7 +418,7 @@ The Angular pages are built with `npm ci --prefix crates/spul-build/tests/sample
 | `crates/spul-build` | Build driver and hashed graph |
 | `crates/spul-process` | Ending the processes Spul started, on Windows |
 | `liveview`, `client/ts`, `e2e`, `testdata` | Live view, client, e2e suite |
-| `crates/spul-engine`, `.github/workflows` | Integration: the wired engine and CI |
+| `crates/spul-engine`, `.github` | Integration: the wired engine and CI |
 | `crates/spul-diverge` | First divergence |
 | `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
 | `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |
@@ -384,6 +431,7 @@ The Angular pages are built with `npm ci --prefix crates/spul-build/tests/sample
 | `crates/spul-gaps` | Changed code no test checks: corrupting functions in a copy of the repository |
 | `crates/spul-bench`, `budgets.toml` | Speed: the budgets Spul keeps to, and what measures them |
 | `crates/spul-mcp` | MCP server: one tool per protocol method |
+| `site` | The website: its pages, how it looks and its tests. The guides it shows are in `docs/` |
 | `skills`, `crates/spul-skills` | Agent skills: the skills, subagents and AGENTS.md block Spul ships, and what checks and writes them out |
 | `.agents`, `.claude`, the block in `AGENTS.md` | Written by `spul init` from `skills`: change them there, then run it again |
 

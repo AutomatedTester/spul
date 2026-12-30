@@ -39,11 +39,19 @@ async fn launch() -> Option<Browser> {
     };
     let browser = within(Browser::launch(&options)).await.unwrap();
     // The idle probe in every document, frames included, the way the
-    // daemon's preload installs it.
+    // daemon's preload installs it. `story` replies what the page's probe
+    // has said, and what the page has heard from its frames, which it can
+    // only listen for before the probe does.
     within(browser.add_preload_script(&format!(
-        "(send) => {{\n{IDLE_PROBE}\n\
+        "(sent) => {{\n\
+         const story = [];\n\
+         const tell = (what, m) =>\n\
+           story.push(`${{Math.round(performance.now())}}ms ${{what}} ${{JSON.stringify(m)}}`);\n\
+         const send = (m) => {{ tell('said', m); sent(m); }};\n\
+         if (window === top) addEventListener('message', (e) => tell('heard', e.data), true);\n\
+         {IDLE_PROBE}\n\
          globalThis.__spulProbe ??= {{\n\
-           handlers: {{}},\n\
+           handlers: {{ story: () => story.join('\\n') }},\n\
            call(command) {{ return this.handlers[command.type](command); }},\n\
          }};\n\
          __spulIdle.startIdle(window, send, () => 1);\n}}"
@@ -167,9 +175,11 @@ async fn the_mark_command_lets_a_hover_settle() {
 }
 
 /// A frame whose button finishes its work 300ms after the click, then tells
-/// the page, which records it where the probe can read it back.
+/// the page, which records it where the probe can read it back. It tells of
+/// the click too, for the page's story.
 const LATE_FRAME: &str = "<button style='width:200px;height:100px' \
-     onclick='setTimeout(() => parent.postMessage(\"done\", \"*\"), 300)'>Go</button>";
+     onclick='parent.postMessage(\"clicked\", \"*\"); \
+              setTimeout(() => parent.postMessage(\"done\", \"*\"), 300)'>Go</button>";
 
 /// The page around a frame: `done` replies whether the frame has finished.
 fn page_with_frame(frame_attr: &str) -> &'static str {
@@ -188,6 +198,23 @@ fn page_with_frame(frame_attr: &str) -> &'static str {
     )
 }
 
+/// Checks that the frame has finished. If not, the page's story tells
+/// whether the click was lost or the page went idle too soon.
+async fn assert_done(browser: &Browser) {
+    let done = within(browser.probe_call(json!({"type": "done"})))
+        .await
+        .unwrap();
+    if done != json!(true) {
+        let story = within(browser.probe_call(json!({"type": "story"})))
+            .await
+            .unwrap();
+        panic!(
+            "settled before the frame's timer ran:\n{}",
+            story.as_str().unwrap_or_default()
+        );
+    }
+}
+
 #[tokio::test]
 async fn work_a_click_starts_inside_a_frame_is_waited_for() {
     let Some(browser) = launch().await else {
@@ -199,10 +226,7 @@ async fn work_a_click_starts_inside_a_frame_is_waited_for() {
     within(settle(&browser, SettleFrom::Input { inputs: 1 }, CEILING))
         .await
         .unwrap();
-    let done = within(browser.probe_call(json!({"type": "done"})))
-        .await
-        .unwrap();
-    assert_eq!(done, json!(true), "settled before the frame's timer ran");
+    assert_done(&browser).await;
     within(browser.close()).await.unwrap();
 }
 
@@ -219,10 +243,7 @@ async fn work_a_click_starts_inside_a_cross_origin_frame_is_waited_for() {
     within(settle(&browser, SettleFrom::Input { inputs: 1 }, CEILING))
         .await
         .unwrap();
-    let done = within(browser.probe_call(json!({"type": "done"})))
-        .await
-        .unwrap();
-    assert_eq!(done, json!(true), "settled before the frame's timer ran");
+    assert_done(&browser).await;
     within(browser.close()).await.unwrap();
 }
 
@@ -318,6 +339,100 @@ async fn an_image_a_click_adds_is_waited_for() {
         .await
         .unwrap();
     assert_eq!(done, json!(true), "settled before the image loaded");
+    within(browser.close()).await.unwrap();
+}
+
+/// A lazy image that is in view loads, whether it is there from the start, a
+/// click adds it or a click scrolls to it: the page settles once it has. One
+/// far out of view is not asked for, and holds nothing up.
+#[tokio::test]
+async fn a_lazy_image_is_waited_for_once_it_is_in_view() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let url = serve_slow_image(
+        "<!doctype html>\
+         <script>\
+           __spulProbe.handlers.done = () => [...document.images].map((i) => i.naturalWidth === 1);\
+           const clicks = [\
+             () => {\
+               const i = new Image(9, 9);\
+               i.loading = 'lazy';\
+               i.src = '/slow.png?added';\
+               document.querySelector('p').append(i);\
+             },\
+             () => document.querySelector('#far').scrollIntoView(),\
+           ];\
+         </script>\
+         <button style='position:fixed;left:0;top:0;width:200px;height:100px' \
+           onclick='clicks.shift()()'>Next</button>\
+         <p style='margin-top:150px'>\
+           <img loading=lazy width=9 height=9 src='/slow.png?first'></p>\
+         <div style='height:50000px'></div>\
+         <img id=far loading=lazy width=9 height=9 src='/slow.png?far'>",
+    )
+    .await;
+    within(browser.navigate(&url)).await.unwrap();
+    within(settle(&browser, SettleFrom::Load, CEILING))
+        .await
+        .unwrap();
+    let done = async || {
+        within(browser.probe_call(json!({"type": "done"})))
+            .await
+            .unwrap()
+    };
+    assert_eq!(done().await, json!([true, false]), "from the start");
+    for (loaded, how) in [
+        (json!([true, true, false]), "added"),
+        (json!([true, true, true]), "scrolled to"),
+    ] {
+        within(browser.perform_input(click(50, 50))).await.unwrap();
+        within(settle(&browser, SettleFrom::Input { inputs: 1 }, CEILING))
+            .await
+            .unwrap();
+        assert_eq!(done().await, loaded, "{how}");
+    }
+    within(browser.close()).await.unwrap();
+}
+
+/// The next slide of a carousel touches the edge of what is in view, and one
+/// may be clipped away whole. Chrome loads neither, though its observers call
+/// both in view: they hold nothing up until they show.
+#[tokio::test]
+async fn a_lazy_image_that_only_touches_the_view_is_not_waited_for() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let url = serve_slow_image(
+        "<!doctype html>\
+         <script>\
+           __spulProbe.handlers.done = () => document.images[1].naturalWidth === 1;\
+         </script>\
+         <style>img { flex: 0 0 100%; height: 100px }</style>\
+         <button style='position:fixed;left:0;top:0;width:200px;height:100px' \
+           onclick=\"document.querySelector('#slides').style.marginLeft = '-100px'\">Next</button>\
+         <div style='overflow:clip;width:400px;margin-top:150px'>\
+           <div id=slides style='display:flex;width:400px'>\
+             <img loading=lazy src='/slow.png?1'><img loading=lazy src='/slow.png?2'></div></div>\
+         <img loading=lazy src='/slow.png?3' style='width:9px;height:9px;clip-path:inset(100%)'>",
+    )
+    .await;
+    within(browser.navigate(&url)).await.unwrap();
+    within(settle(&browser, SettleFrom::Load, CEILING))
+        .await
+        .unwrap();
+    within(browser.perform_input(click(50, 50))).await.unwrap();
+    within(settle(&browser, SettleFrom::Input { inputs: 1 }, CEILING))
+        .await
+        .unwrap();
+    let done = within(browser.probe_call(json!({"type": "done"})))
+        .await
+        .unwrap();
+    assert_eq!(
+        done,
+        json!(true),
+        "settled before the slide that shows loaded"
+    );
     within(browser.close()).await.unwrap();
 }
 

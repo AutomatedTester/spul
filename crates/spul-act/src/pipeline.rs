@@ -3,6 +3,7 @@
 
 use serde_json::{json, Value};
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, Bounds, Error, ErrorKind, Intent, Locator, Method,
         NextCall, Node, Outcome, ProbeCommand, TreeDiff, TreeOp,
@@ -386,6 +387,7 @@ fn resolve_one<'t>(
             ErrorKind::NotFound,
             format!("nothing matches {}", describe_locator(locator)),
         )
+        .with_code(ErrorCode::ElementNotFound)
         .with_next(look_at_tree(session))),
         Resolution::Ambiguous(candidates) => Err(Error::new(
             ErrorKind::Ambiguous,
@@ -840,6 +842,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.data.kind, ErrorKind::NotFound);
+        assert_eq!(err.data.error_code.as_deref(), Some("element-not-found"));
         assert!(err.message.contains("Cancel"), "{}", err.message);
         assert_eq!(err.data.next[0].method, Method::TreeGet);
         assert!(p.inputs().is_empty());
@@ -1142,7 +1145,7 @@ mod tests {
 
     /// Select all: Control+A, or Command+A on a Mac.
     fn select_all() -> [Value; 2] {
-        [json!(crate::app::SELECT_ALL_MODIFIER), json!("a")]
+        [json!(crate::select_all::SELECT_ALL_MODIFIER), json!("a")]
     }
 
     #[tokio::test]

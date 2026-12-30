@@ -118,9 +118,11 @@
         "dep_hash": { "$ref": "#/$defs/Hash" },
         "test": { "description": "The test this run checked, as RunItem.name gives it.", "type": "string" },
         "commit": { "description": "The git commit the run was built from: a full SHA-1 or SHA-256 object name.", "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$" },
+        "changed_from": { "description": "The git commit checked out when the run started, where tracked files differed from it, so the run is of no commit's code.", "type": "string", "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$" },
         "client": { "description": "What drove the run's app; absent means browser. A fork of the run starts with the same.", "$ref": "protocol.schema.json#/$defs/SessionClient" },
-        "platform": { "description": "Where the run's app ran; absent means web. Divergence takes a baseline only from runs on the same platform.", "$ref": "protocol.schema.json#/$defs/Platform" }
+        "platform": { "description": "Where the run's app ran; absent means web. Divergence takes a baseline only from runs on the same platform and in the same browser.", "$ref": "protocol.schema.json#/$defs/Platform" }
       },
+      "not": { "required": ["commit", "changed_from"] },
       "additionalProperties": false
     },
     "BlobRef": {
