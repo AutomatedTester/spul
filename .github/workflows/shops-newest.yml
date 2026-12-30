@@ -1,0 +1,20 @@
+# Each night, the shops on the newest releases of all they use, within the
+# ranges their manifests give: a release that breaks Spul is known the night
+# after. It is a workflow of its own so that a failure here, which may be
+# another project's, does not hide what shops.yml has to say.
+name: Shops on the newest releases
+
+on:
+  schedule:
+    - cron: "33 4 * * *" # nightly, 04:33 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shops:
+    name: Shops
+    uses: ./.github/workflows/shops.yml
+    with:
+      when: newest

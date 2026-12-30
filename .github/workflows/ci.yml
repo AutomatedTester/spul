@@ -313,6 +313,7 @@ jobs:
       schemas: ${{ steps.spec.outputs.schemas }}
       skills: ${{ steps.skills.outputs.touched }}
       speed: ${{ steps.speed.outputs.touched }}
+      site: ${{ steps.site.outputs.touched }}
     steps:
       # A file that moved counts by its old name too. No test and no build
       # reads the Markdown in spec/.
@@ -355,7 +356,26 @@ jobs:
             echo "touched=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # The other way round from the one above: this names what no budget
+      # The website shows the guides in docs/, whose links to other files have to
+      # lead somewhere: so a file that goes, or moves, counts wherever it is.
+      - name: Does it touch the website or what it shows?
+        id: site
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
+          gone=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | select(.status == "removed" or .status == "renamed") | .filename')
+          pattern='^((site|docs|crates/spul-build)/|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
+          if [ -n "$gone" ] || grep -qE "$pattern" <<< "$files"; then
+            echo "touched=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "touched=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The other way round from the two above: this names what no budget
       # runs, so that anything new is measured. A file that moved counts by its
       # old name too. The example apps are not in it: Spul works out the build
       # graph of the whole repository, and each app adds packages to that. The
@@ -396,6 +416,43 @@ jobs:
       windows: ${{ needs.build.outputs.windows-shops }}
       spul: spul-linux
 
+  # The website, for a pull request that changes it or what it shows, and for
+  # every push to trunk.
+  site:
+    name: Spul builds and tests its website
+    needs: [changes, build]
+    # Not knowing what a pull request touches is a reason to test it.
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.site != 'false' && needs.changes.outputs.spec_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          browser: chrome
+          spul: spul-linux
+      - name: Spul builds and tests the website
+        run: ./target/release/spul ci --filter npm:spul-site
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+      # To look at it before it merges: unpack it, and serve the directory.
+      - name: Keep the website as it was built
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: website
+          path: site/dist
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Keep what each command printed
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-logs-site
+          path: target/spul/logs
+          retention-days: 7
+          if-no-files-found: ignore
+
   windows:
     name: Spul on Windows
     needs: [changes, build]
@@ -424,7 +481,7 @@ jobs:
   # for it: an issue stays open from then until trunk passes.
   trunk:
     name: Say whether trunk passes
-    needs: [build, spul, shops, windows, frameworks]
+    needs: [build, spul, site, shops, windows, frameworks]
     if: ${{ !cancelled() && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

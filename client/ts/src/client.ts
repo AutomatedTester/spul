@@ -1,21 +1,24 @@
 // A deliberately thin client: one protocol call per method, no logic of its
 // own. Resolution, settling and assertions all live in the daemon, so every
 // language behaves the same.
-import type { Caller } from "./session.ts";
+import { SpulToolError, coded, type Caller } from "./session.ts";
 import { request, type Method, type Methods, type ProtocolError, type Response } from "./protocol.ts";
 
 /** A protocol error, with its candidates and valid next calls. */
 export class SpulError extends Error {
   readonly code: number;
   readonly kind: ProtocolError["data"]["kind"];
+  /** The problem, in words, such as no-browser, when it has a code. */
+  readonly errorCode: string | undefined;
   readonly candidates: ProtocolError["data"]["candidates"];
   readonly next: ProtocolError["data"]["next"];
 
   constructor(error: ProtocolError) {
-    super(error.message);
+    super(coded(error.message, error.data.error_code));
     this.name = "SpulError";
     this.code = error.code;
     this.kind = error.data.kind;
+    this.errorCode = error.data.error_code;
     this.candidates = error.data.candidates;
     this.next = error.data.next;
   }
@@ -42,7 +45,7 @@ export class SpulClient implements Caller {
     const socket = new WebSocket(url);
     return new Promise((resolve, reject) => {
       socket.addEventListener("open", () => resolve(new SpulClient(socket)), { once: true });
-      socket.addEventListener("error", () => reject(new Error(`cannot connect to ${url}`)), { once: true });
+      socket.addEventListener("error", () => reject(new SpulToolError(`cannot connect to ${url}`, [], "no-daemon")), { once: true });
     });
   }
 
