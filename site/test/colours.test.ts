@@ -46,10 +46,25 @@ const PAIRS: [string, Map<string, string>, string, string][] = [
   ["light, the bar", bar, "--sl-color-gray-3", "--sl-color-bg-nav"],
 ];
 
+const home = readFileSync(join(import.meta.dirname, "..", "src", "styles", "home.css"), "utf8");
+const [homeByDay, homeByNight] = [1, 2].map(
+  (at) => new Map([...home.matchAll(/(--[\w-]+): light-dark\((#[0-9a-f]{6}), (#[0-9a-f]{6})\)/g)].map((found) => [found[1]!, found[at + 1]!])),
+);
+for (const [text, ground] of [
+  ["--ink", "--ground"],
+  ["--differs", "--ground"],
+  ["--ink", "--sheet"],
+  ["--ink", "--typed"],
+  ["--printed-ink", "--printed"],
+  ["--foot-ink", "--foot"],
+] as const) {
+  PAIRS.push(["light, the home page", homeByDay!, text, ground], ["dark, the home page", homeByNight!, text, ground]);
+}
+
 test("text stands out from what is behind it, in light and in dark", () => {
   for (const [where, set, text, ground] of PAIRS) {
     const [ink, paper] = [set.get(text), set.get(ground)];
-    assert.ok(ink && paper, `${where}: theme.css has to set ${text} and ${ground}`);
+    assert.ok(ink && paper, `${where}: the style has to set ${text} and ${ground}`);
     const ratio = contrast(ink, paper);
     assert.ok(ratio >= 4.5, `${where}: ${text} on ${ground} is ${ratio.toFixed(2)} to 1, under WCAG AA's 4.5`);
   }

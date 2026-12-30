@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { guideSlugs, isElsewhere, isGuide, linkFrom, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
+import { guideSlugs, isGuide, linkFrom, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
 import { BRANCH, REPOSITORY, ROOT } from "../src/lib/repository.ts";
 
 const adopting = join(ROOT, "docs", "adopting.md");
@@ -58,10 +58,5 @@ test("a guide's page has its title once, and its links lead somewhere", () => {
 test("the guides are the files in docs/", () => {
   assert.ok(guideSlugs().includes("docs/adopting"));
   assert.ok(isGuide(adopting));
-  assert.ok(!isGuide(join(ROOT, "site", "content", "index.md")));
-});
-
-test("only the site and the guides are watched for edits", () => {
-  for (const path of ["", "docs/adopting.md", "site/content/index.md", "../elsewhere"]) assert.ok(!isElsewhere(join(ROOT, path)), path);
-  for (const path of ["target", "target/debug/spul", "crates/spul"]) assert.ok(isElsewhere(join(ROOT, path)), path);
+  assert.ok(!isGuide(join(ROOT, "README.md")));
 });

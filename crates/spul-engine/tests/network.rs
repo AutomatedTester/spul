@@ -1015,6 +1015,55 @@ async function load() {
     assert_eq!(told, all);
 }
 
+/// A link that opens a tab with no link back to its page. Chrome answers
+/// nothing more after it before version 160: then the tap says so, soon, and
+/// the next session gets another browser.
+#[tokio::test]
+async fn a_link_that_opens_a_new_tab_never_hangs() {
+    let Some(options) = browser() else { return };
+    let html = r#"<a href="/help" target="_blank">Help</a>"#;
+    let world = page_fixture("page", "http://app.test/", html)
+        + &page_fixture("help", "http://app.test/help", "Opened");
+    let repo = repo(&world);
+    let c = Client::new(repo.path(), options, false);
+    let (s, run) = c.open("@x/app::opens a tab", "http://app.test/").await;
+    let locator = json!({"role": "link", "name": "Help"});
+    let tap = json!({"session": s, "intent": "tap", "locator": locator});
+    let tapped = tokio::time::timeout(
+        Duration::from_secs(40),
+        c.daemon.call(Method::ActPerform, tap),
+    )
+    .await
+    .expect("the tap hangs");
+    let answers = match tapped {
+        Ok(tapped) => {
+            assert_eq!(tapped["outcome"], "pass", "{tapped}");
+            true
+        }
+        // Take this out once no Chrome before 160 runs these.
+        Err(e) => {
+            assert_eq!(e.data.kind, ErrorKind::ToolError, "{e:?}");
+            assert!(e.message.contains("160 or later"), "{e:?}");
+            false
+        }
+    };
+    let _ = tokio::time::timeout(
+        Duration::from_secs(40),
+        c.daemon.call(Method::SessionEnd, json!({"session": s})),
+    )
+    .await
+    .expect("ending the session hangs");
+    if answers {
+        assert_eq!(c.outcome(&run), RunOutcome::Pass);
+    }
+    let next = tokio::time::timeout(
+        Duration::from_secs(40),
+        c.open("@x/app::comes next", "http://app.test/"),
+    );
+    let (s, _) = next.await.expect("the next session hangs");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+}
+
 /// A page that does what `before` says, and then asks for `/first` and `/second` at once, twenty times over, and
 /// gives up on the second once `then` has run, which the answer to the first
 /// sets off. It shows how often the second's answer came all the same.
