@@ -45,7 +45,12 @@ take part:
   still counts;
 - `span` events, spans imported over OTLP, which run on real time and may
   be sampled: they are detail under the events they hang from, never
-  compared ([services.md](services.md)).
+  compared ([services.md](services.md));
+- the end of a request that a page made and cancelled (`error` is
+  `NS_BINDING_ABORTED` or `net::ERR_ABORTED`), where the other run has no end
+  of the same request. A browser does not always say that a request was
+  cancelled. The same request is the one with the same method and URL, as
+  compared below, that has as many like it before it in its run.
 
 Two events match when their `stream` is the same and their bodies are equal
 after leaving out the fields that differ between any two runs:
