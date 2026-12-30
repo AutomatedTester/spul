@@ -149,7 +149,8 @@ run them. A change to Spul itself or to `spul.toml` runs every job, and so does
 a file that nothing is known of. A crate's or a probe's own test file runs only
 its tests and the static checks. A skill in `skills/` runs the skills'
 scenarios, the tests of the crates that ship it and the static checks. The
-summary of the job "Build spul" says what each file affects. To see it for what you have committed, before you push:
+summary of the job "Build spul" says what each file affects. To see it for what
+you have committed, before you push:
 
 ```sh
 SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merge-base origin/trunk HEAD)"
@@ -157,11 +158,11 @@ SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merg
 
 Windows takes nearly half of the machine time, so there a change to shared code
 runs a small check: the Rust tests of builds, services and the CLI for a change
-to Spul, the part named `spul ci` for one to a probe or another package, and both the
-CLI's tests and that part for one to a skill. A
-file with code for Windows runs all that it can affect, and one for Unix alone
-runs nothing. CI goes by the file's name, such as `system_windows.rs` or
-`system_unix.rs`, and else by what is in it, such as `cfg(windows)` or `win32`.
+to Spul, the part named `spul ci` for one to a probe or another package, and
+that part and the CLI's tests for one to a skill. A file with code for Windows
+runs all that it can affect, and one for Unix alone runs nothing. CI goes by the
+file's name, such as `system_windows.rs` or `system_unix.rs`, and else by what
+is in it, such as `cfg(windows)` or `win32`.
 So keep code for one platform in a file of its own.
 
 What a pull request left out runs on `trunk`. When that fails, CI opens an issue
@@ -373,6 +374,13 @@ Chrome by default, or Firefox with `SPUL_BROWSER=firefox`.
   `SPUL_FIREFOX` and `SPUL_FIREFOX_ARGS`. Clients that start their session
   over classic WebDriver HTTP (WebdriverIO, say) also need geckodriver:
   `geckodriver` on `PATH`, or `SPUL_GECKODRIVER`.
+
+Where neither a variable nor `PATH` names one, `spul` itself asks Selenium
+Manager, from the npm package `@selenium/manager` or at `SE_MANAGER_PATH`, which
+finds or downloads the browser and its driver. The tests do not: they say
+which browser they ran in, or skip. Where Linux blocks Chrome's
+sandbox (for root, in many containers, and on newer Ubuntu for a Chrome that
+is not a package), `spul` adds `--no-sandbox` itself and says so.
 
 Without the browser they skip, except in CI, where `SPUL_REQUIRE_BROWSER=1`
 makes them fail instead.

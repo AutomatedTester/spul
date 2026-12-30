@@ -4,7 +4,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use spul_browser::browser::LaunchOptions;
+use spul_browser::finder::Finder;
 use spul_build::driver::Driver;
 use spul_daemon::Daemon;
 use spul_gaps::{copy::Copy, Opened};
@@ -21,7 +21,7 @@ const CLEAR_CEILING: Duration = Duration::from_secs(10);
 
 /// What the daemon that serves a copy takes from the engine it is made by.
 pub(crate) struct Beside<'a> {
-    pub browser: Option<LaunchOptions>,
+    pub browser: Finder,
     pub native: Option<Arc<dyn NativeApps>>,
     /// The most a session on it may be granted.
     pub ceiling: &'a [Capability],

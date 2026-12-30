@@ -167,7 +167,7 @@ test("a framework that is a project here no more loses its row", () => {
 test("a job shows nothing when a test of the suite was not decided, or none ran", () => {
   const passed = "pass       @spul/shop-next::the catalogue lists every product\n";
   suiteRan(passed, "shop-next");
-  assert.throws(() => suiteRan(`${passed}skipped    @spul/shop-next::an order: tool_error: the browser went away\n`, "shop-next"), /not every test/);
+  assert.throws(() => suiteRan(`${passed}tool_error @spul/shop-next::an order: the browser went away\n`, "shop-next"), /not every test/);
   assert.throws(() => suiteRan("pass       shop-next::pounds.test.ts > formats\n", "shop-next"), /no test of @spul\/shop-next ran/);
   suiteRan("pass       @spul/samples::express: a return is booked\nskipped    npm:@spul/shop: no build script\n", "sample-express");
   assert.throws(() => suiteRan("pass       @spul/samples::express: a return is booked\n", "sample-flask"), /no test of @spul\/samples ran, so nothing shows that sample-flask/);
