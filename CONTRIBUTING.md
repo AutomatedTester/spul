@@ -115,10 +115,11 @@ since they last passed. It runs tests that need no world before those that
 drive an app in it, and skips those of the second kind, as `blocked`, that
 depend on something whose tests failed among the first. `spul query <run>` prints a run's events.
 `spul diverge <run>` compares a run with its baseline (`--baseline`, or
-the last passing run of the same test at the nearest ancestor commit) and
-prints the first event that differs, in one line. A run records its commit
-only when no tracked file had changed, and the default baseline also needs
-the run to record its test. When Spul opens the repo (at most once an hour), it
+the last passing run of the same test at the nearest ancestor commit, or on
+changed files) and prints the first event that differs, in one line. A run
+records its commit only when no tracked file had changed, and otherwise the
+one they changed from. The default baseline also needs the run to record its
+test. `spec/diverge.md` has the rules. When Spul opens the repo (at most once an hour), it
 prunes what divergence no longer needs and is over a day old: passes of a
 test at a commit behind the last two, and blobs no remaining run names,
 such as bodies a `timeline.diverge` reply stored to fit its budget.
