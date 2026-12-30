@@ -12,6 +12,7 @@ mod gaps;
 mod init;
 mod mcp;
 mod methods;
+mod record;
 #[cfg(all(test, unix))]
 mod skills_check;
 #[cfg_attr(windows, path = "system_windows.rs")]
@@ -75,6 +76,17 @@ enum Command {
         /// in this repo, else in the checkout it was built from.
         #[arg(long, value_name = "DIR")]
         assets: Option<std::path::PathBuf>,
+    },
+    /// Run the browser tests you have, and record each browser session they
+    /// open. The tests stay as they are. Their settings have to send
+    /// WebDriver to the address in SPUL_WEBDRIVER_URL, which Spul sets for
+    /// the command. Exits with the command's own code, or 3 when it passed
+    /// but its recording is missing or not complete. How to set up WebdriverIO:
+    /// https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md
+    Record {
+        /// The command that runs the tests, such as `npx wdio run wdio.conf.js`.
+        #[arg(required = true, last = true, value_name = "COMMAND")]
+        command: Vec<String>,
     },
     /// Say what an error's code means and how to fix it. Lists the codes
     /// when none is given.
@@ -602,6 +614,7 @@ async fn main() -> ExitCode {
             },
             Err(code) => code,
         },
+        Command::Record { command } => record::record(&command).await,
         Command::Explain { code } => explain::explain(code.as_deref()),
         Command::Timings { file } => match timings::report(&file) {
             Ok(said) => {
