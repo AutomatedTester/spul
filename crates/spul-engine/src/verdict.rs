@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 use spul_daemon::engine::EngineResult;
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{AssertResult, ErrorKind, Outcome},
     timeline::RunOutcome,
 };
@@ -96,11 +97,16 @@ impl Told {
             let told = told.swap(all.len(), Ordering::SeqCst);
             all.get(told..).unwrap_or_default().join(", ")
         };
-        for (names, why) in [
-            (new(&self.refused, refused), "nothing in [world] answers"),
+        for (names, why, code) in [
+            (
+                new(&self.refused, refused),
+                "nothing in [world] answers",
+                Some(ErrorCode::RequestNotAnswered),
+            ),
             (
                 new(&self.unrecorded, unrecorded),
                 "the test's tape did not record",
+                None,
             ),
         ] {
             if names.is_empty() {
@@ -112,6 +118,9 @@ impl Told {
                 format!("{why} {names}")
             };
             assert.outcome = Outcome::Fail;
+            if let Some(code) = code {
+                assert.error_code = Some(code.to_string());
+            }
         }
     }
 }
