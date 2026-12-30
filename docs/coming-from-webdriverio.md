@@ -1,7 +1,9 @@
 # Coming from WebdriverIO
 
 Move one spec file at a time. Both suites can live in one repository for as long
-as you need, so there is no day on which everything has to change.
+as you need, so there is no day on which everything has to change. To see what
+Spul shows you before you move anything, [record the suite as it
+is](adopting.md#record-the-suite-you-have).
 
 Most of the work is not in the tests. It is in letting Spul start your app, and in
 giving a name to the controls that only a CSS selector could find.
@@ -15,7 +17,7 @@ Keep these tests in WebdriverIO. Spul has nothing for them yet:
 | Runs in Safari or Edge, or on a phone through Appium | Spul runs web apps in Chrome and Firefox |
 | Uploads a file, drags something, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
 | Works inside an iframe | Spul sees the frame, and not what is in it |
-| Follows a link that opens a new tab | Spul does not follow it, and the test can hang |
+| Follows a link that opens a new tab | Spul does not follow it, and in Chrome 159 the test ends with a tool error |
 | Says yes to `alert`, `confirm` or `prompt` | The browser's own dialogs are dismissed. A dialog that your page draws works |
 | Compares screenshots | Spul records them, and compares what the page says |
 | Is written for Cucumber | Nothing runs `.feature` files. Mocha and Jasmine tests can move |

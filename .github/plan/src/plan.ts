@@ -22,7 +22,7 @@ export type Reach = "everything" | string[];
 export const CHECKS = "repo:checks";
 
 /** The workflows that no pull request runs. */
-const NOT_FOR_PULL_REQUESTS = /^\.github\/workflows\/(mac-nightly|skills-live|speed-nightly|speed-noise|starters|tapes-drift)\.yml$/;
+const NOT_FOR_PULL_REQUESTS = /^\.github\/workflows\/(mac-nightly|shops-newest|skills-live|speed-nightly|speed-noise|starters|tapes-drift)\.yml$/;
 
 /**
  * Spul itself, what builds it, and what decides or sets up the jobs. The graph
@@ -46,6 +46,9 @@ export function ruled(file: string): Reach | undefined {
   const [, language] = /^probe\/(node|python)\/test\/[^/]+\.(?:ts|py)$/.exec(file) ?? [];
   if (language) return [language === "node" ? "npm:@spul/probe-node" : "py:spul-probe", CHECKS];
   if (SPUL.some((rule) => rule.test(file))) return "everything";
+  // The website has a job of its own, which ci.yml picks. The tests of
+  // spul-build read this repository's build graph, and packages make that.
+  if (file.startsWith("site/")) return /\/package(-lock)?\.json$/.test(file) ? ["cargo:spul-build", CHECKS] : [];
   // CI writes these afresh and compares them.
   if (/^(\.agents|\.claude)\/|^(AGENTS|CLAUDE)\.md$/.test(file)) return [CHECKS];
   return undefined;

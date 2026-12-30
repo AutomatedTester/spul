@@ -12,6 +12,7 @@ mod gaps;
 mod init;
 mod mcp;
 mod methods;
+mod record;
 #[cfg(all(test, unix))]
 mod skills_check;
 #[cfg_attr(windows, path = "system_windows.rs")]
@@ -21,7 +22,7 @@ mod tapes;
 mod timings;
 mod watch;
 
-use std::{net::SocketAddr, process::ExitCode, sync::Arc};
+use std::{collections::BTreeSet, net::SocketAddr, process::ExitCode, sync::Arc};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use client::{Client, Failure};
@@ -29,6 +30,7 @@ use serde_json::{json, Value};
 use spul_daemon::Daemon;
 use spul_engine::Wired;
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         Capability, DivergeOutcome, DivergeParams, DivergeResult, Error, ErrorKind,
         GraphGapsParams, ItemOutcome, Method, Outcome, RunResult, TimelineQueryResult,
@@ -69,10 +71,22 @@ enum Command {
         /// Address to listen on. Port 0 picks a free port.
         #[arg(long, default_value = "127.0.0.1:7778")]
         listen: SocketAddr,
-        /// The built live view. Default: SPUL_LIVEVIEW_DIR, else liveview/dist
-        /// in this repo, else in the Spul checkout spul was built from.
+        /// The built live view. Default: SPUL_LIVEVIEW_DIR, else the one
+        /// that came with spul, or for a spul built from source, liveview/dist
+        /// in this repo, else in the checkout it was built from.
         #[arg(long, value_name = "DIR")]
         assets: Option<std::path::PathBuf>,
+    },
+    /// Run the browser tests you have, and record each browser session they
+    /// open. The tests stay as they are. Their settings have to send
+    /// WebDriver to the address in SPUL_WEBDRIVER_URL, which Spul sets for
+    /// the command. Exits with the command's own code, or 3 when it passed
+    /// but its recording is missing or not complete. How to set up WebdriverIO:
+    /// https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md
+    Record {
+        /// The command that runs the tests, such as `npx wdio run wdio.conf.js`.
+        #[arg(required = true, last = true, value_name = "COMMAND")]
+        command: Vec<String>,
     },
     /// Say what an error's code means and how to fix it. Lists the codes
     /// when none is given.
@@ -155,7 +169,8 @@ enum Command {
         /// The run id, as build, test or session.new reported it.
         run: String,
         /// The run to compare with. Default: the accepted baseline, the last
-        /// passing run of the same test at the nearest ancestor commit.
+        /// passing run of the same test at the nearest ancestor commit, or an
+        /// earlier one on changed files.
         #[arg(long)]
         baseline: Option<String>,
         /// Byte budget for the reply.
@@ -451,18 +466,17 @@ async fn start_view(
     Ok(spul_engine::view::serve(listener, timelines, assets))
 }
 
-/// The built live view: `SPUL_LIVEVIEW_DIR`, else this repo's
-/// `liveview/dist` if it has one, else the one in the Spul checkout this
-/// binary was built from.
+/// The built live view: `SPUL_LIVEVIEW_DIR`, or else where Spul's own files
+/// are (see [`spul_engine::home`]).
 fn liveview_assets(root: &std::path::Path) -> std::path::PathBuf {
     if let Some(dir) = std::env::var_os("SPUL_LIVEVIEW_DIR") {
         return dir.into();
     }
-    let here = root.join("liveview").join("dist");
-    if here.is_dir() {
-        return here;
+    let [first, second] = spul_engine::home::homes(root).map(|home| home.join("liveview/dist"));
+    match first.is_dir() {
+        true => first,
+        false => second,
     }
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../liveview/dist")
 }
 
 /// The repository `here` belongs to: the nearest directory up with a
@@ -600,6 +614,7 @@ async fn main() -> ExitCode {
             },
             Err(code) => code,
         },
+        Command::Record { command } => record::record(&command).await,
         Command::Explain { code } => explain::explain(code.as_deref()),
         Command::Timings { file } => match timings::report(&file) {
             Ok(said) => {
@@ -870,8 +885,8 @@ async fn run(
     Ok(print_run(label, &result))
 }
 
-/// Prints each item of a run and a summary, and returns the exit code for
-/// the run's outcome.
+/// Prints each item of a run, a summary, and where the codes of its errors
+/// are explained. Returns the exit code for the run's outcome.
 fn print_run(label: &str, result: &RunResult) -> u8 {
     let mut counts = [0usize; 4];
     for item in &result.items {
@@ -882,8 +897,8 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
             ItemOutcome::Skipped => (3, "skipped"),
         };
         counts[index] += 1;
-        match &item.reason {
-            Some(reason) => println!("{word:<10} {}: {reason}", item.name),
+        match told(item.error_code.as_deref(), item.reason.as_deref()) {
+            Some(told) => println!("{word:<10} {}: {told}", item.name),
             None => println!("{word:<10} {}", item.name),
         }
     }
@@ -904,13 +919,30 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
         Outcome::ToolError => ("tool_error", TOOL_ERROR),
     };
     println!("{label} {}: {word} ({detail})", result.run);
-    if label == "test" && result.outcome == Outcome::ToolError && result.items.is_empty() {
-        println!(
-            "Nothing here has tests that Spul can find. A JavaScript package's are what its \
-             \"test\" script in package.json runs, such as \"node --test\"."
-        );
+    if let Some(told) = told(result.error_code.as_deref(), result.reason.as_deref()) {
+        println!("{told}");
+    }
+    let codes = result.items.iter().map(|item| &item.error_code);
+    // A newer daemon's code may be one this spul cannot explain.
+    let explained: BTreeSet<&str> = codes
+        .chain([&result.error_code])
+        .flatten()
+        .filter_map(|code| ErrorCode::of(code))
+        .map(|code| code.as_str())
+        .collect();
+    for code in explained {
+        println!("  more: spul explain {code}");
     }
     code
+}
+
+/// Why an item or a run came out as it did, after its error's code.
+fn told(code: Option<&str>, reason: Option<&str>) -> Option<String> {
+    match (code, reason) {
+        (Some(code), Some(reason)) => Some(format!("error[{code}]: {reason}")),
+        (Some(code), None) => Some(format!("error[{code}]")),
+        (None, reason) => reason.map(str::to_string),
+    }
 }
 
 /// Prints the first divergence of a run from its baseline.

@@ -5,15 +5,53 @@ next.
 
 | Rung | What you add | What the app must provide | What you gain |
 | --- | --- | --- | --- |
-| 1: Record | Your WebDriver BiDi suite, pointed at Spul's endpoint | Nothing | A timeline of every run, and the live view |
+| 1: Record | [Your WebDriver suite, run by `spul record`](#record-the-suite-you-have) | Nothing | A timeline of every run, and the live view |
 | 2: Probe | Spul's probe in the page, and tests moved to Spul's client one by one | Nothing, unless it has background work of its own to declare | Tests that know when the app is settled, with no waits or retries |
 | 3: Network | Tapes, recorded once and then replayed | A back end that tapes can stand in for | Runs that do not need live services |
 | 4: Clock and data | A virtual clock, and a saved starting state for each test | Time read through the platform's own calls | Runs that repeat exactly, and the first divergence when one fails |
 | 5: Impact graph | Nothing for Cargo, npm workspaces, Python projects and Ruby projects with a `Gemfile`, which Spul reads as they are | A build that can say what depends on what, and [service addresses read from the environment](#service-addresses-come-from-the-environment) | Only the tests a change reaches, and what the change leaves untested |
 
-Rung 1 cannot be used yet: Spul has the endpoint, and no command that starts it.
-If your suite is in WebdriverIO, [move it one spec file at a
-time](coming-from-webdriverio.md), which is rung 2 onwards.
+## Record the suite you have
+
+`spul record` runs the browser tests you have, as they are, and records each
+browser session they open. The one change is in their settings: they have to
+open their sessions at the address in `SPUL_WEBDRIVER_URL`, which Spul sets for
+the command. [Coming from Selenium](coming-from-selenium.md) has the lines for
+Selenium. In WebdriverIO they go in `wdio.conf.js`:
+
+```js
+const spul = process.env.SPUL_WEBDRIVER_URL && new URL(process.env.SPUL_WEBDRIVER_URL);
+
+export const config = {
+  // your settings, as they were, and last:
+  ...(spul && { protocol: "http", hostname: spul.hostname, port: Number(spul.port), path: "/" }),
+};
+```
+
+Without the variable nothing changes, so the suite still runs by itself. To
+record it:
+
+```sh
+spul record -- npx wdio run wdio.conf.js
+spul view
+```
+
+The live view then shows each session: every command, request and console
+message, with a picture after each navigation, click and typed text. The exit code is the
+suite's own, or 3 when the suite passed but its recording is missing or not
+complete.
+
+- **Spul starts the browser**, the one that `SPUL_BROWSER` names (Chrome unless
+  you say `firefox`), so `browserName` has to be the same. Your other
+  capabilities, such as `goog:chromeOptions`, still count.
+- **A run is a session, not a test.** WebdriverIO opens one for each spec file.
+  Spul is not told which test failed, so when the suite fails, all of its runs
+  are marked as failed.
+- **Nothing is held still.** The page has no probe and the clock is real, so two
+  runs of a test differ. Finding the first divergence starts at rung 2, and
+  [Coming from WebdriverIO](coming-from-webdriverio.md) says how to get there.
+- **A recording holds what the tests typed**, passwords included. It stays in
+  `target/spul/timelines` on your machine until you delete it.
 
 ## Service addresses come from the environment
 

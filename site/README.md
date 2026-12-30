@@ -1,0 +1,33 @@
+# Spul's website
+
+The source of <https://spul.dev>, which is not live yet: static files, made
+with [Astro](https://astro.build/) and
+[Starlight](https://starlight.astro.build/).
+
+```sh
+npm ci
+npm run dev        # http://localhost:4321, which follows your edits
+npm run build      # dist, for any static host
+npm test           # reads dist, so build first
+```
+
+| Here | What it is |
+| --- | --- |
+| `src/pages/index.astro` | The home page. `src/styles/home.css` is how it looks |
+| `src/lib/home.ts` | What the home page says, and the files that show it is true |
+| `../docs` | The guides. Each `docs/<name>.md` is the page `/docs/<name>/` |
+| `src/lib/guides.ts` | What makes a page of a guide: its title, its description and its links |
+| `src/lib/repository.ts` | The repository's address, for every link the site has to it |
+| `src/styles/theme.css` | The colours and the type, in light and in dark |
+| `test` | What has to hold of every page: no dead link, nothing loaded from another site, text that stands out from its ground |
+
+A statement on the home page names a file in this repository and words in it. A
+test fails when they are gone, so change both together. A statement that is not
+true yet says what it `awaits`, and `npm run ready` fails until none does: run it
+before the site goes live.
+
+A guide is read on GitHub too, so write it as plain Markdown: a `# ` heading
+first, a first sentence that says what it is about, and links to files by
+their path. A link to a file that is not there stops the build.
+
+`spul ci --filter npm:spul-site` builds, checks and tests it, as CI does.
