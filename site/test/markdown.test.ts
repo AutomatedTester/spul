@@ -80,6 +80,7 @@ test("llms.txt lists every page, in the form of the proposal", () => {
   const list = read("llms.txt");
   assert.match(list, /^# Spul\n\n> .+\n\n[\s\S]*?\n## Guides\n\n- \[/);
   assert.match(list, /\n## Frameworks\n\n- \[Angular\]/);
+  assert.match(list, /\n## Error codes\n\n- \[Error codes\]\(https:\/\/spul\.dev\/errors\/index\.md\)/);
   for (const { address } of pages) assert.ok(list.includes(`](${ORIGIN}${address}index.md): `), `llms.txt does not list ${address}`);
   const items = list.split("\n").filter((line) => line.startsWith("- "));
   for (const item of items) assert.match(item, /^- \[[^\]]+\]\(https:\/\/[^)]+\): \S/);

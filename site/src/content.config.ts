@@ -9,7 +9,7 @@ import { ROOT } from "./lib/repository.ts";
 /** The guides. */
 const files = glob({
   base: join(ROOT, "docs"),
-  pattern: "**/*.md",
+  pattern: ["**/*.md", "!errors/README.md"],
   generateId: ({ entry }) => slugOf(`docs/${entry}`)!,
 });
 
