@@ -32,6 +32,10 @@ window.Cypress = {
   await emit("command:start:async", command(click));
   document.body.style.background = "blue";
   await emit("command:end", command(click));
+  // Cypress adds commands of its own to a test's.
+  const own = command({ name: "end-logGroup", args: [] });
+  await emit("command:start:async", own);
+  await emit("command:end", own);
   const contains = command({ name: "contains", args: ["Paid"] });
   await emit("command:start:async", contains);
   await emit("command:failed", contains, new Error("never found it"));

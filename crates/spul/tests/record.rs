@@ -7,7 +7,7 @@
 use std::process::{Command, Output};
 
 use serde_json::Value;
-use spul_browser::browser::LaunchOptions;
+use spul_browser::browser::{BrowserKind, LaunchOptions};
 
 /// Opens a page in a session of its own, then does what `then` says.
 fn suite(then: &str) -> String {
@@ -215,6 +215,22 @@ fn stop(then: &str, says: &[&str]) {
     assert_eq!(spul.wait().unwrap().code(), Some(128 + 15));
     let outcomes: Vec<Value> = runs(&repo).iter().map(|r| r["outcome"].clone()).collect();
     assert_eq!(outcomes, ["tool_error"]);
+}
+
+#[test]
+fn a_suite_for_another_browser_is_told_how_to_record_it() {
+    let then = r#"
+      const caps = { alwaysMatch: { browserName: "firefox" }, firstMatch: [] };
+      await send("POST", "/session", { capabilities: caps }).catch(() => {});
+    "#;
+    let Some((out, _)) = record(then) else {
+        return;
+    };
+    if LaunchOptions::from_env().unwrap().browser == BrowserKind::Firefox {
+        return;
+    }
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("SPUL_BROWSER=firefox"), "{said}");
 }
 
 /// Cypress starts the driver that `GECKODRIVER_PATH` names, on a port it
