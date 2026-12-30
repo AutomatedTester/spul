@@ -18,17 +18,25 @@ spul timeline diverge --run r-1a2c179cbddp7737-2
 
 ## Why
 
-The run to compare with has to be a passing run of the same test, from the
-commit this run is at or one before it. The error says which part is missing:
-the run may record no test or no commit, or the test may never have passed.
-A run made while a tracked file is changed records no commit. Runs are kept in
-`target/spul/timelines`, in the project, so a new checkout has none.
+The error says one of two things:
+
+- The run records no test. It is a run of the whole project, as in the example,
+  and not the run of one test in it.
+- No pass of its test was found that counts. A pass counts when it is on the
+  same platform, in the same browser, and from the commit this run is at or one
+  before it. One made on changed files counts too. A rebase or an amended
+  commit leaves earlier passes on commits that are no longer before this one.
+
+Runs are kept in `target/spul/timelines`, in the project, so a new checkout has
+none.
 
 ## Fix
 
-- Run the test where it passes, such as on the commit before your change. Then
-  commit your change, and run it again. Both runs need a git checkout with no
-  changed tracked files.
+- If the run records no test, give `--run` the run of the test that failed.
+  `spul test` names it beside the failure.
+- If no pass was found, run the test where it passes, such as with your change
+  taken out for a moment. Then put the change back and run it again. You do not
+  have to commit in between.
 - Or name the run to compare with:
 
   ```sh

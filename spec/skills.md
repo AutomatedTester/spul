@@ -19,12 +19,14 @@ The sources live in `skills/`, and the `spul` binary carries them:
 | Skill | An agent uses it when |
 | --- | --- |
 | `spul-run-tests` | it runs any test, or meets a tool error |
+| `spul-record-suite` | a person asks to see what their WebdriverIO, Selenium or Cypress tests do |
 | `spul-read-divergence` | a test went red, or its run changed on the same inputs |
 | `spul-close-gap` | a change leaves something no test checks |
 | `spul-refresh-tapes` | a tape is missing or stale, or a request was refused |
 | `spul-test-component` | a change touches one UI component |
 | `spul-probe-service` | a service in a slice runs without a probe |
 | `spul-set-up-ci` | a person asks to run Spul in CI |
+| `spul-move-from-webdriverio` | a person asks to move WebdriverIO tests to Spul |
 
 A skill's source is front matter (`SkillHeader`: `name` and `description`,
 each on a line of its own, its value the rest of the line as it is) and a

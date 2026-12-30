@@ -1491,8 +1491,8 @@ fn stored_bytes(
 }
 
 /// Why a test run with no items checked nothing.
-const NO_TESTS: &str = "found no tests to run; a JavaScript package needs a test script in its \
-                        package.json";
+const NO_TESTS: &str = "found no tests to run; a JavaScript package needs a \"test\" script \
+                        in its package.json, such as \"node --test\"";
 
 /// A run fails if any item failed. Otherwise a tool error in any item makes
 /// the run a tool error: Spul could not tell. A run with no items at all is
