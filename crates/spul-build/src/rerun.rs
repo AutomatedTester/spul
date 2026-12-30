@@ -1,4 +1,4 @@
-//! Building and testing single nodes, with no memory of what they did
+//! Building and testing single nodes, with no memory of how their tests went
 //! before and a limit on how long they may take: for a caller that breaks
 //! code to see whether a test notices, and so may make a test hang.
 
@@ -62,12 +62,16 @@ impl Driver {
             .collect())
     }
 
-    /// Builds `target` alone: whether it built.
+    /// Builds `target` alone, unless it is as its last build from the same
+    /// inputs left it: whether it built.
     pub fn build_alone(&self, target: &str, limit: Duration) -> ToolResult<bool> {
-        let (_, owner) = self.targets()?;
+        let (graph, owner) = self.plan()?;
         let adapter = &self.adapters[*owner.get(target).ok_or_else(|| unknown(target))?];
+        let mut nodes = graph.nodes();
+        let node = nodes.find(|n| n.members.iter().any(|m| m == target));
+        let node = node.ok_or_else(|| unknown(target))?;
         let limited = self.commands.limit(limit);
-        let items = adapter.build(&[target.to_owned()])?;
+        let items = adapter.build_hashed(&[target.to_owned()], &[&node.hash])?;
         if limited.stopped() {
             return Err(ToolError::Internal(format!(
                 "building {target} took longer than it was given"
@@ -78,7 +82,9 @@ impl Driver {
             .all(|i| matches!(i.outcome, ItemOutcome::Pass | ItemOutcome::Skipped)))
     }
 
-    /// Runs the tests of the node `id` alone, and remembers nothing.
+    /// Runs the tests of the node `id` alone, and remembers no result. What
+    /// [`build_alone`](Self::build_alone) built is not built again for them,
+    /// but is after them.
     pub fn test_alone(&self, id: &str, limit: Duration) -> ToolResult<Alone> {
         let (graph, owner) = self.plan()?;
         let node = graph.node(id).ok_or_else(|| unknown(id))?;
@@ -91,8 +97,13 @@ impl Driver {
             .cloned()
             .collect();
         let limited = self.commands.limit(limit);
+        let ran = self.adapters[index].test_hashed_nodes(&[&members], &[&node.hash]);
+        // Tests can take away what a build wrote where no one looks for it.
+        for (target, by) in &owner {
+            self.adapters[*by].build_again(std::slice::from_ref(target));
+        }
         Ok(Alone {
-            items: self.adapters[index].test(&members),
+            items: ran.into_iter().next().unwrap_or_else(|| Err(unknown(id))),
             stopped: limited.stopped(),
         })
     }

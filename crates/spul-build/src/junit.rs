@@ -77,7 +77,13 @@ pub fn parse_named(xml: &str, item_name: impl Fn(Case) -> String) -> ToolResult<
                 // Node writes `true` for a test skipped without a reason.
                 let why = s.attribute("message").map(str::trim);
                 let why = why.filter(|m| !m.is_empty() && *m != "true");
-                (ItemOutcome::Skipped, why.map(str::to_owned))
+                match why.and_then(could_not_run) {
+                    Some(why) => (
+                        ItemOutcome::ToolError,
+                        (!why.is_empty()).then(|| why.to_owned()),
+                    ),
+                    None => (ItemOutcome::Skipped, why.map(str::to_owned)),
+                }
             } else {
                 (ItemOutcome::Pass, None)
             };
@@ -85,10 +91,23 @@ pub fn parse_named(xml: &str, item_name: impl Fn(Case) -> String) -> ToolResult<
                 name,
                 outcome,
                 reason,
+                error_code: None,
             }
         })
         .collect();
     Ok(items)
+}
+
+/// Why Spul could not run a test, when that is why it was skipped. A test
+/// runner has no such outcome, so a harness reports it as a TODO that starts
+/// with `tool_error: ` (`promoted` in `client/ts`), once more when the
+/// daemon's own message does too. Empty when nothing says why.
+pub(crate) fn could_not_run(why: &str) -> Option<&str> {
+    let mut rest = why.strip_prefix("tool_error:")?.trim_start();
+    while let Some(inner) = rest.strip_prefix("tool_error:") {
+        rest = inner.trim_start();
+    }
+    Some(rest)
 }
 
 /// The failure's message, or the first non-blank line of its text. A
@@ -161,7 +180,16 @@ mod tests {
             name: name.into(),
             outcome,
             reason: reason.map(Into::into),
+            error_code: None,
         }
+    }
+
+    #[test]
+    fn a_tool_error_that_says_nothing_more_is_still_one() {
+        let xml = r#"<testsuite><testcase name="a"><skipped message="tool_error: "/></testcase></testsuite>"#;
+        let items = parse(xml).unwrap();
+        assert_eq!(items[0].outcome, ItemOutcome::ToolError);
+        assert_eq!(items[0].reason, None);
     }
 
     #[test]
@@ -300,6 +328,33 @@ note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose bac
                     Some("Expected values to be equal")
                 ),
                 item("test::top level", ItemOutcome::Pass, None),
+            ]
+        );
+    }
+
+    /// How a harness says that Spul could not run a test: a TODO, which
+    /// node's report calls skipped.
+    #[test]
+    fn a_test_that_spul_could_not_run_is_a_tool_error_and_not_skipped() {
+        let xml = r#"<testsuites>
+  <testcase name="no browser"><skipped type="todo" message="tool_error: tool_error: no browser"/></testcase>
+  <testcase name="busy"><skipped type="todo" message="tool_error: not_idle: the page is busy"/></testcase>
+  <testcase name="later"><skipped type="todo" message="tool_errors are not shown yet"/></testcase>
+</testsuites>"#;
+        assert_eq!(
+            parse(xml).unwrap(),
+            vec![
+                item("no browser", ItemOutcome::ToolError, Some("no browser")),
+                item(
+                    "busy",
+                    ItemOutcome::ToolError,
+                    Some("not_idle: the page is busy")
+                ),
+                item(
+                    "later",
+                    ItemOutcome::Skipped,
+                    Some("tool_errors are not shown yet")
+                ),
             ]
         );
     }

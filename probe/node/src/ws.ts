@@ -52,6 +52,8 @@ export function connect(
     const raw: net.Socket = secure
       ? tls.connect({ host, port, servername: net.isIP(host) ? undefined : host })
       : net.connect({ host, port });
+    // Without it, a message waits up to 40 ms for the last to be acknowledged.
+    raw.setNoDelay(true);
     let settled = false;
     const fail = (e: Error) => {
       if (settled) return;

@@ -3,6 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::codes::ErrorCode;
 use crate::timeline::{ClockMode, Event, Origin, ServiceBody, Stream};
 
 /// A field that must be present but may be `null`: unlike a plain
@@ -290,7 +291,8 @@ pub struct ErrResponse {
 pub struct Error {
     pub code: i64,
     pub message: String,
-    pub data: ErrorData,
+    /// Boxed, so that a `Result` with this error in it stays small.
+    pub data: Box<ErrorData>,
 }
 
 impl Error {
@@ -298,13 +300,20 @@ impl Error {
         Error {
             code: kind.code(),
             message: message.into(),
-            data: ErrorData {
+            data: Box::new(ErrorData {
                 kind,
+                error_code: None,
                 candidates: Vec::new(),
                 choices: None,
                 next: Vec::new(),
-            },
+            }),
         }
+    }
+
+    /// Says which problem this is, so that `spul explain` can tell more.
+    pub fn with_code(mut self, code: ErrorCode) -> Self {
+        self.data.error_code = Some(code.as_str().to_string());
+        self
     }
 
     pub fn with_next(mut self, next: Vec<NextCall>) -> Self {
@@ -322,6 +331,9 @@ impl Error {
 #[serde(deny_unknown_fields)]
 pub struct ErrorData {
     pub kind: ErrorKind,
+    /// The problem, in words, such as `no-browser`, when it has a code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     pub candidates: Vec<Candidate>,
     /// For a value that named nothing: the values that would have,
     /// closest first.
@@ -626,9 +638,10 @@ pub const BUSY_LIFECYCLE: &str = "lifecycle";
 pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
-/// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeClockState`]
-/// for `clock.advance` and `clock.now`, and `null` for `register`, `mark`,
-/// `navigation.ended`, `import.started` and `import.ended`.
+/// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, `true` or `false` for
+/// `focus` and `choose`, a [`ProbeClockState`] for `clock.advance` and `clock.now`, `true`, `false` or `null` for
+/// `answer.taken`, and `null` for `register`, `mark`, `navigation.ended`,
+/// `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum ProbeCommand {
@@ -636,6 +649,17 @@ pub enum ProbeCommand {
     Snapshot,
     #[serde(rename = "hitTest")]
     HitTest { x: f64, y: f64 },
+    /// Gives the `<select>` `node` the focus. Marks an input first and replies
+    /// true. Replies false, with nothing done, if there is no such `<select>`
+    /// any more, or it is disabled.
+    #[serde(rename = "focus")]
+    Focus { node: String },
+    /// Selects the option `node` in its `<select>`, which has the focus, and
+    /// fires `input` and `change` if the choice changed. Marks an input first
+    /// and replies true. Replies false, with nothing done, if there is no such
+    /// option any more, or it is disabled or hidden.
+    #[serde(rename = "choose")]
+    Choose { node: String },
     #[serde(rename = "register")]
     Register { work: String, periodic: bool },
     /// Marks what the page may not have been told of: an input (a hover) or
@@ -670,6 +694,13 @@ pub enum ProbeCommand {
     /// over. `loaded` says that it brought the code. Replies null.
     #[serde(rename = "import.ended")]
     ImportEnded { url: String, loaded: bool },
+    /// Asks what becomes of the document's `fetch` or `XMLHttpRequest` of
+    /// this method and URL (the first one, if it is redirected). Replies true
+    /// once the page has taken the answer: read its body, and run the tasks
+    /// that this set off. Replies false if the page gave up on the request,
+    /// and null if it knows of none that it was not asked about before.
+    #[serde(rename = "answer.taken")]
+    AnswerTaken { method: String, url: String },
 }
 
 /// The probe's reply to [`ProbeCommand::Snapshot`].
@@ -803,7 +834,9 @@ pub struct ServiceWork {
     /// Declared periodic work, which settling never waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub periodic: Option<bool>,
-    /// A job that waits to run, here or in another process of the service.
+    /// A job that waits to run, here or in another process of the service, or
+    /// a message that queues jobs which have no id yet and is named after the
+    /// queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -968,6 +1001,9 @@ pub struct ActPerformParams {
     pub session: String,
     pub intent: Intent,
     pub locator: Locator,
+    /// What to type, or the accessible name of the option to choose in the
+    /// `<select>` or the listbox that `locator` finds. `choose` needs none if
+    /// `locator` finds the option itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1104,6 +1140,10 @@ pub struct AssertResult {
     pub detail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<u64>>,
+    /// The problem, in words, such as `request-not-answered`, when it has a
+    /// code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1177,6 +1217,9 @@ pub struct RunItem {
     pub outcome: ItemOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The problem, in words, such as `no-browser`, when it has a code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1185,6 +1228,12 @@ pub struct RunResult {
     pub outcome: Outcome,
     pub run: String,
     pub items: Vec<RunItem>,
+    /// Why the run came out as it did, when no item says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The code of the problem `reason` describes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
     /// When items were cut to fit `max_bytes`: handles for the rest.
@@ -1483,7 +1532,8 @@ pub struct SnapshotRecord {
 }
 
 /// Compares a run's timeline with a baseline's. `baseline` defaults to the
-/// last passing run of the same test at the nearest ancestor commit.
+/// last passing run of the same test at the nearest ancestor commit, or for
+/// a run on changed files an earlier pass on such files (`spec/diverge.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DivergeParams {

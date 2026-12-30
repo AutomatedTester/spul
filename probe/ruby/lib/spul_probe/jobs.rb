@@ -31,34 +31,48 @@ module SpulProbe
       # both, stops counting it.
       @waiting = {}
       @running = Hash.new(0)
-      # The ids of the jobs being given to a queue right now.
-      @queuing = Hash.new(0)
+      # The ids of the jobs being given to a queue right now, each with the
+      # threads that do so.
+      @queuing = {}
       @told = ConditionVariable.new
     end
 
-    # Around a call that gives a queue jobs and then tells of it. A worker can
-    # be handed one in between: one in this process waits by its id, and for
-    # one in another the daemon does, as `jobs`, those that can run at once and
-    # their traces, are work already.
+    # Around a call that gives a queue jobs and then tells of it.
     def queuing(ids, jobs)
-      places = nil
-      Work.uninterrupted do
-        @lock.synchronize { ids.each { |id| @queuing[id] += 1 } }
-        places = announce(jobs)
-      end
+      finish = nil
+      Work.uninterrupted { finish = about_to_queue(ids, jobs) }
       yield
     ensure
-      Work.uninterrupted { announced(ids, places) } if places
+      finish&.call
+    end
+
+    # Before a queue is given jobs. A worker can be handed one before the queue
+    # is said to have it: one in this process waits by its id, and for one in
+    # another the daemon does, as `jobs`, those that can run at once and their
+    # traces, are work already. The proc this returns ends that, once the queue
+    # is said to have them or has refused them.
+    def about_to_queue(ids, jobs)
+      by = Thread.current
+      @lock.synchronize { ids.each { |id| (@queuing[id] ||= []) << by } }
+      places = announce(jobs)
+      lambda do
+        Work.uninterrupted do
+          given, places = places, nil
+          announced(ids, by, given) if given
+        end
+        nil
+      end
     end
 
     # The service's time, in milliseconds since 1970.
     def now = @probe.wall
 
-    # Waits until whoever queues the job with this id has told of it.
+    # Waits until whoever queues the job with this id has told of it, unless
+    # that is the calling thread.
     def await_queued(id)
       ends = Clock.real_monotonic + PATIENCE_S
       @lock.synchronize do
-        while @queuing.key?(id) && (left = ends - Clock.real_monotonic).positive?
+        while @queuing[id]&.none?(Thread.current) && (left = ends - Clock.real_monotonic).positive?
           @told.wait(@lock, left)
         end
       end
@@ -194,10 +208,14 @@ module SpulProbe
     end
 
     # After the queue has the jobs, or has refused them.
-    def announced(ids, places)
+    def announced(ids, by, places)
       @probe.work.together { places.each { |place| never_queued(*place) } }
       @lock.synchronize do
-        ids.each { |id| @queuing.delete(id) if (@queuing[id] -= 1) < 1 }
+        ids.each do |id|
+          threads = @queuing[id]
+          threads.delete_at(threads.index(by))
+          @queuing.delete(id) if threads.empty?
+        end
         @told.broadcast
       end
     end

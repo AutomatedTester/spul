@@ -1,0 +1,12 @@
+{
+  "name": "@spul/ci-plan",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Picks the CI jobs that a pull request can affect",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/**/*.test.ts\""
+  }
+}

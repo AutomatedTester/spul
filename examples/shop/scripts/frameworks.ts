@@ -135,15 +135,15 @@ export function record(root: string, project: string, place: Place, previous: bo
 
 /**
  * Throws unless the shared suite ran whole, by what `spul ci` printed. A test
- * that Spul could not decide is no failure of the app, so the job may pass
- * with it, and yet it shows nothing about the framework.
+ * that was skipped does not fail the job, and one that Spul could not decide
+ * is no failure of the app, and yet neither shows that the framework works.
  */
 export function suiteRan(log: string, project: string): void {
   const suite = kindOf(project) === "sample" ? "@spul/samples" : `@spul/${project}`;
   // The samples share a package, and each test's name starts with its sample's.
   const mine = kindOf(project) === "sample" ? `${project.slice("sample-".length)}: ` : "";
-  const outcomes = [...log.matchAll(/^(pass|skipped) +(\S+?)::(.*)$/gm)].filter((m) => m[2] === suite && m[3]!.startsWith(mine));
-  const undecided = outcomes.filter((m) => m[1] === "skipped").map((m) => m[3]);
+  const outcomes = [...log.matchAll(/^(pass|skipped|tool_error) +(\S+?)::(.*)$/gm)].filter((m) => m[2] === suite && m[3]!.startsWith(mine));
+  const undecided = outcomes.filter((m) => m[1] !== "pass").map((m) => m[3]);
   if (undecided.length) throw new Error(`not every test of ${suite} was decided, so ${project} is not shown to work: ${undecided.join("; ")}`);
   if (!outcomes.length) throw new Error(`no test of ${suite} ran, so nothing shows that ${project} works`);
 }
@@ -224,16 +224,18 @@ function print(rows: Row[]): string {
 /**
  * The document with its table brought to what `ran` says. `when` says how
  * often the jobs run that wrote it, and `tested` which kinds of project they
- * test: what other jobs vouch for stays as it is.
+ * test: what other jobs vouch for stays as it is. A `partial` run left some
+ * projects or places out, so it says nothing of those it has no record of.
  */
-export function update(doc: string, ran: Ran[], when: When, tested: string[] = kinds): string {
+export function update(doc: string, ran: Ran[], when: When, tested: string[] = kinds, partial = false): string {
   const [before, table, after] = between(doc);
   const rows = new Map(parse(table).map((r) => [id(r), r]));
   for (const row of rows.values()) {
     if (!tested.includes(kindOf(row.project))) continue;
     // No nightly job tests the samples, so none can claim to be tested by one.
     const mine = (word: string | undefined) => word === words[when] || kindOf(row.project) === "sample";
-    for (const place of placesOf(row.project)) if (mine(row.places[place])) row.places[place] = NOT_RUN;
+    const left = (place: Place) => partial && !ran.some((r) => id(r) === id(row) && r.place === place);
+    for (const place of placesOf(row.project)) if (mine(row.places[place]) && !left(place)) row.places[place] = NOT_RUN;
   }
   // The words of a row come from its first column that was tested, as systems
   // differ in what they install. Last column first, so that the first wins.
@@ -292,6 +294,7 @@ function main(args: string[]): number {
       results: { type: "string" },
       when: { type: "string", default: "change" },
       kind: { type: "string", multiple: true, default: kinds },
+      partial: { type: "boolean", default: false },
     },
   });
   const root = fileURLToPath(new URL("../../..", import.meta.url));
@@ -313,7 +316,7 @@ function main(args: string[]): number {
   if ((command === "check" || command === "write") && values.results && (values.when === "change" || values.when === "night")) {
     const file = join(root, "docs/frameworks.md");
     const doc = readFileSync(file, "utf8").replaceAll("\r\n", "\n");
-    const wanted = update(doc, results(values.results), values.when, values.kind);
+    const wanted = update(doc, results(values.results), values.when, values.kind, values.partial);
     if (command === "write") writeFileSync(file, wanted);
     else if (wanted !== doc) {
       console.error(`docs/frameworks.md does not say what CI ran. What belongs between its marks:\n${between(wanted)[1]}`);
@@ -321,7 +324,7 @@ function main(args: string[]): number {
     }
     return 0;
   }
-  console.error("usage: frameworks.ts record --out DIR --log FILE --os OS --browser BROWSER [--previous] [NAME...]\n       frameworks.ts check|write --results DIR --when change|night [--kind shop|sample]");
+  console.error("usage: frameworks.ts record --out DIR --log FILE --os OS --browser BROWSER [--previous] [NAME...]\n       frameworks.ts check|write --results DIR --when change|night [--kind shop|sample] [--partial]");
   return 2;
 }
 

@@ -72,11 +72,13 @@ impl BuildAdapter for Scripts {
                 name: format!("{}::works", targets[0]),
                 outcome,
                 reason: None,
+                error_code: None,
             },
             RunItem {
                 name: format!("{}::elsewhere", targets[0]),
                 outcome: ItemOutcome::Skipped,
                 reason: None,
+                error_code: None,
             },
         ])
     }
@@ -538,7 +540,7 @@ fn a_test_that_can_no_longer_tell_is_not_one_that_passes() {
     };
     // The app never settles once the function is wrong.
     let found = app(NODE_TEST, TAX, &test("tax() !== 1")).check("app/main.js");
-    let said = "with it wrong, app::shown could not tell (tool_error: the app is busy)";
+    let said = "with it wrong, app::shown could not tell (the app is busy)";
     assert_eq!(why(&found[0].1), said);
 
     // Another test of that name that never runs is not it.
@@ -558,8 +560,7 @@ fn a_test_that_can_no_longer_tell_is_not_one_that_passes() {
     fs::create_dir_all(project.0.path().join("target")).unwrap();
     fs::write(project.0.path().join("target/here"), "").unwrap();
     let found = project.check("app/main.js");
-    let said =
-        "in a copy of the repository, app::shown could not tell (tool_error: the app is busy)";
+    let said = "in a copy of the repository, app::shown could not tell (the app is busy)";
     assert_eq!(why(&found[0].1), said);
 }
 
@@ -608,6 +609,78 @@ fn a_build_that_is_slow_once_the_code_changed_is_not_a_test_that_notices() {
     );
     let test = npm_test("import { tax } from \"./dist/main.js\";", "tax();");
     let found = app(&scripts, TAX, &test).check("app/main.js");
+    assert!(matches!(found[0].1, Verdict::Unnoticed { .. }), "{found:?}");
+}
+
+/// Most of the time a check takes can be its builds.
+#[test]
+fn a_package_is_built_once_for_each_run_of_its_tests() {
+    let log = tempfile::tempdir().unwrap();
+    let count = |what: &str| {
+        let text = fs::read_to_string(log.path().join("log")).unwrap_or_default();
+        text.lines().filter(|l| *l == what).count()
+    };
+    let at = format!("{:?}", log.path().join("log"));
+    let project = app(
+        &format!(r#""build": "node build.mjs", {NODE_TEST}"#),
+        TAX,
+        &npm_test(
+            "import fs from \"node:fs\";\nimport { tax } from \"./dist/main.js\";",
+            &format!("fs.appendFileSync({at}, \"test\\n\"); tax();"),
+        ),
+    );
+    // Not `cpSync`: Windows copies the date too, and then a build of what is
+    // there already changes nothing, which is one that Spul does not trust.
+    let build = format!(
+        "import fs from \"node:fs\";\nfs.appendFileSync({at}, \"build\\n\");\n\
+         fs.mkdirSync(\"dist\", {{ recursive: true }});\n\
+         fs.writeFileSync(\"dist/main.js\", fs.readFileSync(\"main.js\"));\n"
+    );
+    fs::write(project.0.path().join("app/build.mjs"), build).unwrap();
+    let found = project.check("app/main.js");
+    assert!(matches!(found[0].1, Verdict::Unnoticed { .. }), "{found:?}");
+    assert!(count("test") > 2, "{}", count("test"));
+    assert_eq!(count("build"), count("test"));
+}
+
+/// Its build also writes where Spul does not look, and another package's
+/// tests clear that away.
+#[test]
+fn a_build_is_run_again_after_tests_that_can_have_undone_it() {
+    let build =
+        "node -e \"fs.cpSync('main.js','dist/main.js');fs.cpSync('main.js','../out/main.js')\"";
+    let lib = format!(
+        r#"{{"name": "lib", "type": "module", "main": "dist/main.js", "scripts": {{"build": {build:?}, {NODE_TEST}}}}}"#
+    );
+    let project = Project::new(&[
+        ("package.json", r#"{"workspaces": ["lib", "app"], "type": "module"}"#),
+        ("lib/package.json", &lib),
+        ("lib/main.js", TAX),
+        (
+            "lib/main.test.js",
+            &npm_test(
+                "const at = [\"..\", \"out\", \"main.js\"].join(\"/\");\nconst { tax } = await import(at);",
+                "tax();",
+            ),
+        ),
+        (
+            "app/package.json",
+            &format!(
+                r#"{{"name": "app", "type": "module", "dependencies": {{"lib": "*"}}, "scripts": {{{NODE_TEST}}}}}"#
+            ),
+        ),
+        (
+            "app/main.test.js",
+            &npm_test(
+                "import fs from \"node:fs\";\nimport { tax } from \"lib\";",
+                "tax(); fs.rmSync(\"../out\", { recursive: true, force: true });",
+            ),
+        ),
+    ]);
+    let root = project.0.path();
+    fs::create_dir_all(root.join("node_modules")).unwrap();
+    link("../lib", &root.join("node_modules/lib"));
+    let found = project.check("lib/main.js");
     assert!(matches!(found[0].1, Verdict::Unnoticed { .. }), "{found:?}");
 }
 
