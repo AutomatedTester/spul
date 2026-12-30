@@ -32,6 +32,6 @@ jobs:
           elif [ "$RUNNER_OS" = macOS ]; then
             export SPUL_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" SPUL_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
           else
-            export SPUL_CHROME="C:/Program Files/Google/Chrome/Application/chrome.exe" SPUL_CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver.exe"
+            export SPUL_CHROME="C:/Program Files/Google/Chrome/Application/chrome.exe" SPUL_CHROMEDRIVER="$ChromeWebDriver/chromedriver.exe"
           fi
           cargo test -p spul-act --test choose --test leaving --no-fail-fast
