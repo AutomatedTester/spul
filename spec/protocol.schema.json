@@ -364,7 +364,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off or none can be reached.",
+          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
           "type": "object",
           "required": ["type", "node"],
           "properties": { "type": { "const": "wheel" }, "node": { "type": "string" } },
@@ -460,7 +460,7 @@
       "type": ["string", "null"]
     },
     "ProbeWheel": {
-      "description": "The reply to wheel: turn the wheel at x and y, viewport CSS pixels, by dx and dy.",
+      "description": "The reply to wheel: turn the wheel at x and y, viewport CSS pixels, by dx and dy, CSS pixels to the right and down.",
       "type": "object",
       "required": ["x", "y", "dx", "dy"],
       "properties": {

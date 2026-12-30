@@ -227,8 +227,13 @@ export interface ProbeSnapshot {
 /** The reply to a hitTest command: the node id at the point, or null. */
 export type ProbeHitTest = string | null;
 
-/** The reply to a wheel command: turn the wheel at x and y, viewport CSS pixels, by dx and dy. Null if no panel cuts the node off, or none can be reached. */
-export type ProbeWheel = { x: number; y: number; dx: number; dy: number } | null;
+/** The reply to a wheel command: turn the wheel at x and y, viewport CSS pixels, by dx and dy, CSS pixels to the right and down. */
+export interface ProbeWheel {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
 
 /** The clock probe's reply to clock.advance and clock.now. Times are Date.now values. */
 export interface ProbeClockState {
@@ -252,7 +257,8 @@ export interface ProbeClockConfig {
 export interface ProbeReplies {
   snapshot: ProbeSnapshot;
   hitTest: ProbeHitTest;
-  wheel: ProbeWheel;
+  /** Null if no panel cuts the node off, or none can be reached. */
+  wheel: ProbeWheel | null;
   focus: boolean;
   choose: boolean;
   register: null;

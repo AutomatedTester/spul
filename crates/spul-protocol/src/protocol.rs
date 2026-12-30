@@ -652,7 +652,7 @@ pub enum ProbeCommand {
     HitTest { x: f64, y: f64 },
     /// Asks how to scroll the node `node` into view if a panel, not the page,
     /// cuts it off. Replies with the next turn of the wheel, or null if no
-    /// panel does, or none can be reached.
+    /// panel does, none can be reached or there is no such node.
     #[serde(rename = "wheel")]
     Wheel { node: String },
     /// Gives the `<select>` `node` the focus. Marks an input first and replies
@@ -722,7 +722,7 @@ pub struct ProbeSnapshot {
 pub type ProbeHitTest = Option<String>;
 
 /// The probe's reply to [`ProbeCommand::Wheel`]: turn the wheel at `x` and
-/// `y`, viewport CSS pixels, by `dx` and `dy`.
+/// `y`, viewport CSS pixels, by `dx` and `dy`, to the right and down.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProbeWheel {
