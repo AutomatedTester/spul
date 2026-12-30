@@ -6,6 +6,7 @@
 //! a session denied a capability exits 3 too, spec/agents.md).
 
 mod client;
+mod explain;
 mod frameworks;
 mod gaps;
 mod init;
@@ -69,6 +70,12 @@ enum Command {
         /// in this repo, else in the Spul checkout spul was built from.
         #[arg(long, value_name = "DIR")]
         assets: Option<std::path::PathBuf>,
+    },
+    /// Say what an error's code means and how to fix it. Lists the codes
+    /// when none is given.
+    Explain {
+        /// The code, such as no-browser in error[no-browser].
+        code: Option<String>,
     },
     /// Build targets with each project's own compiler.
     Build {
@@ -684,6 +691,7 @@ async fn main() -> ExitCode {
             },
             Err(code) => code,
         },
+        Command::Explain { code } => explain::explain(code.as_deref()),
         Command::Timings { file } => match timings::report(&file) {
             Ok(said) => {
                 print!("{said}");
