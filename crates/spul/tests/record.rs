@@ -247,18 +247,23 @@ fn a_command_that_starts_geckodriver_starts_one_that_leads_to_spul() {
         });
       });
       const args = ["--host=127.0.0.1", "--websocket-port=0", `--port=${port}`];
-      const driver = spawn(process.env.GECKODRIVER_PATH, args);
+      const driver = spawn(process.env.GECKODRIVER_PATH, args, { stdio: ["ignore", "pipe", "inherit"] });
       await new Promise((listening) => driver.stdout.once("data", listening));
       const there = `http://127.0.0.1:${port}/session`;
       const body = JSON.stringify({ capabilities: {} });
       const { value } = await (await fetch(there, { method: "POST", body })).json();
       await fetch(`${there}/${value.sessionId}`, { method: "DELETE" });
-      driver.kill();
       process.exit();
     "#;
     let Some((out, repo)) = record(then) else {
         return;
     };
+    if LaunchOptions::from_env().unwrap().browser == BrowserKind::Chrome {
+        // A suite that starts a Firefox of its own still can.
+        assert_eq!(out.status.code(), Some(70), "{out:?}");
+        return;
+    }
+    // Reading its output waited for the driver, which nothing stopped.
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(runs(&repo).len(), 1);
 }

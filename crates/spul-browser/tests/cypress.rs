@@ -36,6 +36,14 @@ window.Cypress = {
   const own = command({ name: "end-logGroup", args: [] });
   await emit("command:start:async", own);
   await emit("command:end", own);
+  // What the app does between two commands can fail a test, too.
+  await emit("command:failed", click, new Error("the app broke"));
+  const endless = [];
+  endless.push(endless);
+  const odd = { get trap() { throw new Error("no"); } };
+  const wrap = command({ name: "wrap", args: ["\ud83d", endless, odd] });
+  await emit("command:start:async", wrap);
+  await emit("command:end", wrap);
   const contains = command({ name: "contains", args: ["Paid"] });
   await emit("command:start:async", contains);
   await emit("command:failed", contains, new Error("never found it"));
@@ -104,14 +112,18 @@ async fn each_command_of_cypress_is_a_step_with_a_picture() {
             &json!({"source": "cypress", "id": 2, "command": "click",
                 "args": [{"force": true}, "<body>", "function"], "test": test}),
             &json!({"source": "cypress", "reply_to": 2, "ok": true}),
-            &json!({"source": "cypress", "id": 3, "command": "contains",
+            &json!({"source": "cypress", "ok": false, "error": "the app broke"}),
+            &json!({"source": "cypress", "id": 3, "command": "wrap",
+                "args": ["\u{fffd}", [["object"]], {"trap": "unreadable"}], "test": test}),
+            &json!({"source": "cypress", "reply_to": 3, "ok": true}),
+            &json!({"source": "cypress", "id": 4, "command": "contains",
                 "args": ["Paid"], "test": test}),
-            &json!({"source": "cypress", "reply_to": 3, "ok": false, "error": "never found it"}),
+            &json!({"source": "cypress", "reply_to": 4, "ok": false, "error": "never found it"}),
         ]
     );
-    // Red, blue, and blue again.
+    // Red, and then blue four times.
     let pictures: Vec<Value> = bodies(&timeline, Stream::Frame);
-    assert_eq!(pictures.len(), 3, "{pictures:?}");
+    assert_eq!(pictures.len(), 5, "{pictures:?}");
     assert_ne!(pictures[0], pictures[1]);
     // What Cypress does to run itself is not the test's.
     let told = json!([actions, bodies(&timeline, Stream::Network)]).to_string();
