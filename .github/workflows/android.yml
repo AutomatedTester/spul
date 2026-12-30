@@ -11,6 +11,7 @@ on:
       - examples/checkout/tapes/**
       - .github/workflows/android.yml
   pull_request:
+    branches: [trunk]
     paths: *paths
   workflow_dispatch:
 
