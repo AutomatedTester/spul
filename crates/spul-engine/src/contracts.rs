@@ -288,6 +288,7 @@ impl Check {
         RunOptions {
             started_at: self.options.started_at.clone(),
             commit: self.options.commit.clone(),
+            changed_from: self.options.changed_from.clone(),
             ..RunOptions::default()
         }
     }

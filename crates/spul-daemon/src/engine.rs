@@ -89,8 +89,7 @@ pub struct PromoteTarget {
     pub path: String,
     /// The test's name as `RunItem::name` will give it.
     pub test: String,
-    /// The module the test imports client/ts from, such as
-    /// `@spul/client`.
+    /// The module the test imports client/ts from: a path, or `spul`.
     pub client: String,
 }
 

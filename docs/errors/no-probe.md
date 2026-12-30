@@ -36,19 +36,22 @@ path in the variable if it is set:
 | `python` | `SPUL_PROBE_PYTHON` | the directory that holds `spul_probe` |
 | `ruby` | `SPUL_PROBE_RUBY` | the directory that holds `spul_probe.rb` |
 
-With no variable, it looks for the Node.js probe in the project's
-`node_modules`, and then for all three in the project and in the source Spul was
-built from, at the places a checkout of Spul has them. It does not look where
-`pip` or `gem` install packages.
+With no variable, a Spul from npm (`@spul/test`) uses the probes that came with
+it, beside the program. If they are missing, or if Spul was built from its
+source, it looks in the project: for the Node.js probe in `node_modules`, and for
+all three at the places a checkout of Spul has them. A Spul built from its source
+looks there last. It does not look where `pip` or `gem` install packages.
 
 ## Fix
 
 - If the variable is set, check that the path exists. A relative path starts at
   the directory of `spul.toml`.
+- If Spul came from npm, install `@spul/test` again: its probes are missing.
 - For Node.js, the probe is found with no variable once `@spul/probe-node` is in
   the project's `node_modules`. In a checkout of Spul, build it first:
   `npm run build -w probe/node`.
-- For Python and Ruby, set the variable, unless you work in a checkout of Spul.
+- For Python and Ruby, set the variable, unless Spul came from npm or you work in
+  a checkout of Spul.
 - To run the service without a probe, set `probe = false` on it in `spul.toml`.
   Spul then sees only its traffic, and cannot tell when its background work is
   done.

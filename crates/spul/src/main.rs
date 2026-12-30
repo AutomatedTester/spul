@@ -70,8 +70,9 @@ enum Command {
         /// Address to listen on. Port 0 picks a free port.
         #[arg(long, default_value = "127.0.0.1:7778")]
         listen: SocketAddr,
-        /// The built live view. Default: SPUL_LIVEVIEW_DIR, else liveview/dist
-        /// in this repo, else in the Spul checkout spul was built from.
+        /// The built live view. Default: SPUL_LIVEVIEW_DIR, else the one
+        /// that came with spul, or for a spul built from source, liveview/dist
+        /// in this repo, else in the checkout it was built from.
         #[arg(long, value_name = "DIR")]
         assets: Option<std::path::PathBuf>,
     },
@@ -167,7 +168,8 @@ enum Command {
         /// The run id, as build, test or session.new reported it.
         run: String,
         /// The run to compare with. Default: the accepted baseline, the last
-        /// passing run of the same test at the nearest ancestor commit.
+        /// passing run of the same test at the nearest ancestor commit, or an
+        /// earlier one on changed files.
         #[arg(long)]
         baseline: Option<String>,
         /// Byte budget for the reply.
@@ -463,18 +465,17 @@ async fn start_view(
     Ok(spul_engine::view::serve(listener, timelines, assets))
 }
 
-/// The built live view: `SPUL_LIVEVIEW_DIR`, else this repo's
-/// `liveview/dist` if it has one, else the one in the Spul checkout this
-/// binary was built from.
+/// The built live view: `SPUL_LIVEVIEW_DIR`, or else where Spul's own files
+/// are (see [`spul_engine::home`]).
 fn liveview_assets(root: &std::path::Path) -> std::path::PathBuf {
     if let Some(dir) = std::env::var_os("SPUL_LIVEVIEW_DIR") {
         return dir.into();
     }
-    let here = root.join("liveview").join("dist");
-    if here.is_dir() {
-        return here;
+    let [first, second] = spul_engine::home::homes(root).map(|home| home.join("liveview/dist"));
+    match first.is_dir() {
+        true => first,
+        false => second,
     }
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../liveview/dist")
 }
 
 /// The repository `here` belongs to: the nearest directory up with a

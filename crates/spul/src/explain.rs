@@ -19,6 +19,8 @@ fn page(code: ErrorCode) -> &'static str {
         ErrorCode::MissingFixture => page!("missing-fixture"),
         ErrorCode::NoDaemon => page!("no-daemon"),
         ErrorCode::NoBaseline => page!("no-baseline"),
+        ErrorCode::ElementNotFound => page!("element-not-found"),
+        ErrorCode::RequestNotAnswered => page!("request-not-answered"),
     }
 }
 
@@ -29,7 +31,7 @@ fn listing() -> String {
         .map(|code| {
             let title = page(code).lines().next().unwrap_or_default();
             let meaning = title.split_once(": ").map_or(title, |(_, m)| m);
-            format!("  {:<16} {meaning}\n", code.as_str())
+            format!("  {:<21} {meaning}\n", code.as_str())
         })
         .collect()
 }

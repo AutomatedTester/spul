@@ -13,16 +13,20 @@ pub enum ErrorCode {
     MissingFixture,
     NoDaemon,
     NoBaseline,
+    ElementNotFound,
+    RequestNotAnswered,
 }
 
 impl ErrorCode {
-    pub const ALL: [ErrorCode; 6] = [
+    pub const ALL: [ErrorCode; 8] = [
         ErrorCode::NoBrowser,
         ErrorCode::NoProbe,
         ErrorCode::NoTests,
         ErrorCode::MissingFixture,
         ErrorCode::NoDaemon,
         ErrorCode::NoBaseline,
+        ErrorCode::ElementNotFound,
+        ErrorCode::RequestNotAnswered,
     ];
 
     /// The code as the protocol carries it, in `error_code`.
@@ -34,6 +38,8 @@ impl ErrorCode {
             ErrorCode::MissingFixture => "missing-fixture",
             ErrorCode::NoDaemon => "no-daemon",
             ErrorCode::NoBaseline => "no-baseline",
+            ErrorCode::ElementNotFound => "element-not-found",
+            ErrorCode::RequestNotAnswered => "request-not-answered",
         }
     }
 

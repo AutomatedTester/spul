@@ -736,15 +736,16 @@ var __spulIdle = (() => {
   function shortened2(url) {
     return url.length > REASON_URL ? `${url.slice(0, REASON_URL)}…` : url;
   }
-  function trackImages(win, tracker, later) {
+  function trackImages(win, tracker, later, setTimeout) {
     const doc = win.document;
     if (!doc?.images) return;
+    const loads = lazyLoads(win, tracker, setTimeout);
     tracker.addCheck(() => {
       const reasons = [];
       const images = doc.images;
       for (let i = 0; i < images.length; i++) {
         const image = images[i];
-        if (!image.complete && image.loading !== "lazy") {
+        if (image.loading === "lazy" ? loads(image) : !image.complete) {
           reasons.push(`image ${shortened2(image.currentSrc || image.src)}`);
         }
       }
@@ -754,6 +755,42 @@ var __spulIdle = (() => {
     const settled = () => tracker.recheck();
     doc.addEventListener?.("load", settled, { capture: true });
     doc.addEventListener?.("error", settled, { capture: true });
+  }
+  function lazyLoads(win, tracker, setTimeout) {
+    const Observer = win.IntersectionObserver;
+    if (!Observer) return () => false;
+    const inView = /* @__PURE__ */ new WeakMap();
+    const area = ({ width, height }) => width * height;
+    const observer = new Observer(
+      (entries) => {
+        for (const { target, isIntersecting, intersectionRect, boundingClientRect } of entries) {
+          if (!inView.has(target)) continue;
+          const shows = area(intersectionRect) > 0 || area(boundingClientRect) === 0;
+          inView.set(target, isIntersecting && shows);
+        }
+        tracker.recheck();
+      },
+      { threshold: [0, 1e-6] }
+    );
+    const forget = (image) => {
+      if (inView.delete(image)) observer.unobserve(image);
+    };
+    return (image) => {
+      if (image.complete || win.document?.hidden) {
+        forget(image);
+        return false;
+      }
+      if (!inView.has(image)) {
+        inView.set(image, void 0);
+        observer.observe(image);
+        setTimeout(() => {
+          if (!inView.has(image) || inView.get(image) !== void 0) return;
+          inView.set(image, false);
+          tracker.recheck();
+        }, VIEW_REPORT_MS);
+      }
+      return inView.get(image) ?? true;
+    };
   }
   var RUN_FRAMES = 2;
   var AWAIT_FRAMES = 30;
@@ -1441,7 +1478,7 @@ var __spulIdle = (() => {
       task,
       setTimeout
     });
-    trackImages(win, tracker, later);
+    trackImages(win, tracker, later, setTimeout);
     const getAnimations = win.document?.getAnimations;
     if (getAnimations) {
       tracker.addCheck(() => {
