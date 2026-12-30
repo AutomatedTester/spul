@@ -363,7 +363,7 @@ impl Driver {
                 if let Some(last) = results
                     .nodes
                     .get(&node.id)
-                    .filter(|r| r.hash == node.hash && r.passed() && !r.could_not_run())
+                    .filter(|r| r.hash == node.hash && r.passed())
                 {
                     let reason = format!("unchanged at {}; passed last run", node.hash);
                     slots.push(Some(
@@ -604,10 +604,19 @@ impl Driver {
 
     /// Unreadable or missing results mean nothing is known: run everything.
     pub(crate) fn load(&self) -> Results {
-        std::fs::read_to_string(self.results_path())
+        let mut results: Results = std::fs::read_to_string(self.results_path())
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Results saved before such a test had an outcome of its own.
+        let items = results.nodes.values_mut().flat_map(|n| &mut n.items);
+        for item in items.filter(|i| i.outcome == ItemOutcome::Skipped) {
+            if let Some(why) = item.reason.as_deref().and_then(crate::junit::could_not_run) {
+                item.reason = (!why.is_empty()).then(|| why.to_owned());
+                item.outcome = ItemOutcome::ToolError;
+            }
+        }
+        results
     }
 
     fn save(&self, results: &Results) -> ToolResult<()> {
@@ -1008,35 +1017,29 @@ pub(crate) struct NodeResult {
 
 impl NodeResult {
     /// The tests that passed, less those that share a name with one that
-    /// was skipped.
+    /// was skipped or could not run.
     pub(crate) fn passing(&self) -> Vec<String> {
         let of = |outcome| self.items.iter().filter(move |i| i.outcome == outcome);
+        let unsure = |name: &str| {
+            of(ItemOutcome::Skipped)
+                .chain(of(ItemOutcome::ToolError))
+                .any(|i| i.name == name)
+        };
         of(ItemOutcome::Pass)
-            .filter(|p| !of(ItemOutcome::Skipped).any(|s| s.name == p.name))
+            .filter(|p| !unsure(&p.name))
             .map(|i| i.name.clone())
             .collect()
     }
 
-    /// Whether every test passed, or was skipped.
+    /// Whether every test passed, or was skipped. One that Spul could not run
+    /// did neither, so it runs again on the same inputs.
     pub(crate) fn passed(&self) -> bool {
         self.items
             .iter()
             .all(|i| matches!(i.outcome, ItemOutcome::Pass | ItemOutcome::Skipped))
     }
 
-    /// Whether Spul could not run one of the tests. A harness reports that
-    /// as a TODO, which is skipped, with the tool error as the reason. It
-    /// says nothing of the test, so it has to run again on the same inputs.
-    fn could_not_run(&self) -> bool {
-        self.items.iter().any(|i| {
-            i.outcome == ItemOutcome::Skipped
-                && i.reason
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with("tool_error"))
-        })
-    }
-
-    fn failed(&self) -> bool {
+    pub(crate) fn failed(&self) -> bool {
         self.items.iter().any(|i| i.outcome == ItemOutcome::Fail)
     }
 }
@@ -1133,8 +1136,8 @@ mod tests {
         targets: Vec<Target>,
         calls: Arc<Mutex<Vec<String>>>,
         broken: Option<&'static str>,
-        /// Why each target's second test is skipped, if it is.
-        todo: Option<&'static str>,
+        /// What the second test of each target says instead of its outcome.
+        second: Option<(ItemOutcome, &'static str)>,
         /// A file to write while tests run, as an editor saving mid-run.
         edit_during_test: Option<(PathBuf, &'static str)>,
         /// Counts down on each `targets` call; the call that reaches zero
@@ -1269,10 +1272,10 @@ mod tests {
             Ok(targets
                 .iter()
                 .flat_map(|t| {
-                    ["one", "two"].map(|n| match self.todo {
-                        Some(why) if n == "two" => RunItem {
+                    ["one", "two"].map(|n| match self.second {
+                        Some((outcome, why)) if n == "two" => RunItem {
                             name: format!("{t}::{n}"),
-                            outcome: ItemOutcome::Skipped,
+                            outcome,
                             reason: Some(why.to_string()),
                             error_code: None,
                         },
@@ -1314,7 +1317,7 @@ mod tests {
                 targets,
                 calls: Arc::default(),
                 broken: None,
-                todo: None,
+                second: None,
                 edit_during_test: None,
                 fail_targets_in: Arc::default(),
                 broken_check: false,
@@ -1646,26 +1649,57 @@ mod tests {
         assert_eq!(repo.fake.calls(), ["test fake:tool"]);
     }
 
-    /// A harness reports a tool error as a TODO, which node's report calls
-    /// skipped (`e2e/src/harness.ts`). What it needed may be there now,
-    /// though no input changed.
+    /// What it needed may be there now, though no input changed.
     #[test]
-    fn a_test_that_spul_could_not_run_runs_again() {
+    fn a_test_that_spul_could_not_run_is_no_pass_and_runs_again() {
         let mut repo = Repo::new();
-        repo.fake.todo = Some("tool_error: cannot start chromedriver");
+        repo.fake.second = Some((ItemOutcome::ToolError, "cannot start chromedriver"));
         let d = repo.driver();
-        d.test(&affected()).unwrap();
+        let r = d.test(&affected()).unwrap();
+        assert_eq!(r.outcome, Outcome::ToolError);
         repo.fake.calls();
         d.test(&affected()).unwrap();
         assert_eq!(repo.fake.calls().len(), 3);
 
         // One that skips itself is a decision of the test's.
-        repo.fake.todo = Some("not on this platform");
+        repo.fake.second = Some((ItemOutcome::Skipped, "not on this platform"));
         let d = repo.driver();
         d.test(&affected()).unwrap();
         repo.fake.calls();
         d.test(&affected()).unwrap();
         assert!(repo.fake.calls().is_empty());
+    }
+
+    /// Before there was an outcome for it, such a test was saved as skipped.
+    #[test]
+    fn a_saved_result_of_a_test_that_could_not_run_is_no_pass() {
+        let mut repo = Repo::new();
+        repo.fake.second = Some((ItemOutcome::Skipped, "tool_error: no browser"));
+        let d = repo.driver();
+        d.test(&affected()).unwrap();
+        repo.fake.calls();
+        d.test(&affected()).unwrap();
+        assert_eq!(repo.fake.calls().len(), 3);
+    }
+
+    #[test]
+    fn a_name_that_also_could_not_run_is_not_among_the_passing() {
+        let item = |name: &str, outcome| RunItem {
+            error_code: None,
+            name: name.into(),
+            outcome,
+            reason: None,
+        };
+        let result = NodeResult {
+            hash: String::new(),
+            items: vec![
+                item("a", ItemOutcome::Pass),
+                item("b", ItemOutcome::Pass),
+                item("b", ItemOutcome::ToolError),
+            ],
+            millis: None,
+        };
+        assert_eq!(result.passing(), ["a"]);
     }
 
     #[test]
@@ -1846,7 +1880,7 @@ mod tests {
             }],
             calls: Arc::default(),
             broken: None,
-            todo: None,
+            second: None,
             edit_during_test: None,
             fail_targets_in: Arc::default(),
             broken_check: false,

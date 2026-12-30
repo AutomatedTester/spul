@@ -978,7 +978,7 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
             None => println!("{word:<10} {}", item.name),
         }
     }
-    let parts: Vec<String> = ["passed", "failed", "tool errors", "skipped"]
+    let parts: Vec<String> = ["passed", "failed", "could not run", "skipped"]
         .iter()
         .zip(counts)
         .filter(|(_, n)| *n > 0)
@@ -995,6 +995,12 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
         Outcome::ToolError => ("tool_error", TOOL_ERROR),
     };
     println!("{label} {}: {word} ({detail})", result.run);
+    if label == "test" && result.outcome == Outcome::ToolError && result.items.is_empty() {
+        println!(
+            "Nothing here has tests that Spul can find. A JavaScript package's are what its \
+             \"test\" script in package.json runs, such as \"node --test\"."
+        );
+    }
     code
 }
 
