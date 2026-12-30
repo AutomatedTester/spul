@@ -16,7 +16,8 @@ next.
 `spul record` runs the browser tests you have, as they are, and records each
 browser session they open. The one change is in their settings: they have to
 open their sessions at the address in `SPUL_WEBDRIVER_URL`, which Spul sets for
-the command. [Cypress](coming-from-cypress.md) needs no change, and is recorded in
+the command. [Coming from Selenium](coming-from-selenium.md) has the lines for
+Selenium. [Cypress](coming-from-cypress.md) needs no change, and is recorded in
 Firefox. In WebdriverIO the settings are in `wdio.conf.js`:
 
 ```js
