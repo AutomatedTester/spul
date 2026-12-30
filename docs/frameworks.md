@@ -6,9 +6,10 @@ suite runs unchanged on all of them ([examples/shop](../examples/shop/README.md)
 Frameworks for servers have a small API instead, which takes a shop's returns,
 and a suite of its own ([samples](../probe/conformance/samples/README.md)).
 
-The tables are what CI tested, where and how often: on "each change" to Spul, or
-"each night". A framework or a version that is not here may well work, but
-nothing shows that it does.
+The tables are what CI tested, where and how often: on "each change" to Spul that
+can affect it, or "each night". An earlier version that is still supported has a
+row of its own where it is tested too. A framework or a version that is not here
+may well work, but nothing shows that it does.
 
 <!-- From what CI ran, by examples/shop/scripts/frameworks.ts: do not edit. -->
 
@@ -19,8 +20,11 @@ nothing shows that it does.
 | React | 19.3 | Vite 8.4, React Router 8.5, TanStack Query 5.108 | Vitest 5.1 | each change | each change | each change | each night |
 | Vue | 3.5 | Vite 8.4, Vue Router 5.7, Pinia 4.1 | Vitest 5.1 | each change | each change | each change | each night |
 | Angular | 22.3 | Angular Material 22.3, RxJS 7.8 | Vitest 5.1 | each change | each change | each change | each night |
+| Angular | 21.2 (previous) | Angular Material 21.2, RxJS 7.8 | Vitest 4.0 | each night | not tested | not tested | not tested |
 | Rails | 8.1 | turbo-rails 2.0, Solid Queue 1.7 | Minitest 6.1 | each change | each change | each change | each night |
+| Rails | 8.0 (previous) | turbo-rails 2.0, Solid Queue 1.7 | Minitest 6.1 | each night | not tested | not tested | not tested |
 | Django | 6.1 | django-htmx 1.29, Gunicorn 27.0 | Django's own | each change | each change | each change | each night |
+| Django | 5.2 (previous) | django-htmx 1.29, Gunicorn 27.0 | Django's own | each night | not tested | not tested | not tested |
 | FastAPI | 0.168 | SQLModel, Procrastinate 3.12 | pytest 9.2 | each change | each change | each change | each night |
 
 | Framework | Version | With | Its own tests | Linux | Windows |

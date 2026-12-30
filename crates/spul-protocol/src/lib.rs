@@ -4,6 +4,7 @@
 //! check every example in `spec/examples` against both the schema and these
 //! types, so a change to one without the other fails CI.
 
+pub mod codes;
 pub mod components;
 pub mod performance;
 pub mod protocol;

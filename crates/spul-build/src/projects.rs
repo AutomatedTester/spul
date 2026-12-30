@@ -17,7 +17,7 @@ use serde_json::Value;
 use spul_protocol::tool::{ToolError, ToolResult};
 
 use crate::components::LOCKFILES;
-use crate::files;
+use crate::{files, system};
 
 /// Directories below the root where no project is looked for: build output,
 /// what is installed, and the sample projects tests read.
@@ -49,14 +49,9 @@ impl Manager {
         }
     }
 
-    /// Its program: on Windows each is a script that starts node.
+    /// Its program, a script that starts node.
     pub(crate) fn program(self) -> String {
-        let name = self.name();
-        if cfg!(windows) {
-            format!("{name}.cmd")
-        } else {
-            name.to_string()
-        }
+        format!("{}{}", self.name(), system::SCRIPT_SUFFIX)
     }
 
     /// The one a project uses: the one its manifest names, as Corepack reads

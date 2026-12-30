@@ -45,8 +45,7 @@ const WORKING = `start = ["node", "-e", "require('http').createServer((q, r) => 
 /** What each item says, by the skill's table. */
 function sorted(items: Item[]) {
   const names = (keep: (item: Item) => boolean) => items.filter(keep).map((i) => i.name);
-  const unknown = (i: Item) => i.outcome === "tool_error" || (i.outcome === "skipped" && i.reason?.startsWith("tool_error") === true);
-  return { passed: names((i) => i.outcome === "pass"), failed: names((i) => i.outcome === "fail"), unknown: names(unknown) };
+  return { passed: names((i) => i.outcome === "pass"), failed: names((i) => i.outcome === "fail"), unknown: names((i) => i.outcome === "tool_error") };
 }
 
 scenario("spul-run-tests", "a broken test and one that could not run are told apart, and both put right", {
