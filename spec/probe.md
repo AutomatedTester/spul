@@ -61,6 +61,8 @@ globalThis.__spulProbe = {
   | --- | --- |
   | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
+  | `focus` | `true` or `false` |
+  | `choose` | `true` or `false` |
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
@@ -76,6 +78,18 @@ globalThis.__spulProbe = {
   work registered through it keeps the page busy until the page unloads;
   the daemon sends `register` only for periodic work. Non-periodic work is
   declared by the app in the page, where it gets a function that ends it.
+
+- `focus` and `choose` choose an option of a `<select>`. The browser draws its
+  list outside the page, and WebDriver has no input that reaches it, so the
+  probe selects the option by script, as WebDriver's own Element Click does.
+  `focus` gives the `<select>` `node` the focus. The page may fill the list
+  again as it hears of that, so the daemon waits until the page has settled
+  and looks the option up in the tree it has then. `choose` selects the
+  option `node`, and fires `input` and `change` on its `<select>` if that
+  changed anything. Each marks an input before the page hears of it, and
+  replies `true`. It replies `false`, and has done nothing, if the page has
+  no such node any more or a person could not do that to it: it is disabled
+  or hidden, or no `<select>`, or no option of one.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
@@ -159,6 +173,13 @@ waits for the next part, and no longer once the stream has sent nothing for two
 seconds or has gone on for five. With `pipeTo` only the end is seen, so only the
 five seconds count. A stream of events (`text/event-stream`, asked for with
 GET) that is read as a stream does not keep the page busy.
+
+A page is busy with `worker <url>` from when it posts a message to a `Worker`
+or a `SharedWorker` until one has come back for it. The wait ends once the
+worker has said nothing for two seconds. One that has never said anything is
+then not waited for again until it speaks. A page and a worker that go on for
+five seconds after the last input are not waited for until they fall quiet.
+Nor is a worker that was stopped, or whose script did not load.
 
 ### Code on demand
 
@@ -458,6 +479,16 @@ without a probe.
   has taken it, so one that a queue drops as a duplicate, and says so, is not
   waited for. If a queue drops one in silence, settling waits for a job that
   never starts, and `not_idle` names it.
+- A worker can start a job before the process that queued it has recorded it
+  `queued`. So that the timeline has the two in one order in each run, a probe
+  reports the job's item before it asks the queue to take the job, and the
+  daemon then holds the record that it `started` until the other is there, for
+  a second at most. Some queues give a job its `id` only as they take it. For
+  those, a probe reports a `message` with `queued` true whose `id` is the
+  queue, and leaves it out once it has recorded what it queued. While another
+  process of the service reports one, the daemon holds the start of a job on
+  that queue that it has heard nothing of yet. After a start has waited its
+  second, no other waits for that process until it has left the message out.
 - Where the queue has room for it, the probe sends the trace along with the
   job, so the job runs in the trace it was queued in. A job queued for
   later, such as one that is tried again in ten minutes, is not work until it

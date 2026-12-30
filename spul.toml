@@ -9,6 +9,10 @@ inputs = ["spec"]
 [build.targets."cargo:spul-mcp"]
 inputs = ["spec"]
 
+# The pages of `spul explain`, which it compiles in.
+[build.targets."cargo:spul"]
+inputs = ["docs/errors"]
+
 # The skills it compiles in are in skills/, and are checked against the spec.
 [build.targets."cargo:spul-skills"]
 inputs = ["skills", "spec"]
@@ -42,6 +46,7 @@ env = [
 [build.targets."npm:spul-site"]
 inputs = [
   "docs", "examples/checkout/suite", "examples/checkout/skills", "spec/platforms.md", "LICENSE",
+  "crates/spul/src/client.rs", "crates/spul/tests/explain.rs", "crates/spul-build/src/world.rs",
   "spul.toml", ".github/workflows/ci.yml",
 ]
 

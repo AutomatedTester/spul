@@ -25,7 +25,8 @@ makes sense on one platform reads `Session.platform` in `client/ts` and
 reports a skip; it never branches its steps on it.
 
 Each run records its platform (`Run.platform`), and divergence takes a
-baseline only from runs on the same platform ([diverge.md](diverge.md)).
+baseline only from runs on the same platform and in the same browser
+([diverge.md](diverge.md)).
 Snapshots are web only for now; their inputs will gain the platform when
 a native platform can save one.
 

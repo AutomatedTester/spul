@@ -19,9 +19,9 @@ Spul follows in it:
 **Mobile is not available yet.** Spul tests apps in a browser and the services
 behind them. It does not test apps for iOS or Android.
 
-The tables are what CI tested, where and how often: on "each change" to Spul, or
-"each night". A framework or a version that is not here may well work, but
-nothing shows that it does.
+The tables are what CI tested, where and how often: on "each change" to Spul that
+can affect it, or "each night". A framework or a version that is not here may well
+work, but nothing shows that it does.
 
 <!-- From what CI ran, by examples/shop/scripts/frameworks.ts: do not edit. -->
 

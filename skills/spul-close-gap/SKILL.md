@@ -26,8 +26,8 @@ and stop it at the end.
    {{call test.run {"selection": "affected"}}}
    ```
 
-   If a test fails, stop and use {{skill spul-read-divergence}}. If one is
-   skipped for a tool error, it has not run: fix the cause and test again.
+   If a test fails, stop and use {{skill spul-read-divergence}}. A
+   `{{value test.run items.outcome tool_error}}` has not run: fix why, and test again.
 
 2. **List the gaps.** Give the branch or commit the change started from:
 
