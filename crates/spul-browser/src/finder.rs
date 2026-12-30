@@ -13,7 +13,7 @@
 //! `--no-sandbox`, and says so on standard error.
 //!
 //! Spul finds Selenium Manager in the npm package `@selenium/manager`,
-//! which the `spul` package depends on, or where `SE_MANAGER_PATH` says, as
+//! which Spul's npm package depends on, or where `SE_MANAGER_PATH` says, as
 //! Selenium does. It never sends usage statistics for Spul.
 
 use std::{
@@ -33,6 +33,14 @@ use tokio::{process::Command, sync::Mutex, time::timeout};
 
 use crate::browser::{on_path, BrowserKind, LaunchOptions};
 
+/// What differs between systems: which package has Selenium Manager's binary,
+/// and whether Chrome's sandbox may be blocked.
+#[cfg_attr(windows, path = "finder/system_windows.rs")]
+#[cfg_attr(not(windows), path = "finder/system_unix.rs")]
+mod system;
+
+use system::{sandbox_in_doubt, MANAGER};
+
 /// There is no browser to run in, and why.
 fn no_browser(why: impl std::fmt::Display) -> ToolError {
     ToolError::known(ErrorCode::NoBrowser, format!("no browser to run in: {why}"))
@@ -47,19 +55,6 @@ const CEILING: Duration = Duration::from_secs(600);
 
 /// How long Chrome may take to show whether its sandbox works.
 const SANDBOX_CEILING: Duration = Duration::from_secs(20);
-
-/// Where the package of Selenium Manager's binary for this system is, below
-/// a `node_modules` directory. The macOS one is for every Mac, and the
-/// Windows one runs on every Windows.
-const MANAGER: &str = if cfg!(windows) {
-    "@selenium/manager-win32-ia32/bin/selenium-manager.exe"
-} else if cfg!(target_os = "macos") {
-    "@selenium/manager-darwin/bin/selenium-manager"
-} else if cfg!(target_arch = "aarch64") {
-    "@selenium/manager-linux-arm64/bin/selenium-manager"
-} else {
-    "@selenium/manager-linux-x64/bin/selenium-manager"
-};
 
 /// Which browser an engine's sessions run in: one that is given, or the one
 /// this machine has, looked for when a session first needs it. Its clones
@@ -221,30 +216,6 @@ impl LaunchOptions {
 }
 
 const NO_SANDBOX: &str = "--no-sandbox";
-
-/// Whether this machine may block Chrome's sandbox: Chrome refuses to use it
-/// as root, and it needs user namespaces, which these settings of the kernel
-/// limit, as do the system call filters of containers.
-#[cfg(target_os = "linux")]
-fn sandbox_in_doubt() -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let root = std::fs::metadata("/proc/self").is_ok_and(|me| me.uid() == 0);
-    let is = |setting: &str, value: &str| {
-        std::fs::read_to_string(Path::new("/proc/sys").join(setting))
-            .is_ok_and(|now| now.trim() == value)
-    };
-    let filtered = std::fs::read_to_string("/proc/self/status")
-        .is_ok_and(|status| status.lines().any(|line| line == "Seccomp:\t2"));
-    root || filtered
-        || is("kernel/apparmor_restrict_unprivileged_userns", "1")
-        || is("kernel/unprivileged_userns_clone", "0")
-        || is("user/max_user_namespaces", "0")
-}
-
-#[cfg(not(target_os = "linux"))]
-fn sandbox_in_doubt() -> bool {
-    false
-}
 
 /// Starts `chrome` on an empty page, and reads whether it gave up for want
 /// of a sandbox.

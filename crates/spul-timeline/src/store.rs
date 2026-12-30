@@ -9,7 +9,7 @@ use std::{
 
 use serde_json::Value;
 use spul_protocol::{
-    protocol::{HistoryPredicate, SessionClient, TimelineQueryResult, TreeDiff},
+    protocol::{HistoryPredicate, Platform, SessionClient, TimelineQueryResult, TreeDiff},
     timeline::{Event, Origin, Run, RunOutcome, Stream},
     tool::{ToolError, ToolResult},
 };
@@ -55,6 +55,11 @@ pub struct RunOptions {
     /// The git commit the run was built from: a full 40 or 64 digit
     /// lowercase id.
     pub commit: Option<String>,
+    /// The commit the run's code was changed from, when it is no commit's: a
+    /// full id too.
+    pub changed_from: Option<String>,
+    /// Where the run's app runs; `None` means web, in a browser not said.
+    pub platform: Option<Platform>,
     /// What drives the run's app; `None` means a browser.
     pub client: Option<SessionClient>,
 }
@@ -133,7 +138,10 @@ impl Store {
         if let Some(dep) = &options.dep_hash {
             dep.hex()?;
         }
-        if let Some(commit) = &options.commit {
+        for commit in [&options.commit, &options.changed_from]
+            .into_iter()
+            .flatten()
+        {
             check_commit(commit)?;
         }
         fs::create_dir(&dir).map_err(|e| match e.kind() {
@@ -152,8 +160,8 @@ impl Store {
             dep_hash: options.dep_hash.map(|h| h.0),
             test: options.test,
             commit: options.commit,
-            platform: None,
-            changed_from: None,
+            platform: options.platform,
+            changed_from: options.changed_from,
             client: options.client,
         };
         // The log first: once run.json exists, readers list the run.

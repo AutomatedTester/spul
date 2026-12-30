@@ -4,7 +4,7 @@
 // a fail of the app.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runPromoted, SpulError, SpulFailure, SpulToolError, type Caller, type Method, type Methods } from "../src/index.ts";
+import { expect, runPromoted, Session, SpulClient, SpulError, SpulFailure, SpulToolError, type Caller, type Method, type Methods } from "../src/index.ts";
 
 class Fake implements Caller {
   readonly calls: { method: Method; params: unknown }[] = [];
@@ -59,6 +59,40 @@ test("an app failure fails the test, and the session still ends", async () => {
     SpulFailure,
   );
   assert.equal(caller.calls.at(-1)?.method, "session.end");
+});
+
+test("a code is on the error, and in the message that a test runner reports", async () => {
+  const data = { kind: "tool_error", error_code: "no-browser", candidates: [], next: [] } as const;
+  const error = new SpulError({ code: -32000, message: "none here", data: { ...data, candidates: [], next: [] } });
+  assert.equal(error.errorCode, "no-browser");
+  assert.equal(error.message, "error[no-browser]: none here");
+  const caller = new Fake();
+  const { t, todos } = context();
+  await runPromoted(t, caller, "pays", {}, async () => {
+    throw error;
+  });
+  assert.deepEqual(todos, ["tool_error: tool_error: error[no-browser]: none here"]);
+});
+
+test("a failed assertion has its code", async () => {
+  const caller: Caller = {
+      call: (async (method: Method) => method === "session.new" ? { session: "s-1", run: "r-1" } : ({ outcome: "fail", detail: "nothing in [world] answers GET /a", error_code: "request-not-answered" })) as Caller["call"],
+  };
+  const session = await Session.start(caller, {});
+  await assert.rejects(expect(session.app.role("status")).toBeVisible(), (error: unknown) => {
+    assert.ok(error instanceof SpulFailure);
+    assert.equal(error.errorCode, "request-not-answered");
+    assert.equal(error.message, "error[request-not-answered]: nothing in [world] answers GET /a");
+    return true;
+  });
+});
+
+test("no daemon to connect to is a tool error with a code", async () => {
+  await assert.rejects(SpulClient.connect("ws://127.0.0.1:1"), (error: unknown) => {
+    assert.ok(error instanceof SpulToolError);
+    assert.equal(error.errorCode, "no-daemon");
+    return true;
+  });
 });
 
 for (const [what, error] of [
