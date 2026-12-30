@@ -177,7 +177,9 @@ skills' scenarios, the checkout's tests, and everything else.
 `.github/plan/src/parts.ts` lists the parts. A job should take no more than ten
 minutes, so split one that gets close. On Linux one job builds `spul` for the
 others, except those that measure its speed and the one that saves the Rust
-cache. The plays of a skill with a step cut out have a job that runs for a
+cache. It hands them the debug build of Spul's crates too
+(`.github/actions/setup/built.sh`), which `spul ci` would else make in each.
+The plays of a skill with a step cut out have a job that runs for a
 pull request that touches the skills or their scenarios, and each night.
 `.github/workflows/mac-nightly.yml` runs `spul test --filter spul-act` in real
 Chrome on a Mac, because typing selects a field's text with Command+A there. Mac
