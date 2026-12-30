@@ -132,7 +132,8 @@ pub struct Closed {
     /// How each session's recording went, but for those that
     /// [`Endpoint::next_finished`] gave already.
     pub ended: Vec<ToolResult<()>>,
-    /// Why each session that could not start did not.
+    /// Why each session asked for over HTTP that could not start did not. One
+    /// asked for over BiDi has a recording by then, so it is in `ended`.
     pub refused: Vec<String>,
 }
 
@@ -350,7 +351,7 @@ async fn route(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body
         match classic_id.zip(claimed) {
             Some((id, busy)) => shared.classic.bidi(busy, &id, socket).await,
             None => {
-                if let Some(outcome) = connection(
+                if let Some((outcome, _working)) = connection(
                     socket,
                     shared.options.clone(),
                     Arc::clone(&shared.timelines),
@@ -468,13 +469,13 @@ fn parse(text: &str) -> Result<Command, Message> {
 }
 
 /// Serves one client connection. Returns the session's outcome if one was
-/// started.
+/// started, and what to hold until that is reported.
 async fn connection(
     socket: Socket,
     options: LaunchOptions,
     timelines: Timelines,
     open: &Open,
-) -> Option<ToolResult<()>> {
+) -> Option<(ToolResult<()>, Working)> {
     let (mut sink, mut incoming) = socket.split();
     let (to_client, mut outgoing) = mpsc::unbounded_channel::<Message>();
     tokio::spawn(async move {
@@ -523,7 +524,7 @@ async fn connection(
         }
     };
 
-    let _working = match open.start().await {
+    let working = match open.start().await {
         Some(working) => working,
         None => {
             let _ = to_client.send(error_reply(Some(first.id), "session not created", CLOSING));
@@ -534,9 +535,8 @@ async fn connection(
         Ok(session) => session,
         Err(Failed::Refused { error, message }) => {
             let _ = to_client.send(error_reply(Some(first.id), &error, &message));
-            return Some(Err(internal(format!(
-                "session.new failed with {error}: {message}"
-            ))));
+            let why = format!("session.new failed with {error}: {message}");
+            return Some((Err(internal(why)), working));
         }
         Err(Failed::Tool(e)) => {
             let _ = to_client.send(error_reply(
@@ -544,10 +544,10 @@ async fn connection(
                 "session not created",
                 &e.to_string(),
             ));
-            return Some(Err(e));
+            return Some((Err(e), working));
         }
     };
-    Some(session.run(incoming, open).await)
+    Some((session.run(incoming, open).await, working))
 }
 
 /// Why a session could not start: the browser refused it (passed to the client
