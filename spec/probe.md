@@ -244,7 +244,9 @@ reply to `answer.taken`:
 - `null`: the page made no such request, or the daemon has already asked about
   each one it made. It is the reply for any other script too (a module, or one
   that is deferred, ordered or holds up the parser): that can wait for an
-  answer that the gate holds behind its own.
+  answer that the gate holds behind its own. So it is for a script that the
+  probe does not see: one inside another element that is added, or in a shadow
+  root.
 
 The daemon asks once about each such request that the browser tells it of,
 whether or not the gate holds it, as soon as it hears of it. Several with the
