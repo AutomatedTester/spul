@@ -21,13 +21,14 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
+use hyper::Request;
 use serde_json::{json, Value};
 use spul_protocol::tool::ToolError;
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 
 /// How long Spul waits for the answer to one of its own commands. Well
 /// above any wait Spul asks of the browser (a page load may take 30
@@ -192,7 +193,14 @@ impl BidiClient {
     /// Opens a WebSocket to a BiDi remote end, such as
     /// `ws://127.0.0.1:9515/session`.
     pub async fn connect(url: &str) -> Result<Self, BidiError> {
-        let (socket, _) = tokio_tungstenite::connect_async(url)
+        let failed = |e| BidiError::Transport(format!("{url}: {e}"));
+        Self::connect_as(url.into_client_request().map_err(failed)?).await
+    }
+
+    /// Like [`BidiClient::connect`], with the headers of `request`.
+    pub(crate) async fn connect_as(request: Request<()>) -> Result<Self, BidiError> {
+        let url = request.uri().clone();
+        let (socket, _) = tokio_tungstenite::connect_async(request)
             .await
             .map_err(|e| BidiError::Transport(format!("{url}: {e}")))?;
         let (mut sink, mut stream) = socket.split();

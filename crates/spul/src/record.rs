@@ -8,7 +8,10 @@ use tokio::{
     net::{TcpListener, TcpStream},
 };
 
-use spul_browser::browser::{BrowserKind, LaunchOptions};
+use spul_browser::{
+    browser::{BrowserKind, LaunchOptions},
+    server::{Browsers, Grid},
+};
 use spul_engine::record::Recorded;
 use spul_protocol::timeline::RunOutcome;
 
@@ -22,9 +25,9 @@ const DRIVER: &str = "GECKODRIVER_PATH";
 /// The name Spul goes by where it stands in for that driver.
 const STAND_IN: &str = "geckodriver";
 
-/// Runs `command` and gives its exit code, or Spul's own when Spul could not
-/// record it.
-pub(crate) async fn record(command: &[String]) -> u8 {
+/// Runs `command`, whose browsers are on `grid` if there is one, and gives its
+/// exit code, or Spul's own when Spul could not record it.
+pub(crate) async fn record(grid: Option<Grid>, command: &[String]) -> u8 {
     let Some((program, args)) = command.split_first() else {
         return BAD_REQUEST;
     };
@@ -32,12 +35,16 @@ pub(crate) async fn record(command: &[String]) -> u8 {
         Ok(engine) => engine,
         Err(e) => return failed(&e),
     };
-    let options = match LaunchOptions::find().await {
-        Ok(options) => options,
-        Err(e) => return failed(&e.to_string()),
+    let browsers = match grid {
+        Some(grid) => Browsers::On(grid),
+        None => match LaunchOptions::find().await {
+            Ok(options) => Browsers::Here(options),
+            Err(e) => return failed(&e.to_string()),
+        },
     };
-    let firefox = options.browser == BrowserKind::Firefox;
-    let recording = match engine.record(options).await {
+    let firefox =
+        matches!(&browsers, Browsers::Here(options) if options.browser == BrowserKind::Firefox);
+    let recording = match engine.record(browsers).await {
         Ok(recording) => recording,
         Err(e) => return failed(&e.to_string()),
     };
