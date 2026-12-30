@@ -346,7 +346,7 @@ export interface ServiceWork {
   detail?: string;
   /** Declared periodic work, which settling never waits for. */
   periodic?: boolean;
-  /** A job that waits to run, here or in another process of the service. */
+  /** A job that waits to run, here or in another process of the service, or a message that queues jobs which have no id yet and is named after the queue. */
   queued?: boolean;
   trace_id?: string;
 }
@@ -446,6 +446,11 @@ export interface Run {
   test?: string;
   /** The full git commit the run was built from. */
   commit?: string;
+  /**
+   * The full git commit checked out when the run started, where tracked files
+   * differed from it. Never beside commit.
+   */
+  changed_from?: string;
   /** What drove the run's app; absent means browser. */
   client?: SessionClient;
   /** Where the run's app ran; absent means web. */

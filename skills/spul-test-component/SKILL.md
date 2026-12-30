@@ -119,8 +119,8 @@ below. Stop it when you are done.
 
    Every test you wrote must be in `{{field test.run items}}` with the outcome
    `{{value test.run items.outcome pass}}`. One that is missing is not listed in
-   `tests`. One that is skipped with a tool error as its reason has not run: fix
-   the cause and run it again.
+   `tests`. A
+   `{{value test.run items.outcome tool_error}}` has not run: fix why, and run it again.
 
 6. **See it fail.** Break what the test is about in the component, such as its
    limit, and call `{{tool test.run}}` as in step 5. The test must be
