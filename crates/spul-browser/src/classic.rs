@@ -537,7 +537,7 @@ impl Classic {
         recorder
             .action(
                 json!({"source": "webdriver", "id": 0, "method": "POST", "path": "/session",
-                           "body": serde_json::from_slice::<Value>(body).unwrap_or(Value::Null)}),
+                           "body": shortened(serde_json::from_slice(body).unwrap_or(Value::Null))}),
             )
             .await?;
         recorder
@@ -793,6 +793,20 @@ fn not_created(why: &str) -> Response<Body> {
     )
 }
 
+/// `value` without the long texts in it: a client can send a whole browser
+/// profile among its capabilities, which says nothing to a reader.
+fn shortened(value: Value) -> Value {
+    const LONGEST: usize = 1000;
+    match value {
+        Value::String(text) if text.len() > LONGEST => {
+            json!(format!("({} bytes, left out)", text.len()))
+        }
+        Value::Array(all) => all.into_iter().map(shortened).collect(),
+        Value::Object(all) => all.into_iter().map(|(k, v)| (k, shortened(v))).collect(),
+        other => other,
+    }
+}
+
 /// Ends a session once it has been idle for `timeout`: deletes it in
 /// the driver, so the browser closes, records why, and finishes the
 /// recording. Returns when the session has ended, however it ended.
@@ -838,4 +852,19 @@ fn cause(n: u64) -> String {
 
 fn bidi_cause(n: u64) -> String {
     format!("bidi-{n}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_profile_among_the_capabilities_is_not_recorded() {
+        let options = |profile: &str| json!({"alwaysMatch": {"moz:firefoxOptions": {"args": ["-headless"], "profile": profile}}});
+        assert_eq!(
+            shortened(options(&"UEsDB".repeat(1000))),
+            options("(5000 bytes, left out)")
+        );
+        assert_eq!(shortened(options("UEsDB")), options("UEsDB"));
+    }
 }

@@ -41,7 +41,7 @@ window.Cypress = {
   const endless = [];
   endless.push(endless);
   const odd = { get trap() { throw new Error("no"); } };
-  const wrap = command({ name: "wrap", args: ["\ud83d", endless, odd] });
+  const wrap = command({ name: "wrap", args: ["\ud83d", endless, odd, /pa[iy]d/] });
   await emit("command:start:async", wrap);
   await emit("command:end", wrap);
   const contains = command({ name: "contains", args: ["Paid"] });
@@ -114,7 +114,7 @@ async fn each_command_of_cypress_is_a_step_with_a_picture() {
             &json!({"source": "cypress", "reply_to": 2, "ok": true}),
             &json!({"source": "cypress", "ok": false, "error": "the app broke"}),
             &json!({"source": "cypress", "id": 3, "command": "wrap",
-                "args": ["\u{fffd}", [["object"]], {"trap": "unreadable"}], "test": test}),
+                "args": ["\u{fffd}", [["object"]], {"trap": "unreadable"}, "/pa[iy]d/"], "test": test}),
             &json!({"source": "cypress", "reply_to": 3, "ok": true}),
             &json!({"source": "cypress", "id": 4, "command": "contains",
                 "args": ["Paid"], "test": test}),

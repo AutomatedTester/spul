@@ -11,7 +11,7 @@
   const LONGEST = 1000;
   const MOST = 20;
   const DEEPEST = 3;
-  // How long to wait for Spul at most, in milliseconds.
+  // How long a picture may take at most, in milliseconds.
   const PATIENCE = 1500;
 
   let asked = 0;
@@ -26,8 +26,9 @@
     new Promise((answered) => {
       asked += 1;
       waiting.set(asked, answered);
-      setTimeout(answered, patience);
-      tell(JSON.stringify({ ...what, asked }));
+      // Spul gives up first, so what it records is never of a later moment.
+      setTimeout(answered, patience * 1.5);
+      tell(JSON.stringify({ ...what, asked, patience }));
     });
 
   const text = (value) => {
@@ -42,6 +43,7 @@
       if (typeof value !== "object" || deep === DEEPEST) return typeof value;
       if (Array.isArray(value)) return value.slice(0, MOST).map((of) => plain(of, deep + 1));
       if (value.nodeType === Node.ELEMENT_NODE) return `<${value.localName}>`;
+      if (Object.prototype.toString.call(value) === "[object RegExp]") return text(String(value));
       // The tests are in a frame, whose Object is another than this page's.
       const kind = Object.getPrototypeOf(value);
       if (kind === null || Object.getPrototypeOf(kind) !== null) return "object";

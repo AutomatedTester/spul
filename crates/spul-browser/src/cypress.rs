@@ -21,8 +21,6 @@ use crate::{
 /// What tells Spul of the commands, in the page.
 const SCRIPT: &str = include_str!("cypress.js");
 const CHANNEL: &str = "spul-cypress";
-/// How long a picture may take. The page waits no longer than this either.
-const FRAME: Duration = Duration::from_millis(1500);
 /// Tells the page that what it said has been recorded.
 const ANSWER: &str = "(id) => window[Symbol.for('spul.answer')](id)";
 
@@ -86,6 +84,9 @@ async fn hear(bidi: &BidiClient, recorder: &Recorder, message: &BidiEvent, steps
         return;
     };
     let asked = said.remove("asked");
+    // How long the page holds the next command for a picture.
+    let patience = said.remove("patience").and_then(|ms| ms.as_f64());
+    let patience = Duration::from_millis(patience.unwrap_or_default() as u64);
     said.insert("source".into(), json!("cypress"));
     let number = |said: &Map<String, Value>, key| said.get(key).and_then(Value::as_u64);
     if let Some(id) = number(&said, "id") {
@@ -104,7 +105,7 @@ async fn hear(bidi: &BidiClient, recorder: &Recorder, message: &BidiEvent, steps
             "browsingContext.captureScreenshot",
             json!({ "context": context }),
         );
-        let shot = timeout(FRAME, shot).await.ok().and_then(Result::ok);
+        let shot = timeout(patience, shot).await.ok().and_then(Result::ok);
         let png = shot.and_then(|shot| {
             use base64::Engine as _;
             let data = shot["data"].as_str()?;
