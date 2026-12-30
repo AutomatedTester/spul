@@ -370,6 +370,13 @@ Chrome by default, or Firefox with `SPUL_BROWSER=firefox`.
   over classic WebDriver HTTP (WebdriverIO, say) also need geckodriver:
   `geckodriver` on `PATH`, or `SPUL_GECKODRIVER`.
 
+Where neither a variable nor `PATH` names one, `spul` itself asks Selenium
+Manager, from the npm package `@selenium/manager` or at `SE_MANAGER_PATH`, which
+finds or downloads the browser and its driver. The tests do not: they say
+which browser they ran in, or skip. Where Linux blocks Chrome's
+sandbox (for root, in many containers, and on newer Ubuntu for a Chrome that
+is not a package), `spul` adds `--no-sandbox` itself and says so.
+
 Without the browser they skip, except in CI, where `SPUL_REQUIRE_BROWSER=1`
 makes them fail instead.
 The WebdriverIO check also needs `npm ci --prefix crates/spul-browser/tests/wdio`.

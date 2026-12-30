@@ -31,8 +31,8 @@ its mind.
    go on from there with `{{param timeline.query from_seq}}`.
 4. **Sort every item.** Use its `{{field test.run items.outcome}}` and
    `{{field test.run items.reason}}`, as the table below says. Do not go by
-   `{{field test.run outcome}}` alone: it can be a pass while a test could not
-   run.
+   `{{field test.run outcome}}` alone: it is a fail when one test failed, even
+   if others could not run.
 5. **Find each failure's cause.** Use {{skill spul-read-divergence}} before
    you change any code. A test that passed with a reason needs it too.
 6. **Clear what kept a test from running.** For each item that Spul could
@@ -56,7 +56,6 @@ its mind.
 | `{{value test.run items.outcome fail}}` | what failed, then the first divergence where its run has one | The app or the test is wrong. |
 | `{{value test.run items.outcome skipped}}` | "unchanged at ..., passed last run" | It passed before, and nothing it depends on has changed. |
 | `{{value test.run items.outcome skipped}}` | starts with "blocked" | Something it depends on failed. Fix that, and it runs. |
-| `{{value test.run items.outcome skipped}}` | starts with "tool_error" | Spul could not tell. Not a pass, and not a fail. |
 | `{{value test.run items.outcome skipped}}` | anything else, or none | The test skipped itself, so it checked nothing. |
 | `{{value test.run items.outcome tool_error}}` | what went wrong | Spul could not tell. Not a pass, and not a fail. |
 
