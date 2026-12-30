@@ -9,7 +9,7 @@ The run checked nothing, so it is neither a pass nor a fail.
 ```
 
 ```sh
-spul test run --selection all --json
+spul test
 ```
 
 ## Why
