@@ -427,6 +427,7 @@ function summarizeWebDriver(body: Record<string, unknown>): string {
 
 /** A command of a Cypress suite, as the suite writes it, or how it ended. */
 function summarizeCypress(body: Record<string, unknown>): string {
+  if (body["command"] === undefined && body["reply_to"] === undefined) return `test failed: ${String(body["error"])}`;
   if (body["reply_to"] !== undefined) {
     const command = `command ${String(body["reply_to"])}`;
     return body["ok"] === true ? `Cypress finished ${command}` : `${command} failed: ${String(body["error"])}`;

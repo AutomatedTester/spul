@@ -227,6 +227,7 @@ test("summary describes the commands of a Cypress suite", () => {
   assert.equal(action({ id: 3, command: "then", args: ["function"] }), 'cy.then("function")');
   assert.equal(action({ reply_to: 1, ok: true }), "Cypress finished command 1");
   assert.equal(action({ reply_to: 1, ok: false, error: "never found it" }), "command 1 failed: never found it");
+  assert.equal(action({ ok: false, error: "the app broke" }), "test failed: the app broke");
 });
 
 const span = (seq: number, id: string, parent?: string, attributes?: Record<string, unknown>): TimelineEvent => ({
