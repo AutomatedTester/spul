@@ -3186,6 +3186,9 @@ impl Task {
             Ok(_) => {}
             // Gone: the page went away, or the gate answered it itself.
             Err(BidiError::Command { error, .. }) if error == "no such request" => {}
+            // The same, in Chrome's words (see `send`).
+            Err(BidiError::Command { message, .. })
+                if message.contains("Invalid InterceptionId") => {}
             Err(e) => {
                 // Never leave the response blocked: fail it, and the
                 // failure is Spul's, not the app's.

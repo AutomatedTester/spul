@@ -6,11 +6,12 @@
 //! found". So [`Paused`] notes which session holds each request, and gives the
 //! answer there itself.
 //!
-//! TODO: link the Chromium bug. Once the Chrome versions that Spul supports
-//! have the fix, remove this module and its use in [`crate::network`].
+//! A way around <https://issues.chromium.org/issues/601468950>: once the Chrome
+//! versions that Spul supports have the fix, remove this module and its use in
+//! [`crate::network`].
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -29,12 +30,24 @@ struct Place {
     hold: Value,
 }
 
-/// Where Chrome holds each request, by the request's id.
+/// What Chrome said of the requests it holds.
+#[derive(Debug, Default)]
+struct Holds {
+    /// Where it holds each, by the request's id, until the request ends.
+    places: HashMap<String, Place>,
+    /// Whether it said anything of the kind, ever.
+    heard: bool,
+    /// The requests that got their response from here. Chrome's BiDi thinks
+    /// that they wait for one until they end.
+    given: HashSet<String>,
+}
+
+/// Where Chrome holds each request.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Paused(Arc<Mutex<HashMap<String, Place>>>);
+pub(crate) struct Paused(Arc<Mutex<Holds>>);
 
 impl Paused {
-    fn places(&self) -> std::sync::MutexGuard<'_, HashMap<String, Place>> {
+    fn holds(&self) -> std::sync::MutexGuard<'_, Holds> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -50,12 +63,16 @@ impl Paused {
                         session: params["session"].clone(),
                         hold: said["requestId"].clone(),
                     };
-                    self.places().insert(id.to_owned(), place);
+                    let mut holds = self.holds();
+                    holds.heard = true;
+                    holds.places.insert(id.to_owned(), place);
                 }
             }
             "network.responseCompleted" | "network.fetchError" => {
                 if let Some(id) = params["request"]["request"].as_str() {
-                    self.places().remove(id);
+                    let mut holds = self.holds();
+                    holds.places.remove(id);
+                    holds.given.remove(id);
                 }
             }
             _ => {}
@@ -70,17 +87,51 @@ impl Paused {
         method: &str,
         params: Value,
     ) -> Result<Value, BidiError> {
+        let id = params["request"].as_str().unwrap_or_default().to_owned();
         let refused = match bidi.command(method, params.clone()).await {
             Err(e) if is_misdirected(&e) => e,
+            // Nothing holds a response that was given: there is none to let go.
+            Err(BidiError::Command { error, .. })
+                if error == "invalid argument"
+                    && method == "network.continueResponse"
+                    && self.holds().given.contains(&id) =>
+            {
+                return Ok(Value::Null)
+            }
             done => return done,
         };
-        let id = params["request"].as_str().unwrap_or_default();
-        let place = self.places().get(id).cloned();
-        let Some((place, (method, params))) = place.zip(in_chromes_words(method, &params)) else {
+        let (place, heard) = {
+            let holds = self.holds();
+            (holds.places.get(&id).cloned(), holds.heard)
+        };
+        let Some(place) = place else {
+            // It has ended: the page gave up on it.
+            return Err(if heard { gone(refused) } else { refused });
+        };
+        let Some((own, params)) = in_chromes_words(method, &params) else {
             return Err(refused);
         };
-        bidi.command("goog:cdp.sendCommand", place.command(method, params))
-            .await
+        let done = bidi
+            .command("goog:cdp.sendCommand", place.command(own, params))
+            .await?;
+        if method == "network.provideResponse" {
+            self.holds().given.insert(id);
+        }
+        Ok(done)
+    }
+}
+
+/// `refused` as BiDi says it of a request that is no more.
+fn gone(refused: BidiError) -> BidiError {
+    match refused {
+        BidiError::Command {
+            method, message, ..
+        } => BidiError::Command {
+            method,
+            error: "no such request".to_owned(),
+            message,
+        },
+        other => other,
     }
 }
 
