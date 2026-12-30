@@ -55,6 +55,7 @@ use crate::{
         internal, keep_profile_in, remove_profile, start_driver, BrowserGuard, BrowserKind,
         LaunchOptions, Profile,
     },
+    cypress,
     endpoint::{Open, Socket, Timelines, CLOSING},
     record::{self, Recorder},
 };
@@ -257,7 +258,7 @@ struct Session {
     /// must not stop geckodriver mid-reply.
     deleting: AtomicBool,
     /// Spul's own BiDi connection, for recording.
-    _bidi: Arc<BidiClient>,
+    bidi: Arc<BidiClient>,
     /// The browser's BiDi socket for this session, as the driver gave it:
     /// chromedriver serves it on its own port, Firefox on another.
     upstream: String,
@@ -552,7 +553,7 @@ impl Classic {
                     recorder,
                     next_id: AtomicU64::new(1),
                     deleting: AtomicBool::new(false),
-                    _bidi: Arc::clone(&bidi),
+                    bidi: Arc::clone(&bidi),
                     upstream,
                     browser: Mutex::new(browser),
                     driver: tokio::sync::Mutex::new(driver.process),
@@ -666,6 +667,9 @@ impl Classic {
         let recorder = Arc::clone(&session.recorder);
         // Commands sent and not yet answered that change the screen.
         let changing = Mutex::new(std::collections::HashSet::<u64>::new());
+        // Whether the client is Cypress. What it sends is how it runs its
+        // tests, and not what they do.
+        let cypress = AtomicBool::new(false);
         let to_browser = async {
             while let Some(Ok(message)) = client_stream.next().await {
                 if let Message::Text(text) = &message {
@@ -673,13 +677,22 @@ impl Classic {
                         if let (Some(n), Some(method)) =
                             (command["id"].as_u64(), command["method"].as_str())
                         {
-                            if BIDI_CHANGES_SCREEN.contains(&method) {
-                                changing.lock().unwrap_or_else(|e| e.into_inner()).insert(n);
+                            if !cypress.load(Ordering::Relaxed)
+                                && cypress::opens_a_spec(method, &command["params"])
+                            {
+                                let follows =
+                                    cypress::follow(&session.bidi, &recorder, FRAME).await;
+                                cypress.store(follows.is_ok(), Ordering::Relaxed);
                             }
-                            recorder.set_cause(Some(bidi_cause(n))).await;
-                            let _ = recorder
-                                .action(json!({"source": "bidi", "command": method, "id": n, "params": command["params"]}))
-                                .await;
+                            if !cypress.load(Ordering::Relaxed) {
+                                if BIDI_CHANGES_SCREEN.contains(&method) {
+                                    changing.lock().unwrap_or_else(|e| e.into_inner()).insert(n);
+                                }
+                                recorder.set_cause(Some(bidi_cause(n))).await;
+                                let _ = recorder
+                                    .action(json!({"source": "bidi", "command": method, "id": n, "params": command["params"]}))
+                                    .await;
+                            }
                         }
                     }
                 }
@@ -693,7 +706,8 @@ impl Classic {
             while let Some(Ok(message)) = up_stream.next().await {
                 if let Message::Text(text) = &message {
                     if let Ok(reply) = serde_json::from_str::<Value>(text) {
-                        if let Some(n) = reply["id"].as_u64() {
+                        let recorded = !cypress.load(Ordering::Relaxed);
+                        if let Some(n) = reply["id"].as_u64().filter(|_| recorded) {
                             let mut body = json!({"source": "bidi", "reply_to": n, "ok": reply["type"] == "success"});
                             if reply["type"] == "error" {
                                 body["error"] = reply["error"].clone();

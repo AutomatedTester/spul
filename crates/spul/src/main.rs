@@ -537,6 +537,9 @@ fn parse_ceiling(list: &str) -> Result<Ceiling, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if let Some(endpoint) = record::stands_in() {
+        return ExitCode::from(record::pass_on(endpoint).await);
+    }
     // Browsers, services and builds must not outlive a Spul that is killed.
     system::end_all_with_this_process();
     // The commands this runs, in other directories, write to the same file.

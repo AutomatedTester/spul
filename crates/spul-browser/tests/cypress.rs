@@ -13,6 +13,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// Runs three commands, of which the last fails, and then says so.
 const RUNNER: &str = r#"<body><script>
+// The tests are in a frame, and so is what they give to a command.
+const Frame = document.body.appendChild(document.createElement("iframe")).contentWindow.Object;
 const heard = {};
 const emit = async (event, ...args) => { for (const on of heard[event] ?? []) await on(...args); };
 const command = (attributes) => ({ get: (name) => attributes[name] });
@@ -26,7 +28,7 @@ window.Cypress = {
   await emit("command:start:async", command({ name: "visit", args: ["/"] }));
   document.body.style.background = "red";
   await emit("command:end", command({ name: "visit" }));
-  const click = { name: "click", args: [{ force: true }, document.body, () => 1] };
+  const click = { name: "click", args: [Frame.assign(new Frame(), { force: true }), document.body, () => 1] };
   await emit("command:start:async", command(click));
   document.body.style.background = "blue";
   await emit("command:end", command(click));

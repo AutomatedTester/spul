@@ -1,7 +1,7 @@
 //! `spul record`: runs another tool's browser tests, and records each browser
 //! session they open.
 
-use std::{collections::BTreeSet, process::Stdio};
+use std::{collections::BTreeSet, path::PathBuf, process::Stdio};
 
 use spul_browser::browser::LaunchOptions;
 use spul_engine::record::Recorded;
@@ -11,6 +11,11 @@ use crate::{engine, system, BAD_REQUEST, FAIL, TOOL_ERROR};
 
 /// Where the command finds the endpoint its sessions have to go to.
 const URL: &str = "SPUL_WEBDRIVER_URL";
+
+/// Names the driver that a command starts by itself, as Cypress does.
+const DRIVER: &str = "GECKODRIVER_PATH";
+/// The name Spul goes by where it stands in for that driver.
+const STAND_IN: &str = "geckodriver";
 
 /// Runs `command` and gives its exit code, or Spul's own when Spul could not
 /// record it.
@@ -30,12 +35,17 @@ pub(crate) async fn record(command: &[String]) -> u8 {
         Ok(recording) => recording,
         Err(e) => return failed(&e.to_string()),
     };
+    let stand_in = match stand_in() {
+        Ok(stand_in) => stand_in,
+        Err(e) => return failed(&format!("cannot stand in for geckodriver: {e}")),
+    };
     // Listened for from before the command starts until all has ended.
     let mut signals = system::Signals::new();
     let mut command = tokio::process::Command::new(system::program(program));
     command
         .args(args)
         .env(URL, format!("http://{}", recording.local_addr()))
+        .env(DRIVER, stand_in.path().join(system::file(STAND_IN)))
         .stdin(Stdio::null())
         .kill_on_drop(true);
     system::start_to_be_ended(&mut command);
@@ -85,6 +95,59 @@ pub(crate) async fn record(command: &[String]) -> u8 {
         return TOOL_ERROR;
     }
     code
+}
+
+/// A directory in which Spul is there again, by the driver's name.
+fn stand_in() -> std::io::Result<tempfile::TempDir> {
+    let dir = tempfile::Builder::new().prefix("spul-driver-").tempdir()?;
+    system::also_at(
+        &std::env::current_exe()?,
+        &dir.path().join(system::file(STAND_IN)),
+    )?;
+    Ok(dir)
+}
+
+/// Where to pass on what a client sends to the driver that Spul stands in
+/// for, if it was started as one.
+pub(crate) fn stands_in() -> Option<String> {
+    let name = PathBuf::from(std::env::args_os().next()?);
+    if name.file_stem()? != STAND_IN {
+        return None;
+    }
+    let url = std::env::var(URL).ok()?;
+    Some(url.strip_prefix("http://")?.to_owned())
+}
+
+/// Is a geckodriver whose sessions are those of the endpoint at `endpoint`:
+/// passes on all that comes to the port in its arguments.
+pub(crate) async fn pass_on(endpoint: String) -> u8 {
+    let args: Vec<String> = std::env::args().collect();
+    let value = |name: &str| {
+        let at = args.iter().position(|arg| arg.starts_with(name))?;
+        match args[at].split_once('=') {
+            Some((_, value)) => Some(value),
+            None => args.get(at + 1).map(String::as_str),
+        }
+    };
+    let (host, port) = (value("--host"), value("--port"));
+    let at = format!("{}:{}", host.unwrap_or("127.0.0.1"), port.unwrap_or("4444"));
+    let listener = match tokio::net::TcpListener::bind(&at).await {
+        Ok(listener) => listener,
+        Err(e) => return failed(&format!("cannot listen on {at}: {e}")),
+    };
+    // As geckodriver says it, for whoever waits to read it.
+    println!("1\tgeckodriver\tINFO\tListening on {at}");
+    loop {
+        let Ok((mut client, _)) = listener.accept().await else {
+            continue;
+        };
+        let endpoint = endpoint.clone();
+        tokio::spawn(async move {
+            if let Ok(mut spul) = tokio::net::TcpStream::connect(endpoint).await {
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut spul).await;
+            }
+        });
+    }
 }
 
 /// Tells what was recorded, and what was not.
