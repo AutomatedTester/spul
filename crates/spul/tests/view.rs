@@ -49,16 +49,15 @@ fn repo_with_a_run() -> (tempfile::TempDir, String) {
 /// Starts `spul <args>` in `dir` and returns it with the URL printed on
 /// the first stdout line that has `prefix`.
 fn start(dir: &Path, args: &[&str], prefix: &str) -> (KillOnDrop, String) {
-    let mut child = KillOnDrop(
-        spul()
-            .current_dir(dir)
-            // No built live view, so the page says how to build one.
-            .env("SPUL_LIVEVIEW_DIR", dir.join("no-liveview"))
-            .args(args)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
+    let mut spul = spul();
+    // No built live view, so the page says how to build one.
+    spul.env("SPUL_LIVEVIEW_DIR", dir.join("no-liveview"));
+    started(spul.current_dir(dir).args(args), prefix)
+}
+
+/// The same for a command that is ready to run.
+fn started(spul: &mut Command, prefix: &str) -> (KillOnDrop, String) {
+    let mut child = KillOnDrop(spul.stdout(Stdio::piped()).spawn().unwrap());
     let mut lines = BufReader::new(child.0.stdout.take().unwrap()).lines();
     let url = loop {
         let line = lines.next().expect("spul exited").unwrap();
@@ -119,4 +118,33 @@ fn up_can_serve_the_live_view_beside_the_protocol() {
     let (status, body) = get(&url, "/timelines/index.json");
     assert_eq!(status, 200, "{body}");
     assert_eq!(body, r#"{"runs":[]}"#);
+}
+
+#[test]
+fn an_installed_spul_serves_the_live_view_that_came_with_it() {
+    let installed = tempfile::tempdir().unwrap();
+    let (bin, pages) = (
+        installed.path().join("bin"),
+        installed.path().join("lib/liveview/dist"),
+    );
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&pages).unwrap();
+    std::fs::write(pages.join("index.html"), "came with spul").unwrap();
+    let built = Path::new(env!("CARGO_BIN_EXE_spul"));
+    let program = bin.join(built.file_name().unwrap());
+    // A link where it can be one, since the program is large.
+    if std::fs::hard_link(built, &program).is_err() {
+        std::fs::copy(built, &program).unwrap();
+    }
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("spul.toml"), "").unwrap();
+    let mut spul = Command::new(&program);
+    spul.env_remove("SPUL_LIVEVIEW_DIR");
+    let (_view, url) = started(
+        spul.current_dir(repo.path())
+            .args(["view", "--listen", "127.0.0.1:0"]),
+        "spul live view on ",
+    );
+    let (_, body) = get(&url, "/");
+    assert!(body.contains("came with spul"), "{body}");
 }
