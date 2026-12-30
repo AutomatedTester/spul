@@ -196,6 +196,10 @@ export type ProbeMessage =
 export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
+  /** Gives the <select> of this node id the focus. False if there is none, or it is disabled. */
+  | { type: "focus"; node: string }
+  /** Selects the option of this node id in its <select>. False if there is none, or it is disabled or hidden. */
+  | { type: "choose"; node: string }
   | { type: "register"; work: string; periodic: boolean }
   /** Marks what the page may not have been told of: an input, such as a hover
    * (the default), or a step in the tab's history. */
@@ -243,6 +247,8 @@ export interface ProbeClockConfig {
 export interface ProbeReplies {
   snapshot: ProbeSnapshot;
   hitTest: ProbeHitTest;
+  focus: boolean;
+  choose: boolean;
   register: null;
   mark: null;
   "navigation.ended": null;
@@ -832,6 +838,7 @@ export interface Methods {
       session: string;
       intent: "tap" | "type" | "choose" | "scroll" | "hover";
       locator: Locator;
+      /** What to type, or the accessible name of the option to choose in the <select> or the listbox. */
       text?: string;
       max_bytes?: number;
     };
