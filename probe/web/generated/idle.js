@@ -480,7 +480,9 @@ var __spulIdle = (() => {
       this.#tools.setTimeout(() => {
         this.#looks++;
         if (!this.#loading) this.#quiet++;
-        if (this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+        const never = this.#loading && this.#isBackground();
+        if (never || this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+          this.#loading = false;
           this.#mute = !this.#spoke;
           this.#owed = 0;
           this.#going = false;
@@ -494,10 +496,13 @@ var __spulIdle = (() => {
   };
   var Loads = class {
     #win;
+    /** The browser's own, whatever the page puts in its place. */
+    #Observer;
     #waiting = /* @__PURE__ */ new Map();
     #observing = false;
     constructor(win) {
       this.#win = win;
+      this.#Observer = win.PerformanceObserver;
     }
     /**
      * Calls `then` once the script at `url` has loaded, which the browser says
@@ -519,16 +524,19 @@ var __spulIdle = (() => {
     }
     #observe() {
       if (this.#observing) return true;
-      const Observer = this.#win.PerformanceObserver;
-      if (!Observer) return false;
-      new Observer((list) => {
-        for (const { name } of list.getEntries()) {
-          const script = name.split("#", 1)[0];
-          const waiting = this.#waiting.get(script);
-          this.#waiting.delete(script);
-          waiting?.forEach((then) => then());
-        }
-      }).observe({ type: "resource" });
+      if (!this.#Observer) return false;
+      try {
+        new this.#Observer((list) => {
+          for (const { name } of list.getEntries()) {
+            const script = name.split("#", 1)[0];
+            const waiting = this.#waiting.get(script);
+            this.#waiting.delete(script);
+            waiting?.forEach((then) => then());
+          }
+        }).observe({ type: "resource" });
+      } catch {
+        return false;
+      }
       this.#observing = true;
       return true;
     }

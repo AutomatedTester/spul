@@ -134,7 +134,11 @@ class Talk {
     this.#tools.setTimeout(() => {
       this.#looks++;
       if (!this.#loading) this.#quiet++;
-      if (this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+      // The browser can name a script in words of its own, so one that has
+      // not loaded by the limit may never be said to.
+      const never = this.#loading && this.#isBackground();
+      if (never || this.#quiet * WORKER_LOOK_MS >= WORKER_SILENCE_MS || this.#stopped) {
+        this.#loading = false;
         this.#mute = !this.#spoke;
         this.#owed = 0;
         this.#going = false;
@@ -147,16 +151,20 @@ class Talk {
   }
 }
 
+type Observer = new (heard: Loaded) => { observe: (what: { type: string }) => void };
 type Loaded = (list: { getEntries: () => Array<{ name: string }> }) => void;
 
 /** The workers' scripts that are on the way. */
 class Loads {
   readonly #win: WorkerWindow;
+  /** The browser's own, whatever the page puts in its place. */
+  readonly #Observer: Observer | undefined;
   readonly #waiting = new Map<string, Array<() => void>>();
   #observing = false;
 
   constructor(win: WorkerWindow) {
     this.#win = win;
+    this.#Observer = win.PerformanceObserver as Observer | undefined;
   }
 
   /**
@@ -180,18 +188,20 @@ class Loads {
 
   #observe(): boolean {
     if (this.#observing) return true;
-    const Observer = this.#win.PerformanceObserver as
-      | (new (heard: Loaded) => { observe: (what: { type: string }) => void })
-      | undefined;
-    if (!Observer) return false;
-    new Observer((list) => {
-      for (const { name } of list.getEntries()) {
-        const script = name.split("#", 1)[0] as string;
-        const waiting = this.#waiting.get(script);
-        this.#waiting.delete(script);
-        waiting?.forEach((then) => then());
-      }
-    }).observe({ type: "resource" });
+    if (!this.#Observer) return false;
+    try {
+      new this.#Observer((list) => {
+        for (const { name } of list.getEntries()) {
+          const script = name.split("#", 1)[0] as string;
+          const waiting = this.#waiting.get(script);
+          this.#waiting.delete(script);
+          waiting?.forEach((then) => then());
+        }
+      }).observe({ type: "resource" });
+    } catch {
+      // The page makes its worker all the same.
+      return false;
+    }
     this.#observing = true;
     return true;
   }
