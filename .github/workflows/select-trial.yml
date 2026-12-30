@@ -1,0 +1,28 @@
+name: Select trial
+on:
+  push:
+    branches: [claude/project-thread-p6ndi6-select-trial]
+permissions:
+  contents: read
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        browser: [chrome, firefox]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - shell: bash
+        run: |
+          for head in headless headful; do for s in a b d; do
+            node select-trial/$s.mjs ${{ matrix.browser }} $head > out.txt 2>&1 & p=$!
+            for i in $(seq 100); do sleep 1; kill -0 $p 2>/dev/null || break; done
+            kill -9 $p 2>/dev/null || true
+            echo "######## $s $head"; cat out.txt
+          done; done
