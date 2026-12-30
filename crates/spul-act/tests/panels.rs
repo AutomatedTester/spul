@@ -105,7 +105,7 @@ fn page(html: &str) -> String {
     format!(
         "<!doctype html><title>Shop</title><style>body {{ margin: 0 }}</style>{html}<script>\
          addEventListener('click', (e) => {{ (window.taps ??= []).push(\
-           `${{e.target.textContent}} ${{e.isTrusted}} ${{scrollY > 0}}`) }})</script>"
+           `${{e.composedPath()[0].textContent}} ${{e.isTrusted}} ${{scrollY > 0}}`) }})</script>"
     )
 }
 
@@ -230,9 +230,46 @@ async fn what_is_further_down_a_panel_is_tapped_as_a_person_does_it() {
             format!("<div dir=rtl style=\"width:300px;overflow-x:auto;display:flex\">{}</div>{tall}", items.replace("display:block", "flex:0 0 100px")),
             false,
         ),
+        // As a row of columns does it in its container.
+        (
+            "wider than what holds it",
+            format!("<div style=\"width:300px;overflow:hidden\"><div style=\"margin:0 -15px;height:120px;overflow:auto\">{}</div></div>{tall}", items.replace("display:block", "display:block;width:100%")),
+            false,
+        ),
+        (
+            "partly cut off",
+            format!("<div style=\"height:200px;overflow:auto\"><div style=\"height:180px\">Top</div><div style=\"height:120px;overflow:auto\">{items}</div></div>{tall}"),
+            false,
+        ),
+        (
+            "filled by another",
+            format!("<div style=\"height:300px;width:200px;overflow:auto;scrollbar-width:none\"><div style=\"height:300px;overflow:auto;scrollbar-width:none\">{items}</div><div style=\"height:900px\"></div></div>{tall}"),
+            false,
+        ),
+        (
+            "chat log",
+            format!("<div style=\"height:120px;overflow:auto;display:flex;flex-direction:column-reverse\">{}</div>{tall}", items.replace("display:block", "flex:none")),
+            false,
+        ),
+        (
+            "zoomed",
+            format!("<div style=\"height:120px;width:200px;overflow:auto;transform:scale(2);transform-origin:0 0\">{items}</div>{tall}"),
+            false,
+        ),
+        (
+            "zoomed out",
+            format!("<div style=\"height:240px;width:200px;overflow:auto;transform:scale(.5);transform-origin:0 0\">{items}</div>{tall}"),
+            false,
+        ),
+        // It keeps the wheel for itself, as a map does.
+        (
+            "around a map",
+            format!("<div style=\"height:200px;overflow:auto\"><nav aria-label=Sizes style=\"padding-bottom:200px\">{items}</nav><div id=map style=\"position:sticky;bottom:60px;height:80px;width:100%;background:#eee\"></div></div>{tall}<script>map.addEventListener('wheel', (e) => e.preventDefault(), {{passive: false}})</script>"),
+            false,
+        ),
         (
             "shadow root",
-            format!("<x-menu></x-menu>{tall}<script>document.querySelector('x-menu').attachShadow({{mode: 'open'}}).innerHTML = '<div style=\"height:120px;overflow:auto\">{items}</div>'; document.querySelector('x-menu').shadowRoot.addEventListener('click', (e) => (window.inner = e.target.textContent), true)</script>"),
+            format!("<x-menu></x-menu>{tall}<script>document.querySelector('x-menu').attachShadow({{mode: 'open'}}).innerHTML = '<div style=\"height:120px;overflow:auto\">{items}</div>'</script>"),
             false,
         ),
     ];
@@ -248,14 +285,9 @@ async fn what_is_further_down_a_panel_is_tapped_as_a_person_does_it() {
         }
         let said = eval(&browser, "(window.taps ?? []).join()").await;
         let said = said.as_str().unwrap_or_default().to_owned();
-        let expected = if *name == "shadow root" {
-            // The page hears of the host alone.
-            [""; 3].map(|_| format!(" true {scrolls}")).join(",")
-        } else {
-            [14, 40, 2]
-                .map(|item| format!("Item {item} true {scrolls}"))
-                .join(",")
-        };
+        let expected = [14, 40, 2]
+            .map(|item| format!("Item {item} true {scrolls}"))
+            .join(",");
         if said != expected {
             wrong.push(format!("{name}: {said}"));
         }
@@ -296,16 +328,105 @@ async fn what_no_wheel_can_reach_is_still_hidden() {
         format!("<div style=\"max-height:0;overflow:auto\">{items}</div>"),
         // Before the start of what scrolls.
         "<div style=\"height:120px;overflow:auto;position:relative\"><button style=\"position:absolute;top:-200px\">Item 40</button><div style=\"height:900px\"></div></div>".into(),
+        // Folded in with a clip, and with a border around it.
+        format!("<div style=\"height:120px;overflow:auto;clip-path:inset(0 0 100% 0)\">{items}</div>"),
+        format!("<div style=\"height:0;overflow:hidden;border:1px solid\"><div style=\"height:120px;overflow:auto\">{items}</div></div>"),
+        // No wheel turns over it, and another panel lies over it.
+        format!("<div style=\"height:120px;overflow:auto;pointer-events:none\">{items}</div>"),
+        format!("<div style=\"height:120px;overflow:auto\">{items}</div><div style=\"position:absolute;inset:0;background:#fff;overflow:auto\"><div style=\"height:3000px\"></div></div>"),
         // In a panel that scrolls, but which is cut away itself.
         format!("<div style=\"height:100px;overflow:hidden\"><div style=\"height:200px\"></div><div style=\"height:120px;overflow:auto\">{items}</div></div>"),
     ];
     let url = serve(pages.iter().map(|html| page(html)).collect()).await;
     for i in 0..pages.len() {
         open(&browser, &format!("{url}{i}")).await;
-        let (kind, why) = act(&browser, &tree, Intent::Tap, "Item 40")
-            .await
-            .unwrap_err();
-        assert_eq!(kind, ErrorKind::NotActionable, "{i}: {why}");
-        assert!(why.contains("not visible"), "{i}: {why}");
+        for intent in [Intent::Tap, Intent::Scroll] {
+            let (kind, why) = act(&browser, &tree, intent, "Item 40").await.unwrap_err();
+            assert_eq!(kind, ErrorKind::NotActionable, "{i}: {why}");
+            assert!(why.contains("not visible"), "{i}: {why}");
+        }
+        let turned = "[...document.querySelectorAll('div')].some((e) => e.scrollTop !== 0)";
+        assert_eq!(eval(&browser, turned).await, false, "{i}");
+    }
+}
+
+/// A dialog has a button of its own with the name of one behind it.
+#[tokio::test]
+async fn what_a_dialog_covers_in_a_panel_is_not_taken_for_what_is_in_it() {
+    let Some((browser, tree)) = start().await else {
+        return;
+    };
+    let html = format!(
+        "<div style=\"height:120px;overflow:auto\">{}</div>\
+         <dialog><p>Sizes</p><button>Item 40</button></dialog>\
+         <script>document.querySelector('dialog').showModal()</script>",
+        items()
+    );
+    let url = serve(vec![page(&html)]).await;
+    open(&browser, &format!("{url}0")).await;
+    act(&browser, &tree, Intent::Tap, "Item 40").await.unwrap();
+    let said = eval(&browser, "document.activeElement.parentElement.localName").await;
+    assert_eq!(said, "dialog");
+}
+
+/// A button that stays in the window whatever its panel does.
+#[tokio::test]
+async fn what_can_be_seen_past_its_panels_edge_needs_no_wheel() {
+    let Some((browser, tree)) = start().await else {
+        return;
+    };
+    let html = format!(
+        "<div id=menu style=\"height:120px;overflow:auto\">{}\
+         <button style=\"position:fixed;top:112px;left:200px;height:40px\">Help</button></div>",
+        items()
+    );
+    let url = serve(vec![page(&html)]).await;
+    open(&browser, &format!("{url}0")).await;
+    for intent in [Intent::Scroll, Intent::Tap] {
+        act(&browser, &tree, intent, "Help").await.unwrap();
+    }
+    assert_eq!(eval(&browser, "menu.scrollTop").await, 0);
+}
+
+/// A text has a box of its own, which is not that of the element it is in.
+#[tokio::test]
+async fn a_scroll_to_a_text_in_a_panel_brings_the_text_into_view() {
+    let Some((browser, tree)) = start().await else {
+        return;
+    };
+    let lines: String = (0..40).map(|i| format!("Line {i}<br>")).collect();
+    let pages = [
+        format!("<div id=menu style=\"height:100px;overflow:auto\"><div>{lines}</div></div>"),
+        format!("<div id=menu style=\"height:100px;overflow:auto\">{lines}</div>"),
+    ];
+    let url = serve(pages.iter().map(|html| page(html)).collect()).await;
+    for i in 0..pages.len() {
+        open(&browser, &format!("{url}{i}")).await;
+        for line in [8, 39, 1] {
+            let mut actor = Actor::new(browser.as_ref(), &tree, &Discard);
+            actor.config.idle_ceiling = CEILING;
+            let params = ActPerformParams {
+                session: "s".into(),
+                intent: Intent::Scroll,
+                locator: Locator {
+                    role: Some("text".into()),
+                    name: Some(format!("Line {line}")),
+                    ..Locator::default()
+                },
+                text: None,
+                max_bytes: None,
+            };
+            within(actor.perform(&params)).await.unwrap();
+            let shown = format!(
+                "(() => {{ const range = document.createRange(); \
+                 const texts = document.createTreeWalker(menu, NodeFilter.SHOW_TEXT); \
+                 while (texts.nextNode().data !== 'Line {line}'); \
+                 range.selectNodeContents(texts.currentNode); \
+                 const a = range.getBoundingClientRect(), b = menu.getBoundingClientRect(); \
+                 const middle = (a.top + a.bottom) / 2; \
+                 return middle > b.top && middle < b.bottom; }})()"
+            );
+            assert_eq!(eval(&browser, &shown).await, true, "{i}: Line {line}");
+        }
     }
 }
