@@ -44,6 +44,10 @@ async fn within<T>(f: impl Future<Output = T>) -> T {
         .expect("timed out")
 }
 
+/// How long `/slow/worker.js` takes to come: longer than a worker may say
+/// nothing.
+const SLOW: Duration = Duration::from_secs(3);
+
 /// Opens a page that runs `script` once it has loaded, waits until it has
 /// settled, and gives what it logged by then and how long that took. `None`
 /// if there is no browser.
@@ -74,7 +78,11 @@ async fn settled(script: &str) -> Option<(String, Duration)> {
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let n = tcp.read(&mut buf).await.unwrap_or(0);
-                let script = buf[..n].starts_with(b"GET /worker.js");
+                let slow = buf[..n].starts_with(b"GET /slow/worker.js");
+                let script = slow || buf[..n].starts_with(b"GET /worker.js");
+                if slow {
+                    tokio::time::sleep(SLOW).await;
+                }
                 let (kind, body) = if script {
                     ("text/javascript", WORKER)
                 } else {
@@ -155,6 +163,13 @@ async fn a_page_waits_for_what_it_asked_a_worker() {
              const w = new Mine('/worker.js');\
              w.addEventListener('message', heard);\
              w.postMessage([600, 'one ']);",
+            "one ",
+        ),
+        // It says nothing while its script is on the way.
+        (
+            "const w = new Worker('/slow/worker.js#it');\
+             w.onmessage = heard;\
+             w.postMessage([5, 'one ']);",
             "one ",
         ),
     ] {

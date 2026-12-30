@@ -28,7 +28,13 @@ function page() {
       return this.#port;
     }
   }
-  const win = { Worker: FakeWorker, SharedWorker: FakeShared, MessagePort: Port };
+  const win = {
+    Worker: FakeWorker,
+    SharedWorker: FakeShared,
+    MessagePort: Port,
+    PerformanceObserver: undefined as unknown,
+    document: { baseURI: "http://app.test/docs/" },
+  };
   const busy: string[] = [];
   const tasks: Array<() => void> = [];
   let now = 0;
@@ -196,5 +202,37 @@ test("a message that cannot be sent asks nothing", () => {
   const p = page();
   const w = new p.win.Worker("/a.js");
   assert.throws(() => w.postMessage(() => {}));
+  assert.deepEqual(p.busy, []);
+});
+
+test("a worker has its silence from when its script has loaded", () => {
+  const p = page();
+  const loads: Array<(names: string[]) => void> = [];
+  p.win.PerformanceObserver = class {
+    constructor(heard: (list: { getEntries: () => Array<{ name: string }> }) => void) {
+      loads.push((names) => heard({ getEntries: () => names.map((name) => ({ name })) }));
+    }
+    observe() {}
+  };
+  const load = (...names: string[]) => loads.forEach((tell) => tell(names));
+  const w = new p.win.Worker("search.js#one");
+  w.postMessage(1);
+  p.pass(WORKER_SILENCE_MS + WORKER_LOOK_MS);
+  assert.equal(p.busy.length, 1);
+  load("http://app.test/other.js", "http://app.test/docs/search.js");
+  p.pass(WORKER_SILENCE_MS - WORKER_LOOK_MS);
+  assert.equal(p.busy.length, 1);
+  p.pass(WORKER_LOOK_MS);
+  assert.deepEqual(p.busy, []);
+  // One whose script never comes is waited for as long as any.
+  new p.win.Worker("/never.js").postMessage(1);
+  p.pass(WORKER_LIMIT_MS - WORKER_LOOK_MS);
+  assert.equal(p.busy.length, 1);
+  p.pass(WORKER_LOOK_MS);
+  assert.deepEqual(p.busy, []);
+  // Nothing tells when one that the page made itself has loaded.
+  const made = new p.win.Worker("blob:http://app.test/1");
+  made.postMessage(1);
+  p.pass(WORKER_SILENCE_MS);
   assert.deepEqual(p.busy, []);
 });
