@@ -185,6 +185,20 @@ fn a_grid_that_is_not_there_is_named() {
     assert!(!said.contains("secret"), "{said}");
 }
 
+/// The address may hold a password, and a CI log keeps what is printed.
+#[test]
+fn a_grid_address_that_is_refused_is_not_printed() {
+    for address in ["https://ada:secret@grid", "http://ada:sec#ret@grid"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_spul"))
+            .args(["record", "--grid", address, "--", "node"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(said.contains("--grid") && !said.contains("sec"), "{said}");
+    }
+}
+
 /// Its tests may have passed, but in a browser that Spul never saw.
 #[test]
 fn a_command_that_opens_no_session_here_is_a_tool_error() {
