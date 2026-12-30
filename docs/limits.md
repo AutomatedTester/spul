@@ -38,8 +38,9 @@ and where, is in [Supported frameworks](frameworks.md).
 ## Your tests
 
 - **Tests written with Spul's client are in TypeScript or JavaScript.** Your unit
-  tests stay in the language and the runner they have, and
-  [a WebDriver BiDi suite](adopting.md) can stay as it is.
+  tests stay in the language and the runner they have. Tests in WebdriverIO keep
+  running beside Spul, which does not record them yet, and
+  [can move one file at a time](coming-from-webdriverio.md).
 - **Elements are found by role and name.** There are no CSS selectors, XPath or
   test ids. A control that has no accessible name needs one, unless it is the
   only one of its role.

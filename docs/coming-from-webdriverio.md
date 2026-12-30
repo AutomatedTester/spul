@@ -1,0 +1,244 @@
+# Coming from WebdriverIO
+
+Move one spec file at a time. Both suites can live in one repository for as long
+as you need, so there is no day on which everything has to change.
+
+Most of the work is not in the tests. It is in letting Spul start your app, and in
+giving a name to the controls that only a CSS selector could find.
+
+## Before you start
+
+Keep these tests in WebdriverIO. Spul has nothing for them yet:
+
+| The test | Why it stays |
+| --- | --- |
+| Runs in Safari or Edge, or on a phone through Appium | Spul runs web apps in Chrome and Firefox |
+| Uploads a file, drags something, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
+| Works inside an iframe | Spul sees the frame, and not what is in it |
+| Follows a link that opens a new tab | Spul does not follow it, and the test can hang |
+| Says yes to `alert`, `confirm` or `prompt` | The browser's own dialogs are dismissed. A dialog that your page draws works |
+| Compares screenshots | Spul records them, and compares what the page says |
+| Is written for Cucumber | Nothing runs `.feature` files. Mocha and Jasmine tests can move |
+| Tests a site you do not build | A test reaches no real host unless you let it |
+
+[What Spul does not do](limits.md) has the rest. If this is most of your suite, wait.
+
+## Set it up
+
+1. **Keep `npm test` for Spul.** `spul test` runs the `test` script of
+   `package.json`. If that starts WebdriverIO, give it another name first:
+
+   ```json
+   "scripts": {
+     "test:wdio": "wdio run wdio.conf.js"
+   }
+   ```
+
+2. **Install Spul and let it look at your app:**
+
+   ```sh
+   npm install --save-dev @spul/test
+   npx spul init --config
+   ```
+
+   This says in `spul.toml` how your app starts. If Spul does not know your
+   framework, write it yourself. This is a server in Node.js:
+
+   ```toml
+   [services.shop]
+   start = ["node", "server.js"]   # it has to listen on the port in PORT
+   runtime = "node"
+   port = 4001
+
+   [slices.shop]
+   services = ["shop"]
+
+   [world]
+   slice = "shop"
+   ```
+
+   It takes the place of `baseUrl`, and of what `onPrepare` or a service in
+   `wdio.conf.js` started. A test opens the app at `http://shop/`.
+
+3. **Give the new tests a script and a directory of their own:**
+
+   ```json
+   "test": "node --test --test-concurrency=1 \"e2e/**/*.test.ts\""
+   ```
+
+   If `test` runs your unit tests, keep them there too: `"vitest run && node --test ..."`.
+   Spul runs that one script, so tests in another would be left out.
+
+## One test, before and after
+
+```js
+// WebdriverIO
+describe("shop", () => {
+  before(async () => {
+    await browser.url("/");
+    await $("#email").setValue("ada@example.com");
+    await $("#password").setValue("secret");
+    await $("button[type=submit]").click();
+    await $("#search").waitForDisplayed();
+  });
+
+  it("adds to the basket", async () => {
+    await $('//li[.//h2[text()="Oak board"]]//button').click();
+    await $(".toast").waitForDisplayed();
+    await expect($(".toast")).toHaveText("Oak board added");
+    await expect($(".total")).toHaveText(expect.stringContaining("£30"));
+  });
+});
+```
+
+```ts
+// Spul
+import { expect, test, type Session } from "@spul/test";
+
+async function signIn(session: Session) {
+  await session.open("http://shop/");
+  await session.app.textbox("Email").type("ada@example.com");
+  await session.app.textbox("Password").type("secret");
+  await session.app.button("Sign in").tap();
+}
+
+test("adds to the basket", async (session) => {
+  await signIn(session);
+  await session.app.role("listitem", "Oak board").button("Add to basket").tap();
+  await expect(session.app.status().role("text", "Oak board added")).toBeVisible();
+  await expect(session.app.role("text", "Total: £30")).toBeVisible();
+});
+```
+
+## What is different
+
+- **Every test starts in a new browser.** WebdriverIO keeps one session for a whole
+  spec file, so a test can lean on the one before it. Here each test does its own
+  setting up. Turn a `before` into a function that each test calls, as above.
+- **There is no waiting.** Each line runs once the app has finished with the one
+  before. Delete `waitFor...`, `waitUntil` and `pause`. Where one was the check
+  itself, write the check.
+- **Elements have a role and a name**, as a screen reader says them. There are no
+  CSS selectors, XPath or test ids. If you used `aria/` selectors, you have the
+  names already.
+- **A name is the whole name.** `"£30"` does not find "Total: £30". Runs of spaces
+  count as one.
+- **Two matches are an error**, where `$` takes the first. Look inside something
+  that has a name: `session.app.navigation("Main").link("Basket")`.
+- **Time stands still** unless a test moves it. A wait of up to 300 ms, such as that
+  of a search box, is run for you. The clock starts on 1 January 2000.
+- **Nothing is retried.** `retries` and `specFileRetries` have no counterpart. A
+  failure says what first differed from the last run that passed, once a run of
+  committed files has passed.
+
+### When a control has no name
+
+In the example, `listitem "Oak board"` works because the app says what the card is:
+
+```html
+<li aria-label="Oak board">
+```
+
+Without it, three cards each have a button "Add to basket", and nothing tells them
+apart. An icon with no text needs a name too: `<button aria-label="Empty basket">`.
+These are changes to your app. They also make it work for people who use a screen
+reader.
+
+## Command by command
+
+| WebdriverIO | Spul |
+| --- | --- |
+| `browser.url("/basket")` | `session.open("http://shop/basket")` |
+| `$("button=Pay")`, `$("aria/Pay")` | `session.app.button("Pay")` |
+| Any other role | `session.app.role("combobox", "Delivery")` |
+| `$(a).$(b)` | `session.app.dialog("Payment").button("Pay")` |
+| `click()` | `tap()` |
+| `setValue("mug")` | `type("mug")`, which replaces what was there |
+| `addValue(" red")` | `type("mug red")`: the old text and the new |
+| `clearValue()` | `type("")` |
+| `keys("Enter")` after typing | `type("mug\n")` |
+| `selectByVisibleText("Next day")` | `choose("Next day")` |
+| `moveTo()`, `scrollIntoView()` | `hover()`, `scroll()` |
+| `browser.back()` | `session.lifecycle({ event: "back" })` |
+| `waitForDisplayed()`, `waitUntil()`, `pause()` | Nothing, if it only waited. If it is what the test is about, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
+| `pause(3000)`, for a timer of the app | `session.caller.call("clock.advance", { session: session.id, ms: 3000 })` |
+| `expect(el).toBeDisplayed()` | `expect(el).toBeVisible()` |
+| `expect(el).not.toBeDisplayed()`, `.not.toExist()` | `expect(el).toBeHidden()` |
+| `expect(el).toBeEnabled()`, `.toBeDisabled()`, `.toHaveValue(v)` | The same |
+| `expect(el).toHaveText("Total: £30")`, `getText()` | `expect(session.app.role("text", "Total: £30")).toBeVisible()`: see below |
+| `toHaveTitle("Shop")` | `expect(session.app.role("document", "Shop")).toBeVisible()` |
+| `toBeSelected()`, `toBeChecked()` | No assertion yet. `session.tree()` says which are `checked` |
+| `toHaveUrl()`, `toHaveAttribute()` | Nothing. Check what the page shows for it |
+| `$$(".product")` and its length | Check what should be there, and what should not, by name |
+| `browser.execute()`, `getCSSProperty()` | Nothing. Check what a person would see |
+| `browser.mock(url)` | An answer in `spul.toml`: see below |
+| `saveScreenshot()` | Nothing. Every step has one, in `spul view` |
+| Page objects | Functions that take the session. Many are no longer worth having |
+
+### Text
+
+`role("text", ...)` finds text in a paragraph, a list item or a message. The text of a
+heading, a button, a link or a table cell is its name, so look for that:
+`session.app.heading("Products")`. Text with markup inside is in parts:
+`<p>Total: <b>£30</b></p>` is "Total:" and "£30", with a check for each.
+
+### What should not be there
+
+`toBeHidden()` also passes for a name that never was there, so a slip in the name
+goes unseen. First check the same element with `toBeVisible()`, while it is there.
+
+### Answers instead of `browser.mock`
+
+A host that you do not run is a fixture. When the page itself asks another host, a
+browser wants the header below, as it does outside a test:
+
+```toml
+[world.fixtures.rates]
+match = { url = "https://api.rates.example/latest*" }
+response = { json = { GBP = 1 }, headers = { "access-control-allow-origin" = "*" } }
+```
+
+A service that Spul runs answers for itself, even where a fixture matches. To put
+an answer in its place for one test, use a fault:
+
+```toml
+[[world.overrides]]
+tests = "my-app::says when there are no products"
+
+[[world.overrides.faults]]
+kind = "answer"
+match = { url = "http://shop/api/products*" }
+status = 200
+json = []
+```
+
+`my-app` is the `name` in `package.json`. For a test inside a `describe`, write
+`my-app::basket > says when there are no products`. A name that fits no test changes
+nothing, and nothing says so. [The world](../spec/world.md) has all the
+settings.
+
+## Your reports
+
+`spul test` prints a line for each test, with the reason when it fails.
+`spul test run --selection all --json` gives the same as JSON. `spul view` shows each
+step of a run, with its screenshot, network and logs.
+
+For anything else, add a reporter of Node.js's test runner to the `test` script.
+JUnit is built in. `npx spul test` then writes `junit.xml`:
+
+```json
+"test": "node --test --test-concurrency=1 --test-reporter=junit --test-reporter-destination=junit.xml \"e2e/**/*.test.ts\""
+```
+
+Allure has [a package for it](https://www.npmjs.com/package/allure-node-test). A
+reporter written for WebdriverIO does not work here.
+
+**When Spul could not tell**, these reports say that the test was skipped, and
+`spul test` says `tool_error` and exits with 3. So let your CI go by what `spul test` exits
+with, and not by the report alone.
+
+## Know that a moved test works
+
+A test that passes may check nothing. Before you delete the old one, break what it is
+about in the app and run `npx spul test`. The new test has to fail, and say why. Then
+put the app back.

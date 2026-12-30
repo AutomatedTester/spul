@@ -11,6 +11,10 @@ next.
 | 4: Clock and data | A virtual clock, and a saved starting state for each test | Time read through the platform's own calls | Runs that repeat exactly, and the first divergence when one fails |
 | 5: Impact graph | Nothing for Cargo, npm workspaces, Python projects and Ruby projects with a `Gemfile`, which Spul reads as they are | A build that can say what depends on what, and [service addresses read from the environment](#service-addresses-come-from-the-environment) | Only the tests a change reaches, and what the change leaves untested |
 
+Rung 1 cannot be used yet: Spul has the endpoint, and no command that starts it.
+If your suite is in WebdriverIO, [move it one spec file at a
+time](coming-from-webdriverio.md), which is rung 2 onwards.
+
 ## Service addresses come from the environment
 
 **A rule of rung 5:** the app and its tests read the address of each service
