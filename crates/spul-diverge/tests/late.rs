@@ -754,3 +754,93 @@ fn all_that_a_service_did_can_be_late_and_its_end_later_still() {
         p
     });
 }
+
+impl Page {
+    fn fail(&mut self, path: &str, error: &str) -> &mut Page {
+        let request = format!("{}{path}", self.log.run);
+        self.push(
+            "browser",
+            Stream::Network,
+            json!({"phase": "error", "request": request, "method": "GET",
+                "url": format!("http://shop{path}"), "error": error}),
+        )
+    }
+
+    fn tree(&mut self, total: &str) -> &mut Page {
+        self.push(
+            "browser",
+            Stream::Tree,
+            json!({"root": {"id": "n0", "role": "document", "name": total}}),
+        )
+    }
+}
+
+const CANCELLED: [&str; 2] = ["NS_BINDING_ABORTED", "net::ERR_ABORTED"];
+
+/// A page that asks for its basket and shows it without the answer, which it
+/// no longer wants. `error` is what the browser says of that, if anything.
+fn unwanted(run: &str, error: Option<&str>, rows: u64) -> Page {
+    let mut p = Page::new(run);
+    p.frame().ask("/cart").served("received", "/cart");
+    p.served("answered", "/cart").tree("Basket");
+    if let Some(error) = error {
+        p.fail("/cart", error);
+    }
+    p.tree("Basket, 3 items");
+    p.frame().ask("/code").served("received", "/code");
+    p.query(rows).served("answered", "/code");
+    p.answer("/code", 200);
+    p
+}
+
+#[test]
+fn a_browser_may_not_say_that_a_request_was_cancelled() {
+    for error in CANCELLED {
+        for (a, z) in [(Some(error), None), (None, Some(error))] {
+            let result = check(&unwanted("r9", a, 2), &unwanted("r7", z, 2));
+            assert_eq!(result.outcome, DivergeOutcome::Same, "{result:?}");
+        }
+    }
+}
+
+#[test]
+fn what_differs_after_a_cancelled_request_is_the_first_difference() {
+    for (a, z) in [(Some(CANCELLED[0]), None), (None, Some(CANCELLED[0]))] {
+        let result = check(&unwanted("r9", a, 1), &unwanted("r7", z, 2));
+        let line = result.first.expect("a query differs").line;
+        assert!(line.contains("rows is 1; the baseline r7 had 2"), "{line}");
+    }
+}
+
+#[test]
+fn a_request_that_failed_is_not_one_that_was_cancelled() {
+    let refused = Some("NS_ERROR_CONNECTION_REFUSED");
+    for (a, z) in [(refused, None), (None, refused)] {
+        let result = check(&unwanted("r9", a, 2), &unwanted("r7", z, 2));
+        let line = result.first.expect("the failure differs").line;
+        assert!(line.contains("CONNECTION_REFUSED"), "{line}");
+    }
+}
+
+#[test]
+fn a_request_cancelled_in_one_run_and_answered_in_the_other_differs() {
+    // Each run asks twice, and it is the same one of the two that counts.
+    let page = |run: &str, cancelled: bool| {
+        let mut p = Page::new(run);
+        p.frame().ask("/cart");
+        if cancelled {
+            p.fail("/cart", CANCELLED[0]);
+        } else {
+            p.answer("/cart", 200);
+        }
+        p.frame().ask("/cart");
+        let again = json!(format!("{run}/cart again"));
+        p.log.events.last_mut().unwrap().body["request"] = again;
+        p
+    };
+    for cancelled in [true, false] {
+        let result = check(&page("r9", cancelled), &page("r7", !cancelled));
+        let line = result.first.expect("the answer differs").line;
+        assert!(line.contains("/cart"), "{line}");
+    }
+}
