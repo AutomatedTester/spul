@@ -301,6 +301,11 @@ async fn a_command_the_remote_end_never_answers_fails_naming_it() {
     let fake = fake(|mut p| async move {
         let stuck = p.recv().await;
         assert_eq!(stuck["method"], "script.callFunction");
+        // It still answers other commands, so the connection is kept.
+        let asked = p.recv().await;
+        assert_eq!(asked["method"], "browsingContext.getTree");
+        p.send(json!({"type": "success", "id": asked["id"], "result": {}}))
+            .await;
         // The answer comes too late, and the connection still works.
         let next = p.recv().await;
         p.send(json!({"type": "success", "id": stuck["id"], "result": {"late": true}}))
@@ -327,6 +332,35 @@ async fn a_command_the_remote_end_never_answers_fails_naming_it() {
     let ok = within(client.command("session.status", json!({}))).await;
     assert_eq!(ok, Ok(json!({"ok": true})));
     drop(client);
+    fake.done().await;
+}
+
+/// Each later command would wait as long as the first, and so would each test
+/// that gets this browser next.
+#[tokio::test]
+async fn a_remote_end_that_answers_nothing_any_more_is_given_up() {
+    let fake = fake(|mut p| async move {
+        p.recv().await;
+        assert!(p.closed().await, "the client kept the connection");
+    })
+    .await;
+    let client = BidiClient::connect(&fake.url)
+        .await
+        .unwrap()
+        .with_command_ceiling(Duration::from_millis(200));
+    let mut events = client.events_where(|_| true);
+    let first = within(client.command("input.performActions", json!({}))).await;
+    assert_eq!(
+        first,
+        Err(BidiError::Unanswered {
+            method: "input.performActions".into(),
+            after_ms: 200,
+        })
+    );
+    within(client.closed()).await;
+    assert_eq!(within(events.recv()).await, None);
+    let next = within(client.command("session.status", json!({}))).await;
+    assert_eq!(next, Err(BidiError::Closed));
     fake.done().await;
 }
 

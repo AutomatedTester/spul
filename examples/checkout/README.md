@@ -7,6 +7,7 @@ behind the client written in more than one language.
 | Part | Here | What it is |
 | --- | --- | --- |
 | Web client | `web/` | TypeScript, no framework. Add items, apply a discount code, choose a saved card, pay, see the confirmation. Built into `dist/web`, which the cart service serves. |
+| Android app | `android/` | Kotlin: Jetpack Compose, a screen of Views and a web page for the receipt. The same checkout as the web client's, with tests of its own ([android/README.md](android/README.md)). |
 | Suite | `suite/`, `harness/`, `tapes/` | The web client's tests, through Spul, by role and name only, with both services answered from tapes. `suite/services.e2e.ts` runs both services instead. |
 | Cart service | `cart/` | Node.js (`node:http`, `pg`). Carts, saved cards, orders, and a job queue in Postgres that emails each order's receipt. Calls pricing for every price. |
 | Pricing service | `pricing/` | Python (asyncio, aiohttp, asyncpg). Quotes a cart's lines: the catalogue, discount codes with tiers, VAT. |
