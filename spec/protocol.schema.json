@@ -440,7 +440,7 @@
           "description": "The page's navigation to url ended and brought no new page: a download that is complete or was given up, an answer with no content, or a failure. The probe stops waiting for that page. Does nothing if the probe is not waiting for url. Replies null.",
           "type": "object",
           "required": ["type", "url"],
-          "properties": { "type": { "const": "navigation.ended" }, "url": { "type": "string" } },
+          "properties": { "type": { "const": "navigation.ended" }, "url": { "type": "string" }, "download": { "description": "True for a file, which the browser has or gave up on. That ends one wait, not all for url, and the first one for any file if none is for url. Absent for anything else.", "type": "boolean" } },
           "additionalProperties": false
         },
         {
@@ -907,7 +907,7 @@
         "diff": { "description": "Cut like tree.get when it would pass max_bytes: a replaced subtree keeps its smaller form and the rest is in handles.", "$ref": "#/$defs/TreeDiff" },
         "bytes": { "type": "integer", "minimum": 0 },
         "handles": { "type": "array", "items": { "$ref": "#/$defs/Handle" } },
-        "downloads": { "description": "The files that the browser saved because of the action, in the order they were complete. Absent if there were none. The action waits for a file that a link or a navigation started to download, and one that failed is not here.", "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Download" } }
+        "downloads": { "description": "The files that the browser saved because of the action, in the order they were complete. Absent if there were none. The action waits for a file that a link of the page or a navigation started to download, but not for one of a link in a frame or of another tab. One that failed is not here.", "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Download" } }
       },
       "additionalProperties": false
     },

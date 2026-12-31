@@ -702,9 +702,15 @@ pub enum ProbeCommand {
     ClockNow,
     /// The page's navigation to `url` ended and brought no new page (a
     /// download, an answer with no content, a failure): the probe stops
-    /// waiting for one. Replies null.
+    /// waiting for one. `download` says that it was for a file, which the
+    /// browser has or gave up on: that ends one wait, not all for `url`, and
+    /// the first one for any file if none is for `url`. Replies null.
     #[serde(rename = "navigation.ended")]
-    NavigationEnded { url: String },
+    NavigationEnded {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        download: Option<bool>,
+    },
     /// The document asked for `url`, a script, a style sheet or a preload
     /// that its HTML did not name: the probe reports the page busy until
     /// [`ImportEnded`](Self::ImportEnded), and then until the code has run.
