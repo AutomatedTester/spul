@@ -34,6 +34,8 @@ export interface Taking {
   answered: () => void;
   /** The page has given up on it. */
   dropped: () => void;
+  /** Whether the gate has asked about it: it has the answer whole, unless it passes on one from outside. */
+  isHeld: () => boolean;
 }
 
 /** What has become of a request. */
@@ -115,6 +117,7 @@ export class Answers {
       },
       answered: goesOn,
       dropped: () => over(false),
+      isHeld: () => asked.tell !== undefined,
     };
   }
 

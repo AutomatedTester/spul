@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { VIEW } from "../src/lib/demo.ts";
 import { guideSlugs } from "../src/lib/guides.ts";
 import { attributes, fileAt, files, loads, loadsInCss, ORIGIN, pages, read } from "./pages.ts";
 
@@ -16,7 +17,8 @@ test("every link to the site itself leads to something on it", () => {
       if (url.origin !== ORIGIN) continue;
       const file = fileAt(url.pathname);
       if (file === undefined) dead.push(`${address} links to ${href}`);
-      else if (url.hash.length > 1 && file.endsWith(".html")) {
+      // What the live view's addresses name is for test/demo.test.ts.
+      else if (url.hash.length > 1 && file.endsWith(".html") && url.pathname !== VIEW) {
         const id = decodeURIComponent(url.hash.slice(1));
         if (!attributes(read(file), "\\w[\\w-]*", "id").includes(id)) dead.push(`${address} links to ${href}, and there is no such part`);
       }

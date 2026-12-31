@@ -104,6 +104,20 @@ test("every intent maps to act.perform, with text where it takes one", async () 
   );
 });
 
+test("a key goes to an element, or wherever the focus is", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push(actPass, actPass);
+  await session.app.textbox("Search").press("Enter");
+  await session.press("Shift+Tab");
+  assert.deepEqual(
+    daemon.calls.map((c) => c.params),
+    [
+      { session: session.id, intent: "press", locator: { role: "textbox", name: "Search" }, key: "Enter" },
+      { session: session.id, intent: "press", key: "Shift+Tab" },
+    ],
+  );
+});
+
 test("a role without a name and a test handle are valid locators", async () => {
   const { daemon, session } = await started();
   daemon.answers.push(actPass, actPass);
