@@ -143,8 +143,10 @@ each("on a real clock the time is the machine's", async (t, library) => {
 each(
   "a schema that is not trusted has the session's time too",
   async (t, library) => {
-    const { post } = await notes(t, library);
+    const { post, said } = await notes(t, library);
     assert.deepEqual(await post("/strict"), [{ at: "2000-01-31 12:30:15" }]);
+    // A script that begins with a PRAGMA is still one.
+    assert.deepEqual(said()[0], ["PRAGMA foreign_keys = ON; DROP TABLE IF EXISTS gone; PRAGMA trusted_schema = OFF", 0]);
   },
   clocked,
 );
