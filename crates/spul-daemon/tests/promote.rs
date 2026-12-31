@@ -195,6 +195,10 @@ async fn checkout(daemon: &Daemon, s: &str) {
             json!({"session": s, "intent": "press", "key": "Shift+Tab"}),
         ),
         (
+            Method::ActPerform,
+            json!({"session": s, "intent": "upload", "locator": {"role": "button", "name": "Scan card"}, "files": ["cards/front.png", "cards/back.png"]}),
+        ),
+        (
             Method::AppLifecycle,
             json!({"session": s, "event": "push", "payload": {"title": "Paid", "a-b": [1, null], "__proto__": {"x": true}}}),
         ),
