@@ -119,8 +119,7 @@ an `enum` an object `as const`, and a path alias an entry `#pages/*` of `imports
 | `hover`, `scrollIntoViewIfNeeded` | `hover()`, `scroll()` |
 | `fill(v)`, `clear()`, `press("Enter")` after typing | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")` |
 | `selectOption(v)` | `choose(text)`: what the option says, not its `value` |
-| `frameLocator`, `waitForEvent("popup")` | Nothing: what is in an iframe is found like the rest, and after the tap the test is in the new tab. `session.lifecycle({ event: "close_tab" })` goes back |
-| `goBack`, `reload` | `session.lifecycle({ event: "back" })`; `session.open()` with the same address |
+| `frameLocator`, `waitForEvent("popup")`; `goBack`, `reload` | Nothing: an iframe is part of the page, and a tap that opens a tab leads into it, until `session.lifecycle({ event: "close_tab" })`; `session.lifecycle({ event: "back" })`, `session.open()` with the same address |
 | `waitFor...`, `expect.poll`, `toPass`, `retries`, a longer timeout | Nothing if it only waited. If it checks something, write the check |
 | `waitForRequest` as a check | `session.history.once({ stream: "network", method: "GET", url })`. Sent once in the whole test; `{{literal url}}` is all of the address, no patterns |
 | `clock.runFor(ms)`, or a wait for a timer of the app, longer than 300 ms | `session.caller.call("{{literal clock.advance}}", { session: session.id, ms })` |
