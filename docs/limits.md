@@ -64,6 +64,10 @@ and where, is in [Supported frameworks](frameworks.md).
   shadow root either.
 - **Going back and forward, and being offline, work. Other events around the app
   do not yet**, such as going to the background or getting a push message.
+- **A service worker or shared worker may still reach the network** of an app that
+  is offline. Chrome stops theirs only in a test with a `[world]`, and Firefox
+  not at all. In Firefox, a request that another worker makes in such a test never
+  ends while the app is offline, if the app is at an `http:` address.
 
 ## Runs that repeat
 

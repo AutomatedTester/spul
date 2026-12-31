@@ -16,15 +16,13 @@ const HEARD_WITHIN: Duration = Duration::from_secs(1);
 /// those opened later, or gives it back.
 ///
 /// It returns once the page in `context` has had its `offline` or `online`
-/// event: the browser answers before that. The answer is whether that page is
-/// one that can settle. Firefox's own page for one that did not load is not: it
-/// has no `load` event.
+/// event: the browser answers before that.
 pub(crate) async fn set_offline(
     bidi: &BidiClient,
     user_context: &str,
     context: &str,
     offline: bool,
-) -> ToolResult<bool> {
+) -> ToolResult<()> {
     let conditions = offline.then(|| json!({"type": "offline"}));
     let params = json!({"networkConditions": conditions, "userContexts": [user_context]});
     bidi.command("emulation.setNetworkConditions", params)
@@ -33,8 +31,7 @@ pub(crate) async fn set_offline(
     // on its way when `onLine` changes, and comes before a timer set then.
     let heard = json!({
         "functionDeclaration": "(online) => new Promise((heard) => {
-            const loads = !document.documentURI.startsWith('about:neterror');
-            const changed = () => setTimeout(() => heard(loads));
+            const changed = () => setTimeout(heard);
             if (navigator.onLine === online) changed();
             else addEventListener(online ? 'online' : 'offline', changed, { once: true });
         })",
@@ -44,6 +41,6 @@ pub(crate) async fn set_offline(
     });
     // A page that goes meanwhile has nothing to hear.
     let heard = bidi.command("script.callFunction", heard);
-    let heard = tokio::time::timeout(HEARD_WITHIN, heard).await;
-    Ok(!matches!(heard, Ok(Ok(heard)) if heard["result"]["value"] == false))
+    let _ = tokio::time::timeout(HEARD_WITHIN, heard).await;
+    Ok(())
 }

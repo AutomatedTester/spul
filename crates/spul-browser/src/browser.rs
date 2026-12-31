@@ -1080,24 +1080,20 @@ impl Tab {
     /// Takes the network away from the tab's session, or gives it back, and
     /// marks the page with a `lifecycle` busy once it has heard of it. A page
     /// that leaves for another at that has the other's `load` instead. So
-    /// settle from either, unless this says that the page cannot settle: it is
-    /// the browser's own, for one that did not load.
-    pub async fn set_offline(&self, offline: bool) -> ToolResult<bool> {
+    /// settle from either.
+    pub async fn set_offline(&self, offline: bool) -> ToolResult<()> {
         let tab = self.driving();
         // As before a step in the history: what the page has said so far is
         // not about this.
         let _ = tab.document().await;
         self.history
             .a_step_comes_next(&mut *self.probe.lock().await);
-        let settles =
-            offline::set_offline(self.bidi(), &self.user_context, &self.context, offline).await?;
-        if settles {
-            let mark = json!(ProbeCommand::Mark {
-                reason: Some(MarkReason::Lifecycle),
-            });
-            let _ = tab.probe_call(mark).await;
-        }
-        Ok(settles)
+        offline::set_offline(self.bidi(), &self.user_context, &self.context, offline).await?;
+        let mark = json!(ProbeCommand::Mark {
+            reason: Some(MarkReason::Lifecycle),
+        });
+        let _ = tab.probe_call(mark).await;
+        Ok(())
     }
 
     /// The user context this tab owns.

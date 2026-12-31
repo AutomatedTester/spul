@@ -1577,13 +1577,7 @@ impl Browsers {
         live.writer.trace(|t| t.calling("open"));
         let result = async {
             let open = live.place.open(&params.url).await;
-            open.map_err(|e| match live.offline.load(Ordering::SeqCst) {
-                true if did_not_load(&e) => Error::new(
-                    ErrorKind::NotActionable,
-                    format!("the app is offline, and {} did not load", params.url),
-                ),
-                _ => e.into(),
-            })?;
+            open.map_err(|e| live.did_not_load(&params.url, e))?;
             let settled = live.settle(SettleFrom::Load, None).await?;
             // A page's own are on the run already: its recorder hears them.
             if let Place::Native(_) = live.place {
@@ -2127,7 +2121,8 @@ async fn mount(
             .is_some_and(|m| m.component == here.component && m.hash == here.hash);
         if !same_page {
             *mounted = None;
-            tab.navigate(&url).await?;
+            let there = tab.navigate(&url).await;
+            there.map_err(|e| live.did_not_load(&url, e))?;
             live.settle(SettleFrom::Load, Some(&cause)).await?;
         }
         // The page holds it whether or not the harness takes the props,
@@ -2197,12 +2192,6 @@ async fn mount(
     result
 }
 
-/// Whether a page did not load for want of an answer, as each browser says it.
-fn did_not_load(why: &ToolError) -> bool {
-    let why = why.to_string();
-    why.contains("net::ERR_") || why.contains("NS_ERROR_")
-}
-
 /// A lifecycle event that Spul can send a page.
 enum Sent {
     /// One step in the browser's history, and what it is called.
@@ -2232,7 +2221,7 @@ async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifec
     };
     // What a restored snapshot left in the tab is not the app's.
     let opened = live.opened.load(Ordering::SeqCst);
-    let (mut before_the_app, mut settles) = (None, true);
+    let mut before_the_app = None;
     match sent {
         Sent::Step(_, name) if !opened => return Err(nowhere(name)),
         Sent::Offline(_) if !opened => {
@@ -2248,14 +2237,11 @@ async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifec
             if let Some(gate) = live.gate.lock().await.as_ref() {
                 gate.set_offline(offline);
             }
-            settles = tab.set_offline(offline).await?;
+            tab.set_offline(offline).await?;
             live.offline.store(offline, Ordering::SeqCst);
         }
     }
-    let mut settled = Settled::default();
-    if settles {
-        settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
-    }
+    let mut settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
     if before_the_app.is_some() {
         tab.traverse_history(HistoryStep::Forward).await?;
         settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
@@ -2478,6 +2464,18 @@ impl Live {
     /// gate (`spec/world.md`), or Spul could not answer one, of the page or of
     /// its services: the page shows what the real network or that error made
     /// of it, so nothing seen there passes or fails the app.
+    /// Why the page at `url` did not load. For want of an answer, as each
+    /// browser says it, that is the app's failure if it is offline.
+    fn did_not_load(&self, url: &str, why: ToolError) -> Error {
+        let said = why.to_string();
+        let unanswered = said.contains("net::ERR_") || said.contains("NS_ERROR_");
+        if !unanswered || !self.offline.load(Ordering::SeqCst) {
+            return why.into();
+        }
+        let why = format!("the app is offline, and {url} did not load");
+        Error::new(ErrorKind::NotActionable, why)
+    }
+
     async fn unless_misled<T>(&self, result: EngineResult<T>) -> EngineResult<T> {
         if let Some(why) = self
             .gate

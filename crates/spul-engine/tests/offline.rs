@@ -21,11 +21,16 @@ use tokio::{
 /// Says whether it is online, a while after it hears so, and asks for its
 /// stock at a press.
 const PAGE: &str = "<!doctype html><title>Shop</title>\
-    <h1>Online</h1><h2>None</h2><button onclick=ask()>Ask</button>\
+    <h1>Online</h1><h2>None</h2><button onclick=ask()>Ask</button><a href=/next>Next</a>\
+    <button onclick='document.body.append(Object.assign(document.createElement(`iframe`), { src: `/frame` }))'>Frame</button>\
+    <button onclick='worker.postMessage(1)'>Work</button>\
     <script>\
     const say = (tag, what) => { document.querySelector(tag).textContent = what; };\
     for (const [event, says] of [['offline', 'Offline'], ['online', 'Online again']])\
       addEventListener(event, () => setTimeout(() => say('h1', navigator.onLine + ' ' + says), 300));\
+    const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = () =>\
+      fetch('${location.origin}/stock').then((r) => r.text()).then(postMessage, () => postMessage('Lost'))`])));\
+    worker.onmessage = (e) => say('h2', e.data);\
     if (location.search) addEventListener('online', () => location.reload());\
     const ask = () => fetch('/stock').then((r) => r.text()).then((t) => say('h2', t), () => say('h2', 'Failed'));\
     </script>";
@@ -108,8 +113,8 @@ impl App {
         went.await.unwrap_or_else(|e| panic!("{event}: {e:?}"));
     }
 
-    async fn tap(&self, name: &str) -> Result<Value, Error> {
-        let locator = json!({"role": "button", "name": name});
+    async fn tap(&self, role: &str, name: &str) -> Result<Value, Error> {
+        let locator = json!({"role": role, "name": name});
         let tap = json!({"intent": "tap", "locator": locator});
         self.call(Method::ActPerform, tap).await
     }
@@ -126,17 +131,18 @@ impl App {
 /// Goes offline and back with the app at `url`.
 async fn comes_and_goes(app: &App, url: &str) {
     app.open(url).await.unwrap();
-    app.tap("Ask").await.unwrap();
+    app.tap("button", "Ask").await.unwrap();
     app.shows(["Online", "Three"]).await;
     app.goes("offline").await;
     app.shows(["false Offline", "Three"]).await;
-    app.tap("Ask").await.unwrap();
+    app.tap("button", "Ask").await.unwrap();
     app.shows(["false Offline", "Failed"]).await;
+    app.tap("button", "Frame").await.unwrap();
     // Once more changes nothing.
     app.goes("offline").await;
     app.goes("online").await;
     app.shows(["true Online again", "Failed"]).await;
-    app.tap("Ask").await.unwrap();
+    app.tap("button", "Ask").await.unwrap();
     app.shows(["true Online again", "Three"]).await;
 }
 
@@ -148,12 +154,16 @@ async fn an_app_loses_its_network_and_gets_it_back() {
     let origin = serve().await;
     comes_and_goes(&app, &origin).await;
 
+    app.goes("offline").await;
+    app.tap("button", "Work").await.unwrap();
+    app.shows(["false Offline", "Lost"]).await;
+
     let query = json!({"run": app.run});
     let got = app.call(Method::TimelineQuery, query).await.unwrap();
     let events = got["events"].as_array().unwrap();
     let went = events.iter().filter(|e| e["body"]["event"] == "lifecycle");
     let kinds: Vec<_> = went.map(|e| e["body"]["kind"].clone()).collect();
-    assert_eq!(kinds, ["offline", "offline", "online"]);
+    assert_eq!(kinds, ["offline", "offline", "online", "offline"]);
 }
 
 /// Though that needs no network.
@@ -188,7 +198,11 @@ async fn an_app_does_not_open_without_a_network() {
     assert!(gone.message.contains("offline"), "{}", gone.message);
     app.goes("online").await;
     app.open(&origin).await.unwrap();
-    app.shows(["Online", "None"]).await;
+    app.goes("offline").await;
+    app.tap("link", "Next").await.unwrap();
+    app.goes("online").await;
+    app.goes("back").await;
+    app.shows(["true Online again", "None"]).await;
 }
 
 #[tokio::test]
