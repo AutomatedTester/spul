@@ -476,24 +476,28 @@ export class VirtualClock {
 }
 
 // A library that waits so for a server to answer, or to close a connection.
-// BullMQ keeps its hold on a job so too, which Redis lets go of on real time,
-// and pg-boss waits so for its listening connection to show that it is alive.
-const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:(?:pg|pg-pool|ioredis|@redis[\\/]client|bullmq)[\\/]|pg-boss[\\/]dist[\\/]db\.js:)/;
+// BullMQ keeps its hold on a job so too, which Redis lets go of on real time.
+const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:pg|pg-pool|ioredis|@redis[\\/]client|bullmq)[\\/]/;
 // A library that does things in the background: maintenance, heartbeats.
 const IN_THE_BACKGROUND = /[\\/]node_modules[\\/]pg-boss[\\/]/;
 
-let background = false;
+let by: "runtime" | "background" | undefined;
 
-/** Calls `fn`, whose timers a library sets on its own account, wherever its files are. */
-export function inBackground<T>(fn: () => T): T {
-  const was = background;
-  background = true;
+function setBy<T>(whom: NonNullable<typeof by>, fn: () => T): T {
+  const was = by;
+  by = whom;
   try {
     return fn();
   } finally {
-    background = was;
+    by = was;
   }
 }
+
+/** Calls `fn`, whose timers a library sets on its own account, wherever its files are. */
+export const inBackground = <T>(fn: () => T): T => setBy("background", fn);
+
+/** Calls `fn`, whose timers wait for what takes real time, as a database driver's do. */
+export const onRealTime = <T>(fn: () => T): T => setBy("runtime", fn);
 
 /**
  * Who sets the timer that the function calling this was called to set.
@@ -516,9 +520,9 @@ export function whose(): "runtime" | "background" | "service" {
   // The error's own line, this function, the one that sets the timer, and
   // then the one that asked for it. A library further up only called the
   // service's code.
-  const by = stack.split("\n")[3] ?? "";
-  if (DATABASE_DRIVER.test(by)) return "runtime";
-  return background || IN_THE_BACKGROUND.test(by) ? "background" : "service";
+  const caller = stack.split("\n")[3] ?? "";
+  if (DATABASE_DRIVER.test(caller)) return "runtime";
+  return by ?? (IN_THE_BACKGROUND.test(caller) ? "background" : "service");
 }
 
 /** Node.js's delays: whole milliseconds, out-of-range ones read as `min`. */

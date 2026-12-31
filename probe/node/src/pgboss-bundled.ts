@@ -14,7 +14,7 @@
 // nothing may be thrown, nor anything that is the service's be changed.
 
 import { EventEmitter } from "node:events";
-import { inBackground } from "./clock.ts";
+import { inBackground, onRealTime } from "./clock.ts";
 import { parseTraceparent, type Trace } from "./http.ts";
 import { CARRIER_KEY, instrumentPgBoss, type BossProbe, type Carrier, type Database, type Manager, type PgBossClock } from "./pgboss.ts";
 
@@ -136,7 +136,8 @@ function setUp(manager: Manager): void {
 
 /**
  * Has pg-boss's own connections wait on real time, as a database driver does:
- * moved on by an hour, the one that listens would be given up for dead.
+ * moved on by an hour, the one that listens would be given up for dead. Asked
+ * whether it is alive, it has a time to answer in that no clock is asked for.
  */
 function setUpDatabase(db: { clock?: PgBossClock }, real: BossProbe["own"]): void {
   soon(() => {
@@ -144,7 +145,7 @@ function setUpDatabase(db: { clock?: PgBossClock }, real: BossProbe["own"]): voi
     if (!clock || !isPgBossClock(clock)) return;
     db.clock = {
       now: clock.now,
-      setTimeout: (fn, ms) => real.setTimeout(fn, ms),
+      setTimeout: (fn, ms) => real.setTimeout(() => onRealTime(fn), ms),
       clearTimeout: (handle) => real.clearTimeout(handle as NodeJS.Timeout),
       setInterval: (fn, ms) => real.setInterval(fn, ms),
       clearInterval: (handle) => real.clearInterval(handle as NodeJS.Timeout),
@@ -161,11 +162,18 @@ const CLAIM = /(\.version\s+WHERE\s[^;]*?\sFOR NO KEY UPDATE) SKIP LOCKED/;
  * when the clock moves, and one that finds the row locked would come back a
  * second later: by a clock that stands still again. Schedules look back a
  * minute only, so their jobs would be lost.
+ *
+ * One that waited, and that another process was before, is told that it was
+ * not due: whether it was is from before it waited, and due but not its turn
+ * is how pg-boss knows a row that is locked, which it reports as an error.
  */
 function waitForTurn(db: Database): void {
   const { executeSql } = db;
-  db.executeSql = function (this: Database, text, ...rest) {
-    return executeSql.call(this, text.replace(CLAIM, "$1"), ...rest);
+  db.executeSql = async function (this: Database, text, ...rest) {
+    const waiting = text.replace(CLAIM, "$1");
+    const result = await executeSql.call(this, waiting, ...rest);
+    if (waiting !== text) for (const row of result.rows) if (row.claimed === false) row.due = false;
+    return result;
   };
 }
 
