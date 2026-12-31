@@ -11,7 +11,6 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, ProbeWheel, TreeDiff, TreeOp,
     },
     timeline::Stream,
-    tool::ToolError,
 };
 use spul_semantic::{Look, Resolution};
 
@@ -20,6 +19,7 @@ use crate::{
     diff::diff,
     drag::{self, Landing},
     keys,
+    tap::Tap,
     upload::{self, File},
     ActResult, Actor, Input, Settled,
 };
@@ -51,11 +51,7 @@ pub(crate) async fn perform(
             "type needs the text to type",
         ));
     }
-    if params.times.is_some() || params.button.is_some() || params.holding.is_some() {
-        return Err(
-            ToolError::NotImplemented("a tap other than one press of the left button").into(),
-        );
-    }
+    let how = Tap::of(params)?;
     let session = params.session.as_str();
     let keys = match params.intent {
         Intent::Press => Some(keys::chord(params.key.as_deref())?),
@@ -308,6 +304,16 @@ pub(crate) async fn perform(
     if let (Intent::Press, Some(key)) = (params.intent, &params.key) {
         record["key"] = json!(key);
     }
+    // Only what is asked for: a plain tap's record says none of it.
+    if let Some(times) = params.times {
+        record["times"] = json!(times);
+    }
+    if let Some(button) = params.button {
+        record["button"] = json!(button);
+    }
+    if let Some(holding) = &params.holding {
+        record["holding"] = json!(holding);
+    }
     if let (Some(drop), Some(to)) = (&aim.drop, &params.to) {
         record["to"] = drop.record(to);
     }
@@ -319,6 +325,10 @@ pub(crate) async fn perform(
 
     let navigated = match params.intent {
         Intent::Choose if aim.is_select => select(actor, &aim, params, &mut chosen, &cause).await?,
+        Intent::Tap if !how.is_plain() => {
+            let at = aim.point.expect("a tap has been aimed");
+            press_with(actor, &aim, Input::Tap { at, how }, session, &cause).await?
+        }
         Intent::Tap | Intent::Choose => press(actor, &aim, session, &cause).await?,
         Intent::Type => {
             press_for_keys(actor, &aim, session, &cause).await?;
@@ -397,7 +407,18 @@ pub(crate) async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult
 /// pass.
 async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActResult<bool> {
     let at = aim.point.expect("a press has been aimed");
-    let settled = perform_and_settle(actor, Input::Press { at }, cause).await?;
+    press_with(actor, aim, Input::Press { at }, session, cause).await
+}
+
+/// The same with another input that presses.
+async fn press_with(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    input: Input,
+    session: &str,
+    cause: &str,
+) -> ActResult<bool> {
+    let settled = perform_and_settle(actor, input, cause).await?;
     if landed_elsewhere(&settled, aim) {
         return Err(not_actionable(
             format!(

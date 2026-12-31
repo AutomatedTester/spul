@@ -387,7 +387,7 @@ function summarizeAction(body: Record<string, unknown>): string {
   else if (intent === "drag") what = `drag ${locator} to ${describeLocator((body["to"] as { locator: LocatorLike }).locator)}`;
   else if (intent === "choose") what = `choose ${JSON.stringify(body["text"])} in ${locator}`;
   else if (intent === "assert") what = `assert ${locator} ${describeExpect((body["expect"] as Record<string, unknown>) ?? {})}`;
-  else what = `${intent} ${locator}`;
+  else what = `${intent} ${locator}${how(body)}`;
   const outcome = body["outcome"] === undefined ? "" : `: ${String(body["outcome"])}`;
   const detail = body["detail"] === undefined ? "" : `: ${String(body["detail"])}`;
   return `${what}${outcome}${detail}`;
@@ -438,6 +438,14 @@ function summarizeCypress(body: Record<string, unknown>): string {
   const args = Array.isArray(body["args"]) ? body["args"].map((arg) => JSON.stringify(arg)).join(", ") : "";
   const test = typeof body["test"] === "string" ? ` in ${body["test"]}` : "";
   return `cy.${String(body["command"])}(${args})${test}`;
+}
+
+/** How a tap was more than one press of the left button. */
+function how(body: Record<string, unknown>): string {
+  const twice = body["times"] === 2 ? " twice" : "";
+  const button = body["button"] === undefined ? "" : ` with the ${String(body["button"])} button`;
+  const holding = Array.isArray(body["holding"]) ? ` holding ${body["holding"].join("+")}` : "";
+  return twice + button + holding;
 }
 
 function countOps(diff: TreeDiff): string {

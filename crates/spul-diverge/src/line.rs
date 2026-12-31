@@ -99,6 +99,16 @@ fn subject(e: &Event) -> Option<String> {
             if b.get("name").is_some() {
                 s = format!("{s} {}", value(b.get("name")));
             }
+            if b.get("times") == Some(&Value::from(2)) {
+                s.push_str(" twice");
+            }
+            if let Some(button) = text(b, "button") {
+                s = format!("{s} with the {button} button");
+            }
+            if let Some(keys) = b.get("holding").and_then(Value::as_array) {
+                let keys: Vec<_> = keys.iter().filter_map(Value::as_str).collect();
+                s = format!("{s} holding {}", keys.join("+"));
+            }
             if let Some(to) = b.get("to") {
                 let role = text(to, "role").unwrap_or_default();
                 s = format!("{s} to {role} {}", value(to.get("name")));
