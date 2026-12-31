@@ -6,7 +6,9 @@
 //!
 //! Spul's own commands are bounded ([`COMMAND_CEILING`]): a remote end
 //! that never answers one fails it as [`BidiError::Unanswered`], naming the
-//! command, instead of hanging whatever waits on it. Commands forwarded for
+//! command, instead of hanging whatever waits on it. One that then answers
+//! nothing else either is given up, as if it had closed the connection, so that
+//! no later command waits as long. Commands forwarded for
 //! a client wait as long as that client does ([`BidiClient::command_unbounded`]).
 
 use std::{
@@ -19,18 +21,26 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
+use hyper::Request;
 use serde_json::{json, Value};
 use spul_protocol::tool::ToolError;
 use tokio::{
+    net::TcpStream,
     sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{
+    tungstenite::{client::IntoClientRequest, Message},
+    MaybeTlsStream, WebSocketStream,
+};
 
 /// How long Spul waits for the answer to one of its own commands. Well
 /// above any wait Spul asks of the browser (a page load may take 30
 /// seconds), and below the minutes a test runner allows a test.
 pub const COMMAND_CEILING: Duration = Duration::from_secs(60);
+
+/// How long a remote end that left a command unanswered has to answer another.
+const STILL_THERE: Duration = Duration::from_secs(5);
 
 /// How many events a slow subscriber may fall behind before it misses some.
 const EVENT_BUFFER: usize = 4096;
@@ -124,7 +134,7 @@ pub struct BidiClient {
     taps: Arc<Mutex<Vec<Tap>>>,
     corrections: Arc<Corrections>,
     reader: JoinHandle<()>,
-    closed: watch::Receiver<bool>,
+    closed: Arc<watch::Sender<bool>>,
     /// How long [`BidiClient::command`] waits for an answer.
     ceiling: Duration,
 }
@@ -171,6 +181,28 @@ impl Corrections {
     }
 }
 
+/// Waits for `time`, or for ever without one.
+async fn quiet_for(time: Option<Duration>) {
+    match time {
+        Some(time) => tokio::time::sleep(time).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Opens the WebSocket that `request` asks for, waiting for it no longer than
+/// for a command.
+pub(crate) async fn open_socket(
+    request: Request<()>,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, BidiError> {
+    let url = request.uri().clone();
+    let failed = |why: String| BidiError::Transport(format!("{url}: {why}"));
+    match tokio::time::timeout(COMMAND_CEILING, tokio_tungstenite::connect_async(request)).await {
+        Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Err(e)) => Err(failed(e.to_string())),
+        Err(_) => Err(failed("no answer".into())),
+    }
+}
+
 /// Forgets a command's entry if its caller stops waiting for the reply.
 struct Forget<'a> {
     pending: &'a Mutex<Pending>,
@@ -187,10 +219,17 @@ impl BidiClient {
     /// Opens a WebSocket to a BiDi remote end, such as
     /// `ws://127.0.0.1:9515/session`.
     pub async fn connect(url: &str) -> Result<Self, BidiError> {
-        let (socket, _) = tokio_tungstenite::connect_async(url)
-            .await
-            .map_err(|e| BidiError::Transport(format!("{url}: {e}")))?;
-        let (mut sink, mut stream) = socket.split();
+        let failed = |e| BidiError::Transport(format!("{url}: {e}"));
+        Self::connect_as(url.into_client_request().map_err(failed)?, None).await
+    }
+
+    /// Like [`BidiClient::connect`], with the headers of `request`, and a
+    /// ping every `ping`, for what closes a connection that is quiet.
+    pub(crate) async fn connect_as(
+        request: Request<()>,
+        ping: Option<Duration>,
+    ) -> Result<Self, BidiError> {
+        let (mut sink, mut stream) = open_socket(request).await?.split();
         let pending = Arc::new(Mutex::new(Pending {
             open: true,
             waiting: HashMap::new(),
@@ -199,14 +238,20 @@ impl BidiClient {
         let taps: Arc<Mutex<Vec<Tap>>> = Arc::new(Mutex::new(Vec::new()));
         let corrections = Arc::new(Corrections::default());
         let (outgoing, mut queue) = mpsc::unbounded_channel::<Message>();
-        let (close, closed) = watch::channel(false);
-        let close = Arc::new(close);
+        let closed = Arc::new(watch::Sender::new(false));
 
         {
             let pending = Arc::clone(&pending);
-            let close = Arc::clone(&close);
+            let closed = Arc::clone(&closed);
             tokio::spawn(async move {
-                while let Some(message) = queue.recv().await {
+                loop {
+                    let message = tokio::select! {
+                        message = queue.recv() => message,
+                        () = quiet_for(ping) => Some(Message::Ping(Vec::new().into())),
+                    };
+                    let Some(message) = message else {
+                        break;
+                    };
                     let closing = matches!(message, Message::Close(_));
                     if sink.send(message).await.is_err() || closing {
                         break;
@@ -215,12 +260,13 @@ impl BidiClient {
                 let _ = sink.close().await;
                 // Whatever was queued or in flight will never be answered.
                 lock(&pending).close();
-                close.send_replace(true);
+                closed.send_replace(true);
             });
         }
 
         let reader = {
             let pending = Arc::clone(&pending);
+            let closed = Arc::clone(&closed);
             let events = events.clone();
             let taps = Arc::clone(&taps);
             let corrections = Arc::clone(&corrections);
@@ -239,7 +285,7 @@ impl BidiClient {
                 // Ending the taps tells their readers the connection closed.
                 taps.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 lock(&pending).close();
-                close.send_replace(true);
+                closed.send_replace(true);
             })
         };
 
@@ -265,9 +311,38 @@ impl BidiClient {
 
     /// Sends a command and waits for its reply's `result`, at most the
     /// client's ceiling: a command with no answer by then fails as
-    /// [`BidiError::Unanswered`], and its answer, if it comes, is dropped.
+    /// [`BidiError::Unanswered`], and its answer, if it comes, is dropped. If
+    /// the remote end answers nothing else by then either, the connection
+    /// closes.
     pub async fn command(&self, method: &str, params: Value) -> Result<Value, BidiError> {
-        self.command_within(self.ceiling, method, params).await
+        let reply = self.command_within(self.ceiling, method, params).await;
+        if matches!(reply, Err(BidiError::Unanswered { .. })) {
+            self.still_there(self.ceiling.min(STILL_THERE)).await;
+        }
+        reply
+    }
+
+    /// Whether the remote end still answers, `within` this long. If not, the
+    /// connection closes.
+    pub async fn still_there(&self, within: Duration) -> bool {
+        let asked = self.command_within(within, "browsingContext.getTree", json!({"maxDepth": 0}));
+        let there = !matches!(
+            asked.await,
+            Err(BidiError::Unanswered { .. } | BidiError::Closed)
+        );
+        if !there {
+            self.give_up();
+        }
+        there
+    }
+
+    /// Ends the connection for all who use it, at once.
+    fn give_up(&self) {
+        let _ = self.outgoing.send(Message::Close(None));
+        self.reader.abort();
+        self.taps.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        lock(&self.pending).close();
+        self.closed.send_replace(true);
     }
 
     /// [`BidiClient::command`], waiting `ceiling` for the answer.
@@ -321,6 +396,18 @@ impl BidiClient {
         let _ = self.outgoing.send(Message::Text(text.into()));
     }
 
+    /// Sends a command at once, before any other that is sent after this, and
+    /// gives what waits for its result: `None` if it failed. It is not among
+    /// [`counts`](crate::counts).
+    pub fn ask(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> impl std::future::Future<Output = Option<Value>> + Send + 'static {
+        let reply = self.send(method, params);
+        async move { reply.await.ok()?.ok() }
+    }
+
     /// Sends a command at once, and gives what waits for its answer. It is
     /// not among [`counts`](crate::counts).
     pub(crate) fn send(&self, method: &str, params: Value) -> Awaited {
@@ -340,7 +427,7 @@ impl BidiClient {
 
     /// Resolves once the connection has closed, for whatever reason.
     pub async fn closed(&self) {
-        let mut closed = self.closed.clone();
+        let mut closed = self.closed.subscribe();
         let _ = closed.wait_for(|closed| *closed).await;
     }
 
@@ -462,6 +549,25 @@ fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_quiet_connection_is_pinged() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let other = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(tcp).await.unwrap()
+        });
+        let request = url.into_client_request().unwrap();
+        let _client = BidiClient::connect_as(request, Some(Duration::from_secs(20)))
+            .await
+            .unwrap();
+        let mut other = other.await.unwrap();
+        // Time now passes by itself when there is nothing to do.
+        tokio::time::pause();
+        let message = other.next().await.unwrap().unwrap();
+        assert!(matches!(message, Message::Ping(_)), "{message:?}");
+    }
 
     #[test]
     fn a_tap_whose_queue_is_gone_is_dropped_even_if_nothing_matches_it() {

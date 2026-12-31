@@ -154,7 +154,11 @@ impl Engine for App {
     }
 
     async fn act(&self, s: &Session, p: ActPerformParams) -> EngineResult<ActPerformResult> {
-        let name = p.locator.name.clone().unwrap_or_default();
+        let name = p
+            .locator
+            .as_ref()
+            .and_then(|l| l.name.clone())
+            .unwrap_or_default();
         if s.fork.is_some() && name == "Gone" {
             return Err(Error::new(ErrorKind::NotFound, "no button \"Gone\""));
         }

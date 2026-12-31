@@ -18,6 +18,7 @@ use tokio::time::{sleep, timeout, Instant};
 
 use crate::postgres::{free_port, Directory};
 use crate::run::{failed, Process};
+use crate::system;
 
 /// How often a start is tried again on another port, when something else
 /// took the free one first.
@@ -169,14 +170,10 @@ fn cannot_start(name: &str, program: &Path, e: &std::io::Error) -> ToolError {
         let program = program.display();
         return internal(format!("cannot start {program} for database {name}: {e}"));
     }
-    let windows = if cfg!(windows) {
-        " Redis has no build of its own for Windows: a compatible server works."
-    } else {
-        ""
-    };
+    let more = system::NO_REDIS;
     internal(format!(
         "no Redis found for database {name}: put redis-server on the PATH, or set \
-         SPUL_REDIS_SERVER to it.{windows}"
+         SPUL_REDIS_SERVER to it.{more}"
     ))
 }
 

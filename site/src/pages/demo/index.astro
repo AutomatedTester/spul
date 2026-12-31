@@ -14,7 +14,7 @@ const code = (text: string) => text.split("`");
     description: demo.DESCRIPTION,
     template: "splash",
     editUrl: false,
-    head: [{ tag: "link", attrs: { rel: "alternate", type: "text/markdown", href: markdownOf("/demo/") } }],
+    head: [{ tag: "link", attrs: { rel: "alternate", type: "text/markdown", href: markdownOf(demo.ADDRESS) } }],
   }}
 >
   {demo.INTRO.map((says) => <p>{code(says).map((part, at) => (at % 2 === 1 ? <code>{part}</code> : part))}</p>)}
@@ -44,7 +44,7 @@ const code = (text: string) => text.split("`");
   <p><a href={demo.viewOf(demo.FAILED, demo.PARTS)}>Open the live view on a page of its own</a></p>
   <h2>{demo.HEADINGS.test}</h2>
   <Code code={demo.TEST} lang="ts" />
-  <p><a href={markdownOf("/demo/")}>This page in Markdown</a></p>
+  <p><a href={markdownOf(demo.ADDRESS)}>This page in Markdown</a></p>
 </StarlightPage>
 
 <script>

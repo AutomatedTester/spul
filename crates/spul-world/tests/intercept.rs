@@ -81,7 +81,7 @@ fn chrome_skipped_hop(browser: &Browser, tool_errors: &[String], hop: &str) -> b
     if tool_errors.is_empty() {
         return false;
     }
-    assert_eq!(browser.kind(), BrowserKind::Chrome, "{tool_errors:?}");
+    assert_ne!(browser.kind(), BrowserKind::Firefox, "{tool_errors:?}");
     assert_eq!(
         tool_errors,
         [format!(
@@ -1148,7 +1148,7 @@ async fn record_mode_tapes_redirects_and_compressed_bodies() {
     let hit = hits.load(std::sync::atomic::Ordering::SeqCst);
     let gap =
         format!("GET {origin}/api reached the network without passing the gate (a browser gap)");
-    if browser.kind() == BrowserKind::Chrome && report.tool_errors == [gap] {
+    if browser.kind() != BrowserKind::Firefox && report.tool_errors == [gap] {
         // Known difference: now and then Chrome follows a redirect without
         // announcing or blocking the next hop, so it reaches the server.
         // Spul can't stop it, but reports it as a tool error.
@@ -1284,7 +1284,7 @@ async fn a_favicon_the_page_asks_for_is_the_apps() {
     let Some(browser) = launch().await else {
         return;
     };
-    if browser.kind() == BrowserKind::Chrome {
+    if browser.kind() != BrowserKind::Firefox {
         // Known difference: Chrome's BiDi sends no network.beforeRequestSent
         // for a request to /favicon.ico, yet holds it at the intercept, so
         // the page's own favicon request never completes while gated.
@@ -1854,4 +1854,159 @@ async fn each_page_asks_once_for_a_file_that_may_be_kept() {
         .map(|path| format!("http://app.test/{path}"))
         .collect();
     assert_eq!(urls, expected);
+}
+
+/// Has a worker ask for `urls` all at once, 20 times over with a query of its
+/// own, and gives what the gate says and the different answers it had. Its page
+/// comes from the server at `origin`; a fixture answers `/one` with `1`.
+async fn asked_by_a_worker(
+    browser: &Arc<Browser>,
+    origin: &str,
+    pass_through: Option<Vec<String>>,
+    mode: Mode,
+    urls: &[String],
+) -> (spul_world::network::Report, Value) {
+    let script = format!(
+        "onmessage = async () => {{
+           const waits = new Set();
+           const read = (url) => {{
+             waits.add(url);
+             postMessage({{ waits: [...waits] }});
+             return fetch(url)
+               .then((r) => r.text(), () => 'none')
+               .finally(() => waits.delete(url));
+           }};
+           const said = new Set();
+           for (let i = 0; i < 20; i++) {{
+             said.add((await Promise.all({urls:?}.map((url) => read(url + i)))).join());
+           }}
+           postMessage([...said].join(' and '));
+         }};"
+    );
+    let script = FixtureResponse {
+        headers: Some(BTreeMap::from([(
+            "content-type".into(),
+            "text/javascript".into(),
+        )])),
+        body: Some(script),
+        ..Default::default()
+    };
+    let world = World {
+        fixtures: Some(BTreeMap::from([
+            ("one".into(), fixture(&format!("{origin}/one*"), html("1"))),
+            (
+                "worker".into(),
+                fixture(&format!("{origin}/worker.js"), script),
+            ),
+        ])),
+        pass_through,
+        ..Default::default()
+    };
+    let options = options(world, mode, None);
+    let gate = within(Interceptor::start(browser.clone(), options)).await;
+    let gate = gate.unwrap();
+    within(browser.navigate(&format!("{origin}/")))
+        .await
+        .unwrap();
+    let said = eval(
+        browser,
+        "new Promise((done) => {
+           const worker = new Worker('/worker.js');
+           let waits = [];
+           worker.onmessage = (e) => (e.data.waits ? (waits = e.data.waits) : done(e.data));
+           setTimeout(() => done('no answer to ' + waits), 45000);
+           worker.postMessage('go');
+         })",
+    )
+    .await;
+    (within(gate.stop()).await, said["value"].clone())
+}
+
+/// What a worker asks for all at once is answered as what its page asks for is:
+/// by a fixture, by the network, or not at all.
+#[tokio::test]
+async fn a_worker_that_asks_for_several_at_once_has_all_its_answers() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let (origin, _) = serve().await;
+    let urls = [
+        "/one?a".to_owned(),
+        "http://app.test/undeclared?".to_owned(),
+        "/?".to_owned(),
+        "/one?b".to_owned(),
+    ];
+    let through = Some(vec!["127.0.0.1:*".into()]);
+    let (report, said) = asked_by_a_worker(&browser, &origin, through, Mode::Replay, &urls).await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+    assert_eq!(said, "1,none,<p>served</p>,1");
+    assert_eq!(app(&report.handled).len(), 2 + 20 * urls.len());
+}
+
+/// While a tape is recorded, the gate lets each response go on as well: that of
+/// the network, for a fixture's is not held.
+#[tokio::test]
+async fn all_that_a_worker_asks_for_at_once_is_taped() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let (origin, _) = serve().await;
+    let urls = ["/?a", "/one?a", "/?b", "/one?b"].map(str::to_owned);
+    let (report, said) = asked_by_a_worker(&browser, &origin, None, Mode::Record, &urls).await;
+    assert_eq!(report.tool_errors, Vec::<String>::new());
+    assert_eq!(said, "<p>served</p>,1,<p>served</p>,1");
+    // The page as well, and nothing a fixture answered.
+    assert_eq!(report.recorded.len(), 1 + 20 * 2);
+}
+
+/// What a worker gives up on needs no answer, and is no error of Spul's.
+#[tokio::test]
+async fn what_a_worker_gives_up_on_is_no_tool_error() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let (origin, _) = serve().await;
+    for mode in [Mode::Replay, Mode::Record] {
+        let page = fixture(&format!("{origin}/one*"), html("1"));
+        let world = World {
+            fixtures: Some(BTreeMap::from([("one".into(), page)])),
+            pass_through: (mode == Mode::Replay).then(|| vec!["127.0.0.1:*".into()]),
+            ..Default::default()
+        };
+        let gate = within(Interceptor::start(
+            browser.clone(),
+            options(world, mode, None),
+        ))
+        .await
+        .unwrap();
+        within(browser.navigate(&format!("{origin}/")))
+            .await
+            .unwrap();
+        let script = format!(
+            "onmessage = async () => {{
+               for (let i = 0; i < 40; i++) {{
+                 const over = new AbortController();
+                 const ask = (path) => fetch('{origin}' + path + i, {{ signal: over.signal }});
+                 const asks = ['/one?a', '/?a', '/one?b', '/?b'].map((path) => ask(path));
+                 setTimeout(() => over.abort(), i % 8);
+                 await Promise.allSettled(asks);
+               }}
+               postMessage('done');
+             }};"
+        );
+        let said = eval(
+            &browser,
+            &format!(
+                "new Promise((done) => {{
+                   const worker = new Worker(URL.createObjectURL(new Blob([{script:?}])));
+                   worker.onmessage = (e) => done(e.data);
+                   worker.postMessage('go');
+                 }})"
+            ),
+        )
+        .await;
+        assert_eq!(said["value"], "done");
+        let report = within(gate.stop()).await;
+        assert_eq!(report.tool_errors, Vec::<String>::new(), "{mode:?}");
+    }
 }

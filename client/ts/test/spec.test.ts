@@ -9,10 +9,10 @@ import addFormatsModule from "ajv-formats";
 import { BLOCK_MARKERS, BOUNDED_METHODS, BUDGET_UNITS, BUDGET_GATES, BUSY_REASONS, CAPABILITIES, FORMS, LIFECYCLE_EVENTS, OWNERS, PLATFORM_NAMES, METHODS, cliCommand, mcpToolName, methodOfMcpTool, databaseInputs, foldDatabases, redisInputs, PROBE_CHANNEL, PROBE_GLOBAL, SERVICE_PROBE_ENV, request, snapshotId, snapshotInputs, traceContext } from "../src/index.ts";
 import type { Subagent } from "../src/index.ts";
 import type { BudgetResult, BudgetsConfig } from "../src/index.ts";
-import type { DivergeResult, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
+import type { DivergeResult, Methods, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
 import type { ProbeClockConfig, ProbeClockState } from "../src/index.ts";
 import type { ClockBody, NetworkBody, SnapshotRestoredBody, Tape, World } from "../src/index.ts";
-import type { ProbeCommand, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot } from "../src/index.ts";
+import type { ProbeChoice, ProbeCommand, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
 import type { Event, ServiceBody, ServiceProbeCommand, ServiceProbeMessage, ServicesConfig } from "../src/index.ts";
 
 const spec = join(import.meta.dirname, "../../../spec");
@@ -64,6 +64,13 @@ test("request() builds schema-valid requests", () => {
   });
   assert.ok(validate("protocol", "Request", msg));
   assert.ok(validate("protocol", "ActPerformParams", msg.params));
+
+  const others: Methods["act.perform"]["params"][] = [
+    { session: "s1", intent: "press", key: "Shift+Tab" },
+    { session: "s1", intent: "upload", locator: { role: "button", name: "Add photos" }, files: ["fixtures/oak.png"] },
+    { session: "s1", intent: "drag", locator: { role: "listitem", name: "Oak" }, to: { role: "list", name: "Basket" } },
+  ];
+  for (const params of others) assert.ok(validate("protocol", "ActPerformParams", params), JSON.stringify(params));
 });
 
 test("the probe channel and global match the schema", () => {
@@ -89,6 +96,9 @@ test("the probe types describe schema-valid messages, commands and replies", () 
     { type: "snapshot" },
     { type: "hitTest", x: 1, y: 2 },
     { type: "register", work: "upload", periodic: false },
+    { type: "drag.held" },
+    { type: "drag.released" },
+    { type: "drag.ended" },
   ];
   for (const c of commands) assert.ok(validate("protocol", "ProbeCommand", c), JSON.stringify(c));
   const snapshot: ProbeSnapshot = {
@@ -98,6 +108,12 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   assert.ok(validate("protocol", "ProbeSnapshot", snapshot));
   const hits: ProbeHitTest[] = ["n1", null];
   for (const h of hits) assert.ok(validate("protocol", "ProbeHitTest", h));
+  const wheel: ProbeCommand = { type: "wheel", node: "n1" };
+  assert.ok(validate("protocol", "ProbeCommand", wheel));
+  const turn: ProbeWheel = { x: 10, y: 20, dx: 0, dy: 120 };
+  assert.ok(validate("protocol", "ProbeWheel", turn));
+  const choice: ProbeChoice = { keys: ["\uE015", "\uE007"], marks: 1 };
+  assert.ok(validate("protocol", "ProbeChoice", choice));
 });
 
 test("ProbeHook types each handler by its command and reply", () => {

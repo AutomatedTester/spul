@@ -12,8 +12,15 @@ inputs:
     description: Whether this job saves the Rust cache, which every job restores
     default: "false"
   spul:
-    description: The run's artifact that holds spul, a release build of this commit. Without one, it is built here
+    description: >-
+      The run's artifact that holds spul, a release build of this commit.
+      Without it, spul is built here
     default: ""
+  crates:
+    description: >-
+      Whether to take the debug build of Spul's crates too, from the artifact
+      with -debug after its name
+    default: "true"
 
 runs:
   using: composite
@@ -24,6 +31,7 @@ runs:
     # One cache for every job. The job that saves it runs clippy and the
     # doctests, so it has built all the dependencies the others need.
     - uses: Swatinem/rust-cache@v2
+      id: cache
       with:
         shared-key: spul
         save-if: ${{ inputs.save-cache }}
@@ -76,20 +84,47 @@ runs:
       run: |
         npm ci
         npm ci --prefix crates/spul-browser/tests/wdio
+    # The job that saves the Rust cache builds all of it when there was none
+    # for this Cargo.lock, so that the cache has what every build needs.
+    - name: Whether to build spul or to take it
+      id: from
+      shell: bash
+      env:
+        SPUL: ${{ inputs.spul }}
+        FILLS_CACHE: ${{ inputs.save-cache == 'true' && steps.cache.outputs.cache-hit != 'true' }}
+      run: |
+        if [ "$FILLS_CACHE" = true ]; then SPUL=; fi
+        echo "artifact=$SPUL" >> "$GITHUB_OUTPUT"
     - name: "Stage 0: build spul with cargo"
-      if: inputs.spul == ''
+      if: steps.from.outputs.artifact == ''
       shell: bash
       run: cargo build --release -p spul
     - name: "Stage 0: take the spul that an earlier job built"
-      if: inputs.spul != ''
+      if: steps.from.outputs.artifact != ''
       uses: actions/download-artifact@v4
       with:
-        name: ${{ inputs.spul }}
+        name: ${{ steps.from.outputs.artifact }}
         path: target/release
     # An artifact does not keep that a file is a program.
-    - if: inputs.spul != ''
+    - if: steps.from.outputs.artifact != ''
       shell: bash
       run: chmod +x target/release/spul
+    # `spul ci` builds Spul's crates before it tests anything that runs Spul,
+    # and most jobs do. A job that is run again days later finds this gone, and
+    # builds them.
+    - name: Take the debug build of Spul's crates
+      if: steps.from.outputs.artifact != '' && inputs.crates == 'true'
+      id: debug
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ steps.from.outputs.artifact }}-debug
+        path: ${{ runner.temp }}/spul-debug
+    - if: steps.debug.outcome == 'success'
+      shell: bash
+      run: |
+        bash .github/actions/setup/built.sh take "$RUNNER_TEMP/spul-debug"
+        rm -r "$RUNNER_TEMP/spul-debug"
     # The program alone: Spul starts a server for each session. The package
     # starts one of its own, which nothing uses.
     - name: Install Redis

@@ -1,10 +1,12 @@
 //! A daemon-owned headless browser, driven over WebDriver BiDi.
 //!
-//! Spul drives two browsers, chosen by [`BrowserKind`]:
+//! Spul drives three browsers, chosen by [`BrowserKind`]:
 //!
 //! - **Chrome**: [`Browser::launch`] starts chromedriver and opens a
 //!   BiDi-only session on its `ws://…/session` endpoint (no WebDriver
 //!   classic HTTP).
+//! - **Edge**: the same with msedgedriver, which is Microsoft's build of
+//!   chromedriver.
 //! - **Firefox**: Firefox speaks BiDi itself, so [`Browser::launch`] starts
 //!   it with its own BiDi server (`--remote-debugging-port`) and opens a
 //!   BiDi-only session there. geckodriver offers no BiDi-only session, so
@@ -59,6 +61,13 @@ use crate::{
     BrowserSession,
 };
 
+#[cfg_attr(windows, path = "browser/system_windows.rs")]
+#[cfg_attr(not(windows), path = "browser/system_unix.rs")]
+mod system;
+
+pub(crate) use system::keep_profile_in;
+use system::{end_processes_naming, is_alive, signal, still_named, Users};
+
 /// The BiDi channel the in-page probe sends on. Matches `CHANNEL` in
 /// `probe/web`.
 pub const PROBE_CHANNEL: &str = "spul.probe";
@@ -74,6 +83,47 @@ const PROBE_CALL: &str = "async (json) => {\
     const reply = await globalThis.__spulProbe.call(JSON.parse(json));\
     return JSON.stringify(reply === undefined ? null : reply);\
     }";
+
+/// How long Chrome may take over an input before Spul asks whether it answers
+/// at all. A page that is busy can take as long.
+const INPUT_SLOW: Duration = Duration::from_secs(5);
+
+/// How long it then has. A page that is busy does not hold up the answer, but
+/// all that the page has already logged comes before it.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Said when Chrome answers nothing any more.
+const CHROME_IS_SILENT: &str = "the browser stopped answering during this action. Before \
+     version 160 Chrome and Edge do so when a page whose requests Spul answers opens a new tab, \
+     as a link with target=\"_blank\" does: if that is what the action did, use version 160 \
+     or later of the browser and its driver";
+
+/// Whether the browser that a `session.new` result names is one that stops
+/// answering when a page opens a tab. It is a fault of chromium-bidi, which
+/// runs inside chromedriver, seen from 159.0.8154 and fixed in 160.0.8186:
+/// <https://chromium-review.googlesource.com/c/chromium/src/+/8851481>.
+fn falls_silent(kind: BrowserKind, session: &Value) -> bool {
+    let version = session["capabilities"]["browserVersion"].as_str();
+    let mut parts = version
+        .unwrap_or_default()
+        .split('.')
+        .map(str::parse::<u32>);
+    let mut next = || parts.next().and_then(Result::ok);
+    match (kind, next(), next(), next()) {
+        (BrowserKind::Chrome, Some(major), _, Some(build)) => (major, build) < (160, 8186),
+        // Its builds are counted in another way.
+        (BrowserKind::Edge, Some(major), ..) => major < 160,
+        _ => false,
+    }
+}
+
+/// See [`Browser::silent`].
+async fn silent(bidi: &BidiClient, falls_silent: bool) -> Option<ToolError> {
+    if !falls_silent || bidi.still_there(ANSWERS_WITHIN).await {
+        return None;
+    }
+    Some(internal(CHROME_IS_SILENT))
+}
 
 /// Wraps a preload script so that every probe of a page sends over one link,
 /// which [`RECONNECT`] can renew: a page that the back-forward cache puts
@@ -135,20 +185,6 @@ fn probe_call_params_to(target: Value, command: &Value) -> Value {
 const FRAME_WINDOWS: &str =
     "() => Array.from(document.querySelectorAll('iframe, frame'), (f) => f.contentWindow)";
 
-/// More arguments for the Chrome of a session that Spul starts over BiDi.
-///
-/// On Windows chromedriver talks to it over pipes, and not by connecting to
-/// a port that Chrome opens: there that connection sometimes fails right
-/// after Chrome has started ("unable to connect to renderer"). Elsewhere it
-/// has not been seen to, and a port has chromedriver say at once that Chrome
-/// could not start; over pipes it takes a minute to. With a port among the
-/// arguments too, chromedriver uses that.
-const BIDI_ARGS: &[&str] = if cfg!(windows) {
-    &["--remote-debugging-pipe"]
-} else {
-    &[]
-};
-
 /// How long starting a session may take. chromedriver gives Chrome a minute
 /// and then says why it did not start, so this is a little longer.
 pub(crate) const SESSION_START: Duration = Duration::from_secs(70);
@@ -159,19 +195,25 @@ pub enum BrowserKind {
     /// Chrome or Chromium, through chromedriver.
     #[default]
     Chrome,
+    /// Microsoft Edge, through msedgedriver. It is Chrome in all that Spul
+    /// does, but for the names of its driver and its options.
+    Edge,
     /// Firefox, over its own BiDi server (geckodriver for classic clients).
     Firefox,
 }
 
 impl BrowserKind {
     /// Every browser Spul can drive.
-    pub const ALL: [BrowserKind; 2] = [BrowserKind::Chrome, BrowserKind::Firefox];
+    pub const ALL: [BrowserKind; 3] =
+        [BrowserKind::Chrome, BrowserKind::Edge, BrowserKind::Firefox];
 
     /// Reads a browser's name as `SPUL_BROWSER` spells it: `chrome` (or
-    /// `chromium`) or `firefox`, in any case.
+    /// `chromium`), `edge` (or `MicrosoftEdge` and `msedge`, as WebDriver has it) or
+    /// `firefox`, in any case.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "chrome" | "chromium" => Some(Self::Chrome),
+            "edge" | "msedge" | "microsoftedge" => Some(Self::Edge),
             "firefox" => Some(Self::Firefox),
             _ => None,
         }
@@ -181,6 +223,7 @@ impl BrowserKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Chrome => "chrome",
+            Self::Edge => "edge",
             Self::Firefox => "firefox",
         }
     }
@@ -189,6 +232,7 @@ impl BrowserKind {
     fn options_key(self) -> &'static str {
         match self {
             Self::Chrome => "goog:chromeOptions",
+            Self::Edge => "ms:edgeOptions",
             Self::Firefox => "moz:firefoxOptions",
         }
     }
@@ -200,7 +244,7 @@ impl BrowserKind {
     /// seconds, too long to say that it has settled.
     fn own_args(self) -> &'static [&'static str] {
         match self {
-            Self::Chrome => &["--headless=new", "--disable-renderer-backgrounding"],
+            Self::Chrome | Self::Edge => &["--headless=new", "--disable-renderer-backgrounding"],
             Self::Firefox => &["-headless"],
         }
     }
@@ -209,6 +253,7 @@ impl BrowserKind {
     pub(crate) fn driver_name(self) -> &'static str {
         match self {
             Self::Chrome => "chromedriver",
+            Self::Edge => "msedgedriver",
             Self::Firefox => "geckodriver",
         }
     }
@@ -226,7 +271,8 @@ pub struct LaunchOptions {
     /// Which browser.
     pub browser: BrowserKind,
     /// The WebDriver server: chromedriver, whose major version must match
-    /// Chrome's and which every Chrome session needs, or geckodriver, which
+    /// Chrome's and which every Chrome session needs, msedgedriver, which is
+    /// the same for Edge, or geckodriver, which
     /// only classic WebDriver clients of Firefox need.
     pub driver: Option<PathBuf>,
     /// The browser binary. For Chrome, `None` lets chromedriver find it;
@@ -268,33 +314,41 @@ impl LaunchOptions {
         Self::try_from_env().ok()
     }
 
-    /// Reads `SPUL_BROWSER` (`chrome`, the default, or `firefox`), then
+    /// Reads `SPUL_BROWSER` (`chrome`, the default, `edge` or `firefox`), then
     /// that browser's settings:
     ///
     /// - Chrome: `SPUL_CHROMEDRIVER` (default: `chromedriver` on `PATH`,
     ///   required), `SPUL_CHROME` and `SPUL_CHROME_ARGS`.
+    /// - Edge: `SPUL_EDGEDRIVER` (default: `msedgedriver` on `PATH`,
+    ///   required), `SPUL_EDGE` and `SPUL_EDGE_ARGS`.
     /// - Firefox: `SPUL_FIREFOX` (default: `firefox` on `PATH`, required),
     ///   `SPUL_GECKODRIVER` (default: `geckodriver` on `PATH`, if there is
     ///   one) and `SPUL_FIREFOX_ARGS`.
     ///
     /// Arguments are space separated. The error says what is missing.
+    /// [`LaunchOptions::find`] then asks Selenium Manager for it.
     pub fn try_from_env() -> Result<Self, String> {
         Self::from_vars(|name| std::env::var_os(name), on_path)
     }
 
-    fn from_vars(
+    /// The browser `SPUL_BROWSER` names, if Spul drives it.
+    pub(crate) fn kind_from(
+        var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Option<BrowserKind> {
+        var("SPUL_BROWSER").map_or(Some(BrowserKind::Chrome), |name| {
+            BrowserKind::from_name(&name.to_string_lossy())
+        })
+    }
+
+    pub(crate) fn from_vars(
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
         on_path: impl Fn(&str) -> Option<PathBuf>,
     ) -> Result<Self, String> {
-        let browser = match var("SPUL_BROWSER") {
-            None => BrowserKind::Chrome,
-            Some(name) => {
-                let name = name.to_string_lossy();
-                BrowserKind::from_name(&name).ok_or_else(|| {
-                    format!("SPUL_BROWSER is {name:?}; Spul drives \"chrome\" or \"firefox\"")
-                })?
-            }
-        };
+        let browser = Self::kind_from(&var).ok_or_else(|| {
+            let name = var("SPUL_BROWSER").unwrap_or_default();
+            let name = name.to_string_lossy();
+            format!("SPUL_BROWSER is {name:?}; Spul drives \"chrome\", \"edge\" or \"firefox\"")
+        })?;
         let path = |var_name: &str, program: &str| {
             var(var_name)
                 .map(PathBuf::from)
@@ -321,6 +375,16 @@ impl LaunchOptions {
                 args: args("SPUL_CHROME_ARGS"),
                 proxy: None,
             },
+            BrowserKind::Edge => Self {
+                browser,
+                driver: Some(path("SPUL_EDGEDRIVER", "msedgedriver").ok_or(
+                    "no msedgedriver: set SPUL_EDGEDRIVER to an msedgedriver matching your \
+                     Edge (and SPUL_EDGE to that Edge)",
+                )?),
+                binary: var("SPUL_EDGE").map(PathBuf::from),
+                args: args("SPUL_EDGE_ARGS"),
+                proxy: None,
+            },
             BrowserKind::Firefox => Self {
                 browser,
                 driver: path("SPUL_GECKODRIVER", "geckodriver"),
@@ -339,6 +403,7 @@ impl LaunchOptions {
         self.driver.as_deref().ok_or_else(|| {
             internal(match self.browser {
                 BrowserKind::Chrome => "no chromedriver: set SPUL_CHROMEDRIVER",
+                BrowserKind::Edge => "no msedgedriver: set SPUL_EDGEDRIVER",
                 BrowserKind::Firefox => {
                     "classic WebDriver sessions of Firefox need geckodriver: set SPUL_GECKODRIVER"
                 }
@@ -355,7 +420,9 @@ impl LaunchOptions {
     /// are.
     pub(crate) fn apply(&self, capabilities: &mut Value) {
         match self.browser {
-            BrowserKind::Chrome => self.add_settings(capabilities, BIDI_ARGS),
+            BrowserKind::Chrome | BrowserKind::Edge => {
+                self.add_settings(capabilities, system::BIDI_ARGS)
+            }
             BrowserKind::Firefox => {
                 if !capabilities.is_object() {
                     *capabilities = json!({});
@@ -441,9 +508,9 @@ impl LaunchOptions {
     }
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
         .find(|path| path.is_file())
 }
 
@@ -457,6 +524,8 @@ fn on_path(name: &str) -> Option<PathBuf> {
 #[derive(Debug)]
 pub struct Browser {
     kind: BrowserKind,
+    /// See [`falls_silent`].
+    falls_silent: bool,
     pid: Option<u32>,
     bidi: BidiClient,
     context: String,
@@ -551,48 +620,6 @@ fn wait_for_exit(pid: u32, limit: Duration) -> bool {
     true
 }
 
-/// Sends a signal to a browser Spul drove, and to nothing else: a pid
-/// that no longer names one (it exited and was reused) is left alone.
-#[cfg_attr(not(unix), allow(unused_variables))]
-fn signal(pid: u32, name: &str) {
-    #[cfg(unix)]
-    if looks_like_a_driven_browser(pid) {
-        let _ = std::process::Command::new("kill")
-            .args([format!("-{name}"), pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
-
-/// Whether a process is still running (a zombie has exited).
-#[cfg(target_os = "linux")]
-fn is_alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .map(|stat| {
-            let state = stat.rsplit(')').next().unwrap_or("").trim_start();
-            !state.starts_with('Z')
-        })
-        .unwrap_or(false)
-}
-
-/// Whether a process is still running: `kill -0` succeeds. Orphans are
-/// reaped by launchd, so a zombie does not linger.
-#[cfg(all(unix, not(target_os = "linux")))]
-fn is_alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-#[cfg(not(unix))]
-fn is_alive(_pid: u32) -> bool {
-    false
-}
-
 impl Drop for BrowserGuard {
     fn drop(&mut self) {
         if let Some(pid) = self.pid {
@@ -608,29 +635,6 @@ fn session_pid(session: &Value) -> Option<u32> {
         .as_u64()
         .or_else(|| capabilities["moz:processID"].as_u64())
         .and_then(|pid| u32::try_from(pid).ok())
-}
-
-/// Guards against killing an unrelated process that reused the browser's
-/// pid after the browser died.
-#[cfg(target_os = "linux")]
-fn looks_like_a_driven_browser(pid: u32) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .map(|cmdline| is_driven_browser(&String::from_utf8_lossy(&cmdline)))
-        .unwrap_or(false)
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn looks_like_a_driven_browser(_pid: u32) -> bool {
-    true
-}
-
-/// Whether a command line is a Chrome started by chromedriver or a Firefox
-/// started by geckodriver or by Spul.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn is_driven_browser(cmdline: &str) -> bool {
-    (cmdline.contains("chrom") && cmdline.contains("--test-type=webdriver"))
-        || (cmdline.contains("firefox")
-            && (cmdline.contains("-marionette") || cmdline.contains("--remote-debugging-port")))
 }
 
 pub(crate) fn internal(what: impl std::fmt::Display) -> ToolError {
@@ -736,8 +740,7 @@ impl Driving<'_> {
 pub(crate) struct Profile {
     /// The process Spul started, with the browser and all its helpers. On
     /// other systems they are found by the profile they name.
-    #[cfg(windows)]
-    family: Option<spul_process::Family>,
+    users: Users,
     dir: tempfile::TempDir,
 }
 
@@ -745,8 +748,7 @@ impl Profile {
     /// A new directory whose name starts with `prefix`.
     fn new(prefix: &str) -> std::io::Result<Self> {
         Ok(Self {
-            #[cfg(windows)]
-            family: None,
+            users: Users::default(),
             dir: tempfile::Builder::new().prefix(prefix).tempdir()?,
         })
     }
@@ -756,39 +758,8 @@ impl Profile {
     }
 
     /// Holds `process`, just started, to be what uses this directory.
-    #[cfg_attr(not(windows), allow(unused_variables))]
     fn used_by(&mut self, process: &mut Child) {
-        #[cfg(windows)]
-        {
-            let family = process.raw_handle().map(spul_process::Family::of);
-            self.family = match family {
-                Some(Ok(family)) => Some(family),
-                // One that has ended cannot be held any more.
-                Some(Err(e)) if matches!(process.try_wait(), Ok(None)) => {
-                    eprintln!("spul: a browser may run on after its driver: {e}");
-                    None
-                }
-                _ => None,
-            };
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Profile {
-    /// Windows removes no file that a process still has open, and those
-    /// that are ended go a moment later, so a thread waits for them.
-    fn drop(&mut self) {
-        // [`remove_profile`] has taken it.
-        let Some(family) = self.family.take() else {
-            return;
-        };
-        self.dir.disable_cleanup(true);
-        let path = self.path().to_owned();
-        std::thread::spawn(move || {
-            family.end(BROWSER_EXIT);
-            remove_profile_dir(&path);
-        });
+        self.users.hold(process);
     }
 }
 
@@ -892,10 +863,11 @@ impl Browser {
                 history.app_comes_next(&bidi, &context).await?;
                 Some(lane)
             }
-            BrowserKind::Chrome => None,
+            BrowserKind::Chrome | BrowserKind::Edge => None,
         };
         Ok(Some(Self {
             kind: options.browser,
+            falls_silent: falls_silent(options.browser, &session),
             pid,
             bidi,
             context,
@@ -915,6 +887,12 @@ impl Browser {
     /// Which browser this is.
     pub fn kind(&self) -> BrowserKind {
         self.kind
+    }
+
+    /// What is wrong, for the action that did not end, if the browser answers
+    /// nothing any more. It is given up then, so that nothing else waits for it.
+    pub async fn silent(&self) -> Option<ToolError> {
+        silent(&self.bidi, self.falls_silent).await
     }
 
     /// The BiDi connection, for callers that need more than the trait.
@@ -941,7 +919,9 @@ impl Browser {
     /// Ends the BiDi session and closes the browser, then stops its driver.
     pub async fn close(mut self) -> ToolResult<()> {
         let ended = match self.kind {
-            BrowserKind::Chrome => self.bidi.command("session.end", json!({})).await,
+            BrowserKind::Chrome | BrowserKind::Edge => {
+                self.bidi.command("session.end", json!({})).await
+            }
             // Ending a BiDi-only session leaves Firefox running;
             // `browser.close` ends the session and closes Firefox.
             BrowserKind::Firefox => self.bidi.command("browser.close", json!({})).await,
@@ -1155,6 +1135,7 @@ impl Tab {
             history: &self.history,
             lane: self.browser.lane.as_ref(),
             kind: self.browser.kind,
+            falls_silent: self.browser.falls_silent,
         }
     }
 }
@@ -1196,10 +1177,7 @@ impl Drop for Browser {
 /// still write there, so a removal that fails is tried again, for at most
 /// [`BROWSER_EXIT`].
 pub(crate) fn remove_profile(mut profile: Profile) {
-    #[cfg(windows)]
-    if let Some(family) = profile.family.take() {
-        family.end(BROWSER_EXIT);
-    }
+    profile.users.end();
     profile.dir.disable_cleanup(true);
     remove_profile_dir(profile.path());
 }
@@ -1224,98 +1202,6 @@ fn remove_profile_dir(path: &Path) {
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-}
-
-/// Stops every process whose command line names `path`, waiting for them
-/// to exit and killing any still running after [`BROWSER_EXIT`]. Chrome's
-/// helpers (zygotes, renderers, the GPU, network and storage services) all
-/// name the profile, and they can outlive the browser process for a while
-/// on a busy machine, writing the profile back after it is removed. The
-/// path is a fresh temp directory, so nothing else names it. Blocking.
-#[cfg(target_os = "linux")]
-fn end_processes_naming(path: &Path) {
-    let users = processes_naming(path);
-    if users.is_empty() {
-        return;
-    }
-    signal_all(path, &users, "TERM");
-    if wait_for(|| processes_naming(path).is_empty(), BROWSER_EXIT) {
-        return;
-    }
-    signal_all(path, &processes_naming(path), "KILL");
-    // A killed process is gone in moments.
-    wait_for(|| processes_naming(path).is_empty(), Duration::from_secs(1));
-}
-
-#[cfg(not(target_os = "linux"))]
-fn end_processes_naming(_path: &Path) {}
-
-/// Whether a running process still names `path`, or `path` is back.
-#[cfg(target_os = "linux")]
-fn still_named(path: &Path) -> bool {
-    path.exists() || !processes_naming(path).is_empty()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn still_named(_path: &Path) -> bool {
-    false
-}
-
-/// The running processes, other than this one, whose command line names
-/// `path`.
-#[cfg(target_os = "linux")]
-fn processes_naming(path: &Path) -> Vec<u32> {
-    let wanted = path.as_os_str().as_encoded_bytes();
-    let me = std::process::id();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
-        .filter(|&pid| pid != me && names(pid, wanted) && is_alive(pid))
-        .collect()
-}
-
-/// Whether a process's command line holds `wanted`.
-#[cfg(target_os = "linux")]
-fn names(pid: u32, wanted: &[u8]) -> bool {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
-        .is_ok_and(|cmdline| cmdline.windows(wanted.len()).any(|w| w == wanted))
-}
-
-/// Signals the processes in `pids` that still name `path`, checked just
-/// before, so a pid that exited and was reused is left alone.
-#[cfg(target_os = "linux")]
-fn signal_all(path: &Path, pids: &[u32], name: &str) {
-    let wanted = path.as_os_str().as_encoded_bytes();
-    let pids: Vec<String> = pids
-        .iter()
-        .filter(|&&pid| names(pid, wanted))
-        .map(u32::to_string)
-        .collect();
-    if pids.is_empty() {
-        return;
-    }
-    let _ = std::process::Command::new("kill")
-        .arg(format!("-{name}"))
-        .args(pids)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-/// Whether `done` held within `limit`. Blocking.
-#[cfg(target_os = "linux")]
-fn wait_for(done: impl Fn() -> bool, limit: Duration) -> bool {
-    let deadline = std::time::Instant::now() + limit;
-    while !done() {
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    true
 }
 
 /// The user context every browser starts with, which the browser's own
@@ -1451,7 +1337,8 @@ pub(crate) struct BidiServer {
 impl BidiServer {
     /// See [`keep_profile_in`].
     pub(crate) fn keep_profile(&self, capabilities: &mut Value) {
-        if let (BrowserKind::Chrome, Some(profile)) = (self.kind, &self.profile) {
+        if let (BrowserKind::Chrome | BrowserKind::Edge, Some(profile)) = (self.kind, &self.profile)
+        {
             keep_profile_in(profile.path(), capabilities);
         }
     }
@@ -1476,14 +1363,14 @@ impl BidiServer {
 }
 
 /// Starts what serves BiDi-only sessions for `options.browser`:
-/// chromedriver for Chrome, Firefox itself for Firefox.
+/// the driver for Chrome and Edge, Firefox itself for Firefox.
 pub(crate) async fn start_bidi_server(options: &LaunchOptions) -> ToolResult<BidiServer> {
     match options.browser {
-        BrowserKind::Chrome => {
+        kind @ (BrowserKind::Chrome | BrowserKind::Edge) => {
             let driver = start_driver(options).await?;
             Ok(BidiServer {
                 url: format!("ws://127.0.0.1:{}/session", driver.port),
-                kind: BrowserKind::Chrome,
+                kind,
                 process: driver.process,
                 profile: Some(driver.scratch),
             })
@@ -1573,42 +1460,6 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
         process,
         profile: Some(profile),
     })
-}
-
-/// Has chromedriver make Chrome's profile in `dir` on Windows, unless the
-/// capabilities, with Spul's settings in them, say where it goes. Run by an
-/// administrator, chromedriver would make it in the system's own temp
-/// directory, whatever TMP says.
-pub(crate) fn keep_profile_in(dir: &Path, capabilities: &mut Value) {
-    if !cfg!(windows) {
-        return;
-    }
-    let key = BrowserKind::Chrome.options_key();
-    let mut entries = Vec::new();
-    for (name, part) in capabilities.as_object_mut().into_iter().flatten() {
-        match name.as_str() {
-            "alwaysMatch" => entries.push(part),
-            "firstMatch" => entries.extend(part.as_array_mut().into_iter().flatten()),
-            _ => {}
-        }
-    }
-    for entry in entries {
-        let Some(args) = entry
-            .get_mut(key)
-            .and_then(|options| options.get_mut("args"))
-            .and_then(Value::as_array_mut)
-        else {
-            continue;
-        };
-        let given = |arg: &Value| {
-            arg.as_str()
-                .is_some_and(|arg| arg.trim_start_matches('-').starts_with("user-data-dir"))
-        };
-        if !args.iter().any(given) {
-            let dir = dir.join("profile");
-            args.push(json!(format!("--user-data-dir={}", dir.display())));
-        }
-    }
 }
 
 /// Reads lines until `found` picks something out of one, then keeps
@@ -1746,6 +1597,7 @@ struct Driving<'a> {
     /// asks the cookie store, as in Chrome.
     lane: Option<&'a Lane>,
     kind: BrowserKind,
+    falls_silent: bool,
 }
 
 impl Driving<'_> {
@@ -2050,13 +1902,19 @@ impl Driving<'_> {
         // Firefox delivers input only to the frame it is sent to, and
         // Chrome on macOS only sometimes reaches a cross-origin frame.
         let (context, actions) = self.input.route(self.bidi, self.context, actions).await?;
-        self.bidi
-            .command(
-                "input.performActions",
-                json!({"context": context, "actions": actions}),
-            )
-            .await?;
-        Ok(())
+        let performed = self.bidi.command(
+            "input.performActions",
+            json!({"context": context, "actions": actions}),
+        );
+        tokio::pin!(performed);
+        let performed = match tokio::time::timeout(INPUT_SLOW, &mut performed).await {
+            Ok(performed) => performed,
+            Err(_) => match silent(self.bidi, self.falls_silent).await {
+                Some(silent) => return Err(silent),
+                None => performed.await,
+            },
+        };
+        Ok(performed.map(drop)?)
     }
 
     async fn capture_frame(&self) -> ToolResult<Vec<u8>> {
@@ -2157,6 +2015,7 @@ impl Browser {
             history: &self.history,
             lane: None,
             kind: self.kind,
+            falls_silent: self.falls_silent,
         }
     }
 }
@@ -2215,6 +2074,23 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn only_a_chrome_with_the_fault_is_taken_to_fall_silent() {
+        let of = |kind, version: &str| {
+            falls_silent(kind, &json!({"capabilities": {"browserVersion": version}}))
+        };
+        assert!(of(BrowserKind::Chrome, "159.0.8154.112"));
+        assert!(of(BrowserKind::Chrome, "160.0.8185.0"));
+        assert!(!of(BrowserKind::Chrome, "160.0.8186.0"));
+        assert!(!of(BrowserKind::Chrome, "161.0.8219.4"));
+        assert!(!of(BrowserKind::Chrome, "unknown"));
+        // Edge has build numbers of its own.
+        assert!(of(BrowserKind::Edge, "159.0.4402.72"));
+        assert!(!of(BrowserKind::Edge, "160.0.4440.10"));
+        assert!(!of(BrowserKind::Firefox, "140.0.1"));
+        assert!(!falls_silent(BrowserKind::Chrome, &json!({})));
+    }
+
     /// What [`first_tab`] makes of a browser that answers with these tabs.
     async fn first_of(tabs: Value) -> ToolResult<Option<String>> {
         use futures_util::{SinkExt, StreamExt};
@@ -2267,87 +2143,6 @@ mod tests {
             "{error}"
         );
         assert_eq!(starts.get(), STARTS);
-    }
-
-    /// A browser's helper processes can outlive it and keep writing into
-    /// its profile, putting back what a removal took away. Removing the
-    /// profile must stop every process that still names it first.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn removing_a_profile_stops_the_processes_still_writing_to_it() {
-        let profile = Profile::new("spul-test-profile-").unwrap();
-        let path = profile.path().to_owned();
-        // Like Chrome's helpers, it names the profile on its command line.
-        let mut writer = std::process::Command::new("sh")
-            .args([
-                "-c",
-                "while :; do mkdir -p \"$0/Default\"; touch \"$0/Default/x\"; done",
-            ])
-            .arg(&path)
-            .spawn()
-            .unwrap();
-        let started = std::time::Instant::now();
-        while !path.join("Default/x").exists() {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "the writer never wrote"
-            );
-            std::thread::yield_now();
-        }
-        remove_profile(profile);
-        let stopped = writer.try_wait().unwrap();
-        if stopped.is_none() {
-            let _ = writer.kill();
-            let _ = writer.wait();
-            let _ = std::fs::remove_dir_all(&path);
-            panic!("the process writing to the profile still runs");
-        }
-        assert!(!path.exists(), "{}", path.display());
-    }
-
-    /// As when a browser starts and its session cannot: nothing else
-    /// removes the profile then.
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn a_dropped_profile_is_removed_once_what_uses_it_has_ended() {
-        let mut profile = Profile::new("spul-test-profile-").unwrap();
-        let path = profile.path().to_owned();
-        // Windows removes no directory that a process runs in.
-        let mut user = Command::new("ping")
-            .args(["-n", "60", "127.0.0.1"])
-            .current_dir(&path)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        profile.used_by(&mut user);
-        drop(profile);
-        let started = std::time::Instant::now();
-        while path.exists() {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "{} is still there",
-                path.display()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn chromes_profile_is_made_where_spul_removes_it_unless_the_client_says_where() {
-        let key = BrowserKind::Chrome.options_key();
-        let mut caps = json!({"firstMatch": [
-            {key: {"args": ["--headless"]}},
-            {key: {"args": ["--user-data-dir=C:\\mine"]}},
-        ]});
-        keep_profile_in(Path::new(r"C:\scratch"), &mut caps);
-        assert_eq!(
-            caps,
-            json!({"firstMatch": [
-                {key: {"args": ["--headless", r"--user-data-dir=C:\scratch\profile"]}},
-                {key: {"args": ["--user-data-dir=C:\\mine"]}},
-            ]})
-        );
     }
 
     fn options() -> LaunchOptions {
@@ -2498,6 +2293,10 @@ mod tests {
             BrowserKind::from_name("chromium"),
             Some(BrowserKind::Chrome)
         );
+        // As a WebDriver client asks for it.
+        for name in ["MicrosoftEdge", "msedge"] {
+            assert_eq!(BrowserKind::from_name(name), Some(BrowserKind::Edge));
+        }
         assert_eq!(BrowserKind::from_name("safari"), None);
     }
 
@@ -2512,24 +2311,11 @@ mod tests {
         firefox.disarm();
     }
 
-    #[test]
-    fn only_driven_browsers_are_killed() {
-        assert!(is_driven_browser("/opt/chrome\0--test-type=webdriver"));
-        assert!(is_driven_browser("/opt/firefox/firefox\0-marionette"));
-        assert!(is_driven_browser(
-            "/opt/firefox/firefox\0--remote-debugging-port=0"
-        ));
-        assert!(!is_driven_browser("/usr/bin/firefox\0https://example.com"));
-        assert!(!is_driven_browser("/bin/sleep\0forever"));
-    }
-
     /// A client's arguments with those of a BiDi session of [`options`].
     fn with_spuls(args: &[&str]) -> Vec<String> {
         let mut all = args.to_vec();
         all.extend(["--headless=new", "--disable-renderer-backgrounding"]);
-        if cfg!(windows) {
-            all.push("--remote-debugging-pipe");
-        }
+        all.extend(system::BIDI_ARGS);
         all.push("--no-sandbox");
         all.into_iter().map(str::to_owned).collect()
     }
@@ -2567,6 +2353,33 @@ mod tests {
         assert_eq!(
             caps["firstMatch"][1]["goog:chromeOptions"],
             json!({"binary": "/opt/chrome", "args": with_spuls(&[])})
+        );
+    }
+
+    #[test]
+    fn edge_is_started_by_its_own_driver_with_its_own_options() {
+        let edge = |more: &[(&str, &str)]| {
+            let mut all = vec![("SPUL_BROWSER", "edge")];
+            all.extend(more);
+            LaunchOptions::from_vars(vars(&all), nothing_on_path)
+        };
+        let missing = edge(&[("SPUL_CHROMEDRIVER", "/chromedriver")]).unwrap_err();
+        assert!(missing.contains("SPUL_EDGEDRIVER"), "{missing}");
+        let edge = edge(&[
+            ("SPUL_EDGEDRIVER", "/msedgedriver"),
+            ("SPUL_EDGE", "/msedge"),
+            ("SPUL_EDGE_ARGS", "--no-sandbox"),
+        ])
+        .unwrap();
+        assert_eq!(edge.driver().unwrap(), Path::new("/msedgedriver"));
+        let mut caps = json!({"alwaysMatch": {"ms:edgeOptions": {"args": ["--lang=fr"]}}});
+        edge.apply(&mut caps);
+        assert_eq!(
+            caps,
+            json!({"alwaysMatch": {"ms:edgeOptions": {
+                "args": with_spuls(&["--lang=fr"]),
+                "binary": "/msedge"
+            }}})
         );
     }
 

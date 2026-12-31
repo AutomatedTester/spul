@@ -19,9 +19,12 @@
 
 mod app;
 mod assert;
+mod choices;
 mod clock;
 mod diff;
 mod pipeline;
+#[cfg_attr(target_os = "macos", path = "select_all_macos.rs")]
+mod select_all;
 mod settle;
 
 #[cfg(test)]
@@ -40,6 +43,7 @@ use spul_timeline::TimelineWriter;
 
 pub use app::{App, Input};
 pub use assert::assert_history;
+pub use choices::closest;
 pub use clock::{record_escapes, wall_ms, Beside, NewDocuments, Soon, VirtualClock};
 pub use diff::diff;
 pub use settle::{settle, settle_recording, SettleFrom, Settled};
@@ -157,12 +161,11 @@ mod tests {
         let params = ActPerformParams {
             session: "s1".into(),
             intent: Intent::Tap,
-            locator: Locator {
+            locator: Some(Locator {
                 role: Some("button".into()),
                 ..Locator::default()
-            },
-            text: None,
-            max_bytes: None,
+            }),
+            ..ActPerformParams::default()
         };
         let err = actor.perform(&params).await.unwrap_err();
         assert_eq!(err.data.kind, ErrorKind::NotImplemented);

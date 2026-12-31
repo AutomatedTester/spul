@@ -6,18 +6,27 @@
 //! a session denied a capability exits 3 too, spec/agents.md).
 
 mod client;
+mod explain;
+mod first_test;
 mod frameworks;
 mod gaps;
 mod init;
 mod mcp;
 mod methods;
+mod record;
 #[cfg(all(test, unix))]
 mod skills_check;
+#[cfg_attr(windows, path = "system_windows.rs")]
+#[cfg_attr(not(windows), path = "system_unix.rs")]
+mod system;
 mod tapes;
 mod timings;
 mod watch;
 
-use std::{net::SocketAddr, process::ExitCode, sync::Arc};
+use std::{
+    collections::BTreeSet, io::Write as _, net::SocketAddr, path::Path, process::ExitCode,
+    sync::Arc,
+};
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use client::{Client, Failure};
@@ -25,6 +34,7 @@ use serde_json::{json, Value};
 use spul_daemon::Daemon;
 use spul_engine::Wired;
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         Capability, DivergeOutcome, DivergeParams, DivergeResult, Error, ErrorKind,
         GraphGapsParams, ItemOutcome, Method, Outcome, RunResult, TimelineQueryResult,
@@ -65,10 +75,33 @@ enum Command {
         /// Address to listen on. Port 0 picks a free port.
         #[arg(long, default_value = "127.0.0.1:7778")]
         listen: SocketAddr,
-        /// The built live view. Default: SPUL_LIVEVIEW_DIR, else liveview/dist
-        /// in this repo, else in the Spul checkout spul was built from.
+        /// The built live view. Default: SPUL_LIVEVIEW_DIR, else the one
+        /// that came with spul, or for a spul built from source, liveview/dist
+        /// in this repo, else in the checkout it was built from.
         #[arg(long, value_name = "DIR")]
         assets: Option<std::path::PathBuf>,
+    },
+    /// Run the browser tests you have, and record each browser session they
+    /// open. The tests stay as they are. Their settings have to send
+    /// WebDriver to the address in SPUL_WEBDRIVER_URL, which Spul sets for
+    /// the command. Exits with the command's own code, or 3 when it passed
+    /// but its recording is missing or not complete. How to set up WebdriverIO:
+    /// https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md
+    Record {
+        /// Open the browsers on this Selenium Grid instead of on this machine,
+        /// such as http://grid.example:4444, or http://user:password@host if
+        /// it has a login.
+        #[arg(long, value_name = "ADDRESS")]
+        grid: Option<String>,
+        /// The command that runs the tests, such as `npx wdio run wdio.conf.js`.
+        #[arg(required = true, last = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// Say what an error's code means and how to fix it. Lists the codes
+    /// when none is given.
+    Explain {
+        /// The code, such as no-browser in error[no-browser].
+        code: Option<String>,
     },
     /// Build targets with each project's own compiler.
     Build {
@@ -145,7 +178,8 @@ enum Command {
         /// The run id, as build, test or session.new reported it.
         run: String,
         /// The run to compare with. Default: the accepted baseline, the last
-        /// passing run of the same test at the nearest ancestor commit.
+        /// passing run of the same test at the nearest ancestor commit, or an
+        /// earlier one on changed files.
         #[arg(long)]
         baseline: Option<String>,
         /// Byte budget for the reply.
@@ -180,10 +214,9 @@ enum Command {
         #[command(flatten)]
         daemon: DaemonArg,
     },
-    /// Write Spul's skills for agents, its subagents and a block of rules
-    /// in AGENTS.md into this repository, or bring them up to date
-    /// (spec/skills.md). It changes nothing outside its block, and keeps
-    /// skill files you changed.
+    /// Set Spul up in this repository: how to run its web apps (spul.toml),
+    /// a first test, and rules and skills for coding agents. Run it again to
+    /// bring those up to date: it keeps what you changed (spec/skills.md).
     Init {
         /// Whose files to write, comma-separated. Default: agents, and
         /// claude where there is a .claude directory.
@@ -193,10 +226,15 @@ enum Command {
         /// would.
         #[arg(long)]
         check: bool,
-        /// Add the tables that run the web apps found here to spul.toml,
-        /// which is made if there is none. Without it they are printed.
+        /// Add the tables that run the web apps found here to the spul.toml
+        /// that is there. Without it they are printed. Where there is none,
+        /// one is written either way.
         #[arg(long)]
         config: bool,
+        /// In a project with no spul.toml yet, write no first test, and so
+        /// build, open and download nothing.
+        #[arg(long)]
+        no_test: bool,
     },
     /// Serve MCP on stdin and stdout: one tool per protocol method, each
     /// call forwarded to the daemon (spec/agents.md). For agents. The
@@ -386,7 +424,7 @@ fn build() -> Option<String> {
 /// first polled: a signal that comes as soon as the daemon says it is
 /// listening still stops it cleanly.
 fn stopped() -> impl std::future::Future<Output = u8> {
-    let mut signals = Signals::new();
+    let mut signals = system::Signals::new();
     async move {
         let code = signals.next().await;
         tokio::spawn(async move {
@@ -406,97 +444,6 @@ async fn stdin_closed() {
         let _ = tell.send(());
     });
     let _ = closed.await;
-}
-
-/// The signals that stop Spul, listened for from when it is made. Each
-/// is listened for on its own, so one that cannot be leaves the others.
-struct Signals {
-    #[cfg(unix)]
-    term: Option<tokio::signal::unix::Signal>,
-    #[cfg(unix)]
-    int: Option<tokio::signal::unix::Signal>,
-    #[cfg(unix)]
-    hup: Option<tokio::signal::unix::Signal>,
-    #[cfg(windows)]
-    int: Option<tokio::signal::windows::CtrlC>,
-    /// Ctrl-Break, the one a program can send.
-    #[cfg(windows)]
-    stop: Option<tokio::signal::windows::CtrlBreak>,
-    /// The console window closed.
-    #[cfg(windows)]
-    close: Option<tokio::signal::windows::CtrlClose>,
-}
-
-impl Signals {
-    fn new() -> Self {
-        #[cfg(unix)]
-        {
-            use tokio::signal::unix::{signal, SignalKind};
-            let hup = if hangups_may_stop_us() {
-                signal(SignalKind::hangup()).ok()
-            } else {
-                None
-            };
-            Self {
-                term: signal(SignalKind::terminate()).ok(),
-                int: signal(SignalKind::interrupt()).ok(),
-                hup,
-            }
-        }
-        #[cfg(windows)]
-        {
-            use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
-            Self {
-                int: ctrl_c().ok(),
-                stop: ctrl_break().ok(),
-                close: ctrl_close().ok(),
-            }
-        }
-    }
-
-    /// The next signal's exit code.
-    async fn next(&mut self) -> u8 {
-        #[cfg(unix)]
-        {
-            let Signals { term, int, hup } = self;
-            if term.is_none() && int.is_none() && hup.is_none() {
-                // Without signal handlers, only an outright kill stops it.
-                return std::future::pending().await;
-            }
-            tokio::select! {
-                Some(()) = async { term.as_mut()?.recv().await } => 143,
-                Some(()) = async { int.as_mut()?.recv().await } => 130,
-                Some(()) = async { hup.as_mut()?.recv().await } => 129,
-            }
-        }
-        #[cfg(windows)]
-        {
-            let Signals { int, stop, close } = self;
-            tokio::select! {
-                Some(()) = async { int.as_mut()?.recv().await } => 130,
-                Some(()) = async { stop.as_mut()?.recv().await } => 143,
-                Some(()) = async { close.as_mut()?.recv().await } => 129,
-                else => std::future::pending().await,
-            }
-        }
-    }
-}
-
-/// Whether a hangup would stop this process: false when it was started
-/// with hangups ignored (`nohup`), which listening for them would undo.
-/// Read from the kernel's view of the process where there is one (Linux);
-/// elsewhere Spul cannot tell, so it leaves hangups as they were.
-#[cfg(unix)]
-fn hangups_may_stop_us() -> bool {
-    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
-        return false;
-    };
-    status
-        .lines()
-        .find_map(|line| line.strip_prefix("SigIgn:"))
-        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
-        // SIGHUP is signal 1, the mask's lowest bit.
-        .is_some_and(|mask| mask & 1 == 0)
 }
 
 /// The repository the command runs in (see [`repo_root`]).
@@ -532,18 +479,17 @@ async fn start_view(
     Ok(spul_engine::view::serve(listener, timelines, assets))
 }
 
-/// The built live view: `SPUL_LIVEVIEW_DIR`, else this repo's
-/// `liveview/dist` if it has one, else the one in the Spul checkout this
-/// binary was built from.
+/// The built live view: `SPUL_LIVEVIEW_DIR`, or else where Spul's own files
+/// are (see [`spul_engine::home`]).
 fn liveview_assets(root: &std::path::Path) -> std::path::PathBuf {
     if let Some(dir) = std::env::var_os("SPUL_LIVEVIEW_DIR") {
         return dir.into();
     }
-    let here = root.join("liveview").join("dist");
-    if here.is_dir() {
-        return here;
+    let [first, second] = spul_engine::home::homes(root).map(|home| home.join("liveview/dist"));
+    match first.is_dir() {
+        true => first,
+        false => second,
     }
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../liveview/dist")
 }
 
 /// The repository `here` belongs to: the nearest directory up with a
@@ -605,11 +551,11 @@ fn parse_ceiling(list: &str) -> Result<Ceiling, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // Browsers, services and builds must not outlive a Spul that is killed.
-    #[cfg(windows)]
-    if let Err(e) = spul_process::end_all_with_this_process() {
-        eprintln!("spul: what it starts may run on after it: {e}");
+    if let Some(endpoint) = record::stands_in() {
+        return ExitCode::from(record::pass_on(endpoint).await);
     }
+    // Browsers, services and builds must not outlive a Spul that is killed.
+    system::end_all_with_this_process();
     // The commands this runs, in other directories, write to the same file.
     if let Some(file) = spul_build::timing::file() {
         if let Ok(file) = std::path::absolute(file) {
@@ -684,6 +630,8 @@ async fn main() -> ExitCode {
             },
             Err(code) => code,
         },
+        Command::Record { grid, command } => record::record(grid, &command).await,
+        Command::Explain { code } => explain::explain(code.as_deref()),
         Command::Timings { file } => match timings::report(&file) {
             Ok(said) => {
                 print!("{said}");
@@ -701,7 +649,20 @@ async fn main() -> ExitCode {
             agents,
             check,
             config,
-        } => init::init(&here_root(), agents, check, config),
+            no_test,
+        } => {
+            let root = here_root();
+            let options = init::Options {
+                agents,
+                check,
+                config,
+                no_test,
+            };
+            match init::init(&root, options) {
+                (code, None) => code,
+                (_, Some(first)) => first_test(&root, first).await,
+            }
+        }
         Command::Mcp { daemon, limits } => {
             let (url, ours) = match daemon.daemon {
                 Some(url) => {
@@ -938,6 +899,43 @@ async fn in_process(limits: Limits) -> Result<(String, Arc<Daemon>), Failure> {
     Ok((format!("ws://{addr}"), daemon))
 }
 
+/// Writes the first test of a new project, from what a daemon of its own
+/// sees on the app's front page. One that is stopped still leaves a test for
+/// the script it wrote.
+async fn first_test(root: &Path, first: first_test::FirstTest) -> u8 {
+    eprintln!("spul: building the app and opening it, to write a first test");
+    let limits = Limits {
+        capabilities: None,
+        record_tapes: false,
+    };
+    let mut code = 0;
+    let seen = match in_process(limits).await {
+        Ok((url, daemon)) => {
+            let seen = tokio::select! {
+                seen = first.look(&url) => seen,
+                signal = stopped() => {
+                    code = signal;
+                    Err(Failure::Transport("it was stopped".into()))
+                }
+            };
+            daemon.shutdown().await;
+            seen
+        }
+        Err(failure) => Err(failure),
+    };
+    match first.write(root, seen.map_err(|failure| failure.report())) {
+        Ok(said) => {
+            // A closed pipe is not a failure.
+            let _ = std::io::stdout().write_all(said.as_bytes());
+            code
+        }
+        Err(e) => {
+            eprintln!("spul: cannot write {}: {e}", first.path);
+            TOOL_ERROR
+        }
+    }
+}
+
 /// Calls a run method, prints each item and a summary, and returns the exit
 /// code for the run's outcome.
 async fn run(
@@ -953,8 +951,8 @@ async fn run(
     Ok(print_run(label, &result))
 }
 
-/// Prints each item of a run and a summary, and returns the exit code for
-/// the run's outcome.
+/// Prints each item of a run, a summary, and where the codes of its errors
+/// are explained. Returns the exit code for the run's outcome.
 fn print_run(label: &str, result: &RunResult) -> u8 {
     let mut counts = [0usize; 4];
     for item in &result.items {
@@ -965,12 +963,12 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
             ItemOutcome::Skipped => (3, "skipped"),
         };
         counts[index] += 1;
-        match &item.reason {
-            Some(reason) => println!("{word:<10} {}: {reason}", item.name),
+        match told(item.error_code.as_deref(), item.reason.as_deref()) {
+            Some(told) => println!("{word:<10} {}: {told}", item.name),
             None => println!("{word:<10} {}", item.name),
         }
     }
-    let parts: Vec<String> = ["passed", "failed", "tool errors", "skipped"]
+    let parts: Vec<String> = ["passed", "failed", "could not run", "skipped"]
         .iter()
         .zip(counts)
         .filter(|(_, n)| *n > 0)
@@ -987,7 +985,30 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
         Outcome::ToolError => ("tool_error", TOOL_ERROR),
     };
     println!("{label} {}: {word} ({detail})", result.run);
+    if let Some(told) = told(result.error_code.as_deref(), result.reason.as_deref()) {
+        println!("{told}");
+    }
+    let codes = result.items.iter().map(|item| &item.error_code);
+    // A newer daemon's code may be one this spul cannot explain.
+    let explained: BTreeSet<&str> = codes
+        .chain([&result.error_code])
+        .flatten()
+        .filter_map(|code| ErrorCode::of(code))
+        .map(|code| code.as_str())
+        .collect();
+    for code in explained {
+        println!("  more: spul explain {code}");
+    }
     code
+}
+
+/// Why an item or a run came out as it did, after its error's code.
+fn told(code: Option<&str>, reason: Option<&str>) -> Option<String> {
+    match (code, reason) {
+        (Some(code), Some(reason)) => Some(format!("error[{code}]: {reason}")),
+        (Some(code), None) => Some(format!("error[{code}]")),
+        (None, reason) => reason.map(str::to_string),
+    }
 }
 
 /// Prints the first divergence of a run from its baseline.

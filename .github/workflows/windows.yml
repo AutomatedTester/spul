@@ -1,7 +1,8 @@
 # Spul builds and tests Spul on Windows, in much the parts ci.yml has on Linux:
 # how processes stop and how paths are spelled differ there, which any of
-# the tests may run into. ci.yml calls it with Chrome. Firefox takes three
-# times as long to start, so it runs each night.
+# the tests may run into. ci.yml calls it with Chrome, and with the parts that
+# a pull request can affect. Firefox takes three times as long to start, so it
+# runs each night.
 name: Spul on Windows
 
 on:
@@ -19,6 +20,10 @@ on:
         description: chrome or firefox
         type: string
         default: firefox
+      parts:
+        description: The parts to run, as .github/plan prints them. Without any, all of them
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -29,26 +34,32 @@ env:
   BROWSER: ${{ inputs.browser || 'firefox' }}
 
 jobs:
+  parts:
+    name: Which parts there are
+    if: ${{ !inputs.parts }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.parts.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: parts
+        shell: bash
+        run: node .github/plan/src/main.ts --everything | tee -a "$GITHUB_OUTPUT"
+
   windows:
     name: ${{ matrix.part }}, ${{ inputs.browser || 'firefox' }}
+    needs: parts
+    if: ${{ !cancelled() && (inputs.parts || needs.parts.result == 'success') }}
     runs-on: windows-latest
     timeout-minutes: ${{ inputs.browser == 'chrome' && 20 || 45 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Everything but the parts below, and the static checks.
-          - { part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site,!npm:@spul/site-suite" }
-          - { part: checkout, filter: "npm:@spul/checkout" }
-          # The scenarios play one at a time, so three machines share the
-          # files.
-          - { part: skills 1, filter: "npm:@spul/skill-scenarios", node: "--test-shard=1/3" }
-          - { part: skills 2, filter: "npm:@spul/skill-scenarios", node: "--test-shard=2/3" }
-          - { part: skills 3, filter: "npm:@spul/skill-scenarios", node: "--test-shard=3/3" }
-          - { part: Rust engine, filter: "cargo:spul-engine" }
-          - { part: Rust act and browser, filter: "cargo:spul-act,cargo:spul-browser" }
-          - { part: "Rust build, gaps and bench", filter: "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench" }
-          - { part: Rust rest, filter: "cargo:,!cargo:spul-engine,!cargo:spul-act,!cargo:spul-browser,!cargo:spul-build,!cargo:spul-gaps,!cargo:spul-bench" }
+        include: ${{ fromJSON(inputs.parts || needs.parts.outputs.windows) }}
     defaults:
       run:
         shell: bash

@@ -165,9 +165,9 @@ impl PhoneApp {
             .perform(&ActPerformParams {
                 session: "s1".into(),
                 intent,
-                locator,
+                locator: Some(locator),
                 text: text.map(str::to_owned),
-                max_bytes: None,
+                ..ActPerformParams::default()
             })
             .await
     }
@@ -238,6 +238,7 @@ impl App for PhoneApp {
                 s.node("email").value = Some(text);
                 s.version += 1;
             }),
+            Input::Keys { .. } => return Err(ToolError::NotImplemented("keys on a phone")),
             Input::Scroll { by: (_, down), .. } => s.report("input", move |s| {
                 for n in &mut s.root.children {
                     n.bounds.y -= down;

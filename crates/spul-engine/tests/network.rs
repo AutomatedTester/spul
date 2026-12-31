@@ -127,6 +127,21 @@ impl Client {
         .await
     }
 
+    /// The page says that nothing it measured took long.
+    async fn is_quick(&self, session: &str) {
+        let seen = self.says(session, "Quick").await;
+        if seen["outcome"] != "pass" {
+            let tree = self
+                .ok(Method::TreeGet, json!({"session": session}))
+                .await
+                .to_string();
+            let said = tree
+                .split('"')
+                .find(|text| text.to_lowercase().contains("took "));
+            panic!("{}", said.unwrap_or(&tree));
+        }
+    }
+
     async fn network(&self, run: &str) -> Vec<Value> {
         self.ok(
             Method::TimelineQuery,
@@ -227,6 +242,40 @@ async fn a_session_runs_in_the_world_as_it_is_when_it_starts() {
     assert!(
         events.iter().any(|e| e["body"]["answered_by"] == by),
         "{events:#?}"
+    );
+}
+
+/// Once Spul could not answer a request, what the page shows says nothing of the
+/// app: a check of it is neither passed nor failed, but Spul's error.
+#[tokio::test]
+async fn a_check_after_a_request_spul_could_not_answer_is_no_failure_of_the_apps() {
+    let Some(options) = browser() else { return };
+    // Which of the two answers cannot be told.
+    let world = page_fixture("page", "http://app.test/", &page("/a/b"))
+        + "[world.fixtures.one]\nmatch = { url = \"http://app.test/*/b\" }\n\
+           response = { json = { value = 1 } }\n\
+           [world.fixtures.two]\nmatch = { url = \"http://app.test/a/*\" }\n\
+           response = { json = { value = 2 } }\n";
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let new = json!({"test": "@x/app::tie"});
+    let new = c.ok(Method::SessionNew, new).await;
+    let s = &new["session"];
+    let open = json!({"session": s, "url": "http://app.test/"});
+    // The page asks before or after this has opened it.
+    let _ = c.daemon.call(Method::AppOpen, open).await;
+    for text in ["Got 1", "Failed"] {
+        let locator = json!({"role": "text", "name": text});
+        let check = json!({"session": s, "locator": locator, "expect": {"visible": true}});
+        let said = c.daemon.call(Method::AssertState, check).await;
+        let error = said.expect_err(text);
+        assert_eq!(error.data.kind, ErrorKind::ToolError, "{error:?}");
+        assert!(error.message.contains("/a/b"), "{error:?}");
+    }
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    assert_eq!(
+        c.outcome(new["run"].as_str().unwrap()),
+        RunOutcome::ToolError
     );
 }
 
@@ -1013,4 +1062,343 @@ async function load() {
     }
     let all: Vec<Value> = each.iter().cycle().take(8 * each.len()).cloned().collect();
     assert_eq!(told, all);
+}
+
+/// A link that opens a tab with no link back to its page. Chrome answers
+/// nothing more after it before version 160: then the tap says so, soon, and
+/// the next session gets another browser.
+#[tokio::test]
+async fn a_link_that_opens_a_new_tab_never_hangs() {
+    let Some(options) = browser() else { return };
+    let html = r#"<a href="/help" target="_blank">Help</a>"#;
+    let world = page_fixture("page", "http://app.test/", html)
+        + &page_fixture("help", "http://app.test/help", "Opened");
+    let repo = repo(&world);
+    let c = Client::new(repo.path(), options, false);
+    let (s, run) = c.open("@x/app::opens a tab", "http://app.test/").await;
+    let locator = json!({"role": "link", "name": "Help"});
+    let tap = json!({"session": s, "intent": "tap", "locator": locator});
+    let tapped = tokio::time::timeout(
+        Duration::from_secs(40),
+        c.daemon.call(Method::ActPerform, tap),
+    )
+    .await
+    .expect("the tap hangs");
+    let answers = match tapped {
+        Ok(tapped) => {
+            assert_eq!(tapped["outcome"], "pass", "{tapped}");
+            true
+        }
+        // Take this out once no Chrome before 160 runs these.
+        Err(e) => {
+            assert_eq!(e.data.kind, ErrorKind::ToolError, "{e:?}");
+            assert!(e.message.contains("160 or later"), "{e:?}");
+            false
+        }
+    };
+    let _ = tokio::time::timeout(
+        Duration::from_secs(40),
+        c.daemon.call(Method::SessionEnd, json!({"session": s})),
+    )
+    .await
+    .expect("ending the session hangs");
+    if answers {
+        assert_eq!(c.outcome(&run), RunOutcome::Pass);
+    }
+    let next = tokio::time::timeout(
+        Duration::from_secs(40),
+        c.open("@x/app::comes next", "http://app.test/"),
+    );
+    let (s, _) = next.await.expect("the next session hangs");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+}
+
+/// A page that does what `before` says, and then asks for `/first` and `/second` at once, twenty times over, and
+/// gives up on the second once `then` has run, which the answer to the first
+/// sets off. It shows how often the second's answer came all the same.
+fn gives_up(before: &str, ask: &str, then: &str) -> String {
+    format!(
+        r#"<p id="out">waiting</p><script>
+const ask = {ask};
+const then = {then};
+(async () => {{
+  {before};
+  let came = 0;
+  for (let i = 0; i < 20; i++) {{
+    const second = new AbortController();
+    const first = ask('/first').then(() => then(() => second.abort()));
+    const got = fetch('/second', {{ signal: second.signal }}).then((r) => r.json());
+    await got.then(() => came++, () => {{}});
+    await first;
+  }}
+  document.getElementById('out').textContent = `Came ${{came}} times`;
+}})();
+</script>"#
+    )
+}
+
+const BY_FETCH: &str = "(url) => fetch(url).then((r) => r.json())";
+/// As an effect does that React runs twice: it gives up on the first request
+/// at once, and Chrome may tell of that one only then.
+const TWICE: &str = "for (let i = 0; i < 5; i++) {
+  const once = new AbortController();
+  fetch('/first', { signal: once.signal }).catch(() => {});
+  once.abort();
+  await fetch('/first').then((r) => r.json());
+}";
+const BY_XHR: &str = "(url) => new Promise((done) => {
+  const xhr = new XMLHttpRequest();
+  xhr.open('GET', url);
+  xhr.onload = () => done(JSON.parse(xhr.response));
+  xhr.send();
+})";
+/// As a bundler gets the code of a page that is shown next.
+const BY_SCRIPT: &str = "(url) => new Promise((done) => {
+  const script = document.createElement('script');
+  script.src = `${url}.js`;
+  script.onload = done;
+  document.head.append(script);
+})";
+const AT_ONCE: &str = "(run) => run()";
+/// As React does it: one task draws, and a later one runs the effects.
+const IN_AN_EFFECT: &str = "(run) => new Promise((done) => {
+  const { port1, port2 } = new MessageChannel();
+  let tasks = 0;
+  port1.onmessage = () => {
+    // Some milliseconds of work: the clock stands still.
+    for (let i = 0; i < 5e6; i++) window.drawn = i;
+    if (++tasks < 3) port2.postMessage(null);
+    else done(run());
+  };
+  port2.postMessage(null);
+})";
+
+/// As a library does it that gathers what it has to say in a timer due now.
+const IN_A_TIMER: &str = "(run) => new Promise((done) => {
+  setTimeout(() => setTimeout(() => done(run()), 0), 0);
+})";
+/// It gives up on a request before it makes it, and then makes one like it.
+const NEVER_MADE: &str = "fetch('/first', { signal: AbortSignal.abort() }).catch(() => {})";
+
+/// Two requests are under way, and the page gives up on the second because of
+/// the answer to the first. Whether the second's answer was ready by then is
+/// chance, so it never comes.
+#[tokio::test]
+async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
+    let Some(options) = browser() else { return };
+    let pages = [
+        ("fetch", gives_up("", BY_FETCH, AT_ONCE)),
+        ("effect", gives_up("", BY_FETCH, IN_AN_EFFECT)),
+        ("twice", gives_up(TWICE, BY_FETCH, IN_AN_EFFECT)),
+        ("never", gives_up(NEVER_MADE, BY_FETCH, IN_AN_EFFECT)),
+        ("xhr", gives_up("", BY_XHR, AT_ONCE)),
+        ("timer", gives_up("", BY_FETCH, IN_A_TIMER)),
+        ("script", gives_up("", BY_SCRIPT, AT_ONCE)),
+        ("code", gives_up("", BY_SCRIPT, IN_AN_EFFECT)),
+    ];
+    let mut world = String::new();
+    for (name, html) in &pages {
+        let url = format!("http://app.test/{name}");
+        world.push_str(&page_fixture(name, &url, html));
+    }
+    for name in ["first", "second"] {
+        world.push_str(&format!(
+            "[world.fixtures.{name}]\nmatch = {{ url = \"http://app.test/{name}\" }}\n\
+             response = {{ json = {{ value = 1 }} }}\n"
+        ));
+    }
+    world.push_str(
+        "[world.fixtures.first_js]\nmatch = { url = \"http://app.test/first.js\" }\n\
+         response = { headers = { content-type = \"text/javascript\" }, body = \"0\" }\n",
+    );
+    let dir = repo(&world);
+    // Only a virtual clock says that a timer is due now.
+    let virtual_clock = format!("[world]\nclock = {{ mode = \"virtual\" }}\n{world}");
+    std::fs::write(dir.path().join("spul.toml"), virtual_clock).unwrap();
+    let c = Client::new(dir.path(), options, false);
+    let mut wrong = Vec::new();
+    for (name, _) in &pages {
+        let url = format!("http://app.test/{name}");
+        let (s, run) = c.open(&format!("npm:@x/app::{name}"), &url).await;
+        let tree = c.ok(Method::TreeGet, json!({"session": s})).await;
+        let seconds = c.network(&run).await;
+        let answers = seconds.iter().filter(|e| {
+            e["phase"] == "response" && e["url"].as_str().is_some_and(|u| u.ends_with("/second"))
+        });
+        let answers = answers.count();
+        if answers > 0 || !tree.to_string().contains("Came 0 times") {
+            wrong.push(format!("{name}: {answers} answers, {tree}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The page takes the answers it only looks at the status of, those of two
+/// requests that are alike, one it copies, and those of a frame; what a worker
+/// asks for, no probe sees. There are five of each kind: if Spul waited in vain
+/// for one kind, that would take five seconds.
+#[tokio::test]
+async fn an_answer_goes_as_soon_as_the_page_has_done_with_the_one_before() {
+    let Some(options) = browser() else { return };
+    let html = r#"<p id="out">waiting</p><iframe src="/frame"></iframe><script>
+const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async () => {
+  for (let i = 0; i < 5; i++) await fetch('http://app.test/value?worker' + i).catch(() => {});
+  postMessage('done');
+}`])));
+(async () => {
+  const from = performance.now();
+  const work = new Promise((done) => (worker.onmessage = done));
+  worker.postMessage('go');
+  const asks = [];
+  for (let i = 0; i < 5; i++) {
+    asks.push(fetch('/value?status' + i).then((r) => r.ok));
+    asks.push(fetch('/value').then((r) => r.json()));
+    asks.push(fetch('/value?copy' + i).then((r) => r.clone().json()));
+    asks.push(fetch('/none?' + i).then((r) => r.status));
+  }
+  await Promise.all([...asks, work]);
+  const took = performance.now() - from;
+  document.getElementById('out').textContent = took < 4000 ? 'Quick' : `Took ${took} ms`;
+})();
+</script>"#;
+    let frame = "<script>for (let i = 0; i < 5; i++) fetch('/value?frame' + i);</script>";
+    let mut world = page_fixture("page", "http://app.test/", html);
+    world.push_str(&page_fixture("frame", "http://app.test/frame", frame));
+    world.push_str(
+        "[world.fixtures.value]\nmatch = { url = \"http://app.test/value*\" }\n\
+         response = { headers = { access-control-allow-origin = \"*\" }, json = { value = 1 } }\n\
+         [world.fixtures.none]\nmatch = { url = \"http://app.test/none*\" }\n\
+         response = { status = 404, body = \"\" }\n",
+    );
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let (s, _) = c.open("npm:@x/app::quick", "http://app.test/").await;
+    c.is_quick(&s).await;
+}
+
+/// A page that a synchronous request holds up cannot say that it has taken the
+/// answers before that one. Firefox still says that they have arrived, so Spul
+/// waits for the page's word once. Chrome says nothing until the page goes on,
+/// so Spul waits its second for each of the six.
+#[tokio::test]
+async fn a_page_that_is_held_up_costs_no_more_waits_than_it_has_to() {
+    let Some(options) = browser() else { return };
+    let firefox = options.browser == BrowserKind::Firefox;
+    let html = r#"<p id="out">waiting</p><script>
+const from = performance.now();
+const asks = [];
+for (let i = 0; i < 6; i++) asks.push(fetch('/value?' + i).then((r) => r.json()));
+const xhr = new XMLHttpRequest();
+xhr.open('GET', '/value?now', false);
+xhr.send();
+Promise.all(asks).then(() => {
+  const took = performance.now() - from;
+  document.getElementById('out').textContent = took < LIMIT ? 'Quick' : `Took ${took} ms`;
+});
+</script>"#
+        .replace("LIMIT", if firefox { "4000" } else { "9000" });
+    let mut world = page_fixture("page", "http://app.test/", &html);
+    world.push_str(
+        "[world.fixtures.value]\nmatch = { url = \"http://app.test/value*\" }\n\
+         response = { json = { value = 1 } }\n",
+    );
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let (s, _) = c.open("npm:@x/app::held-up", "http://app.test/").await;
+    c.is_quick(&s).await;
+}
+
+/// A script can wait for what the gate answers only after it: a module for its
+/// imports, one in the page's text for the style sheet before it. Others never
+/// run, are asked for twice or come from a preload. If Spul waited in vain for
+/// one kind, that would take some seconds.
+#[tokio::test]
+async fn no_kind_of_script_holds_up_the_answers_after_it() {
+    let Some(options) = browser() else { return };
+    let html = r#"<p id="out">waiting</p><link rel="stylesheet" href="/code/a.css">
+<script src="/code/a.js"></script><script src="/code/b.js" defer></script>
+<script src="/code/c.js" async></script>
+<script type="module" src="/imports/0-1.js"></script><script type="module" src="/imports/0-2.js"></script>
+<script type="module" src="/imports/0-3.js"></script><script>
+const add = (props, parent = document.head) => new Promise((done) => {
+  const script = Object.assign(document.createElement('script'), props);
+  script.onload = script.onerror = () => done(script);
+  parent.append(script);
+});
+const kinds = {
+  plain: (i) => add({ src: `/code/plain.js?${i}` }),
+  ordered: (i) => Promise.all([1, 2].map((n) => add({ src: `/code/o.js?${i}-${n}`, async: false }))),
+  module: (i) => add({ src: `/imports/module-${i}.js`, type: 'module' }),
+  import: (i) => import(`/imports/import-${i}.js`),
+  failed: (i) => add({ src: `/none?${i}` }),
+  alike: (i) => Promise.all([add({ src: `/code/alike.js?${i}` }), add({ src: `/code/alike.js?${i}` })]),
+  moved: async (i) => document.body.append(await add({ src: `/code/moved.js?${i}` })),
+  removed: (i) => { const over = add({ src: `/code/removed.js?${i}` }); document.head.lastChild.remove(); return over; },
+  unknown: (i) => { add({ src: `/code/unknown.js?${i}`, type: 'text/template' }); },
+  // Neither of these two runs, or is asked for, until the page makes it anew.
+  inert: (i) => {
+    const box = document.createElement('div');
+    document.body.append(box);
+    box.innerHTML = `<script async src="/code/inert.js?${i}"><\/script>`;
+    return add({ src: box.firstChild.src });
+  },
+  cloned: async (i) => {
+    const ran = await add({ src: `/code/cloned.js?${i}` });
+    document.head.append(ran.cloneNode());
+    await new Promise((done) => setTimeout(done, 0));
+    return add({ src: ran.src });
+  },
+  preloaded: (i) => {
+    const link = Object.assign(document.createElement('link'), { rel: 'preload', as: 'script', href: `/code/pre.js?${i}` });
+    document.head.append(link);
+    return add({ src: link.href });
+  },
+};
+addEventListener('load', async () => {
+  const slow = [];
+  for (const [kind, run] of Object.entries(kinds)) {
+    const from = performance.now();
+    for (let i = 1; i <= 5; i++) {
+      await Promise.all([run(i), fetch(`/value?${kind}${i}`).then((r) => r.json())]);
+    }
+    const took = performance.now() - from;
+    if (took > 2000) slow.push(`${kind} took ${took} ms`);
+  }
+  document.getElementById('out').textContent = slow.join(', ') || 'Quick';
+});
+</script>"#;
+    let mut world = page_fixture("page", "http://app.test/", html);
+    for (name, url, response) in [
+        ("value", "/value*", "json = { value = 1 }"),
+        ("none", "/none*", "status = 404"),
+        (
+            "css",
+            "/code/a.css",
+            "headers = { content-type = \"text/css\" }, body = \"p { color: red }\"",
+        ),
+        (
+            "js",
+            "/code/*",
+            "headers = { content-type = \"text/javascript\" }, body = \"0\"",
+        ),
+    ] {
+        world.push_str(&format!(
+            "[world.fixtures.{name}]\nmatch = {{ url = \"http://app.test{url}\" }}\n\
+             response = {{ {response} }}\n"
+        ));
+    }
+    // Each needs a file of its own, which the gate answers after it.
+    let one_each =
+        ["0", "module", "import"].map(|kind| (1..=5).map(move |i| format!("{kind}-{i}")));
+    for name in one_each.into_iter().flatten() {
+        world.push_str(&format!(
+            "[world.fixtures.imports_{name}]\nmatch = {{ url = \"http://app.test/imports/{name}.js\" }}\n\
+             response = {{ headers = {{ content-type = \"text/javascript\" }}, \
+             body = \"import '/code/needed-{name}.js';\" }}\n"
+        ));
+    }
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let (s, _) = c.open("npm:@x/app::scripts", "http://app.test/").await;
+    c.is_quick(&s).await;
 }

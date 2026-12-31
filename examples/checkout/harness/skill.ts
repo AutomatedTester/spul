@@ -156,8 +156,14 @@ export class Agent implements Caller {
 
   /** Runs `spul <args>`, for a command that is no method. */
   async command(...args: string[]): Promise<Ran> {
+    return this.commandIn((args, env) => this.#spul(args, env), ...args);
+  }
+
+  /** The same with another `run`, for a step that works in another
+   * repository than the agent's. */
+  async commandIn(run: Run, ...args: string[]): Promise<Ran> {
     if (!this.#step?.commands.some((c) => begins(args, c))) throw new Stuck(`the step "${this.#step?.title}" does not name spul ${args.join(" ")}`);
-    return this.#spul(args);
+    return run(args);
   }
 
   /** Remembers what a later step needs, or what the scenario checks. */

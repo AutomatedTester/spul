@@ -12,6 +12,7 @@ const LIVEVIEW = join(ROOT, "liveview", "dist");
 export const FAILED = "discount-failed";
 export const PASSED = "discount-passed";
 
+export const ADDRESS = "/demo/";
 export const TITLE = "One failed test, followed to its cause";
 export const DESCRIPTION = "A recorded failure of a small checkout app, in Spul's own live view.";
 

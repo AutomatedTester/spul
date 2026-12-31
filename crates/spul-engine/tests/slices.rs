@@ -214,6 +214,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, b"\xff\x00\xfe", "application/octet-stream")
         if self.path == "/crash":
             os._exit(3)
+        if self.path == "/crumble":
+            # As Windows does it by itself: its port last, where a connection
+            # is still taken, and closed.
+            if os.name == "nt":
+                os._exit(3)
+            self.server.verify_request = lambda *_: False
+            port = self.server.fileno()
+            os.closerange(3, port)
+            os.closerange(port + 1, 1000)
+            time.sleep(0.3)
+            os._exit(3)
         if self.path == "/doom":
             on_loop(loop.call_later, 1, os._exit, 3)
             return self.answer(200, {})
@@ -760,17 +771,19 @@ async fn a_service_without_a_probe_runs_and_is_declared() {
 #[tokio::test]
 async fn a_service_that_dies_fails_the_request_and_the_test_and_not_spul() {
     let dir = repo(BOTH, "");
-    let api = start(dir.path()).await.unwrap();
-    let reply = api.send("pricing", "GET", "/crash").await;
-    assert_eq!(
-        (&reply["outcome"], &reply["failure"]),
-        (&json!("failed"), &json!("reset"))
-    );
-    let reply = api.send("pricing", "GET", "/healthz").await;
-    assert_eq!(reply["failure"], "refused");
-    let reply = api.send("shop", "POST", "/orders").await;
-    assert_eq!(reply["status"], 502);
-    assert_eq!(api.end().await.outcome, RunOutcome::Fail);
+    for way in ["/crash", "/crumble"] {
+        let api = start(dir.path()).await.unwrap();
+        let reply = api.send("pricing", "GET", way).await;
+        assert_eq!(
+            (&reply["outcome"], &reply["failure"]),
+            (&json!("failed"), &json!("reset"))
+        );
+        let reply = api.send("pricing", "GET", "/healthz").await;
+        assert_eq!(reply["failure"], "refused", "{way}");
+        let reply = api.send("shop", "POST", "/orders").await;
+        assert_eq!(reply["status"], 502);
+        assert_eq!(api.end().await.outcome, RunOutcome::Fail);
+    }
 }
 
 #[tokio::test]
@@ -1412,6 +1425,64 @@ async fn a_bullmq_job_runs_before_its_request_settles_or_when_the_clock_gets_the
     let other = start(dir.path()).await.unwrap();
     assert_eq!(other.post("/orders", ada).await, first);
     assert_eq!(other.end().await.outcome, RunOutcome::Pass);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_bullmq_job_is_recorded_queued_first_when_its_worker_is_quicker() {
+    let dir = shop_on_bullmq();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_redis(&e),
+    };
+    // What each job did, by its queue and its id.
+    let jobs = || {
+        let mut jobs = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for e in api.events(Stream::Service) {
+            if e.body["kind"] == "job" {
+                let word = |key: &str| e.body[key].as_str().unwrap().to_owned();
+                let job = format!("{} {}", word("queue"), word("id"));
+                jobs.entry(job).or_default().push(word("phase"));
+            }
+        }
+        jobs
+    };
+    let done = ["queued", "started", "finished"];
+    let ada = json!({"email": "ada@example.com"});
+    api.post("/orders/slow", ada).await;
+    let both = json!({"emails": ["ada@example.com", "bob@example.com"]});
+    api.post("/newsletters/slow", both).await;
+    // Those below another job, which is queued once they are done.
+    let parts = json!({"parts": ["cup", "saucer"]});
+    api.post("/packages/slow", parts).await;
+    let all = jobs();
+    assert_eq!(all.len(), 6, "{all:?}");
+    assert!(all.values().all(|steps| *steps == done), "{all:?}");
+    // One that failed and was tried again before the shop heard its id.
+    let failed = json!({"email": "bounces@example.com"});
+    let failed = api.post("/orders/slow", failed).await;
+    let job = format!("mail {}", failed["job"].as_str().unwrap());
+    let twice = ["queued", "started", "failed"].repeat(2);
+    assert_eq!(jobs()[&job], twice);
+    // One that failed, tried again by hand.
+    let failed = json!({"email": "bounces@example.com"});
+    let failed = api.post("/orders", failed).await;
+    let job = format!("mail {}", failed["job"].as_str().unwrap());
+    let before = jobs()[&job].len();
+    api.post("/failures/retry/slow", failed).await;
+    assert_eq!(jobs()[&job][before..], ["queued", "started", "failed"]);
+    // One that has an id of the shop's own, and ran before.
+    for times in 1..=2 {
+        api.post("/payments/slow", json!({"order": 1})).await;
+        assert_eq!(jobs()["mail payment-1"], done.repeat(times));
+    }
+    // One for later, that is wanted now.
+    let later = json!({"email": "ada@example.com", "hours": 1});
+    let later = api.post("/reminders", later).await;
+    api.post("/reminders/now/slow", later).await;
+    let steps = &jobs()["mail reminder-ada@example.com"];
+    assert_eq!(steps[..2], ["queued", "cancelled"]);
+    assert_eq!(steps[2..], done);
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
@@ -3375,7 +3446,10 @@ async fn a_fault_the_page_s_request_cannot_meet_yet_is_a_tool_error() {
     let Some(api) = behind(dir.path()).await else {
         return;
     };
-    api.tap("Order").await;
+    let params = json!({"intent": "tap", "locator": {"role": "button", "name": "Order"}});
+    let error = api.call(Method::ActPerform, params).await.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::ToolError);
+    assert!(error.message.contains("a reorder fault"), "{error:?}");
     assert_eq!(api.end().await.outcome, RunOutcome::ToolError);
     let logged = api.events(Stream::Log);
     let says = |e: &Event| e.body.to_string().contains("a reorder fault");
@@ -3606,6 +3680,48 @@ async fn a_service_that_calls_what_nothing_answers_fails_the_page_s_next_check()
     let detail = checked["detail"].as_str().unwrap();
     assert!(detail.contains("GET http://pricing/healthz"), "{detail}");
     assert_eq!(api.end().await.outcome, RunOutcome::Fail);
+}
+
+/// Once Spul could not answer a service, what the app does says nothing of it: a
+/// check that would fail gives Spul's error, with a page and without.
+#[tokio::test]
+async fn a_check_after_a_call_spul_could_not_answer_is_no_failure_of_the_apps() {
+    // Which of the two answers cannot be told.
+    let world = "slice = \"shop\"\n\
+                 [world.fixtures.one]\nmatch = { url = \"http://pricing/*z\" }\n\
+                 response = { json = { total = 1 } }\n\
+                 [world.fixtures.two]\nmatch = { url = \"http://pricing/h*\" }\n\
+                 response = { json = { total = 2 } }";
+    let dir = repo(world, "");
+    let never = json!({"stream": "service", "process": "service:shop", "phase": "received",
+                       "path": "/never"});
+    let history = json!({"predicate": "once", "subject": never});
+    let heading = json!({"role": "heading", "name": "Priced"});
+    let state = json!({"locator": heading, "expect": {"visible": true}});
+    let could_not_tell = |checked: Result<Value, Error>| {
+        let error = checked.unwrap_err();
+        assert_eq!(error.data.kind, ErrorKind::ToolError, "{error:?}");
+        assert!(
+            error.message.contains("GET http://pricing/healthz"),
+            "{error:?}"
+        );
+    };
+
+    let api = start(dir.path()).await.unwrap();
+    // The shop hangs up, for want of its answer.
+    let ask = json!({"service": "shop", "method": "GET", "path": "/ask"});
+    could_not_tell(api.call(Method::HttpSend, ask).await);
+    could_not_tell(api.call(Method::AssertHistory, history.clone()).await);
+    assert_eq!(api.end().await.outcome, RunOutcome::ToolError);
+
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    let ask = json!({"intent": "tap", "locator": {"role": "button", "name": "Ask"}});
+    could_not_tell(api.call(Method::ActPerform, ask).await);
+    could_not_tell(api.call(Method::AssertState, state).await);
+    could_not_tell(api.call(Method::AssertHistory, history).await);
+    assert_eq!(api.end().await.outcome, RunOutcome::ToolError);
 }
 
 const TAPED: &str = "tapes = { slice = \"both\" }\nclock = { start = \"2026-01-01T00:00:00Z\" }";
