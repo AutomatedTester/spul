@@ -218,8 +218,8 @@ one part if the gate had asked about the request (`answer.taken`) by then,
 because how many parts a browser delivers one in is chance. One passed on
 from outside can be a stream that goes on, so the page is given what has come
 once nothing more has for 250 ms, or a second after the first of it. The two
-seconds above then run until the page is given a part. Left as they come are
-the text of an `XMLHttpRequest` that is not over, copies made with
+seconds above count from what the browser delivers. Left as they come are the
+text of an `XMLHttpRequest` that is not over, copies made with
 `Response.clone`, a body handed to the browser itself, as in
 `new Response(response.body)`, and streams of events asked for with GET.
 
