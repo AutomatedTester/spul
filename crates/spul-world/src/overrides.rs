@@ -56,6 +56,8 @@ pub fn for_test(world: &World, test: &str) -> World {
         }
         if let Some(headers) = &o.headers {
             let mine = out.headers.get_or_insert_with(Default::default);
+            // HTTP knows a header by its name in any case.
+            mine.retain(|name, _| !headers.keys().any(|k| k.eq_ignore_ascii_case(name)));
             mine.extend(headers.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         replace(&mut out.snapshot, &o.snapshot);
@@ -110,7 +112,10 @@ mod tests {
                 ])),
                 ..Default::default()
             }),
-            headers: Some(BTreeMap::from([("x-a".into(), "1".into())])),
+            headers: Some(BTreeMap::from([
+                ("x-a".into(), "1".into()),
+                ("x-b".into(), "1".into()),
+            ])),
             seed: Some(1),
             overrides: Some(vec![
                 WorldOverride {
@@ -134,7 +139,7 @@ mod tests {
                         )])),
                         ..Default::default()
                     }),
-                    headers: Some(BTreeMap::from([("x-b".into(), "2".into())])),
+                    headers: Some(BTreeMap::from([("X-B".into(), "2".into())])),
                     ..Default::default()
                 },
                 WorldOverride {
@@ -181,7 +186,11 @@ mod tests {
                 ("notifications".to_owned(), PermissionAnswer::Granted),
             ]
         );
-        assert_eq!(w.headers.unwrap().len(), 2);
+        let headers: Vec<_> = w.headers.unwrap().into_iter().collect();
+        assert_eq!(
+            headers,
+            [("X-B".into(), "2".into()), ("x-a".into(), "1".into())]
+        );
         assert_eq!(w.seed, Some(7));
         assert_eq!(w.clock.unwrap().mode, Some(ClockMode::Real));
         assert_eq!(w.overrides, None);

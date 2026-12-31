@@ -281,7 +281,7 @@ test("snapshot inputs fold in the device, clock and seed, as in Rust", async () 
     permissions: { geolocation: "granted", camera: "denied" },
   };
   assert.ok(validate("world", "Device", person));
-  assert.equal(await snapshotInputs(setup, { device: person }), "sha256:d71c89a102f9601deb409f58e0e241a979d9f796cf9434ac65f38fdef1d4e1a8");
+  assert.equal(await snapshotInputs(setup, { device: person, headers: { "X-Tenant": "acme" } }), "sha256:d9753b7bd9dea50be6b91bf1932259ea882085551e06162f1e393549be54210c");
 });
 
 test("trace ids derive from the seed and the cause, as in Rust", async () => {
