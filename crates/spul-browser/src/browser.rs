@@ -2052,6 +2052,9 @@ mod tests {
         assert!(!of(BrowserKind::Chrome, "160.0.8186.0"));
         assert!(!of(BrowserKind::Chrome, "161.0.8219.4"));
         assert!(!of(BrowserKind::Chrome, "unknown"));
+        // Edge has build numbers of its own.
+        assert!(of(BrowserKind::Edge, "159.0.4402.72"));
+        assert!(!of(BrowserKind::Edge, "160.0.4440.10"));
         assert!(!of(BrowserKind::Firefox, "140.0.1"));
         assert!(!falls_silent(BrowserKind::Chrome, &json!({})));
     }
@@ -2258,6 +2261,11 @@ mod tests {
             BrowserKind::from_name("chromium"),
             Some(BrowserKind::Chrome)
         );
+        // As a WebDriver client asks for it.
+        assert_eq!(
+            BrowserKind::from_name("MicrosoftEdge"),
+            Some(BrowserKind::Edge)
+        );
         assert_eq!(BrowserKind::from_name("safari"), None);
     }
 
@@ -2314,6 +2322,33 @@ mod tests {
         assert_eq!(
             caps["firstMatch"][1]["goog:chromeOptions"],
             json!({"binary": "/opt/chrome", "args": with_spuls(&[])})
+        );
+    }
+
+    #[test]
+    fn edge_is_started_by_its_own_driver_with_its_own_options() {
+        let edge = |more: &[(&str, &str)]| {
+            let mut all = vec![("SPUL_BROWSER", "edge")];
+            all.extend(more);
+            LaunchOptions::from_vars(vars(&all), nothing_on_path)
+        };
+        let missing = edge(&[("SPUL_CHROMEDRIVER", "/chromedriver")]).unwrap_err();
+        assert!(missing.contains("SPUL_EDGEDRIVER"), "{missing}");
+        let edge = edge(&[
+            ("SPUL_EDGEDRIVER", "/msedgedriver"),
+            ("SPUL_EDGE", "/msedge"),
+            ("SPUL_EDGE_ARGS", "--no-sandbox"),
+        ])
+        .unwrap();
+        assert_eq!(edge.driver().unwrap(), Path::new("/msedgedriver"));
+        let mut caps = json!({"alwaysMatch": {"ms:edgeOptions": {"args": ["--lang=fr"]}}});
+        edge.apply(&mut caps);
+        assert_eq!(
+            caps,
+            json!({"alwaysMatch": {"ms:edgeOptions": {
+                "args": with_spuls(&["--lang=fr"]),
+                "binary": "/msedge"
+            }}})
         );
     }
 

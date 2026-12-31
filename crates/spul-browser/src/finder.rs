@@ -540,6 +540,20 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn edge_comes_with_msedgedriver() {
+            let dir = tempfile::tempdir().unwrap();
+            let manager = fake(dir.path(), BOTH);
+            let var = |name: &str| (name == "SPUL_BROWSER").then(|| "edge".into());
+            let options = LaunchOptions::ask(&manager, BrowserKind::Edge, var).await;
+            let options = options.unwrap();
+            assert_eq!(options.browser, BrowserKind::Edge);
+            assert_eq!(options.binary, Some("/b".into()));
+            assert_eq!(options.driver, Some("/d".into()));
+            let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+            assert!(args.contains("--browser edge"), "{args}");
+        }
+
+        #[tokio::test]
         async fn firefox_comes_with_geckodriver() {
             let dir = tempfile::tempdir().unwrap();
             let manager = fake(dir.path(), BOTH);
