@@ -4,6 +4,7 @@ import "@fontsource/spline-sans-mono";
 import "../styles/home.css";
 import mark from "../assets/mark.svg";
 import Films from "../components/Films.astro";
+import { ADDRESS as DEMO } from "../lib/demo.ts";
 import * as home from "../lib/home.ts";
 import { REPOSITORY } from "../lib/repository.ts";
 import { ADDRESS as NUMBERS } from "../numbers/numbers.ts";
@@ -34,6 +35,7 @@ import { ADDRESS as NUMBERS } from "../numbers/numbers.ts";
         <a class="name" href="/"><img src={mark.src} width="36" height="36" alt="" />spul</a>
         <nav aria-label="Main">
           <a href="/docs/adopting/">Guides</a>
+          <a href={DEMO}>Demo</a>
           <a href={NUMBERS}>Numbers</a>
           <a href={REPOSITORY}>GitHub</a>
         </nav>
@@ -77,6 +79,7 @@ import { ADDRESS as NUMBERS } from "../numbers/numbers.ts";
               ))
             }
           </ol>
+          <p class="demo"><a href={DEMO}>See this failure in the live view</a></p>
         </div>
         <div class="start">
           <section>
