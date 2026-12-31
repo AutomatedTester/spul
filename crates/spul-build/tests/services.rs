@@ -354,6 +354,27 @@ fn the_variable_of_a_database_reaches_the_services_on_it() {
     assert_ne!(before[2], queued[2]);
 }
 
+/// The databases beside one reach the service, whether or not it is built.
+#[test]
+fn a_database_beside_an_unbuilt_one_reaches_the_service() {
+    let hash = |more: &str| {
+        let dir = repo();
+        let toml = TOML
+            .replace("database = \"cart\"", "database = \"notes\"")
+            .replace(
+                "[slices.all]",
+                &format!("[databases.notes]\nengine = \"sqlite\"\n{more}\n[slices.all]"),
+            );
+        write(dir.path(), "spul.toml", &toml);
+        let graph = graph(dir.path()).unwrap();
+        graph.node_of("database:notes").unwrap().hash.clone()
+    };
+    let alone = hash("");
+    let queued = hash("also = { QUEUE_URL = \"queue\" }");
+    assert_ne!(alone, queued);
+    assert_ne!(queued, hash("also = { JOBS_URL = \"queue\" }"));
+}
+
 /// So does the form of its URL, which the service and the command read.
 #[test]
 fn the_form_of_a_databases_url_reaches_what_reads_it() {
