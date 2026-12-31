@@ -17,10 +17,7 @@
 /** How long the parts of an answer that is whole are apart at most. */
 export const SILENCE_MS = 250;
 
-/**
- * How long a page waits for more once a part has come. It has to be shorter
- * than STREAM_SILENCE_MS, or a stream that never pauses would seem silent.
- */
+/** How long a page waits for more once a part has come. */
 export const WAIT_MS = 1000;
 
 /** The browser's own: a page can put another in its place. */
@@ -33,12 +30,14 @@ type Method = (...args: unknown[]) => unknown;
 
 /**
  * Has the page read `stream`, the body of an answer, in one part. The timers
- * are the browser's own, which are no work of the page's.
+ * are the browser's own, which are no work of the page's. `heard` is called as
+ * each part comes from the browser, which can be long before the page has it.
  */
 export function giveWhole(
   stream: ReadableStream<Uint8Array<ArrayBuffer>>,
   setTimeout: (then: () => void, ms: number) => number,
   clearTimeout: (id: number | undefined) => void,
+  heard: () => void,
 ): void {
   const native = Object.getPrototypeOf(stream) as object;
   const isLocked = () => Reflect.get(native, "locked", stream) as boolean;
@@ -51,7 +50,7 @@ export function giveWhole(
     const value = (...args: unknown[]) => {
       // It is being read in another way, and says so.
       if (!whole && isLocked()) return Reflect.apply(method, stream, args);
-      whole ??= gathered(getReader, setTimeout, clearTimeout);
+      whole ??= gathered(getReader, setTimeout, clearTimeout, heard);
       return Reflect.apply(method, whole, args);
     };
     Object.defineProperty(stream, name, { value, configurable: true, writable: true });
@@ -67,6 +66,7 @@ function gathered(
   getReader: () => ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>>,
   setTimeout: (then: () => void, ms: number) => number,
   clearTimeout: (id: number | undefined) => void,
+  heard: () => void,
 ): ReadableStream {
   // Taken once the page reads: until then it can still have the body whole.
   let reader: ReturnType<typeof getReader> | undefined;
@@ -104,6 +104,7 @@ function gathered(
           if (done) break;
           asked = undefined;
           parts.push(value);
+          heard();
           wait ??= after(WAIT_MS);
         }
         wait?.end();

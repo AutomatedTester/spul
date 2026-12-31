@@ -15,6 +15,7 @@ function body() {
   });
   const timers = new Map<number, { ms: number; then: () => void }>();
   let last = 0;
+  let heard = 0;
   giveWhole(
     stream,
     (then, ms) => {
@@ -22,6 +23,7 @@ function body() {
       return last;
     },
     (id) => void timers.delete(id!),
+    () => void heard++,
   );
   const turn = () => new Promise(setImmediate);
   return {
@@ -41,6 +43,7 @@ function body() {
       await turn();
     },
     why: () => why,
+    heard: () => heard,
   };
 }
 
@@ -102,6 +105,18 @@ test("what has come of a body that never pauses is given after a while", async (
   await b.send("four");
   await b.end();
   assert.deepEqual(await all, ["one two ", "three four"]);
+});
+
+test("each part is told of as it comes, before the page has it", async () => {
+  const b = body();
+  const all = parts(b.stream);
+  assert.equal(b.heard(), 0);
+  await b.send("one ");
+  assert.equal(b.heard(), 1);
+  await b.send("two");
+  assert.equal(b.heard(), 2);
+  await b.end();
+  assert.deepEqual(await all, ["one two"]);
 });
 
 test("a page can have a ReadableStream of its own making", async () => {
@@ -191,7 +206,7 @@ test("a body is locked as long as its reader is, and other readers read on", asy
 
 test("a response whose body was looked at can be read whole", async () => {
   const response = new Response("hello");
-  giveWhole(response.body!, setTimeout as never, clearTimeout as never);
+  giveWhole(response.body!, setTimeout as never, clearTimeout as never, () => {});
   assert.equal(response.body!.locked, false);
   assert.equal(await response.text(), "hello");
   assert.throws(() => response.body!.getReader(), TypeError);
