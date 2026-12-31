@@ -10,7 +10,7 @@ const NAMES: Record<string, string> = {
 function keys(min: number, max: number, step: number, from: number, want: number): string | undefined {
   const last = Math.floor((max - min) / step);
   const rounds = (v: number) => min + step * Math.min(last, Math.max(0, Math.round((v - min) / step)));
-  return sliderKeys({ min, max, step, from }, want, rounds)?.map((k) => NAMES[k]).join("");
+  return sliderKeys({ min, max, first: min, last: min + step * last, step, from }, want, rounds)?.map((k) => NAMES[k]).join("");
 }
 
 test("a slider is set with the fewest keys", () => {
@@ -26,5 +26,5 @@ test("a slider is set with the fewest keys", () => {
 
 test("a slider that keys do not lead to is left alone", () => {
   assert.equal(keys(0, 1_000_000, 1, 0, 455_000), undefined);
-  assert.equal(sliderKeys({ min: 0, max: 1, step: 0.01, from: 0.5 }, 0.333, (v) => v), null);
+  assert.equal(sliderKeys({ min: 0, max: 1, first: 0, last: 1, step: 0.01, from: 0.5 }, 0.333, (v) => v), null);
 });

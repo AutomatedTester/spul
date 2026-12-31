@@ -16,6 +16,9 @@ const PAGE: &str = "<!doctype html><title>Player</title>
   <label>Odd <input type=range min=3 max=50 step=4></label>
   <label>Backwards <input type=range dir=rtl></label>
   <label>Upright <input type=range style='writing-mode: vertical-lr; direction: rtl'></label>
+  <label>First <input type=range step=4 value=2></label>
+  <label>Seconds <input type=range min=1700000000 max=1700000100 step=5></label>
+  <label>Shy <input type=range onmousedown='event.preventDefault()' value=80></label>
   <label>Money <input type=range max=1000000></label>
   <label>Stuck <input type=range onkeydown='event.preventDefault()'></label>
   <div role=slider tabindex=0 aria-label=Drawn aria-valuenow=3 aria-valuemin=0 aria-valuemax=9>3</div>
@@ -59,6 +62,9 @@ async fn a_slider_is_set_to_the_value_that_is_typed() {
         ("Odd", "43"),
         ("Backwards", "31"),
         ("Upright", "88"),
+        ("First", "14"),
+        ("First", "74"),
+        ("Seconds", "1700000005"),
         ("Money", "100000"),
     ] {
         let done = page.act(set(name, value)).await;
@@ -82,6 +88,16 @@ async fn what_a_slider_does_not_take_is_no_pass() {
         ("Volume", "101", ErrorKind::InvalidParams, "such as 100"),
         ("Volume", "loud", ErrorKind::InvalidParams, "such as 50"),
         ("Volume", "", ErrorKind::InvalidParams, "such as 50"),
+        ("Volume", "70\n", ErrorKind::InvalidParams, "such as"),
+        ("Volume", "0x10", ErrorKind::InvalidParams, "such as"),
+        (
+            "Seconds",
+            "1700000001",
+            ErrorKind::InvalidParams,
+            "1700000000",
+        ),
+        // The one before has the focus still.
+        ("Shy", "70", ErrorKind::ToolError, "the focus"),
         ("Price", "12", ErrorKind::InvalidParams, "such as 10"),
         ("Money", "455000", ErrorKind::ToolError, "\"Money\""),
         ("Stuck", "70", ErrorKind::ToolError, "kept the keys"),
@@ -91,5 +107,26 @@ async fn what_a_slider_does_not_take_is_no_pass() {
         assert_eq!(failed.data.kind, kind, "{name}: {failed:?}");
         assert!(failed.message.contains(why), "{}", failed.message);
     }
+    page.close().await;
+}
+
+/// A press would move it before the key does.
+#[tokio::test]
+async fn a_key_for_a_slider_waits_for_the_focus() {
+    let Some(page) = Page::open(PAGE).await else {
+        return;
+    };
+    let press = ActPerformParams {
+        intent: Intent::Press,
+        text: None,
+        key: Some("ArrowUp".into()),
+        ..set("Volume", "")
+    };
+    let failed = page.act(press.clone()).await.unwrap_err();
+    assert_eq!(failed.data.kind, ErrorKind::NotActionable, "{failed:?}");
+    assert_eq!(value_of(&page, "Volume").await, "20");
+    page.act(set("Volume", "30")).await.unwrap();
+    page.act(press).await.unwrap();
+    assert_eq!(value_of(&page, "Volume").await, "31");
     page.close().await;
 }
