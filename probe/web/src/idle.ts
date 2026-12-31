@@ -190,11 +190,11 @@ export class IdleTracker {
   }
 
   /**
-   * Marks the page as on its way to `url`. Call the returned function if
-   * the page hears that this navigation is over.
+   * Marks the page as on its way to `url`, or as waiting for a file from
+   * there. Call the returned function if the page hears that it is over.
    */
-  leaving(url: string): () => void {
-    const leaving = { url, end: this.begin("navigation") };
+  leaving(url: string, reason = "navigation"): () => void {
+    const leaving = { url, end: this.begin(reason) };
     this.#leaving.add(leaving);
     return () => {
       leaving.end();
@@ -416,6 +416,7 @@ interface NavigateLike {
   navigationType?: string;
   /** The file name a download link asks for; null if it is not one. */
   downloadRequest?: string | null;
+  defaultPrevented?: boolean;
   signal: { addEventListener: (type: string, cb: () => void) => void };
 }
 
@@ -1768,7 +1769,8 @@ function trackTimers(
  * The page is busy from the moment it sets off for another one: it goes on
  * running until the server answers, with nothing else pending. It hears of
  * a navigation that was aborted or that it handles itself, but not of one
- * that brings no page (a download, a 204), which the daemon passes on.
+ * that brings no page (a download, a 204), which the daemon passes on, for
+ * a download once the browser has the file.
  *
  * `setTimeout` must not be tracked work, and must run in a hidden page: a
  * form that opens a tab hides this one.
@@ -1794,11 +1796,15 @@ function trackLeaving(
       return;
     }
     settingOff?.();
-    if (typeof e.downloadRequest === "string" || !BRINGS_A_PAGE.test(e.destination.url)) return;
+    const downloads = typeof e.downloadRequest === "string";
+    if (!downloads && !BRINGS_A_PAGE.test(e.destination.url)) return;
     // One that this one replaces hears that it was aborted.
-    const over = tracker.leaving(e.destination.url);
+    const over = tracker.leaving(e.destination.url, downloads ? "download" : undefined);
     leaving.set(e, over);
-    e.signal.addEventListener("abort", over);
+    e.signal.addEventListener("abort", () => {
+      // Firefox says so of every download, and saves it all the same.
+      if (!downloads || e.defaultPrevented) over();
+    });
   });
   // A page that takes the navigation over is not leaving. What its handler
   // starts is tracked like any other work.
@@ -1869,11 +1875,11 @@ function trackLeaving(
   );
 }
 
-/** Whether a node of a click's path is a link that opens in this window. */
+/** Whether a node of a click's path is a link that opens, or downloads, in this window. */
 function isLinkHere(n: unknown): boolean {
   const link = n as { localName?: string; target?: unknown; hasAttribute?: (name: string) => boolean };
   if (link.localName !== "a" && link.localName !== "area") return false;
-  if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
+  if (!link.hasAttribute?.("href")) return false;
   return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
 }
 

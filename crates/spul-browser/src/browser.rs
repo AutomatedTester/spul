@@ -958,6 +958,9 @@ pub struct Tab {
     input: crate::input::Router,
     history: History,
     left: Leftovers,
+    /// Where the browser saves what the tab's pages download, until the
+    /// recorder has read it.
+    downloads: tempfile::TempDir,
     closed: bool,
 }
 
@@ -1022,6 +1025,10 @@ impl Browser {
                 ))
             })?
             .to_owned();
+        let downloads = tempfile::Builder::new()
+            .prefix("spul-downloads-")
+            .tempdir()
+            .map_err(|e| internal(format!("cannot make a directory for downloads: {e}")))?;
         // From here on, dropping the tab removes the user context.
         let owned = user_context.clone();
         let mut tab = Tab {
@@ -1039,6 +1046,7 @@ impl Browser {
             user_context,
             context: String::new(),
             left: Leftovers::default(),
+            downloads,
             closed: false,
         };
         // Asked for together, as each takes the browser a while: a user
@@ -1061,6 +1069,19 @@ impl Browser {
             .as_str()
             .ok_or_else(|| internal(format!("browsingContext.create named no context: {opened}")))?
             .to_owned();
+        // Not together with those: Firefox then answers neither.
+        self.bidi
+            .command(
+                "browser.setDownloadBehavior",
+                json!({
+                    "downloadBehavior": {
+                        "type": "allowed",
+                        "destinationFolder": tab.downloads.path(),
+                    },
+                    "userContexts": [tab.user_context],
+                }),
+            )
+            .await?;
         Ok(tab)
     }
 }
@@ -1084,6 +1105,12 @@ impl Tab {
     /// The tab's top-level browsing context.
     pub fn context(&self) -> &str {
         &self.context
+    }
+
+    /// Where the browser saves what the tab's pages download. It goes with the
+    /// tab.
+    pub fn downloads(&self) -> &Path {
+        self.downloads.path()
     }
 
     /// Asks for the events a [`Recorder`](crate::record::Recorder) needs of

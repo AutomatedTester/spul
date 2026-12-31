@@ -6,6 +6,7 @@ import type {
   AppLifecycleParams,
   AssertResult,
   Capability,
+  Download,
   EventMatcher,
   HttpSendParams,
   Locator,
@@ -70,7 +71,35 @@ function assertion(result: AssertResult): AssertResult {
   return result;
 }
 
-type ActResult = Methods["act.perform"]["result"];
+/** What an action did. downloads are the files the browser saved because of it. */
+type ActResult = Omit<Methods["act.perform"]["result"], "downloads"> & { downloads: SavedFile[] };
+
+/** A file the app let the person download. Spul keeps it with the run. */
+export class SavedFile {
+  readonly #caller: Caller;
+  readonly #handle: string;
+  /** The name the browser suggested. */
+  readonly name: string;
+  /** How many bytes it has. */
+  readonly bytes: number;
+
+  constructor(caller: Caller, { name, bytes, handle }: Download) {
+    this.#caller = caller;
+    this.#handle = handle;
+    this.name = name;
+    this.bytes = bytes;
+  }
+
+  async content(): Promise<Uint8Array> {
+    // In base64, with room for the rest of the reply.
+    const max_bytes = Math.ceil(this.bytes / 3) * 4 + 1024;
+    const { value } = await this.#caller.call("handle.read", { handle: this.#handle, max_bytes });
+    return Uint8Array.from(atob(value as string), (c) => c.charCodeAt(0));
+  }
+
+  /** What is in it, as UTF-8 text. */
+  async text(): Promise<string> { return new TextDecoder().decode(await this.content()); }
+}
 
 /** A place to look for elements: the whole app, or inside another element. */
 export class Scope {
@@ -136,7 +165,8 @@ export class Element extends Scope {
     if (text !== undefined) params.text = text;
     const result = await this.session.caller.call("act.perform", params);
     verdict(result.outcome, `${intent} on ${describe(this.locator)}: ${result.outcome}`);
-    return result;
+    const { caller } = this.session;
+    return { ...result, downloads: (result.downloads ?? []).map((file) => new SavedFile(caller, file)) };
   }
 }
 

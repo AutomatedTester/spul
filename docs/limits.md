@@ -62,6 +62,10 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
   it, such as a payment form from another company. It does not see into a closed
   shadow root either.
+- **A link with a `download` attribute** asks for its file without Chrome telling
+  anyone. In a test with a `[world]`, a fixture or a tape cannot answer that, and
+  the action is a tool error; a service of the slice can. A file that the page
+  makes, or that the server sends as an attachment, works in both browsers.
 - **Back and forward work, and other events around the app do not yet**, such as
   going to the background or getting a push message.
 

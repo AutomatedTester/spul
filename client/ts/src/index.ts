@@ -5,7 +5,7 @@ export * from "./components.ts";
 export * from "./skills.ts";
 export * from "./performance.ts";
 export { SpulClient, SpulError } from "./client.ts";
-export { Session, Scope, Element, Expectation, History, expect, SpulFailure, SpulToolError } from "./session.ts";
+export { Session, Scope, Element, Expectation, History, SavedFile, expect, SpulFailure, SpulToolError } from "./session.ts";
 export type { Caller, Subject } from "./session.ts";
 export { test } from "./test.ts";
 export type { TestBody, TestOptions } from "./test.ts";

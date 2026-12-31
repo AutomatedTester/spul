@@ -569,6 +569,7 @@ fn is_network_event(event: &BidiEvent) -> bool {
             | "network.responseStarted"
             | "network.responseCompleted"
             | "network.fetchError"
+            | "browsingContext.downloadWillBegin"
     )
 }
 
@@ -2025,6 +2026,10 @@ impl Task {
     async fn handle(&mut self, event: BidiEvent) {
         {
             let result = match event.method.as_str() {
+                "browsingContext.downloadWillBegin" => {
+                    self.download(&event.params);
+                    Ok(())
+                }
                 "network.beforeRequestSent" => self.before_request(&event.params).await,
                 "network.responseCompleted" => {
                     self.was_at_hand(&event.params);
@@ -2084,6 +2089,35 @@ impl Task {
             ids.iter()
                 .any(|id| id.as_str().is_some() && id.as_str() != self.intercept.as_deref())
         })
+    }
+
+    /// Chrome tells nothing of the request for the file of a link with a
+    /// `download` attribute, and holds none. Nothing but the network or a
+    /// service can answer it, then: a catcher stops one to another host that
+    /// it can read.
+    fn download(&self, params: &Value) {
+        let url = params["url"].as_str().unwrap_or_default();
+        let told = params["navigation"].is_string();
+        if told || !on_the_network(url) {
+            return;
+        }
+        if self
+            .services
+            .as_ref()
+            .is_some_and(|s| s.names(url).is_some())
+        {
+            return;
+        }
+        let decision = self.gate.clone().decide_sent("GET", url, false, None);
+        if !matches!(decision, Ok(Decision::Open | Decision::PassThrough { .. })) {
+            let why = format!(
+                "GET {url}: Chrome asks for the file of a link with a download attribute without \
+                 saying so, and Spul could not answer it (a browser gap)"
+            );
+            let mut state = lock(&self.state);
+            state.escaped.push(why.clone());
+            state.tool_errors.push(why);
+        }
     }
 
     async fn before_request(&mut self, params: &Value) -> ToolResult<()> {

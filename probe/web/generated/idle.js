@@ -716,11 +716,11 @@ var __spulIdle = (() => {
       return this.begin(LOAD);
     }
     /**
-     * Marks the page as on its way to `url`. Call the returned function if
-     * the page hears that this navigation is over.
+     * Marks the page as on its way to `url`, or as waiting for a file from
+     * there. Call the returned function if the page hears that it is over.
      */
-    leaving(url) {
-      const leaving = { url, end: this.begin("navigation") };
+    leaving(url, reason = "navigation") {
+      const leaving = { url, end: this.begin(reason) };
       this.#leaving.add(leaving);
       return () => {
         leaving.end();
@@ -1700,10 +1700,13 @@ var __spulIdle = (() => {
         return;
       }
       settingOff?.();
-      if (typeof e.downloadRequest === "string" || !BRINGS_A_PAGE.test(e.destination.url)) return;
-      const over = tracker.leaving(e.destination.url);
+      const downloads = typeof e.downloadRequest === "string";
+      if (!downloads && !BRINGS_A_PAGE.test(e.destination.url)) return;
+      const over = tracker.leaving(e.destination.url, downloads ? "download" : void 0);
       leaving.set(e, over);
-      e.signal.addEventListener("abort", over);
+      e.signal.addEventListener("abort", () => {
+        if (!downloads || e.defaultPrevented) over();
+      });
     });
     const event = win.NavigateEvent?.prototype;
     const intercept = event?.intercept;
@@ -1764,7 +1767,7 @@ var __spulIdle = (() => {
   function isLinkHere(n) {
     const link = n;
     if (link.localName !== "a" && link.localName !== "area") return false;
-    if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
+    if (!link.hasAttribute?.("href")) return false;
     return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
   }
   function installInputs(win, tracker, isChild, later, setTimeout) {

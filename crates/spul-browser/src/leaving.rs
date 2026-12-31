@@ -2,7 +2,8 @@
 //!
 //! The idle probe keeps a page busy from the moment it sets off for another
 //! one (see "Leaving the page" in `spec/probe.md`), and the page never hears
-//! that none is coming: a download, a 204 or a failure. The browser says so
+//! that none is coming: a download, a 204 or a failure. (A download is over once
+//! the browser has the file.) The browser says so
 //! in its navigation events, and [`Navigations`] picks those out. A page
 //! waits for the frames it adds too, and hears as little of one that gets no
 //! page.
@@ -10,9 +11,12 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Mutex,
+    time::Duration,
 };
 
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
+
+use serde_json::Value;
 
 use crate::{
     bidi::{BidiClient, BidiEvent},
@@ -22,21 +26,34 @@ use crate::{
 /// The event that says a page set off.
 pub(crate) const STARTED: &str = "browsingContext.navigationStarted";
 
+/// The events that say that a file comes in place of a page, and that it is
+/// all there or was given up. A link with a `download` attribute has these
+/// alone in Chrome.
+pub(crate) const DOWNLOAD_BEGAN: &str = "browsingContext.downloadWillBegin";
+pub(crate) const DOWNLOAD_ENDED: &str = "browsingContext.downloadEnd";
+
+/// How long after Chrome says that a navigation failed a download can begin
+/// for it. It says no more of why, and tells of the download a moment later.
+const DOWNLOAD_BEGINS_WITHIN: Duration = Duration::from_millis(250);
+
 /// The events that say a page set off, or that it is staying.
 ///
-/// Chrome reports `navigationFailed` whenever no page comes. Firefox reports
-/// a download, and tells of the rest only in its network events.
+/// Chrome reports `navigationFailed` whenever no page comes. Firefox tells of
+/// that only in its network events.
 pub(crate) fn events(kind: BrowserKind) -> &'static [&'static str] {
     match kind {
         BrowserKind::Chrome | BrowserKind::Edge => &[
             STARTED,
             "browsingContext.navigationFailed",
             "browsingContext.navigationAborted",
+            DOWNLOAD_BEGAN,
+            DOWNLOAD_ENDED,
         ],
         BrowserKind::Firefox => &[
             STARTED,
             "browsingContext.navigationFailed",
-            "browsingContext.downloadWillBegin",
+            DOWNLOAD_BEGAN,
+            DOWNLOAD_ENDED,
             "network.responseStarted",
             "network.fetchError",
         ],
@@ -82,6 +99,12 @@ pub(crate) struct Navigations {
     latest: HashMap<String, (String, String)>,
     /// Those that ended without a page, as `(context, url)`.
     ended: Vec<(String, String)>,
+    /// Those that a download may yet begin for, as `(context, id, url)`, and
+    /// until when.
+    aborted: Vec<(String, String, String, Instant)>,
+    /// What a page may wait for that is over, whatever has set off since: a
+    /// download, or a request that failed and may have been for one.
+    over: Vec<Stayed>,
 }
 
 /// A navigation that brought no page.
@@ -111,6 +134,8 @@ impl Navigations {
             frames: HashMap::new(),
             latest: HashMap::new(),
             ended: Vec::new(),
+            aborted: Vec::new(),
+            over: Vec::new(),
         }
     }
 
@@ -123,19 +148,46 @@ impl Navigations {
             let event = match self.events.try_recv() {
                 Ok(event) => event,
                 Err(_) => {
+                    if let Some(over) = self.over.pop() {
+                        return over;
+                    }
+                    self.no_download_began();
                     if let Some((of, url)) = self.ended.pop() {
                         let context = self.frames.get(&of).cloned().unwrap_or(of);
                         return Stayed { context, url };
                     }
-                    match self.events.recv().await {
-                        Some(event) => event,
-                        // The connection closed; the probe's queue says so.
-                        None => std::future::pending().await,
+                    let until = self.aborted.iter().map(|(.., until)| *until).min();
+                    let waited = async {
+                        match until {
+                            Some(until) => tokio::time::sleep_until(until).await,
+                            None => std::future::pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        event = self.events.recv() => match event {
+                            Some(event) => event,
+                            // The connection closed; the probe's queue says so.
+                            None => std::future::pending().await,
+                        },
+                        () = waited => continue,
                     }
                 }
             };
             self.read(&event, page);
         }
+    }
+
+    /// Ends the navigations that no download has begun for in time.
+    fn no_download_began(&mut self) {
+        let now = Instant::now();
+        let ended = &mut self.ended;
+        self.aborted.retain(|(context, _, url, until)| {
+            let waits = *until > now;
+            if !waits {
+                ended.push((context.clone(), url.clone()));
+            }
+            waits
+        });
     }
 
     fn read(&mut self, event: &BidiEvent, page: &str) {
@@ -151,23 +203,59 @@ impl Navigations {
         if context != page && !self.frames.contains_key(context) {
             return;
         }
+        // The document that asked for the file, and the one a frame that did
+        // is in.
+        let mut over = |url: &Value| {
+            let url = url.as_str().unwrap_or_default();
+            let told = [Some(context), self.frames.get(context).map(String::as_str)];
+            self.over
+                .extend(told.into_iter().flatten().map(|context| Stayed {
+                    context: context.to_owned(),
+                    url: url.to_owned(),
+                }));
+        };
+        if event.method == DOWNLOAD_ENDED {
+            over(&event.params["url"]);
+            return;
+        }
         let Some(id) = event.params["navigation"].as_str() else {
             return;
         };
+        if event.method == DOWNLOAD_BEGAN {
+            self.aborted.retain(|(_, aborted, ..)| aborted != id);
+            if self.latest.get(context).is_some_and(|(l, _)| l == id) {
+                self.latest.remove(context);
+            }
+            return;
+        }
+        // Firefox gives a download's request the id of an earlier navigation.
+        if event.method == "network.fetchError"
+            && brings_no_page(event)
+            && event.params["request"]["url"].is_string()
+        {
+            over(&event.params["request"]["url"]);
+        }
         if event.method == STARTED {
             let url = event.params["url"].as_str().unwrap_or_default();
             let latest = (id.to_owned(), url.to_owned());
             self.latest.insert(context.to_owned(), latest);
             self.ended.retain(|(of, _)| of != context);
+            self.aborted.retain(|(of, ..)| of != context);
         } else if brings_no_page(event)
             && self
                 .latest
                 .get(context)
                 .is_some_and(|(latest, _)| latest == id)
         {
-            let ended = self.latest.remove(context);
-            self.ended
-                .extend(ended.map(|(_, url)| (context.to_owned(), url)));
+            let Some((id, url)) = self.latest.remove(context) else {
+                return;
+            };
+            if event.method == "browsingContext.navigationFailed" {
+                let until = Instant::now() + DOWNLOAD_BEGINS_WITHIN;
+                self.aborted.push((context.to_owned(), id, url, until));
+            } else {
+                self.ended.push((context.to_owned(), url));
+            }
         }
     }
 }
@@ -214,7 +302,7 @@ fn leaves_the_browser(location: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     fn event(method: &str, id: &str, more: Value) -> BidiEvent {
         let mut params = json!({"context": "tab", "navigation": id});
@@ -241,12 +329,9 @@ mod tests {
             tx.send(event).unwrap();
         }
         let mut navigations = Navigations::reading(rx);
-        tokio::time::timeout(
-            std::time::Duration::from_millis(20),
-            navigations.stayed("tab"),
-        )
-        .await
-        .ok()
+        tokio::time::timeout(DOWNLOAD_BEGINS_WITHIN * 2, navigations.stayed("tab"))
+            .await
+            .ok()
     }
 
     fn started(id: &str, url: &str) -> BidiEvent {
@@ -286,13 +371,13 @@ mod tests {
         assert!(!keeps(&of("theirs", response())));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_failed_navigation_names_the_url_it_started_for() {
         let url = after(vec![started("1", "http://a.test/x"), failed("1")]).await;
         assert_eq!(url.as_deref(), Some("http://a.test/x"));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_navigation_another_replaced_says_nothing() {
         let replaced = vec![started("1", "/x"), failed("1"), started("2", "/x")];
         assert_eq!(after(replaced).await, None);
@@ -300,7 +385,7 @@ mod tests {
         assert_eq!(after(replaced).await, None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn only_no_content_or_a_redirect_out_of_the_browser_brings_no_page() {
         let response = |status: u64, location: &str| {
             let location =
@@ -328,7 +413,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_request_that_fails_brings_no_page_unless_another_replaced_it() {
         let failed = |why: &str| event("network.fetchError", "1", json!({"errorText": why}));
         let events = vec![started("1", "/x"), failed("NS_ERROR_NET_RESET")];
@@ -337,7 +422,7 @@ mod tests {
         assert_eq!(after(events).await, None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_frames_navigation_is_told_to_the_page_the_frame_is_in() {
         let gone = |frame: &str| [of(frame, started("1", "/x")), of(frame, failed("1"))];
         for (frame, parent) in [("frame", "tab"), ("inner", "frame")] {
@@ -355,7 +440,7 @@ mod tests {
         assert_eq!(stayed(events).await, None);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn each_frame_has_a_latest_navigation_of_its_own() {
         let events = vec![
             made("a", Some("tab")),
@@ -365,5 +450,35 @@ mod tests {
             of("a", failed("1")),
         ];
         assert_eq!(stayed(events).await.map(|s| s.url).as_deref(), Some("/a"));
+    }
+
+    fn download(what: &str, id: Option<&str>, url: &str) -> BidiEvent {
+        event(what, "", json!({"navigation": id, "url": url}))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_download_is_over_once_the_browser_has_the_file() {
+        // As Chrome tells of a page that turns out to be a file.
+        let mut events = vec![started("1", "/file"), failed("1")];
+        events.push(download(DOWNLOAD_BEGAN, Some("1"), "/file"));
+        assert_eq!(after(events.clone()).await, None);
+        events.push(download(DOWNLOAD_ENDED, Some("1"), "/file"));
+        assert_eq!(after(events).await.as_deref(), Some("/file"));
+        // And of a link that says it downloads.
+        let events = [DOWNLOAD_BEGAN, DOWNLOAD_ENDED].map(|what| download(what, None, "/file"));
+        assert_eq!(after(events.to_vec()).await.as_deref(), Some("/file"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_navigation_waits_a_moment_for_a_download_to_begin() {
+        let (tx, rx) = mpsc::unbounded_channel();
+        for event in [started("1", "/nothing"), failed("1")] {
+            tx.send(event).unwrap();
+        }
+        let mut navigations = Navigations::reading(rx);
+        let from = Instant::now();
+        let stayed = navigations.stayed("tab").await;
+        assert_eq!(stayed.url, "/nothing");
+        assert!(from.elapsed() >= DOWNLOAD_BEGINS_WITHIN);
     }
 }

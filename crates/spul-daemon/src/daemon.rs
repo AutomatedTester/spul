@@ -842,6 +842,39 @@ impl Daemon {
     }
 
     /// `handle.read`: the part a handle names, cut to fit like any reply.
+    /// The body of a run's event, and the bytes of the blob that `field` of it
+    /// names. `None` if there is no such thing.
+    async fn stored(
+        &self,
+        run: String,
+        seq: u64,
+        stream: Stream,
+        field: &str,
+    ) -> EngineResult<Option<(Value, Vec<u8>)>> {
+        let query = TimelineQueryParams {
+            run,
+            streams: Some(vec![stream]),
+            from_seq: Some(seq),
+            to_seq: Some(seq),
+            max_bytes: None,
+        };
+        let read = async {
+            let events = self.engine.events(&query).await?;
+            let Some(event) = events.into_iter().find(|e| e.seq == seq) else {
+                return Ok(None);
+            };
+            let Some(blob) = event.body[field].as_str() else {
+                return Ok(None);
+            };
+            let bytes = self.engine.blob(blob).await?;
+            Ok(Some((event.body, bytes)))
+        };
+        match read.await {
+            Err(Error { data, .. }) if data.kind == ErrorKind::NotFound => Ok(None),
+            read => read,
+        }
+    }
+
     async fn handle_read(&self, params: HandleReadParams) -> EngineResult<Value> {
         let budget = params.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
         let gone = || {
@@ -914,29 +947,16 @@ impl Daemon {
                 Ok(events_reply(all, &query, budget, true))
             }
             Handle::Frame { run, seq } => {
-                let query = TimelineQueryParams {
-                    run,
-                    streams: Some(vec![Stream::Frame]),
-                    from_seq: Some(seq),
-                    to_seq: Some(seq),
-                    max_bytes: None,
-                };
-                let found = |e: Error| {
-                    if e.data.kind == ErrorKind::NotFound {
-                        gone()
-                    } else {
-                        e
-                    }
-                };
-                let events = self.engine.events(&query).await.map_err(found)?;
-                let frame = events.iter().find(|e| e.seq == seq).ok_or_else(gone)?;
-                let blob = frame.body["blob"].as_str().ok_or_else(gone)?;
-                let media_type = frame.body["media_type"]
-                    .as_str()
-                    // Every frame recorder writes PNG.
-                    .unwrap_or("image/png")
-                    .to_string();
-                let bytes = self.engine.blob(blob).await.map_err(found)?;
+                let frame = self.stored(run, seq, Stream::Frame, "blob").await;
+                let (body, bytes) = frame?.ok_or_else(gone)?;
+                // Every frame recorder writes PNG.
+                let media_type = body["media_type"].as_str().unwrap_or("image/png");
+                stored_bytes(&params.handle, &bytes, media_type.into(), budget)
+            }
+            Handle::Download { run, seq } => {
+                let file = self.stored(run, seq, Stream::Log, "file").await;
+                let (_, bytes) = file?.ok_or_else(gone)?;
+                let media_type = "application/octet-stream".into();
                 stored_bytes(&params.handle, &bytes, media_type, budget)
             }
             Handle::Stash { daemon, n, offset } => {
