@@ -14,7 +14,7 @@
 
 import { AsyncResource } from "node:async_hooks";
 import { realpathSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Trace } from "./http.ts";
 import { statementOf, type QueryProbe } from "./pg.ts";
@@ -31,21 +31,31 @@ const TIMES = { date: 0, time: 0, datetime: 0, julianday: 0, unixepoch: 0, strft
 /** What SQL's keywords for the time call, and what gives the same. */
 const KEYWORDS = { current_timestamp: "datetime", current_date: "date", current_time: "time" } as const;
 
+/** What may be before a statement's first word. */
+const LEADING = String.raw`^(?:\s|--[^\n]*(?:\n|$)|/\*(?:[^*]|\*(?!/))*\*/)*`;
 /** Statements that change rows. Others leave SQLite's count as it was. */
-const CHANGES = /^\s*(?:insert|update|delete|replace|with)\b/i;
-const PRAGMA = /^\s*pragma\b/i;
+const CHANGES = new RegExp(String.raw`${LEADING}(?:insert|update|delete|replace|with)\b`, "i");
+const PRAGMA = new RegExp(String.raw`${LEADING}pragma\b`, "i");
 /** What a library asks as it opens a connection, of which its pool may have any number. */
 const OPENING = /^SELECT 1 AS checkThatTheDatabaseCanBeOpened$/;
 const TRUSTED = /\btrusted_schema\b/i;
 /** SQL that asks for the time that it is. */
-const READS_TIME = /\bcurrent_(?:timestamp|date|time)\b|'\s*now\s*'|\b(?:date|time|datetime|julianday|unixepoch)\s*\(\s*\)|\bstrftime\s*\(\s*'[^']*'\s*\)/i;
+const READS_TIME = new RegExp(
+  [
+    String.raw`\bcurrent_(?:timestamp|date|time)\b`,
+    String.raw`'now'`,
+    String.raw`\b(?:date|time|datetime|julianday|unixepoch)\s*\(\s*(?:\)|'subsec(?:ond)?')`,
+    String.raw`\bstrftime\s*\(\s*'[^']*'\s*(?:\)|,\s*'subsec(?:ond)?')`,
+  ].join("|"),
+  "i",
+);
 
-const isNow = (value: unknown) => typeof value === "string" && value.trim().toLowerCase() === "now";
+const isWord = (value: unknown, ...words: string[]) => typeof value === "string" && words.includes(value.toLowerCase());
 
 /** The time as SQLite reads it, to the ms. */
 const timeOf = (ms: number) => new Date(Math.floor(ms)).toISOString().replace("T", " ").replace("Z", "");
 
-/** The file a connection names, as its records do. */
+/** The path of the file that a connection names, with its links followed. */
 export function databaseOf(name: unknown): string {
   let path = String(name ?? "");
   if (path.startsWith("file:")) {
@@ -59,14 +69,17 @@ export function databaseOf(name: unknown): string {
     }
   }
   if (path === "" || path === ":memory:" || path.startsWith("fd:")) return path || ":memory:";
+  path = resolve(path);
   try {
-    path = realpathSync.native(path);
-    const within = relative(realpathSync.native(process.cwd()), path);
-    if (within && within !== ".." && !within.startsWith(`..${sep}`) && !isAbsolute(within)) return within.split(sep).join("/");
+    return realpathSync.native(path);
   } catch {
-    // Gone, or not a file: as the service named it.
+    // Not made yet, or gone.
   }
-  return path;
+  try {
+    return join(realpathSync.native(dirname(path)), basename(path));
+  } catch {
+    return path;
+  }
 }
 
 /** A statement that runs, and is recorded once it has. */
@@ -123,6 +136,8 @@ interface Database {
   /** The path it was opened by: better-sqlite3's name, node:sqlite's location. */
   name?: string;
   location?(): string | null;
+  /** node:sqlite's, which opens it again once it was closed. */
+  open?(): void;
 }
 
 type Constructor = { new (path: string, ...rest: unknown[]): Database; prototype: Database };
@@ -142,13 +157,19 @@ function giveTime(db: Database, prepare: (sql: string) => Statement, now: () => 
     }
     return (statement.get(...args) as { answer: unknown }).answer;
   };
-  const its = { deterministic: true, varargs: true };
+  // Whole numbers as BigInts, by either library's name for that: SQLite's are
+  // larger than JavaScript's.
+  const its = { deterministic: true, varargs: true, safeIntegers: true, useBigIntArguments: true };
   for (const [name, at] of Object.entries(TIMES)) {
     define.call(db, name, its, (...args: unknown[]) => {
       if (args.length === at && name !== "timediff") args.push("now");
       const time = timeOf(now());
       const last = name === "timediff" ? 1 : at;
-      for (let i = at; i <= last; i++) if (isNow(args[i])) args[i] = time;
+      for (let i = at; i <= last; i++) if (isWord(args[i], "now")) args[i] = time;
+      // In the time's place, these are the time that it is, to the ms.
+      for (let i = at; i <= last; i++) {
+        if (isWord(args[i], "subsec", "subsecond")) args.splice(i, 1, time, ...(name === "timediff" ? [] : [args[i]]));
+      }
       return ask(name, args);
     });
   }
@@ -157,61 +178,90 @@ function giveTime(db: Database, prepare: (sql: string) => Statement, now: () => 
   }
 }
 
+/** What is known of a connection. */
+interface Known {
+  database: string;
+  /** Whether its functions for the time give the machine's, under a virtual clock. */
+  real: boolean;
+  /** Whether its schema was looked at for them. */
+  looked: boolean;
+}
+
 /**
- * Follows a library whose statements answer at once. `api` names it where it
- * takes no functions; `opened` gives the path a connection was opened by.
+ * Follows a library whose statements answer at once. `takes` is whether it
+ * takes functions; `pathOf` gives the path a connection was opened by.
  */
-function instrumentSync(Class: Constructor, probe: SqliteProbe, name: string, pathOf: (db: Database, prepare: Database["prepare"]) => unknown): void {
+function instrumentSync(
+  Class: Constructor,
+  probe: SqliteProbe,
+  { name, takes, pathOf }: { name: string; takes: boolean; pathOf: (db: Database, prepare: Database["prepare"]) => unknown },
+): void {
   const proto = Class.prototype;
   const { prepare, exec, function: define } = proto;
-  const known = new WeakMap<Database, { database: string; looked: boolean }>();
+  const known = new WeakMap<Database, Known>();
   const texts = new WeakMap<Statement, { db: Database; sql: string }>();
-  let takesFunctions = true;
-  let making = false;
 
-  /** What is known of a connection, which is first given its clock. */
-  const meet = (db: Database) => {
+  /** What is known of a connection, which is first given its clock; nothing, if it is not open. */
+  const meet = (db: Database): Known | undefined => {
     let its = known.get(db);
     if (its) return its;
-    its = { database: databaseOf(pathOf(db, prepare)), looked: false };
-    known.set(db, its);
-    // Its statements' class is only to be had from one of them.
-    followStatements(prepare.call(db, "SELECT 1"));
-    if (!probe.virtual || !takesFunctions || !define) return its;
-    making = true;
     try {
-      const reference = new (db.constructor as Constructor)(":memory:");
-      giveTime(db, (sql) => prepare.call(reference, sql), probe.virtual, define);
-      exec.call(db, "PRAGMA trusted_schema = ON");
+      its = { database: databaseOf(pathOf(db, prepare)), real: false, looked: false };
+      // Its statements' class is only to be had from one of them.
+      followStatements(prepare.call(db, "SELECT 1"));
     } catch {
-      takesFunctions = false;
-    } finally {
-      making = false;
+      return undefined; // The library says why itself.
     }
+    known.set(db, its);
+    if (!probe.virtual) return its;
+    its.real = true;
+    if (!takes || !define) return its;
+    try {
+      // Not the service's own class, which may do more than open it.
+      const reference = new Class(":memory:");
+      giveTime(db, (sql) => prepare.call(reference, sql), probe.virtual, define);
+      its.real = false;
+    } catch {
+      return its;
+    }
+    trust(db);
     return its;
   };
 
+  /** SQLite refuses the probe's functions in a schema that it does not trust. */
+  const trust = (db: Database) => {
+    try {
+      exec.call(db, "PRAGMA trusted_schema = ON");
+    } catch {
+      // The service allows no such statement. It is on unless turned off.
+    }
+  };
+
   /** Tells of a time that stays real, where the statement or what it writes to reads it. */
-  const check = (db: Database, sql: string, its: { looked: boolean }) => {
-    if (takesFunctions || !probe.virtual) return;
+  const check = (db: Database, sql: string, its: Known) => {
+    if (!its.real) return;
     let reads = READS_TIME.test(sql);
     if (!reads && !its.looked && CHANGES.test(sql)) {
       its.looked = true;
-      const schema = prepare.call(db, "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL").all() as Array<{ sql: string }>;
-      reads = schema.some((row) => READS_TIME.test(row.sql));
+      try {
+        const schema = prepare.call(db, "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL").all() as Array<{ sql: string }>;
+        reads = schema.some((row) => READS_TIME.test(row.sql));
+      } catch {
+        // Then what is asked for fails too, or tells.
+      }
     }
     if (reads) probe.escaped(name, "SQLite's functions for the time give the real time");
   };
 
-  const settle = (db: Database, sql: string) => {
-    if (PRAGMA.test(sql) && TRUSTED.test(sql) && takesFunctions && probe.virtual) exec.call(db, "PRAGMA trusted_schema = ON");
+  const settle = (db: Database, sql: string, its: Known) => {
+    if (probe.virtual && !its.real && PRAGMA.test(sql) && TRUSTED.test(sql)) trust(db);
   };
 
   const textOf = (statement: Statement) =>
     texts.get(statement) ?? (statement.source !== undefined && statement.database ? { db: statement.database, sql: statement.source } : undefined);
 
-  /** Whether a statement runs: what the library calls of its own to run it is the same one. */
-  let running = false;
+  /** The statement that runs, of which the library may call other methods to run it. */
+  let running: Statement | undefined;
   const followed = new WeakSet<object>();
   function followStatements(one: Statement): void {
     const its = Object.getPrototypeOf(one) as Statement;
@@ -222,31 +272,33 @@ function instrumentSync(Class: Constructor, probe: SqliteProbe, name: string, pa
       (its as unknown as Record<string, unknown>)[method] = function (this: Statement, ...args: unknown[]) {
         const text = textOf(this);
         const known_ = text && known.get(text.db);
-        if (running || !text || !known_) return original.apply(this, args);
+        if (running === this || !text || !known_) return original.apply(this, args);
         check(text.db, text.sql, known_);
         const asked = new Asked(probe, known_.database, text.sql);
-        running = true;
+        const before = running;
+        running = this;
         let answer: ReturnType<Statement[K]>;
         try {
           answer = original.apply(this, args);
         } finally {
-          running = false;
+          running = before;
         }
         asked.ran(rows(answer, text.sql));
-        settle(text.db, text.sql);
+        settle(text.db, text.sql, known_);
         return answer;
       };
     };
     wrap("run", (answer, sql) => changed(sql, answer.changes));
-    wrap("get", (answer) => (answer === undefined || answer === null ? 0 : 1));
+    wrap("get", (answer) => (answer === undefined ? 0 : 1));
     wrap("all", (answer) => answer.length);
     const iterate = its.iterate;
     if (typeof iterate !== "function") return;
     its.iterate = function (this: Statement, ...args: unknown[]) {
-      const rows = iterate.apply(this, args);
       const text = textOf(this);
       const known_ = text && known.get(text.db);
-      if (running || !text || !known_) return rows;
+      if (running === this || !text || !known_) return iterate.apply(this, args);
+      check(text.db, text.sql, known_);
+      const rows = iterate.apply(this, args);
       const asked = new Asked(probe, known_.database, text.sql);
       let count = 0;
       const next = rows.next;
@@ -271,13 +323,7 @@ function instrumentSync(Class: Constructor, probe: SqliteProbe, name: string, pa
   }
 
   proto.prepare = function (this: Database, sql: string, ...rest: unknown[]) {
-    if (making) return prepare.call(this, sql, ...rest);
-    // Not open, or not to be asked: the library says so itself.
-    try {
-      meet(this);
-    } catch {
-      known.delete(this);
-    }
+    meet(this);
     const statement = prepare.call(this, sql, ...rest);
     if (statement && typeof sql === "string") {
       followStatements(statement);
@@ -286,33 +332,30 @@ function instrumentSync(Class: Constructor, probe: SqliteProbe, name: string, pa
     return statement;
   };
   proto.exec = function (this: Database, sql: string) {
-    if (making) return exec.call(this, sql);
-    let its: { database: string; looked: boolean } | undefined;
-    try {
-      its = meet(this);
-    } catch {
-      known.delete(this);
-    }
+    const its = meet(this);
     if (!its || typeof sql !== "string") return exec.call(this, sql);
     check(this, sql, its);
     const asked = new Asked(probe, its.database, sql);
     const answer = exec.call(this, sql);
     asked.ran(0);
-    settle(this, sql);
+    settle(this, sql, its);
     return answer;
   };
-  if (!define) return;
-  // The service's own function of a name comes after the probe's.
-  proto.function = function (this: Database, ...args: Parameters<typeof define>) {
-    if (!making) {
-      try {
-        meet(this);
-      } catch {
-        known.delete(this);
-      }
-    }
-    return define.apply(this, args);
-  } as typeof define;
+  if (define) {
+    // The service's own function of a name comes after the probe's.
+    proto.function = function (this: Database, ...args: Parameters<typeof define>) {
+      meet(this);
+      return define.apply(this, args);
+    } as typeof define;
+  }
+  const { open } = proto;
+  if (open) {
+    // Another connection, which has none of the functions the last was given.
+    proto.open = function (this: Database) {
+      open.call(this);
+      known.delete(this);
+    };
+  }
 }
 
 function mainFile(db: Database, prepare: Database["prepare"]): string {
@@ -322,22 +365,22 @@ function mainFile(db: Database, prepare: Database["prepare"]): string {
 
 /** Follows better-sqlite3. */
 export function instrumentBetterSqlite(Class: Constructor, probe: SqliteProbe): void {
-  instrumentSync(Class, probe, "better-sqlite3", (db) => db.name);
+  instrumentSync(Class, probe, { name: "better-sqlite3", takes: true, pathOf: (db) => db.name });
 }
 
 /** Follows Node.js's own `node:sqlite`. */
 export function instrumentNodeSqlite(sqlite: { DatabaseSync: Constructor }, probe: SqliteProbe): void {
-  const at = (db: Database, prepare: Database["prepare"]) => {
+  const pathOf = (db: Database, prepare: Database["prepare"]) => {
     if (typeof db.location === "function") return db.location() ?? ":memory:";
     // Before Node.js 22.16 there was no `location`.
     return mainFile(db, prepare);
   };
-  instrumentSync(sqlite.DatabaseSync, probe, "node:sqlite", at);
+  instrumentSync(sqlite.DatabaseSync, probe, { name: "node:sqlite", takes: true, pathOf });
 }
 
 /** Follows libsql, which is what `@libsql/client` opens a file with. It does not say which. */
 export function instrumentLibsql(Class: Constructor, probe: SqliteProbe): void {
-  instrumentSync(Class, probe, "libsql", mainFile);
+  instrumentSync(Class, probe, { name: "libsql", takes: false, pathOf: mainFile });
 }
 
 // -- sqlite3, which answers from another thread -------------------------------
@@ -350,14 +393,16 @@ interface Emitter {
 }
 
 interface Sqlite3 {
-  Database: { prototype: Record<string, Method> };
+  Database: { new (...args: unknown[]): object; prototype: Record<string, Method> };
   Statement: { prototype: Record<string, Method> };
 }
 
 /** A statement as it is made. */
 interface Making {
   db: object;
-  /** What to call once each of the things asked of it is answered. */
+  /** Whether it could not be made: then nothing asked of it is answered. */
+  failed: boolean;
+  /** What to call once each of the things asked of it is over. */
   asked: Set<() => void>;
 }
 
@@ -401,17 +446,26 @@ export function instrumentSqlite3(sqlite3: Sqlite3, probe: SqliteProbe): void {
   };
 
   const unanswered = (its: Making) => {
+    its.failed = true;
     for (const failed of its.asked) failed();
     its.asked.clear();
   };
+  /** What is asked of each connection. One that is closed answers none of it, and tells of the first at most. */
+  const outstanding = new WeakMap<object, Set<Making>>();
+  const closed = (db: object) => {
+    if ((db as { open?: boolean }).open) return;
+    if (making?.db === db) making.failed = true;
+    for (const its of outstanding.get(db) ?? []) unanswered(its);
+    outstanding.delete(db);
+  };
   const watched = new WeakSet<object>();
-  /** With no callback, a statement that is no SQL is told of as an event. */
-  const watch = (statement: Emitter, its: Making) => {
-    if (watched.has(statement)) return;
-    watched.add(statement);
-    const emit = statement.emit;
-    statement.emit = function (this: unknown, event: string, ...rest: unknown[]) {
-      if (event === "error") unanswered(its);
+  /** With nobody to tell, what goes wrong is told of as an event. */
+  const watch = (emitter: Emitter, wrong: () => void) => {
+    if (watched.has(emitter)) return;
+    watched.add(emitter);
+    const emit = emitter.emit;
+    emitter.emit = function (this: unknown, event: string, ...rest: unknown[]) {
+      if (event === "error") wrong();
       return emit.call(this, event, ...rest);
     };
   };
@@ -454,23 +508,35 @@ export function instrumentSqlite3(sqlite3: Sqlite3, probe: SqliteProbe): void {
     statements[method] = function (...args) {
       const its = madeBy.get(this) ?? making;
       const sql = (this as { sql?: string }).sql;
-      if (quiet || !its || typeof sql !== "string") return original.apply(this, args);
+      if (quiet || !its || its.failed || typeof sql !== "string") return original.apply(this, args);
       if (!madeBy.has(this)) madeBy.set(this, its);
-      watch(this as Emitter, its);
+      watch(this as Emitter, () => unanswered(its));
       check(its.db, sql);
       const done = begin(its.db, sql);
       const failed = () => done(new Error(), 0);
       its.asked.add(failed);
+      let all = outstanding.get(its.db);
+      if (!all) outstanding.set(its.db, (all = new Set()));
+      all.add(its);
+      let wrong: Error | null = null;
       const tell: Callback = function (err, answer) {
         its.asked.delete(failed);
-        done(err, err ? 0 : rowsOf.call(this, sql, answer));
+        if (its.asked.size === 0) all.delete(its);
+        done(err ?? wrong, err ? 0 : rowsOf.call(this, sql, answer));
+        if (err) closed(its.db);
       };
-      if (method !== "each") return original.apply(this, answered(args, tell));
+      const ask = (given: unknown[]) => orOver(() => original.apply(this, given), () => tell.call(this, new Error()));
+      if (method !== "each") return ask(answered(args, tell));
       // One callback for each row, and then one for the end.
       const functions = args.filter((arg) => typeof arg === "function") as Callback[];
       const values = args.filter((arg) => typeof arg !== "function");
-      const row = functions[0] ? AsyncResource.bind(functions[0]) : () => {};
-      return original.apply(this, [...values, row, answered(functions.slice(1), tell)[0]]);
+      const theirs = functions[0] && AsyncResource.bind(functions[0]);
+      const row: Callback = function (err, ...rest) {
+        // The end is then told of as if nothing had.
+        if (err) wrong = err;
+        return theirs?.call(this, err, ...rest);
+      };
+      return ask([...values, row, answered(functions.slice(1), tell)[0]]);
     };
   }
   for (const method of ["run", "get", "all", "each", "map", "prepare"]) {
@@ -478,13 +544,15 @@ export function instrumentSqlite3(sqlite3: Sqlite3, probe: SqliteProbe): void {
     if (!original) continue;
     databases[method] = function (...args) {
       if (quiet) return original.apply(this, args);
-      const its: Making = { db: this, asked: new Set() };
+      const its: Making = { db: this, failed: false, asked: new Set() };
+      watch(this as Emitter, () => closed(this));
       // This one hears that the statement is no SQL. What was asked of it
       // meanwhile is then never answered.
       const last = args[args.length - 1];
       if (typeof last === "function") {
         args[args.length - 1] = AsyncResource.bind(function (this: unknown, err: Error | null, ...rest: unknown[]) {
           if (err) unanswered(its);
+          if (err) closed(its.db);
           return (last as Callback).call(this, err, ...(rest as [unknown?]));
         });
       }
@@ -494,7 +562,7 @@ export function instrumentSqlite3(sqlite3: Sqlite3, probe: SqliteProbe): void {
         const answer = original.apply(this, args);
         if (method === "prepare" && answer && typeof answer === "object") {
           madeBy.set(answer, its);
-          watch(answer as Emitter, its);
+          watch(answer as Emitter, () => unanswered(its));
         }
         return answer;
       } finally {
@@ -508,6 +576,43 @@ export function instrumentSqlite3(sqlite3: Sqlite3, probe: SqliteProbe): void {
     if (quiet || typeof sql !== "string") return exec.apply(this, args);
     check(this, sql);
     const done = begin(this, sql);
-    return exec.apply(this, answered(args, (err) => done(err, 0)));
+    return orOver(() => exec.apply(this, answered(args, (err) => done(err, 0))), () => done(new Error(), 0));
   };
+  // Opening one is work too.
+  const Database = sqlite3.Database;
+  sqlite3.Database = new Proxy(Database, {
+    construct(_, args, target) {
+      const trace = probe.trace.getStore();
+      const id = `connect ${databaseOf(args[0])}`;
+      const end = probe.work.add(trace ? { kind: "message", id, trace_id: trace.trace_id } : { kind: "message", id });
+      const last = args.length - 1;
+      const theirs = args[last];
+      const given = [...args];
+      if (typeof theirs === "function") {
+        given[last] = AsyncResource.bind(function (this: unknown, ...answer: unknown[]) {
+          end();
+          return (theirs as (...args: unknown[]) => unknown).apply(this, answer);
+        });
+      }
+      const db = orOver(() => Reflect.construct(Database, given, target) as object & Emitter, end);
+      if (typeof theirs !== "function") {
+        const emit = db.emit;
+        db.emit = function (this: unknown, event: string, ...rest: unknown[]) {
+          if (event === "open" || event === "error") end();
+          return emit.call(this, event, ...rest);
+        };
+      }
+      return db;
+    },
+  });
+}
+
+/** What `run` gives; if it throws, `over` is called first. */
+function orOver<T>(run: () => T, over: () => void): T {
+  try {
+    return run();
+  } catch (error) {
+    over();
+    throw error;
+  }
 }

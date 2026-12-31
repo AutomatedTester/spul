@@ -172,9 +172,16 @@ on a file (with 0.18) and [sqlite3](https://github.com/TryGhost/node-sqlite3)
   column's default, a trigger and a view too. `sqlite3` and libSQL take no
   functions, so theirs give the real time, which is reported as `escaped` once
   a statement, or the schema it writes to, reads it.
-- The probe keeps `PRAGMA trusted_schema` on, which its functions need.
+  So does the time of a `better-sqlite3` that is opened with `nativeBinding`
+  and has no addon where it looks for its own.
+- The probe keeps `PRAGMA trusted_schema` on, which its functions need. That
+  statement shows in better-sqlite3's `verbose` and to an authorizer.
+- Under a virtual clock a function for a date or time takes about 2 µs a call,
+  where SQLite's own takes a tenth of that. It counts in a query that calls it
+  for each of many rows.
 
-Not yet: `node:sqlite`'s tagged statements (`createTagStore`), Prisma's own
+Not yet: `node:sqlite`'s tagged statements (`createTagStore`), an iterator that
+is dropped before its end, Prisma's own
 engine, `pg` cursors and streams, older clients for Redis (`redis` before 5),
 either client bundled into the application's own files, and `http2` servers.
 
