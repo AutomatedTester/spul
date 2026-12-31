@@ -570,4 +570,42 @@ mod tests {
         assert_eq!(stayed.url, "/nothing");
         assert!(from.elapsed() >= DOWNLOAD_BEGINS_WITHIN);
     }
+
+    /// How long after Chrome's word that a navigation failed `stayed` still
+    /// finds the download that begins for it `later`, and what it was for.
+    async fn begun_after(later: Duration, status: u64) -> Stayed {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let request = json!({"request": "7", "url": "/file"});
+        let answer = json!({"request": request, "response": {"status": status}});
+        let answer = event("network.responseStarted", "1", answer);
+        for event in [started("1", "/file"), answer, failed("1")] {
+            tx.send(event).unwrap();
+        }
+        let mut navigations = Navigations::reading(rx);
+        let begins = async {
+            tokio::time::sleep(later).await;
+            for what in [DOWNLOAD_BEGAN, DOWNLOAD_ENDED] {
+                let _ = tx.send(download(what, Some("1"), "/file"));
+            }
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            stayed = navigations.stayed("tab") => stayed,
+            () = begins => unreachable!(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_that_has_come_is_waited_for_on_a_slow_machine() {
+        assert!(begun_after(Duration::from_secs(2), 200).await.download);
+        // Nothing comes of an answer without content, and it is over at once.
+        let from = Instant::now();
+        assert!(!begun_after(Duration::from_secs(2), 204).await.download);
+        assert_eq!(from.elapsed(), Duration::ZERO);
+    }
+
+    #[test]
+    fn chrome_tells_that_an_answer_came() {
+        assert!(events(BrowserKind::Chrome).contains(&"network.responseStarted"));
+    }
 }
