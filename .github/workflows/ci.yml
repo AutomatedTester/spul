@@ -196,8 +196,8 @@ jobs:
           # fails rather than skips.
           SPUL_REQUIRE_CELERY: ${{ startsWith(matrix.part, 'Rust engine') && '1' || '' }}
           # The skills parts play each skill whole. The plays with a step cut
-          # out have a job of their own, below. No other part leaves any out:
-          # the checkout's own tests play a sample both ways.
+          # out run each night (skills-replays.yml). No other part leaves any
+          # out: the checkout's own tests play a sample both ways.
           SPUL_SKILL_REPLAYS: ${{ startsWith(matrix.part, 'skills') && '0' || '' }}
           NODE_OPTIONS: ${{ matrix.node }}
       # This part tests the server samples, which have no browser.
@@ -351,7 +351,7 @@ jobs:
 
   # What a pull request touches, so the jobs that need this run only for one
   # that could change what they prove. Pushes to trunk skip this and run
-  # everything but the speed job and the replays.
+  # everything but the speed job.
   changes:
     name: What the pull request touches
     if: github.event_name == 'pull_request'
@@ -363,7 +363,6 @@ jobs:
     outputs:
       spec_only: ${{ steps.spec.outputs.only }}
       schemas: ${{ steps.spec.outputs.schemas }}
-      skills: ${{ steps.skills.outputs.touched }}
       speed: ${{ steps.speed.outputs.touched }}
       site: ${{ steps.site.outputs.touched }}
     steps:
@@ -389,25 +388,6 @@ jobs:
             echo "schemas=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # Playing a skill again with a step cut out shows that the step
-      # matters, which only a change to the skills or to what plays them can
-      # alter.
-      - name: Does it touch the skills or what plays them?
-        id: skills
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-        run: |
-          files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename')
-          pattern='^(skills/|examples/checkout/(skills|harness)/|\.github/workflows/skills-replays\.yml$)'
-          if grep -qE "$pattern" <<< "$files"; then
-            echo "touched=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "touched=false" >> "$GITHUB_OUTPUT"
-          fi
-
       # The website shows the guides in docs/, whose links to other files have to
       # lead somewhere: so a file that goes, or moves, counts wherever it is. Its
       # home page names the files that show it is true, which are here as well.
@@ -421,14 +401,14 @@ jobs:
         run: |
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
           gone=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | select(.status == "removed" or .status == "renamed") | .filename')
-          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills))/|crates/spul/(src/client|tests/explain)\.rs$|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
+          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills)|client/ts|e2e/src)/|crates/spul/(src/client|tests/explain)\.rs$|package(-lock)?\.json$|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
           if [ -n "$gone" ] || grep -qE "$pattern" <<< "$files"; then
             echo "touched=true" >> "$GITHUB_OUTPUT"
           else
             echo "touched=false" >> "$GITHUB_OUTPUT"
           fi
 
-      # The other way round from the two above: this names what no budget
+      # The other way round from the one above: this names what no budget
       # runs, so that anything new is measured. A file that moved counts by its
       # old name too. The example apps are not in it: Spul works out the build
       # graph of the whole repository, and each app adds packages to that. The
@@ -450,15 +430,6 @@ jobs:
             echo "touched=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # The same job runs each night on trunk.
-  replays:
-    name: Skills without a step
-    needs: [changes, build]
-    if: needs.changes.outputs.skills == 'true'
-    uses: ./.github/workflows/skills-replays.yml
-    with:
-      spul: spul-linux
-
   shops:
     name: Shops
     needs: [changes, build]
@@ -472,36 +443,63 @@ jobs:
   # The website, for a pull request that changes it or what it shows, and for
   # every push to trunk.
   site:
-    name: Spul builds and tests its website
+    name: Spul builds and tests its website (${{ matrix.browser }})
     needs: [changes, build]
     # Not knowing what a pull request touches is a reason to test it.
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.site != 'false' && needs.changes.outputs.spec_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, firefox]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
         with:
-          browser: chrome
+          browser: ${{ matrix.browser }}
           spul: spul-linux
+      # What a failing test is compared with, as for the parts above.
+      - name: Restore earlier runs' timelines
+        uses: actions/cache@v4
+        with:
+          path: target/spul/timelines
+          key: spul-timelines-${{ matrix.browser }}-site-${{ github.sha }}
+          restore-keys: spul-timelines-${{ matrix.browser }}-site-
       - name: Spul builds and tests the website
-        run: ./target/release/spul ci --filter npm:spul-site
+        shell: bash
+        run: |
+          mkdir -p target/spul
+          ./target/release/spul ci --filter npm:spul-site,npm:@spul/site-suite | tee target/spul/ci.txt
         env:
           ASTRO_TELEMETRY_DISABLED: "1"
+      # Spul skips a test it had no browser for, which shows nothing.
+      - name: Every test of the suite ran
+        run: |
+          grep -qE '^pass +@spul/site-suite::' target/spul/ci.txt
+          ! grep -E '^skipped +@spul/site-suite::' target/spul/ci.txt
       # To look at it before it merges: unpack it, and serve the directory.
       - name: Keep the website as it was built
-        if: always()
+        if: always() && matrix.browser == 'chrome'
         uses: actions/upload-artifact@v4
         with:
           name: website
           path: site/dist
           retention-days: 7
           if-no-files-found: ignore
+      - name: Keep the run's timelines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-timelines-${{ matrix.browser }}-site
+          path: target/spul/timelines
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Keep what each command printed
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: spul-logs-site
+          name: spul-logs-site-${{ matrix.browser }}
           path: target/spul/logs
           retention-days: 7
           if-no-files-found: ignore

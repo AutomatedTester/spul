@@ -8,7 +8,7 @@ use spul_protocol::{
     codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, Bounds, Error, ErrorKind, Intent, Locator, Method,
-        NextCall, Node, Outcome, ProbeChoice, ProbeCommand, TreeDiff, TreeOp,
+        NextCall, Node, Outcome, ProbeChoice, ProbeCommand, ProbeWheel, TreeDiff, TreeOp,
     },
     timeline::Stream,
 };
@@ -68,6 +68,8 @@ pub(crate) async fn perform(
     let mut chosen_to: Option<Chosen> = None;
     // Whether the wheel has turned for what to drop on.
     let mut brought_drop = false;
+    // Where what is dragged was then.
+    let mut drag_from: Option<Bounds> = None;
     let mut attempts = 0;
     // Where the target was when the wheel last turned, and the points
     // already tried from there.
@@ -135,44 +137,91 @@ pub(crate) async fn perform(
             _ => None,
         };
 
-        let viewport = root.bounds;
-        let away = !in_view(&target.bounds, &viewport);
-        if away && brought_drop {
+        let mut reach = reach(actor, &root, target, params.intent, session).await?;
+        let mut bring = target;
+        let mut middle = target.bounds;
+        let mut land = None;
+        if reach.is_away() && brought_drop {
             return Err(drag::too_far(target, to.unwrap_or(target), session));
         }
-        // What to bring into view, and what box to bring to the middle.
-        let bring = match to {
-            _ if away => Some((target, target.bounds)),
-            Some(to) if !in_view(&to.bounds, &viewport) => {
+        if let (Some(to), false) = (to, reach.is_away()) {
+            // What is dragged is in reach, and has to stay so.
+            let there = self::reach(actor, &root, to, params.intent, session).await?;
+            if there.is_away() {
                 brought_drop = true;
-                Some((to, drag::between(&target.bounds, &to.bounds)))
+                bring = to;
+                middle = drag::between(&target.bounds, &to.bounds);
+                // A turn that left it where it was is of a panel that it is
+                // not in, and can go all the way.
+                let apart = drag_from.replace(target.bounds) == Some(target.bounds);
+                reach = match there.turn {
+                    Some(turn) if !apart => Reach {
+                        turn: Some(drag::halfway(turn, &target.bounds, &to.bounds)),
+                        ..there
+                    },
+                    _ => there,
+                };
+            } else {
+                land = there.aimed;
             }
-            _ => None,
-        };
-        if let Some((target, middle)) = bring {
+        }
+        let Reach {
+            in_view,
+            turn,
+            aimed,
+        } = reach;
+        let mut next = None;
+        if !in_view || turn.is_some() {
             // A turn that moved the target starts afresh; one that did not
             // is tried again from another point, until none is left.
-            if scrolled_from != Some(target.bounds) {
+            if scrolled_from != Some(bring.bounds) {
                 tried.clear();
             }
-            // The viewport's centre first; other points only once a turn
-            // there has moved nothing, as finding them costs hit-tests.
-            let points = if tried.is_empty() {
-                vec![viewport_centre(&root)]
-            } else {
-                wheel_points(actor, &root, target).await?
+            // Over the panel that cuts it off, or the viewport's centre
+            // first; other points only once a turn there has moved nothing,
+            // as finding them costs hit-tests.
+            let mut turns = match turn {
+                Some(turn) => vec![((turn.x, turn.y), (turn.dx, turn.dy))],
+                None => towards(&middle, vec![viewport_centre(&root)]),
             };
-            let next = points.into_iter().find(|p| !tried.contains(p));
-            let Some(point) = next.filter(|_| wheels < MAX_WHEELS) else {
-                return Err(not_actionable(
-                    format!("could not scroll {} into view", describe(target)),
-                    session,
-                ));
-            };
+            if !tried.is_empty() {
+                let mut points = wheel_points(actor, &root, bring).await?;
+                if turn.is_some() {
+                    // The page is not what cuts it off.
+                    points.retain(|at| *at != viewport_centre(&root));
+                }
+                turns.extend(towards(&middle, points));
+            }
+            next = turns
+                .into_iter()
+                .find(|(at, _)| !tried.contains(at))
+                .filter(|_| wheels < MAX_WHEELS);
+            // A page can keep the wheel. A scroll is done if some of the
+            // target shows all the same.
+            if next.is_none() {
+                let shows = if in_view && params.intent == Intent::Scroll {
+                    pick_point(actor, &root, bring, session).await.map(|_| ())
+                } else {
+                    Err(not_actionable(String::new(), session))
+                };
+                match shows {
+                    Ok(()) => {}
+                    Err(e) if e.data.kind != ErrorKind::NotActionable => return Err(e),
+                    Err(_) if brought_drop => return Err(drag::too_far(target, bring, session)),
+                    Err(_) => {
+                        return Err(not_actionable(
+                            format!("could not scroll {} into view", describe(bring)),
+                            session,
+                        ))
+                    }
+                }
+            }
+        }
+        if let Some((at, by)) = next {
             wheels += 1;
-            tried.push(point);
-            scrolled_from = Some(target.bounds);
-            scroll_towards(actor, &middle, point).await?;
+            tried.push(at);
+            scrolled_from = Some(bring.bounds);
+            turn_wheel(actor, at, by).await?;
             continue; // Scrolling can re-render: look again.
         }
         // Only aiming counts against a tree that will not hold still.
@@ -190,14 +239,11 @@ pub(crate) async fn perform(
             };
         }
 
-        let point = pick_point(actor, &root, target, session).await?;
-        let drop = match to {
-            Some(to) => Some(Landing {
-                node: to.clone(),
-                at: pick_point(actor, &root, to, session).await?,
-            }),
-            None => None,
-        };
+        let point = aimed.expect("only a scroll does not aim");
+        let drop = to.zip(land).map(|(to, at)| Landing {
+            node: to.clone(),
+            at,
+        });
         if params.intent == Intent::Hover {
             // The move is the hover itself: it waits for the action event,
             // so all it sets off comes after that event and names it.
@@ -871,14 +917,67 @@ pub(crate) fn in_view(b: &Bounds, viewport: &Bounds) -> bool {
     inside(viewport, centre(b))
 }
 
+/// How a node can be reached.
+struct Reach {
+    /// Whether its middle is in the window.
+    in_view: bool,
+    /// The turn of the wheel that brings it out of what cuts it off.
+    turn: Option<ProbeWheel>,
+    /// Where to aim at it. A scroll does not aim.
+    aimed: Option<(f64, f64)>,
+}
+
+impl Reach {
+    fn is_away(&self) -> bool {
+        !self.in_view || self.turn.is_some()
+    }
+}
+
+/// Finds out how to reach a node. A panel can cut off what lies in the window
+/// too. That costs a question, so it is asked only once aiming has failed.
+async fn reach(
+    actor: &Actor<'_>,
+    root: &Node,
+    node: &Node,
+    intent: Intent,
+    session: &str,
+) -> ActResult<Reach> {
+    let in_view = in_view(&node.bounds, &root.bounds);
+    let mut turn = None;
+    let mut aimed = None;
+    if in_view && intent != Intent::Scroll {
+        match pick_point(actor, root, node, session).await {
+            Ok(point) => aimed = Some(point),
+            Err(covered) if covered.data.kind != ErrorKind::NotActionable => return Err(covered),
+            Err(covered) => {
+                turn = actor.tree.wheel(&node.id).await?;
+                if turn.is_none() {
+                    return Err(covered);
+                }
+            }
+        }
+    } else {
+        turn = actor.tree.wheel(&node.id).await?;
+    }
+    Ok(Reach {
+        in_view,
+        turn,
+        aimed,
+    })
+}
+
 /// The most wheel turns one action makes to bring its target into view.
 const MAX_WHEELS: u32 = 20;
 
-/// Turns the wheel at `at`, by enough to bring the target's centre there,
-/// then settles.
-async fn scroll_towards(actor: &Actor<'_>, b: &Bounds, at: (f64, f64)) -> ActResult<()> {
-    let (tx, ty) = centre(b);
-    let by = (tx - at.0, ty - at.1);
+/// The turn at each point that brings the centre of `b` there.
+fn towards(b: &Bounds, points: Vec<(f64, f64)>) -> Vec<((f64, f64), (f64, f64))> {
+    let (x, y) = centre(b);
+    let turn = |at: (f64, f64)| (at, (x - at.0, y - at.1));
+    points.into_iter().map(turn).collect()
+}
+
+/// Turns the wheel at `at`, then settles.
+async fn turn_wheel(actor: &Actor<'_>, at: (f64, f64), by: (f64, f64)) -> ActResult<()> {
     let scroll = Input::Scroll { at, by };
     let marks = actor.app.marks(&scroll);
     actor.app.input(scroll).await?;
@@ -893,7 +992,7 @@ fn viewport_centre(root: &Node) -> (f64, f64) {
 
 /// Where to turn the wheel to scroll the target into view: the viewport's
 /// centre, then the visible centre of each node around the target, nearest
-/// first, where a hit-test lands inside that node. The tree leaves out
+/// first, and of one node in each, where a hit-test lands inside that node. The tree leaves out
 /// plain wrappers, so a node here is not always the element that scrolls,
 /// but a turn over the target's own table or list reaches the scroller
 /// holding it whenever something else sits under the viewport's centre.
@@ -903,18 +1002,26 @@ async fn wheel_points(actor: &Actor<'_>, root: &Node, target: &Node) -> ActResul
     let mut points = vec![viewport_centre(root)];
     // around[0] is the root, whose box is the viewport.
     for container in around.iter().skip(1).rev() {
-        let b = clip(&container.bounds, &root.bounds);
-        if b.width < 1.0 || b.height < 1.0 {
-            continue;
-        }
-        let (x, y) = centre(&b);
-        let point = (x.round(), y.round());
-        if points.contains(&point) {
-            continue;
-        }
-        if let Some(id) = actor.tree.hit_test(point.0, point.1).await? {
-            if find(container, &id).is_some() {
+        // Then what it holds, up to the first that can be seen: something
+        // else can lie over the centre and keep the wheel, as a map does.
+        for n in std::iter::once(*container).chain(&container.children) {
+            let b = clip(&n.bounds, &root.bounds);
+            if b.width < 1.0 || b.height < 1.0 {
+                continue;
+            }
+            let (x, y) = centre(&b);
+            let point = (x.round(), y.round());
+            if points.contains(&point) {
+                continue;
+            }
+            let Some(id) = actor.tree.hit_test(point.0, point.1).await? else {
+                continue;
+            };
+            if find(n, &id).is_some() {
                 points.push(point);
+                if n.id != container.id {
+                    break;
+                }
             }
         }
     }

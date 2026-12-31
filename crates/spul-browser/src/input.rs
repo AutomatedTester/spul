@@ -145,7 +145,7 @@ fn leaves_down(actions: &Value) -> Option<bool> {
             Some("pointerUp") => Some(false),
             _ => None,
         })
-        .last()
+        .next_back()
 }
 
 /// A frame, or the top with no name, and where its content box starts.

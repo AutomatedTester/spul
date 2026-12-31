@@ -126,6 +126,57 @@ async fn a_page_that_drags_by_itself_hears_a_real_drag() {
     page.close().await;
 }
 
+/// Two lists that scroll. Each row is 30 pixels, and a list shows less than
+/// seven.
+#[tokio::test]
+async fn what_a_panel_cuts_off_is_dragged_and_dropped_on() {
+    let rows = |of: &str| -> String {
+        let row = |i| format!("<div class=card>{of} {i}</div>");
+        (1..=30).map(row).collect()
+    };
+    let html = BOARD
+        .replace(
+            "</style>",
+            "section.list { overflow: auto; height: 200px } .card { height: 30px }</style>",
+        )
+        .replace("closest('section')", "closest('.card, section')")
+        .replace(
+            "<section aria-label=Below",
+            &format!(
+                "<section aria-label=One class=list>{}</section>
+                 <section aria-label=Two class=list style='left:400px'>{}</section>
+                 <section aria-label=Below",
+                rows("One"),
+                rows("Two")
+            ),
+        );
+    let Some(page) = Page::open(&html).await else {
+        return;
+    };
+    let mut heard = Vec::new();
+    // Down and up in one list, only just in reach of each other, and to where
+    // the other list has to be scrolled.
+    for (from, to) in [
+        ("One 2", "One 8"),
+        ("One 20", "One 15"),
+        ("One 4", "Two 25"),
+    ] {
+        page.act(drag(by("text", from), by("text", to)))
+            .await
+            .unwrap();
+        heard.extend([format!("press {from}"), format!("lift {from}")]);
+        heard.push("drop on null".to_owned());
+        let root = page.root().await;
+        // The row is in the row it was dropped on.
+        let found = spul_semantic::matching(&root, &by("text", from)).unwrap();
+        let onto = spul_semantic::matching(&root, &by("text", to)).unwrap();
+        let (a, b) = (found[0].0.bounds, onto[0].0.bounds);
+        assert!((a.y - b.y).abs() < 31.0 && a.x == b.x, "{a:?} {b:?}");
+    }
+    assert_eq!(page.log().await, heard);
+    page.close().await;
+}
+
 #[tokio::test]
 async fn a_drag_that_cannot_be_says_why_and_presses_nothing() {
     let Some(page) = Page::open(BOARD).await else {

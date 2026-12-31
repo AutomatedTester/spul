@@ -1,0 +1,13 @@
+{
+  "name": "@spul/site-suite",
+  "license": "Apache-2.0",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The website's end-to-end suite: its built files, in a browser that Spul drives",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "lint": "node ../../e2e/src/lint.ts site.e2e.ts harness.ts",
+    "test": "npm run lint && node ../../e2e/src/run-suite.ts --test-timeout=120000 --test-force-exit \"*.e2e.ts\""
+  }
+}
