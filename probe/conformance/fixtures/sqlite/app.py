@@ -188,7 +188,7 @@ async def main():
             return str(e)
 
     async def strict(_):
-        await answer(store.script("PRAGMA trusted_schema = OFF"))
+        await answer(store.script("PRAGMA foreign_keys = ON; DROP TABLE IF EXISTS gone; PRAGMA trusted_schema = OFF"))
         await answer(store.run("INSERT INTO notes (text) VALUES ('strict')"))
         return await answer(store.all("SELECT at FROM notes WHERE text = 'strict'"))
 
