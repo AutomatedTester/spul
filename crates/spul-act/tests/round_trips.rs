@@ -137,13 +137,12 @@ async fn a_tap_makes_no_more_round_trips_than_it_needs() {
             within(actor.perform(&ActPerformParams {
                 session: "s".into(),
                 intent: Intent::Tap,
-                locator: Locator {
+                locator: Some(Locator {
                     role: Some("button".into()),
                     name: Some(name.into()),
                     ..Locator::default()
-                },
-                text: None,
-                max_bytes: None,
+                }),
+                ..ActPerformParams::default()
             }))
             .await
             .unwrap();

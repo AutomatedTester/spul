@@ -6,6 +6,9 @@ import { errors, install, statements, steps, suite } from "../src/lib/home.ts";
 import { ROOT } from "../src/lib/repository.ts";
 import { decoded, read } from "./pages.ts";
 
+/** Text as a reader sees it: a line may break anywhere in a sentence. */
+const unbroken = (text: string): string => text.replace(/\s+/g, " ");
+
 const html = read("index.html");
 const text = decoded(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/g, "").replace(/<[^>]+>/g, "\n"))
   .split("\n")
@@ -19,7 +22,7 @@ test("what the home page says is shown by the repository", () => {
     for (const { file, has } of shownBy) {
       const full = join(ROOT, file);
       if (!existsSync(full)) wrong.push(`${file} is gone, and "${says}" rests on it`);
-      else if (!readFileSync(full, "utf8").includes(has)) wrong.push(`${file} no longer has "${has}", and "${says}" rests on it`);
+      else if (!unbroken(readFileSync(full, "utf8")).includes(unbroken(has))) wrong.push(`${file} no longer has "${has}", and "${says}" rests on it`);
     }
   }
   assert.deepEqual(wrong, []);

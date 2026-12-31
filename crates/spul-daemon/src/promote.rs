@@ -184,10 +184,14 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
     Ok(match step.method {
         Method::AppOpen => vec![format!("await session.open({});", lit(text("url")))],
         Method::ActPerform => {
-            let el = element(&locator(p, "locator")?)?;
+            let el = match (text("intent"), p.get("locator")) {
+                ("press", None) => "session".to_owned(),
+                _ => element(&locator(p, "locator")?)?,
+            };
             let call = match text("intent") {
                 "type" => format!("type({})", lit(text("text"))),
                 "choose" => format!("choose({})", lit(text("text"))),
+                "press" => format!("press({})", lit(text("key"))),
                 intent => format!("{intent}()"),
             };
             vec![format!("await {el}.{call};")]
