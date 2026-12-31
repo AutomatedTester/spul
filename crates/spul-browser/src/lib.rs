@@ -1,7 +1,7 @@
 //! The browser the daemon owns, driven over WebDriver BiDi.
 //!
-//! This crate implements [`BrowserSession`] for headless Chrome and
-//! Firefox ([`browser::Browser`]) and the BiDi endpoint that lets existing
+//! This crate implements [`BrowserSession`] for headless Chrome, Edge
+//! and Firefox ([`browser::Browser`]) and the BiDi endpoint that lets existing
 //! suites connect through Spul. [`Unimplemented`] answers every call with a
 //! tool error, for callers with no browser.
 

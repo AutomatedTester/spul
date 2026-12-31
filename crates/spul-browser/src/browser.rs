@@ -1,10 +1,12 @@
 //! A daemon-owned headless browser, driven over WebDriver BiDi.
 //!
-//! Spul drives two browsers, chosen by [`BrowserKind`]:
+//! Spul drives three browsers, chosen by [`BrowserKind`]:
 //!
 //! - **Chrome**: [`Browser::launch`] starts chromedriver and opens a
 //!   BiDi-only session on its `ws://…/session` endpoint (no WebDriver
 //!   classic HTTP).
+//! - **Edge**: the same with msedgedriver, which is Microsoft's build of
+//!   chromedriver.
 //! - **Firefox**: Firefox speaks BiDi itself, so [`Browser::launch`] starts
 //!   it with its own BiDi server (`--remote-debugging-port`) and opens a
 //!   BiDi-only session there. geckodriver offers no BiDi-only session, so
@@ -206,12 +208,12 @@ impl BrowserKind {
         [BrowserKind::Chrome, BrowserKind::Edge, BrowserKind::Firefox];
 
     /// Reads a browser's name as `SPUL_BROWSER` spells it: `chrome` (or
-    /// `chromium`), `edge` (or `MicrosoftEdge`, its name in WebDriver) or
+    /// `chromium`), `edge` (or `MicrosoftEdge` and `msedge`, as WebDriver has it) or
     /// `firefox`, in any case.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "chrome" | "chromium" => Some(Self::Chrome),
-            "edge" | "microsoftedge" => Some(Self::Edge),
+            "edge" | "msedge" | "microsoftedge" => Some(Self::Edge),
             "firefox" => Some(Self::Firefox),
             _ => None,
         }
@@ -2292,10 +2294,9 @@ mod tests {
             Some(BrowserKind::Chrome)
         );
         // As a WebDriver client asks for it.
-        assert_eq!(
-            BrowserKind::from_name("MicrosoftEdge"),
-            Some(BrowserKind::Edge)
-        );
+        for name in ["MicrosoftEdge", "msedge"] {
+            assert_eq!(BrowserKind::from_name(name), Some(BrowserKind::Edge));
+        }
         assert_eq!(BrowserKind::from_name("safari"), None);
     }
 

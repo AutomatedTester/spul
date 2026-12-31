@@ -81,7 +81,7 @@ fn chrome_skipped_hop(browser: &Browser, tool_errors: &[String], hop: &str) -> b
     if tool_errors.is_empty() {
         return false;
     }
-    assert_eq!(browser.kind(), BrowserKind::Chrome, "{tool_errors:?}");
+    assert_ne!(browser.kind(), BrowserKind::Firefox, "{tool_errors:?}");
     assert_eq!(
         tool_errors,
         [format!(

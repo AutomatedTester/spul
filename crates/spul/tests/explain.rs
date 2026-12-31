@@ -317,6 +317,7 @@ fn example_in_a_browser_gives(code: ErrorCode) {
         "SPUL_CHROME_ARGS",
         "SPUL_EDGE",
         "SPUL_EDGEDRIVER",
+        "SPUL_EDGE_ARGS",
         "SPUL_FIREFOX",
         "SPUL_FIREFOX_ARGS",
         "SPUL_GECKODRIVER",

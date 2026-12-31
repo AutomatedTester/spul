@@ -43,8 +43,9 @@ suite's own, or 3 when the suite passed but its recording is missing or not
 complete.
 
 - **Spul starts the browser**, the one that `SPUL_BROWSER` names (Chrome unless
-  you say `edge` or `firefox`), so `browserName` has to be the same. Your other
-  capabilities, such as `goog:chromeOptions`, still count.
+  you say `edge` or `firefox`), so `browserName` has to be the same. Edge's
+  `browserName` is `MicrosoftEdge`. Your other capabilities, such as
+  `goog:chromeOptions`, still count.
 - **A run is a session, not a test.** WebdriverIO opens one for each spec file.
   Spul is not told which test failed, so when the suite fails, all of its runs
   are marked as failed.
