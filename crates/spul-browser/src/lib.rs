@@ -18,18 +18,20 @@ mod history;
 mod input;
 mod leaving;
 mod on_demand;
+mod prompts;
 pub mod record;
 pub mod server;
 
 pub use files::FileDialog;
 pub use history::{HistoryStep, Traversed};
+pub use prompts::{Prompt, Prompted};
 
 use std::{path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
 use serde_json::Value;
 use spul_protocol::{
-    protocol::ProbeMessage,
+    protocol::{Answer, ProbeMessage},
     tool::{ToolError, ToolResult},
 };
 
@@ -113,6 +115,17 @@ pub trait BrowserSession: Send + Sync {
     /// `input` and `change` before this returns.
     async fn pick_files(&self, _dialog: &FileDialog, _files: &[PathBuf]) -> ToolResult<()> {
         Err(ToolError::NotImplemented("pick_files"))
+    }
+    /// Answers each `confirm` and `prompt` that the page opens from now on, in
+    /// order, until [`prompted`](Self::prompted) is asked. One that opens with
+    /// no answer left, or at another time, is cancelled.
+    fn answer_prompts(&self, _answers: Vec<Answer>) -> ToolResult<()> {
+        Err(ToolError::NotImplemented("answer_prompts"))
+    }
+    /// Those that opened since, and how many answers are left, which are
+    /// forgotten.
+    fn prompted(&self) -> Prompted {
+        Prompted::default()
     }
     /// Captures the current frame as PNG bytes.
     async fn capture_frame(&self) -> ToolResult<Vec<u8>>;

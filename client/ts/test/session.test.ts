@@ -114,6 +114,21 @@ test("a tap is once with the left button, unless it says how", async () => {
   assert.deepEqual(daemon.calls.map((c) => c.params), [tap, { ...tap, times: 2, button: "right", holding: ["Shift"] }]);
 });
 
+test("an action says what the person answers the browser's dialogs", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push(actPass, actPass, actPass);
+  const oak = session.app.button("Oak");
+  await oak.answering("Oak table", true).tap({ button: "right" });
+  await session.answering(false).press("Delete");
+  await oak.tap();
+  const tap = { session: session.id, intent: "tap", locator: { role: "button", name: "Oak" } };
+  assert.deepEqual(daemon.calls.map((c) => c.params), [
+    { ...tap, button: "right", answers: ["Oak table", true] },
+    { session: session.id, intent: "press", key: "Delete", answers: [false] },
+    tap,
+  ]);
+});
+
 test("a key goes to an element, or wherever the focus is", async () => {
   const { daemon, session } = await started();
   daemon.answers.push(actPass, actPass);

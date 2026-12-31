@@ -8,6 +8,7 @@
 //! | `network.beforeRequestSent` | network | `{phase: "request", request, redirect_count, method, url}` |
 //! | `network.responseCompleted` | network | `{phase: "response", request, redirect_count, method, url, status, mime_type, from_cache}` |
 //! | `network.fetchError` | network | `{phase: "error", request, redirect_count, method, url, error}` |
+//! | `browsingContext.userPromptOpened` | log | `{level, text, source}`: what the dialog says, and which it is, such as `confirm` |
 //! | `log.entryAdded` | log | `{level, text, source}`, plus `method` for console entries |
 //!
 //! A redirect keeps the request id and raises `redirect_count`. `source` is
@@ -30,15 +31,19 @@ use spul_protocol::{
 use spul_timeline::TimelineWriter;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
-use crate::bidi::{is_browser_favicon, BidiClient, BidiEvent};
+use crate::{
+    bidi::{is_browser_favicon, BidiClient, BidiEvent},
+    prompts::PROMPT_OPENED,
+};
 
 /// The BiDi events a recorder needs. Subscribe to them with
 /// [`subscribe`] after handing the event stream to [`Recorder::start`].
-pub const EVENTS: [&str; 4] = [
+pub const EVENTS: [&str; 5] = [
     "network.beforeRequestSent",
     "network.responseCompleted",
     "network.fetchError",
     "log.entryAdded",
+    PROMPT_OPENED,
 ];
 
 /// Asks the remote end to send [`EVENTS`] for every browsing context.
@@ -290,6 +295,10 @@ fn to_timeline(event: &BidiEvent) -> Option<(Stream, Value)> {
                 body["method"] = json!(method);
             }
             (Stream::Log, body)
+        }
+        PROMPT_OPENED => {
+            let what = json!({"level": "info", "text": p["message"], "source": p["type"]});
+            (Stream::Log, what)
         }
         _ => return None,
     };

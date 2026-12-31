@@ -17,7 +17,6 @@ line: read what each test is about, and write that.
    - Safari or Appium, or a site the project does not build;
    - a file upload, a drag, or a key pressed by itself (Enter after typing works);
    - what is inside an iframe, or a link that opens a new tab;
-   - a yes to the browser's own `alert`, `confirm` or `prompt`;
    - screenshots that are compared;
    - Cucumber: there is nothing that runs `.feature` files.
 
@@ -104,6 +103,8 @@ line: read what each test is about, and write that.
 | `$("button=Pay")`, `$("aria/Pay")`, a CSS selector | `session.app.button("Pay")`, or `session.app.role(role, name)`. The whole name, not a part |
 | `$(a).$(b)`, `$$(a)[1]` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
 | `click`, `moveTo`, `scrollIntoView` | `tap()`, `hover()`, `scroll()` |
+| `doubleClick`, `click({ button: "right" })` | `tap({ times: 2 })`, `tap({ button: "right" })` |
+| `acceptAlert` after a click | `.answering(true).tap()`: the answer comes first. `false` is Cancel, and a text goes into a `prompt`. An `alert` needs none |
 | `setValue(v)`, `clearValue()` | `type(v)`, which replaces what is there; `type("")` |
 | `addValue(v)` | `type(old + v)` |
 | `keys("Enter")` after typing | `type("mug\n")` |

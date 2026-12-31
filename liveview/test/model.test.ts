@@ -74,6 +74,11 @@ test("summary says how something was tapped", () => {
   assert.equal(acted({ intent: "tap", locator, button: "right", holding: ["Alt", "Shift"] }), 'tap row "Oak" with the right button holding Alt+Shift');
 });
 
+test("summary says what a dialog was answered", () => {
+  const locator = { role: "button", name: "Rename" };
+  assert.equal(acted({ intent: "tap", locator, answers: ["Oak", true, false] }), 'tap button "Rename" answering "Oak", OK, Cancel');
+});
+
 test("summary names the files that were uploaded", () => {
   const files = [{ path: "photos/oak.png", bytes: 12, hash: "sha256:0" }, { path: "photos/ash.png", bytes: 9, hash: "sha256:1" }];
   const locator = { role: "button", name: "Add photos" };

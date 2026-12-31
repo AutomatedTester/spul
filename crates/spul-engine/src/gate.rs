@@ -734,6 +734,12 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.browser.show().await
     }
+    fn answer_prompts(&self, answers: Vec<spul_protocol::protocol::Answer>) -> ToolResult<()> {
+        self.browser.answer_prompts(answers)
+    }
+    fn prompted(&self) -> spul_browser::Prompted {
+        self.browser.prompted()
+    }
     fn button_down(&self) -> bool {
         self.browser.button_down()
     }

@@ -209,11 +209,13 @@ fn a_line_says_how_something_was_tapped() {
     z.action("Save").push(
         Stream::Action,
         json!({"intent": "tap", "role": "row", "name": "Oak",
-            "times": 2, "button": "right", "holding": ["Control", "Shift"]}),
+            "times": 2, "button": "right", "holding": ["Control", "Shift"],
+            "answers": ["Elm", true, false]}),
     );
     let (x, y) = sides(&r, &a, &b, &z);
     let first = compare(x, y).first.expect("a divergence");
-    let said = "tap row \"Oak\" twice with the right button holding Control+Shift";
+    let said = "tap row \"Oak\" twice with the right button holding Control+Shift \
+                answering \"Elm\", OK, Cancel";
     assert!(first.line.ends_with(said), "{}", first.line);
 }
 

@@ -127,7 +127,7 @@ impl Pending {
 /// A call cancelled either way cleans up after itself.
 #[derive(Debug)]
 pub struct BidiClient {
-    next_id: AtomicU64,
+    next_id: Arc<AtomicU64>,
     pending: Arc<Mutex<Pending>>,
     outgoing: mpsc::UnboundedSender<Message>,
     events: broadcast::Sender<BidiEvent>,
@@ -137,6 +137,21 @@ pub struct BidiClient {
     closed: Arc<watch::Sender<bool>>,
     /// How long [`BidiClient::command`] waits for an answer.
     ceiling: Duration,
+}
+
+/// Sends commands whose replies nobody waits for: see [`BidiClient::sender`].
+#[derive(Debug)]
+pub(crate) struct Sender {
+    next_id: Arc<AtomicU64>,
+    outgoing: mpsc::UnboundedSender<Message>,
+}
+
+impl Sender {
+    pub(crate) fn send_and_forget(&self, method: &str, params: Value) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let text = json!({"id": id, "method": method, "params": params}).to_string();
+        let _ = self.outgoing.send(Message::Text(text.into()));
+    }
 }
 
 impl Drop for BidiClient {
@@ -290,7 +305,7 @@ impl BidiClient {
         };
 
         Ok(Self {
-            next_id: AtomicU64::new(1),
+            next_id: Arc::new(AtomicU64::new(1)),
             pending,
             outgoing,
             events,
@@ -391,9 +406,15 @@ impl BidiClient {
     /// Sends a command without waiting for, or keeping, its reply: for
     /// clean-up where nobody is left to wait, such as in `Drop`.
     pub fn send_and_forget(&self, method: &str, params: Value) {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let text = json!({"id": id, "method": method, "params": params}).to_string();
-        let _ = self.outgoing.send(Message::Text(text.into()));
+        self.sender().send_and_forget(method, params);
+    }
+
+    /// What sends commands on this connection from a task of its own.
+    pub(crate) fn sender(&self) -> Sender {
+        Sender {
+            next_id: self.next_id.clone(),
+            outgoing: self.outgoing.clone(),
+        }
     }
 
     /// Sends a command at once, before any other that is sent after this, and

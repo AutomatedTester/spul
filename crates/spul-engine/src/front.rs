@@ -327,6 +327,12 @@ impl BrowserSession for Front<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.page.show().await
     }
+    fn answer_prompts(&self, answers: Vec<spul_protocol::protocol::Answer>) -> ToolResult<()> {
+        self.page.answer_prompts(answers)
+    }
+    fn prompted(&self) -> spul_browser::Prompted {
+        self.page.prompted()
+    }
     fn button_down(&self) -> bool {
         self.page.button_down()
     }

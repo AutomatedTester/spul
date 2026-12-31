@@ -8,6 +8,8 @@ promoted(
     await session.app.role("combobox", "Saved card").choose("Visa \\ 4242");
     await session.app.role("textbox", "CVC").press("Enter");
     await session.press("Shift+Tab");
+    await session.answering(false).press("Delete");
+    await session.app.role("listitem", "Visa").answering("My \"card\"", true).tap();
     await session.app.role("listitem", "Visa").tap({ times: 2 });
     await session.app.role("listitem", "Visa").tap({ button: "right", holding: ["Alt", "Shift"] });
     await session.app.role("button", "Scan card").upload("cards/front.png", "cards/back.png");

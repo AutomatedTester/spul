@@ -9,9 +9,9 @@ use std::{path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use spul_browser::{BrowserSession, FileDialog};
+use spul_browser::{BrowserSession, FileDialog, Prompted};
 use spul_protocol::{
-    protocol::{Button, ProbeMessage},
+    protocol::{Answer, Button, ProbeMessage},
     tool::{ToolError, ToolResult},
 };
 
@@ -106,6 +106,15 @@ pub trait App: Send + Sync {
     async fn pick_files(&self, _dialog: &FileDialog, _files: &[PathBuf]) -> ToolResult<()> {
         Err(ToolError::NotImplemented("uploads"))
     }
+    /// Answers each question that the app asks in a dialog of the browser's own
+    /// from now on, in order, until [`prompted`](Self::prompted) is asked.
+    fn answer_prompts(&self, _answers: Vec<Answer>) -> ToolResult<()> {
+        Err(ToolError::NotImplemented("answers to a browser's dialogs"))
+    }
+    /// The questions since, and how many answers are left.
+    fn prompted(&self) -> Prompted {
+        Prompted::default()
+    }
     /// How many `input` marks the probe makes for this input, asked only of
     /// those it marks: a press, a text or a scroll. With fewer than it makes,
     /// the wait can end before the input has: a text typed key by key, each
@@ -144,6 +153,12 @@ impl<B: BrowserSession> App for B {
     }
     async fn pick_files(&self, dialog: &FileDialog, files: &[PathBuf]) -> ToolResult<()> {
         BrowserSession::pick_files(self, dialog, files).await
+    }
+    fn answer_prompts(&self, answers: Vec<Answer>) -> ToolResult<()> {
+        BrowserSession::answer_prompts(self, answers)
+    }
+    fn prompted(&self) -> Prompted {
+        BrowserSession::prompted(self)
     }
     /// The web probe marks each key that goes down.
     fn marks(&self, input: &Input) -> usize {

@@ -18,7 +18,6 @@ Keep these tests in WebdriverIO. Spul has nothing for them yet:
 | Uploads a file, drags something, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
 | Works inside an iframe | Spul sees the frame, and not what is in it |
 | Follows a link that opens a new tab | Spul does not follow it, and in Chrome 159 the test ends with a tool error |
-| Says yes to `alert`, `confirm` or `prompt` | The browser's own dialogs are dismissed. A dialog that your page draws works |
 | Compares screenshots | Spul records them, and compares what the page says |
 | Is written for Cucumber | Nothing runs `.feature` files. Mocha and Jasmine tests can move |
 | Tests a site you do not build | A test reaches no real host unless you let it |
@@ -157,6 +156,9 @@ reader.
 | Any other role | `session.app.role("combobox", "Delivery")` |
 | `$(a).$(b)` | `session.app.dialog("Payment").button("Pay")` |
 | `click()` | `tap()` |
+| `doubleClick()` | `tap({ times: 2 })` |
+| `click({ button: "right" })` | `tap({ button: "right" })`. Spul cannot use the browser's own menu |
+| `acceptAlert()` for a `confirm` or `prompt` | Say the answer before the action that opens it: `button("Delete").answering(true).tap()`. `false` is Cancel, and a text is typed into a `prompt`. One with no answer is cancelled. An `alert` needs no answer: Spul closes it |
 | `setValue("mug")` | `type("mug")`, which replaces what was there |
 | `addValue(" red")` | `type("mug red")`: the old text and the new |
 | `clearValue()` | `type("")` |

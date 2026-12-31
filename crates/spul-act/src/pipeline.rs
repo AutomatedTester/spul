@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use spul_browser::{Prompt, Prompted};
 use spul_protocol::{
     codes::ErrorCode,
     protocol::{
@@ -11,7 +12,6 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, ProbeWheel, TreeDiff, TreeOp,
     },
     timeline::Stream,
-    tool::ToolError,
 };
 use spul_semantic::{Look, Resolution};
 
@@ -46,14 +46,29 @@ pub(crate) async fn perform(
     actor: &Actor<'_>,
     params: &ActPerformParams,
 ) -> ActResult<ActPerformResult> {
+    let _answers = Answers(actor.app);
+    perform_answering(actor, params).await
+}
+
+/// Takes back the answers no dialog asked for once the action is over, also
+/// when it failed or was broken off: they are not for the next one's.
+struct Answers<'a>(&'a dyn crate::App);
+
+impl Drop for Answers<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.prompted();
+    }
+}
+
+async fn perform_answering(
+    actor: &Actor<'_>,
+    params: &ActPerformParams,
+) -> ActResult<ActPerformResult> {
     if params.intent == Intent::Type && params.text.is_none() {
         return Err(Error::new(
             ErrorKind::InvalidParams,
             "type needs the text to type",
         ));
-    }
-    if params.answers.is_some() {
-        return Err(ToolError::NotImplemented("answering a dialog").into());
     }
     let how = Tap::of(params)?;
     let session = params.session.as_str();
@@ -91,6 +106,10 @@ pub(crate) async fn perform(
     if actor.app.button_down() {
         drag::let_go(actor).await?;
         settle_first(actor, 1).await?;
+    }
+    // A scroll is over once it has aimed.
+    if let (Intent::Scroll, Some(answers)) = (params.intent, &params.answers) {
+        actor.app.answer_prompts(answers.clone())?;
     }
     let aim = loop {
         if attempts == actor.config.max_attempts {
@@ -318,6 +337,13 @@ pub(crate) async fn perform(
     if let Some(holding) = &params.holding {
         record["holding"] = json!(holding);
     }
+    if let Some(answers) = &params.answers {
+        record["answers"] = json!(answers);
+        if params.intent != Intent::Scroll {
+            // From now on: moving the mouse there was not the action.
+            actor.app.answer_prompts(answers.clone())?;
+        }
+    }
     if let (Some(drop), Some(to)) = (&aim.drop, &params.to) {
         record["to"] = drop.record(to);
     }
@@ -362,6 +388,9 @@ pub(crate) async fn perform(
         // Scroll already settled after each wheel turn.
         Intent::Scroll => false,
     };
+    if params.answers.is_some() {
+        all_answered(&actor.app.prompted(), session)?;
+    }
 
     let Look {
         document,
@@ -392,6 +421,33 @@ pub(crate) async fn perform(
         bytes: None,
         handles: None,
     })
+}
+
+/// Whether each answer was to a dialog that could take it.
+fn all_answered(Prompted { asked, left }: &Prompted, session: &str) -> ActResult<()> {
+    let named = |p: &Prompt| format!("{} {:?}", p.kind, p.message);
+    if let Some(odd) = asked.iter().find(|p| p.takes_no_text()) {
+        let why = "takes no text, only true or false, so it was cancelled";
+        return Err(not_actionable(format!("the {} {why}", named(odd)), session));
+    }
+    if *left == 0 {
+        return Ok(());
+    }
+    let opened = match asked.is_empty() {
+        true => "the action opened no dialog that asks something".to_owned(),
+        false => {
+            let asked: Vec<_> = asked.iter().map(named).collect();
+            format!("the action opened only {}", asked.join(" and "))
+        }
+    };
+    let left = match left {
+        1 => "1 answer was".to_owned(),
+        n => format!("{n} answers were"),
+    };
+    Err(not_actionable(
+        format!("{left} not asked for: {opened}"),
+        session,
+    ))
 }
 
 /// Asks the probe to mark an input it cannot see for itself.

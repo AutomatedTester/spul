@@ -119,17 +119,25 @@ export class Scope {
 /** One element, found by meaning. Look inside it with the Scope methods. */
 export class Element extends Scope {
   readonly locator: Locator;
+  readonly #answers: Answers;
 
-  constructor(session: Session, locator: Locator) {
+  constructor(session: Session, locator: Locator, answers: Answers = []) {
     super(session, locator);
     this.locator = locator;
+    this.#answers = answers;
   }
+
+  /** The same element, where the person answers the browser's own dialogs that
+   * an action on it opens, confirm and prompt, in order: true is OK, false
+   * Cancel, and a text is typed into a prompt before OK. For example
+   * button("Delete").answering(true).tap(). One with no answer is cancelled. */
+  answering(...answers: Answers): Element { return new Element(this.session, this.locator, answers); }
 
   /** Taps this: once with the left mouse button, unless `how` says otherwise.
    * { times: 2 } is a double click, { button: "right" } opens a menu, and
    * { holding: ["Shift"] } keeps a key down meanwhile. */
   tap(how: Pick<ActParams, "times" | "button" | "holding"> = {}): Promise<ActResult> {
-    return act(this.session, { intent: "tap", locator: this.locator, ...how });
+    return this.#do({ intent: "tap", ...how });
   }
   type(text: string): Promise<ActResult> { return this.#act("type", text); }
   choose(option: string): Promise<ActResult> { return this.#act("choose", option); }
@@ -137,20 +145,27 @@ export class Element extends Scope {
   hover(): Promise<ActResult> { return this.#act("hover"); }
   /** Presses a key, such as "Enter", "a" or "Shift+Tab", on this element: one
    * that has the focus, or that text is typed into. */
-  press(key: string): Promise<ActResult> { return act(this.session, { intent: "press", locator: this.locator, key }); }
+  press(key: string): Promise<ActResult> { return this.#do({ intent: "press", key }); }
   /** Presses this, picks these files in the dialog that opens, by their paths
    * from the root of the repository. */
-  upload(...files: string[]): Promise<ActResult> { return act(this.session, { intent: "upload", locator: this.locator, files }); }
+  upload(...files: string[]): Promise<ActResult> { return this.#do({ intent: "upload", files }); }
   /** Drags this with the mouse, and lets go of it over the middle of `to`. */
-  dragTo(to: Element): Promise<ActResult> { return act(this.session, { intent: "drag", locator: this.locator, to: to.locator }); }
+  dragTo(to: Element): Promise<ActResult> { return this.#do({ intent: "drag", to: to.locator }); }
 
   #act(intent: Intent, text?: string): Promise<ActResult> {
-    return act(this.session, { intent, locator: this.locator, ...(text === undefined ? {} : { text }) });
+    return this.#do({ intent, ...(text === undefined ? {} : { text }) });
+  }
+
+  #do(params: Omit<ActParams, "session" | "locator" | "answers">): Promise<ActResult> {
+    return act(this.session, { ...params, locator: this.locator, ...answered(this.#answers) });
   }
 }
 
 type ActParams = Methods["act.perform"]["params"];
 type Intent = ActParams["intent"];
+type Answers = NonNullable<ActParams["answers"]>;
+
+const answered = (answers: Answers): Pick<ActParams, "answers"> => (answers.length > 0 ? { answers } : {});
 
 async function act(session: Session, params: Omit<ActParams, "session">): Promise<ActResult> {
   const result = await session.caller.call("act.perform", { session: session.id, ...params });
@@ -291,6 +306,12 @@ export class Session {
   /** Presses a key, such as "Escape", "a" or "Shift+Tab", wherever the focus
    * is. */
   press(key: string): Promise<ActResult> { return act(this, { intent: "press", key }); }
+
+  /** Answers the browser's own dialogs that a key pressed next opens. See
+   * {@link Element.answering}. */
+  answering(...answers: Answers): { press(key: string): Promise<ActResult> } {
+    return { press: (key) => act(this, { intent: "press", key, ...answered(answers) }) };
+  }
 
   open(url: string): Promise<Methods["app.open"]["result"]> {
     return this.caller.call("app.open", { session: this.id, url });
