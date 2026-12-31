@@ -148,8 +148,10 @@ Any other pull request runs the jobs that it can affect. `.github/plan` asks
 Spul's build graph which tests each changed file feeds, and picks the jobs that
 run them. A change to Spul itself or to `spul.toml` runs every job, and so does
 a file that nothing is known of. A crate's or a probe's own test file runs only
-its tests and the static checks. The summary of the job "Build spul" says what
-each file affects. To see it for what you have committed, before you push:
+its tests and the static checks. A skill in `skills/` runs the skills'
+scenarios, the tests of the crates that ship it and the static checks. The
+summary of the job "Build spul" says what each file affects. To see it for what
+you have committed, before you push:
 
 ```sh
 SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merge-base origin/trunk HEAD)"
@@ -157,10 +159,11 @@ SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merg
 
 Windows takes nearly half of the machine time, so there a change to shared code
 runs a small check: the Rust tests of builds, services and the CLI for a change
-to Spul, and the part named `spul ci` for one to a probe or another package. A
-file with code for Windows runs all that it can affect, and one for Unix alone
-runs nothing. CI goes by the file's name, such as `system_windows.rs` or
-`system_unix.rs`, and else by what is in it, such as `cfg(windows)` or `win32`.
+to Spul, the part named `spul ci` for one to a probe or another package, and
+that part and the CLI's tests for one to a skill. A file with code for Windows
+runs all that it can affect, and one for Unix alone runs nothing. CI goes by the
+file's name, such as `system_windows.rs` or `system_unix.rs`, and else by what
+is in it, such as `cfg(windows)` or `win32`.
 So keep code for one platform in a file of its own.
 
 What a pull request left out runs on `trunk`. When that fails, CI opens an issue
@@ -183,8 +186,10 @@ others. Those that measure its speed take both sides of the comparison from
 another (`.github/actions/speed-checkouts/sides.sh`), as one machine has to
 build both. The first also hands out the debug build of Spul's crates
 (`.github/actions/setup/built.sh`), which `spul ci` would else make in each.
-The plays of a skill with a step cut out have a job that runs for a
-pull request that touches the skills or their scenarios, and each night.
+A pull request plays each skill whole. The plays with a step cut out run only
+each night on `trunk` (`.github/workflows/skills-replays.yml`): after a change
+to a skill's steps, run them on your branch with
+`gh workflow run skills-replays.yml --ref <branch>`.
 `.github/workflows/mac-nightly.yml` runs `spul test --filter spul-act` in real
 Chrome on a Mac, because typing selects a field's text with Command+A there. Mac
 runners are scarce, so it runs only each night on `trunk`: after a change to
@@ -227,9 +232,11 @@ the patch up to date with it.
 pages, or else to the file on GitHub. [site/README.md](site/README.md) says how
 to run it.
 
-In CI it has a job of its own. A pull request runs it when it changes `site/`,
-`docs/` or what builds them, or when it moves or removes any file, as a guide
-may link to it. Each push to `trunk` runs it too.
+`site/suite` tests the built site in a browser that Spul drives.
+
+In CI it has a job for each browser. A pull request runs them when it changes
+`site/`, `docs/` or what builds them, or when it moves or removes any file, as
+a guide may link to it. Each push to `trunk` runs them too.
 
 ### Speed budgets
 

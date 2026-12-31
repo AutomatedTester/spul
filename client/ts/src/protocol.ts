@@ -196,10 +196,10 @@ export type ProbeMessage =
 export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
-  /** Gives the <select> of this node id the focus. False if there is none, or it is disabled. */
-  | { type: "focus"; node: string }
-  /** Selects the option of this node id in its <select>. False if there is none, or it is disabled or hidden. */
+  /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
+  /** Ends the last choose, and closes the list. Says whether the option was chosen. */
+  | { type: "chosen" }
   | { type: "register"; work: string; periodic: boolean }
   /** Marks what the page may not have been told of: an input, such as a hover
    * (the default), or a step in the tab's history. */
@@ -213,7 +213,7 @@ export type ProbeCommand =
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
   | { type: "import.ended"; url: string; loaded: boolean }
-  /** What becomes of a fetch or an XMLHttpRequest of the document's: replies once it has taken the answer, or given up. */
+  /** What becomes of a fetch, an XMLHttpRequest or a script element that runs as soon as it comes, of the document's: replies once it has taken the answer, or given up. */
   | { type: "answer.taken"; method: string; url: string };
 
 /** The reply to a snapshot command. */
@@ -224,6 +224,14 @@ export interface ProbeSnapshot {
 
 /** The reply to a hitTest command: the node id at the point, or null. */
 export type ProbeHitTest = string | null;
+
+/** The reply to a choose command: what chooses the option. */
+export interface ProbeChoice {
+  /** The keys to press and release one after the other, each as WebDriver writes it. */
+  keys: string[];
+  /** How many inputs the probe marks as they are pressed: each key that the page hears, and the choice. */
+  marks: number;
+}
 
 /** The clock probe's reply to clock.advance and clock.now. Times are Date.now values. */
 export interface ProbeClockState {
@@ -247,8 +255,8 @@ export interface ProbeClockConfig {
 export interface ProbeReplies {
   snapshot: ProbeSnapshot;
   hitTest: ProbeHitTest;
-  focus: boolean;
-  choose: boolean;
+  choose: ProbeChoice | null;
+  chosen: boolean;
   register: null;
   mark: null;
   "navigation.ended": null;

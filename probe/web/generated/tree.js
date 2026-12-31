@@ -2228,6 +2228,116 @@ var __spulTree = (() => {
       return { left, top, right, bottom };
     }
   };
+  function canChoose(option, select) {
+    const win = select.ownerDocument.defaultView;
+    const listed = (el) => !el || win.getComputedStyle(el).display !== "none";
+    return !select.matches(":disabled") && !option.matches(":disabled") && listed(option) && listed(option.closest("optgroup"));
+  }
+  var KEYS = { down: "", up: "", right: "", enter: "", home: "", end: "" };
+  var Choices = class {
+    #win;
+    #firefox;
+    #mac;
+    #begun;
+    /** Whether the page is not to hear that the focus goes and comes back. */
+    #unheard = false;
+    constructor(win) {
+      this.#win = win;
+      this.#firefox = "mozInnerScreenX" in win;
+      this.#mac = win.navigator.platform.startsWith("Mac");
+      for (const type of ["blur", "focusout", "focus", "focusin"]) {
+        win.addEventListener(type, (e) => this.#unheard && e.stopImmediatePropagation(), true);
+      }
+      win.addEventListener("input", (e) => {
+        const begun = this.#begun;
+        if (!e.isTrusted || !begun || begun.done || e.composedPath()[0] !== begun.select) return;
+        if (begun.select.selectedOptions[0] !== begun.option) return;
+        begun.done = true;
+        begun.mark?.();
+      }, true);
+      win.addEventListener("keydown", (e) => {
+        if (e.isTrusted && e.composedPath()[0] === this.#begun?.select && !this.#stand()) e.preventDefault();
+      });
+    }
+    begin(select, option, mark) {
+      const already = option.selected;
+      const drawn = this.#win.getComputedStyle(select, "::picker(select)").getPropertyValue("appearance") === "base-select";
+      const shut = !isOpen(select) || !drawn && (this.#firefox || this.#mac);
+      this.#begun = { select, option, index: option.index, before: select.selectedIndex, done: already, shut, mark };
+      if (!shut) {
+        const keys = [...already ? [] : keysTo(select, option), KEYS.enter];
+        return { keys, marks: (drawn ? keys.length : 0) + (already ? 0 : 1) };
+      }
+      this.#shut(select);
+      if (already) return { keys: [], marks: 0 };
+      select.addEventListener("keydown", () => this.#stand(), { once: true });
+      return { keys: [this.#keyOn(option)], marks: 2 };
+    }
+    end() {
+      const begun = this.#begun;
+      if (!begun) return false;
+      this.#begun = void 0;
+      const { select, before, done } = begun;
+      if (isOpen(select)) this.#shut(select);
+      if (begun.shut && !done && select.selectedIndex === this.#standFor(begun)) select.selectedIndex = before;
+      return done;
+    }
+    /**
+     * The key that goes on to `option` with the list shut. Up and down open the
+     * list on a Mac. In Chrome no arrow does anything else there, but a letter
+     * goes on to the next option that starts with it.
+     */
+    #keyOn(option) {
+      if (this.#firefox) return KEYS.right;
+      if (!this.#mac) return KEYS.down;
+      const [first] = option.label.trim();
+      return first ?? KEYS.end;
+    }
+    /** Where that key goes on to `option` from. A letter goes from the last option on to the first. */
+    #standFor({ select, index }) {
+      return index === 0 && this.#mac && !this.#firefox ? select.length - 1 : index - 1;
+    }
+    /** Has the `<select>` stand there. Says no if the option is not there any more. */
+    #stand() {
+      const begun = this.#begun;
+      if (!begun?.shut || begun.done) return true;
+      const { select, option, index } = begun;
+      const now = select.options[index];
+      if (now?.label !== option.label || !canChoose(now, select)) return false;
+      begun.option = now;
+      select.selectedIndex = this.#standFor(begun);
+      return true;
+    }
+    /** Shuts the list, with the focus on the `<select>`. If it was there, the page hears nothing. */
+    #shut(select) {
+      this.#unheard = select.getRootNode().activeElement === select;
+      try {
+        if (this.#unheard) select.blur();
+        select.focus({ preventScroll: true });
+      } finally {
+        this.#unheard = false;
+      }
+    }
+  };
+  function keysTo(select, option) {
+    const others = [...select.options].filter((other) => canChoose(other, select));
+    const to = others.indexOf(option);
+    const last = others.length - 1;
+    const ways = [
+      [KEYS.home, ...Array(to).fill(KEYS.down)],
+      [KEYS.end, ...Array(last - to).fill(KEYS.up)]
+    ];
+    const from = others.indexOf(select.options[select.selectedIndex]);
+    if (from >= 0) ways.unshift(Array(Math.abs(to - from)).fill(to < from ? KEYS.up : KEYS.down));
+    return ways.reduce((best, way) => way.length < best.length ? way : best);
+  }
+  function isOpen(select) {
+    try {
+      return select.matches(":open");
+    } catch {
+      return false;
+    }
+  }
   function createTreeProbe(doc, send) {
     const win = doc.defaultView;
     const ids = /* @__PURE__ */ new WeakMap();
@@ -2270,6 +2380,7 @@ var __spulTree = (() => {
     function schedule() {
       if (pending === void 0) pending = win.setTimeout(flush, 0);
     }
+    const choices = new Choices(win);
     observer.observe(doc, options);
     const docEvents = [
       "input",
@@ -2315,6 +2426,14 @@ var __spulTree = (() => {
         }
         return current.id;
       },
+      choose(id, mark) {
+        const option = byId.get(id);
+        if (!option?.isConnected || !isElement2(option) || tag(option) !== "option") return null;
+        const select = option.closest("select");
+        if (!select || !canChoose(option, select)) return null;
+        return choices.begin(select, option, mark);
+      },
+      chosen: () => choices.end(),
       stop() {
         observer.disconnect();
         for (const e of docEvents) doc.removeEventListener(e, schedule, true);

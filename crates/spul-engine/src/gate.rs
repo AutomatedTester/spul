@@ -380,11 +380,12 @@ impl SessionGate {
             .collect()
     }
 
-    /// The first request that reached the network without passing the gate,
-    /// as the tool error it is.
-    pub(crate) fn escaped(&self) -> Option<ToolError> {
-        let first = self.interceptor.escaped().into_iter().next();
-        first.map(ToolError::Internal)
+    /// The first request that reached the network without passing the gate, or
+    /// that Spul could not answer, as the tool error it is.
+    pub(crate) fn misled(&self) -> Option<ToolError> {
+        let escaped = self.interceptor.escaped();
+        let mut all = escaped.into_iter().chain(self.interceptor.unanswered());
+        all.next().map(ToolError::Internal)
     }
 
     /// The requests so far that fail the test because its tape did not

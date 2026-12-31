@@ -281,6 +281,9 @@ struct State {
     /// Those of them that name a request the gate never held, though it
     /// reached the network: see [`Interceptor::escaped`].
     escaped: Vec<String>,
+    /// Those of them that say why Spul kept an answer from a page: see
+    /// [`Interceptor::unanswered`].
+    unanswered: Vec<String>,
     /// Whether a catcher sees the requests the browser does not hold.
     catching: bool,
     /// Those of them that it stopped, each `METHOD url`: nothing said what
@@ -292,6 +295,12 @@ struct State {
 }
 
 impl State {
+    /// A page did not get what the world answers, which `error` says.
+    fn unanswered(&mut self, error: String) {
+        self.unanswered.push(error.clone());
+        self.tool_errors.push(error);
+    }
+
     /// `hop`, a request's `METHOD url`, reached the network and not the gate.
     fn escaped(&mut self, hop: &str) {
         let error = escape(hop);
@@ -900,6 +909,13 @@ impl Interceptor {
             .filter(|_| !self.recording)
             .filter_map(|hop| state.of_hidden(hop));
         state.escaped.iter().cloned().chain(hidden).collect()
+    }
+
+    /// Why each request that Spul could not answer went without, each a tool
+    /// error naming it. What the page has shown since says nothing about the
+    /// app.
+    pub fn unanswered(&self) -> Vec<String> {
+        lock(&self.state).unanswered.clone()
     }
 
     /// Every request handled so far.
@@ -2314,7 +2330,7 @@ impl Task {
         let index = {
             let mut state = lock(&self.state);
             if let Verdict::ToolError(e) = &handled.verdict {
-                state.tool_errors.push(format!("{what}: {e}"));
+                state.unanswered(format!("{what}: {e}"));
             }
             let key = (handled.request.clone(), redirect_count);
             state.reading.remove(&key);
@@ -2419,7 +2435,7 @@ impl Task {
                 let e = format!("{method} {url}: {why}");
                 {
                     let mut state = lock(&self.state);
-                    state.tool_errors.push(e.clone());
+                    state.unanswered(e.clone());
                     state.handled[index].verdict = Verdict::ToolError(e.clone());
                 }
                 let answer = Err(SendError::Spul(e));
@@ -2501,7 +2517,13 @@ impl Task {
         }
         if let Err(SendError::Spul(e)) = &answer {
             // One the gate or this task reports is told once.
-            lock(&self.state).handled[index].verdict = Verdict::ToolError(e.clone());
+            let mut state = lock(&self.state);
+            if !state.unanswered.contains(e) {
+                let asked = &state.handled[index];
+                let named = format!("{} {}: {e}", asked.method, asked.url);
+                state.unanswered.push(named);
+            }
+            state.handled[index].verdict = Verdict::ToolError(e.clone());
         }
         let (command, args) = from_service(&key.0, answer);
         if let Some(held) = self.queue.iter_mut().find(|h| h.key == key) {
@@ -2728,18 +2750,22 @@ impl Task {
                 false
             }
             Err(e) => {
+                // Said first, so that no check of the page can come between.
+                let e = format!("{what}: the browser refused {command}: {e}");
+                {
+                    let mut state = lock(&self.state);
+                    state.unanswered(e.clone());
+                    state.handled[index].verdict = Verdict::ToolError(e);
+                    let hop = (id.clone(), redirect_count);
+                    if let Some((slot, _)) = state.waiting.remove(&hop) {
+                        state.slots[slot] = None;
+                    }
+                }
                 // Never leave the request blocked: fail it, and the failure
                 // is Spul's, not the app's.
                 let _ = self
                     .answer("network.failRequest", json!({"request": id}))
                     .await;
-                let e = format!("{what}: the browser refused {command}: {e}");
-                let mut state = lock(&self.state);
-                state.tool_errors.push(e.clone());
-                state.handled[index].verdict = Verdict::ToolError(e);
-                if let Some((slot, _)) = state.waiting.remove(&(id, redirect_count)) {
-                    state.slots[slot] = None;
-                }
                 false
             }
         }
@@ -3215,17 +3241,19 @@ impl Task {
             Err(BidiError::Command { message, .. })
                 if message.contains("Invalid InterceptionId") => {}
             Err(e) => {
+                let url = params["request"]["url"].as_str().unwrap_or_default();
+                {
+                    let mut state = lock(&self.state);
+                    state.waiting.remove(&key);
+                    state.unanswered(format!(
+                        "{url}: the browser refused network.continueResponse: {e}"
+                    ));
+                }
                 // Never leave the response blocked: fail it, and the
                 // failure is Spul's, not the app's.
                 let _ = self
                     .answer("network.failRequest", json!({"request": id}))
                     .await;
-                let url = params["request"]["url"].as_str().unwrap_or_default();
-                let mut state = lock(&self.state);
-                state.waiting.remove(&key);
-                state.tool_errors.push(format!(
-                    "{url}: the browser refused network.continueResponse: {e}"
-                ));
             }
         }
         Ok(())
