@@ -9,7 +9,6 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, TreeDiff, TreeOp,
     },
     timeline::Stream,
-    tool::ToolError,
 };
 use spul_semantic::{Look, Resolution};
 
