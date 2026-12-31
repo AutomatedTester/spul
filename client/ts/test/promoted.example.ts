@@ -18,6 +18,7 @@ promoted(
     await session.caller.call("clock.advance", { session: session.id, ms: 600000 });
     await expect(session.app.role("status")).toBeVisible();
     await expect(session.app.role("status")).toHaveName("Paid");
+    await expect(session.app.role("list", { contains: "Paid \"today\"" }).role("listitem")).toHaveCount(2);
     await session.history.once({ method: "POST", stream: "network", url: "/api/pay" });
     await session.history.before(session.app.role("dialog", "Payment").role("button", "Pay"), { stream: "network", url: "/api/pay" });
   },
