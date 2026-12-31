@@ -338,7 +338,7 @@ fn the_variable_of_a_database_reaches_the_services_on_it() {
         write(
             dir.path(),
             "spul.toml",
-            &format!("{toml}\n[databases.jobs]\nengine = \"redis\"\n[databases.orders]\nengine = \"mongodb\"\n"),
+            &format!("{toml}\n[databases.jobs]\nengine = \"redis\"\n[databases.orders]\nengine = \"mongodb\"\n[databases.notes]\nengine = \"sqlite\"\n"),
         );
         let graph = graph(dir.path()).unwrap();
         ["database:cart", "database:jobs", "service:cart"]

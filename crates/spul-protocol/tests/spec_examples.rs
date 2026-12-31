@@ -601,6 +601,10 @@ fn database_inputs_fold_into_a_snapshots_inputs() {
         engine_inputs(DatabaseEngine::Mariadb, Some(&migrations), None),
         "sha256:f5f5a6f8df477cb289f421f5ef5889c89cd0bfcbfd3d64b0c2f474d9cf661203"
     );
+    assert_eq!(
+        engine_inputs(DatabaseEngine::Sqlite, Some(&migrations), None),
+        "sha256:4c4df4daba67da3fabf648dd11cd4167d88a44f76fd2247c09b00693734fb0bf"
+    );
     let audit = database_inputs(&migrations, None);
     assert_eq!(
         audit,

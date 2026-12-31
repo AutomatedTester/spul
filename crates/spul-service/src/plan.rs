@@ -452,6 +452,32 @@ mod tests {
     }
 
     #[test]
+    fn a_sqlite_database_is_checked_and_said_to_be_missing() {
+        let sqlite = |more: serde_json::Value| {
+            let mut database = json!({"engine": "sqlite"});
+            let fields = database.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            refused(database, json!("jobs"))
+        };
+        for good in [
+            json!({}),
+            json!({"migrations": "db", "url": "file:{path}", "also": {"QUEUE_URL": "queue"}}),
+        ] {
+            let good = sqlite(good);
+            assert!(good.contains("SQLite databases"), "{good}");
+        }
+        for url in ["file:shop.db", "{path}{path}", "{path}?{mode}"] {
+            let url = sqlite(json!({"url": url}));
+            assert!(url.contains("needs {path} once"), "{url}");
+        }
+        let seed = sqlite(json!({"seed": "seed.ts"}));
+        assert!(seed.contains("no seed"), "{seed}");
+        let migrate = json!({"command": ["m"], "inputs": ["db"]});
+        let both = sqlite(json!({"migrations": "db", "migrate": migrate}));
+        assert!(both.contains("and not both"), "{both}");
+    }
+
+    #[test]
     fn a_mysql_database_has_no_name_of_the_servers_own_and_may_have_one_of_another_engines() {
         let planned = |databases: serde_json::Value| {
             let config = json!({

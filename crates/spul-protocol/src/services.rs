@@ -314,6 +314,19 @@ mod tests {
     }
 
     #[test]
+    fn a_sqlite_database_has_the_path_of_its_file_in_its_url() {
+        let form = |fields: &str| {
+            let database: Database = serde_json::from_str(fields).unwrap();
+            assert_eq!(database.url_variable(), "DATABASE_URL");
+            database.url_form().map(str::to_owned)
+        };
+        let usual = form(r#"{"engine":"sqlite"}"#);
+        assert_eq!(usual.as_deref(), Some("sqlite:///{path}"));
+        let own = form(r#"{"engine":"sqlite","url":"file:{path}"}"#);
+        assert_eq!(own.as_deref(), Some("file:{path}"));
+    }
+
+    #[test]
     fn a_database_is_built_by_files_or_by_a_command_and_never_both() {
         let migrate = Migrate {
             command: vec!["bin/rails".into(), "db:prepare".into()],
