@@ -1,0 +1,412 @@
+//! Finding and acting on what a frame shows, in a real browser (Chrome, or
+//! Firefox with `SPUL_BROWSER=firefox`), through the whole action pipeline.
+//! The page is on `127.0.0.1` and its frames on `localhost`, which browsers
+//! treat as another site, except where a test says otherwise.
+//!
+//! These need that browser (see `LaunchOptions::try_from_env`). Without it
+//! a test says so and passes, unless `SPUL_REQUIRE_BROWSER` is set, as it
+//! is in CI.
+
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use serde_json::{json, Value};
+use spul_act::{settle, ActResult, Actor, SettleFrom};
+use spul_browser::{
+    browser::{Browser, LaunchOptions},
+    BrowserSession,
+};
+use spul_protocol::{
+    protocol::{ActPerformParams, Intent, Locator, Node},
+    timeline::{Origin, RunOutcome, Stream},
+    tool::ToolResult,
+};
+use spul_semantic::{resolve, web::WebTree, Resolution, TreeSource};
+use spul_timeline::{Hash, TimelineWriter};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    time::timeout,
+};
+
+const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
+
+/// The ceiling an action settles within.
+const CEILING: Duration = Duration::from_secs(30);
+
+/// A timeline that keeps nothing: these tests read the page, not the run.
+struct Discard;
+
+impl TimelineWriter for Discard {
+    fn run(&self) -> &str {
+        "frames"
+    }
+    fn append_from(
+        &self,
+        _: Stream,
+        _: Option<&str>,
+        _: Option<&Origin>,
+        _: Value,
+    ) -> ToolResult<u64> {
+        Ok(0)
+    }
+    fn put_blob(&self, _: &[u8]) -> ToolResult<Hash> {
+        Ok(Hash(format!("sha256:{:064x}", 0)))
+    }
+    fn declare_nondeterminism(&self, _: &str) -> ToolResult<()> {
+        Ok(())
+    }
+    fn finish(&self, _: RunOutcome) -> ToolResult<()> {
+        Ok(())
+    }
+}
+
+async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+    timeout(Duration::from_secs(60), f)
+        .await
+        .expect("timed out")
+}
+
+/// A form that says what reached it, and whether a person could have done it.
+const CARD: &str = "<!doctype html><title>Card</title>\
+    <label>Number <input id=number></label>\
+    <label>Kind <select id=kind><option>Debit<option>Credit</select></label>\
+    <button id=pay>Pay</button><p id=log></p>\
+    <script>for (const [id, type] of [['number', 'input'], ['kind', 'change'], ['pay', 'click']])\
+      document.getElementById(id).addEventListener(type, (e) => {\
+        log.textContent = `${type} ${e.isTrusted} ${e.target.value}`; })</script>";
+
+/// Serves each page at its name, on any host. `SITE` in one stands for this
+/// server at `localhost`.
+async fn serve(pages: &[(&'static str, &str)]) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let site = format!("http://localhost:{port}");
+    let pages: Arc<HashMap<String, String>> = Arc::new(
+        pages
+            .iter()
+            .chain(&[("card", CARD)])
+            .map(|(name, html)| (format!("/{name}"), html.replace("SITE", &site)))
+            .collect(),
+    );
+    tokio::spawn(async move {
+        while let Ok((mut tcp, _)) = listener.accept().await {
+            let pages = Arc::clone(&pages);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = tcp.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or("/");
+                let html = pages.get(path).map(String::as_str).unwrap_or_default();
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
+                    html.len()
+                );
+                let _ = tcp.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}/page")
+}
+
+struct App {
+    browser: Arc<Browser>,
+    tree: WebTree,
+}
+
+impl App {
+    /// The browser the environment names, if it names one, at the page
+    /// called `page`.
+    async fn open(pages: &[(&'static str, &str)]) -> Option<App> {
+        let options = match LaunchOptions::try_from_env() {
+            Ok(options) => options,
+            Err(missing) => {
+                assert!(
+                    std::env::var_os("SPUL_REQUIRE_BROWSER").is_none(),
+                    "SPUL_REQUIRE_BROWSER is set but {missing}"
+                );
+                eprintln!("skipped: {missing}");
+                return None;
+            }
+        };
+        let browser = Arc::new(within(Browser::launch(&options)).await.unwrap());
+        let tree = within(WebTree::install(browser.clone())).await.unwrap();
+        within(browser.add_preload_script(&format!(
+            "(send) => {{\n{IDLE_PROBE}\n\
+             const spul = (globalThis.__spulProbe ??= {{\n\
+               handlers: {{}},\n\
+               call(command) {{ return this.handlers[command.type](command); }},\n\
+             }});\n\
+             __spulIdle.startIdle(window, send, () => spul.version ?? 1);\n}}"
+        )))
+        .await
+        .unwrap();
+        let app = App { browser, tree };
+        within(app.browser.navigate(&serve(pages).await))
+            .await
+            .unwrap();
+        within(settle(app.browser.as_ref(), SettleFrom::Load, CEILING))
+            .await
+            .unwrap();
+        Some(app)
+    }
+
+    async fn try_act(
+        &self,
+        intent: Intent,
+        role: &str,
+        name: &str,
+        text: Option<&str>,
+    ) -> ActResult<()> {
+        let mut actor = Actor::new(self.browser.as_ref(), &self.tree, &Discard);
+        actor.config.idle_ceiling = CEILING;
+        within(actor.perform(&ActPerformParams {
+            session: "s".into(),
+            intent,
+            locator: locator(role, name),
+            text: text.map(str::to_owned),
+            max_bytes: None,
+        }))
+        .await
+        .map(|_| ())
+    }
+
+    async fn act(&self, intent: Intent, role: &str, name: &str, text: Option<&str>) {
+        self.try_act(intent, role, name, text)
+            .await
+            .unwrap_or_else(|e| panic!("{intent:?} {name}: {e:?}"));
+    }
+
+    async fn root(&self) -> Node {
+        within(self.tree.snapshot()).await.unwrap().1
+    }
+
+    /// The node with this role and name.
+    async fn find(&self, role: &str, name: &str) -> Node {
+        let root = self.root().await;
+        match resolve(&root, &locator(role, name)) {
+            Ok(Resolution::One(id)) => node(&root, &id).unwrap().clone(),
+            other => panic!("{role} {name}: {other:?} in\n{}", outline(&root, 0)),
+        }
+    }
+
+    /// Whether the tree has this text.
+    async fn says(&self, text: &str) {
+        let root = self.root().await;
+        assert!(has(&root, text), "no {text:?} in\n{}", outline(&root, 0));
+    }
+
+    /// Runs a script in the page.
+    async fn run(&self, script: &str) -> Value {
+        let params = json!({
+            "functionDeclaration": format!("async () => {{ {script} }}"),
+            "target": {"context": self.browser.context()},
+            "awaitPromise": true,
+        });
+        let reply = within(self.browser.bidi().command("script.callFunction", params))
+            .await
+            .unwrap();
+        assert_eq!(reply["type"], "success", "{reply}");
+        reply["result"]["value"].clone()
+    }
+
+    async fn close(self) {
+        drop(self.tree);
+        let browser =
+            Arc::try_unwrap(self.browser).unwrap_or_else(|_| panic!("browser still shared"));
+        within(browser.close()).await.unwrap();
+    }
+}
+
+fn locator(role: &str, name: &str) -> Locator {
+    Locator {
+        role: Some(role.into()),
+        name: Some(name.into()),
+        ..Locator::default()
+    }
+}
+
+fn node<'a>(tree: &'a Node, id: &str) -> Option<&'a Node> {
+    if tree.id == id {
+        return Some(tree);
+    }
+    tree.children.iter().find_map(|c| node(c, id))
+}
+
+fn has(node: &Node, text: &str) -> bool {
+    node.name == text || node.children.iter().any(|c| has(c, text))
+}
+
+fn outline(node: &Node, depth: usize) -> String {
+    let own = format!(
+        "{:indent$}{} {} {:?} {:?}\n",
+        "",
+        node.id,
+        node.role,
+        node.name,
+        node.states,
+        indent = depth * 2
+    );
+    node.children
+        .iter()
+        .fold(own, |out, c| out + &outline(c, depth + 1))
+}
+
+/// Fills in the card form, wherever it is, as a person does.
+async fn pay(app: &App) {
+    app.act(Intent::Type, "textbox", "Number", Some("4242"))
+        .await;
+    app.says("input true 4242").await;
+    app.act(Intent::Choose, "combobox", "Kind", Some("Credit"))
+        .await;
+    app.says("change true Credit").await;
+    app.act(Intent::Tap, "button", "Pay", None).await;
+    app.says("click true").await;
+}
+
+#[tokio::test]
+async fn a_form_in_a_frame_of_another_site_is_filled_in() {
+    let page = "<!doctype html><h1>Shop</h1>\
+        <iframe title=Payment src='SITE/card' style='border:7px solid;padding:9px'></iframe>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_form_in_a_frame_in_a_frame_is_filled_in() {
+    let page = "<!doctype html><p>Shop</p><iframe src='SITE/outer' width=500 height=300></iframe>";
+    let outer = "<!doctype html><p>Bank</p><iframe src='/card'></iframe>";
+    let Some(app) = App::open(&[("page", page), ("outer", outer)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_form_in_a_frame_of_the_same_site_is_filled_in() {
+    let page = "<!doctype html><iframe role=presentation src='/card'></iframe>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_form_in_a_scaled_frame_in_a_shadow_root_is_filled_in() {
+    let page = "<!doctype html><div id=host></div><script>\
+        host.attachShadow({mode: 'open'}).innerHTML = `<iframe src='SITE/card' width=600 \
+        style='border:8px solid;transform:scale(.5);transform-origin:40px 20px'></iframe>`</script>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_frame_below_the_fold_is_scrolled_to_and_then_scrolled() {
+    let page = "<!doctype html><div style='height:3000px'>Shop</div>\
+        <iframe title=Terms src='SITE/terms' height=200></iframe><div style='height:3000px'></div>";
+    let terms = "<!doctype html><div style='height:2000px'>Terms</div>\
+        <button onclick='this.textContent = `Agreed ${event.isTrusted}`'>Agree</button>\
+        <div style='height:900px'></div>";
+    let Some(app) = App::open(&[("page", page), ("terms", terms)]).await else {
+        return;
+    };
+    app.act(Intent::Tap, "button", "Agree", None).await;
+    app.says("Agreed true").await;
+    // The frame scrolled, not the page past it.
+    let frame = app.find("iframe", "Terms").await;
+    let height = app.root().await.bounds.height;
+    assert!(
+        frame.bounds.y >= 0.0 && frame.bounds.y < height,
+        "{:?}",
+        frame.bounds
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn what_a_frame_shows_is_told_from_the_page_around_it() {
+    let page = "<!doctype html><button>Pay</button>\
+        <iframe title=Card src='SITE/card'></iframe>\
+        <iframe title=Box sandbox srcdoc='<h2>Boxed</h2>'></iframe>\
+        <iframe title=Gone style='opacity:0' srcdoc='<h2>Unseen</h2>'></iframe>\
+        <iframe title=Out style='display:none' srcdoc='<h2>Undrawn</h2>'></iframe>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    let root = app.root().await;
+    // The page's own button and the card's are both there.
+    assert!(matches!(
+        resolve(&root, &locator("button", "Pay")),
+        Ok(Resolution::Ambiguous(_))
+    ));
+    app.find("heading", "Boxed").await;
+    let unseen = app.find("heading", "Unseen").await;
+    assert_eq!(unseen.states, ["hidden"]);
+    assert!(!has(&root, "Undrawn"));
+    // Boxes are in the page's viewport.
+    let frame = app.find("iframe", "Card").await;
+    let field = app.find("textbox", "Number").await;
+    assert!(
+        field.bounds.y > frame.bounds.y
+            && field.bounds.y + field.bounds.height < frame.bounds.y + frame.bounds.height
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_dialog_over_a_frame_keeps_a_tap_out_of_it() {
+    let page = "<!doctype html><iframe title=Card src='SITE/low'></iframe>\
+        <div role=dialog aria-label=Offer style='position:fixed;inset:85px 0 0;background:white'>Hi</div>";
+    let low = "<!doctype html><div style='height:90px'>Card</div><button>Pay</button>";
+    let Some(app) = App::open(&[("page", page), ("low", low)]).await else {
+        return;
+    };
+    let refused = app.try_act(Intent::Tap, "button", "Pay", None).await;
+    let refused = format!("{:?}", refused.expect_err("covered"));
+    assert!(refused.contains("Offer"), "{refused}");
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_link_in_a_frame_changes_only_the_frame() {
+    let page = "<!doctype html><h1>Shop</h1><iframe title=Card src='SITE/first'></iframe>";
+    let first = "<!doctype html><a href='/second'>Next</a>";
+    let second = "<!doctype html><button onclick='this.textContent = `Done ${event.isTrusted}`'>\
+        Finish</button>";
+    let Some(app) = App::open(&[("page", page), ("first", first), ("second", second)]).await else {
+        return;
+    };
+    let shop = app.find("heading", "Shop").await;
+    let next = app.find("link", "Next").await;
+    app.act(Intent::Tap, "link", "Next", None).await;
+    let finish = app.find("button", "Finish").await;
+    assert_eq!(app.find("heading", "Shop").await.id, shop.id);
+    assert_ne!(finish.id, next.id);
+    app.act(Intent::Tap, "button", "Finish", None).await;
+    app.says("Done true").await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_change_in_a_frame_alone_is_a_new_version_of_the_tree() {
+    let page = "<!doctype html><iframe src='/card'></iframe>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    let (before, tree) = within(app.tree.snapshot()).await.unwrap();
+    let (same, _) = within(app.tree.snapshot()).await.unwrap();
+    assert_eq!(same, before);
+    app.run("frames[0].document.getElementById('log').textContent = 'Changed'")
+        .await;
+    let (after, changed) = within(app.tree.snapshot()).await.unwrap();
+    assert!(after > before, "{after} after {before}");
+    assert_ne!(tree, changed);
+    app.close().await;
+}
