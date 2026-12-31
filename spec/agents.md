@@ -185,7 +185,8 @@ before `session.end`, which forgets the session. A session that used
 pass-through network cannot be promoted, since its test could not
 replay: it fails with `invalid_params`, as does a session on a daemon
 that records tapes. So does a session with a `component.mount` that
-failed, since its test could not repeat the session; the error's next
+failed, or an `act.perform` that failed after its press, since its test
+could not repeat the session; the error's next
 call is `session.fork`, to replay it against the fixed code and promote
 the fork. A session that sent a request its tape did not record
 ("Requests that differ from the tape" in [world.md](world.md)) cannot be
