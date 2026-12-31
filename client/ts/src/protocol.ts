@@ -127,7 +127,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "offline", "online"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
@@ -197,7 +197,7 @@ export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
   /** How to scroll this node into view if a panel, not the page, cuts it off. */
-  | { type: "wheel"; node: string }
+  | { type: "wheel"; node: string; bounds?: Bounds }
   /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
@@ -220,7 +220,7 @@ export type ProbeCommand =
   | { type: "clock.advance"; to_ms: number }
   | { type: "clock.now" }
   /** The navigation to url ended and brought no new page: stop waiting for one. */
-  | { type: "navigation.ended"; url: string }
+  | { type: "navigation.ended"; url: string; download?: boolean }
   /** The document asked for code that its HTML did not name; called: with import(), as far as the browser can tell. */
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
@@ -232,6 +232,17 @@ export type ProbeCommand =
 export interface ProbeSnapshot {
   version: number;
   root: Node;
+  /** The frames in this document's tree, in document order; absent if there are none. */
+  frames?: ProbeFrame[];
+}
+
+/** Where a frame shows its page: a point x, y of the frame's viewport is at left + x * scale, top + y * scale of its parent's. */
+export interface ProbeFrame {
+  /** The id of the frame's own node in its parent's tree. */
+  node: string;
+  left: number;
+  top: number;
+  scale: number;
 }
 
 /** The reply to a hitTest command: the node id at the point, or null. */
@@ -315,6 +326,8 @@ export interface ProbeHook {
   call(command: ProbeCommand): unknown;
   /** The latest tree version, while the tree probe is installed. */
   version?: number;
+  /** The windows of the last snapshot's `frames`, in the same order. */
+  frames?: (Window | null)[];
 }
 
 export type Stream = "action" | "tree" | "network" | "log" | "clock" | "frame" | "service" | "span";
@@ -945,6 +958,14 @@ export interface Methods {
   "component.mount": { params: ComponentMountParams; result: ComponentMountResult };
 }
 
+/** A file the browser saved for the person. handle reads what is in it (handle.read), in base64. */
+export interface Download {
+  /** The name the browser suggested. */
+  name: string;
+  bytes: number;
+  handle: string;
+}
+
 export interface ActPerformResult {
   outcome: Outcome;
   received_by: string;
@@ -953,6 +974,8 @@ export interface ActPerformResult {
   bytes?: number;
   /** When the diff was cut to fit max_bytes: handles for the rest. */
   handles?: string[];
+  /** The files the browser saved because of the action. */
+  downloads?: Download[];
 }
 
 export interface HandleReadParams {

@@ -90,6 +90,12 @@ pub trait BrowserSession: Send + Sync {
     /// before aiming at it. Chrome holds each pointer move to a hidden page
     /// for 5 seconds.
     async fn show(&self) -> ToolResult<bool>;
+    /// The language the browser draws its own controls in, such as `en-GB`,
+    /// whatever the page is told. Empty if it does not say, and `None` if this
+    /// is no browser.
+    async fn language(&self) -> ToolResult<Option<String>> {
+        Ok(None)
+    }
     /// Goes one step back or forward in the tab's history, as the browser's
     /// own buttons do. The page that is there afterwards is marked with a
     /// `lifecycle` busy, or marks itself with `load` if it is another one,

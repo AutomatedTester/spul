@@ -43,7 +43,7 @@ Keep these tests in Playwright. Spul has nothing for them yet:
 | Runs in WebKit | Spul runs in Chrome, Edge and Firefox |
 | Needs a phone's touch or user agent, as `devices["iPhone 15"]` gives | Spul sets the size of the page, the locale and the time zone |
 | Downloads a file, clicks twice or with the right button, drags by a number of pixels, or drops a file on the page from outside | There is no such action. A drag goes from one element to another, and a file is picked in the browser's own dialog |
-| Fills in a date, or moves a slider | `type()` does not set these yet. On a date it passes, and the field stays empty |
+| Moves a slider, or picks a colour | `type()` does not set these |
 | Sets a location, a permission, dark mode, cookies or headers, or goes offline | Spul has no setting for it |
 | Works inside an iframe | Spul sees the frame, and not what is in it |
 | Follows a link that opens a new tab, or uses two pages at once | A test has one page |
@@ -292,7 +292,7 @@ shopTest("adds to the basket", async (shop) => {
 | `a.getByRole(...)`, `a.locator(b)` | `session.app.dialog("Payment").button("Pay")` |
 | `filter({ hasText })`, `first()`, `nth(1)` | A name for each, and a look inside it |
 | `click()`, `hover()`, `scrollIntoViewIfNeeded()` | `tap()`, `hover()`, `scroll()` |
-| `fill("mug")`, `clear()` | `type("mug")`, which replaces what was there; `type("")` |
+| `fill("mug")`, `clear()` | `type("mug")`, which replaces what was there; `type("")`. A date is typed as in Playwright: `type("2026-12-31")` |
 | `press("Enter")` after typing | `type("mug\n")` |
 | `locator.press("ArrowDown")`, `page.keyboard.press("Escape")` | `press("ArrowDown")` on an element that has the focus or a field, `session.press("Escape")` |
 | `setInputFiles("test/photo.png")` | `upload("test/photo.png")` on what a person presses to pick the file |
