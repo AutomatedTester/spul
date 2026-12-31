@@ -133,6 +133,9 @@ fn reason<'a, 'i: 'a>(
             .unwrap_or("failed")
             .to_string();
     };
+    if m == "collection failure" {
+        return not_collected(m, n.text().unwrap_or_default());
+    }
     if !m.contains(" panicked at ") {
         return m.to_string();
     }
@@ -154,6 +157,47 @@ fn reason<'a, 'i: 'a>(
         }
     }
     m.to_string()
+}
+
+/// Why pytest could not collect the tests of a file, and where. Its message,
+/// `m`, says only that it could not. The lines of `text` that start with `E`
+/// say what was raised, below the place that raised it.
+fn not_collected(m: &str, text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let raised = |l: &str| l == "E" || l.starts_with("E  ");
+    let Some(end) = lines.iter().rposition(|l| raised(l)) else {
+        let first = lines.iter().map(|l| l.trim()).find(|l| !l.is_empty());
+        return first.map_or_else(|| m.to_string(), |l| clip(&format!("{m}: {l}")));
+    };
+    let start = lines[..end].iter().rposition(|l| !raised(l));
+    let start = start.map_or(0, |i| i + 1);
+    let said: Vec<&str> = lines[start..=end]
+        .iter()
+        .map(|l| l.get(4..).unwrap_or_default())
+        .collect();
+    // Of a syntax error, the place and the code come first, indented.
+    let message = said
+        .iter()
+        .position(|l| !l.starts_with(' ') && !l.is_empty());
+    let (code, message) = said.split_at(message.unwrap_or(0));
+    let in_code = code.iter().find_map(|l| {
+        let (file, line) = l.trim().strip_prefix("File \"")?.split_once("\", line ")?;
+        Some(format!("{file}:{}", line.split(',').next()?))
+    });
+    let place = in_code.or_else(|| {
+        lines[..start].iter().rev().find_map(|l| {
+            let (place, _) = l.split_once(": ")?;
+            let (file, line) = place.rsplit_once(':')?;
+            let is_place = !file.starts_with(' ') && line.parse::<u32>().is_ok();
+            is_place.then(|| place.to_string())
+        })
+    });
+    let message: Vec<&str> = message.iter().map(|l| l.trim()).collect();
+    let message = message.join(" ");
+    clip(&match place {
+        Some(place) => format!("{} ({place})", message.trim()),
+        None => message.trim().to_string(),
+    })
 }
 
 /// The most of a panic message a reason keeps.

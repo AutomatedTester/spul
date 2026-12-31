@@ -743,24 +743,90 @@ fn quotes_once(report: String) -> String {
 /// A node:test reporter that writes the JUnit report of its run to a file of
 /// its own in `DIR`, and nothing to its destination. Of a test that a hook
 /// failed, node's message says only which hook, so the hook's reason is added.
+///
+/// Of a file that failed as a whole, as one that does not load, node's message
+/// is only "test failed". Why is in what its process wrote to stderr as it
+/// ended, or, for an error thrown while the file has tests, in a diagnostic.
+/// Either can come after the failure, so the report is made at the end.
 const REPORTER: &str = r#"import { junit } from "node:test/reporters";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { join } from "node:path";
-import { inspect } from "node:util";
+import { join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { inspect, stripVTControlCharacters } from "node:util";
 const DIR = __DIR__;
+const oneLine = (said) => said.trim().replace(/\s*\n\s*/g, " ");
 // Anything can be thrown, also what is no text and can't be made into it.
-const text = (thrown) => {
-  const said = [thrown, thrown?.message].find((t) => typeof t === "string" && t) ?? inspect(thrown);
-  return said.replace(/\s*\n\s*/g, " ");
+const text = (thrown) => oneLine([thrown, thrown?.message].find((t) => typeof t === "string" && t) ?? inspect(thrown));
+
+// Where in the project `place`, a file's path or URL and a line, is.
+const where = (place) => {
+  const [, file, line] = /^(.*?):(\d+)(?::\d+)?$/.exec(place) ?? [];
+  if (!file || file.startsWith("node:")) return undefined;
+  try {
+    const path = relative(process.cwd(), file.startsWith("file:") ? fileURLToPath(file) : file);
+    return `${path.replaceAll("\\", "/")}:${line}`;
+  } catch {
+    return undefined;
+  }
 };
+
+// The error that ended a process. Node writes the place, its code with a line
+// that points into it, the error with its stack, and its own version. Of
+// TypeScript it can't load, more code follows the line that points.
+const fatal = (stderr) => {
+  const lines = stripVTControlCharacters(stderr).split(/\r?\n/);
+  const end = lines.findLastIndex((l) => /^Node\.js v\d/.test(l));
+  const points = lines.findLastIndex((l, i) => i < end && /^\s*\^+\s*$/.test(l));
+  const at = lines.findLastIndex((l, i) => i < points && /^\S.*:\d+$/.test(l));
+  if (at < 0) return undefined;
+  const rest = lines.slice(points + 1, end);
+  const stack = rest.findIndex((l) => /^ {4}at /.test(l));
+  const above = (stack < 0 ? rest : rest.slice(0, stack)).filter((l) => !l.startsWith("(Use `node --trace-uncaught"));
+  const said = above.slice(Math.max(0, above.findIndex((l) => /^[\w$.]*(Error|Exception)\b/.test(l))));
+  const message = oneLine(said.join("\n"));
+  if (!message) return undefined;
+  const frames = stack < 0 ? [] : rest.slice(stack).map((l) => /^ {4}at (?:.*\()?(.*?:\d+:\d+)\)?/.exec(l)?.[1] ?? "");
+  const place = [lines[at], ...frames].map(where).find(Boolean);
+  return place ? `${message} (${place})` : message;
+};
+
+// Why the process of a test file failed.
+const ended = ({ exitCode, signal }, stderr, diagnostics) => {
+  const error = fatal(stderr);
+  if (error) return error;
+  for (const said of diagnostics) {
+    const thrown = /created the error "(.*)" (?:and|which) (?:would have )?triggered an /s.exec(said)?.[1];
+    if (thrown) return oneLine(thrown);
+  }
+  if (signal) return `ended by ${signal}`;
+  const hangs = exitCode === 13 && /^Warning: Detected unsettled top-level await.*/m.exec(stderr)?.[0];
+  return `exited with code ${exitCode}${hangs ? `: ${hangs.trim()}` : ""}`;
+};
+
 async function* withReasons(source) {
+  const events = [];
+  const stderr = new Map();
+  const diagnostics = new Map();
   for await (const event of source) {
+    events.push(event);
+    const { file, message } = event.data ?? {};
+    if (!file) continue;
+    const path = resolve(file);
+    if (event.type === "test:stderr") stderr.set(path, (stderr.get(path) ?? "") + message);
+    if (event.type === "test:diagnostic") diagnostics.set(path, [...(diagnostics.get(path) ?? []), message]);
+  }
+  for (const event of events) {
     const error = event.type === "test:fail" ? event.data.details?.error : undefined;
     if (error?.failureType === "hookFailed" && error.cause) {
       // Tests that one hook failed can share its error.
       const why = `: ${text(error.cause)}`;
       if (!error.message.endsWith(why)) error.message += why;
+    }
+    // Only the error of a file's process has an exit code.
+    if (error?.message === "test failed" && error.exitCode !== undefined) {
+      const path = resolve(event.data.name);
+      error.message = ended(error, stderr.get(path) ?? "", diagnostics.get(path) ?? []);
     }
     yield event;
   }
