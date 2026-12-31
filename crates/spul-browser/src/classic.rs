@@ -47,14 +47,14 @@ use hyper_util::{
 };
 use serde_json::{json, Value};
 use spul_protocol::tool::ToolResult;
-use tokio::{process::Child, time::timeout};
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::{
     bidi::{open_socket, BidiClient},
     browser::{
         internal, keep_profile_in, remove_profile, start_driver, BrowserGuard, BrowserKind, Driver,
-        Profile,
+        Profile, Served,
     },
     cypress,
     endpoint::{Open, Socket, Timelines, CLOSING},
@@ -194,9 +194,7 @@ impl Ends {
                 .disarm();
         }
         match &mut *session.driver.lock().await {
-            Some(driver) => {
-                let _ = driver.kill().await;
-            }
+            Some(driver) => driver.kill().await,
             // On a Grid there is no process of Spul's to stop.
             None if !deleted => {
                 self.delete(&session.server, id).await;
@@ -306,7 +304,7 @@ struct Session {
     // Field order matters: the browser is stopped before its driver.
     browser: Mutex<BrowserGuard>,
     /// The driver Spul started. A Grid has its own.
-    driver: tokio::sync::Mutex<Option<Child>>,
+    driver: tokio::sync::Mutex<Option<Served>>,
     /// The driver's temp directory, holding the browser's profile, removed
     /// once both have stopped.
     scratch: Mutex<Option<Profile>>,

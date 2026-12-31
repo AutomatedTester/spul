@@ -10,8 +10,8 @@ use tokio::process::Child;
 #[cfg_attr(not(target_os = "linux"), path = "processes_macos.rs")]
 mod processes;
 
-use processes::looks_like_a_driven_browser;
 pub(super) use processes::{end_processes_naming, is_alive, still_named};
+use processes::{looks_like_a_driven_browser, parents};
 
 /// More arguments for the Chrome of a session that Spul starts over BiDi.
 ///
@@ -41,6 +41,42 @@ pub(super) fn signal(pid: u32, name: &str) {
             .stderr(Stdio::null())
             .status();
     }
+}
+
+/// Kills all that `process` started, and what those did in turn: a driver can
+/// be a program that starts the real one, as npm's `chromedriver` is, and
+/// that one would run on. Called while `process` still runs, as afterwards
+/// nothing says who started them.
+pub(super) fn end_started_by(process: &Child) {
+    // None once it has been waited for: another process can have its pid.
+    let Some(pid) = process.id() else {
+        return;
+    };
+    let started = started_by(pid, &parents());
+    if !started.is_empty() {
+        let _ = std::process::Command::new("kill")
+            .arg("-KILL")
+            .args(started.iter().map(u32::to_string))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// The processes that descend from `pid`, given each one's pid and parent.
+fn started_by(pid: u32, parents: &[(u32, u32)]) -> Vec<u32> {
+    let mut found = vec![pid];
+    let mut next = 0;
+    while let Some(&parent) = found.get(next) {
+        for (child, _) in parents.iter().filter(|(_, p)| *p == parent) {
+            // The list is not of one moment, and pids are used again.
+            if !found.contains(child) {
+                found.push(*child);
+            }
+        }
+        next += 1;
+    }
+    found.split_off(1)
 }
 
 /// Chromedriver makes Chrome's profile where TMPDIR says, which Spul sets.
