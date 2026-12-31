@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:9c4fc406504488af267a0d75920ab3b426b2b3325da5569be5db348b2afccb1e
+# spul:generated sha256:772ccd5861259fc156bd5fc7cabe83bb7a95aba7eea013f7be28df2296ff53d6
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
@@ -18,7 +18,7 @@ line: read what each test is about, and write that.
    nothing for them. They need:
 
    - Safari, Edge or Appium, or a site the project does not build;
-   - a file upload, a drag, or a key pressed by itself (Enter after typing works);
+   - a drag by a number of pixels, or a file dropped on the page from outside;
    - what is inside an iframe, or a link that opens a new tab;
    - a yes to the browser's own `alert`, `confirm` or `prompt`;
    - screenshots that are compared;
@@ -110,6 +110,9 @@ line: read what each test is about, and write that.
 | `setValue(v)`, `clearValue()` | `type(v)`, which replaces what is there; `type("")` |
 | `addValue(v)` | `type(old + v)` |
 | `keys("Enter")` after typing | `type("mug\n")` |
+| `keys("Escape")`, `keys([Key.Ctrl, "a"])` | `session.press("Escape")`, `session.press("ControlOrMeta+a")`: it goes to what has the focus. `press(key)` on an element that has it, or a field |
+| `addValue(path)` or `setValue(path)` on a file input, `uploadFile` | `upload("path/in/the/repository.png")` on what a person presses to pick the file. For a hidden input that is its button, or `role("text", t)` of its label |
+| `dragAndDrop(other)` | `dragTo(other)`. Firefox does not drop what has `draggable`: run that test in Chrome |
 | `selectByVisibleText(v)` | `choose(v)` |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
 | `waitForDisplayed`, `waitUntil`, `pause` | Nothing if it only waited. If it checks something, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
