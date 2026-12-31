@@ -477,6 +477,18 @@
       "description": "The probe's reply to a hitTest command: the id of the node at the point, or null when no node is there.",
       "type": ["string", "null"]
     },
+    "ProbeWheel": {
+      "description": "The reply to wheel: turn the wheel at x and y, viewport CSS pixels, by dx and dy, CSS pixels to the right and down.",
+      "type": "object",
+      "required": ["x", "y", "dx", "dy"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "dx": { "type": "number" },
+        "dy": { "type": "number" }
+      },
+      "additionalProperties": false
+    },
     "ProbeClockState": {
       "description": "The clock probe's reply to clock.advance and clock.now. Times are Date.now values. fired counts the timers and animation frames this command ran (0 for clock.now). next_due_ms is when the earliest pending timer is due, or null when none is.",
       "type": "object",
