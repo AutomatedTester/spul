@@ -1300,7 +1300,9 @@ async fn a_stream_from_outside_that_never_pauses_is_waited_for() {
                     return;
                 }
                 let _ = stream.write_all(head("text/plain").as_bytes()).await;
-                for _ in 0..30 {
+                // Thinks first, for less time than makes a stream silent.
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                for _ in 0..20 {
                     let _ = stream.write_all(b"word ").await;
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
@@ -1320,7 +1322,7 @@ async fn a_stream_from_outside_that_never_pauses_is_waited_for() {
         .await;
     let tree = c.ok(Method::TreeGet, json!({"session": s})).await;
     assert!(
-        tree.to_string().contains("30 words, as they came"),
+        tree.to_string().contains("20 words, as they came"),
         "{tree}"
     );
 }
