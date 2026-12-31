@@ -28,6 +28,11 @@ const PAGE: &str = "<!doctype html><title>Booking</title>
   <label>Lesson <input type=time min=09:00 max=09:45></label>
   <label>Night <input type=time min=22:00 max=05:00></label>
   <label>Term <input type=week min=2026-W02 max=2026-W20></label>
+  <label>Since <input type=time min=09:00:30></label>
+  <label>Landing <input type=datetime-local value=1969-07-20T20:17:40></label>
+  <label>Picker <input type=date onfocus='this.showPicker()'></label>
+  <label>Pressed <input type=time value=10:11 onclick='this.showPicker()'></label>
+  <div role=textbox aria-label=Wrap tabindex=-1 onclick='this.firstChild.focus()'><input type=date aria-label=Inner></div>
   <label>Colour <input type=color></label>
   <label>Shut <input type=date readonly></label>
   <script>
@@ -87,6 +92,10 @@ async fn a_date_or_time_is_typed_as_its_value() {
         ("Lesson", "09:30", "09:30"),
         ("Night", "23:30", "23:30"),
         ("Term", "2026-W07", "2026-W07"),
+        ("Since", "14:30:30", "14:30:30"),
+        ("Landing", "1969-07-21T02:56:15", "1969-07-21T02:56:15"),
+        ("Picker", "2026-12-31", "2026-12-31"),
+        ("Pressed", "14:30", "14:30"),
     ] {
         let typed = page.act(type_into(name, text)).await;
         typed.unwrap_or_else(|e| panic!("{name} {text}: {e:?}"));
@@ -111,14 +120,54 @@ async fn what_a_field_does_not_take_is_no_pass() {
         ("Day", "2026-02-30", ErrorKind::InvalidParams, "2026-12-31"),
         ("Time", "half past two", ErrorKind::InvalidParams, "14:30"),
         ("Time", "14:30:15", ErrorKind::InvalidParams, "14:30"),
-        ("Colour", "#ff0000", ErrorKind::ToolError, "picker"),
-        ("Shut", "2026-12-31", ErrorKind::ToolError, "did not take"),
+        ("Colour", "#ff0000", ErrorKind::ToolError, "no keys set it"),
+        ("Shut", "2026-12-31", ErrorKind::ToolError, "\"Shut\""),
     ] {
         let failed = page.act(type_into(name, text)).await.unwrap_err();
         assert_eq!(failed.data.kind, kind, "{name}: {failed:?}");
         assert!(failed.message.contains(why), "{}", failed.message);
     }
     assert_eq!(page.log().await, [""; 0]);
+    page.close().await;
+}
+
+/// The keys go to what has the focus, whatever was pressed.
+#[tokio::test]
+async fn a_date_goes_to_the_field_that_has_the_focus() {
+    let Some(page) = Page::open(PAGE).await else {
+        return;
+    };
+    page.act(type_into("Wrap", "2026-12-31")).await.unwrap();
+    assert_eq!(value_of(&page, "Inner").await, "2026-12-31");
+    page.close().await;
+
+    let html = "<!doctype html><p role=log></p>
+      <label>Day <input type=date value=2026-12-31 onfocus='other.focus()'></label>
+      <label>Other <input id=other></label>";
+    let page = Page::open(html).await.unwrap();
+    let failed = page.act(type_into("Day", "2026-12-31")).await.unwrap_err();
+    assert_eq!(failed.data.kind, ErrorKind::ToolError, "{failed:?}");
+    assert_eq!(value_of(&page, "Other").await, "");
+    page.close().await;
+}
+
+/// The first digit of the 31st makes the 3rd.
+#[tokio::test]
+async fn a_page_that_leaves_with_part_of_the_date_is_no_pass() {
+    let html = "<!doctype html><title>Search</title><p role=log></p>
+      <label>Day <input type=date
+        onchange='if (!window.gone && this.value) { gone = 1; location = \"about:blank\"; }'></label>";
+    let Some(page) = Page::open(html).await else {
+        return;
+    };
+    let typed = page.act(type_into("Day", "2026-12-31")).await;
+    // Firefox tells the page of the change once the date is whole.
+    if std::env::var("SPUL_BROWSER").as_deref() != Ok("firefox") {
+        let failed = typed.unwrap_err();
+        assert_eq!(failed.data.kind, ErrorKind::NotActionable, "{failed:?}");
+    } else {
+        typed.unwrap();
+    }
     page.close().await;
 }
 
