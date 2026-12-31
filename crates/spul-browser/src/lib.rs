@@ -10,12 +10,15 @@ pub mod browser;
 pub mod chromium;
 mod classic;
 pub mod counts;
+mod cypress;
 pub mod endpoint;
+pub mod finder;
 mod history;
 mod input;
 mod leaving;
 mod on_demand;
 pub mod record;
+pub mod server;
 
 pub use history::{HistoryStep, Traversed};
 

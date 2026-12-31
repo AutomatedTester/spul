@@ -152,10 +152,6 @@ impl From<Driver> for Opened {
     }
 }
 
-/// How the reason of a test starts that Spul failed, not the app: see
-/// `client/ts/src/promoted.ts` and `e2e/src/harness.ts`.
-const TOOL_ERROR: &str = "tool_error";
-
 /// Corrupts each function `changed` touches and says whether the tests of
 /// the nodes it reaches notice. `open` makes what builds and tests the copy.
 /// Functions not reached before `budget` is spent are unknown.
@@ -594,7 +590,11 @@ impl Bench {
             Ok(items) => items,
             Err(e) => return broken(e),
         };
-        if items.iter().any(|i| i.outcome == ItemOutcome::ToolError) {
+        // Named after the target when none of its tests started.
+        if items
+            .iter()
+            .any(|i| i.outcome == ItemOutcome::ToolError && node.members.contains(&i.name))
+        {
             return Ran::Broken("its tests did not run".into());
         }
         let unbuilt = |i: &RunItem| {
@@ -609,7 +609,8 @@ impl Bench {
         if items.iter().any(|i| i.outcome == ItemOutcome::Fail) {
             return Ran::Failed;
         }
-        let skipped = |i: &&RunItem| i.outcome == ItemOutcome::Skipped;
+        let skipped =
+            |i: &&RunItem| matches!(i.outcome, ItemOutcome::Skipped | ItemOutcome::ToolError);
         // How a promoted test says that it found no daemon to run on.
         let alone = |i: &RunItem| i.reason.as_deref().is_some_and(|r| r.contains(NO_DAEMON));
         if items.iter().filter(skipped).any(alone) {
@@ -623,10 +624,10 @@ impl Bench {
             Some(Ok(sound)) => (&sound.passed, true),
             _ => (&node.passing, false),
         };
-        let lost = items.iter().filter(skipped).find(|i| {
-            let tools = |r: &str| r.starts_with(TOOL_ERROR);
-            could.contains(&i.name) && (wrong || i.reason.as_deref().is_some_and(tools))
-        });
+        let lost = items
+            .iter()
+            .filter(skipped)
+            .find(|i| could.contains(&i.name) && (wrong || i.outcome == ItemOutcome::ToolError));
         if let Some(i) = lost {
             let why = i.reason.as_deref().unwrap_or("skipped");
             let why = self.copy.unplaced(why);
@@ -642,7 +643,11 @@ impl Bench {
         }
         Ran::Passed {
             passed,
-            skipped: of(ItemOutcome::Skipped),
+            skipped: items
+                .iter()
+                .filter(skipped)
+                .map(|i| i.name.clone())
+                .collect(),
             took: start.elapsed(),
         }
     }

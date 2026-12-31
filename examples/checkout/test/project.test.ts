@@ -124,7 +124,7 @@ test("Spul builds and tests a project, and tells its tests' runs apart by commit
     "@spul/checkout::client: a code the shop does not know is refused by name",
     "@spul/checkout::client: a discount code takes its percentage off before VAT",
   ]);
-  if (items.some((i) => i.outcome === "skipped")) return t.skip("no browser");
+  if (items.some((i) => i.outcome === "tool_error")) return t.skip("no browser");
   assert.deepEqual(items.map((i) => i.outcome), ["pass", "pass", "pass"], JSON.stringify(items));
   const runs = project.runs("@spul/checkout::client: a discount code takes its percentage off before VAT");
   assert.deepEqual(runs.map((r) => [r.outcome, r.commit]), [["pass", project.git("rev-parse", "HEAD")]]);

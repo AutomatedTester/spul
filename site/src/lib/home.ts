@@ -75,11 +75,57 @@ export const steps: Step[] = [
   { who: "Browser", says: "Draw the pay button", differs: "£27.36, was £25.92", shownBy: checkout('good.pay("£25.92")', 'bad.pay("£27.36")') },
 ];
 
+/** For a team that has browser tests already. Nothing is played again: a
+ * recording is there to be read. */
+export const suite: Statement & { commands: string[] } = {
+  says: "Keep the suite you have, and record it",
+  commands: ["npx spul record -- pytest", "npx spul view"],
+  shownBy: [
+    { file: "docs/adopting.md", has: "`spul record` runs the browser tests you have, as they are" },
+    { file: "docs/coming-from-selenium.md", has: "spul record -- pytest" },
+  ],
+};
+
+export const recording: Statement = {
+  says: "A recording shows you every command, request and console message, with pictures of the page.",
+  shownBy: [
+    { file: "docs/adopting.md", has: "The live view then shows each session: every command, request and console" },
+    { file: "docs/coming-from-selenium.md", has: "every command, request and console message, with a picture" },
+    { file: "docs/coming-from-cypress.md", has: "command with a picture of the page after it, every request of your app and every" },
+  ],
+};
+
+/** What the headline promises, a recording alone does not do. */
+export const compared: Statement = {
+  says: "To see the first thing that changed between two runs, write the test with Spul.",
+  shownBy: [
+    { file: "docs/limits.md", has: "find what first differed between two runs" },
+    { file: "docs/coming-from-selenium.md", has: "Both can run beside each other" },
+  ],
+};
+
+export const recorded: Statement = {
+  says: "Selenium and WebdriverIO suites need Spul’s address in their settings. Cypress suites need no change, and have to run in Firefox.",
+  shownBy: [
+    { file: "docs/adopting.md", has: "In WebdriverIO the settings are in `wdio.conf.js`" },
+    { file: "docs/coming-from-selenium.md", has: "You change where the suite opens its browser, and nothing else." },
+    { file: "docs/coming-from-cypress.md", has: "You change nothing in the suite." },
+    { file: "docs/coming-from-cypress.md", has: "**Only Firefox is recorded.**" },
+  ],
+};
+
+/** What to read before recording a suite. */
+export const suiteGuides = [
+  { tool: "Selenium", address: "/docs/coming-from-selenium/", part: "" },
+  { tool: "WebdriverIO", address: "/docs/adopting/", part: "#record-the-suite-you-have" },
+  { tool: "Cypress", address: "/docs/coming-from-cypress/", part: "" },
+];
+
 export const install: Statement & { commands: string[] } = {
   says: "Install it, let it find your app, run the first test",
   commands: ["npm install --save-dev @spul/test", "npx spul init", "npx spul test"],
-  shownBy: [],
-  awaits: "@spul/test on npm, and `spul init` that writes a first test",
+  shownBy: [{ file: "docs/first-test.md", has: "A test of something it saw on the front page" }],
+  awaits: "@spul/test on npm",
 };
 
 const FOUND = ["Next.js", "Nuxt", "React", "Vue", "Angular", "Rails", "Django", "FastAPI"];
@@ -92,15 +138,23 @@ export const frameworks: Statement = {
   ],
 };
 
+/** What Spul prints for the example in docs/errors/missing-fixture.md, where
+ * the fixture is named cdn and its directory public/cdn. */
 export const errors: Statement & { output: string } = {
-  says: "Errors say what to do next",
+  says: "Each error code comes with a cause and a fix",
   output: [
-    "error[no-browser]: Spul has no browser to run this test in",
-    "  help:  run `spul init` to download one",
-    "  more:  spul explain no-browser",
+    "$ spul test",
+    "error[missing-fixture]: spul.toml: the directory fixture cdn serves, public/cdn, does not exist",
+    "  more: spul explain missing-fixture",
   ].join("\n"),
-  shownBy: [],
-  awaits: "`spul explain`, and errors that carry a code",
+  shownBy: [
+    { file: "crates/spul/tests/explain.rs", has: '["## Example", "## Why", "## Fix"]' },
+    { file: "crates/spul/tests/explain.rs", has: "example_gives(ErrorCode::MissingFixture" },
+    { file: "crates/spul/src/client.rs", has: '"\\n  more: spul explain {code}"' },
+    { file: "crates/spul-build/src/world.rs", has: '"directory fixture {name} serves, {dir}"' },
+    { file: "crates/spul-build/src/world.rs", has: '"spul.toml: the {what}, does not exist"' },
+    { file: "docs/errors/missing-fixture.md", has: 'response = { dir = "site" }' },
+  ],
 };
 
 export const license: Statement = {
@@ -109,4 +163,4 @@ export const license: Statement = {
 };
 
 /** Everything the page says. */
-export const statements: Statement[] = [headline, summary, showing, caption, ...steps, install, frameworks, errors, license];
+export const statements: Statement[] = [headline, summary, showing, caption, ...steps, suite, recording, recorded, compared, install, frameworks, errors, license];

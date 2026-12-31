@@ -354,6 +354,15 @@ impl Npm {
         }
     }
 
+    /// The name of the package in `dir`, a path from the root, or `None` when
+    /// Spul runs no package there.
+    pub fn package_in(&self, dir: &str) -> ToolResult<Option<String>> {
+        let dir = normalize(&self.root.join(dir));
+        let found = self.packages()?;
+        let mut found = found.into_iter().filter(|p| normalize(&p.dir) == dir);
+        Ok(found.next().map(|p| p.name))
+    }
+
     /// The names of all packages. Finding them reads every directory, so to
     /// look for more than one name, ask once.
     pub(crate) fn package_names(&self) -> ToolResult<BTreeSet<String>> {
@@ -391,7 +400,9 @@ impl Npm {
         // Only the node being tested names a hash; one Spul inherited
         // from a script that ran it would be another node's.
         cmd.env_remove("SPUL_DEP_HASH");
+        cmd.env_remove(PACKAGE);
         if let Some((reports, dep_hash)) = test {
+            cmd.env(PACKAGE, &p.name);
             if let Some(hash) = dep_hash {
                 cmd.env("SPUL_DEP_HASH", hash);
             }
@@ -760,6 +771,10 @@ export default async function* spulJunit(source) {
   await new Promise((done, fail) => out.end((e) => (e ? fail(e) : done())));
 }
 "#;
+
+/// What a test script is told that its tests' results are named after, so
+/// that the client's `test` can name its runs as `<it>::<test>` too.
+pub(crate) const PACKAGE: &str = "SPUL_PACKAGE";
 
 impl Reports {
     pub(crate) fn new() -> ToolResult<Self> {
@@ -1369,6 +1384,20 @@ mod tests {
         driver.test(&params).unwrap();
         let seen = fs::read_to_string(t.path().join("packages/a/hash.txt")).unwrap();
         assert_eq!(seen, node.hash);
+    }
+
+    /// The client's `test` names its runs by it, as the results are named.
+    #[test]
+    fn a_test_script_sees_what_its_results_are_named_after() {
+        let t = workspace();
+        write(
+            t.path(),
+            "packages/a/package.json",
+            r#"{"name":"@x/a","type":"module","scripts":{"test":"node -e \"require('fs').writeFileSync('of.txt', process.env.SPUL_PACKAGE ?? 'none')\""}}"#,
+        );
+        Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
+        let seen = fs::read_to_string(t.path().join("packages/a/of.txt")).unwrap();
+        assert_eq!(seen, "@x/a");
     }
 
     #[test]

@@ -196,6 +196,12 @@ export type ProbeMessage =
 export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
+  /** How to scroll this node into view if a panel, not the page, cuts it off. */
+  | { type: "wheel"; node: string }
+  /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
+  | { type: "choose"; node: string }
+  /** Ends the last choose, and closes the list. Says whether the option was chosen. */
+  | { type: "chosen" }
   | { type: "register"; work: string; periodic: boolean }
   /** Marks what the page may not have been told of: an input, such as a hover
    * (the default), or a step in the tab's history. */
@@ -209,7 +215,7 @@ export type ProbeCommand =
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
   | { type: "import.ended"; url: string; loaded: boolean }
-  /** What becomes of a fetch or an XMLHttpRequest of the document's: replies once it has taken the answer, or given up. */
+  /** What becomes of a fetch, an XMLHttpRequest or a script element that runs as soon as it comes, of the document's: replies once it has taken the answer, or given up. */
   | { type: "answer.taken"; method: string; url: string };
 
 /** The reply to a snapshot command. */
@@ -220,6 +226,22 @@ export interface ProbeSnapshot {
 
 /** The reply to a hitTest command: the node id at the point, or null. */
 export type ProbeHitTest = string | null;
+
+/** The reply to a wheel command: turn the wheel at x and y, viewport CSS pixels, by dx and dy, CSS pixels to the right and down. */
+export interface ProbeWheel {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
+
+/** The reply to a choose command: what chooses the option. */
+export interface ProbeChoice {
+  /** The keys to press and release one after the other, each as WebDriver writes it. */
+  keys: string[];
+  /** How many inputs the probe marks as they are pressed: each key that the page hears, and the choice. */
+  marks: number;
+}
 
 /** The clock probe's reply to clock.advance and clock.now. Times are Date.now values. */
 export interface ProbeClockState {
@@ -243,6 +265,10 @@ export interface ProbeClockConfig {
 export interface ProbeReplies {
   snapshot: ProbeSnapshot;
   hitTest: ProbeHitTest;
+  /** Null if no panel cuts the node off, or none can be reached. */
+  wheel: ProbeWheel | null;
+  choose: ProbeChoice | null;
+  chosen: boolean;
   register: null;
   mark: null;
   "navigation.ended": null;
@@ -346,7 +372,7 @@ export interface ServiceWork {
   detail?: string;
   /** Declared periodic work, which settling never waits for. */
   periodic?: boolean;
-  /** A job that waits to run, here or in another process of the service. */
+  /** A job that waits to run, here or in another process of the service, or a message that queues jobs which have no id yet and is named after the queue. */
   queued?: boolean;
   trace_id?: string;
 }
@@ -446,6 +472,11 @@ export interface Run {
   test?: string;
   /** The full git commit the run was built from. */
   commit?: string;
+  /**
+   * The full git commit checked out when the run started, where tracked files
+   * differed from it. Never beside commit.
+   */
+  changed_from?: string;
   /** What drove the run's app; absent means browser. */
   client?: SessionClient;
   /** Where the run's app ran; absent means web. */
@@ -827,6 +858,7 @@ export interface Methods {
       session: string;
       intent: "tap" | "type" | "choose" | "scroll" | "hover";
       locator: Locator;
+      /** What to type, or the accessible name of the option to choose in the <select> or the listbox. */
       text?: string;
       max_bytes?: number;
     };

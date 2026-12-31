@@ -179,6 +179,10 @@ pub trait Observer: Send + Sync {
     /// hear what it did to answer. `open` counts the calls to it that are
     /// still open, this one included.
     async fn answering(&self, _service: &str, _open: usize) {}
+
+    /// After that, if the connection to `service` closed before a whole
+    /// answer came: the time for the service to have gone, if it is dying.
+    async fn lost(&self, _service: &str) {}
 }
 
 impl<F: Fn(Step) + Send + Sync> Observer for F {
@@ -362,6 +366,8 @@ struct State {
     tunnels: BTreeMap<u64, OpenCall>,
     tunnelled: u64,
     report: Report,
+    /// See [`ServiceGate::unanswered`].
+    unanswered: Vec<String>,
     /// Record mode: each taped request by its call's number, with its entry
     /// once it is answered. One that failed is taken out.
     slots: BTreeMap<u64, (TapeRequest, Option<TapeEntry>)>,
@@ -496,6 +502,7 @@ impl ServiceGate {
                 tunnels: BTreeMap::new(),
                 tunnelled: 0,
                 report: Report::default(),
+                unanswered: Vec::new(),
                 slots: BTreeMap::new(),
                 taken: false,
                 from_tape: Vec::new(),
@@ -627,7 +634,7 @@ impl ServiceGate {
             Some(given) => given.map_err(Trouble::Spul),
             None => {
                 let answer = self.shared.forward(&asked).await;
-                self.shared.answering(&asked.to).await;
+                self.shared.answering(&asked.to, &answer).await;
                 answer
             }
         };
@@ -966,6 +973,12 @@ impl ServiceGate {
         self.shared.lock().report.tool_errors.clone()
     }
 
+    /// Those of them that say why a call went without its answer, each named
+    /// `METHOD url`. What the app has done since says nothing about it.
+    pub fn unanswered(&self) -> Vec<String> {
+        self.shared.lock().unanswered.clone()
+    }
+
     /// Stops the gate, ending the calls still under way, and says what it
     /// did. No step is told after it returns. Stop the services first: a
     /// call made after this finds nothing listening.
@@ -1255,7 +1268,7 @@ impl Shared {
             (None, Decision::Open | Decision::Record) => (self.forward(&asked).await, None),
         };
         if in_slice && !faulted {
-            self.answering(&asked.to).await;
+            self.answering(&asked.to, &answer).await;
         }
         match answer {
             Ok(answer) => {
@@ -1279,7 +1292,7 @@ impl Shared {
     }
 
     /// Lets the sink hear what `service` did before a call to it ends.
-    async fn answering(&self, service: &str) {
+    async fn answering(&self, service: &str, answer: &Result<Answer, Trouble>) {
         let open = {
             let state = self.lock();
             // One held was answered already, and the service has yet to
@@ -1289,6 +1302,9 @@ impl Shared {
             open.filter(|c| c.to == service).count()
         };
         self.sink.answering(service, open).await;
+        if matches!(answer, Err(Trouble::Service(Failure::Reset))) {
+            self.sink.lost(service).await;
+        }
     }
 
     /// Asks the real service, on its declared port, or the real host.
@@ -1659,6 +1675,7 @@ impl<'a> Call<'a> {
         let id = self.id;
         self.end(step, |state| {
             state.slots.remove(&id);
+            state.unanswered.push(error.clone());
             state.report.tool_errors.push(error);
         });
     }

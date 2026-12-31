@@ -9,6 +9,10 @@ inputs = ["spec"]
 [build.targets."cargo:spul-mcp"]
 inputs = ["spec"]
 
+# The pages of `spul explain`, which it compiles in.
+[build.targets."cargo:spul"]
+inputs = ["docs/errors"]
+
 # The skills it compiles in are in skills/, and are checked against the spec.
 [build.targets."cargo:spul-skills"]
 inputs = ["skills", "spec"]
@@ -22,6 +26,11 @@ inputs = ["testdata/timelines"]
 inputs = ["spec"]
 deps = ["cargo:spul"]
 env = ["SPUL_BIN"]
+
+# Its tests lay out the packages from these, and check that the program looks
+# where they put its files, and that what the READMEs say to run is one thing.
+[build.targets."npm:@spul/packaging"]
+inputs = ["Cargo.toml", "LICENSE", "README.md", "docs/ci.md", "docs/first-test.md", "crates/spul-engine/src/slice.rs"]
 
 # The e2e suite drives the live view through the spul binary: its mock
 # server, and a real daemon that opens Chrome or Firefox (SPUL_BROWSER) over
@@ -38,10 +47,11 @@ env = [
 ]
 
 # The website makes a page of each guide in docs/. The rest is what shows that
-# its home page and its numbers page are true, and where its tests look for it.
+# its home page is true (site/src/lib/home.ts), and where its tests look for it.
 [build.targets."npm:spul-site"]
 inputs = [
   "docs", "examples/checkout/suite", "examples/checkout/skills", "spec/platforms.md", "LICENSE",
+  "crates/spul/src/client.rs", "crates/spul/tests/explain.rs", "crates/spul-build/src/world.rs",
   "budgets.toml", "spec/performance.md", ".github/workflows/speed-nightly.yml",
   "spul.toml", ".github/workflows/ci.yml",
 ]
@@ -75,16 +85,17 @@ env = [
 ]
 
 # The end-to-end suite that each framework's shop runs. It uses e2e's
-# helpers and its lint, and checks that the changes in its untested directory
-# still fit the shops' files.
+# helpers and its lint, and checks that the changes in its untested and
+# previous directories still fit the shops' files, and that the guides in
+# docs/frameworks show what `spul init` writes for each shop and sample.
 [build.targets."npm:@spul/shop"]
 inputs = [
-  "e2e/src",
-  "examples/shop-django/basket/models.py",
-  "examples/shop-rails/app/models/basket.rb",
-  "examples/shop-react/src/pages/BasketPage.tsx",
-  "examples/shop-vue/src/components/BasketLine.vue",
+  "e2e/src", "docs/frameworks", "docs/frameworks.md", "probe/conformance/samples",
+  "examples/shop-angular", "examples/shop-django", "examples/shop-fastapi", "examples/shop-next",
+  "examples/shop-nuxt", "examples/shop-rails", "examples/shop-react", "examples/shop-vue",
 ]
+deps = ["cargo:spul"]
+env = ["SPUL_BIN"]
 
 # The React shop: the suite on the single-page app's production build
 # (examples/shop-react), in front of the checkout's services.

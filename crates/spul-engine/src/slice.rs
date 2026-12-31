@@ -31,6 +31,7 @@ use spul_daemon::{
     handle::Handle,
 };
 use spul_protocol::{
+    codes::ErrorCode,
     protocol::{
         AssertHistoryParams, AssertResult, Choice, ClockAdvanceParams, ClockAdvanceResult,
         ClockState, ClockTarget, Error, ErrorKind, HttpFailure, HttpOutcome, HttpSendParams,
@@ -517,6 +518,14 @@ impl Observer for Steps {
             }
         };
         let _ = tokio::time::timeout(HEAR_CEILING, heard).await;
+    }
+
+    /// Its probe has answered by now, or gone. So what the next request
+    /// meets does not depend on how soon it comes.
+    async fn lost(&self, service: &str) {
+        if let Some(live) = self.live.get().and_then(Weak::upgrade) {
+            live.see_exits(Some(service)).await;
+        }
     }
 }
 
@@ -1167,7 +1176,9 @@ impl Live {
             .expect("sending lock")
             .spawn(async move {
                 let answer = gate.send(out).await;
-                let failed = matches!(&answer, Err(SendError::Service(_)));
+                // A service that Spul left without an answer may fail of it.
+                let failed =
+                    matches!(&answer, Err(SendError::Service(_))) && gate.unanswered().is_empty();
                 // Here, as the caller may have left with it still waiting.
                 if failed && !scribe.closed.load(Ordering::SeqCst) {
                     scribe.verdict.fail();
@@ -1220,7 +1231,12 @@ impl Live {
 
     /// `http.send`, with how it went noted on the run.
     pub(crate) async fn http_send(&self, params: HttpSendParams) -> EngineResult<HttpSendResult> {
-        let result = self.send(params).await;
+        let mut result = self.send(params).await;
+        if matches!(&result, Ok(r) if r.outcome == HttpOutcome::Failed) {
+            if let Some(why) = self.unanswered() {
+                result = Err(internal(why).into());
+            }
+        }
         // A service not in the slice is the caller's mistake, not the
         // app's; so is a request HTTP cannot carry.
         if !matches!(&result, Err(e) if e.data.kind == ErrorKind::NotFound) {
@@ -1241,6 +1257,11 @@ impl Live {
             false => Vec::new(),
         };
         self.told.fail(assert, &self.refused(), &unrecorded);
+    }
+
+    /// Why the first call that Spul could not answer went without, if any.
+    pub(crate) fn unanswered(&self) -> Option<String> {
+        self.gate.unanswered().into_iter().next()
     }
 
     /// What the services asked so far that nothing answers, each named
@@ -1451,15 +1472,20 @@ impl Live {
         self.scribe.passed_through.load(Ordering::SeqCst)
     }
 
-    /// Waits for each service whose probe is gone to exit: its connection
-    /// closes a moment before the process can be seen to have exited.
-    async fn see_exits(&self) {
-        let connected = self.hub.connected(&self.session);
-        let gone = |member: &Member| self.probes.contains(member) && !connected.contains(member);
+    /// Waits for each service and worker whose probe is gone, or only for
+    /// `service` itself, to have gone too: the probe's connection closes a
+    /// moment before the process can be seen to have exited.
+    async fn see_exits(&self, service: Option<&str>) {
         let going = || {
+            let connected = self.hub.connected(&self.session);
+            let gone = |member: &Member| {
+                service.map_or(true, |only| *member == Member::start(only))
+                    && self.probes.contains(member)
+                    && !connected.contains(member)
+            };
             let mut running = self.running.lock().expect("running lock");
             let mut gone = running.iter_mut().filter(|s| gone(&s.member));
-            gone.any(|s| s.exited().is_none())
+            gone.any(|s| !s.has_gone())
         };
         let deadline = tokio::time::Instant::now() + EXIT_GRACE;
         while going() && tokio::time::Instant::now() < deadline {
@@ -1473,7 +1499,7 @@ impl Live {
         if self.scribe.closed.load(Ordering::SeqCst) {
             return;
         }
-        self.see_exits().await;
+        self.see_exits(None).await;
         self.reports.drain();
         let mut exited = Vec::new();
         {
@@ -1910,6 +1936,10 @@ impl Slices {
             .and_then(|()| spul_act::assert_history(store, &session.run, &params));
         if let Ok(assert) = &mut result {
             live.with_refusals(assert);
+        }
+        if let Some(why) = live.unanswered() {
+            // What the services did since says nothing about them.
+            result = Err(internal(why).into());
         }
         live.scribe.verdict.note(&result, |r| r.outcome);
         result
@@ -2456,7 +2486,7 @@ impl Live {
         loop {
             self.all_in(began, &mut seen).await?;
             self.settle().await?;
-            self.see_exits().await;
+            self.see_exits(None).await;
             self.all_run().await?;
             if self.missing().is_empty() {
                 break;
@@ -2588,28 +2618,45 @@ fn recipes(
 }
 
 /// Where the probes the slice loads are: the paths `SPUL_PROBE_NODE`,
-/// `SPUL_PROBE_PYTHON` and `SPUL_PROBE_RUBY` give, then the repository's own
-/// copy, then the source tree this Spul was built from. One that is needed and not there
-/// is a tool error that says so.
+/// `SPUL_PROBE_PYTHON` and `SPUL_PROBE_RUBY` give, or else where Spul's own
+/// files are (see [`crate::home`]). One that is needed and not there is a tool
+/// error that says so.
 fn probes(root: &Path, planned: &[Planned]) -> ToolResult<ProbeLoad> {
     use spul_protocol::services::Runtime;
-    let built_from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let homes = crate::home::homes(root);
     let find = |runtime: Runtime, var: &str, paths: &[&str], what: &str| {
+        let needed = planned
+            .iter()
+            .find(|p| p.service.runtime == runtime && p.service.has_probe());
         if let Some(given) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-            return Ok(PathBuf::from(given));
+            // From `spul.toml`, wherever each service runs.
+            let given = root.join(given);
+            return match needed {
+                Some(service) if !given.exists() => Err(ToolError::known(
+                    ErrorCode::NoProbe,
+                    format!(
+                        "service {} needs the {what}, and {var} names {}, which does not exist",
+                        service.name,
+                        given.display()
+                    ),
+                )),
+                _ => Ok(given),
+            };
         }
-        let found = [root, &built_from]
+        let found = homes
             .iter()
             .flat_map(|dir| paths.iter().map(|p| dir.join(p)))
             .find(|p| p.exists());
-        let needed = |p: &&Planned| p.service.runtime == runtime && p.service.has_probe();
-        match (found, planned.iter().find(needed)) {
+        match (found, needed) {
             (Some(path), _) => Ok(path.canonicalize().unwrap_or(path)),
             (None, None) => Ok(PathBuf::new()),
-            (None, Some(service)) => Err(internal(format!(
-                "service {} needs the {what}, which is not here: set {var} to it",
-                service.name
-            ))),
+            (None, Some(service)) => Err(ToolError::known(
+                ErrorCode::NoProbe,
+                format!(
+                    "service {} needs the {what}, which is not here: set {var} to it",
+                    service.name
+                ),
+            )),
         }
     };
     Ok(ProbeLoad {

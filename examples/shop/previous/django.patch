@@ -1,0 +1,135 @@
+diff --git a/examples/shop-django/config/settings.py b/examples/shop-django/config/settings.py
+index 741d637..ab782c8 100644
+--- a/examples/shop-django/config/settings.py
++++ b/examples/shop-django/config/settings.py
+@@ -2,14 +2,14 @@
+ Settings for the shop. What differs from place to place comes from the
+ environment, or from a .env file beside manage.py: README.md lists it.
+ 
+-https://docs.djangoproject.com/en/6.1/ref/settings/
++https://docs.djangoproject.com/en/5.2/ref/settings/
+ """
+ 
+ import sys
+ from pathlib import Path
+ 
+ import environ
+-from django.utils.csp import CSP
++from csp.constants import NONE, SELF
+ 
+ BASE_DIR = Path(__file__).resolve().parent.parent
+ 
+@@ -31,13 +31,15 @@ SECURE_SSL_REDIRECT = HTTPS
+ SECURE_HSTS_SECONDS = 60 * 60 * 24 * 365 if HTTPS else 0
+ SESSION_COOKIE_SECURE = HTTPS
+ CSRF_COOKIE_SECURE = HTTPS
+-SECURE_CSP = {
+-    "default-src": [CSP.SELF],
+-    "base-uri": [CSP.NONE],
+-    "form-action": [CSP.SELF],
+-    "frame-ancestors": [CSP.NONE],
+-    "img-src": [CSP.SELF, "data:"],
+-    "object-src": [CSP.NONE],
++CONTENT_SECURITY_POLICY = {
++    "DIRECTIVES": {
++        "default-src": [SELF],
++        "base-uri": [NONE],
++        "form-action": [SELF],
++        "frame-ancestors": [NONE],
++        "img-src": [SELF, "data:"],
++        "object-src": [NONE],
++    },
+ }
+ 
+ INSTALLED_APPS = [
+@@ -51,8 +53,10 @@ INSTALLED_APPS = [
+     "django.forms",
+     "anymail",
+     "django_htmx",
++    "django_tasks",
+     "django_tasks_db",
+     "localflavor",
++    "template_partials",
+     "customers",
+     "catalogue",
+     "basket",
+@@ -61,7 +65,7 @@ INSTALLED_APPS = [
+ 
+ MIDDLEWARE = [
+     "django.middleware.security.SecurityMiddleware",
+-    "django.middleware.csp.ContentSecurityPolicyMiddleware",
++    "csp.middleware.CSPMiddleware",
+     "whitenoise.middleware.WhiteNoiseMiddleware",
+     "config.middleware.never_cached",
+     "django.contrib.sessions.middleware.SessionMiddleware",
+@@ -90,6 +94,7 @@ TEMPLATES = [
+                 "django.contrib.messages.context_processors.messages",
+                 "basket.context_processors.basket",
+             ],
++            "builtins": ["template_partials.templatetags.partials"],
+         },
+     },
+ ]
+@@ -100,6 +105,7 @@ FORM_RENDERER = "config.forms.Renderer"
+ DATABASES = {"default": env.db("DATABASE_URL", default="postgres:///shop")}
+ DATABASES["default"]["CONN_MAX_AGE"] = env.int("CONN_MAX_AGE", default=0)
+ DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
++DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+ 
+ AUTH_PASSWORD_VALIDATORS = [
+     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+@@ -133,13 +139,11 @@ TASKS = {"default": {"BACKEND": "django_tasks_db.DatabaseBackend"}}
+ 
+ DEFAULT_FROM_EMAIL = "Kettle Street Coffee <orders@kettlestreet.example>"
+ POSTMARK_SERVER_TOKEN = env("POSTMARK_SERVER_TOKEN", default="" if DEBUG or TESTING else env.NOTSET)
+-MAILERS = {
+-    "default": {
+-        "BACKEND": "anymail.backends.postmark.EmailBackend"
+-        if POSTMARK_SERVER_TOKEN
+-        else "django.core.mail.backends.console.EmailBackend",
+-    },
+-}
++EMAIL_BACKEND = (
++    "anymail.backends.postmark.EmailBackend"
++    if POSTMARK_SERVER_TOKEN
++    else "django.core.mail.backends.console.EmailBackend"
++)
+ 
+ LOGGING = {
+     "version": 1,
+diff --git a/examples/shop-django/orders/tasks.py b/examples/shop-django/orders/tasks.py
+index 48505b3..9c5af67 100644
+--- a/examples/shop-django/orders/tasks.py
++++ b/examples/shop-django/orders/tasks.py
+@@ -2,9 +2,9 @@ import logging
+ from datetime import timedelta
+ 
+ from django.core.mail import send_mail
+-from django.tasks import task
+ from django.template.loader import render_to_string
+ from django.utils import timezone
++from django_tasks import task
+ 
+ from .models import Order
+ 
+diff --git a/examples/shop-django/pyproject.toml b/examples/shop-django/pyproject.toml
+index e5cc5ab..5eeee72 100644
+--- a/examples/shop-django/pyproject.toml
++++ b/examples/shop-django/pyproject.toml
+@@ -4,12 +4,14 @@ version = "0.1.0"
+ description = "A small coffee shop in Django."
+ requires-python = ">=3.12"
+ dependencies = [
+-  "django>=6.1,<6.2",
++  "django>=5.2,<5.3",
+   "django-anymail>=15.3",
++  "django-csp>=4.0",
+   "django-environ>=0.14",
+   "django-htmx>=1.29",
+   "django-localflavor>=5.1",
+-  "django-tasks-db>=0.13",
++  "django-tasks-db[compat]>=0.13",
++  "django-template-partials>=25.3",
+   "gunicorn>=27 ; sys_platform != 'win32'",
+   "psycopg[binary]>=3.3",
+   "uvicorn>=0.58 ; sys_platform == 'win32'",

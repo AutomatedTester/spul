@@ -1,0 +1,92 @@
+# What Spul does not do
+
+Spul is for web apps that you build yourself, and the services behind them. This
+page says where it stops, so that you can tell before you try it. What CI tests,
+and where, is in [Supported frameworks](frameworks.md).
+
+## Your app
+
+- **Mobile apps: not available yet.** Spul does not test apps for iOS or
+  Android. A web app can be tested at a phone's size, in a desktop browser.
+- **Sites you do not build.** Spul can open and record any page. It gets its
+  best results from what only an app's own team can give it: the build, to know
+  which tests a change reaches, and the services, to run them on the test's own
+  time and data.
+- **Browsers other than Chrome and Firefox.** There is no Safari.
+- **macOS.** CI tests Spul on Linux and Windows. On a Mac it tests how Spul
+  acts on a page, in Chrome, each night.
+- **Celery and Sidekiq on Windows.** Celery does not support Windows, and
+  Sidekiq has not been tried there.
+
+## Your services
+
+- **Languages.** Spul follows services in Node.js, Python and Ruby from the
+  inside. One in another language runs too, but Spul sees only its traffic. It
+  cannot tell when that service's background work is done, its clock is the real
+  one, and each run says so.
+- **Databases.** Spul starts the Postgres (13 or later) and the Redis that are
+  installed on your machine, and gives each test its own data. It does neither
+  for MySQL, SQLite, MongoDB or any other.
+- **Queues.** It follows jobs on pg-boss, BullMQ, Celery, Procrastinate,
+  Django's own tasks, Active Job and Sidekiq without a change to your app. For
+  another queue, your app says when a job is queued and when it runs.
+- **Libraries.** Each probe follows the servers, drivers and clients that its
+  page names: [Node.js](../probe/node/README.md),
+  [Python](../probe/python/README.md) and [Ruby](../probe/ruby/README.md).
+  Queries through any other driver, such as postgres.js, are not recorded.
+
+## Your tests
+
+- **Tests written with Spul's client are in TypeScript or JavaScript.** Your unit
+  tests stay in the language and the runner they have.
+- **A suite in some other tools is recorded, and no more.** `spul record` runs
+  your suite once and keeps what happened for you to read. Nothing is played
+  again. Spul does not wait for the app in those tests, or find what first
+  differed between two runs. When the suite fails, all that was recorded is
+  marked as failed. To have more, write the test with Spul's client.
+  - [WebdriverIO](adopting.md#record-the-suite-you-have) and
+    [Selenium](coming-from-selenium.md): once the suite's settings point at Spul.
+    Selenium is tried in Python, JavaScript and Java.
+    With `--grid`, the browsers are on
+    [your Selenium Grid](coming-from-selenium.md#on-a-selenium-grid). Its address
+    has to be `http`, so a hosted Grid does not work yet.
+  - [Cypress](coming-from-cypress.md): as it is, in Firefox only. Its runs in
+    Chrome, Edge and Electron are not recorded.
+  - Playwright and Puppeteer: not at all.
+- **Spul's client finds elements by role and name.** There are no CSS
+  selectors, XPath or test ids. A control that has no accessible name needs one,
+  unless it is the only one of its role.
+- **Its actions are tap, type, choose, scroll and hover.** There is none yet to
+  drag something, to choose a file for an upload or to press a key by itself.
+- **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
+  it, such as a payment form from another company. It does not see into a closed
+  shadow root either.
+- **Back and forward work, and other events around the app do not yet**, such as
+  going to the background or getting a push message.
+
+## Runs that repeat
+
+A run repeats exactly when Spul controls all that can change it. It says so in
+the result when something got past it:
+
+- **Real time.** Timers in a web worker, animations that the browser runs by
+  itself, and time that native code reads keep to the real clock. So do
+  `CURRENT_TIMESTAMP` and SQL's other keywords for the time in a query, though
+  `now()` does not, and the time after which Redis drops a key.
+- **Real hosts.** A host that you let through to the network can answer
+  differently each time.
+- **Services speak HTTP to the outside.** In a test that reaches only what
+  `spul.toml` names, a service's WebSockets, gRPC and SMTP to other machines are
+  refused. One that a native library opens by itself, or a service in a language
+  that Spul does not follow, may get past Spul unseen.
+- **Old recordings.** A tape holds what a real service said on the day it was
+  recorded. `spul tapes check` sends its `GET` and `HEAD` requests again, and
+  says which answers have changed their shape.
+
+[The world contract](../spec/world.md) and [the services
+contract](../spec/services.md) have the exact rules.
+
+## When Spul cannot tell
+
+It says that, and never passes or fails the test for it. A tool error is Spul's
+problem or the setup's, not your app's.

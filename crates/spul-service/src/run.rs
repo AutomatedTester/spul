@@ -18,8 +18,6 @@ use std::time::Duration;
 
 use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
-#[cfg(any(windows, test))]
-use tokio::net::TcpSocket;
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
@@ -27,7 +25,16 @@ use tokio::time::{sleep, timeout, timeout_at, Instant};
 
 use crate::otlp;
 use crate::plan::{Member, Planned};
-use crate::program::on_windows;
+use crate::system::CONNECT;
+
+#[cfg_attr(windows, path = "run/group_windows.rs")]
+#[cfg_attr(not(windows), path = "run/group_unix.rs")]
+mod group;
+#[cfg_attr(windows, path = "run/program_windows.rs")]
+#[cfg_attr(not(windows), path = "run/program_unix.rs")]
+mod program;
+
+use group::Group;
 
 /// The trace of the requests that ask whether a service is ready. How many
 /// there are depends on how fast it starts, so what carries this trace is no
@@ -44,17 +51,8 @@ pub const STOP_GRACE: Duration = Duration::from_secs(5);
 const KEEP_LINES: usize = 100;
 /// The longest output line kept; longer lines are cut.
 const LINE_BYTES: usize = 4096;
-/// How long a connection to the loopback may take. Windows tries a port that
-/// nothing listens on again and again, for two seconds; elsewhere it is
-/// refused at once.
-const CONNECT: Duration = Duration::from_millis(if cfg!(windows) { 100 } else { 1000 });
 /// How often readiness is checked while a service starts.
 const READY_EVERY: Duration = Duration::from_millis(25);
-/// How long the port of a service that has gone may take to close, on
-/// Windows: 8 ms was the longest seen on a busy machine. One that is taken
-/// for longer is another program's.
-#[cfg(windows)]
-const PORT_CLOSES: Duration = Duration::from_secs(1);
 /// How long the output readers have to catch up once the service exits.
 const DRAIN: Duration = Duration::from_millis(500);
 
@@ -76,6 +74,12 @@ impl Running {
     /// How the process Spul started exited, or `None` while it runs.
     pub fn exited(&mut self) -> Option<ExitStatus> {
         self.process.exited()
+    }
+
+    /// Whether it has exited and its port has closed, which on Windows can
+    /// come a moment later: until then the port still takes connections.
+    pub fn has_gone(&mut self) -> bool {
+        self.exited().is_some() && self.process.group.is_closed()
     }
 
     /// If it has exited, that it did so (`when`), quoting its output.
@@ -112,16 +116,9 @@ impl Running {
 pub(crate) struct Process {
     /// What it is, for errors.
     what: String,
-    /// The port it listens on, if it is a service.
-    #[cfg(windows)]
-    port: Option<u16>,
     child: Child,
-    /// Its process group, on Unix: the leader's pid.
-    group: Option<u32>,
-    /// It and what it started. `None` if it ended at once, or if Windows
-    /// would not hold them together.
-    #[cfg(windows)]
-    family: Option<spul_process::Family>,
+    /// It and what it started. After `child`, so that it is dropped later.
+    group: Group,
     output: Output,
     readers: Vec<JoinHandle<()>>,
 }
@@ -161,25 +158,7 @@ impl Process {
 
     /// Ends it and what it started, after `grace` to do so by themselves.
     pub(crate) async fn end(&mut self, grace: Duration) -> ToolResult<()> {
-        // The group's id is the leader's pid, whether or not it still runs.
-        let group = self.group;
-        if let Some(group) = group {
-            if grace.is_zero() || signal_group(group, "TERM").await {
-                let deadline = Instant::now() + grace;
-                while self.alive(group).await && Instant::now() < deadline {
-                    sleep(Duration::from_millis(20)).await;
-                }
-                signal_group(group, "KILL").await;
-                while self.alive(group).await && Instant::now() < deadline + STOP_GRACE {
-                    sleep(Duration::from_millis(20)).await;
-                }
-            }
-        }
-        self.group = None;
-        #[cfg(windows)]
-        if let Some(family) = self.family.take() {
-            let _ = tokio::task::spawn_blocking(move || family.end(STOP_GRACE)).await;
-        }
+        self.group.end(&mut self.child, grace).await;
         let stopped = if self.child.try_wait().ok().flatten().is_some() {
             Ok(())
         } else {
@@ -188,21 +167,8 @@ impl Process {
                 .await
                 .map_err(|e| ToolError::Internal(format!("cannot stop {}: {e}", self.what)))
         };
-        // Windows counts a process as gone a moment before what it had open
-        // is closed. Started again within it, the service would find its own
-        // port taken.
-        #[cfg(windows)]
-        if let Some(port) = self.port {
-            until_free(port, PORT_CLOSES).await;
-        }
+        self.group.closed().await;
         stopped
-    }
-
-    /// Whether the group has a process left. Reaps the leader first: an
-    /// exited leader that is not waited for stays in the group as a zombie.
-    async fn alive(&mut self, group: u32) -> bool {
-        let _ = self.child.try_wait();
-        signal_group(group, "0").await
     }
 
     /// Lets the output readers finish what the service wrote.
@@ -211,30 +177,6 @@ impl Process {
             let _ = timeout(DRAIN, reader).await;
         }
     }
-}
-
-impl Drop for Process {
-    /// Ends what still runs of it at once, where nothing has stopped it.
-    fn drop(&mut self) {
-        if let Some(group) = self.group.take() {
-            let mut kill = std::process::Command::new("kill");
-            kill.args(["-KILL", "--", &format!("-{group}")]);
-            let _ = kill.stdout(Stdio::null()).stderr(Stdio::null()).status();
-        }
-    }
-}
-
-/// Sends a signal to a process group, on Unix, with the system's `kill`
-/// (the workspace allows no `unsafe`). `0` sends none and only asks whether
-/// the group has a process left. Whether it reached one.
-async fn signal_group(group: u32, signal: &str) -> bool {
-    Command::new("kill")
-        .args([&format!("-{signal}"), "--", &format!("-{group}")])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .is_ok_and(|s| s.success())
 }
 
 fn lines(output: &Output) -> Vec<String> {
@@ -278,10 +220,7 @@ pub async fn start(
     let member = Member::start(&planned.name);
     let process = Process::spawn(member.to_string(), &service.start, &planned.dir, vars)?;
     let mut running = Running { member, process };
-    #[cfg(windows)]
-    {
-        running.process.port = Some(service.port);
-    }
+    running.process.group.listens_on(service.port);
     let deadline = Instant::now() + limit;
     loop {
         if let Some(why) = running.why_exited("before it was ready").await {
@@ -345,15 +284,7 @@ impl Process {
         dir: &Path,
         vars: &BTreeMap<String, String>,
     ) -> std::io::Result<Process> {
-        let mut command = if cfg!(windows) {
-            let path = vars
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("PATH"));
-            let path = path.map_or_else(|| std::env::var_os("PATH"), |(_, p)| Some(p.into()));
-            Command::new(on_windows(program, dir, path.as_deref()))
-        } else {
-            Command::new(program)
-        };
+        let mut command = Command::new(program::found(program, dir, vars));
         command
             .args(args)
             .current_dir(dir)
@@ -377,25 +308,9 @@ impl Process {
             }
         }
         command.envs(vars);
-        #[cfg(unix)]
-        command.process_group(0);
+        group::start_in_one(&mut command);
         let mut child = command.spawn()?;
-        #[cfg(windows)]
-        let family =
-            child
-                .raw_handle()
-                .and_then(|process| match spul_process::Family::of(process) {
-                    Ok(family) => Some(family),
-                    Err(e) => {
-                        if matches!(child.try_wait(), Ok(None)) {
-                            eprintln!(
-                                "spul: cannot hold {what} and what it starts together, \
-                         so stopping it may leave some of that running: {e}"
-                            );
-                        }
-                        None
-                    }
-                });
+        let group = Group::of(&mut child, &what);
         let output: Output = Arc::new(Mutex::new(VecDeque::new()));
         let mut readers = Vec::new();
         if let Some(out) = child.stdout.take() {
@@ -404,15 +319,10 @@ impl Process {
         if let Some(err) = child.stderr.take() {
             readers.push(keep(err, output.clone()));
         }
-        let group = if cfg!(unix) { child.id() } else { None };
         Ok(Process {
             what,
-            #[cfg(windows)]
-            port: None,
             child,
             group,
-            #[cfg(windows)]
-            family,
             output,
             readers,
         })
@@ -466,45 +376,6 @@ async fn accepts(port: u16) -> Option<TcpStream> {
     None
 }
 
-/// Waits until nothing listens on `port`, for up to `limit`.
-#[cfg(any(windows, test))]
-async fn until_free(port: u16, limit: Duration) {
-    let deadline = Instant::now() + limit;
-    while !is_free(port) && Instant::now() < deadline {
-        sleep(Duration::from_millis(2)).await;
-    }
-}
-
-/// Whether nothing listens on `port`, found by taking it for a moment:
-/// Windows takes long to say that a connection is refused. It lets a port be
-/// taken on one address while something listens on another, so each is tried.
-/// Nothing listens on what is taken here: a client could connect to it, and
-/// the Windows firewall would ask the user about it.
-#[cfg(any(windows, test))]
-fn is_free(port: u16) -> bool {
-    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-    let hosts: [IpAddr; 4] = [
-        Ipv4Addr::LOCALHOST.into(),
-        Ipv4Addr::UNSPECIFIED.into(),
-        Ipv6Addr::LOCALHOST.into(),
-        Ipv6Addr::UNSPECIFIED.into(),
-    ];
-    hosts.into_iter().all(|host| {
-        let socket = if host.is_ipv4() {
-            TcpSocket::new_v4()
-        } else {
-            TcpSocket::new_v6()
-        };
-        socket
-            .and_then(|socket| socket.bind((host, port).into()))
-            .map_or_else(
-                |e| !matches!(e.kind(), AddrInUse | PermissionDenied),
-                |()| true,
-            )
-    })
-}
-
 /// Whether the service on `port` is ready: its `ready` path answers 2xx,
 /// or, without one, its port accepts a connection.
 async fn is_ready(port: u16, ready: Option<&str>) -> bool {
@@ -526,37 +397,5 @@ async fn is_ready(port: u16, ready: Option<&str>) -> bool {
             status.starts_with("HTTP/1.") && status.as_bytes().get(9) == Some(&b'2')
         }
         _ => false,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn a_port_is_waited_for_until_it_closes() {
-        for host in ["127.0.0.1", "0.0.0.0"] {
-            let open = std::net::TcpListener::bind((host, 0)).unwrap();
-            let port = open.local_addr().unwrap().port();
-            assert!(!is_free(port), "{host}");
-            let started = Instant::now();
-            let closes = tokio::spawn(async move {
-                sleep(Duration::from_millis(100)).await;
-                drop(open);
-            });
-            until_free(port, Duration::from_secs(30)).await;
-            let waited = started.elapsed();
-            assert!(waited >= Duration::from_millis(100), "{host}");
-            assert!(waited < Duration::from_secs(30), "{host}");
-            closes.await.unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn a_port_that_stays_open_is_not_waited_for_longer_than_the_limit() {
-        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = open.local_addr().unwrap().port();
-        until_free(port, Duration::from_millis(50)).await;
-        assert!(!is_free(port));
     }
 }
