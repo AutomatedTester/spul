@@ -206,6 +206,7 @@ impl Engine for Big {
                 },
                 bytes: None,
                 handles: None,
+                downloads: None,
             });
         }
         let list = page().children.remove(0);
@@ -226,6 +227,7 @@ impl Engine for Big {
             },
             bytes: None,
             handles: None,
+            downloads: None,
         })
     }
 
