@@ -202,6 +202,12 @@ export type ProbeCommand =
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
   | { type: "chosen" }
+  /** The mouse button is held down for a drag: marks an input, and is no work. */
+  | { type: "drag.held" }
+  /** The button is released: marks an input, and waits for a drag of the browser's own to end. */
+  | { type: "drag.released" }
+  /** Whether that drag ended. */
+  | { type: "drag.ended" }
   | { type: "register"; work: string; periodic: boolean }
   /** Marks what the page may not have been told of: an input, such as a hover
    * (the default), or a step in the tab's history. */
@@ -269,6 +275,9 @@ export interface ProbeReplies {
   wheel: ProbeWheel | null;
   choose: ProbeChoice | null;
   chosen: boolean;
+  "drag.held": null;
+  "drag.released": null;
+  "drag.ended": boolean;
   register: null;
   mark: null;
   "navigation.ended": null;
@@ -856,10 +865,17 @@ export interface Methods {
   "act.perform": {
     params: {
       session: string;
-      intent: "tap" | "type" | "choose" | "scroll" | "hover";
-      locator: Locator;
+      intent: "tap" | "type" | "choose" | "scroll" | "hover" | "press" | "upload" | "drag";
+      /** What to act on. Only press goes without: its key goes to whatever has the focus. */
+      locator?: Locator;
       /** What to type, or the accessible name of the option to choose in the <select> or the listbox. */
       text?: string;
+      /** What press presses, such as "a", "Escape" or "Shift+Tab". */
+      key?: string;
+      /** The files that upload picks, by their paths from the root of the repository. */
+      files?: string[];
+      /** Where drag lets go of what locator finds. */
+      to?: Locator;
       max_bytes?: number;
     };
     result: ActPerformResult;
