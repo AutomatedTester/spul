@@ -49,8 +49,17 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Spul's client finds elements by role and name.** There are no CSS
   selectors, XPath or test ids. A control that has no accessible name needs one,
   unless it is the only one of its role.
-- **Its actions are tap, type, choose, scroll and hover.** There is none yet to
-  drag something, to choose a file for an upload or to press a key by itself.
+- **Its actions are tap, type, choose, press, upload, drag, scroll and hover.** A
+  drag goes from one element to another, never by a number of pixels, and both
+  have to fit in the window together. A file is uploaded through the browser's own
+  file dialog: none can be dropped on the page from outside, no folder can be
+  picked, and `showOpenFilePicker()` is not answered. The files come from inside
+  your repository.
+- **In Firefox, an element with `draggable` is not dropped.** Firefox does not
+  finish that kind of drag for any tool that drives it ([Mozilla's bug
+  1515879](https://bugzilla.mozilla.org/show_bug.cgi?id=1515879)), so Spul says
+  that it could not tell. It works in Chrome, and so do drags that a page follows
+  itself, as dnd-kit does, in both browsers.
 - **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
   it, such as a payment form from another company. It does not see into a closed
   shadow root either.

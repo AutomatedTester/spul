@@ -52,8 +52,9 @@ test("a tap adds one", async (session) => {
 
 - **Find things as a person does:** by what they are (`button`, `heading`,
   `link`, `textbox`, `checkbox`) and the name they show.
-- **Do things to them:** `tap()`, `type("text")`, `choose("option")`, `scroll()`
-  and `hover()`.
+- **Do things to them:** `tap()`, `type("text")`, `choose("option")`,
+  `press("Enter")`, `upload("path/to/file.pdf")`, `dragTo(another)`, `scroll()`
+  and `hover()`. `session.press("Escape")` presses a key wherever the focus is.
 - **Never wait.** Each line runs once the app has finished with the one before.
 
 `npx spul test` runs both. It builds the app first when a file of it changed.
