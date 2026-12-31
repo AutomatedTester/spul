@@ -2,7 +2,8 @@
 # how processes stop and how paths are spelled differ there, which any of
 # the tests may run into. ci.yml calls it with Chrome, and with the parts that
 # a pull request can affect. Firefox takes three times as long to start, so it
-# runs each night.
+# runs each night. Edge is built from the same source as Chrome, so one test
+# each night shows that it starts.
 name: Spul on Windows
 
 on:
@@ -13,7 +14,7 @@ on:
       browser:
         description: Which browser
         type: choice
-        options: [firefox, chrome]
+        options: [firefox, chrome, edge]
   workflow_call:
     inputs:
       browser:
@@ -36,7 +37,7 @@ env:
 jobs:
   parts:
     name: Which parts there are
-    if: ${{ !inputs.parts }}
+    if: ${{ !inputs.parts && inputs.browser != 'edge' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -107,3 +108,35 @@ jobs:
           path: target/spul/logs
           retention-days: 7
           if-no-files-found: ignore
+
+  edge:
+    name: Edge starts and opens a page
+    if: ${{ !inputs.parts && (github.event_name == 'schedule' || inputs.browser == 'edge') }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      # As in setup-windows, whose Rust cache this restores.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spul-windows
+          save-if: false
+      - uses: taiki-e/install-action@nextest
+      # nextest fails when no test has this name.
+      - name: Start Edge and open a page in it
+        run: |
+          export SPUL_EDGEDRIVER="$EdgeWebDriver\\msedgedriver.exe"
+          "$SPUL_EDGEDRIVER" --version
+          cargo nextest run -p spul-browser --test browser \
+            -E 'test(=navigate_loads_the_page_in_the_sessions_context)'
+        env:
+          SPUL_BROWSER: edge
+          SPUL_REQUIRE_BROWSER: 1
+          SPUL_EDGE: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe

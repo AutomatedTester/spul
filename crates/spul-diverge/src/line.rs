@@ -90,6 +90,9 @@ fn subject(e: &Event) -> Option<String> {
         Stream::Network => Some(format!("{} {}", text(b, "method")?, text(b, "url")?)),
         Stream::Action => {
             let mut s = text(b, "intent")?;
+            if let Some(key) = text(b, "key") {
+                s = format!("{s} {key} on");
+            }
             if let Some(role) = text(b, "role") {
                 s = format!("{s} {role}");
             }
