@@ -19,6 +19,16 @@ pub(crate) const PATH_SEPARATOR: char = ';';
 pub(crate) const NO_REDIS: &str =
     " Redis has no build of its own for Windows: a compatible server works.";
 
+/// A path as every program may write it: with `/`, and not in the long form
+/// (`\\?\`), which few libraries take.
+pub(crate) fn plain(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    match path.strip_prefix("//?/UNC/") {
+        Some(share) => format!("//{share}"),
+        None => path.strip_prefix("//?/").unwrap_or(&path).to_owned(),
+    }
+}
+
 /// The URL of a path as Windows spells it: from a drive or a server, in
 /// either's long form (`\\?\`) too.
 pub(crate) fn file_url(path: &str) -> String {
@@ -40,6 +50,16 @@ pub(crate) fn file_url(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_is_plain_in_every_spelling() {
+        for path in [r"\\?\C:\a\b.sqlite3", r"C:\a\b.sqlite3", "C:/a/b.sqlite3"] {
+            assert_eq!(plain(path), "C:/a/b.sqlite3");
+        }
+        for path in [r"\\?\UNC\host\a.sqlite3", r"\\host\a.sqlite3"] {
+            assert_eq!(plain(path), "//host/a.sqlite3");
+        }
+    }
 
     #[test]
     fn a_windows_path_has_a_url() {

@@ -17,6 +17,11 @@ pub(crate) const PATH_SEPARATOR: char = ':';
 /// What else to say where no Redis is found.
 pub(crate) const NO_REDIS: &str = "";
 
+/// A path as every program may write it: here there is one way.
+pub(crate) fn plain(path: &str) -> String {
+    path.to_owned()
+}
+
 /// The URL of a path.
 pub(crate) fn file_url(path: &str) -> String {
     format!("file://{}", percent_encoded(path))

@@ -83,6 +83,8 @@ pub struct Recipe {
 
 #[derive(Debug, Clone, PartialEq)]
 enum How {
+    /// Nothing does: it starts empty.
+    Empty,
     /// The `.sql` files of a directory, in name order.
     Files(PathBuf),
     /// The project's own command.
@@ -112,6 +114,7 @@ impl Recipe {
                 env: migrate.env.clone().unwrap_or_default(),
                 inputs: migrate.inputs.iter().map(|i| root.join(i)).collect(),
             },
+            None if database.engine == DatabaseEngine::Sqlite => How::Empty,
             None => return Err(ToolError::Internal(unbuilt(name))),
         };
         let also = database.also.clone().unwrap_or_default();
@@ -155,6 +158,7 @@ impl Recipe {
             server.create_empty(&beside(name, other)).await?;
         }
         let (command, dir, env) = match &self.how {
+            How::Empty => return server.create_empty(name).await,
             How::Files(migrations) => return create(server, name, migrations).await,
             How::Command {
                 command, dir, env, ..
@@ -182,7 +186,8 @@ impl Recipe {
                 )))
             }
             ended => ended,
-        }
+        }?;
+        server.left(name)
     }
 }
 
@@ -415,6 +420,18 @@ impl Servers {
         self.0.iter().flat_map(of).collect()
     }
 
+    /// The names of the databases, by what a probe calls each that it knows
+    /// by neither its name nor its server's address.
+    pub fn known(&self) -> BTreeMap<String, String> {
+        let of = |serving: &Serving| {
+            let recipes = serving.recipes.iter();
+            let databases = recipes.flat_map(|(name, r)| r.databases(name));
+            let known = databases.filter_map(|name| Some((serving.server.known_as(&name)?, name)));
+            known.collect::<Vec<_>>()
+        };
+        self.0.iter().flat_map(of).collect()
+    }
+
     /// The clock of all the databases. They keep real time until it is first
     /// set.
     pub fn clock(&self) -> Clocks {
@@ -466,6 +483,10 @@ fn hash(engine: &dyn Engine, databases: &BTreeMap<String, Recipe>) -> ToolResult
     for (name, recipe) in databases {
         add(format!("{:?}", recipe.also).as_bytes());
         let dir = match &recipe.how {
+            How::Empty => {
+                add(name.as_bytes());
+                continue;
+            }
             How::Files(dir) => dir,
             how @ How::Command { inputs, .. } => {
                 add(name.as_bytes());

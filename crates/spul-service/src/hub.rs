@@ -16,6 +16,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -37,6 +38,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::plan::Member;
+use crate::system;
 use crate::token::TokenKey;
 
 /// How long a probe has to say `hello` once connected.
@@ -70,6 +72,18 @@ impl SessionClock {
     }
 }
 
+/// The name of a database that a probe calls `called`, where it has another:
+/// the one in `names`, or for a file inside `dir` its path from there.
+fn name_of(called: &str, names: &BTreeMap<String, String>, dir: Option<&Path>) -> Option<String> {
+    let called = system::plain(called);
+    if let Some(name) = names.get(&called) {
+        return Some(name.clone());
+    }
+    let dir = system::plain(&dir?.to_string_lossy());
+    let within = called.strip_prefix(&dir)?.strip_prefix('/')?;
+    Some(within.to_owned())
+}
+
 /// What a session admits the probes of one service with.
 #[derive(Debug, Clone, Default)]
 pub struct Admits {
@@ -77,6 +91,9 @@ pub struct Admits {
     pub periodic: Vec<PeriodicWork>,
     /// How many workers it runs, each with a token of its own.
     pub workers: usize,
+    /// The directory it runs in, with its links followed. A SQLite database there that `spul.toml`
+    /// does not declare is called by its path from it.
+    pub dir: Option<PathBuf>,
 }
 
 /// What the hub passes on from the probes.
@@ -182,7 +199,7 @@ struct Session {
     /// The waiting jobs of processes that have gone, by service: a worker
     /// still has them to run.
     left: Vec<(String, u64, ServiceWork)>,
-    /// The names of its databases, by the address of the server of each.
+    /// The names of its databases, by what a probe calls each.
     databases: BTreeMap<String, String>,
 }
 
@@ -518,7 +535,8 @@ impl Hub {
     }
 
     /// Gives the databases of `session` that a probe knows only by their
-    /// server's address, `host:port`, the names they have in `spul.toml`.
+    /// server's address, `host:port`, or by their file's path, the names they
+    /// have in `spul.toml`.
     pub fn name_databases(&self, session: &str, names: BTreeMap<String, String>) {
         if let Some(session) = self.lock().sessions.get_mut(session) {
             session.databases = names;
@@ -1297,9 +1315,11 @@ impl Hub {
             ServiceProbeMessage::Record { origin, mut body } => {
                 if let ServiceBody::Query { database, .. } = &mut body {
                     let state = self.lock();
-                    let names = state.sessions.get(session).map(|s| &s.databases);
-                    if let Some(name) = names.and_then(|names| names.get(database)) {
-                        *database = name.clone();
+                    if let Some(s) = state.sessions.get(session) {
+                        let dir = s.services.get(service).and_then(|s| s.dir.as_deref());
+                        if let Some(name) = name_of(database, &s.databases, dir) {
+                            *database = name;
+                        }
                     }
                 }
                 if origin.process == format!("service:{service}") {
