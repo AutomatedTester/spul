@@ -1,0 +1,1 @@
+{"session":"s1","locator":{"role":"alert"},"expect":{"visible":true,"text":{"contains":"declined"}}}
