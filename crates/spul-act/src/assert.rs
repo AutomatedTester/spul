@@ -39,6 +39,17 @@ pub(crate) async fn assert_state(
             "a check of an element needs a locator",
         ));
     };
+    let blank = |want: &TextExpectation| match want {
+        TextExpectation::Whole(_) => false,
+        TextExpectation::Part(part) => part.contains.trim().is_empty(),
+    };
+    if e.text.iter().chain(e.texts.iter().flatten()).any(blank) {
+        // Every text would have it.
+        return Err(Error::new(
+            ErrorKind::InvalidParams,
+            "a part of a text cannot be blank",
+        ));
+    }
     let Look { document, root, .. } = actor.tree.look().await?;
     let wanted = describe_locator(locator);
     let result = |outcome, detail: String| AssertResult {
@@ -70,6 +81,12 @@ pub(crate) async fn assert_state(
             return Err(Error::new(
                 ErrorKind::InvalidParams,
                 "texts are of every match, so they cannot go with a check of one element",
+            ));
+        }
+        if want.is_empty() {
+            return Err(Error::new(
+                ErrorKind::InvalidParams,
+                "no texts say nothing to check: for none of them, check that the count is 0",
             ));
         }
         let (outcome, detail) = in_order(actor, &root, locator, want).await?;

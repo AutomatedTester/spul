@@ -140,7 +140,8 @@ definition ""
         name: "what only holds the controls for a term is not a definition of it",
         html: r##"<dl>
           <div><dt>Name</dt><dd>Ada</dd><dd><a href="#">Change</a></dd></div>
-          <div><dt>Email</dt><dd><a href="#">ada@example.com</a></dd></div>
+          <div><dt>Email</dt><dd><a href="#">ada@example.com</a></dd><dd><a href="#">Change</a><b hidden>x</b></dd></div>
+          <div><dt hidden>Old</dt><dt>Site</dt><dd title="Her own"><a href="#">example.com</a></dd></div>
           <div><dt>Phone</dt><dd>123</dd><dd>456</dd></div>
         </dl>"##,
         tree: r##"
@@ -154,6 +155,12 @@ term ""
   text "Email"
 definition "Email"
   link "ada@example.com" [focusable] {press}
+definition ""
+  link "Change" [focusable] {press}
+term ""
+  text "Site"
+definition "Site"
+  link "example.com" [focusable] {press}
 term ""
   text "Phone"
 definition "Phone"

@@ -1,56 +1,67 @@
 // What an element says, with all that is in it, as a person reads it.
+//
+// The browser's innerText is close to it, but does not look into shadow roots,
+// leaves out what is far down the page under `content-visibility: auto`, and
+// has the options of a closed <select> in Chrome alone.
 
 /** Displays that put no line or cell of their own around what they hold. */
 const INLINE = /^(inline|contents|ruby)/;
 
+/** What holds words that are not its text: code, what a person fills in, and what stands in for a thing the browser cannot show. */
+const NOT_TEXT = new Set([
+  "script", "style", "template", "noscript", "title", "desc", "metadata", "defs",
+  "select", "textarea", "progress", "meter", "video", "audio", "canvas", "iframe",
+]);
+
 const isElement = (n: Node): n is Element => n.nodeType === 1;
 
-/** Whether what the browser says that `el` reads as leaves something out: it does not look into shadow roots, or at what a slot is given. */
-function isComposed(el: Element): boolean {
-  return [el, ...el.querySelectorAll("*")].some((e) => e.shadowRoot || e.localName === "slot");
-}
-
-/** Everything that `n` says. White space is as the browser puts it, so for the reader to collapse. */
+/** Everything that `n` says. White space is as the page has it, so for the reader to collapse. */
 export function said(n: Node): string {
   if (n.nodeType === 9) return said((n as Document).body ?? (n as Document).documentElement);
   if (!isElement(n)) return n.nodeValue ?? "";
-  if (!isComposed(n)) return (n as HTMLElement).innerText ?? n.textContent ?? "";
-  return joined(n, said, (text, st) => inCase(text, st.textTransform));
+  for (let el: Node | null = n; el; el = (el as Element).assignedSlot ?? el.parentNode ?? (el as ShadowRoot).host ?? null) {
+    if (isElement(el) && getComputedStyle(el).opacity === "0") return "";
+  }
+  return NOT_TEXT.has(n.localName) ? "" : inside(n);
 }
 
-/** What `n` says as a name: as the page wrote it, whatever case CSS draws it in, with what images stand for and without what is not for screen readers. */
-export function named(n: Node): string {
-  if (!isElement(n)) return n.nodeValue ?? "";
-  if (n.getAttribute("aria-hidden") === "true") return "";
-  return n.getAttribute("aria-label") ?? (n.localName === "img" ? n.getAttribute("alt") ?? "" : joined(n, named, (text) => text));
+/** What `el` says as a name: in the case that the page wrote it in, with what an image stands for and without what screen readers are not to read. */
+function named(el: Element): string {
+  if (getComputedStyle(el).display === "none" || el.getAttribute("aria-hidden") === "true") return "";
+  return el.getAttribute("aria-label") ?? (el.localName === "img" ? el.getAttribute("alt") ?? "" : inside(el, named, (text) => text));
 }
 
 /** What the children of `el` say, those that are drawn, each block on a line of its own. */
-function joined(el: Element, say: (n: Node) => string, textOf: (text: string, st: CSSStyleDeclaration) => string): string {
+function inside(el: Element, say: (el: Element) => string = inside, written = inCase): string {
   const st = getComputedStyle(el);
+  if (st.contentVisibility === "hidden") return "";
   let text = "";
   for (const child of childrenOf(el)) {
     if (!isElement(child)) {
-      if (child.nodeType === 3 && st.visibility === "visible") text += textOf(child.nodeValue ?? "", st);
+      if (child.nodeType === 3 && st.visibility === "visible") text += written(child.nodeValue ?? "", st.textTransform);
       continue;
     }
-    const { display } = getComputedStyle(child);
-    if (display === "none") continue;
+    const { display, opacity } = getComputedStyle(child);
+    if (display === "none" || opacity === "0" || NOT_TEXT.has(child.localName)) continue;
     if (child.localName === "br") text += "\n";
-    text += INLINE.test(display) ? say(child) : `\n${say(child)}\n`;
+    else text += INLINE.test(display) ? say(child) : `\n${say(child)}\n`;
   }
   return text;
 }
 
 function childrenOf(el: Element): Node[] {
   if (el.shadowRoot) return [...el.shadowRoot.childNodes];
+  if (el.localName === "details" && !(el as HTMLDetailsElement).open) {
+    return [...el.children].filter((c) => c.localName === "summary").slice(0, 1);
+  }
   const assigned = el.localName === "slot" ? (el as HTMLSlotElement).assignedNodes() : [];
   return assigned.length ? assigned : [...el.childNodes];
 }
 
 function inCase(text: string, transform: string): string {
   if (transform === "uppercase") return text.toUpperCase();
-  return transform === "lowercase" ? text.toLowerCase() : text;
+  if (transform === "lowercase") return text.toLowerCase();
+  return transform === "capitalize" ? text.replace(/(?<![\p{L}\p{N}\p{M}_'’])\p{L}/gu, (c) => c.toUpperCase()) : text;
 }
 
 const CONTROLS = "a, button, input, select, textarea, [role=button], [role=link]";
@@ -61,28 +72,30 @@ function isControls(dd: Element): boolean {
   const texts = dd.ownerDocument.createTreeWalker(dd, NodeFilter.SHOW_TEXT);
   while (texts.nextNode()) {
     const text = texts.currentNode as Text;
-    if (text.data.trim() && !text.parentElement?.closest(CONTROLS)) return false;
+    const parent = text.parentElement;
+    if (text.data.trim() && parent && !parent.closest(CONTROLS) && parent.getClientRects().length > 0) return false;
   }
   return true;
 }
 
 /**
  * The terms that a `<dd>` says something about, as its name. ARIA leaves it to
- * the page to tie the two together, and pages leave it to the `<dl>`. What only
- * holds controls beside another `<dd>` for the same terms is not about them.
+ * the page to tie the two together, and pages leave it to the `<dl>`. A last
+ * one that only holds controls, after another for the same terms, is there to
+ * change that one, as in GOV.UK's summary list, and is not about them.
  */
 export function termsOf(dd: Element): string {
-  const beside = (from: Element, to: "previousElementSibling" | "nextElementSibling", name: string) => {
-    const found: Element[] = [];
-    for (let el = from[to]; el && /^(dt|dd|script|template)$/.test(el.localName); el = el[to]) {
-      if (el.localName === name) found.push(el);
-      else if (/^d[td]$/.test(el.localName)) break;
-    }
-    return found;
-  };
-  const before = beside(dd, "previousElementSibling", "dd");
-  const terms = beside(before.at(-1) ?? dd, "previousElementSibling", "dt").reverse();
-  const others = [...before, ...beside(dd, "nextElementSibling", "dd")];
-  if (isControls(dd) && others.some((other) => !isControls(other))) return "";
-  return terms.map(named).join(" ");
+  const terms: string[] = [];
+  let isFirst = true;
+  for (let el = dd.previousElementSibling; el; el = el.previousElementSibling) {
+    if (el.localName === "dt") terms.unshift(named(el));
+    else if (el.localName === "dd") {
+      if (terms.length > 0) break;
+      isFirst = false;
+    } else if (!/^(script|template)$/.test(el.localName)) break;
+  }
+  let next = dd.nextElementSibling;
+  while (next && /^(script|template)$/.test(next.localName)) next = next.nextElementSibling;
+  if (!isFirst && next?.localName !== "dd" && isControls(dd)) return "";
+  return terms.join(" ");
 }
