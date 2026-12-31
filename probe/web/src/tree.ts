@@ -104,8 +104,8 @@ export interface TreeProbe {
   /** What the probe that takes its place goes on from: a node keeps its id to itself. */
   reached(): Reached;
   hitTest(x: number, y: number): string | null;
-  /** The next turn of the wheel towards a node that a panel cuts off, or null. */
-  wheel(id: string): Wheel | null;
+  /** The next turn of the wheel towards a node, or a part of it, that a panel cuts off, or null. */
+  wheel(id: string, part?: Bounds): Wheel | null;
   /**
    * Gets the `<select>` of the option with this id ready for the keys that
    * choose it, and gives those. `mark` is called as the browser says that it
@@ -1516,10 +1516,11 @@ export function createTreeProbe(doc: Document, send?: (m: ProbeMessage) => void,
       }
       return current.id;
     },
-    wheel(id) {
+    wheel(id, part) {
       flush();
       const n = byId.get(id);
       if (!n) return null;
+      if (part) return wheelTowards(doc, n, new DOMRect(part.x, part.y, part.width, part.height));
       // One that has no box of its own has that of what it holds.
       if (isElement(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
       const range = doc.createRange();

@@ -93,6 +93,10 @@ globalThis.__spulProbe = {
   it can act on the node, once a turn moved nothing, or after a number of turns
   of its choice, as a page can keep the wheel to itself.
 
+  `bounds`, if given, is the part of the node to bring into view, in viewport
+  CSS pixels. The daemon gives it for a frame, as only it knows what in the
+  frame matters: a frame can be larger than the panel it is in.
+
   The reply is `null` if no panel cuts off the node's middle, if one does and
   cannot be reached (something covers it, say), or if there is no such node any
   more. So `null` does not say that the node is in view: the daemon looks.

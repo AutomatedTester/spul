@@ -654,7 +654,13 @@ pub enum ProbeCommand {
     /// cuts it off. Replies with the next turn of the wheel, or null if no
     /// panel does, none can be reached or there is no such node.
     #[serde(rename = "wheel")]
-    Wheel { node: String },
+    Wheel {
+        node: String,
+        /// The part of the node to bring into view, in viewport CSS pixels,
+        /// as when it is a frame and what matters is something in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bounds: Option<Bounds>,
+    },
     /// Gets the `<select>` of the option `node` ready for the keys that choose
     /// it, once a click has opened its list. Marks an input as the browser says
     /// that it is chosen, before the page hears of it. Replies a [`ProbeChoice`] with
