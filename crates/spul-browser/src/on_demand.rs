@@ -730,7 +730,19 @@ mod tests {
             let bidi = BidiClient::connect(&url).await.unwrap();
             Lane::open(&bidi, "tab").await.map(drop)
         });
-        // A Firefox that is slow to load the page it has been given.
+        // Firefox is slow to ask for the page, and slow to load it.
+        let still_opening = |when: &'static str| {
+            let opening = &opening;
+            async move {
+                tokio::time::pause();
+                tokio::time::advance(2 * LANE_CEILING).await;
+                for _ in 0..10 {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!opening.is_finished(), "{when}");
+                tokio::time::resume();
+            }
+        };
         let (stream, _) = listener.accept().await.unwrap();
         let mut client = tokio_tungstenite::accept_async(stream).await.unwrap();
         let text = |message: Value| Message::Text(message.to_string().into());
@@ -742,6 +754,7 @@ mod tests {
             match asked["method"].as_str().unwrap() {
                 "browsingContext.navigate" => {
                     navigation = reply;
+                    still_opening("the page was still to be asked for").await;
                     let request = json!({"request": "1", "url": LANE_PAGE});
                     let params = json!({"context": "tab", "request": request});
                     let event = json!({"type": "event", "method": REQUEST, "params": params});
@@ -751,13 +764,7 @@ mod tests {
                 _ => client.send(text(reply)).await.unwrap(),
             }
         }
-        tokio::time::pause();
-        tokio::time::advance(2 * LANE_CEILING).await;
-        for _ in 0..10 {
-            tokio::task::yield_now().await;
-        }
-        assert!(!opening.is_finished(), "the page was still loading");
-        tokio::time::resume();
+        still_opening("the page was still loading").await;
         client.send(text(navigation)).await.unwrap();
         opening.await.unwrap().unwrap();
     }
