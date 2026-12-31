@@ -1,8 +1,11 @@
 // Typing into the fields that the browser gives parts of their own: date, time,
-// month, week and date and time inputs (spec/probe.md, `fill`).
+// month, week and date and time inputs (spec/probe.md, `fill`). A slider's keys
+// are in sliders.ts.
 //
 // Each part takes digits, and the arrows go from one to the next, so real keys
 // can set them all. The parts stand in the order of the browser's own language.
+
+import { same, slide } from "./sliders.ts";
 
 /** What `fill` replies: see spec/probe.md. */
 export interface Filling {
@@ -87,7 +90,8 @@ function shown(input: HTMLInputElement, ms: number): boolean {
 
 /** Whether no plain text can be typed into it. */
 const special = (el: Element | null): el is HTMLInputElement =>
-  el?.localName === "input" && ((el as HTMLInputElement).type === "color" || (el as HTMLInputElement).type in TAKES);
+  el?.localName === "input" &&
+  (["color", "range"].includes((el as HTMLInputElement).type) || (el as HTMLInputElement).type in TAKES);
 
 /** The text as the value of an input of this type, or null if it is none. */
 function valueOf(input: HTMLInputElement, text: string): HTMLInputElement | null {
@@ -120,6 +124,12 @@ export class Filler {
     this.#begun = undefined;
     if (!special(active)) return special(aimed) ? {} : null;
     const input = active;
+    const firefox = "mozInnerScreenX" in this.#win;
+    if (input.type === "range") {
+      const set = slide(input, text, firefox);
+      if (set.keys) this.#begun = { input, want: Number(text), has: input.valueAsNumber };
+      return set;
+    }
     const takes = TAKES[input.type];
     if (!takes) return {};
     const least = shown(input, 1000) ? 1 : shown(input, 60_000) ? 1000 : 60_000;
@@ -132,12 +142,12 @@ export class Filler {
     this.#shut(input);
     const parts = partsOf(input.type, locale || this.#win.navigator.language, least < 60_000, least === 1);
     this.#begun = { input, want, has: input.valueAsNumber };
-    return { keys: keysFor(parts, value.value, "mozInnerScreenX" in this.#win) };
+    return { keys: keysFor(parts, value.value, firefox) };
   }
 
   end(): boolean {
     const begun = this.#begun;
     this.#begun = undefined;
-    return begun !== undefined && Object.is(begun.has, begun.want);
+    return begun !== undefined && (Object.is(begun.has, begun.want) || same(begun.has, begun.want));
   }
 }

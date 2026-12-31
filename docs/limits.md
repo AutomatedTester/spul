@@ -66,6 +66,10 @@ and where, is in [Supported frameworks](frameworks.md).
   such as Arabic and Persian, it does not know that order, and says that it could
   not tell. No key sets a colour input, so nothing can yet. Nor can a date be typed
   whole into a page that leaves as soon as the field changes: that fails.
+- **A slider is typed as its value** too: `role("slider", "Volume").type("70")`. Spul
+  presses the slider, then the keys that take it there, and the page hears of each
+  value on the way. One that the page draws itself has no value to type: press its
+  keys.
 - **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
   it, such as a payment form from another company. It does not see into a closed
   shadow root either.
