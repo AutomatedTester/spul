@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     bidi::{Awaited, BidiClient, BidiEvent, Correct},
-    browser::{message_type, user_context_of, BrowserKind, PROBE_CHANNEL, REALM_CREATED},
+    browser::{internal, message_type, user_context_of, BrowserKind, PROBE_CHANNEL, REALM_CREATED},
 };
 
 const REQUEST: &str = "network.beforeRequestSent";
@@ -446,13 +446,13 @@ impl Lane {
 
     /// Opens the lane's page, which Spul answers for itself. Without it
     /// Firefox can be behind with a page's request once it has told of the
-    /// lane's. That is no reason to have no browser: one that takes too long
-    /// to ask for it gets the page when the lane is next used.
+    /// lane's.
     ///
-    /// Once it has the page, this waits until that has loaded, as long as any
-    /// command may take. A page left loading would say so to whoever drives the
-    /// first tab next, who takes it for the word of a page of their own. A
-    /// Firefox that cannot load it in that time fails to start.
+    /// This waits until the page has loaded, as long as any command may take.
+    /// A page left loading would say so to whoever drives the first tab next,
+    /// who takes it for the word of a page of their own. One that Firefox asks
+    /// for late can interrupt the page they open. A Firefox that cannot load it
+    /// in that time fails to start.
     async fn show_page(&self, bidi: &BidiClient) -> ToolResult<()> {
         let (tell, told) = oneshot::channel();
         {
@@ -463,15 +463,19 @@ impl Lane {
             "browsingContext.navigate",
             json!({"context": self.tab, "url": LANE_PAGE, "wait": "complete"}),
         ));
-        tokio::select! {
+        let opened = tokio::select! {
             biased;
-            opened = &mut opened => return opened.map(drop).map_err(Into::into),
-            told = tokio::time::timeout(LANE_CEILING, told) => match told {
-                Ok(Ok(())) => self.answer_held(bidi),
-                _ => return Ok(()),
-            },
-        }
-        opened.await.map(drop).map_err(Into::into)
+            opened = &mut opened => opened,
+            _ = told => {
+                self.answer_held(bidi);
+                opened.await
+            }
+        };
+        opened.map(drop).map_err(|e| {
+            internal(format!(
+                "Firefox did not load the page that Spul opens in its first tab: {e}"
+            ))
+        })
     }
 
     /// Gives the lane's page to whoever asked for it, and nothing to the rest.
