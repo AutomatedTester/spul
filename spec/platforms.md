@@ -107,19 +107,23 @@ offers a way to deliver one; elsewhere they fail with `not_implemented`.
 A person who follows a link into a new tab looks at the new tab, and Spul does
 too. On web a session has one tab in front:
 
-- A tab or window that the tab in front opens comes to the front once the action
-  that opened it has settled. The action then settles on the new tab's page, and
-  its tree is the new page's. One that opens later comes to the front as the next
-  action begins.
+- A tab or window that a page of the session opens comes to the front once the
+  action, the lifecycle event or the `clock.advance` that led to it has settled.
+  Spul then settles the new tab's page, and the action's tree is that page's. One
+  that opens later comes to the front as the next call that looks at the app
+  begins. Of several that open at once, the one opened last does, and the others
+  stay behind for good.
 - `close_tab` closes the tab in front, and the one it was opened from is in front
   again, as it was left. When the app closes the tab itself, as a sign-in window
   does, the same happens, and the action settles on the page that is there then.
+  A `close_tab` that comes just after finds its tab closed, and closes no other.
 - The app's first tab stays open: `close_tab` there fails with `not_actionable`,
   as the app's failure, since a test that closes a tab expects the app to have
   opened one.
 - `tree.get`, `act.perform`, `assert.state`, `back`, `forward` and `app.open` are
   for the tab in front. Those behind it stay open, on the same clock and in the
-  same world. There is no event to bring one of them to the front.
+  same world. A page that loads while the clock moves is moved up to it before it
+  is looked at. There is no event to bring one of them to the front.
 
 ### Settling, the clock and the timeline
 
