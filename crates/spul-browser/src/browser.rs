@@ -826,10 +826,13 @@ fn returned(mut result: Value) -> ToolResult<(Option<String>, Value)> {
 /// goes on and says what the page is still at.
 const TAB_LOADS: Duration = Duration::from_secs(30);
 
+/// How `page_in` ends for a page that the probe came late to.
+const LATE: &str = " late";
+
 /// Why a page in a tab that the app opened cannot be settled. Chrome gives a
 /// tab without an opener its preload scripts without holding its page, so
 /// either can be first.
-const RAN_UNWATCHED: &str = "the browser ran the scripts of the page in the new tab \
+const RAN_UNWATCHED: &str = "the browser may have run scripts of the page in the new tab \
     before Spul's, so Spul cannot tell what they set off, or when the page has settled. \
     Chrome does this at times in a tab that is opened without an opener. Spul can test the \
     link in Firefox, or in Chrome if it has rel=opener";
@@ -1995,18 +1998,46 @@ impl Driving<'_> {
             return Ok(false);
         }
         let mut moved = self.hear_of_all_tabs().await;
-        let mut arrived = Ok(());
         if self.tabs.bring_opened(self.history.before()) {
             moved = true;
             self.input.reset();
             // A tab that a page opens has no entry before that page.
             self.history.goes_on_in_a_tab_with(0);
-            arrived = self.arrived_in(&self.tabs.front()).await;
+            self.arrived_in(&self.tabs.front()).await;
         }
         if moved {
             self.imports.lock().await.hold(None);
         }
-        arrived.map(|()| moved)
+        Ok(moved)
+    }
+
+    async fn watched(&self) -> ToolResult<()> {
+        let front = self.tabs.front();
+        if !self.tabs.came_unwatched(&front) {
+            return Ok(());
+        }
+        // It may have gone on to a page that was watched.
+        let page = self.page_in(&front).await;
+        if page.ends_with(LATE) {
+            return Err(internal(RAN_UNWATCHED));
+        }
+        Ok(())
+    }
+
+    /// The state of a tab's page, its address, and `LATE` if the probe came
+    /// after its scripts. Between two pages a tab can have none.
+    async fn page_in(&self, tab: &str) -> String {
+        let ask = json!({
+            "functionDeclaration": "() => [document.readyState, location.href]\
+                .concat(globalThis.__spulProbe?.late ?? document.scripts.length > 0 ? 'late' : [])\
+                .join(' ')",
+            "target": {"context": tab},
+            "awaitPromise": false,
+        });
+        let answer = self.bidi.command("script.callFunction", ask).await;
+        let answer = answer.unwrap_or_default();
+        let page = answer["result"]["value"].as_str().unwrap_or_default();
+        page.to_owned()
     }
 
     async fn hear_of_all_tabs(&self) -> bool {
@@ -2020,39 +2051,32 @@ impl Driving<'_> {
     /// Waits until a tab just opened shows its page. It starts out empty, as
     /// one that never gets a page stays, and the browser says that a page is
     /// coming a moment after it tells of the tab. A tab that closes, as one
-    /// for a download does, is not waited for. Fails if the page's scripts ran
-    /// before the probe.
-    async fn arrived_in(&self, tab: &str) -> ToolResult<()> {
+    /// for a download does, is not waited for. Remembers one that
+    /// may have run scripts before the probe came.
+    async fn arrived_in(&self, tab: &str) {
         let start = Instant::now();
         while start.elapsed() < TAB_LOADS {
             self.hear_of_all_tabs().await;
             if self.tabs.front() != tab {
-                return Ok(());
+                return;
             }
-            let ask = json!({
-                "functionDeclaration": "() => [document.readyState, location.href]\
-                    .concat(globalThis.__spulProbe?.late ?? document.scripts.length > 0 ? 'late' : []).join(' ')",
-                "target": {"context": tab},
-                "awaitPromise": false,
-            });
-            // Between its two pages it can have none.
-            let answer = self.bidi.command("script.callFunction", ask).await;
-            let answer = answer.unwrap_or_default();
-            let page = answer["result"]["value"].as_str().unwrap_or_default();
+            let page = self.page_in(tab).await;
+            if page.ends_with(LATE) {
+                self.tabs.arrived_unwatched(tab);
+                return;
+            }
             match page.strip_prefix("complete ") {
                 Some("about:blank" | "") => {
                     let comes = self.navigations.lock().await.sets_off(tab);
                     if !comes && start.elapsed() >= TAB_SETS_OFF {
-                        return Ok(());
+                        return;
                     }
                 }
-                Some(page) if page.ends_with(" late") => return Err(internal(RAN_UNWATCHED)),
-                Some(_) => return Ok(()),
+                Some(_) => return,
                 None => {}
             }
             tokio::time::sleep(TAB_ASKED_AFTER).await;
         }
-        Ok(())
     }
 
     async fn close_tab(&self) -> ToolResult<bool> {
@@ -2270,6 +2294,9 @@ macro_rules! drive_session {
             }
             async fn follow(&self) -> ToolResult<bool> {
                 self.driving().follow().await
+            }
+            async fn watched(&self) -> ToolResult<()> {
+                self.driving().watched().await
             }
             async fn close_tab(&self) -> ToolResult<bool> {
                 self.driving().close_tab().await

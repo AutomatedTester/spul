@@ -700,6 +700,9 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn follow(&self) -> ToolResult<bool> {
         self.browser.follow().await
     }
+    async fn watched(&self) -> ToolResult<()> {
+        self.browser.watched().await
+    }
     async fn close_tab(&self) -> ToolResult<bool> {
         self.browser.close_tab().await
     }

@@ -15,7 +15,8 @@ const IN_A_ROW: usize = 10;
 
 /// Brings the screen that the app has gone to to the front and settles it, on
 /// the virtual clock if there is one. Says whether the app had gone to one.
-/// `cause` led there. A tab that closes as it is looked at leads on.
+/// `cause` led there. A tab that closes as it is looked at leads on. Fails on
+/// a page whose first scripts Spul did not see.
 pub async fn follow(
     app: &dyn App,
     timeline: &dyn TimelineWriter,
@@ -25,7 +26,9 @@ pub async fn follow(
 ) -> ActResult<bool> {
     let mut arrived = Ok(());
     for tabs in 0..IN_A_ROW {
-        if !app.follow().await? {
+        let moved = app.follow().await?;
+        app.watched().await?;
+        if !moved {
             return arrived.map(|()| tabs > 0);
         }
         arrived = settle_there(app, timeline, soon, ceiling, cause).await;

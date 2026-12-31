@@ -29,6 +29,8 @@ struct State {
     opened: Vec<String>,
     /// Those that never came to the front, as another opened after them.
     aside: Vec<String>,
+    /// Those whose first page ran scripts before the probe came.
+    unwatched: Vec<String>,
     /// The tab that closed last while it was in front.
     closed: Option<String>,
     /// The one in front has come back, and not been heard to since: what it
@@ -75,6 +77,15 @@ impl Tabs {
     /// The tab in front.
     pub(crate) fn front(&self) -> String {
         self.state().front.clone()
+    }
+
+    /// Notes that the first page of a tab ran scripts before the probe came.
+    pub(crate) fn arrived_unwatched(&self, context: &str) {
+        self.state().unwatched.push(context.to_owned());
+    }
+
+    pub(crate) fn came_unwatched(&self, context: &str) -> bool {
+        self.state().unwatched.iter().any(|c| c == context)
     }
 
     /// Names the session's first tab.

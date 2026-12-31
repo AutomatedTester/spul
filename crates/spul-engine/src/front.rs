@@ -310,6 +310,9 @@ impl BrowserSession for Front<'_> {
     async fn follow(&self) -> ToolResult<bool> {
         self.page.follow().await
     }
+    async fn watched(&self) -> ToolResult<()> {
+        self.page.watched().await
+    }
     async fn close_tab(&self) -> ToolResult<bool> {
         self.page.close_tab().await
     }

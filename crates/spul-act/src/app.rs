@@ -94,6 +94,11 @@ pub trait App: Send + Sync {
     async fn follow(&self) -> ToolResult<bool> {
         Ok(false)
     }
+    /// Fails if Spul may have missed what the screen in front set off as it
+    /// started, so that nothing tells when it has settled.
+    async fn watched(&self) -> ToolResult<()> {
+        Ok(())
+    }
     /// Names the screen in front, where an app has several.
     fn screen(&self) -> Option<String> {
         None
@@ -135,6 +140,9 @@ impl<B: BrowserSession> App for B {
     }
     async fn follow(&self) -> ToolResult<bool> {
         BrowserSession::follow(self).await
+    }
+    async fn watched(&self) -> ToolResult<()> {
+        BrowserSession::watched(self).await
     }
     fn screen(&self) -> Option<String> {
         self.in_front()

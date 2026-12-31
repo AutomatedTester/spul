@@ -133,6 +133,11 @@ pub trait BrowserSession: Send + Sync {
     async fn follow(&self) -> ToolResult<bool> {
         Ok(false)
     }
+    /// Fails if the page in front may have run scripts before the probe came:
+    /// what they set off is unseen, so nothing tells when it has settled.
+    async fn watched(&self) -> ToolResult<()> {
+        Ok(())
+    }
     /// Closes the tab in front, and brings the one it was opened from to the
     /// front again, which is marked with a `lifecycle` busy: settle from
     /// there. Says whether there was one; without one nothing is done.
