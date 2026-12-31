@@ -76,7 +76,8 @@ const CARD: &str = "<!doctype html><title>Card</title>\
         log.textContent = `${type} ${e.isTrusted} ${e.target.value}`; })</script>";
 
 /// Serves each page at its name, on any host. `SITE` in one stands for this
-/// server at `localhost`.
+/// server at `localhost`. One whose name starts with `slow` takes a second,
+/// and one that is `none` brings no page.
 async fn serve(pages: &[(&'static str, &str)]) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -97,8 +98,17 @@ async fn serve(pages: &[(&'static str, &str)]) -> String {
                 let request = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let path = request.split(' ').nth(1).unwrap_or("/");
                 let html = pages.get(path).map(String::as_str).unwrap_or_default();
+                if path.starts_with("/slow") {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                let status = if html == "none" {
+                    "204 No Content"
+                } else {
+                    "200 OK"
+                };
+                let html = html.trim_start_matches("none");
                 let reply = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
+                    "HTTP/1.1 {status}\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
                     html.len()
                 );
                 let _ = tcp.write_all(reply.as_bytes()).await;
@@ -395,6 +405,37 @@ async fn a_link_in_a_frame_changes_only_the_frame() {
 }
 
 #[tokio::test]
+async fn a_frame_on_its_way_to_a_slow_page_is_waited_for() {
+    let page = "<!doctype html><h1>Shop</h1><iframe title=Card src='SITE/first'></iframe>";
+    let first = "<!doctype html><button onclick='location = `/slow`'>Leave</button>\
+        <a href='/slow-link'>Next</a><a href='/slow-none'>File</a>";
+    let pages = [
+        ("page", page),
+        ("first", first),
+        (
+            "slow",
+            "<!doctype html><h2>Left</h2><a href='/slow-link'>Next</a>",
+        ),
+        (
+            "slow-link",
+            "<!doctype html><h2>Followed</h2><a href='/slow-none'>File</a>",
+        ),
+        ("slow-none", "none"),
+    ];
+    let Some(app) = App::open(&pages).await else {
+        return;
+    };
+    app.act(Intent::Tap, "button", "Leave", None).await;
+    app.find("heading", "Left").await;
+    app.act(Intent::Tap, "link", "Next", None).await;
+    app.find("heading", "Followed").await;
+    // No page comes, which only the browser hears.
+    app.act(Intent::Tap, "link", "File", None).await;
+    app.find("heading", "Followed").await;
+    app.close().await;
+}
+
+#[tokio::test]
 async fn a_change_in_a_frame_alone_is_a_new_version_of_the_tree() {
     let page = "<!doctype html><iframe src='/card'></iframe>";
     let Some(app) = App::open(&[("page", page)]).await else {
@@ -526,5 +567,54 @@ async fn a_frame_of_a_fractional_width_is_not_scaled() {
     };
     let y = app.find("button", "Pay").await.bounds.y;
     assert!((3899.0..3902.0).contains(&y), "{y}");
+    app.close().await;
+}
+
+/// A panel to scroll, with the form at its end.
+fn form_in_a_panel(height: u32) -> String {
+    format!(
+        "<!doctype html><title>Panel</title><style>body{{margin:0}}\
+         #panel{{height:{height}px;overflow:auto}}#space{{height:900px}}</style>\
+         <div id=panel><div id=space>Terms</div>{}</div>",
+        CARD.trim_start_matches("<!doctype html><title>Card</title>")
+    )
+}
+
+#[tokio::test]
+async fn what_is_down_a_panel_in_a_frame_is_scrolled_to() {
+    let inside = form_in_a_panel(200);
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <iframe src='SITE/inside' width=400 height=250></iframe>";
+    let Some(app) = App::open(&[("page", page), ("inside", &inside)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn what_is_in_a_frame_down_a_panel_is_scrolled_to() {
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <div style='height:300px;width:500px;overflow:auto'><div style='height:900px'>Terms</div>\
+        <iframe src='SITE/card' width=400 height=250></iframe></div>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_panel_in_a_frame_that_reaches_over_the_windows_edge_is_scrolled_to() {
+    // The panel is as high as the frame, whose middle is below the fold.
+    let inside = form_in_a_panel(1500);
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <div style='height:300px'>Offers</div>\
+        <iframe src='SITE/inside' width=400 height=1500></iframe>";
+    let inside = inside.replace("900px", "2500px");
+    let Some(app) = App::open(&[("page", page), ("inside", &inside)]).await else {
+        return;
+    };
+    pay(&app).await;
     app.close().await;
 }

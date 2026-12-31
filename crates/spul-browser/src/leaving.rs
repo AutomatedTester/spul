@@ -87,9 +87,9 @@ pub(crate) struct Navigations {
 /// A navigation that brought no page.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Stayed {
-    /// The context whose page waits for it: the one that set off, or the
-    /// one a frame that did is in.
-    pub(crate) context: String,
+    /// The contexts whose pages wait for it: the one that set off, and the
+    /// one it is in if it is a frame.
+    pub(crate) contexts: Vec<String>,
     pub(crate) url: String,
 }
 
@@ -126,8 +126,9 @@ impl Navigations {
                     let ours = |(of, _): &(String, String)| self.page_of(of) == page;
                     if let Some(at) = self.ended.iter().rposition(ours) {
                         let (of, url) = self.ended.remove(at);
-                        let context = self.frames.get(&of).cloned().unwrap_or(of);
-                        return Stayed { context, url };
+                        let around = self.frames.get(&of).cloned();
+                        let contexts = std::iter::once(of).chain(around).collect();
+                        return Stayed { contexts, url };
                     }
                     match self.events.recv().await {
                         Some(event) => event,
@@ -246,7 +247,7 @@ mod tests {
     /// waiting.
     async fn after(events: Vec<BidiEvent>) -> Option<String> {
         let stayed = stayed(events).await?;
-        assert_eq!(stayed.context, "tab");
+        assert_eq!(stayed.contexts, ["tab"]);
         Some(stayed.url)
     }
 
@@ -353,13 +354,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_frames_navigation_is_told_to_the_page_the_frame_is_in() {
+    async fn a_frames_navigation_is_told_to_it_and_to_the_page_it_is_in() {
         let gone = |frame: &str| [of(frame, started("1", "/x")), of(frame, failed("1"))];
         for (frame, parent) in [("frame", "tab"), ("inner", "frame")] {
             let mut events = vec![made("frame", Some("tab")), made("inner", Some("frame"))];
             events.extend(gone(frame));
             let told = Stayed {
-                context: parent.into(),
+                contexts: vec![frame.into(), parent.into()],
                 url: "/x".into(),
             };
             assert_eq!(stayed(events).await, Some(told));

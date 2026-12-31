@@ -49,7 +49,7 @@ WebDriver driver = spul == null
 ```
 
 If the suite already runs on a Selenium Grid, it has such a line: give it this
-address in place of the Grid's.
+address in place of the Grid's. The browsers can still be [the Grid's](#on-a-selenium-grid).
 
 ## Record it
 
@@ -74,9 +74,29 @@ options in the suite.
 [Record the suite you have](adopting.md#record-the-suite-you-have) says what a
 recording holds, and what it cannot tell.
 
+## On a Selenium Grid
+
+With `--grid`, the browsers open on your Grid, and Spul starts none itself:
+
+```sh
+spul record --grid http://grid.example:4444 -- pytest
+```
+
+The suite picks its browser as it does now, by the options it asks for, and can use
+Chrome and Firefox in one run. `SPUL_BROWSER` changes nothing here. For a Grid with a
+login, use `http://user:password@grid.example:4444`. The recording does not hold it. Write a
+`/`, `?`, `#` or `@` in the password as `%2F`, `%3F`, `%23` or `%40`.
+
+- **The address has to be `http`.** Spul does not reach a Grid over `https` yet, so
+  not the hosted ones either.
+- **The browser needs WebDriver BiDi**, which is what Spul records over. Chrome, Edge
+  and Firefox have it. A session in Safari does not start.
+- **The browser is on another machine**, so an app at `localhost` is not where it
+  looks. That is so without Spul too.
+
 ## What is different under Spul
 
-- **Uploading a file in Python** fails with "unknown command: .../se/file". A remote
+- **Uploading a file in Python**, without a Grid, fails with "unknown command: .../se/file". A remote
   driver in Python sends the file to a Selenium server first, and there is none.
   Turn that off after making the driver:
 

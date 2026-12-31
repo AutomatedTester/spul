@@ -18,6 +18,7 @@ mod input;
 mod leaving;
 mod on_demand;
 pub mod record;
+pub mod server;
 mod tabs;
 
 pub use history::{HistoryStep, Traversed};
