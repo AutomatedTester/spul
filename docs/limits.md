@@ -52,6 +52,11 @@ and where, is in [Supported frameworks](frameworks.md).
   third of several matches: it says which one it means.
 - **Its actions are tap, type, choose, check, uncheck, scroll and hover.** There is none yet to
   drag something, to choose a file for an upload or to press a key by itself.
+- **A checkbox that the page hides behind its own drawing** cannot be tapped or
+  checked, as some switches are made. One that lies over the drawing and is only
+  transparent can.
+- **A list item has no name of its own**, so a part of its text does not find it. A
+  table row has: its text.
 - **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
   it, such as a payment form from another company. It does not see into a closed
   shadow root either.

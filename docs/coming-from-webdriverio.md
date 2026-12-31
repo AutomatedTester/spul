@@ -177,10 +177,10 @@ reader.
 | `toHaveText(expect.stringContaining("£30"))` | `expect(session.app.role("text", { contains: "£30" })).toBeVisible()` |
 | `toBeChecked()`, or `toBeSelected()` on a checkbox or radio | `toBeChecked()`, or `toBeChecked(false)` for not |
 | `toBeSelected()` on an option | `toBeSelected()` |
-| `toHaveUrl("http://shop/basket")` | `expect(session).toHaveURL("/basket")`, where `*` matches any run of characters |
+| `toHaveUrl("http://shop/basket")` | `expect(session).toHaveURL("/basket")`, where `*` matches any run of characters. Write it as the browser does: `/caf%C3%A9` |
 | `toHaveAttribute("aria-current", "page")` | `toBeCurrent()` |
 | `toHaveAttribute()` of another | Nothing. Check what the page shows for it |
-| `toBeElementsArrayOfSize(3)`, `$$(".product").length` | `expect(session.app.role("listitem")).toHaveCount(3)`, of those a person can see |
+| `toBeElementsArrayOfSize(3)`, `$$(".product").length` | `expect(session.app.role("listitem")).toHaveCount(3)`, of those a person can see. The options of a closed `<select>` are not among them |
 | `browser.execute()`, `getCSSProperty()` | Nothing. Check what a person would see |
 | `browser.mock(url)` | An answer in `spul.toml`: see below |
 | `saveScreenshot()` | Nothing. Every step has one, in `spul view` |

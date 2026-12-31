@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:e61bb1e523b1cf7ad3b55d7c953ca9494ef45b57b25eeb5033b9652c12d54f2c
+# spul:generated sha256:688c3fed82e60d7228d34fe1f055e70cabfac5d81b62331ba867ef233b34d3a9
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
@@ -111,7 +111,7 @@ line: read what each test is about, and write that.
 | `addValue(v)` | `type(old + v)` |
 | `keys("Enter")` after typing | `type("mug\n")` |
 | `selectByVisibleText(v)` | `choose(v)` |
-| `click` on a checkbox to set it | `check()`, `uncheck()`: they press only if they have to |
+| `click` on a checkbox to set it | `check()`, `uncheck()`: they press only if they have to. A box that is not visible, as the page draws its own, cannot be pressed: leave that test where it is, and say so |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
 | `browser.refresh()` | `session.reload()` |
 | `waitForDisplayed`, `waitUntil`, `pause` | Nothing if it only waited. If it checks something, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
@@ -122,10 +122,10 @@ line: read what each test is about, and write that.
 | `toHaveTitle(t)` | `toBeVisible()` on `role("document", t)` |
 | `toBeChecked`, `toBeSelected` on a checkbox or radio | `toBeChecked()`, `toBeChecked(false)` |
 | `toBeSelected` on an option | `toBeSelected()`, `toBeSelected(false)` |
-| `toHaveUrl(u)` | `expect(session).toHaveURL(u)`. `*` matches any run of characters, and a `u` that starts with `/` leaves out the origin |
+| `toHaveUrl(u)` | `expect(session).toHaveURL(u)`. `*` matches any run of characters, and a `u` that starts with `/` leaves out the origin. Write it as the browser does: `/caf%C3%A9` |
 | `toHaveAttribute("aria-current", v)` | `toBeCurrent()` |
 | `toHaveAttribute` of another | Nothing. Check what the page shows for it |
-| `toBeElementsArrayOfSize(n)` | `toHaveCount(n)`, of the matches a person can see. Prefer what must be there, by name, where the test is about that |
+| `toBeElementsArrayOfSize(n)` | `toHaveCount(n)`, of the matches a person can see, so not the options of a closed `<select>`. Prefer what must be there, by name, where the test is about that |
 | `browser.mock` of another host | `[world.fixtures.<name>]`, with `match` and `response`. For the page's own request, with `headers = { "access-control-allow-origin" = "*" }` |
 | `browser.mock` of a service Spul runs | A fault of the kind `answer` in `[[world.overrides]]`, for that test. Its `tests` is `<package>::<title>`, or `<package>::<describe> > <title>` |
 | `browser.execute`, `getCSSProperty` | What a person would see of it. If there is nothing, say so |
