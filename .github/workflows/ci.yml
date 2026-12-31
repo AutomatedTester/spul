@@ -401,7 +401,7 @@ jobs:
         run: |
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
           gone=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | select(.status == "removed" or .status == "renamed") | .filename')
-          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills))/|crates/spul/(src/client|tests/explain)\.rs$|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
+          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills)|client/ts|e2e/src)/|crates/spul/(src/client|tests/explain)\.rs$|package(-lock)?\.json$|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
           if [ -n "$gone" ] || grep -qE "$pattern" <<< "$files"; then
             echo "touched=true" >> "$GITHUB_OUTPUT"
           else
@@ -443,36 +443,63 @@ jobs:
   # The website, for a pull request that changes it or what it shows, and for
   # every push to trunk.
   site:
-    name: Spul builds and tests its website
+    name: Spul builds and tests its website (${{ matrix.browser }})
     needs: [changes, build]
     # Not knowing what a pull request touches is a reason to test it.
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.changes.outputs.site != 'false' && needs.changes.outputs.spec_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chrome, firefox]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
         with:
-          browser: chrome
+          browser: ${{ matrix.browser }}
           spul: spul-linux
+      # What a failing test is compared with, as for the parts above.
+      - name: Restore earlier runs' timelines
+        uses: actions/cache@v4
+        with:
+          path: target/spul/timelines
+          key: spul-timelines-${{ matrix.browser }}-site-${{ github.sha }}
+          restore-keys: spul-timelines-${{ matrix.browser }}-site-
       - name: Spul builds and tests the website
-        run: ./target/release/spul ci --filter npm:spul-site
+        shell: bash
+        run: |
+          mkdir -p target/spul
+          ./target/release/spul ci --filter npm:spul-site,npm:@spul/site-suite | tee target/spul/ci.txt
         env:
           ASTRO_TELEMETRY_DISABLED: "1"
+      # Spul skips a test it had no browser for, which shows nothing.
+      - name: Every test of the suite ran
+        run: |
+          grep -qE '^pass +@spul/site-suite::' target/spul/ci.txt
+          ! grep -E '^skipped +@spul/site-suite::' target/spul/ci.txt
       # To look at it before it merges: unpack it, and serve the directory.
       - name: Keep the website as it was built
-        if: always()
+        if: always() && matrix.browser == 'chrome'
         uses: actions/upload-artifact@v4
         with:
           name: website
           path: site/dist
           retention-days: 7
           if-no-files-found: ignore
+      - name: Keep the run's timelines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-timelines-${{ matrix.browser }}-site
+          path: target/spul/timelines
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Keep what each command printed
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: spul-logs-site
+          name: spul-logs-site-${{ matrix.browser }}
           path: target/spul/logs
           retention-days: 7
           if-no-files-found: ignore

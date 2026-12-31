@@ -68,13 +68,15 @@ test("a probe's own test file runs that probe's tests, not each service with the
 });
 
 test("a change to the website runs none of these, as it has a job of its own", () => {
-  for (const file of ["site/src/pages/new.astro", "site/README.md", "site/public/icon.svg"]) {
+  for (const file of ["site/src/pages/new.astro", "site/README.md", "site/public/icon.svg", "site/suite/site.e2e.ts"]) {
     assert.deepEqual(names([reach(file, ["npm:spul-site"], SHOPS)]), { linux: [], windows: [], shops: [] }, file);
     assert.deepEqual(reach(file, [], SHOPS), [], file);
   }
   // But for its packages, which are part of the build graph that a test reads.
   assert.ok(names([reach("site/package.json", ["npm:spul-site"], SHOPS)]).linux.includes("Rust build, gaps and bench, chrome"));
-  for (const parts of [linux, windows]) assert.ok(!parts.some(({ filter }) => keeps(filter, "npm:spul-site")));
+  for (const target of ["npm:spul-site", "npm:@spul/site-suite"]) {
+    for (const parts of [linux, windows]) assert.ok(!parts.some(({ filter }) => keeps(filter, target)), target);
+  }
 });
 
 test("a change to one shop runs that shop", () => {
