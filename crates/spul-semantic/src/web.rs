@@ -109,7 +109,9 @@ impl TreeSource for WebTree {
     }
 
     async fn hit_test(&self, x: f64, y: f64) -> ToolResult<Option<String>> {
-        let reply = self.call(ProbeCommand::HitTest { x, y }).await?;
+        let reply = self
+            .call(ProbeCommand::HitTest { x, y, node: None })
+            .await?;
         match reply {
             Value::Null => Ok(None),
             Value::String(id) => Ok(Some(id)),

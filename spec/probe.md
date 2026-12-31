@@ -74,7 +74,17 @@ globalThis.__spulProbe = {
   | `answer.taken` | `true`, `false` or `null` |
 
   `hitTest`'s `x` and `y` are viewport CSS pixels, the same space as a
-  `Node`'s `bounds`. `register` declares app work: periodic work is never
+  `Node`'s `bounds`. With a `node`, it asks on behalf of a click that is
+  meant for that node. A click on the label of a checkbox or a radio button
+  is one on the button itself, unless it is on something in the label that
+  takes clicks, such as a link. Where that is so, the reply is `node`, and
+  otherwise what it would have been without.
+
+  A page often hides the real checkbox and draws its own in the label. If a
+  person can see that drawing or the label, the node is not `hidden`, and its
+  `bounds` are those of what they would click.
+
+  `register` declares app work: periodic work is never
   waited for. The hook has no command that ends work, so non-periodic
   work registered through it keeps the page busy until the page unloads;
   the daemon sends `register` only for periodic work. Non-periodic work is
