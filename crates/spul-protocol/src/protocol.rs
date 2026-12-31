@@ -1081,8 +1081,22 @@ pub struct ActPerformParams {
     /// The keys that `tap` holds down as it presses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holding: Option<Vec<Modifier>>,
+    /// What the person answers each `confirm` and `prompt` that the action
+    /// opens, in order. One with no answer is cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<Answer>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
+}
+
+/// What a person answers a dialog of the browser's own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Answer {
+    /// OK, or Cancel.
+    Ok(bool),
+    /// This, typed into a `prompt`, and OK.
+    Text(String),
 }
 
 /// A button of the mouse.

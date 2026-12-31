@@ -882,6 +882,9 @@ export interface Methods {
       button?: "left" | "right";
       /** The keys that tap holds down as it presses. */
       holding?: Modifier[];
+      /** What the person answers each confirm and prompt that the action opens, in
+       * order: OK, Cancel, or a text and OK. One with no answer is cancelled. */
+      answers?: (boolean | string)[];
       max_bytes?: number;
     };
     result: ActPerformResult;

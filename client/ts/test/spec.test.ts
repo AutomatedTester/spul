@@ -67,6 +67,7 @@ test("request() builds schema-valid requests", () => {
 
   const others: Methods["act.perform"]["params"][] = [
     { session: "s1", intent: "press", key: "Shift+Tab" },
+    { session: "s1", intent: "press", key: "Delete", answers: [true, false, "Oak"] },
     { session: "s1", intent: "tap", locator: { role: "row", name: "Oak" }, times: 2, button: "right", holding: ["Shift"] },
     { session: "s1", intent: "upload", locator: { role: "button", name: "Add photos" }, files: ["fixtures/oak.png"] },
     { session: "s1", intent: "drag", locator: { role: "listitem", name: "Oak" }, to: { role: "list", name: "Basket" } },

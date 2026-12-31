@@ -11,6 +11,7 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, ProbeWheel, TreeDiff, TreeOp,
     },
     timeline::Stream,
+    tool::ToolError,
 };
 use spul_semantic::{Look, Resolution};
 
@@ -50,6 +51,9 @@ pub(crate) async fn perform(
             ErrorKind::InvalidParams,
             "type needs the text to type",
         ));
+    }
+    if params.answers.is_some() {
+        return Err(ToolError::NotImplemented("answering a dialog").into());
     }
     let how = Tap::of(params)?;
     let session = params.session.as_str();
