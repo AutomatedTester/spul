@@ -75,12 +75,19 @@ export function keysFor(parts: string[], value: string, firefox: boolean): strin
   return keys;
 }
 
-/** Whether the browser shows seconds, or parts of one, in a time. */
-function shown(input: HTMLInputElement, unit: number): boolean {
+/** Whether a time has a part smaller than this many milliseconds. No time has none. */
+const finer = (time: number, ms: number): boolean => Math.abs(time % ms) > 0;
+
+/** Whether the browser shows what is smaller than `ms`: if its value or what it counts from has it. */
+function shown(input: HTMLInputElement, ms: number): boolean {
   const step = input.step === "" ? 60 : Number(input.step);
-  const at = input.valueAsNumber;
-  return (step > 0 && Math.round(step * 1000) % (unit * 1000) !== 0) || (at > 0 && at % (unit * 1000) !== 0);
+  const from = [input.min, input.defaultValue].map((text) => valueOf(input, text)?.valueAsNumber ?? NaN);
+  return (step > 0 && finer(Math.round(step * 1000), ms)) || [input.valueAsNumber, ...from].some((time) => finer(time, ms));
 }
+
+/** Whether no plain text can be typed into it. */
+const special = (el: Element | null): el is HTMLInputElement =>
+  el?.localName === "input" && ((el as HTMLInputElement).type === "color" || (el as HTMLInputElement).type in TAKES);
 
 /** The text as the value of an input of this type, or null if it is none. */
 function valueOf(input: HTMLInputElement, text: string): HTMLInputElement | null {
@@ -95,9 +102,12 @@ export class Filler {
   #begun: { input: HTMLInputElement; want: number; has: number } | undefined;
 
   #win: Window & typeof globalThis;
+  #shut: (input: HTMLInputElement) => void;
 
-  constructor(win: Window & typeof globalThis) {
+  /** `shut` shuts the picker of an input if it is open: it would take the keys. */
+  constructor(win: Window & typeof globalThis, shut: (input: HTMLInputElement) => void) {
     this.#win = win;
+    this.#shut = shut;
     // As the browser tells the page: what the page does then is its own.
     win.addEventListener("input", (e) => {
       const begun = this.#begun;
@@ -105,23 +115,22 @@ export class Filler {
     }, true);
   }
 
-  begin(el: Element | null, text: string, locale?: string): Filling | null {
+  /** `aimed` is what was pressed, and `active` what has the focus and gets the keys. */
+  begin(aimed: Element | null, active: Element | null, text: string, locale?: string): Filling | null {
     this.#begun = undefined;
-    if (el?.localName !== "input") return null;
-    const input = el as HTMLInputElement;
-    if (input.type === "color") return {};
+    if (!special(active)) return special(aimed) ? {} : null;
+    const input = active;
     const takes = TAKES[input.type];
-    if (!takes) return null;
-    const seconds = shown(input, 60);
-    const millis = shown(input, 1);
+    if (!takes) return {};
+    const least = shown(input, 1000) ? 1 : shown(input, 60_000) ? 1000 : 60_000;
     const value = valueOf(input, text);
     const want = value?.valueAsNumber ?? NaN;
-    // One with seconds has no place for them in a field that shows none.
-    const least = millis ? 1 : seconds ? 1000 : 60_000;
-    if (!value || (input.type.includes("time") && want % least > 0)) {
-      return { takes: seconds ? `${takes}:15` : takes };
+    // Seconds have no place in a field that shows none.
+    if (!value || (input.type.includes("time") && finer(want, least))) {
+      return { takes: least < 60_000 ? `${takes}:15` : takes };
     }
-    const parts = partsOf(input.type, locale || this.#win.navigator.language, seconds, millis);
+    this.#shut(input);
+    const parts = partsOf(input.type, locale || this.#win.navigator.language, least < 60_000, least === 1);
     this.#begun = { input, want, has: input.valueAsNumber };
     return { keys: keysFor(parts, value.value, "mozInnerScreenX" in this.#win) };
   }

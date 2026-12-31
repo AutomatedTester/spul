@@ -1607,11 +1607,13 @@ var __spulTree = (() => {
     }
     return keys;
   }
-  function shown(input, unit) {
+  var finer = (time, ms) => Math.abs(time % ms) > 0;
+  function shown(input, ms) {
     const step = input.step === "" ? 60 : Number(input.step);
-    const at = input.valueAsNumber;
-    return step > 0 && Math.round(step * 1e3) % (unit * 1e3) !== 0 || at > 0 && at % (unit * 1e3) !== 0;
+    const from = [input.min, input.defaultValue].map((text) => valueOf(input, text)?.valueAsNumber ?? NaN);
+    return step > 0 && finer(Math.round(step * 1e3), ms) || [input.valueAsNumber, ...from].some((time) => finer(time, ms));
   }
+  var special = (el) => el?.localName === "input" && (el.type === "color" || el.type in TAKES);
   function valueOf(input, text) {
     const value = input.ownerDocument.createElement("input");
     value.type = input.type;
@@ -1621,29 +1623,31 @@ var __spulTree = (() => {
   var Filler = class {
     #begun;
     #win;
-    constructor(win) {
+    #shut;
+    /** `shut` shuts the picker of an input if it is open: it would take the keys. */
+    constructor(win, shut) {
       this.#win = win;
+      this.#shut = shut;
       win.addEventListener("input", (e) => {
         const begun = this.#begun;
         if (e.isTrusted && begun && e.composedPath()[0] === begun.input) begun.has = begun.input.valueAsNumber;
       }, true);
     }
-    begin(el, text, locale) {
+    /** `aimed` is what was pressed, and `active` what has the focus and gets the keys. */
+    begin(aimed, active, text, locale) {
       this.#begun = void 0;
-      if (el?.localName !== "input") return null;
-      const input = el;
-      if (input.type === "color") return {};
+      if (!special(active)) return special(aimed) ? {} : null;
+      const input = active;
       const takes = TAKES[input.type];
-      if (!takes) return null;
-      const seconds = shown(input, 60);
-      const millis = shown(input, 1);
+      if (!takes) return {};
+      const least = shown(input, 1e3) ? 1 : shown(input, 6e4) ? 1e3 : 6e4;
       const value = valueOf(input, text);
       const want = value?.valueAsNumber ?? NaN;
-      const least = millis ? 1 : seconds ? 1e3 : 6e4;
-      if (!value || input.type.includes("time") && want % least > 0) {
-        return { takes: seconds ? `${takes}:15` : takes };
+      if (!value || input.type.includes("time") && finer(want, least)) {
+        return { takes: least < 6e4 ? `${takes}:15` : takes };
       }
-      const parts = partsOf(input.type, locale || this.#win.navigator.language, seconds, millis);
+      this.#shut(input);
+      const parts = partsOf(input.type, locale || this.#win.navigator.language, least < 6e4, least === 1);
       this.#begun = { input, want, has: input.valueAsNumber };
       return { keys: keysFor(parts, value.value, "mozInnerScreenX" in this.#win) };
     }
@@ -2524,7 +2528,7 @@ var __spulTree = (() => {
         const keys = [...already ? [] : keysTo(select, option), KEYS.enter];
         return { keys, marks: (drawn ? keys.length : 0) + (already ? 0 : 1) };
       }
-      this.#shut(select);
+      this.shut(select);
       if (already) return { keys: [], marks: 0 };
       select.addEventListener("keydown", () => this.#stand(), { once: true });
       return { keys: [this.#keyOn(option)], marks: 2 };
@@ -2534,7 +2538,7 @@ var __spulTree = (() => {
       if (!begun) return false;
       this.#begun = void 0;
       const { select, before, done } = begun;
-      if (isOpen(select)) this.#shut(select);
+      if (isOpen(select)) this.shut(select);
       if (begun.shut && !done && select.selectedIndex === this.#standFor(begun)) select.selectedIndex = before;
       return done;
     }
@@ -2564,8 +2568,8 @@ var __spulTree = (() => {
       select.selectedIndex = this.#standFor(begun);
       return true;
     }
-    /** Shuts the list, with the focus on the `<select>`. If it was there, the page hears nothing. */
-    #shut(select) {
+    /** Shuts what the browser opened for a control, with the focus on it. If it was there, the page hears nothing. */
+    shut(select) {
       this.#unheard = select.getRootNode().activeElement === select;
       try {
         if (this.#unheard) select.blur();
@@ -2637,7 +2641,7 @@ var __spulTree = (() => {
       if (pending === void 0) pending = win.setTimeout(flush, 0);
     }
     const choices = new Choices(win);
-    const filler = new Filler(win);
+    const filler = new Filler(win, (input) => isOpen(input) && choices.shut(input));
     observer.observe(doc, options);
     const docEvents = [
       "input",
@@ -2702,7 +2706,7 @@ var __spulTree = (() => {
       chosen: () => choices.end(),
       fill(id, text, locale) {
         const n = byId.get(id);
-        return filler.begin(n?.isConnected && isElement2(n) ? n : deepActive(doc), text, locale);
+        return filler.begin(n && isElement2(n) ? n : null, deepActive(doc), text, locale);
       },
       filled: () => filler.end(),
       stop() {

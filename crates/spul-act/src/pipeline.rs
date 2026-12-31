@@ -250,7 +250,19 @@ pub(crate) async fn perform(
             }
             let text = params.text.clone().unwrap_or_default();
             let (keys, in_parts) = filling::input(actor, &aim, &text).await?;
-            let settled = perform_and_settle(actor, keys, &cause).await?;
+            let settled = match keys {
+                // On the way to a date there are others, as 3 is to 31. A page
+                // that leaves with one of those did not get this one.
+                Input::Keys { mut keys } if in_parts && !text.is_empty() => {
+                    let last = keys.split_off(keys.len().saturating_sub(1));
+                    let begun = perform_and_settle(actor, Input::Keys { keys }, &cause).await?;
+                    if begun.navigated || actor.app.document().await? != aim.document {
+                        return Err(filling::left_too_soon(&aim, &text, session));
+                    }
+                    perform_and_settle(actor, Input::Keys { keys: last }, &cause).await?
+                }
+                keys => perform_and_settle(actor, keys, &cause).await?,
+            };
             if landed_elsewhere(&settled, &aim) {
                 return Err(not_actionable(
                     format!(
@@ -900,7 +912,7 @@ pub(crate) fn look_at_tree(session: &str) -> Vec<NextCall> {
     }]
 }
 
-fn not_actionable(message: String, session: &str) -> Error {
+pub(crate) fn not_actionable(message: String, session: &str) -> Error {
     Error::new(ErrorKind::NotActionable, message).with_next(look_at_tree(session))
 }
 

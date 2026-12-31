@@ -55,7 +55,8 @@ and where, is in [Supported frameworks](frameworks.md).
   `type("14:30")`, however the browser shows it. Spul presses the keys that a
   person would, in the order that the browser's language has. In some languages,
   such as Arabic and Persian, it does not know that order, and says that it could
-  not tell. No key sets a colour input, so nothing can yet.
+  not tell. No key sets a colour input, so nothing can yet. Nor can a date be typed
+  whole into a page that leaves as soon as the field changes: that fails.
 - **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
   it, such as a payment form from another company. It does not see into a closed
   shadow root either.

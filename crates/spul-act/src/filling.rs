@@ -5,7 +5,7 @@ use serde_json::Value;
 use spul_protocol::protocol::{Error, ErrorKind, ProbeCommand, ProbeFilling};
 
 use crate::{
-    pipeline::{probe, Aim},
+    pipeline::{not_actionable, probe, Aim},
     ActResult, Actor, Input,
 };
 
@@ -37,8 +37,8 @@ pub(crate) async fn input(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult
             ),
         )),
         (None, None) => Err(tool_error(format!(
-            "nothing was typed into {role} \"{name}\": the browser sets it in a picker of its \
-             own, which no keys reach"
+            "nothing was typed into {role} \"{name}\": either no keys set it, as with a colour, \
+             or it did not get or keep the focus when it was pressed"
         ))),
     }
 }
@@ -53,6 +53,18 @@ pub(crate) async fn check(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult
          does not know, or the page kept the keys",
         aim.role, aim.name
     )))
+}
+
+/// The page went away with a part of the text only.
+pub(crate) fn left_too_soon(aim: &Aim, text: &str, session: &str) -> Error {
+    not_actionable(
+        format!(
+            "\"{text}\" was not all typed into {} \"{}\": the page left as soon as the field \
+             changed, before it had the whole of it",
+            aim.role, aim.name
+        ),
+        session,
+    )
 }
 
 fn tool_error(message: String) -> Error {

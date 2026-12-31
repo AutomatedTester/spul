@@ -1989,7 +1989,7 @@ impl Browser {
             return known.clone();
         }
         let asked = json!({
-            "expression": "navigator.language",
+            "expression": "Intl.DateTimeFormat().resolvedOptions().locale",
             "target": {"context": self.context, "sandbox": "spul-language"},
             "awaitPromise": false,
         });
