@@ -16,7 +16,7 @@ use spul_browser::{
     BrowserSession,
 };
 use spul_protocol::{
-    protocol::{ActPerformParams, Intent, Locator, Node},
+    protocol::{ActPerformParams, ErrorKind, Intent, Locator, Node},
     timeline::{Origin, RunOutcome, Stream},
     tool::ToolResult,
 };
@@ -408,5 +408,123 @@ async fn a_change_in_a_frame_alone_is_a_new_version_of_the_tree() {
     let (after, changed) = within(app.tree.snapshot()).await.unwrap();
     assert!(after > before, "{after} after {before}");
     assert_ne!(tree, changed);
+    app.close().await;
+}
+
+/// A page with a wide frame over its middle and a button far below.
+async fn below_a_frame(attributes: &str, inside: &'static str) {
+    let page = format!(
+        "<!doctype html><body style='margin:0'><div style='height:150px'>Top</div>\
+         <iframe title=Middle src='SITE/inside' {attributes} \
+           style='width:100%;height:300px;border:0;display:block'></iframe>\
+         <div style='height:2500px'></div><button onclick='this.textContent = `Pressed`'>Below</button>\
+         <div style='height:1500px'></div>"
+    );
+    let Some(app) = App::open(&[("page", page.as_str()), ("inside", inside)]).await else {
+        return;
+    };
+    app.act(Intent::Tap, "button", "Below", None).await;
+    app.says("Pressed").await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_frame_in_the_middle_does_not_keep_the_page_from_scrolling() {
+    let tall = "<!doctype html><div style='height:9000px'>Tall</div>";
+    below_a_frame("", tall).await;
+    below_a_frame("scrolling=no", tall).await;
+    let still =
+        "<!doctype html><body style='overflow:hidden'><div style='height:9000px'>Tall</div>";
+    below_a_frame("", still).await;
+}
+
+#[tokio::test]
+async fn a_frame_that_never_holds_still_leaves_the_rest_of_the_page_alone() {
+    let page = "<!doctype html><button onclick='this.textContent = `Bought`'>Buy</button>\
+        <iframe title=Ad src='SITE/ad'></iframe>";
+    let ad = "<!doctype html><style>@keyframes slide { to { transform: translateX(90px) } }\
+        p { animation: slide 1s linear infinite alternate }</style><p>Sale</p><b id=n>0</b>\
+        <script>setInterval(() => n.textContent = +n.textContent + 1, 20)</script>";
+    let Some(app) = App::open(&[("page", page), ("ad", ad)]).await else {
+        return;
+    };
+    app.act(Intent::Tap, "button", "Buy", None).await;
+    app.says("Bought").await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn what_a_busy_frame_shows_is_not_said_to_be_missing() {
+    let page = "<!doctype html><button onclick='this.textContent = `Bought`'>Buy</button>\
+        <iframe title=Ad src='SITE/ad'></iframe>";
+    let ad = "<!doctype html><button>Close</button><script>\
+        onmessage = () => { const end = Date.now() + 15000; while (Date.now() < end); }</script>";
+    let Some(app) = App::open(&[("page", page), ("ad", ad)]).await else {
+        return;
+    };
+    app.run("frames[0].postMessage('go', '*')").await;
+    let start = std::time::Instant::now();
+    app.act(Intent::Tap, "button", "Buy", None).await;
+    app.says("Bought").await;
+    let e = app.try_act(Intent::Tap, "button", "Close", None).await;
+    assert_eq!(e.unwrap_err().data.kind, ErrorKind::ToolError);
+    // Each look waiting for it would take longer.
+    assert!(
+        start.elapsed() < Duration::from_secs(12),
+        "{:?}",
+        start.elapsed()
+    );
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_frame_whose_probe_fails_is_a_tool_error() {
+    let page = "<!doctype html><button>Buy</button><iframe src='SITE/broken'></iframe>";
+    let broken = "<!doctype html><button>Pay</button>\
+        <script>document.createRange = () => { throw new Error('no') }</script>";
+    let Some(app) = App::open(&[("page", page), ("broken", broken)]).await else {
+        return;
+    };
+    let e = app.try_act(Intent::Tap, "button", "Pay", None).await;
+    assert_eq!(e.unwrap_err().data.kind, ErrorKind::ToolError);
+    app.act(Intent::Tap, "button", "Buy", None).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_frame_that_goes_on_to_another_page_is_found_out() {
+    let page = "<!doctype html><h1>Shop</h1><iframe src='SITE/form'></iframe>";
+    let form = "<!doctype html><input aria-label=Leave onclick='location = `/done`'>\
+        <select aria-label=Go onchange='location = `/done`'><option>Here<option>There</select>";
+    let done = "<!doctype html><h2>Done</h2>";
+    let pages = [("page", page), ("form", form), ("done", done)];
+    let Some(app) = App::open(&pages).await else {
+        return;
+    };
+    let e = app
+        .try_act(Intent::Type, "textbox", "Leave", Some("text"))
+        .await;
+    let e = e.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::NotActionable);
+    assert!(e.message.contains("nothing was typed"), "{e:?}");
+    app.close().await;
+
+    let app = App::open(&pages).await.unwrap();
+    app.act(Intent::Choose, "combobox", "Go", Some("There"))
+        .await;
+    app.find("heading", "Done").await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_frame_of_a_fractional_width_is_not_scaled() {
+    let page = "<!doctype html><body style='margin:0'>\
+        <iframe src='SITE/tall' style='width:320.5px;height:4000px;border:0;display:block'></iframe>";
+    let tall = "<!doctype html><body style='margin:0'><div style='height:3900px'></div><button>Pay</button>";
+    let Some(app) = App::open(&[("page", page), ("tall", tall)]).await else {
+        return;
+    };
+    let y = app.find("button", "Pay").await.bounds.y;
+    assert!((3899.0..3902.0).contains(&y), "{y}");
     app.close().await;
 }
