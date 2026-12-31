@@ -49,7 +49,7 @@ and where, is in [Supported frameworks](frameworks.md).
     Selenium is tried in Python, JavaScript and Java.
     With `--grid`, the browsers are on
     [your Selenium Grid](coming-from-selenium.md#on-a-selenium-grid). Its address
-    has to be `http`, so not on a hosted Grid yet.
+    has to be `http`, so a hosted Grid does not work yet.
   - [Cypress](coming-from-cypress.md): as it is, in Firefox only. Its runs in
     Chrome, Edge and Electron are not recorded.
   - Playwright and Puppeteer: not at all.
