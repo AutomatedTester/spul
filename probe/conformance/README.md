@@ -29,6 +29,10 @@ need Ruby 3.3 or later (`SPUL_RUBY` picks which) and `bundle install` in
 `PATH` too, or at `SPUL_REDIS_SERVER`: `SPUL_REQUIRE_REDIS=1` fails them
 without it. Redis has no build for Windows, so there they are skipped.
 
+`test/mongodb.test.ts` runs a shop on the MongoDB driver and Mongoose
+(`fixtures/mongodb`), and needs MongoDB 7.0 or later: `mongod` on the `PATH`,
+or at `SPUL_MONGOD`. `SPUL_REQUIRE_MONGODB=1` fails it without one.
+
 `outside: true` in `src/probes.ts` says that a probe sends every client's
 requests to other machines to Spul's proxy and refuses the rest.
 `test/outside.test.ts` then checks it, with a stand-in for the proxy
