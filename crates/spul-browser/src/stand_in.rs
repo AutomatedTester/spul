@@ -63,13 +63,16 @@ enum Tab {
     Shows(StandIn),
     /// The page that belongs there is on its way.
     Loads(StandIn),
-    /// It got no page. If that was for a download, the browser would have
-    /// closed the tab, had it been empty.
-    Empty(StandIn),
+    /// It got no page from `url`, and stays empty. If that was for a download,
+    /// the browser would have closed the tab, had nothing been shown in it.
+    Empty {
+        url: String,
+    },
 }
 
 #[derive(Clone, Debug)]
 struct StandIn {
+    /// What the tab asked for last: a redirect leads on.
     url: String,
     request: Value,
     navigation: Value,
@@ -105,9 +108,11 @@ fn hear(tabs: &mut Tabs, event: &BidiEvent, user_context: &str, browser: &Sender
     let params = &event.params;
     let method = event.method.as_str();
     if method == DOWNLOAD {
-        // The page that opened the tab tells of it.
+        // The page that opened the tab tells of it, once the tab got no page.
+        let by_another =
+            params["userContext"].is_string() && user_context_of(params) != user_context;
         let emptied = tabs.iter().find_map(|(context, tab)| match tab {
-            Tab::Empty(s) | Tab::Loads(s) if params["url"] == s.url => Some(context.clone()),
+            Tab::Empty { url } if !by_another && params["url"] == *url => Some(context.clone()),
             _ => None,
         });
         if let Some(context) = emptied {
@@ -175,16 +180,19 @@ fn hear(tabs: &mut Tabs, event: &BidiEvent, user_context: &str, browser: &Sender
                 return false;
             }
             if method == NO_PAGE {
-                *tab = Tab::Empty(stand_in.clone());
+                // The stand-in is the tab's page from here on, and is heard.
+                *tab = Tab::Empty {
+                    url: stand_in.url.clone(),
+                };
+            } else if method == "network.beforeRequestSent" && params["navigation"].is_string() {
+                let url = params["request"]["url"].as_str().unwrap_or_default();
+                stand_in.url = url.to_owned();
             } else if method == LOAD || method == REALM_CREATED {
                 tabs.remove(context);
             }
             true
         }
-        Tab::Empty(stand_in) => {
-            if stand_in.is_told_of_by(event) {
-                return false;
-            }
+        Tab::Empty { .. } => {
             if method == STARTED {
                 tabs.remove(context);
             }
