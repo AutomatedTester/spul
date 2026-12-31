@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:9c4fc406504488af267a0d75920ab3b426b2b3325da5569be5db348b2afccb1e
+# spul:generated sha256:2b06b18e3409d4db7baeda7301ab51f19650bc87fdc0b4a17d49be5afb08ea39
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
