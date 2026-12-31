@@ -85,6 +85,7 @@ async fn a_query_to_a_file_names_its_database_or_where_it_is_in_the_service() {
     let (mut cart, _) = connect(&url, &hub, "cart", 41).await;
     let called = [
         ("/tmp/a/shop.sqlite3", "shop"),
+        ("/tmp/a/shop.sqlite3.jobs", "shop.sqlite3.jobs"),
         ("/srv/cart/storage/queue.db", "storage/queue.db"),
         ("/srv/carts/queue.db", "/srv/carts/queue.db"),
         (":memory:", ":memory:"),

@@ -126,6 +126,15 @@ async fn a_migration_that_fails_says_which_and_keeps_nothing() {
     );
 }
 
+#[tokio::test]
+async fn a_migration_that_leaves_its_transaction_open_fails() {
+    let root = migrations(&[("1.sql", "BEGIN; CREATE TABLE items (id, name);")]);
+    let declared = json!({"engine": "sqlite", "migrations": "db"});
+    let failed = served(&Databases::default(), root.path(), declared).await;
+    let why = failed.unwrap_err();
+    assert!(why.contains("1.sql") && why.contains("COMMIT"), "{why}");
+}
+
 /// The rows that refer to a table stay when a migration makes it again, as in
 /// SQLite's own program.
 #[tokio::test]

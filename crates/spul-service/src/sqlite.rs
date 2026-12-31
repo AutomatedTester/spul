@@ -298,6 +298,11 @@ mod tests {
             "INSERT INTO t VALUES (lower(hex(randomblob(16))));",
             "/* rows; */ ATTACH 'other.db' AS other;",
             "CREATE TRIGGER a AFTER INSERT ON t BEGIN SELECT 1; END;\nINSERT INTO t VALUES (random());",
+            "CREATE TABLE t AS\nSELECT random();",
+            "CREATE TABLE t AS WITH r AS(SELECT date ()) SELECT * FROM r;",
+            "INSERT INTO t VALUES (unixepoch('subsec'));",
+            "INSERT INTO t VALUES (strftime('%f'));",
+            "INSERT INTO t VALUES (date(\"now\"));",
         ] {
             let sql = sql.to_lowercase();
             assert!(engine::Engine::may_differ(&Engine, &sql), "{sql}");
@@ -308,6 +313,7 @@ mod tests {
             "CREATE TRIGGER a AFTER INSERT ON t BEGIN\n UPDATE t SET at = datetime('now'); SELECT 1;\nEND;",
             "CREATE VIEW v AS SELECT * FROM t WHERE at > date('now');",
             "-- As of 'now'.\nINSERT INTO t VALUES ('2026-01-01');",
+            "INSERT INTO t VALUES (strftime('%f', '2026-01-01'));",
         ] {
             let sql = sql.to_lowercase();
             assert!(!engine::Engine::may_differ(&Engine, &sql), "{sql}");
@@ -320,7 +326,10 @@ mod tests {
             "BEGIN;",
             "-- One.\nbegin immediate transaction; SELECT 1; COMMIT;",
             "PRAGMA journal_mode = WAL;",
+            "PRAGMA synchronous = OFF; CREATE TABLE t (n);",
             "VACUUM",
+            "\u{feff}BEGIN; SELECT 1; COMMIT;",
+            "CREATE TABLE t (\"it's\", `a--b`, [c/*d]); BEGIN; SELECT 1; COMMIT;",
         ] {
             assert!(begins(sql), "{sql}");
         }
@@ -329,8 +338,21 @@ mod tests {
             "PRAGMA foreign_keys = OFF; CREATE TABLE begin_ (n);",
             "INSERT INTO t VALUES ('x; begin; y');",
             "SELECT 1 -- begin;",
+            "CREATE TABLE t (\"a; begin; b\");",
         ] {
             assert!(!begins(sql), "{sql}");
         }
+    }
+
+    /// Something may clean up temporary files. Then they are built again.
+    #[tokio::test]
+    async fn a_built_file_that_is_gone_is_not_left_out_of_a_slice() {
+        let files = Files::new().unwrap();
+        let file = files.file("shop");
+        std::fs::write(&file, "").unwrap();
+        let kept = Box::new(files).keep().await.unwrap();
+        assert!(kept.clone().serve().await.is_ok());
+        std::fs::remove_file(file).unwrap();
+        assert!(kept.serve().await.is_err());
     }
 }
