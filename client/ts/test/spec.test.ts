@@ -103,6 +103,8 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   for (const h of hits) assert.ok(validate("protocol", "ProbeHitTest", h));
   const wheel: ProbeCommand = { type: "wheel", node: "n1" };
   assert.ok(validate("protocol", "ProbeCommand", wheel));
+  const part: ProbeCommand = { ...wheel, bounds: { x: 10, y: 450, width: 80, height: 20 } };
+  assert.ok(validate("protocol", "ProbeCommand", part));
   const turn: ProbeWheel = { x: 10, y: 20, dx: 0, dy: 120 };
   assert.ok(validate("protocol", "ProbeWheel", turn));
   const choice: ProbeChoice = { keys: ["\uE015", "\uE007"], marks: 1 };
