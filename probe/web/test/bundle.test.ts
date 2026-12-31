@@ -41,6 +41,12 @@ test("a fix for the atoms that no longer fits stops the bundle, and names the bu
   }
 });
 
+test("a fix for a file that the atoms no longer have stops the bundle too", async () => {
+  const moved = ATOMS_FIXES.map((fix) => ({ ...fix, file: "core/moved.js" }));
+  await assert.rejects(bundle("tree", moved), /core\/moved\.js no longer fits/);
+  await bundle("idle", moved);
+});
+
 test("generated/idle.js is up to date (npm run bundle -w probe/web)", async () => {
   const committed = readFileSync(new URL("../generated/idle.js", import.meta.url), "utf8");
   assert.equal(committed, await bundle("idle"));

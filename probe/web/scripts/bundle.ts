@@ -47,29 +47,42 @@ export const ATOMS_FIXES: AtomsFix[] = [
   },
 ];
 
+const noLongerFits = ({ file, bug }: AtomsFix) =>
+  new Error(`the fix for ${file} no longer fits: see whether @selenium/atoms has its own by now (${bug})`);
+
 /** `source` with the fix, which has to fit in exactly one place. */
-export function fixed(source: string, { file, bug, from, to }: AtomsFix): string {
-  if (source.split(from).length !== 2) {
-    throw new Error(`the fix for ${file} no longer fits: see whether @selenium/atoms has its own by now (${bug})`);
-  }
+export function fixed(source: string, fix: AtomsFix): string {
+  const { from, to } = fix;
+  if (source.split(from).length !== 2) throw noLongerFits(fix);
   return source.replace(from, () => to);
 }
 
-const fixAtoms: Plugin = {
+/** Puts the atoms right. A bundle that has them needs every fix, so one whose
+ * file is not there any more stops it too. */
+const fixAtoms = (fixes: AtomsFix[]): Plugin => ({
   name: "fix-atoms",
-  setup({ onLoad }) {
+  setup({ onLoad, onEnd }) {
+    let hasAtoms = false;
+    const left = new Set(fixes);
     onLoad({ filter: /[\\/]@selenium[\\/]atoms[\\/].*\.js$/ }, ({ path }) => {
-      const fix = ATOMS_FIXES.find(({ file }) => path.replaceAll("\\", "/").endsWith(file));
-      return fix && { contents: fixed(readFileSync(path, "utf8"), fix), loader: "js" };
+      hasAtoms = true;
+      const fix = fixes.find(({ file }) => path.replaceAll("\\", "/").endsWith(file));
+      if (!fix) return;
+      left.delete(fix);
+      return { contents: fixed(readFileSync(path, "utf8"), fix), loader: "js" };
+    });
+    onEnd(({ errors }) => {
+      const [fix] = left;
+      if (hasAtoms && fix && errors.length === 0) throw noLongerFits(fix);
     });
   },
-};
+});
 
 const header = (name: Probe) =>
   `// Generated from probe/web/src/${name}.ts by \`npm run bundle -w probe/web\`. Do not edit.\n` +
   (name === "tree" ? ATOMS_NOTICE : "");
 
-export async function bundle(name: Probe = "tree"): Promise<string> {
+export async function bundle(name: Probe = "tree", fixes = ATOMS_FIXES): Promise<string> {
   const result = await build({
     // Paths in the output are relative to probe/web, wherever this runs from.
     absWorkingDir: fileURLToPath(new URL("..", import.meta.url)),
@@ -83,7 +96,7 @@ export async function bundle(name: Probe = "tree"): Promise<string> {
     charset: "utf8",
     legalComments: "inline",
     logLevel: "silent",
-    plugins: [fixAtoms],
+    plugins: [fixAtoms(fixes)],
   });
   return header(name) + result.outputFiles[0]!.text;
 }
