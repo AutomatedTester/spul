@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:79743548cd62334f143d56bca1bf151112d03e333ec527dc5dd8bef35df81b3f
+# spul:generated sha256:43eb94024912c141f04cf7eeabfd01fd0342baef66b82de151025be5bba73978
 name: spul-move-from-playwright
 description: "Move a project's Playwright tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace Playwright tests."
 license: Apache-2.0
@@ -19,7 +19,7 @@ line: read what each test is about, and write that.
    - WebKit, a phone's touch or user agent, or a site the project does not build;
    - a file upload or download, a drag, a double or right click, or a key pressed by itself
      (Enter after typing works);
-   - a date field or a slider: `type` leaves a date empty, and passes;
+   - a slider or a colour field: `type` does not set these;
    - a location, a permission, dark mode, cookies, headers or being offline;
    - an iframe, a new tab, two pages at once, or a yes to the browser's own `confirm`;
    - screenshots that are compared, or Python, Java or C#: Spul's client is in TypeScript.
@@ -113,7 +113,7 @@ line: read what each test is about, and write that.
 | `getByText(t)` | `session.app.role("text", t)`, or the heading, button, link or cell whose name it is |
 | `a.getByRole`, `filter`, `first`, `nth` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
 | `click`, `hover`, `scrollIntoViewIfNeeded` | `tap()`, `hover()`, `scroll()` |
-| `fill(v)`, `clear()` | `type(v)`, which replaces what is there; `type("")` |
+| `fill(v)`, `clear()` | `type(v)`, which replaces what is there; `type("")`. A date is `type("2026-12-31")` |
 | `press("Enter")` after typing | `type("mug\n")` |
 | `check`, `uncheck` | `tap()`, which turns it to the other |
 | `selectOption(v)` | `choose(text)`: what the option says, not its `value` |
