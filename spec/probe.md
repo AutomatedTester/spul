@@ -386,6 +386,11 @@ forward in the history is leaving too, but Firefox does not tell the page
 of a move to another origin, so there the probe sees it only once the page
 goes.
 
+A frame leaves its page as well. Its probe says `leaving` from the moment it
+sets off and `navigation` once it goes, and the page around it is busy for as
+long. The daemon sends `navigation.ended` to the frame and to the page that
+the frame is in.
+
 A page is not told of a navigation that brings no page: a download, an
 answer with no content (204 or 205), or a failure. The browser tells the
 daemon, which sends `navigation.ended` with the URL the page set off for.
