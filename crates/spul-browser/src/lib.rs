@@ -10,6 +10,7 @@ pub mod browser;
 pub mod chromium;
 mod classic;
 pub mod counts;
+mod cypress;
 pub mod endpoint;
 pub mod finder;
 mod history;
