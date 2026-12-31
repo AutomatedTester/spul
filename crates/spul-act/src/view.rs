@@ -57,6 +57,17 @@ pub(crate) fn seen_around(root: &Node, id: &str) -> Bounds {
         .map_or(root.bounds, |(_, seen)| *seen)
 }
 
+/// Whether a frame in this document is at the point.
+pub(crate) fn over_frame(page: &Node, at: (f64, f64)) -> bool {
+    page.children.iter().any(|n| {
+        if n.children.iter().any(is_page) || n.role == "iframe" {
+            inside(&n.bounds, at)
+        } else {
+            over_frame(n, at)
+        }
+    })
+}
+
 /// What to scroll next to bring the node's centre into view, or `None` if it
 /// is there. A frame is scrolled first, unless it is out of view itself.
 pub(crate) fn cut<'t>(root: &'t Node, target: &Node) -> Option<Cut<'t>> {

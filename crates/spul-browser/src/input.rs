@@ -43,9 +43,9 @@ const SANDBOX: &str = "spul-input";
 /// How many frames deep routing looks before it stops.
 const MAX_DEPTH: usize = 16;
 
-/// The frame under a point: its window, where its content box starts and how
-/// many of this document's pixels one of the frame's takes, or null if the
-/// point is not over a frame.
+/// The frame under a point: its window, where its content box starts, how
+/// many of this document's pixels one of the frame's takes and whether its
+/// page may scroll, or null if the point is not over a frame.
 const FRAME_AT: &str = r#"(x, y) => {
   let el = document.elementFromPoint(x, y);
   while (el?.shadowRoot) {
@@ -58,18 +58,20 @@ const FRAME_AT: &str = r#"(x, y) => {
   }
   const box = el.getBoundingClientRect();
   const style = getComputedStyle(el);
-  const scale = box.width / el.offsetWidth || 1;
+  // offsetWidth is rounded.
+  const scale = Math.abs(box.width - el.offsetWidth) < 1 ? 1 : box.width / el.offsetWidth || 1;
   return [
     el.contentWindow,
     box.left + (el.clientLeft + parseFloat(style.paddingLeft)) * scale,
     box.top + (el.clientTop + parseFloat(style.paddingTop)) * scale,
     scale,
+    !["no", "off", "noscroll"].includes(el.getAttribute("scrolling")?.toLowerCase()),
   ];
 }"#;
 
 /// Whether a wheel turned at a point by so much scrolls anything of this
-/// document.
-const SCROLLS_AT: &str = r#"(x, y, dx, dy) => {
+/// document, whose frame may keep the page itself from scrolling.
+const SCROLLS_AT: &str = r#"(x, y, dx, dy, may) => {
   let el = document.elementFromPoint(x, y);
   while (el?.shadowRoot) {
     const inner = el.shadowRoot.elementFromPoint(x, y);
@@ -78,8 +80,11 @@ const SCROLLS_AT: &str = r#"(x, y, dx, dy) => {
   }
   const page = document.scrollingElement;
   const room = (by, at, most) => (by > 0 ? at < most - 1 : by < 0 && at > 0);
+  // What the body says goes for the page, unless the root element says it.
+  const root = getComputedStyle(document.documentElement);
+  const says = root.overflowX === "visible" && root.overflowY === "visible" && document.body;
   const can = (el) => {
-    const style = getComputedStyle(el);
+    const style = el !== page ? getComputedStyle(el) : says ? getComputedStyle(says) : root;
     const takes = (overflow) =>
       el === page
         ? overflow !== "hidden" && overflow !== "clip"
@@ -92,7 +97,7 @@ const SCROLLS_AT: &str = r#"(x, y, dx, dy) => {
   for (; el; el = el.assignedSlot ?? el.parentElement ?? el.getRootNode().host) {
     if (el !== page && can(el)) return true;
   }
-  return !!page && can(page);
+  return !!may && !!page && can(page);
 }"#;
 
 /// The frame that holds focus, or null if focus is in this document.
@@ -102,7 +107,7 @@ const FOCUSED_FRAME: &str = r#"() => {
   if (!el || (el.localName !== "iframe" && el.localName !== "frame") || !el.contentWindow) {
     return null;
   }
-  return [el.contentWindow, 0, 0, 1];
+  return [el.contentWindow, 0, 0, 1, true];
 }"#;
 
 /// What decides where a batch of input goes.
@@ -318,6 +323,8 @@ async fn find(
 ) -> ToolResult<(String, Value)> {
     let mut context = top.to_owned();
     let mut place = Place::TOP;
+    // Whether the frame lets its page scroll.
+    let mut may_scroll = true;
     // The innermost document so far that a wheel scrolls.
     let mut scrolls = None;
     for _ in 0..MAX_DEPTH {
@@ -329,7 +336,11 @@ async fn find(
             _ => (FOCUSED_FRAME, vec![]),
         };
         if let Aim::Wheel { by, .. } = aim {
-            let by = [by.0 / place.scale, by.1 / place.scale];
+            let by = [
+                by.0 / place.scale,
+                by.1 / place.scale,
+                f64::from(u8::from(may_scroll)),
+            ];
             let turned = [&arguments[..], &by].concat();
             // The top gets what no frame takes, whether it scrolls or not.
             if context != top
@@ -342,10 +353,11 @@ async fn find(
         if value["type"] != "array" {
             break;
         }
-        let Some((child, inner)) = frame_of(&value) else {
+        let Some((child, inner, scrolls)) = frame_of(&value) else {
             return Err(internal(format!("bad frame for input: {value}")));
         };
         context = child;
+        may_scroll = scrolls;
         place = place.then(inner);
     }
     if let Aim::Wheel { .. } = aim {
@@ -388,10 +400,10 @@ async fn ask(
     Ok(result["result"].take())
 }
 
-/// The frame a routing script answered with: its context and its place in
-/// the document that was asked.
-fn frame_of(value: &Value) -> Option<(String, Place)> {
-    let [window, left, top, scale] = value["value"].as_array()?.as_slice() else {
+/// The frame a routing script answered with: its context, its place in the
+/// document that was asked, and whether its page may scroll.
+fn frame_of(value: &Value) -> Option<(String, Place, bool)> {
+    let [window, left, top, scale, scrolls] = value["value"].as_array()?.as_slice() else {
         return None;
     };
     let number = |v| remote_value_to_json(v).as_f64();
@@ -402,6 +414,7 @@ fn frame_of(value: &Value) -> Option<(String, Place)> {
             top: number(top)?,
             scale: number(scale)?,
         },
+        scrolls["value"].as_bool()?,
     ))
 }
 

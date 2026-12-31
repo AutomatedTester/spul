@@ -59,23 +59,31 @@ pub trait BrowserSession: Send + Sync {
         Ok((document, self.probe_call(command).await?))
     }
     /// Asks the probe of a frame, named by its browsing context, or of the
-    /// page for its tree, with the frames that are in it. By default a page
-    /// has none that it can name.
-    async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<Snapshot> {
+    /// page for its tree, with the frames that are in it. `None` if no probe
+    /// is there: the frame is gone, or shows what has none. By default a page
+    /// has no frame that it can name.
+    async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<Option<Snapshot>> {
         if frame.is_some() {
             return Err(ToolError::NotImplemented("a frame's tree"));
         }
         let command = json!(ProbeCommand::Snapshot);
         let (document, reply) = self.probe_call_from(command).await?;
-        Ok(Snapshot {
+        Ok(Some(Snapshot {
             document,
             reply,
             frames: Vec::new(),
-        })
+        }))
     }
     /// Sends a probe command to a frame, named by its browsing context.
-    async fn probe_call_frame(&self, _frame: &str, _command: Value) -> ToolResult<Value> {
+    /// `None` if no probe is there, as in
+    /// [`probe_snapshot`](Self::probe_snapshot).
+    async fn probe_call_frame(&self, _frame: &str, _command: Value) -> ToolResult<Option<Value>> {
         Err(ToolError::NotImplemented("a frame's probe"))
+    }
+    /// Names the document a frame shows, as [`document`](Self::document) does
+    /// the page's. `None` if the frame is gone.
+    async fn frame_document(&self, _frame: &str) -> ToolResult<Option<String>> {
+        Err(ToolError::NotImplemented("a frame's document"))
     }
     /// Unregisters a script [`add_preload_script`](Self::add_preload_script)
     /// returned the id of. Pages already loaded keep it; new ones do not

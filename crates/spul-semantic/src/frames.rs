@@ -6,23 +6,29 @@ use std::collections::HashMap;
 
 use spul_protocol::protocol::{Bounds, Node, ProbeFrame, ProbeSnapshot};
 
-use crate::{Look, Place};
+use crate::{Look, Place, Shown};
 
 /// A document with the documents in its frames.
 pub(crate) struct Page {
     /// Named as [`Look::document`] is.
     pub document: Option<String>,
     pub snapshot: ProbeSnapshot,
-    /// What the snapshot's `frames` show, in the same order. `None` for one
-    /// with no probe that answers.
-    pub inside: Vec<Option<Inside>>,
+    /// What the snapshot's `frames` show, in the same order.
+    pub inside: Vec<Inside>,
 }
 
 /// What a frame shows.
-pub(crate) struct Inside {
-    pub context: String,
-    pub page: Page,
+pub(crate) enum Inside {
+    /// A page, in this browsing context.
+    Page(String, Page),
+    /// No page with a probe.
+    Nothing,
+    /// A page that did not give its tree.
+    Unread,
 }
+
+/// The state of a frame whose page did not give its tree.
+pub(crate) const UNREAD: &str = "unread";
 
 /// Where a document's viewport is in the top-level one.
 #[derive(Debug, Clone, Copy)]
@@ -64,6 +70,8 @@ pub(crate) struct Frame {
     /// What its nodes' ids start with.
     prefix: String,
     view: View,
+    /// The documents its nodes are in, the page first.
+    around: Vec<Shown>,
 }
 
 impl Frame {
@@ -89,7 +97,7 @@ pub(crate) struct Frames {
     /// How often only a frame has changed.
     changes: u64,
     /// Each document in a frame of the last tree, with its version.
-    parts: Vec<(String, u64)>,
+    parts: Vec<(String, Option<u64>)>,
     /// By the id of each frame's node, the document it showed last and how
     /// many it has shown.
     shown: HashMap<String, (Option<String>, u32)>,
@@ -110,7 +118,7 @@ impl Frames {
         let own = page.snapshot.version;
         let before = std::mem::take(&mut self.parts);
         self.frames.clear();
-        let root = self.put(page, "", View::TOP, false, true);
+        let root = self.put(page, "", View::TOP, &[], false, true);
         if self.version == Some(own) && self.parts != before {
             self.changes += 1;
         }
@@ -123,18 +131,41 @@ impl Frames {
     }
 
     /// The tree of a page and its frames, as the whole tree has it.
-    fn put(&mut self, page: Page, prefix: &str, view: View, hidden: bool, focused: bool) -> Node {
+    fn put(
+        &mut self,
+        page: Page,
+        prefix: &str,
+        view: View,
+        around: &[Shown],
+        hidden: bool,
+        focused: bool,
+    ) -> Node {
         let ProbeSnapshot {
-            mut root, frames, ..
+            mut root,
+            frames,
+            version,
         } = page.snapshot;
+        let mut around = around.to_vec();
+        around.push(Shown {
+            document: page.document,
+            version,
+        });
         if !prefix.is_empty() {
             adopt(&mut root, prefix, &view, hidden, focused);
         }
         for (frame, inside) in frames.iter().zip(page.inside) {
             let id = format!("{prefix}{}", frame.node);
-            let (Some(Inside { context, page }), Some(node)) = (inside, find(&mut root, &id))
-            else {
+            let Some(node) = find(&mut root, &id) else {
                 continue;
+            };
+            let (context, page) = match inside {
+                Inside::Page(context, page) => (context, page),
+                Inside::Nothing => continue,
+                Inside::Unread => {
+                    node.states.push(UNREAD.into());
+                    self.parts.push((id, None));
+                    continue;
+                }
             };
             // Another document's probe numbers its nodes afresh.
             let shown = self.shown.entry(id.clone()).or_default();
@@ -146,16 +177,25 @@ impl Frames {
                 n => format!("{id}.{n}/"),
             };
             let view = view.of(frame);
-            self.parts.push((prefix.clone(), page.snapshot.version));
+            self.parts
+                .push((prefix.clone(), Some(page.snapshot.version)));
             let known = Frame {
                 context,
                 prefix: prefix.clone(),
                 view,
+                around: [
+                    &around[..],
+                    &[Shown {
+                        document: page.document.clone(),
+                        version: page.snapshot.version,
+                    }],
+                ]
+                .concat(),
             };
             self.frames.insert(id, known);
             let has = |state: &str| node.states.iter().any(|s| s == state);
             let (hidden, focused) = (has("hidden"), has("focused"));
-            node.children = vec![self.put(page, &prefix, view, hidden, focused)];
+            node.children = vec![self.put(page, &prefix, view, &around, hidden, focused)];
         }
         root
     }
@@ -175,6 +215,13 @@ impl Frames {
         Place {
             frame: inside.map(|(frame, _)| frame.context.clone()),
             node: inside.map_or(node, |(_, own)| own).to_owned(),
+            around: match inside {
+                Some((frame, _)) => frame.around.clone(),
+                None => vec![Shown {
+                    document: self.page.clone(),
+                    version: self.version.unwrap_or_default(),
+                }],
+            },
         }
     }
 }
@@ -210,6 +257,7 @@ fn find<'a>(node: &'a mut Node, id: &str) -> Option<&'a mut Node> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use spul_protocol::protocol::Locator;
 
     use super::*;
 
@@ -232,9 +280,9 @@ mod tests {
         Page {
             document: Some(document.into()),
             snapshot: serde_json::from_value(snapshot).unwrap(),
-            inside: vec![inside.map(|page| Inside {
-                context: format!("context of {}", page.document.as_deref().unwrap()),
-                page,
+            inside: vec![inside.map_or(Inside::Nothing, |page| {
+                let context = format!("context of {}", page.document.as_deref().unwrap());
+                Inside::Page(context, page)
             })],
         }
     }
@@ -265,7 +313,7 @@ mod tests {
             ["n1", "n2", "n2/n1", "n2/n2", "n2/n2/n1", "n2/n2/n2", "n2/n2/n3", "n2/n3", "n3"]
         );
         let place = |id| {
-            let Place { frame, node } = frames.place(id);
+            let Place { frame, node, .. } = frames.place(id);
             (frame, node)
         };
         assert_eq!(place("n3"), (None, "n3".into()));
@@ -310,6 +358,44 @@ mod tests {
         assert_eq!(last("second"), ("n2.2/n1".into(), 2));
         // Shown again, it may have been loaded again.
         assert_eq!(last("first"), ("n2.3/n1".into(), 3));
+    }
+
+    #[test]
+    fn a_node_stands_still_while_the_documents_around_it_do() {
+        let mut frames = Frames::default();
+        let mut around = |top, inside, id: &str| {
+            frames.join(page("top", top, &[], Some(page("in", inside, &[], None))));
+            let around = frames.place(id).around;
+            around.iter().map(|s| s.version).collect::<Vec<_>>()
+        };
+        assert_eq!(around(1, 1, "n3"), [1]);
+        assert_eq!(around(1, 2, "n3"), [1]);
+        assert_eq!(around(1, 2, "n2/n3"), [1, 2]);
+        assert_eq!(around(4, 3, "n2/n3"), [4, 3]);
+    }
+
+    #[test]
+    fn a_frame_that_did_not_answer_keeps_a_locator_from_finding_nothing() {
+        let mut frames = Frames::default();
+        let mut top = page("top", 1, &[], None);
+        top.inside = vec![Inside::Unread];
+        let look = frames.join(top);
+        let role = |role: &str| Locator {
+            role: Some(role.into()),
+            ..Locator::default()
+        };
+        assert!(crate::resolve(&look.root, &role("link")).is_err());
+        assert_eq!(
+            crate::resolve(&look.root, &role("button")),
+            Ok(crate::Resolution::One("n3".into()))
+        );
+        // It answers again.
+        let look = frames.join(page("top", 1, &[], None));
+        assert_eq!(look.version, 2);
+        assert_eq!(
+            crate::resolve(&look.root, &role("link")),
+            Ok(crate::Resolution::None)
+        );
     }
 
     #[test]

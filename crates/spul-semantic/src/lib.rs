@@ -49,6 +49,18 @@ pub struct Place {
     pub frame: Option<String>,
     /// The id that the frame's own probe gave it.
     pub node: String,
+    /// The documents it is in, the app's own first: all that has to stand
+    /// still for the node to. Empty from a source with only one document.
+    pub around: Vec<Shown>,
+}
+
+/// A document that a tree has a part of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// Named as [`Look::document`] is.
+    pub document: Option<String>,
+    /// The version its own probe gave that part.
+    pub version: u64,
 }
 
 /// Where the tree comes from: in-page script, or the engine itself.
@@ -66,6 +78,7 @@ pub trait TreeSource: Send + Sync {
         Place {
             frame: None,
             node: node.to_owned(),
+            around: Vec::new(),
         }
     }
     /// The id of the deepest node a hit-test at this point returns, if any.

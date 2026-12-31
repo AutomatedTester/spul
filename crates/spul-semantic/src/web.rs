@@ -10,14 +10,16 @@
 //! [`BrowserSession::probe_call`] calls.
 
 use std::{
+    collections::HashSet,
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use serde_json::Value;
-use spul_browser::{browser::BrowserKind, BrowserSession};
+use spul_browser::{browser::BrowserKind, BrowserSession, Snapshot};
 use spul_protocol::{
     protocol::{Node, ProbeCommand, ProbeSnapshot},
     tool::{ToolError, ToolResult},
@@ -91,6 +93,20 @@ spul.handlers.chosen = () => tree().chosen();
 pub struct WebTree {
     browser: Arc<dyn BrowserSession>,
     frames: Mutex<Frames>,
+    /// The frames that did not answer the last time, by their browsing
+    /// contexts.
+    silent: Mutex<HashSet<String>>,
+}
+
+/// How long a frame has to give its tree. The page waits for no longer: a
+/// person can use it while an advert in it is busy.
+const FRAME_ANSWERS: Duration = Duration::from_secs(5);
+
+/// How long one has that did not answer the last time.
+const STILL_SILENT: Duration = Duration::from_millis(250);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl WebTree {
@@ -101,36 +117,70 @@ impl WebTree {
         Ok(WebTree {
             browser,
             frames: Mutex::default(),
+            silent: Mutex::default(),
         })
     }
 
     fn frames(&self) -> MutexGuard<'_, Frames> {
-        self.frames.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.frames)
+    }
+
+    fn silent(&self) -> MutexGuard<'_, HashSet<String>> {
+        lock(&self.silent)
     }
 
     /// The tree of a frame's document, or of the page's, and those in it.
+    /// `None` if no probe is there.
     fn page<'a>(
         &'a self,
         frame: Option<&'a str>,
         depth: usize,
-    ) -> Pin<Box<dyn Future<Output = ToolResult<Page>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = ToolResult<Option<Page>>> + Send + 'a>> {
         Box::pin(async move {
-            let said = self.browser.probe_snapshot(frame).await?;
+            let said = match frame {
+                None => self.browser.probe_snapshot(None).await?,
+                Some(frame) => self.frame_snapshot(frame).await?,
+            };
+            let Some(said) = said else {
+                return Ok(None);
+            };
             let snapshot: ProbeSnapshot = serde_json::from_value(said.reply)
                 .map_err(|e| internal(format!("the probe's snapshot: {e}")))?;
             let inside = said.frames.into_iter().map(|context| async move {
-                let context = context.filter(|_| depth < MAX_DEPTH)?;
-                // One that shows an error page or a PDF has no probe, and one
-                // may go as it is asked.
-                let page = self.page(Some(&context), depth + 1).await.ok()?;
-                Some(Inside { context, page })
+                let Some(context) = context else {
+                    return Inside::Nothing;
+                };
+                if depth == MAX_DEPTH {
+                    return Inside::Unread;
+                }
+                match self.page(Some(&context), depth + 1).await {
+                    Ok(Some(page)) => Inside::Page(context, page),
+                    Ok(None) => Inside::Nothing,
+                    Err(_) => Inside::Unread,
+                }
             });
-            Ok(Page {
+            Ok(Some(Page {
                 document: said.document,
                 inside: futures_util::future::join_all(inside).await,
                 snapshot,
-            })
+            }))
         })
+    }
+
+    /// Asks a frame's document for its tree. One that was too busy to answer
+    /// has less time the next time, so that it holds up one look and no more.
+    async fn frame_snapshot(&self, frame: &str) -> ToolResult<Option<Snapshot>> {
+        let limit = match self.silent().contains(frame) {
+            true => STILL_SILENT,
+            false => FRAME_ANSWERS,
+        };
+        let asked = tokio::time::timeout(limit, self.browser.probe_snapshot(Some(frame))).await;
+        let Ok(answer) = asked else {
+            self.silent().insert(frame.to_owned());
+            return Err(internal("the frame does not answer"));
+        };
+        self.silent().remove(frame);
+        answer
     }
 
     /// The id that a document's own probe gives for the deepest node at a
@@ -139,7 +189,10 @@ impl WebTree {
         let command = serde_json::to_value(ProbeCommand::HitTest { x, y }).map_err(internal)?;
         let reply = match frame {
             None => self.browser.probe_call(command).await?,
-            Some(frame) => self.browser.probe_call_frame(frame, command).await?,
+            Some(frame) => {
+                let reply = self.browser.probe_call_frame(frame, command).await?;
+                reply.unwrap_or(Value::Null)
+            }
         };
         match reply {
             Value::Null => Ok(None),
@@ -159,6 +212,7 @@ fn internal(e: impl std::fmt::Display) -> ToolError {
 impl TreeSource for WebTree {
     async fn look(&self) -> ToolResult<Look> {
         let page = self.page(None, 0).await?;
+        let page = page.ok_or_else(|| internal("there is no probe in this document"))?;
         Ok(self.frames().join(page))
     }
 
@@ -174,9 +228,13 @@ impl TreeSource for WebTree {
             let Some(frame) = self.frames().frame(&hit).cloned() else {
                 return Ok(Some(hit));
             };
+            // What is there is in a frame that nothing has been found in.
+            if self.silent().contains(&frame.context) {
+                return Ok(Some(hit));
+            }
             let (x, y) = frame.point(x, y);
             // On the frame's border, or in one that has just gone.
-            let Ok(Some(inside)) = self.hit(Some(&frame.context), x, y).await else {
+            let Some(inside) = self.hit(Some(&frame.context), x, y).await? else {
                 return Ok(Some(hit));
             };
             hit = frame.id(&inside);

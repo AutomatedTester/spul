@@ -53,6 +53,9 @@ and where, is in [Supported frameworks](frameworks.md).
   drag something, to choose a file for an upload or to press a key by itself.
 - **Closed shadow roots.** Spul sees into frames, those of another site too,
   and into open shadow roots, but not into a closed one.
+- **Frames that a script writes into** with `document.write`, as some older text
+  editors do, and frames that are turned or skewed. Spul shows what is in them,
+  but an action there may not work.
 - **Back and forward work, and other events around the app do not yet**, such as
   going to the background or getting a push message.
 

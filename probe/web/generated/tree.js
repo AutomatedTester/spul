@@ -1780,7 +1780,7 @@ var __spulTree = (() => {
   function placeOf(el) {
     const box = el.getBoundingClientRect();
     const style = getComputedStyle(el);
-    const scale = box.width / el.offsetWidth || 1;
+    const scale = Math.abs(box.width - el.offsetWidth) < 1 ? 1 : box.width / el.offsetWidth || 1;
     return {
       left: box.left + (el.clientLeft + parseFloat(style.paddingLeft)) * scale,
       top: box.top + (el.clientTop + parseFloat(style.paddingTop)) * scale,

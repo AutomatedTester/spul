@@ -420,7 +420,8 @@ function isFrame(el: Element): el is HTMLIFrameElement {
 function placeOf(el: HTMLIFrameElement): Omit<ProbeFrame, "node"> {
   const box = el.getBoundingClientRect();
   const style = getComputedStyle(el);
-  const scale = box.width / el.offsetWidth || 1;
+  // offsetWidth is rounded.
+  const scale = Math.abs(box.width - el.offsetWidth) < 1 ? 1 : box.width / el.offsetWidth || 1;
   return {
     left: box.left + (el.clientLeft + parseFloat(style.paddingLeft)) * scale,
     top: box.top + (el.clientTop + parseFloat(style.paddingTop)) * scale,
