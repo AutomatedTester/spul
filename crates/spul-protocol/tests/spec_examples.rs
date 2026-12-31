@@ -525,7 +525,7 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
     use spul_protocol::world::{snapshot_inputs, ClockDecl, ClockMode, Device, Viewport};
     let setup = format!("sha256:{}", "ab".repeat(32));
     assert_eq!(
-        snapshot_inputs(&setup, None, None, None, None),
+        snapshot_inputs(&setup, None, None, None, None, None),
         "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115"
     );
     let device = Device {
@@ -544,7 +544,7 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
         soon_ms: None,
     };
     assert_eq!(
-        snapshot_inputs(&setup, Some(&device), Some(&clock), Some(1234), None),
+        snapshot_inputs(&setup, Some(&device), Some(&clock), Some(1234), None, None),
         "sha256:707ce5bedc6907ccf5bcbf2e33050c5205547b6e5a50716107111ef5c98038a2"
     );
     // The default written out is the same clock; another value is not.
@@ -553,7 +553,7 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
             soon_ms: Some(ms),
             ..clock.clone()
         };
-        snapshot_inputs(&setup, Some(&device), Some(&clock), Some(1234), None)
+        snapshot_inputs(&setup, Some(&device), Some(&clock), Some(1234), None, None)
     };
     assert_eq!(
         soon(300),
@@ -571,8 +571,14 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
     .unwrap();
     let headers = [("X-Tenant".to_owned(), "acme".to_owned())].into();
     assert_eq!(
-        snapshot_inputs(&setup, Some(&person), None, None, Some(&headers)),
+        snapshot_inputs(&setup, Some(&person), None, None, Some(&headers), None),
         "sha256:d9753b7bd9dea50be6b91bf1932259ea882085551e06162f1e393549be54210c"
+    );
+    let cookies = [("consent", "all"), ("Flag", "a=1, b")];
+    let cookies = cookies.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    assert_eq!(
+        snapshot_inputs(&setup, None, None, None, None, Some(&cookies.into())),
+        "sha256:c0e5ed61000357c9f9087f0129c9b4b4aa5190d2275030676223fe94d93b3068"
     );
 }
 

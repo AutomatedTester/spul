@@ -147,6 +147,8 @@ export interface WorldSettings {
   device?: Device;
   /** Headers the app's servers get with each request of the browser, by name. */
   headers?: Record<string, string>;
+  /** Cookies the browser has as the app opens, by name. */
+  cookies?: Record<string, string>;
   /** The snapshot each test starts from: a key of World.snapshots. */
   snapshot?: string;
   /** The slice whose services run for real: a key of [slices]. */
@@ -207,7 +209,7 @@ export const DEFAULT_CLOCK_START = "2000-01-01T00:00:00Z";
  */
 export async function snapshotInputs(
   setupHash: string,
-  world: { device?: Device; clock?: ClockDecl; seed?: number; headers?: Record<string, string> },
+  world: { device?: Device; clock?: ClockDecl; seed?: number; headers?: Record<string, string>; cookies?: Record<string, string> },
 ): Promise<string> {
   const device = world.device ?? {};
   const v = device.viewport;
@@ -230,6 +232,9 @@ export async function snapshotInputs(
       .map(([name, value]) => [name.toLowerCase(), value] as const)
       .sort(([a], [b]) => (a < b ? -1 : 1))
       .map(([name, value]) => `header=${name}:${value}`),
+    ...Object.entries(world.cookies ?? {})
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, value]) => `cookie=${name}=${value}`),
     `clock=${world.clock?.mode ?? "virtual"}@${world.clock?.start ?? DEFAULT_CLOCK_START}+${world.clock?.soon_ms ?? SOON_MS}`,
     `seed=${world.seed ?? 0}`,
   ].join("\n");

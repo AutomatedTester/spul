@@ -32,6 +32,7 @@ field has a default that controls its part of the world:
 | `seed` | `0` | The seed for the page's `Math.random` and `crypto.getRandomValues`, and for what the services draw at random ([`probe.md`](probe.md)). |
 | `device` | the browser's | Locale, time zone, viewport and more (see "The device"). |
 | `headers` | none | Headers the app's servers get with each request of the browser (see "Headers"). |
+| `cookies` | none | Cookies the browser has as the app opens (see "Cookies"). |
 | `snapshots` | none | Named snapshots and the setup functions that build them. |
 | `snapshot` | none | The snapshot each test starts from. |
 | `slice` | none | The slice whose services run for real ([`services.md`](services.md)). |
@@ -281,7 +282,7 @@ compares nothing, and `contract.check` compares by its own rules
 `overrides` is a list of per-test changes (`WorldOverride`). Each applies to
 the tests whose names match its `tests` glob, in the order listed, on top of
 the table: a later value wins field by field, inside `tapes`, `clock` and
-`device` too, `fixtures` and `headers` merge by name (a header's in any case), and `pass_through`, `polls` and `faults` replace the list. `network`,
+`device` too, `fixtures`, `headers` and `cookies` merge by name (a header's in any case), and `pass_through`, `polls` and `faults` replace the list. `network`,
 `snapshots` and `redact` hold for the whole repository and cannot be
 overridden.
 
@@ -463,6 +464,19 @@ the browser has sent the request, so they cause no preflight.
 A world that is `open` and names no `slice` has no gate to add them, and a
 session in it that has `headers` does not start: a `not_implemented` tool error.
 
+### Cookies
+
+`cookies` are for what a browser that was here before still has, such as the
+person's choice on a consent banner or a flag. The browser has them before the
+first page loads, for the origin of the session's first `app.open` (or of the
+page of its first component), on every path. They go with the browser session,
+scripts can read them, and at an `https` origin they are `secure`. After that
+they are the app's to change: a later `app.open` does not bring them back. One
+takes the place of a snapshot's cookie of its name.
+
+State that takes signing in belongs in a snapshot, whose setup function does
+that through the app.
+
 ### Snapshots
 
 `snapshots` names each snapshot and its setup function: a module path
@@ -485,13 +499,14 @@ setup=<the setup module's dependency hash>
 locale=<device.locale, or empty>
 timezone=<device.timezone, or empty>
 viewport=<width>x<height>@<device_pixel_ratio>   (no @ part without a ratio; empty without a viewport)
-color_scheme=<device.color_scheme>              (this line and the next six only where given)
+color_scheme=<device.color_scheme>              (this line and the next seven only where given)
 reduced_motion=<device.reduced_motion>
 user_agent=<device.user_agent>
 touch=<device.touch>
 location=<latitude>,<longitude>,<accuracy>      (accuracy 1 by default)
 permission=<name>:<answer>                      (one line per permission, by name)
 header=<name in lower case>:<value>             (one line per header of the world, by name)
+cookie=<name>=<value>                           (one line per cookie of the world, by name)
 clock=<clock.mode>@<clock.start>+<clock.soon_ms>
                                                 (defaults applied: virtual@2000-01-01T00:00:00Z+300)
 seed=<seed>                                     (0 by default)
@@ -513,6 +528,10 @@ With nothing declared but a device whose `color_scheme` is `dark`,
 51.5, -0.12 and `permissions` grants `geolocation` and denies `camera`, and the
 header `X-Tenant: acme`, it is
 `sha256:d9753b7bd9dea50be6b91bf1932259ea882085551e06162f1e393549be54210c`.
+
+With nothing declared but the cookies `consent`, which is `all`, and `Flag`,
+which is `a=1, b`, it is
+`sha256:c0e5ed61000357c9f9087f0129c9b4b4aa5190d2275030676223fe94d93b3068`.
 
 The snapshot's id hashes the key in turn.
 Its id is `sha256:` and the hex SHA-256 of the UTF-8 text

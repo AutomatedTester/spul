@@ -32,6 +32,9 @@ pub struct World {
     /// name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<BTreeMap<String, String>>,
+    /// Cookies the browser has as the app opens, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookies: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshots: Option<BTreeMap<String, SnapshotDecl>>,
     /// The snapshot each test starts from: a key of `snapshots`.
@@ -75,6 +78,9 @@ pub struct WorldOverride {
     /// name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<BTreeMap<String, String>>,
+    /// Cookies the browser has as the app opens, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookies: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -524,6 +530,7 @@ pub fn snapshot_inputs(
     clock: Option<&ClockDecl>,
     seed: Option<u32>,
     headers: Option<&BTreeMap<String, String>>,
+    cookies: Option<&BTreeMap<String, String>>,
 ) -> String {
     use sha2::{Digest, Sha256};
     let device = device.cloned().unwrap_or_default();
@@ -567,6 +574,9 @@ pub fn snapshot_inputs(
     let headers: BTreeMap<_, _> = headers.map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
     for (name, value) in headers {
         lines.push(format!("header={name}:{value}"));
+    }
+    for (name, value) in cookies.into_iter().flatten() {
+        lines.push(format!("cookie={name}={value}"));
     }
     lines.push(format!("clock={mode}@{start}+{soon}"));
     lines.push(format!("seed={}", seed.unwrap_or(0)));

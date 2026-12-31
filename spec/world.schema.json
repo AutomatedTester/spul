@@ -20,6 +20,7 @@
         "seed": { "$ref": "#/$defs/Seed" },
         "device": { "$ref": "#/$defs/Device" },
         "headers": { "$ref": "#/$defs/RequestHeaders" },
+        "cookies": { "$ref": "#/$defs/StartCookies" },
         "snapshots": {
           "description": "Named snapshots of browser state, by name.",
           "type": "object",
@@ -52,6 +53,7 @@
         "seed": { "$ref": "#/$defs/Seed" },
         "device": { "$ref": "#/$defs/Device" },
         "headers": { "$ref": "#/$defs/RequestHeaders" },
+        "cookies": { "$ref": "#/$defs/StartCookies" },
         "snapshot": { "$ref": "#/$defs/SnapshotName" },
         "slice": { "$ref": "#/$defs/SliceName" },
         "faults": { "$ref": "#/$defs/Faults" }
@@ -187,6 +189,12 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 4294967295
+    },
+    "StartCookies": {
+      "description": "Cookies the browser has as the app opens, by name, such as a consent or a flag. They are for the origin of the session's first app.open, or of the page of its first component, on every path, until the browser closes. One takes the place of the snapshot's of that name.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$" },
+      "additionalProperties": { "type": "string", "pattern": "^([!-:<-~]([ -:<-~]*[!-:<-~])?)?$" }
     },
     "RequestHeaders": {
       "description": "Headers the app's servers get with each request the browser sends them, by name, as a proxy in front of a deployed app adds them. Those servers are the services in the slice and the origin of the session's first app.open, and no other host gets them. One takes the place of the browser's own of that name, whatever the case. Without a gate to add them (network open and no slice) they are a tool error.",
