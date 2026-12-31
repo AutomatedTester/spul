@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 use crate::{
     bidi::{BidiClient, BidiEvent},
     browser::{user_context_of, CONTEXT_CREATED},
+    stand_in::StandIns,
 };
 
 /// The event that says a tab, a window or a frame is gone.
@@ -17,6 +18,7 @@ pub(crate) const CONTEXT_DESTROYED: &str = "browsingContext.contextDestroyed";
 pub(crate) struct Tabs {
     events: tokio::sync::Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     state: std::sync::Mutex<State>,
+    stand_ins: Option<StandIns>,
 }
 
 #[derive(Debug, Default)]
@@ -67,7 +69,21 @@ impl Tabs {
         Tabs {
             events: tokio::sync::Mutex::new(events),
             state: std::sync::Mutex::default(),
+            stand_ins: None,
         }
+    }
+
+    /// Has the first page of a tab without an opener wait for the preload
+    /// scripts: see [`StandIns`].
+    pub(crate) fn with_stand_ins(mut self, bidi: &BidiClient, user_context: &str) -> Self {
+        self.stand_ins = Some(StandIns::of(bidi, user_context));
+        self
+    }
+
+    /// Whether what a tab shows is Spul's, and its page is on its way.
+    pub(crate) fn awaits_page(&self, context: &str) -> bool {
+        let stand_ins = self.stand_ins.as_ref();
+        stand_ins.is_some_and(|s| s.stands_in(context))
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -222,6 +238,7 @@ mod tests {
         let tabs = Tabs {
             events: tokio::sync::Mutex::new(events),
             state: std::sync::Mutex::default(),
+            stand_ins: None,
         };
         tabs.starts_at("one");
         tabs

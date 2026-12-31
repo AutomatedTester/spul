@@ -71,8 +71,11 @@ and where, is in [Supported frameworks](frameworks.md).
   already.
 - **New tabs without an opener, in Chrome**, which is what `target="_blank"` opens
   unless the link has `rel="opener"`. Chrome often runs the page's scripts before
-  Spul's there. Spul then cannot tell what the page is at, and the action ends in a
-  tool error. Firefox does not do this.
+  Spul's there: [a bug of Chrome's](https://issues.chromium.org/issues/601933383).
+  From Chrome 160, Spul gets around it in a project with a `[world]`: the tab's page
+  loads as if by the reload button, and the site is asked for it once. Without a
+  `[world]`, after a form that posts, and in Chrome 159, the action ends in a tool
+  error. Firefox has no such bug.
 - **PDFs in Firefox.** A link to one ends in a tool error, as Spul cannot tell that
   Firefox's own viewer has loaded.
 - **Back and forward work, and other events around the app do not yet**, such as
