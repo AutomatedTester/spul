@@ -16,6 +16,7 @@ pub mod finder;
 mod history;
 mod input;
 mod leaving;
+mod offline;
 mod on_demand;
 pub mod record;
 pub mod server;

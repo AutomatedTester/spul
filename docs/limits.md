@@ -62,8 +62,8 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
   it, such as a payment form from another company. It does not see into a closed
   shadow root either.
-- **Back and forward work, and other events around the app do not yet**, such as
-  going to the background or getting a push message.
+- **Going back and forward, and being offline, work. Other events around the app
+  do not yet**, such as going to the background or getting a push message.
 
 ## Runs that repeat
 
