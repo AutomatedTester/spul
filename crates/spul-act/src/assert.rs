@@ -28,7 +28,7 @@ pub(crate) async fn assert_state(
 ) -> ActResult<AssertResult> {
     let e = &params.expect;
     if e.url.is_some() {
-        return Err(ToolError::NotImplemented("this check").into());
+        return Err(ToolError::NotImplemented("checking the address of this app").into());
     }
     let Some(locator) = &params.locator else {
         return Err(Error::new(

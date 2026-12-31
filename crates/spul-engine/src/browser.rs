@@ -1660,23 +1660,24 @@ impl Browsers {
     ) -> EngineResult<AppLifecycleResult> {
         let live = self.get(session).await?;
         live.page("app.lifecycle for a native app")?;
-        let (step, name) = match params.event {
-            Lifecycle::Back => (HistoryStep::Back, "back"),
-            Lifecycle::Forward => (HistoryStep::Forward, "forward"),
+        let step = match params.event {
+            Lifecycle::Back => Some((HistoryStep::Back, "back")),
+            Lifecycle::Forward => Some((HistoryStep::Forward, "forward")),
+            Lifecycle::Reload => None,
             Lifecycle::InstallOver => return Err(not_on_web()),
             Lifecycle::Background
             | Lifecycle::Foreground
             | Lifecycle::Terminate
             | Lifecycle::OpenLink
-            | Lifecycle::Push
-            | Lifecycle::Reload => {
-                let missing = ToolError::NotImplemented("app.lifecycle, but for back and forward,");
+            | Lifecycle::Push => {
+                let missing =
+                    ToolError::NotImplemented("app.lifecycle, but for back, forward and reload,");
                 let result = Err(missing.into());
                 live.note(&result, |_: &AppLifecycleResult| Outcome::Pass);
                 return result;
             }
         };
-        let result = go(&live, params.event, step, name).await;
+        let result = go(&live, params.event, step).await;
         let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |_| Outcome::Pass);
@@ -1709,7 +1710,16 @@ impl Browsers {
         params: AssertStateParams,
     ) -> EngineResult<AssertResult> {
         let live = self.get(session).await?;
-        let result = actor(&live).assert_state(&params).await;
+        let result = match params.expect.url.is_some() {
+            true => {
+                let page = live.page("checking the address of a native app")?;
+                let address = page.tab.address().await;
+                address
+                    .map_err(Error::from)
+                    .and_then(|url| spul_act::assert_url(&url, &params))
+            }
+            false => actor(&live).assert_state(&params).await,
+        };
         let result = live.with_refusals(result).await;
         let result = live.unless_misled(result).await;
         live.note(&result, |r| r.outcome);
@@ -2184,12 +2194,12 @@ async fn mount(
     result
 }
 
-/// Goes one step in the browser's history, and settles where that leads.
+/// Goes one step in the browser's history, or loads the page again if there is
+/// no step, and settles where that leads.
 async fn go(
     live: &Live,
     kind: Lifecycle,
-    step: HistoryStep,
-    name: &str,
+    step: Option<(HistoryStep, &str)>,
 ) -> EngineResult<AppLifecycleResult> {
     let tab = &live.page("app.lifecycle for a native app")?.tab;
     let body = LifecycleBody {
@@ -2205,18 +2215,29 @@ async fn go(
     let nowhere = || {
         Error::new(
             ErrorKind::NotActionable,
-            format!("there is no page to go {name} to in the app's history"),
+            match step {
+                Some((_, name)) => {
+                    format!("there is no page to go {name} to in the app's history")
+                }
+                None => "the app has opened no page to load again".to_owned(),
+            },
         )
     };
     // What a restored snapshot left in the tab is not the app's.
     if !live.opened.load(Ordering::SeqCst) {
         return Err(nowhere());
     }
-    let traversed = tab.traverse_history(step).await?;
+    let (traversed, from) = match step {
+        Some((step, _)) => (tab.traverse_history(step).await?, SettleFrom::Lifecycle),
+        None => {
+            tab.reload().await?;
+            (Traversed::Went, SettleFrom::Load)
+        }
+    };
     if traversed == Traversed::NoStep {
         return Err(nowhere());
     }
-    let mut settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
+    let mut settled = live.settle(from, Some(&cause)).await?;
     if traversed == Traversed::BeforeTheApp {
         tab.traverse_history(HistoryStep::Forward).await?;
         settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;

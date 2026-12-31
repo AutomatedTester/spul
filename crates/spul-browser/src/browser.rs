@@ -1055,6 +1055,17 @@ impl Tab {
         &self.context
     }
 
+    /// Loads the page again, as the browser's own button does. A page that is
+    /// there afterwards marks itself with `load`, so settle from that.
+    pub async fn reload(&self) -> ToolResult<()> {
+        self.driving().reload().await
+    }
+
+    /// The page's address now, with its query and fragment.
+    pub async fn address(&self) -> ToolResult<String> {
+        self.driving().address().await
+    }
+
     /// Asks for the events a [`Recorder`](crate::record::Recorder) needs of
     /// this tab, until it closes.
     pub async fn record(&self) -> ToolResult<()> {
@@ -1855,6 +1866,36 @@ impl Driving<'_> {
             );
         }
         Ok(traversed)
+    }
+
+    /// See [`Tab::reload`].
+    async fn reload(&self) -> ToolResult<()> {
+        self.input.reset();
+        self.history.forget();
+        // The page may have loaded again by itself just before, which must
+        // not pass for this load: all it has said comes before its answer.
+        let _ = self.document().await;
+        self.history
+            .a_step_comes_next(&mut *self.probe.lock().await);
+        self.bidi
+            .command(
+                "browsingContext.reload",
+                json!({"context": self.context, "wait": "interactive"}),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// See [`Tab::address`].
+    async fn address(&self) -> ToolResult<String> {
+        let href = json!({
+            "expression": "location.href",
+            "target": {"context": self.context},
+            "awaitPromise": false,
+        });
+        let answer = self.bidi.command("script.evaluate", href).await?;
+        let href = answer["result"]["value"].as_str().map(str::to_owned);
+        href.ok_or_else(|| internal(format!("location.href answered {answer}")))
     }
 
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
