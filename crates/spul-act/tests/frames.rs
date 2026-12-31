@@ -528,3 +528,52 @@ async fn a_frame_of_a_fractional_width_is_not_scaled() {
     assert!((3899.0..3902.0).contains(&y), "{y}");
     app.close().await;
 }
+
+/// A panel to scroll, with the form at its end.
+fn form_in_a_panel(height: u32) -> String {
+    format!(
+        "<!doctype html><title>Panel</title><style>body{{margin:0}}\
+         #panel{{height:{height}px;overflow:auto}}#space{{height:900px}}</style>\
+         <div id=panel><div id=space>Terms</div>{}</div>",
+        CARD.trim_start_matches("<!doctype html><title>Card</title>")
+    )
+}
+
+#[tokio::test]
+async fn what_is_down_a_panel_in_a_frame_is_scrolled_to() {
+    let inside = form_in_a_panel(200);
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <iframe src='SITE/inside' width=400 height=250></iframe>";
+    let Some(app) = App::open(&[("page", page), ("inside", &inside)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn what_is_in_a_frame_down_a_panel_is_scrolled_to() {
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <div style='height:300px;width:500px;overflow:auto'><div style='height:900px'>Terms</div>\
+        <iframe src='SITE/card' width=400 height=250></iframe></div>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_panel_in_a_frame_that_reaches_over_the_windows_edge_is_scrolled_to() {
+    // The panel is as high as the frame, whose middle is below the fold.
+    let inside = form_in_a_panel(1500);
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <div style='height:300px'>Offers</div>\
+        <iframe src='SITE/inside' width=400 height=1500></iframe>";
+    let inside = inside.replace("900px", "2500px");
+    let Some(app) = App::open(&[("page", page), ("inside", &inside)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}

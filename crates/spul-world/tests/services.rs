@@ -635,6 +635,10 @@ impl spul_world::services::Observer for Waits {
         let told = format!("{service} answers {open}");
         self.0.lock().unwrap().push(told);
     }
+    async fn lost(&self, service: &str) {
+        tokio::task::yield_now().await;
+        self.0.lock().unwrap().push(format!("{service} is lost"));
+    }
 }
 
 #[tokio::test]
@@ -652,6 +656,28 @@ async fn the_observer_can_hear_what_a_service_did_before_each_step() {
         *waits.0.lock().unwrap(),
         ["cart calls", "Request", "pricing answers 1", "Response"]
     );
+}
+
+#[tokio::test]
+async fn the_observer_hears_of_a_service_that_took_a_call_and_hung_up() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let live = Service {
+        port: listener.local_addr().unwrap().port(),
+        in_slice: true,
+    };
+    let waits = Arc::new(Waits::default());
+    let options = options(World::default(), Mode::Replay, None, live);
+    let gate = ServiceGate::start(options, waits.clone()).await.unwrap();
+    let url = gate.url(CART, PRICING).unwrap();
+    // It takes one call and is gone. Then nothing takes any.
+    let dies = async { drop(listener.accept().await.unwrap()) };
+    tokio::join!(call(&url, "GET", "/quote", "", ""), dies);
+    drop(listener);
+    call(&url, "GET", "/quote", "", "").await;
+    let mut lost = ["cart calls", "Request", "pricing answers 1", "Error"].to_vec();
+    let refused = lost.clone();
+    lost.insert(3, "pricing is lost");
+    assert_eq!(*waits.0.lock().unwrap(), [lost, refused].concat());
 }
 
 fn with_faults(faults: serde_json::Value) -> World {
