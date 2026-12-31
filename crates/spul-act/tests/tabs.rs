@@ -330,6 +330,9 @@ async fn a_tab_without_an_opener_is_never_taken_as_settled_unwatched() {
                 assert!(!firefox, "{name}: {e:?}");
                 assert_eq!(e.data.kind, ErrorKind::ToolError, "{name}: {e:?}");
                 assert!(e.message.contains("rel=opener"), "{name}: {e:?}");
+                // Nor by whatever comes next there.
+                let next = app.try_tap("button", "Take").await.unwrap_err();
+                assert_eq!(next.message, e.message, "{name}");
             }
         }
         app.close_tab().await;
