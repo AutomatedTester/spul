@@ -158,8 +158,8 @@ and gives each service that names the database its URL.
 
 Each session has a server of its own, with the databases as they were
 built. A daemon may build them once and give each session a copy, until a
-migration changes, or, for `migrate`, until its command, `dir`, `env` or an
-input does. It does not when a file in `migrations` reads another file or
+migration changes, or, for `migrate`, until its command, `dir`, `env`, an
+input or the form of its URL does. It does not when a file in `migrations` reads another file or
 server, or writes the time. A row that a migration or a command inserts may
 still take its time or random id from the real clock, and then has the same
 value in every session given that copy.
@@ -325,13 +325,18 @@ inputs = ["migrations"]
   `DELIMITER` works. No transaction is put around them: a statement that
   changes a table ends one.
 - The names of the server's own databases (`mysql`, `sys`,
-  `information_schema` and `performance_schema`) cannot be a database's.
+  `information_schema` and `performance_schema`) cannot be a database's, nor
+  what one of `also` comes to. No two databases that are built, of whichever
+  engine, have the same name, as that is all a query's record says of its
+  database.
 - **The time in SQL is the session's, for a service with a probe.** Both
   servers let a connection set the time that its statements read, so the
   service's probe does that ([`probe.md`](probe.md), "MySQL and MariaDB"), and
   `NOW()`, `CURRENT_TIMESTAMP`, `SYSDATE()` and the like give the session's
   time wherever they stand: in a query, a column's default, `ON UPDATE`, a
-  trigger or a function. While databases are built, and for a service with no
+  trigger or a function. Spul starts the server with `sysdate_is_now`, without
+  which `SYSDATE()` would not. The server's time zone is UTC, on every machine.
+  While databases are built, and for a service with no
   probe or a driver that the probe does not know, they give the real time.
 - Events (`CREATE EVENT`) do not run, as the server would run them by the
   machine's clock.
