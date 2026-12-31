@@ -41,6 +41,7 @@ test("the failure on the home page is the one in the demo", () => {
   for (const amount of pay) assert.ok(INTRO[0]!.includes(amount), `the demo's page does not show ${amount}`);
   assert.ok(demo.at(-1)!.says.includes(`got ${rows[0]} rows. It was ${rows[1]}.`), `the demo does not have ${rows.join(" and ")} rows`);
   assert.ok(html.includes('<a href="/demo/">See this failure in the live view</a>'), "the home page does not lead there");
+  assert.match(read("index.md"), /\[See this failure, event by event\]\(\S+\/demo\/index\.md\)/);
 });
 
 test("every sentence on the home page is one of those things", () => {
