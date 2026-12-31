@@ -74,6 +74,11 @@ test("summary names the files that were uploaded", () => {
   assert.equal(acted({ intent: "upload", locator, files }), 'upload photos/oak.png, photos/ash.png to button "Add photos"');
 });
 
+test("summary says where something was dragged", () => {
+  const to = { locator: { role: "list", name: "Done" }, node: "n9", role: "list", name: "Done" };
+  assert.equal(acted({ intent: "drag", locator: { role: "listitem", name: "Write" }, to }), 'drag listitem "Write" to list "Done"');
+});
+
 test("summary describes each stream in one line", () => {
   const { events } = fixture("checkout-fail");
   const lines = events.map(summary);
