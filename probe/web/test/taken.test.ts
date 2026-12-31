@@ -140,3 +140,11 @@ test("a request that the page only may make is forgotten if the gate does not as
   await run();
   assert.deepEqual(told, [null, true]);
 });
+
+test("the gate holds the answers that it asks about", async () => {
+  const { answers, ask } = page();
+  const asked = answers.asks("GET", "items");
+  assert.equal(asked.isHeld(), false);
+  ask(ITEMS);
+  assert.equal(asked.isHeld(), true);
+});
