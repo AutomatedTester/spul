@@ -270,8 +270,17 @@ const CHECKED_ROLES: &[&str] = &[
 fn browser_role(browser: BrowserKind, role: &str) -> &str {
     match (browser, role) {
         (_, "img" | "image") => "image",
-        (BrowserKind::Chrome, "graphics-document") => "image",
+        (BrowserKind::Chrome | BrowserKind::Edge, "graphics-document") => "image",
         (_, other) => other,
+    }
+}
+
+/// The browser by which the probe knows how this one's tree differs. Edge
+/// makes its tree as Chrome does.
+fn known_as(browser: BrowserKind) -> &'static str {
+    match browser {
+        BrowserKind::Chrome | BrowserKind::Edge => BrowserKind::Chrome.name(),
+        BrowserKind::Firefox => browser.name(),
     }
 }
 
@@ -489,7 +498,7 @@ impl Probe<'_> {
             .command("browsingContext.locateNodes", params)
             .await?;
         let mut arguments: Vec<Value> = vec![serde_json::json!({
-            "type": "string", "value": self.browser.name(),
+            "type": "string", "value": known_as(self.browser),
         })];
         arguments.extend(
             found["nodes"]
@@ -522,7 +531,7 @@ impl Probe<'_> {
             .map(|v| serde_json::json!({"type": "string", "value": v}))
             .collect();
         args.push(serde_json::json!({"type": "boolean", "value": hidden}));
-        args.push(serde_json::json!({"type": "string", "value": self.browser.name()}));
+        args.push(serde_json::json!({"type": "string", "value": known_as(self.browser)}));
         args.push(serde_json::json!({"type": "string", "value": n.name}));
         let reply = call(
             self.bidi,

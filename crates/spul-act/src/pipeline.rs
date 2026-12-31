@@ -9,10 +9,11 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, TreeDiff, TreeOp,
     },
     timeline::Stream,
+    tool::ToolError,
 };
 use spul_semantic::{Look, Resolution};
 
-use crate::{closest, diff::diff, tick, ActResult, Actor, Input, Settled};
+use crate::{closest, diff::diff, keys, tick, ActResult, Actor, Input, Settled};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
 struct Aim {
@@ -39,7 +40,18 @@ pub(crate) async fn perform(
             "type needs the text to type",
         ));
     }
+    if matches!(params.intent, Intent::Upload | Intent::Drag) {
+        return Err(ToolError::NotImplemented("this intent").into());
+    }
     let session = params.session.as_str();
+    let keys = match params.intent {
+        Intent::Press => Some(keys::chord(params.key.as_deref())?),
+        _ => None,
+    };
+    let locator = match (params.intent, &params.locator) {
+        (Intent::Press, None) => None,
+        _ => Some(params.locator()?),
+    };
     let mut first: Option<(Option<String>, u64, Node)> = None;
     let mut chosen: Option<Chosen> = None;
     let mut attempts = 0;
@@ -56,10 +68,10 @@ pub(crate) async fn perform(
     }
     let aim = loop {
         if attempts == actor.config.max_attempts {
+            let what = locator.map_or_else(|| "the page".into(), describe_locator);
             return Err(not_actionable(
                 format!(
-                    "{} did not hold still: the tree changed under it in {attempts} attempts",
-                    describe_locator(&params.locator)
+                    "{what} did not hold still: the tree changed under it in {attempts} attempts"
                 ),
                 session,
             ));
@@ -71,14 +83,23 @@ pub(crate) async fn perform(
             root,
         } = actor.tree.look().await?;
         first.get_or_insert_with(|| (document.clone(), version, root.clone()));
-        let target = choose(
-            actor,
-            &root,
-            &document,
-            &params.locator,
-            session,
-            &mut chosen,
-        )?;
+        let target = match locator {
+            Some(locator) => choose(actor, &root, &document, locator, session, &mut chosen)?,
+            None => keys::focused(&root).unwrap_or(&root),
+        };
+        if params.intent == Intent::Press && (locator.is_none() || keys::focused(target).is_some())
+        {
+            // The key goes to what has the focus, wherever that is.
+            break Aim {
+                target: target.id.clone(),
+                ancestors: ancestors(&root, &target.id),
+                role: target.role.clone(),
+                name: target.name.clone(),
+                point: None,
+                is_select: false,
+                document,
+            };
+        }
         let (target, option) = match params.intent {
             Intent::Choose => option_of(actor, &root, target, params)?,
             _ => (target, None),
@@ -235,7 +256,7 @@ pub(crate) async fn perform(
 
     let mut record = json!({
         "intent": params.intent,
-        "locator": params.locator,
+        "locator": locator,
         "node": aim.target,
         "role": aim.role,
         "name": aim.name,
@@ -244,6 +265,9 @@ pub(crate) async fn perform(
     });
     if let (Intent::Choose, Some(text)) = (params.intent, &params.text) {
         record["text"] = json!(text);
+    }
+    if let (Intent::Press, Some(key)) = (params.intent, &params.key) {
+        record["key"] = json!(key);
     }
     let action = actor.timeline.append(Stream::Action, None, record)?;
     let cause = action.to_string();
@@ -256,31 +280,18 @@ pub(crate) async fn perform(
             press(actor, &aim, session, &cause).await?
         }
         Intent::Type => {
-            press(actor, &aim, session, &cause).await?;
-            // The keys go to whatever page has the focus.
-            if actor.app.document().await? != aim.document {
-                return Err(not_actionable(
-                    format!(
-                        "nothing was typed into {} \"{}\": a new page took its page's \
-                         place after it was pressed",
-                        aim.role, aim.name
-                    ),
-                    session,
-                ));
-            }
+            press_for_keys(actor, &aim, session, &cause).await?;
             let text = params.text.clone().unwrap_or_default();
-            let settled = perform_and_settle(actor, Input::ReplaceText { text }, &cause).await?;
-            if landed_elsewhere(&settled, &aim) {
-                return Err(not_actionable(
-                    format!(
-                        "the text was not all typed into {} \"{}\": a new page took its \
-                         page's place, and keys landed on the new page",
-                        aim.role, aim.name
-                    ),
-                    session,
-                ));
+            type_keys(actor, &aim, Input::ReplaceText { text }, session, &cause).await?
+        }
+        Intent::Press => {
+            // Pressed only if it has yet to get the focus.
+            if aim.point.is_some() {
+                press_for_keys(actor, &aim, session, &cause).await?;
+                has_focus(actor, &aim, locator, session, &mut chosen).await?;
             }
-            settled.navigated
+            let keys = keys.expect("a press has its keys");
+            type_keys(actor, &aim, Input::Chord { keys }, session, &cause).await?
         }
         Intent::Hover => {
             if let Some(at) = aim.point {
@@ -292,7 +303,7 @@ pub(crate) async fn perform(
             settle_and_log(actor, 1, Some(&cause)).await?.navigated
         }
         // Scroll already settled after each wheel turn.
-        Intent::Scroll => false,
+        Intent::Scroll | Intent::Upload | Intent::Drag => false,
     };
 
     let Look {
@@ -347,12 +358,13 @@ fn not_ticked(
     params: &ActPerformParams,
     chosen: &mut Option<Chosen>,
 ) -> ActResult<Option<String>> {
+    let locator = params.locator()?;
     // A handle names a node of the page it was read from.
-    let now = if *document != aim.document && by_handle(&params.locator) {
+    let now = if *document != aim.document && by_handle(locator) {
         None
     } else {
         let session = params.session.as_str();
-        match choose(actor, root, document, &params.locator, session, chosen) {
+        match choose(actor, root, document, locator, session, chosen) {
             Ok(node) => Some(node),
             Err(e) if e.data.kind == ErrorKind::ToolError => return Err(e),
             Err(_) => None,
@@ -395,6 +407,76 @@ async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActR
             format!(
                 "{} \"{}\" was not pressed: a new page took its page's place right \
                  before the press, which landed on the new page",
+                aim.role, aim.name
+            ),
+            session,
+        ));
+    }
+    Ok(settled.navigated)
+}
+
+/// Presses a field so that the keys that come next go to it.
+async fn press_for_keys(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActResult<()> {
+    press(actor, aim, session, cause).await?;
+    // The keys go to whatever page has the focus.
+    if actor.app.document().await? != aim.document {
+        return Err(not_actionable(
+            format!(
+                "nothing was typed into {} \"{}\": a new page took its page's \
+                 place after it was pressed",
+                aim.role, aim.name
+            ),
+            session,
+        ));
+    }
+    Ok(())
+}
+
+/// Whether what was pressed for a key has the focus now: a page can hand it on.
+async fn has_focus(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    locator: Option<&Locator>,
+    session: &str,
+    chosen: &mut Option<Chosen>,
+) -> ActResult<()> {
+    let Look { document, root, .. } = actor.tree.look().await?;
+    let target = match locator {
+        Some(locator) => choose(actor, &root, &document, locator, session, chosen)?,
+        None => return Ok(()),
+    };
+    if keys::focused(target).is_none() {
+        return Err(not_actionable(
+            format!(
+                "the key was not pressed in {} \"{}\": it does not have the focus after it was \
+                 pressed",
+                aim.role, aim.name
+            ),
+            session,
+        ));
+    }
+    Ok(())
+}
+
+/// Sends keys to what has the focus, and settles; says whether that loaded a
+/// new page.
+async fn type_keys(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    keys: Input,
+    session: &str,
+    cause: &str,
+) -> ActResult<bool> {
+    let what = match keys {
+        Input::Chord { .. } => "the key was not pressed in",
+        _ => "the text was not all typed into",
+    };
+    let settled = perform_and_settle(actor, keys, cause).await?;
+    if landed_elsewhere(&settled, aim) {
+        return Err(not_actionable(
+            format!(
+                "{what} {} \"{}\": a new page took its \
+                 page's place, and keys landed on the new page",
                 aim.role, aim.name
             ),
             session,
@@ -448,7 +530,7 @@ async fn choose_with_keys(
         if document != aim.document {
             return Err(not_chosen("a new page took its page's place"));
         }
-        let target = choose(actor, &root, &document, &params.locator, session, chosen)?;
+        let target = choose(actor, &root, &document, params.locator()?, session, chosen)?;
         let (list, option) = option_of(actor, &root, target, params)?;
         check_actionable(list, params.intent, session)?;
         let Some(node) = option else {
@@ -707,7 +789,7 @@ fn option_of<'t>(
         }
         // The resolver names each by a locator of its own.
         _ => {
-            let all = named(Some(name), Some(&params.locator));
+            let all = named(Some(name), params.locator.as_ref());
             let mut several = Error::new(
                 ErrorKind::Ambiguous,
                 format!(
@@ -741,10 +823,20 @@ fn check_visible(n: &Node, session: &str) -> ActResult<()> {
 
 fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
     check_visible(n, session)?;
+    if intent == Intent::Press && !has(&n.actions, "type") {
+        return Err(not_actionable(
+            format!(
+                "{} does not have the focus, so the key would go elsewhere: tap it first, or \
+                 press Tab until it has the focus",
+                describe(n)
+            ),
+            session,
+        ));
+    }
     let needs = match intent {
         Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => Some("press"),
-        Intent::Type => Some("type"),
-        Intent::Hover | Intent::Scroll => None,
+        Intent::Type | Intent::Press => Some("type"),
+        Intent::Hover | Intent::Scroll | Intent::Upload | Intent::Drag => None,
     };
     if let Some(action) = needs {
         if has(&n.states, "disabled") {
@@ -1004,9 +1096,8 @@ mod tests {
         ActPerformParams {
             session: "s1".into(),
             intent,
-            locator,
-            text: None,
-            max_bytes: None,
+            locator: Some(locator),
+            ..ActPerformParams::default()
         }
     }
 

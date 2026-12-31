@@ -238,6 +238,20 @@ export class Project {
     });
   }
 
+  /** A new clone, as on a CI machine: only what is committed, with the
+   * packages installed. What a build writes into a service's own environment
+   * is there already, so that nothing is downloaded. */
+  clone(): Project {
+    return Project.#filled((clone) => {
+      clone.git("clone", "--quiet", this.dir, ".");
+      for (const built of BUILT) {
+        if (existsSync(join(this.dir, built))) clone.#place(built, (to) => cpSync(join(this.dir, built), to, { recursive: true, verbatimSymlinks: true }));
+      }
+      clone.#modules();
+      clone.install(...this.#installed);
+    });
+  }
+
   async remove(): Promise<void> {
     await this.stop();
     this.drop();

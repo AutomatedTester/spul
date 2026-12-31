@@ -1,6 +1,6 @@
 {
   "extends": "astro/tsconfigs/strictest",
   "include": [".astro/types.d.ts", "**/*"],
-  "exclude": ["dist", "suite"],
+  "exclude": ["dist", "suite", "demo"],
   "compilerOptions": { "types": ["node"], "allowImportingTsExtensions": true, "noEmit": true }
 }

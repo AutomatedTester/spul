@@ -1,0 +1,16 @@
+---
+// The list of error codes, made from the pages there are.
+import StarlightPage from "@astrojs/starlight/components/StarlightPage.astro";
+import { LIST, errorCodes } from "../../lib/guides.ts";
+import { ABOUT_ERRORS } from "../../lib/markdown.ts";
+
+/** The words, where every second part was between code marks. */
+const parts = ABOUT_ERRORS.split("`");
+---
+
+<StarlightPage frontmatter={{ title: LIST.title, description: LIST.description }}>
+  <p>{parts.map((text, at) => (at % 2 === 1 ? <code>{text}</code> : text))}</p>
+  <ul>
+    {errorCodes().map(({ code, says, address }) => <li><a href={address}>{code}</a>: {says}</li>)}
+  </ul>
+</StarlightPage>
