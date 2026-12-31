@@ -64,6 +64,8 @@ globalThis.__spulProbe = {
   | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
   | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
   | `chosen` | `true` or `false` |
+  | `fill` | `ProbeFilling`: `{ keys }`, `{ takes }` or `{}`, or `null` |
+  | `filled` | `true` or `false` |
   | `drag.held` | `null` |
   | `drag.released` | `null` |
   | `drag.ended` | `true` or `false` |
@@ -132,6 +134,24 @@ globalThis.__spulProbe = {
   the list if it is open, and replies whether the option was chosen. If it was
   not, the `<select>` is as it was before, unless the page has heard of another
   choice: that one stays.
+
+- `fill` and `filled` set a field that the browser gives parts of its own, such
+  as the day, month and year of a date input. A text typed as it is would leave
+  it empty. The daemon presses the field, asks `fill` for the keys once the page
+  has settled, and presses those. They go through the parts one by one: they
+  empty each, and then type the year first, as a day can need its month and year.
+  So all that the page hears is trusted, and it hears of dates on the way, as it
+  does when a person types one. The daemon presses the last key by itself: a page
+  that leaves before it has left with another date, as 3 is on the way to 31.
+
+  The keys go to what has the focus, so that is what `fill` asks about. If it is
+  no such field, but `node` is one, no keys can set it. A picker that the page
+  opened would take the keys, so the probe shuts it, as it does a list.
+
+  The browser shows the parts in the order of its own language. The daemon gives
+  that as `locale`, because `navigator.language` is what the test's device says.
+  An order that the probe gets wrong gives another date: `filled` compares, and
+  the daemon then says that it could not set the field.
 
 - `drag.held`, `drag.released` and `drag.ended` follow a drag. The daemon
   presses the mouse button over an element, moves the mouse to another and
