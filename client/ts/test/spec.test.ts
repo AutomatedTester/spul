@@ -12,7 +12,7 @@ import type { BudgetResult, BudgetsConfig } from "../src/index.ts";
 import type { DivergeResult, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
 import type { ProbeClockConfig, ProbeClockState } from "../src/index.ts";
 import type { ClockBody, NetworkBody, SnapshotRestoredBody, Tape, World } from "../src/index.ts";
-import type { ProbeChoice, ProbeCommand, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
+import type { ProbeChoice, ProbeCommand, ProbeFilling, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
 import type { Event, ServiceBody, ServiceProbeCommand, ServiceProbeMessage, ServicesConfig } from "../src/index.ts";
 
 const spec = join(import.meta.dirname, "../../../spec");
@@ -104,6 +104,10 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   assert.ok(validate("protocol", "ProbeWheel", turn));
   const choice: ProbeChoice = { keys: ["\uE015", "\uE007"], marks: 1 };
   assert.ok(validate("protocol", "ProbeChoice", choice));
+  const fill: ProbeCommand = { type: "fill", node: "n1", text: "14:30", locale: "en-GB" };
+  assert.ok(validate("protocol", "ProbeCommand", fill));
+  const fillings: ProbeFilling[] = [{ keys: ["1", "4"] }, { takes: "14:30" }, {}];
+  for (const f of fillings) assert.ok(validate("protocol", "ProbeFilling", f));
 });
 
 test("ProbeHook types each handler by its command and reply", () => {
