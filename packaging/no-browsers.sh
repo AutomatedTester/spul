@@ -10,7 +10,12 @@ case "$RUNNER_OS" in
     sudo rm -rf /Applications/*Chrome*.app /Applications/Firefox.app
     sudo rm -f {"$(brew --prefix)",/usr/local}/bin/{chromedriver,geckodriver} ;;
   Windows)
-    rm -rf "/c/Program Files/Google/Chrome" "/c/Program Files/Mozilla Firefox" /c/SeleniumWebDrivers ;;
+    folders=("/c/Program Files/Google/Chrome" "/c/Program Files/Mozilla Firefox" /c/SeleniumWebDrivers)
+    # A folder that some program still works in cannot go, but what is in it can.
+    rm -rf "${folders[@]}" || true
+    for folder in "${folders[@]}"; do
+      if [ -d "$folder" ] && [ -n "$(find "$folder" -type f)" ]; then echo "$folder still has files"; exit 1; fi
+    done ;;
 esac
 for name in google-chrome chrome chromedriver; do
   if command -v "$name"; then echo "$name is still here"; exit 1; fi
