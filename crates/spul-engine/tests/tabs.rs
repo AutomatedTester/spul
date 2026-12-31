@@ -38,6 +38,8 @@ const SHOP: &str = "<title>Shop</title><h1>Shop</h1>\
     <a href='/paper' target=_blank rel=opener>Paper</a>\
     <a href='/alone' target=_blank>Alone</a>\
     <a href='/file' target=_blank>Receipt</a>\
+    <a href='/to-file' target=_blank>Statement</a>\
+    <a href='/nothing' target=_blank>Nothing</a>\
     <button onclick=\"window.open('/alone', '', 'noopener')\">Cut off</button>\
     <p id=toast></p><p id=user>Nobody</p><p id=clock></p>\
     <script>addEventListener('message', (e) => user.textContent = e.data);\
@@ -144,6 +146,12 @@ impl App {
                  response = {{ headers = {{ content-type = \"{kind}\"{more} }}, body = {body:?} }}\n"
             ));
         }
+        toml.push_str(
+            "[world.fixtures.to-file]\nmatch = { url = \"http://shop.test/to-file\" }\n\
+             response = { status = 302, headers = { location = \"/file\" } }\n\
+             [world.fixtures.nothing]\nmatch = { url = \"http://shop.test/nothing\" }\n\
+             response = { status = 204 }\n",
+        );
         std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
         let engine = Wired::new(Driver::new(dir.path()), dir.path().join("timelines"))
             .unwrap()
@@ -362,18 +370,36 @@ async fn a_download_in_a_tab_without_an_opener_does_not_lead_anywhere() {
     let Some(app) = App::open().await else {
         return;
     };
-    for _ in 0..3 {
-        if !goes_on(&app, "Receipt").await {
+    for name in ["Receipt", "Statement"].repeat(3) {
+        if !goes_on(&app, name).await {
             return;
         }
         let (at, tree) = app.page().await;
         // Firefox leaves the empty tab open.
         if at != "Shop" {
             assert_eq!(at, "", "{tree}");
-            assert_eq!(std::env::var("SPUL_BROWSER").as_deref(), Ok("firefox"));
+            let browser = std::env::var("SPUL_BROWSER");
+            assert_eq!(browser.as_deref(), Ok("firefox"), "{name}");
             app.close_tab().await.unwrap();
         }
     }
+    app.tap("button", "Tap").await;
+    assert!(app.is_at("Shop").await.contains("Tapped true"));
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_tab_without_an_opener_that_gets_no_page_is_empty() {
+    let Some(app) = App::open().await else {
+        return;
+    };
+    // In Firefox such a tab has no probe in it, and Spul says so.
+    let firefox = std::env::var("SPUL_BROWSER").is_ok_and(|b| b == "firefox");
+    if firefox || !goes_on(&app, "Nothing").await {
+        return;
+    }
+    app.is_at("").await;
+    app.close_tab().await.unwrap();
     app.tap("button", "Tap").await;
     assert!(app.is_at("Shop").await.contains("Tapped true"));
     app.end().await;
