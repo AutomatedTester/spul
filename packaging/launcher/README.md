@@ -10,8 +10,9 @@ npx spul init
 npx spul test
 ```
 
-Spul runs tests in Chrome, or in Firefox with `SPUL_BROWSER=firefox`. It uses the
-`chromedriver` or `firefox` on your `PATH`. Without one, [Selenium
+Spul runs tests in Chrome, or in Edge or Firefox with `SPUL_BROWSER=edge` or
+`SPUL_BROWSER=firefox`. It uses the `chromedriver`, `msedgedriver` or `firefox` on
+your `PATH`. Without one, [Selenium
 Manager](https://www.selenium.dev/documentation/selenium_manager/) finds the
 browser you have and gets the driver that matches it, or downloads both.
 

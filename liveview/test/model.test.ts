@@ -59,6 +59,15 @@ test("frameAt finds the latest frame at or before the event", () => {
   assert.equal(frameAt(events, 8)?.seq, 8);
 });
 
+const acted = (body: Record<string, unknown>): string =>
+  summary(parseEvents(JSON.stringify({ seq: 0, t: 0, stream: "action", run: "r", body }))[0]!);
+
+test("summary says which key was pressed, and on what if the test named it", () => {
+  const field = { role: "textbox", name: "Search" };
+  assert.equal(acted({ intent: "press", key: "Shift+Tab", locator: field }), 'press Shift+Tab on textbox "Search"');
+  assert.equal(acted({ intent: "press", key: "Escape", role: "document", name: "Shop" }), "press Escape");
+});
+
 test("summary describes each stream in one line", () => {
   const { events } = fixture("checkout-fail");
   const lines = events.map(summary);

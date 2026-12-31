@@ -1,0 +1,58 @@
+---
+// The last runs of one number, on a line from nothing to its limit. What it
+// shows is in words below it, so a screen reader passes it by.
+import type { Measured } from "./numbers.ts";
+interface Props {
+  runs: Measured["runs"];
+  limitAt: number | undefined;
+}
+const { runs, limitAt } = Astro.props;
+const percent = (at: number) => `${(100 * at).toFixed(2)}%`;
+---
+
+<div class="strip" aria-hidden="true">
+  {limitAt !== undefined && <span class="limit" style={`left: ${percent(limitAt)}`} />}
+  {runs.map(({ at, value, taken }, index) => <span class:list={["run", { last: index === runs.length - 1 }]} style={`left: ${percent(at)}`} title={`${value}, ${taken}`} />)}
+</div>
+
+<style>
+  .strip {
+    position: relative;
+    height: 24px;
+    margin: 0;
+    background: linear-gradient(var(--sl-color-gray-5), var(--sl-color-gray-5)) center / 100% 1px no-repeat;
+  }
+  .strip > * {
+    position: absolute;
+    margin: 0;
+  }
+  .limit {
+    height: 100%;
+    border-left: 2px dashed var(--sl-color-gray-3);
+    transform: translateX(-50%);
+  }
+  /* Larger than its dot, so that it is easy to point at. */
+  .run {
+    top: 0;
+    width: 24px;
+    height: 24px;
+    transform: translateX(-50%);
+  }
+  .run::before {
+    position: absolute;
+    inset: 7px;
+    border: 2px solid var(--run);
+    border-radius: 50%;
+    content: "";
+  }
+  .run.last::before {
+    inset: 5px;
+    background: var(--last-run);
+    border-color: var(--sl-color-black);
+  }
+  @media (forced-colors: active) {
+    .run.last::before {
+      background: CanvasText;
+    }
+  }
+</style>
