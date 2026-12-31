@@ -23,7 +23,7 @@ pub use store::TreeStore;
 
 use async_trait::async_trait;
 use spul_protocol::{
-    protocol::{Node, ProbeWheel},
+    protocol::{Node, ProbeAttributes, ProbeWheel},
     tool::{ToolError, ToolResult},
 };
 
@@ -61,6 +61,17 @@ pub trait TreeSource: Send + Sync {
     /// cuts off. `None` if no panel does, or the source cannot tell.
     async fn wheel(&self, _node: &str) -> ToolResult<Option<ProbeWheel>> {
         Ok(None)
+    }
+    /// Attributes of `node` as the page wrote them. Empty if it is not an
+    /// element, `None` if it is not there any more.
+    async fn attributes(
+        &self,
+        _node: &str,
+        _names: Vec<String>,
+    ) -> ToolResult<Option<ProbeAttributes>> {
+        Err(ToolError::NotImplemented(
+            "checking an attribute of this app",
+        ))
     }
 }
 

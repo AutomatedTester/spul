@@ -1,15 +1,18 @@
 //! State assertions read the settled tree once; history assertions ask the
 //! timeline. Neither retries.
 
-use std::{cell::Cell, collections::HashSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, HashSet},
+};
 
 use serde::Serialize;
 use serde_json::Value;
 use spul_protocol::{
     protocol::{
-        AssertHistoryParams, AssertResult, AssertStateParams, Error, ErrorKind, EventMatcher,
-        HistoryPredicate, Locator, Node, Outcome, ServiceEventKind, ServiceEventPhase,
-        StateExpectation,
+        AssertHistoryParams, AssertResult, AssertStateParams, AttributeExpectation, Error,
+        ErrorKind, EventMatcher, HistoryPredicate, Locator, Node, Outcome, ServiceEventKind,
+        ServiceEventPhase, StateExpectation,
     },
     timeline::{Event, Stream},
     tool::ToolError,
@@ -29,9 +32,6 @@ pub(crate) async fn assert_state(
     let e = &params.expect;
     if e.url.is_some() {
         return Err(ToolError::NotImplemented("checking the address of this app").into());
-    }
-    if e.attributes.is_some() {
-        return Err(ToolError::NotImplemented("checking an attribute").into());
     }
     let Some(locator) = &params.locator else {
         return Err(Error::new(
@@ -90,7 +90,10 @@ pub(crate) async fn assert_state(
                     format!("the resolver chose {id}, which is not in the tree"),
                 )
             })?;
-            let misses = mismatches(node, &params.expect);
+            let mut misses = mismatches(node, &params.expect);
+            if let Some(want) = &params.expect.attributes {
+                misses.extend(attributes(actor, node, want).await?);
+            }
             Ok(if misses.is_empty() {
                 result(Outcome::Pass, format!("{} is as expected", describe(node)))
             } else {
@@ -130,6 +133,41 @@ fn count(root: &Node, locator: &Locator, want: u64) -> ActResult<(Outcome, Strin
         detail.push_str(&format!("; {hidden} more hidden"));
     }
     Ok((Outcome::Fail, detail))
+}
+
+/// Reads the attributes that are asked about, and says which differ.
+async fn attributes(
+    actor: &Actor<'_>,
+    n: &Node,
+    want: &BTreeMap<String, AttributeExpectation>,
+) -> ActResult<Vec<String>> {
+    use AttributeExpectation::{There, Value};
+    let names = want.keys().cloned().collect();
+    let found = actor.tree.attributes(&n.id, names).await?.ok_or_else(|| {
+        Error::new(
+            ErrorKind::ToolError,
+            format!("the page took {} away as it was read", describe(n)),
+        )
+    })?;
+    if found.is_empty() {
+        return Ok(vec![format!(
+            "{} has no attributes: ask the element around it",
+            n.role
+        )]);
+    }
+    let differs = |(name, want): (&String, &AttributeExpectation)| {
+        let found = found.get(name).and_then(Option::as_deref);
+        match (want, found) {
+            (There(false), Some(it)) => Some(format!("expected no {name}, found {it:?}")),
+            (There(true), None) => Some(format!("expected {name}, but it has none")),
+            (Value(v), None) => Some(format!("expected {name} {v:?}, but it has none")),
+            (Value(v), Some(it)) if !spul_world::glob::matches(v, it) => {
+                Some(format!("expected {name} {v:?}, found {it:?}"))
+            }
+            _ => None,
+        }
+    };
+    Ok(want.iter().filter_map(differs).collect())
 }
 
 fn mismatches(n: &Node, e: &StateExpectation) -> Vec<String> {

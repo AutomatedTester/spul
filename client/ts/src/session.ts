@@ -178,6 +178,11 @@ export class Expectation {
   toBeCurrent(current = true): Promise<AssertResult> { return this.#check({ current }); }
   toHaveValue(value: string): Promise<AssertResult> { return this.#check({ value }); }
   toHaveName(name: string): Promise<AssertResult> { return this.#check({ name }); }
+  /** An attribute as the page wrote it, such as a link's href: its value, where *
+   * matches any run of characters, or whether it is there at all. */
+  toHaveAttribute(name: string, value: string | boolean = true): Promise<AssertResult> {
+    return this.#check({ attributes: { [name]: value } });
+  }
   /** How many elements match, of those a person can see. */
   async toHaveCount(count: number): Promise<AssertResult> {
     const { session, locator } = this.#element;

@@ -5,7 +5,7 @@
 //! The probe ships as `probe/web/generated/tree.js` (see `npm run bundle -w
 //! probe/web`). [`preload_script`] wraps it in the preload function the
 //! browser runs before any page script: it starts the tree probe on the
-//! channel the browser hands it and registers `snapshot`, `hitTest`,
+//! channel the browser hands it and registers `snapshot`, `hitTest`, `attributes`,
 //! `choose` and `chosen` handlers on `globalThis.__spulProbe`, which
 //! [`BrowserSession::probe_call`] calls.
 
@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use spul_browser::{browser::BrowserKind, BrowserSession};
 use spul_protocol::{
-    protocol::{Node, ProbeCommand, ProbeWheel},
+    protocol::{Node, ProbeAttributes, ProbeCommand, ProbeWheel},
     tool::{ToolError, ToolResult},
 };
 
@@ -57,6 +57,7 @@ spul.tree = tree;
 spul.handlers.snapshot = () => tree.snapshot();
 spul.handlers.hitTest = (command) => tree.hitTest(command.x, command.y, command.node);
 spul.handlers.wheel = (command) => tree.wheel(command.node);
+spul.handlers.attributes = (command) => tree.attributes(command.node, command.names);
 // The idle probe marks the choice before the page hears of it.
 const mark = () => spul.handlers.mark?.({{type: "mark"}});
 spul.handlers.choose = (command) => tree.choose(command.node, mark);
@@ -132,6 +133,17 @@ impl TreeSource for WebTree {
         let reply = self.call(ProbeCommand::Wheel { node }).await?;
         serde_json::from_value(reply.clone())
             .map_err(|e| internal(format!("the probe's turn of the wheel {reply}: {e}")))
+    }
+
+    async fn attributes(
+        &self,
+        node: &str,
+        names: Vec<String>,
+    ) -> ToolResult<Option<ProbeAttributes>> {
+        let node = node.to_owned();
+        let reply = self.call(ProbeCommand::Attributes { node, names }).await?;
+        serde_json::from_value(reply.clone())
+            .map_err(|e| internal(format!("the probe's attributes {reply}: {e}")))
     }
 }
 
