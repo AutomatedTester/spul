@@ -539,6 +539,8 @@ pub struct Browser {
     input: crate::input::Router,
     dialogs: FileDialogs,
     history: History,
+    /// Its own language, once asked for.
+    language: std::sync::OnceLock<String>,
     /// Tells when the requests that its tabs have made are known. Firefox's
     /// alone.
     lane: Option<Lane>,
@@ -886,6 +888,7 @@ impl Browser {
             input,
             dialogs,
             history,
+            language: std::sync::OnceLock::new(),
             lane,
             browser,
             server,
@@ -1076,6 +1079,10 @@ impl Browser {
 }
 
 impl Tab {
+    fn whole(&self) -> &Browser {
+        &self.browser
+    }
+
     /// The BiDi connection, shared with the browser.
     pub fn bidi(&self) -> &BidiClient {
         self.browser.bidi()
@@ -1785,7 +1792,7 @@ impl Driving<'_> {
                     self.tell(&mut imports, news);
                 },
                 stayed = navigations.stayed(self.context) => {
-                    let ended = ProbeCommand::NavigationEnded { url: stayed.url };
+                    let ended = ProbeCommand::NavigationEnded { url: stayed.url, download: None };
                     // A page with no probe is not waiting for it either.
                     self.bidi.send_and_forget(
                         "script.callFunction",
@@ -1995,6 +2002,9 @@ macro_rules! drive_session {
             async fn show(&self) -> ToolResult<bool> {
                 self.driving().show().await
             }
+            async fn language(&self) -> ToolResult<Option<String>> {
+                Ok(Some(self.whole().own_language().await))
+            }
             async fn traverse_history(&self, step: HistoryStep) -> ToolResult<Traversed> {
                 self.driving().traverse_history(step).await
             }
@@ -2018,6 +2028,31 @@ drive_session!(Browser);
 drive_session!(Tab);
 
 impl Browser {
+    fn whole(&self) -> &Browser {
+        self
+    }
+
+    /// The language of the browser itself, as its first tab has it: no session
+    /// sets another there. Empty if the tab does not say.
+    async fn own_language(&self) -> String {
+        if let Some(known) = self.language.get() {
+            return known.clone();
+        }
+        let asked = json!({
+            "expression": "Intl.DateTimeFormat().resolvedOptions().locale",
+            "target": {"context": self.context, "sandbox": "spul-language"},
+            "awaitPromise": false,
+        });
+        let said = self.bidi.command("script.evaluate", asked).await;
+        let said = said
+            .ok()
+            .and_then(|s| Some(s["result"]["value"].as_str()?.to_owned()));
+        match said {
+            Some(language) => self.language.get_or_init(|| language).clone(),
+            None => String::new(),
+        }
+    }
+
     fn driving(&self) -> Driving<'_> {
         Driving {
             bidi: &self.bidi,
