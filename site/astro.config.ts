@@ -1,6 +1,7 @@
 import { unified } from "@astrojs/markdown-remark";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
+import { ADDRESS as DEMO } from "./src/lib/demo.ts";
 import { guides, menu } from "./src/lib/guides.ts";
 import { SITE } from "./src/lib/markdown.ts";
 import { ADDRESS, TITLE as NUMBERS } from "./src/numbers/numbers.ts";
@@ -26,7 +27,7 @@ export default defineConfig({
         "@fontsource/spline-sans-mono",
         "./src/styles/theme.css",
       ],
-      sidebar: [...menu(), { label: NUMBERS, link: ADDRESS }],
+      sidebar: [...menu(), { label: "Demo", link: DEMO }, { label: NUMBERS, link: ADDRESS }],
     }),
   ],
 });
