@@ -5,12 +5,14 @@ use spul_protocol::protocol::{Intent, Node};
 use crate::pipeline::{describe, has_state};
 
 /// The roles whose elements a page says are checked or not.
-const CHECKED: [&str; 5] = [
+const CHECKED: [&str; 7] = [
     "checkbox",
     "menuitemcheckbox",
     "menuitemradio",
+    "option",
     "radio",
     "switch",
+    "treeitem",
 ];
 /// The same for selected.
 const SELECTED: [&str; 7] = [
@@ -55,12 +57,19 @@ pub(crate) fn to_press(n: &Node, intent: Intent) -> Result<bool, String> {
         Intent::Uncheck => false,
         _ => return Ok(true),
     };
+    let mixed = has_state(n, "mixed");
     let is = match checked(n) {
-        Err(why) if !has_state(n, "mixed") => return Err(format!("{}: {why}", describe(n))),
+        Err(why) if !mixed => return Err(format!("{}: {why}", describe(n))),
         is => is,
     };
     if is == Ok(want) {
         return Ok(false);
+    }
+    if !want && mixed {
+        return Err(format!(
+            "{} is partly checked, and a press checks it; check it first, then uncheck it",
+            describe(n)
+        ));
     }
     if !want && matches!(n.role.as_str(), "radio" | "menuitemradio") {
         return Err(format!(

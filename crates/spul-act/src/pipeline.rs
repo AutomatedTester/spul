@@ -86,7 +86,7 @@ pub(crate) async fn perform(
         match tick::to_press(target, params.intent) {
             Ok(true) => {}
             Ok(false) => {
-                check_visible(target, session)?;
+                check_visible(target, params.intent, session)?;
                 break Aim {
                     target: target.id.clone(),
                     ancestors: ancestors(&root, &target.id),
@@ -338,7 +338,8 @@ pub(crate) async fn perform(
 
 /// Why the box that was pressed is not as asked, on the settled page, or that
 /// it is not there to tell. The page may have drawn it again, or have led to
-/// another page that has it.
+/// another page that has it. The node pressed can by now be another item's, in
+/// a list drawn again in place, so it is looked up as at first.
 fn not_ticked(
     actor: &Actor<'_>,
     (root, document): (&Node, &Option<String>),
@@ -346,22 +347,22 @@ fn not_ticked(
     params: &ActPerformParams,
     chosen: &mut Option<Chosen>,
 ) -> ActResult<Option<String>> {
-    let same_page = *document == aim.document;
-    let mut now = same_page.then(|| find(root, &aim.target)).flatten();
     // A handle names a node of the page it was read from.
-    if now.is_none() && (same_page || !by_handle(&params.locator)) {
+    let now = if *document != aim.document && by_handle(&params.locator) {
+        None
+    } else {
         let session = params.session.as_str();
-        now = match choose(actor, root, document, &params.locator, session, chosen) {
+        match choose(actor, root, document, &params.locator, session, chosen) {
             Ok(node) => Some(node),
             Err(e) if e.data.kind == ErrorKind::ToolError => return Err(e),
             Err(_) => None,
-        };
-    }
+        }
+    };
     Ok(match now {
         Some(node) => tick::still(node, params.intent),
         None => Some(format!(
             "{} \"{}\" was pressed, but it is no longer there, so nothing says whether it is \
-             checked; tap it if that is what the app does",
+             checked; use tap where that is what the app does",
             aim.role, aim.name
         )),
     })
@@ -728,18 +729,26 @@ fn disabled(n: &Node, session: &str) -> Error {
     not_actionable(format!("{} is disabled", describe(n)), session)
 }
 
-fn check_visible(n: &Node, session: &str) -> ActResult<()> {
+fn check_visible(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
     if visible(n) {
         return Ok(());
     }
+    // A page often hides the real box and draws its own, whose label takes
+    // the click.
+    let hint = match intent {
+        Intent::Check | Intent::Uncheck => {
+            "; one that the page hides behind its own drawing cannot be pressed yet"
+        }
+        _ => "",
+    };
     Err(not_actionable(
-        format!("{} is not visible", describe(n)),
+        format!("{} is not visible{hint}", describe(n)),
         session,
     ))
 }
 
 fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
-    check_visible(n, session)?;
+    check_visible(n, intent, session)?;
     let needs = match intent {
         Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => Some("press"),
         Intent::Type => Some("type"),
