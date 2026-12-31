@@ -76,6 +76,12 @@ impl Running {
         self.process.exited()
     }
 
+    /// Whether it has exited and its port has closed, which on Windows can
+    /// come a moment later: until then the port still takes connections.
+    pub fn has_gone(&mut self) -> bool {
+        self.exited().is_some() && self.process.group.is_closed()
+    }
+
     /// If it has exited, that it did so (`when`), quoting its output.
     pub async fn why_exited(&mut self, when: &str) -> Option<ToolError> {
         self.process.why_exited(when).await
