@@ -1573,17 +1573,26 @@ var __spulTree = (() => {
     if (n.nodeType === 9) return said(n.body ?? n.documentElement);
     if (!isElement2(n)) return n.nodeValue ?? "";
     if (!isComposed(n)) return n.innerText ?? n.textContent ?? "";
-    const st = getComputedStyle(n);
+    return joined(n, said, (text, st) => inCase(text, st.textTransform));
+  }
+  function named(n) {
+    if (!isElement2(n)) return n.nodeValue ?? "";
+    if (n.getAttribute("aria-hidden") === "true") return "";
+    return n.getAttribute("aria-label") ?? (n.localName === "img" ? n.getAttribute("alt") ?? "" : joined(n, named, (text) => text));
+  }
+  function joined(el, say, textOf) {
+    const st = getComputedStyle(el);
     let text = "";
-    for (const child of childrenOf(n)) {
+    for (const child of childrenOf(el)) {
       if (!isElement2(child)) {
-        if (child.nodeType === 3 && st.visibility === "visible") text += inCase(child.nodeValue ?? "", st.textTransform);
+        if (child.nodeType === 3 && st.visibility === "visible") text += textOf(child.nodeValue ?? "", st);
         continue;
       }
       const { display } = getComputedStyle(child);
       if (display === "none") continue;
-      text += INLINE.test(display) ? said(child) : `
-${said(child)}
+      if (child.localName === "br") text += "\n";
+      text += INLINE.test(display) ? say(child) : `
+${say(child)}
 `;
     }
     return text;
@@ -1596,6 +1605,31 @@ ${said(child)}
   function inCase(text, transform) {
     if (transform === "uppercase") return text.toUpperCase();
     return transform === "lowercase" ? text.toLowerCase() : text;
+  }
+  var CONTROLS = "a, button, input, select, textarea, [role=button], [role=link]";
+  function isControls(dd) {
+    if (!dd.querySelector(CONTROLS)) return false;
+    const texts = dd.ownerDocument.createTreeWalker(dd, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) {
+      const text = texts.currentNode;
+      if (text.data.trim() && !text.parentElement?.closest(CONTROLS)) return false;
+    }
+    return true;
+  }
+  function termsOf(dd) {
+    const beside = (from, to, name) => {
+      const found = [];
+      for (let el = from[to]; el && /^(dt|dd|script|template)$/.test(el.localName); el = el[to]) {
+        if (el.localName === name) found.push(el);
+        else if (/^d[td]$/.test(el.localName)) break;
+      }
+      return found;
+    };
+    const before = beside(dd, "previousElementSibling", "dd");
+    const terms = beside(before.at(-1) ?? dd, "previousElementSibling", "dt").reverse();
+    const others = [...before, ...beside(dd, "nextElementSibling", "dd")];
+    if (isControls(dd) && others.some((other) => !isControls(other))) return "";
+    return terms.map(named).join(" ");
   }
 
   // src/tree.ts
@@ -1630,6 +1664,8 @@ ${said(child)}
     }
     if (role === "button" && isFileInput(el)) return "the browser names a file input itself";
     if (role === "row") return "the browser does not name rows from their content";
+    if (role === "definition" && t === "dd") return "Spul names a definition by its term; the browser gives it no name";
+    if (role === "term" && t === "dt" && name === "") return "ARIA gives a term no name from its content; the browser does";
     if (role === "figure" && el.querySelector(":scope > figcaption")) {
       return "the browser does not find a figure by its figcaption";
     }
@@ -2299,7 +2335,7 @@ ${said(child)}
       const node = {
         id: this.id(el),
         role,
-        name: n.name,
+        name: n.name || (role === "definition" && tag(el) === "dd" ? collapse(termsOf(el)) : ""),
         states: statesOf(el, role, n.states, hidden, this.focused),
         actions: actionsOf(el, role),
         bounds: boundsOf(r),

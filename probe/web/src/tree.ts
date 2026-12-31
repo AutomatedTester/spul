@@ -25,7 +25,7 @@
 
 import accessibilitySnapshot from "@selenium/atoms/accessibility-snapshot";
 import type { AccessibilityNode } from "@selenium/atoms/accessibility-snapshot";
-import { said } from "./said.ts";
+import { said, termsOf } from "./said.ts";
 
 export interface Bounds {
   x: number;
@@ -171,6 +171,8 @@ function departure(
   if (role === "button" && isFileInput(el)) return "the browser names a file input itself";
   // Chromium's locator never finds a row by name, so row names go unchecked.
   if (role === "row") return "the browser does not name rows from their content";
+  if (role === "definition" && t === "dd") return "Spul names a definition by its term; the browser gives it no name";
+  if (role === "term" && t === "dt" && name === "") return "ARIA gives a term no name from its content; the browser does";
   if (role === "figure" && el.querySelector(":scope > figcaption")) {
     return "the browser does not find a figure by its figcaption";
   }
@@ -1061,7 +1063,7 @@ class Builder {
     const node: TreeNode = {
       id: this.id(el),
       role,
-      name: n.name,
+      name: n.name || (role === "definition" && tag(el) === "dd" ? collapse(termsOf(el)) : ""),
       states: statesOf(el, role, n.states, hidden, this.focused),
       actions: actionsOf(el, role),
       bounds: boundsOf(r),
