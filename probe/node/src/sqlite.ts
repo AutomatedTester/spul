@@ -32,10 +32,12 @@ const TIMES = { date: 0, time: 0, datetime: 0, julianday: 0, unixepoch: 0, strft
 const KEYWORDS = { current_timestamp: "datetime", current_date: "date", current_time: "time" } as const;
 
 /** What may be before a statement's first word. */
-const LEADING = String.raw`^(?:\s|--[^\n]*(?:\n|$)|/\*(?:[^*]|\*(?!/))*\*/)*`;
+const COMMENTS = String.raw`(?:\s|--[^\n]*(?:\n|$)|/\*(?:[^*]|\*(?!/))*\*/)*`;
+const LEADING = `^${COMMENTS}`;
 /** Statements that change rows. Others leave SQLite's count as it was. */
 const CHANGES = new RegExp(String.raw`${LEADING}(?:insert|update|delete|replace|with)\b`, "i");
-const PRAGMA = new RegExp(String.raw`${LEADING}pragma\b`, "i");
+/** Text of which each statement is a PRAGMA. */
+const PRAGMA = new RegExp(String.raw`^(?:${COMMENTS}pragma\b[^;]*(?:;|$))+${COMMENTS}$`, "i");
 /** What a library asks as it opens a connection, of which its pool may have any number. */
 const OPENING = /^SELECT 1 AS checkThatTheDatabaseCanBeOpened$/;
 const TRUSTED = /\btrusted_schema\b/i;
@@ -254,7 +256,7 @@ function instrumentSync(
   };
 
   const settle = (db: Database, sql: string, its: Known) => {
-    if (probe.virtual && !its.real && PRAGMA.test(sql) && TRUSTED.test(sql)) trust(db);
+    if (probe.virtual && !its.real && TRUSTED.test(sql)) trust(db);
   };
 
   const textOf = (statement: Statement) =>
