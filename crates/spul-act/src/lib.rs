@@ -19,6 +19,7 @@
 
 mod app;
 mod assert;
+mod choices;
 mod clock;
 mod diff;
 mod pipeline;
@@ -42,6 +43,7 @@ use spul_timeline::TimelineWriter;
 
 pub use app::{App, Input};
 pub use assert::assert_history;
+pub use choices::closest;
 pub use clock::{record_escapes, wall_ms, Beside, NewDocuments, Soon, VirtualClock};
 pub use diff::diff;
 pub use settle::{settle, settle_recording, SettleFrom, Settled};
