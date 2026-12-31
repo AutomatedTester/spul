@@ -235,9 +235,9 @@ load. `node e2e/basket.test.ts` says why.
 | `expect(el).toBeDisplayed()` | `expect(el).toBeVisible()` |
 | `expect(el).not.toBeDisplayed()`, `.not.toExist()` | `expect(el).toBeHidden()` |
 | `expect(el).toBeEnabled()`, `.toBeDisabled()`, `.toHaveValue(v)` | The same |
-| `expect(el).toHaveText("Total: £30")`, `getText()` | `expect(session.app.role("text", "Total: £30")).toBeVisible()`: see below |
+| `expect(el).toHaveText("Total: £30")`, `getText()` | `toHaveText("Total: £30")` on what has a role to find it by: see below |
 | `toHaveTitle("Shop")` | `expect(session.app.role("document", "Shop")).toBeVisible()` |
-| `toHaveText(expect.stringContaining("£30"))` | `expect(session.app.role("text", { contains: "£30" })).toBeVisible()` |
+| `toHaveText(expect.stringContaining("£30"))` | `toHaveText({ contains: "£30" })` |
 | `toBeChecked()`, or `toBeSelected()` on a checkbox or radio | `toBeChecked()`, or `toBeChecked(false)` for not |
 | `toBeSelected()` on an option | `toBeSelected()` |
 | `toHaveUrl("http://shop/basket")` | `expect(session).toHaveURL("/basket")`, where `*` matches any run of characters. Write it as the browser does: `/caf%C3%A9` |
@@ -254,8 +254,20 @@ load. `node e2e/basket.test.ts` says why.
 
 `role("text", ...)` finds text in a paragraph, a list item or a message. The text of a
 heading, a button, a link or a table cell is its name, so look for that:
-`session.app.heading("Products")`. Text with markup inside is in parts:
-`<p>Total: <b>£30</b></p>` is "Total:" and "£30", with a check for each.
+`session.app.heading("Products")`. Text with markup inside is in parts there:
+`<p>Total: <b>£30</b></p>` is "Total:" and "£30".
+
+`toHaveText()` checks everything an element says, with all that is in it, as
+WebdriverIO's does. It is for an element that you can find without its text, such as
+the only alert on the page, or a region or a list with a name:
+
+```ts
+await expect(session.app.role("alert")).toHaveText("Card declined. Try another");
+await expect(session.app.role("region", "Basket")).toHaveText({ contains: "Total: £30" });
+```
+
+A line break counts as a space, and what CSS writes in capitals is in capitals. What
+is in a field is not text: check that with `toHaveValue()`.
 
 ### What should not be there
 

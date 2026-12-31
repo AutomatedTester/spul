@@ -120,7 +120,7 @@ If a run says only that a file failed, it did not load: `node <file>` says why.
 | `waitForDisplayed`, `waitUntil`, `pause`, `retries`, `specFileRetries` | Nothing if it only waited. If it checks something, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
 | `pause(ms)` for a timer of the app, longer than 300 ms | `session.caller.call("{{literal clock.advance}}", { session: session.id, ms })` |
 | `toBeDisplayed`, `not.toExist` | `toBeVisible()`, `toBeHidden()` |
-| `toHaveText(t)`, `getText()` | On a heading, button, link or cell: `toBeVisible()` on that role and name. Otherwise on `role("text", t)`, one for each part if there is markup inside |
+| `toHaveText(t)`, `getText()` | On a heading, button, link or cell: `toBeVisible()` on that role and name. Otherwise `toHaveText(t)` on an element found without its text, such as the only `alert` or a named `region`, or `toBeVisible()` on `role("text", t)`. `stringContaining(p)` is `{ contains: p }` |
 | `toHaveValue`, `toBeEnabled`, `toBeDisabled` | The same |
 | `toHaveTitle(t)` | `toBeVisible()` on `role("document", t)` |
 | `toBeChecked`, `toBeSelected` on a checkbox or radio | `toBeChecked()`, `toBeChecked(false)` |
