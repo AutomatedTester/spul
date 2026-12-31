@@ -844,3 +844,43 @@ fn a_request_cancelled_in_one_run_and_answered_in_the_other_differs() {
         assert!(line.contains("/cart"), "{line}");
     }
 }
+
+#[test]
+fn a_request_can_be_cancelled_after_a_redirect() {
+    let page = |run: &str, told: bool| {
+        let mut p = Page::new(run);
+        p.frame().ask("/old").answer("/old", 302);
+        let request = p.log.events.last().unwrap().body["request"].clone();
+        let next = |p: &mut Page| {
+            let body = &mut p.log.events.last_mut().unwrap().body;
+            body["request"] = request.clone();
+            body["redirect_count"] = json!(1);
+        };
+        next(p.ask("/new"));
+        if told {
+            next(p.fail("/new", CANCELLED[0]));
+        }
+        p
+    };
+    for told in [true, false] {
+        let result = check(&page("r9", told), &page("r7", !told));
+        assert_eq!(result.outcome, DivergeOutcome::Same, "{result:?}");
+    }
+}
+
+#[test]
+fn a_cancelled_request_that_only_one_run_made_differs() {
+    let page = |run: &str, asks: bool| {
+        let mut p = Page::new(run);
+        p.frame().ask("/beans").answer("/beans", 200);
+        if asks {
+            p.ask("/cart").fail("/cart", CANCELLED[0]);
+        }
+        p
+    };
+    for asks in [true, false] {
+        let result = check(&page("r9", asks), &page("r7", !asks));
+        let line = result.first.expect("a request differs").line;
+        assert!(line.contains("/cart"), "{line}");
+    }
+}
