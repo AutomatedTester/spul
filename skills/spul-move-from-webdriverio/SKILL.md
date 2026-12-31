@@ -104,7 +104,7 @@ line: read what each test is about, and write that.
 | `$(a).$(b)`, `$$(a)[1]` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
 | `click`, `moveTo`, `scrollIntoView` | `tap()`, `hover()`, `scroll()` |
 | `doubleClick`, `click({ button: "right" })` | `tap({ times: 2 })`, `tap({ button: "right" })` |
-| `acceptAlert` after a click | `.answering(true).tap()`: the answer comes first. `false` is Cancel, and a text goes into a `prompt` |
+| `acceptAlert` after a click | `.answering(true).tap()`: the answer comes first. `false` is Cancel, and a text goes into a `prompt`. An `alert` needs none |
 | `setValue(v)`, `clearValue()` | `type(v)`, which replaces what is there; `type("")` |
 | `addValue(v)` | `type(old + v)` |
 | `keys("Enter")` after typing | `type("mug\n")` |

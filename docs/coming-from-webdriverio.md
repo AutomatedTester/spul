@@ -158,7 +158,7 @@ reader.
 | `click()` | `tap()` |
 | `doubleClick()` | `tap({ times: 2 })` |
 | `click({ button: "right" })` | `tap({ button: "right" })`. Spul cannot use the browser's own menu |
-| `acceptAlert()` for a `confirm` or `prompt` | Say the answer before the action that opens it: `button("Delete").answering(true).tap()`. `false` is Cancel, and a text is typed into a `prompt`. One with no answer is cancelled |
+| `acceptAlert()` for a `confirm` or `prompt` | Say the answer before the action that opens it: `button("Delete").answering(true).tap()`. `false` is Cancel, and a text is typed into a `prompt`. One with no answer is cancelled. An `alert` needs no answer: Spul closes it |
 | `setValue("mug")` | `type("mug")`, which replaces what was there |
 | `addValue(" red")` | `type("mug red")`: the old text and the new |
 | `clearValue()` | `type("")` |

@@ -46,10 +46,18 @@ pub(crate) async fn perform(
     actor: &Actor<'_>,
     params: &ActPerformParams,
 ) -> ActResult<ActPerformResult> {
-    let done = perform_answering(actor, params).await;
-    // What an action that failed had answers for is not asked of the next.
-    let _ = actor.app.prompted();
-    done
+    let _answers = Answers(actor.app);
+    perform_answering(actor, params).await
+}
+
+/// Takes back the answers no dialog asked for once the action is over, also
+/// when it failed or was broken off: they are not for the next one's.
+struct Answers<'a>(&'a dyn crate::App);
+
+impl Drop for Answers<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.prompted();
+    }
 }
 
 async fn perform_answering(
@@ -98,6 +106,10 @@ async fn perform_answering(
     if actor.app.button_down() {
         drag::let_go(actor).await?;
         settle_first(actor, 1).await?;
+    }
+    // A scroll is over once it has aimed.
+    if let (Intent::Scroll, Some(answers)) = (params.intent, &params.answers) {
+        actor.app.answer_prompts(answers.clone())?;
     }
     let aim = loop {
         if attempts == actor.config.max_attempts {
@@ -327,8 +339,10 @@ async fn perform_answering(
     }
     if let Some(answers) = &params.answers {
         record["answers"] = json!(answers);
-        // From now on: moving the mouse there was not the action.
-        actor.app.answer_prompts(answers.clone())?;
+        if params.intent != Intent::Scroll {
+            // From now on: moving the mouse there was not the action.
+            actor.app.answer_prompts(answers.clone())?;
+        }
     }
     if let (Some(drop), Some(to)) = (&aim.drop, &params.to) {
         record["to"] = drop.record(to);
