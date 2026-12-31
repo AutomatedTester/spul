@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
-import { node, type ProbeUnderTest } from "../src/probes.ts";
+import { node, pythonAiohttp, type ProbeUnderTest } from "../src/probes.ts";
 import { remove } from "../src/postgres.ts";
 import { Service, unlessFailed } from "../src/service.ts";
 
@@ -21,20 +21,29 @@ interface Library {
   probe: ProbeUnderTest;
   /** Whether SQLite takes functions through it. */
   clock: boolean;
+  /** Whether it is SQLite's own interface, and not something on top of one. */
+  plain?: boolean;
 }
 
 const app = [process.execPath, fileURLToPath(new URL("../fixtures/sqlite/app.mjs", import.meta.url))];
+const [python] = pythonAiohttp.start;
+const pythonApp = [python!, fileURLToPath(new URL("../fixtures/sqlite/app.py", import.meta.url))];
 const libraries: Library[] = [
-  { name: "better-sqlite3", probe: { ...node, start: app }, clock: true },
-  { name: "node:sqlite", probe: { ...node, start: app }, clock: true },
+  { name: "better-sqlite3", probe: { ...node, start: app }, clock: true, plain: true },
+  { name: "node:sqlite", probe: { ...node, start: app }, clock: true, plain: true },
   { name: "@libsql/client", probe: { ...node, start: app }, clock: false },
   { name: "sqlite3", probe: { ...node, start: app }, clock: false },
+  { name: "Python's sqlite3", probe: { ...pythonAiohttp, start: pythonApp }, clock: true, plain: true },
+  { name: "aiosqlite", probe: { ...pythonAiohttp, start: pythonApp }, clock: true },
+  { name: "Django", probe: { ...pythonAiohttp, start: pythonApp }, clock: true },
+  { name: "SQLAlchemy", probe: { ...pythonAiohttp, start: pythonApp }, clock: true },
 ];
 
 const each = (name: string, fn: (t: TestContext, library: Library) => Promise<void>, which = (_: Library) => true) => {
   for (const library of libraries.filter(which)) nodeTest(`${library.name}: ${name}`, { timeout: 30_000 }, (t) => fn(t, library));
 };
 const clocked = (library: Library) => library.clock;
+const plain = (library: Library) => library.plain === true;
 
 async function notes(t: TestContext, { name, probe }: Library, clock: "virtual" | "real" = "virtual") {
   const daemon = await FakeDaemon.start();
@@ -159,7 +168,7 @@ each(
     const statement = "SELECT value FROM json_each('[1, 2, 3]')";
     assert.deepEqual(said(), [[statement, 2], [statement, 3]]);
   },
-  clocked,
+  plain,
 );
 
 each(
@@ -170,7 +179,7 @@ each(
     const inside = [["INSERT INTO notes (text) VALUES ('a'), ('b')", 2], ["UPDATE notes SET text = 'c'", 2]];
     assert.deepEqual(said(), [["BEGIN", 0], ...inside, ["COMMIT", 0], ["SELECT count(*) AS notes FROM notes", 1]]);
   },
-  clocked,
+  plain,
 );
 
 const sqlite3 = (library: Library) => library.name === "sqlite3";
@@ -236,7 +245,7 @@ each(
     const { post } = await notes(t, library);
     assert.deepEqual(await post("/another"), [{ text: "opened", at: "2000-01-31 12:30:15" }]);
   },
-  clocked,
+  plain,
 );
 
 each(
@@ -256,7 +265,7 @@ each(
     assert.deepEqual(said(), [["SELECT count(*) FROM notes", 1], ["SELECT notes_now() AS notes", 1]]);
   },
   // better-sqlite3 lets a function ask nothing of its own connection.
-  (library) => library.name === "node:sqlite",
+  (library) => plain(library) && library.name !== "better-sqlite3",
 );
 
 each(
@@ -266,7 +275,7 @@ each(
     assert.equal(await post("/null"), null);
     assert.deepEqual(said(), [["SELECT NULL", 1]]);
   },
-  clocked,
+  plain,
 );
 
 each("a statement after a comment counts what it changed", async (t, library) => {
@@ -274,3 +283,26 @@ each("a statement after a comment counts what it changed", async (t, library) =>
   await post("/commented");
   assert.equal(queries(conn).at(-1)!.body.rows, 1);
 });
+
+each(
+  "rows taken by hand are recorded before what is asked next",
+  async (t, library) => {
+    const { post, said } = await notes(t, library);
+    await post("/taken");
+    const read = "SELECT value FROM json_each('[1, 2, 3]')";
+    assert.deepEqual(said(), [[read, 1], ["SELECT 1", 1], [read, 2], [read, 3]]);
+  },
+  (library) => library.name === "Python's sqlite3",
+);
+
+each(
+  "a statement on another thread is work until it is answered",
+  async (t, library) => {
+    const { conn, post } = await notes(t, library);
+    await post("/notes", { text: "milk" });
+    const asked = conn.messages.flatMap((m) => (m.type === "work" ? (m as unknown as { items: Array<{ id: string; trace_id?: string }> }).items : []));
+    assert.ok(asked.some((item) => /: INSERT INTO notes/.test(item.id) && item.trace_id === TRACE_ID));
+    await idle(conn);
+  },
+  (library) => library.name === "aiosqlite" || library.name === "sqlite3",
+);
