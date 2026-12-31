@@ -86,8 +86,8 @@ process of the service and run in another, such as one of its `workers`: give
 both the same queue, kind and id. It then runs in the worker's own trace, since
 nothing carries the first one's to it.
 
-Jobs that go through [pg-boss](https://github.com/timgit/pg-boss) (12.43 is
-what it is tested with) need none of this. The probe reports each job sent
+Jobs that go through [pg-boss](https://github.com/timgit/pg-boss) (12.43 and
+12.44 are what it is tested with) need none of this. The probe reports each job sent
 with `send` and its kin, `insert`, `update` or `upsert`, and cancelled,
 deleted, resumed or retried:
 
