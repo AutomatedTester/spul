@@ -5,7 +5,7 @@ import { parse, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
 import { LIST, byPart, errorCodes, linkFrom } from "./guides.ts";
-import { DESCRIPTION, TITLE, caption, compared, errors, frameworks, grid, install, license, moving, movingGuides, playwright, recorded, recording, showing, steps, suite, suiteGuides, summary } from "./home.ts";
+import { DESCRIPTION, TITLE, caption, compared, errors, frameworks, grid, install, license, moving, movingGuides, recorded, recording, showing, staying, steps, suite, suiteGuides, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
 
 export const SITE = "https://spul.dev";
@@ -71,7 +71,7 @@ export const homeMarkdown = (): string =>
     `${recording.says} ${recorded.says} ${grid.says}`,
     suiteGuides.map(({ tool, address, part }) => `- [Record a ${tool} suite](${SITE}${markdownOf(address)}${part})`).join("\n"),
     `## ${moving.says}`,
-    `${compared.says} ${playwright.says}`,
+    `${compared.says} ${staying.says}`,
     movingGuides.map(({ tool, address }) => `- [Move a ${tool} suite](${SITE}${markdownOf(address)})`).join("\n"),
     `## ${errors.says}`,
     block(errors.output),
