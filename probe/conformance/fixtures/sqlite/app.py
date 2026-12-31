@@ -102,7 +102,7 @@ class Django:
 
         # Its connection is asked on the thread that serves, as the others are.
         os.environ["DJANGO_ALLOW_ASYNC_UNSAFE"] = "1"
-        settings.configure(DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": path}})
+        settings.configure(DEBUG=True, DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": path}})
         django.setup()
         from django.db import connection
 
