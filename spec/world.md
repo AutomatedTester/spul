@@ -468,11 +468,13 @@ session in it that has `headers` does not start: a `not_implemented` tool error.
 
 `cookies` are for what a browser that was here before still has, such as the
 person's choice on a consent banner or a flag. The browser has them before the
-first page loads, for the origin of the session's first `app.open` (or of the
-page of its first component), on every path. They go with the browser session,
-scripts can read them, and at an `https` origin they are `secure`. After that
-they are the app's to change: a later `app.open` does not bring them back. One
-takes the place of a snapshot's cookie of its name.
+first page loads, for the host of the session's first `app.open` of an `http` or
+`https` address (or of the page of its first component), on every port and
+path, and not for its subdomains. They go with the browser session,
+scripts can read them, and at an `https` address they are `secure`, which a name
+that starts with `__Host-` or `__Secure-` needs. After that they are the app's to
+change: a later `app.open` does not bring them back. One takes the place of a
+snapshot's cookie of the same name, host and path.
 
 State that takes signing in belongs in a snapshot, whose setup function does
 that through the app.
