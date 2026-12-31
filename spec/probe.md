@@ -62,6 +62,7 @@ globalThis.__spulProbe = {
   | --- | --- |
   | `snapshot` | `ProbeSnapshot`: `{ version, root, frames }`, see "Frames" |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
+  | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
   | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
   | `chosen` | `true` or `false` |
   | `register` | `null` |
@@ -79,6 +80,26 @@ globalThis.__spulProbe = {
   work registered through it keeps the page busy until the page unloads;
   the daemon sends `register` only for periodic work. Non-periodic work is
   declared by the app in the page, where it gets a function that ends it.
+
+- `wheel` asks how to bring the middle of `node` into view if a panel, not the
+  page, cuts it off. A panel is an element that a person can scroll
+  (`overflow` `auto` or `scroll`, with more in it than it shows). The reply is
+  the next turn of the wheel: at `x` and `y`, viewport CSS pixels, by `dx` and
+  `dy`, CSS pixels to the right and down. If the panel is itself out of view, or
+  shows too little to fit the node, the turn brings more of the panel into view
+  first, so the point need not be over the panel. The probe scrolls nothing
+  itself: the daemon turns the browser's own wheel and asks again. It stops once
+  it can act on the node, once a turn moved nothing, or after a number of turns
+  of its choice, as a page can keep the wheel to itself.
+
+  The reply is `null` if no panel cuts off the node's middle, if one does and
+  cannot be reached (something covers it, say), or if there is no such node any
+  more. So `null` does not say that the node is in view: the daemon looks.
+
+  A node that a person can scroll a panel to is not `hidden` in the tree, as one
+  further down the page is not. A node is, if less than a pixel of it can ever
+  show: `overflow: hidden` cuts it off, it lies outside what its panel scrolls
+  over, or its panel is collapsed or cut off for good itself.
 
 - `choose` and `chosen` choose an option of a `<select>`, with input that the
   browser itself sends the page, so that its events are trusted
