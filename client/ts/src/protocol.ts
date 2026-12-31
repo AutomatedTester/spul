@@ -127,7 +127,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "offline", "online"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
