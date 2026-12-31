@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { trackHydration } from "../src/hydration.ts";
 import {
   IdleTracker,
   frameSender,
@@ -2320,6 +2321,8 @@ test("only what may open a tab waits for one", async () => {
 test("a link that the app takes over opens no tab", async () => {
   const p = navigable();
   p.click({ target: "_blank", defaultPrevented: true });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), OPENING);
   p.after(0);
   await tick();
   assert.deepEqual(p.sent.at(-1), IDLE);
@@ -2363,4 +2366,29 @@ test("a tab that keeps its window as its first page comes still settles", async 
     assert.equal(lost.length, 1);
     assert.deepEqual(sent.at(-1), { type: "idle", version: 1 }, heard);
   }
+});
+
+test("a page that comes into a window whose blank page was checked is waited for as it hydrates", async () => {
+  const checks: Array<() => string[]> = [];
+  let next = () => {};
+  const page = (nuxt: object | null) => ({
+    readyState: "complete",
+    getElementById: (id: string) => (id === "__NUXT_DATA__" ? nuxt : null),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  const win = { document: page(null), addEventListener: () => {} };
+  trackHydration(win as never, {
+    pending: () => false,
+    addCheck: (check) => checks.push(check),
+    recheck: () => {},
+    later: () => {},
+    warn: () => {},
+    unknown: () => {},
+    onNextPage: (then) => (next = then),
+  });
+  assert.deepEqual(checks[0]!(), []);
+  win.document = page({ dataset: { ssr: "true" } });
+  next();
+  assert.deepEqual(checks[0]!(), ["hydration"]);
 });

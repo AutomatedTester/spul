@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use spul_browser::browser::LaunchOptions;
+use spul_browser::browser::{BrowserKind, LaunchOptions};
 use spul_build::driver::Driver;
 use spul_daemon::{Daemon, Dispatch};
 use spul_engine::Wired;
@@ -28,7 +28,14 @@ const SHOP: &str = "<title>Shop</title><h1>Shop</h1>\
     <button onclick=\"setTimeout(() => window.open('/terms'), 5000)\">Later</button>\
     <button onclick=\"window.open('/sign-in', 'in', 'width=300,height=300')\">Sign in</button>\
     <button onclick=\"this.textContent = 'Tapped ' + event.isTrusted\">Tap</button>\
-    <p id=user>Nobody</p><p id=clock></p>\
+    <button onclick=\"setTimeout(() => toast.textContent = 'Opened', 300); window.open('/drawn')\">Toast</button>\
+    <button onclick=\"window.open('/hands-over')\">Hand over</button>\
+    <button onclick=\"window.open('/known')\">Known</button>\
+    <button onclick=\"window.open('/closes?100')\">Soon</button>\
+    <button onclick=\"window.open('/closes?2000')\">Two seconds</button>\
+    <button onclick=\"window.open('/pin')\">Pin</button>\
+    <a href='/paper' target=_blank rel=opener>Paper</a>\
+    <p id=toast></p><p id=user>Nobody</p><p id=clock></p>\
     <script>addEventListener('message', (e) => user.textContent = e.data);\
       setInterval(() => clock.textContent = 'Second ' + Math.round(performance.now() / 1000), 1000)</script>";
 
@@ -39,6 +46,30 @@ const TERMS: &str = "<title>Terms</title><h1>Terms</h1><p id=got>Asking</p>\
 
 const SIGN_IN: &str = "<title>Sign in</title><input aria-label=Name>\
     <button onclick=\"opener.postMessage('Hello ' + document.querySelector('input').value, '*'); window.close()\">Go</button>";
+
+/// Draws itself from a short timer.
+const DRAWN: &str = "<title>Drawn</title><p id=p></p>\
+    <script>setTimeout(() => setTimeout(() => p.textContent = 'Drawn', 50), 50)</script>";
+
+/// Opens another as it closes.
+const HANDS_OVER: &str = "<title>Hands over</title>\
+    <button onclick=\"window.open('/more'); window.close()\">On</button>";
+
+/// Closes by itself: at once, or once a timer says so.
+const KNOWN: &str = "<title>Known</title><script>addEventListener('load', () => {\
+    opener.postMessage('Hello again', '*'); window.close() })</script>";
+const CLOSES: &str = "<title>Closes</title><script>setTimeout(() => {\
+    opener.postMessage('Bye', '*'); window.close() }, +location.search.slice(1))</script>";
+
+/// Closes as the last key goes down.
+const PIN: &str =
+    "<title>Pin</title><input aria-label=Pin onkeydown=\"if (this.value.length === 2) {\
+    opener.postMessage('Pinned', '*'); window.close() }\">";
+
+const PAPER: &str = "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n\
+    2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n\
+    3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\n\
+    trailer<</Root 1 0 R>>\n%%EOF";
 
 struct App {
     daemon: Daemon,
@@ -72,6 +103,13 @@ impl App {
                 "<title>More</title><h1>More</h1>",
             ),
             ("in", "http://shop.test/sign-in", "", SIGN_IN),
+            ("drawn", "http://shop.test/drawn", "", DRAWN),
+            ("hands", "http://shop.test/hands-over", "", HANDS_OVER),
+            ("known", "http://shop.test/known", "", KNOWN),
+            ("soon", "http://shop.test/closes?100", "", CLOSES),
+            ("closes", "http://shop.test/closes?2000", "", CLOSES),
+            ("paper", "http://shop.test/paper", "", PAPER),
+            ("pin", "http://shop.test/pin", "", PIN),
             (
                 "bank",
                 "http://bank.test/pay",
@@ -85,9 +123,13 @@ impl App {
                 "Paid",
             ),
         ] {
+            let kind = match name {
+                "paper" => "application/pdf",
+                _ => "text/html",
+            };
             toml.push_str(&format!(
                 "[world.fixtures.{name}]\nmatch = {{ url = \"{url}\" }}\n\
-                 response = {{ headers = {{ content-type = \"text/html\"{more} }}, body = {body:?} }}\n"
+                 response = {{ headers = {{ content-type = \"{kind}\"{more} }}, body = {body:?} }}\n"
             ));
         }
         std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
@@ -279,9 +321,10 @@ async fn the_clock_of_a_tab_behind_goes_on_and_a_tab_it_opens_comes_next() {
     app.tap("button", "Later").await;
     app.is_at("Shop").await;
     app.ok(Method::ClockAdvance, json!({"ms": 5000})).await;
-    // It is what the next action finds.
-    app.tap("button", "Agree").await;
-    app.is_at("Terms").await;
+    let tree = app.is_at("Terms").await;
+    assert!(tree.contains("Loaded"), "{tree}");
+    app.close_tab().await.unwrap();
+    app.is_at("Shop").await;
     app.end().await;
 }
 
@@ -321,4 +364,71 @@ async fn a_run_has_what_happened_in_a_tab_and_is_forked_and_promoted_with_it() {
         assert_eq!(tree["root"]["name"], title, "{tree}");
         app.daemon.call(Method::SessionEnd, session).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_tab_that_draws_itself_from_a_timer_is_drawn_whatever_its_opener_waited_for() {
+    let Some(app) = App::open().await else {
+        return;
+    };
+    app.tap("button", "Toast").await;
+    let tree = app.is_at("Drawn").await;
+    assert_eq!(tree.matches("Drawn").count(), 2, "{tree}");
+    app.close_tab().await.unwrap();
+    assert!(app.is_at("Shop").await.contains("Opened"));
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_tab_that_opens_another_as_it_closes_leads_there() {
+    let Some(app) = App::open().await else {
+        return;
+    };
+    app.tap("button", "Hand over").await;
+    app.is_at("Hands over").await;
+    app.tap("button", "On").await;
+    app.is_at("More").await;
+    app.close_tab().await.unwrap();
+    app.is_at("Shop").await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_tab_that_closes_by_itself_leads_back() {
+    let Some(app) = App::open().await else {
+        return;
+    };
+    for (name, says) in [("Known", "Hello again"), ("Soon", "Bye")] {
+        app.tap("button", name).await;
+        assert!(app.is_at("Shop").await.contains(says), "{name}");
+    }
+    app.tap("button", "Tap").await;
+    app.tap("button", "Two seconds").await;
+    app.is_at("Closes").await;
+    app.ok(Method::ClockAdvance, json!({"ms": 3000})).await;
+    assert!(app.is_at("Shop").await.contains("Bye"));
+    app.tap("button", "Pin").await;
+    app.act("type", "textbox", "Pin", Some("123")).await;
+    assert!(app.is_at("Shop").await.contains("Pinned"));
+    app.end().await;
+}
+
+/// Firefox shows a PDF in a page of its own, which Spul takes for one that is
+/// still loading, in the same tab too.
+#[tokio::test]
+async fn a_tab_with_a_pdf_can_be_closed() {
+    if LaunchOptions::from_env().is_some_and(|o| o.browser == BrowserKind::Firefox) {
+        return;
+    }
+    let Some(app) = App::open().await else {
+        return;
+    };
+    app.tap("link", "Paper").await;
+    let (at, _) = app.page().await;
+    if at != "Shop" {
+        app.close_tab().await.unwrap();
+    }
+    app.tap("button", "Tap").await;
+    assert!(app.is_at("Shop").await.contains("Tapped true"));
+    app.end().await;
 }

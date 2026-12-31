@@ -11,7 +11,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use spul_act::{settle, Actor, SettleFrom};
 use spul_browser::{
     browser::{Browser, LaunchOptions, Tab},
@@ -184,6 +184,33 @@ impl App {
         (root.name.clone(), serde_json::to_string(&root).unwrap())
     }
 
+    /// How often each of the page's documents was told that its tab is there.
+    async fn told(&self) -> Vec<Value> {
+        let tree = json!({"root": self.tab.context()});
+        let tree = self.browser.bidi().command("browsingContext.getTree", tree);
+        let tree = within(tree).await.unwrap()["contexts"][0].clone();
+        let frames = tree["children"].as_array().unwrap().iter();
+        let mut told = Vec::new();
+        for document in std::iter::once(&tree).chain(frames) {
+            let ask = json!({
+                "expression": "(() => {
+                   const was = globalThis.told;
+                   if (was === undefined) {
+                     const { handlers } = __spulProbe, tell = handlers['tab.opened'];
+                     handlers['tab.opened'] = (c) => { told++; return tell(c); };
+                   }
+                   globalThis.told = 0;
+                   return was ?? 0;
+                 })()",
+                "target": {"context": document["context"]},
+                "awaitPromise": false,
+            });
+            let said = within(self.browser.bidi().command("script.evaluate", ask));
+            told.push(said.await.unwrap()["result"]["value"].clone());
+        }
+        told
+    }
+
     async fn close_tab(&self) {
         assert!(within(self.tab.close_tab()).await.unwrap());
         within(settle(self.tab.as_ref(), SettleFrom::Lifecycle, CEILING))
@@ -257,5 +284,22 @@ async fn a_tab_that_does_not_open_or_is_gone_at_once_leads_nowhere() {
     app.tap("button", "Press").await;
     assert!(app.page().await.1.contains("Pressed true"));
     assert!(!within(app.tab.close_tab()).await.unwrap());
+    app.close().await;
+}
+
+#[tokio::test]
+async fn the_document_that_opened_a_tab_is_told_that_it_is_there() {
+    let Some(app) = App::open().await else {
+        return;
+    };
+    assert_eq!(app.told().await, [0, 0, 0]);
+    for (role, name, told) in [
+        ("link", "Plain", [1, 0, 0]),
+        ("link", "Link 127.0.0.1", [0, 1, 0]),
+        ("button", "Script localhost", [0, 0, 1]),
+    ] {
+        app.goes_and_comes_back(role, name).await;
+        assert_eq!(app.told().await, told, "{name}");
+    }
     app.close().await;
 }
