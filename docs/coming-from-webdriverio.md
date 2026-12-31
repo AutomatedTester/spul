@@ -14,7 +14,7 @@ Keep these tests in WebdriverIO. Spul has nothing for them yet:
 
 | The test | Why it stays |
 | --- | --- |
-| Runs in Safari or Edge, or on a phone through Appium | Spul runs web apps in Chrome and Firefox |
+| Runs in Safari, or on a phone through Appium | Spul runs web apps in Chrome, Edge and Firefox |
 | Uploads a file, drags something, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
 | Works inside an iframe | Spul sees the frame, and not what is in it |
 | Follows a link that opens a new tab | Spul does not follow it, and in Chrome 159 the test ends with a tool error |

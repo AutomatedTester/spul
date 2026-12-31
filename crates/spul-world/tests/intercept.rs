@@ -81,7 +81,7 @@ fn chrome_skipped_hop(browser: &Browser, tool_errors: &[String], hop: &str) -> b
     if tool_errors.is_empty() {
         return false;
     }
-    assert_eq!(browser.kind(), BrowserKind::Chrome, "{tool_errors:?}");
+    assert_ne!(browser.kind(), BrowserKind::Firefox, "{tool_errors:?}");
     assert_eq!(
         tool_errors,
         [format!(
@@ -1148,7 +1148,7 @@ async fn record_mode_tapes_redirects_and_compressed_bodies() {
     let hit = hits.load(std::sync::atomic::Ordering::SeqCst);
     let gap =
         format!("GET {origin}/api reached the network without passing the gate (a browser gap)");
-    if browser.kind() == BrowserKind::Chrome && report.tool_errors == [gap] {
+    if browser.kind() != BrowserKind::Firefox && report.tool_errors == [gap] {
         // Known difference: now and then Chrome follows a redirect without
         // announcing or blocking the next hop, so it reaches the server.
         // Spul can't stop it, but reports it as a tool error.
@@ -1284,7 +1284,7 @@ async fn a_favicon_the_page_asks_for_is_the_apps() {
     let Some(browser) = launch().await else {
         return;
     };
-    if browser.kind() == BrowserKind::Chrome {
+    if browser.kind() != BrowserKind::Firefox {
         // Known difference: Chrome's BiDi sends no network.beforeRequestSent
         // for a request to /favicon.ico, yet holds it at the intercept, so
         // the page's own favicon request never completes while gated.
