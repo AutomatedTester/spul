@@ -92,8 +92,9 @@ export interface Listed {
   address: string;
 }
 
-/** The list of what there is to read, for agents. */
-export const llms = (guides: Listed[]): string =>
+/** The list of what there is to read, for agents. `more` is a line for each
+ * page that is no guide. */
+export const llms = (guides: Listed[], more: string[]): string =>
   `${[
     "# Spul",
     `> ${DESCRIPTION}`,
@@ -103,6 +104,8 @@ export const llms = (guides: Listed[]): string =>
       `## ${label}`,
       pages.map(({ title, description, address }) => `- [${title}](${SITE}${markdownOf(address)}): ${description}`).join("\n"),
     ]),
+    "## More",
+    more.join("\n"),
     "## Optional",
     `- [Home page](${SITE}/index.md): what Spul is for, in one failed test\n- [Source](${REPOSITORY}): the code, and the contracts in \`spec/\``,
   ].join("\n\n")}\n`;

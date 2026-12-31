@@ -1,6 +1,7 @@
 import { getCollection } from "astro:content";
 import { LIST } from "../lib/guides.ts";
 import { llms } from "../lib/markdown.ts";
+import { listed } from "../numbers/numbers.ts";
 
 export async function GET() {
   const guides = await getCollection("docs");
@@ -8,6 +9,7 @@ export async function GET() {
     llms(
       [LIST, ...guides.map(({ id, data }) => ({ title: data.title, description: data.description ?? "", address: `/${id}/` }))]
         .sort((a, b) => a.address.localeCompare(b.address)),
+      [listed],
     ),
   );
 }

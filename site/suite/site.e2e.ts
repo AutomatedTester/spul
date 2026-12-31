@@ -67,3 +67,13 @@ test("light or dark, once chosen, stays on the next page", async (session) => {
   await expect(app.heading("Supported frameworks")).toBeVisible();
   await expect(app.role("combobox", "Select theme")).toHaveValue("Light");
 });
+
+test("the numbers page is in the menu, and shows the earlier runs of a number", async (session) => {
+  const { app } = session;
+  await open(session, "/docs/adopting/");
+  await app.navigation("Main").link("How fast Spul is").tap();
+  await expect(app.heading("From saving a file to its test results")).toBeVisible();
+  await app.button("Earlier runs of One tap in Chrome").tap();
+  await expect(app.role("list", "Earlier runs of One tap in Chrome")).toBeVisible();
+  await expect(app.link("This page in Markdown")).toBeVisible();
+});
