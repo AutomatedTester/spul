@@ -125,7 +125,12 @@ export class Element extends Scope {
     this.locator = locator;
   }
 
-  tap(): Promise<ActResult> { return this.#act("tap"); }
+  /** Taps this: once with the left mouse button, unless `how` says otherwise.
+   * { times: 2 } is a double click, { button: "right" } opens a menu, and
+   * { holding: ["Shift"] } keeps a key down meanwhile. */
+  tap(how: Pick<ActParams, "times" | "button" | "holding"> = {}): Promise<ActResult> {
+    return act(this.session, { intent: "tap", locator: this.locator, ...how });
+  }
   type(text: string): Promise<ActResult> { return this.#act("type", text); }
   choose(option: string): Promise<ActResult> { return this.#act("choose", option); }
   scroll(): Promise<ActResult> { return this.#act("scroll"); }

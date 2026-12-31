@@ -1,18 +1,21 @@
 //! The keys that `press` takes, by the names a page hears them under
 //! (`KeyboardEvent.key`), and where they go.
 
-use spul_protocol::protocol::{Error, ErrorKind, Node};
+use spul_protocol::protocol::{Error, ErrorKind, Modifier, Node};
 
 use crate::{closest, pipeline::has_state, select_all::SELECT_ALL_MODIFIER, ActResult};
 
 const SHIFT: &str = "\u{E008}";
+const CONTROL: &str = "\u{E009}";
+const ALT: &str = "\u{E00A}";
+const META: &str = "\u{E03D}";
 
 /// The modifiers, as WebDriver writes them.
 const MODIFIERS: [(&str, &str); 5] = [
     ("Shift", SHIFT),
-    ("Control", "\u{E009}"),
-    ("Alt", "\u{E00A}"),
-    ("Meta", "\u{E03D}"),
+    ("Control", CONTROL),
+    ("Alt", ALT),
+    ("Meta", META),
     ("ControlOrMeta", SELECT_ALL_MODIFIER),
 ];
 
@@ -46,6 +49,17 @@ const KEYS: [(&str, &str); 27] = [
     ("F11", "\u{E03B}"),
     ("F12", "\u{E03C}"),
 ];
+
+/// A modifier, as WebDriver writes it.
+pub(crate) fn modifier(which: Modifier) -> &'static str {
+    match which {
+        Modifier::Shift => SHIFT,
+        Modifier::Control => CONTROL,
+        Modifier::Alt => ALT,
+        Modifier::Meta => META,
+        Modifier::ControlOrMeta => SELECT_ALL_MODIFIER,
+    }
+}
 
 /// The keys to hold for `Shift+Tab`, in order: the modifiers, then the key.
 pub(crate) fn chord(key: Option<&str>) -> ActResult<Vec<String>> {

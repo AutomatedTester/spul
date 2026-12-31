@@ -11,7 +11,6 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, ProbeWheel, TreeDiff, TreeOp,
     },
     timeline::Stream,
-    tool::ToolError,
 };
 use spul_semantic::{Look, Resolution};
 
@@ -20,8 +19,9 @@ use crate::{
     diff::diff,
     drag::{self, Landing},
     keys,
+    tap::Tap,
     upload::{self, File},
-    ActResult, Actor, Input, Settled,
+    ActResult, Actor, Input, SettleFrom, Settled,
 };
 
 /// Where the pipeline will press, once it has aimed on a still tree.
@@ -51,11 +51,7 @@ pub(crate) async fn perform(
             "type needs the text to type",
         ));
     }
-    if params.times.is_some() || params.button.is_some() || params.holding.is_some() {
-        return Err(
-            ToolError::NotImplemented("a tap other than one press of the left button").into(),
-        );
-    }
+    let how = Tap::of(params)?;
     let session = params.session.as_str();
     let keys = match params.intent {
         Intent::Press => Some(keys::chord(params.key.as_deref())?),
@@ -308,6 +304,16 @@ pub(crate) async fn perform(
     if let (Intent::Press, Some(key)) = (params.intent, &params.key) {
         record["key"] = json!(key);
     }
+    // Only what is asked for: a plain tap's record says none of it.
+    if let Some(times) = params.times {
+        record["times"] = json!(times);
+    }
+    if let Some(button) = params.button {
+        record["button"] = json!(button);
+    }
+    if let Some(holding) = &params.holding {
+        record["holding"] = json!(holding);
+    }
     if let (Some(drop), Some(to)) = (&aim.drop, &params.to) {
         record["to"] = drop.record(to);
     }
@@ -319,6 +325,10 @@ pub(crate) async fn perform(
 
     let navigated = match params.intent {
         Intent::Choose if aim.is_select => select(actor, &aim, params, &mut chosen, &cause).await?,
+        Intent::Tap if !how.is_plain() => {
+            let at = aim.point.expect("a tap has been aimed");
+            press_with(actor, &aim, Input::Tap { at, how }, session, &cause).await?
+        }
         Intent::Tap | Intent::Choose => press(actor, &aim, session, &cause).await?,
         Intent::Type => {
             press_for_keys(actor, &aim, session, &cause).await?;
@@ -397,7 +407,23 @@ pub(crate) async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult
 /// pass.
 async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActResult<bool> {
     let at = aim.point.expect("a press has been aimed");
-    let settled = perform_and_settle(actor, Input::Press { at }, cause).await?;
+    press_with(actor, aim, Input::Press { at }, session, cause).await
+}
+
+/// The same with another input that presses.
+async fn press_with(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    input: Input,
+    session: &str,
+    cause: &str,
+) -> ActResult<bool> {
+    let twice = matches!(&input, Input::Tap { how, .. } if how.twice);
+    let mut settled = perform_and_settle(actor, input, cause).await?;
+    if twice && settled.navigated {
+        // The first click may have led there, and this one is on that page.
+        settled.marked_by.pop();
+    }
     if landed_elsewhere(&settled, aim) {
         return Err(not_actionable(
             format!(
@@ -626,9 +652,13 @@ pub(crate) fn landed_elsewhere(settled: &Settled, aim: &Aim) -> bool {
 /// came, the action goes on. That page may have come by itself and not from
 /// the press, which no browser tells apart.
 async fn perform_and_settle(actor: &Actor<'_>, input: Input, cause: &str) -> ActResult<Settled> {
-    let marks = actor.app.marks(&input);
+    let inputs = actor.app.marks(&input);
+    let from = match &input {
+        Input::Tap { how, .. } if how.twice => SettleFrom::DoubleClick { inputs },
+        _ => SettleFrom::Input { inputs },
+    };
     let performed = actor.app.input(input).await;
-    let settled = settle_and_log(actor, marks, Some(cause)).await;
+    let settled = settle_from(actor, from, Some(cause)).await;
     match performed {
         Ok(()) => settled,
         Err(_) if settled.as_ref().is_ok_and(|s| s.navigated) => settled,
@@ -653,7 +683,15 @@ pub(crate) async fn settle_and_log(
     inputs: usize,
     cause: Option<&str>,
 ) -> ActResult<Settled> {
-    let mut settled = actor.settle(inputs, cause).await?;
+    settle_from(actor, SettleFrom::Input { inputs }, cause).await
+}
+
+async fn settle_from(
+    actor: &Actor<'_>,
+    from: SettleFrom,
+    cause: Option<&str>,
+) -> ActResult<Settled> {
+    let mut settled = actor.settle_from(from, cause).await?;
     for (level, text) in std::mem::take(&mut settled.logs) {
         actor
             .timeline

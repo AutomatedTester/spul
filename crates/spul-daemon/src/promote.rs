@@ -190,6 +190,19 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
                 "choose" => format!("choose({})", lit(text("text"))),
                 "press" => format!("press({})", lit(text("key"))),
                 "drag" => format!("dragTo({})", element(&locator(p, "to")?)?),
+                "tap" => {
+                    let how = ["times", "button", "holding"];
+                    let mut how = how
+                        .iter()
+                        .filter_map(|k| Some(format!("{k}: {}", js(p.get(*k)?))));
+                    match how.next() {
+                        Some(first) => {
+                            let how = std::iter::once(first).chain(how).collect::<Vec<_>>();
+                            format!("tap({{ {} }})", how.join(", "))
+                        }
+                        None => "tap()".into(),
+                    }
+                }
                 "upload" => {
                     let files = p.get("files").and_then(Value::as_array);
                     let files = files.into_iter().flatten().filter_map(Value::as_str);

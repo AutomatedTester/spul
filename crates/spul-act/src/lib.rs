@@ -28,6 +28,7 @@ mod pipeline;
 #[cfg_attr(target_os = "macos", path = "select_all_macos.rs")]
 mod select_all;
 mod settle;
+mod tap;
 mod upload;
 
 #[cfg(test)]
@@ -50,6 +51,7 @@ pub use choices::closest;
 pub use clock::{record_escapes, wall_ms, Beside, NewDocuments, Soon, VirtualClock};
 pub use diff::diff;
 pub use settle::{settle, settle_recording, SettleFrom, Settled};
+pub use tap::Tap;
 
 /// What every call in this crate returns: a value, or an actionable protocol
 /// error (not found, ambiguous, not actionable, not idle, or a tool error).
@@ -135,9 +137,12 @@ impl<'a> Actor<'a> {
         }
     }
 
-    /// Settles after `inputs` marks, which `cause` led to.
-    pub(crate) async fn settle(&self, inputs: usize, cause: Option<&str>) -> ActResult<Settled> {
-        let from = SettleFrom::Input { inputs };
+    /// Settles after what `from` names, which `cause` led to.
+    pub(crate) async fn settle_from(
+        &self,
+        from: SettleFrom,
+        cause: Option<&str>,
+    ) -> ActResult<Settled> {
         let ceiling = self.config.idle_ceiling;
         match self.soon {
             Some(soon) => {

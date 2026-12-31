@@ -238,6 +238,7 @@ impl App for PhoneApp {
                 s.node("email").value = Some(text);
                 s.version += 1;
             }),
+            Input::Tap { .. } => return Err(ToolError::NotImplemented("such a tap on a phone")),
             Input::Hold { .. } | Input::Carry { .. } | Input::LetGo => {
                 return Err(ToolError::NotImplemented("a drag on a phone"))
             }

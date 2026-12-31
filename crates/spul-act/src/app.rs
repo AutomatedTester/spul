@@ -11,11 +11,11 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use spul_browser::{BrowserSession, FileDialog};
 use spul_protocol::{
-    protocol::ProbeMessage,
+    protocol::{Button, ProbeMessage},
     tool::{ToolError, ToolResult},
 };
 
-use crate::select_all::SELECT_ALL_MODIFIER;
+use crate::{keys::modifier, select_all::SELECT_ALL_MODIFIER, tap::Tap};
 
 /// One input to the app. Points are in the tree's coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +28,10 @@ pub enum Input {
     Hover { at: (f64, f64) },
     /// Press and release at `at`, the point last aimed at.
     Press { at: (f64, f64) },
+    /// Press and release there in another way: twice, with the other button,
+    /// or with keys held down. A platform that has no such press has to
+    /// refuse it.
+    Tap { at: (f64, f64), how: Tap },
     /// Press at `at`, the point last aimed at, and hold it down to drag.
     Hold { at: (f64, f64) },
     /// Move what is held to `to`.
@@ -149,6 +153,7 @@ impl<B: BrowserSession> App for B {
                 keys.iter().filter(|k| k["type"] == "keyDown").count()
             }
             Input::Keys { keys } | Input::Chord { keys } => keys.len(),
+            Input::Tap { how, .. } => how.holding.len() + how.presses(),
             // The page marks no move and no release.
             Input::Carry { .. } | Input::LetGo => 0,
             _ => 1,
@@ -167,6 +172,7 @@ fn webdriver_input(input: &Input) -> Value {
             json!({"type": "pointerDown", "button": 0}),
             json!({"type": "pointerUp", "button": 0}),
         ]),
+        Input::Tap { how, .. } => tap(how),
         Input::Hold { .. } => pointer(vec![json!({"type": "pointerDown", "button": 0})]),
         Input::Carry { to: (x, y) } => {
             pointer(vec![json!({"type": "pointerMove", "x": x, "y": y})])
@@ -203,6 +209,30 @@ fn webdriver_input(input: &Input) -> Value {
             }],
         }]),
     }
+}
+
+/// Presses with the mouse as `how` says, where it is. The keys go down before
+/// it and come up after it: of two devices, one does nothing while the other
+/// acts.
+fn tap(how: &Tap) -> Value {
+    let button = match how.button {
+        Button::Left => 0,
+        Button::Right => 2,
+    };
+    let press = ["pointerDown", "pointerUp"].map(|which| json!({"type": which, "button": button}));
+    let presses = press.iter().cycle().take(2 * how.presses()).cloned();
+    if how.holding.is_empty() {
+        return pointer(presses.collect());
+    }
+    let pause = |n: usize| std::iter::repeat(json!({"type": "pause"})).take(n);
+    let keys = how.holding.iter().map(|m| modifier(*m));
+    let down = keys.clone().map(|k| json!({"type": "keyDown", "value": k}));
+    let up = keys.rev().map(|k| json!({"type": "keyUp", "value": k}));
+    let mut both = pointer(pause(how.holding.len()).chain(presses).collect());
+    let keyboard: Vec<_> = down.chain(pause(2 * how.presses())).chain(up).collect();
+    let sources = both.as_array_mut().expect("a list of devices");
+    sources.push(json!({"type": "key", "id": "spul-keyboard", "actions": keyboard}));
+    both
 }
 
 /// One payload for the mouse.

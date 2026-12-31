@@ -8,6 +8,8 @@ promoted(
     await session.app.role("combobox", "Saved card").choose("Visa \\ 4242");
     await session.app.role("textbox", "CVC").press("Enter");
     await session.press("Shift+Tab");
+    await session.app.role("listitem", "Visa").tap({ times: 2 });
+    await session.app.role("listitem", "Visa").tap({ button: "right", holding: ["Alt", "Shift"] });
     await session.app.role("button", "Scan card").upload("cards/front.png", "cards/back.png");
     await session.app.role("listitem", "Visa").dragTo(session.app.role("list", "Used first"));
     await session.lifecycle({ event: "push", payload: { ["__proto__"]: { x: true }, "a-b": [1, null], title: "Paid" } });

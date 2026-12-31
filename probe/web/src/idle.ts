@@ -1940,7 +1940,11 @@ function installInputs(
   };
   const newPress = trackDrags(win as unknown as Window, probeGlobal(win), tracker, () => letGo(), setTimeout);
   const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
-  held("keydown", ["keyup", "pagehide"], "key pressed");
+  const keyUp = held("keydown", ["keyup", "pagehide"], "key pressed");
+  // A key that is down as another window gets the focus comes up there.
+  win.addEventListener("blur", (e?: unknown) => {
+    if ((e as { target?: unknown } | undefined)?.target === win) keyUp();
+  }, capture);
   // A scroll is pending until scrollend. Headless Firefox (no async
   // pan-zoom) sends none after a wheel scroll, so in Gecko a scroll also
   // ends once the page has gone SCROLL_QUIET_FRAMES frames without a scroll

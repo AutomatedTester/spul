@@ -537,6 +537,17 @@ test("a press stays busy until the button is released", async () => {
   assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
 });
 
+test("a key that is down as another window gets the focus is let go", async () => {
+  const p = installed();
+  p.fire("keydown");
+  p.fire("blur", { target: {} }); // An element's, within this window.
+  await tick();
+  assert.notDeepEqual(p.sent.at(-1), { type: "idle", version: 1 });
+  p.fire("blur", { target: p.win });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
+});
+
 test("a key stays busy until it is released", async () => {
   const p = installed();
   p.fire("keydown");

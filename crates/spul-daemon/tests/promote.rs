@@ -196,6 +196,14 @@ async fn checkout(daemon: &Daemon, s: &str) {
         ),
         (
             Method::ActPerform,
+            json!({"session": s, "intent": "tap", "locator": {"role": "listitem", "name": "Visa"}, "times": 2}),
+        ),
+        (
+            Method::ActPerform,
+            json!({"session": s, "intent": "tap", "locator": {"role": "listitem", "name": "Visa"}, "button": "right", "holding": ["Alt", "Shift"]}),
+        ),
+        (
+            Method::ActPerform,
             json!({"session": s, "intent": "upload", "locator": {"role": "button", "name": "Scan card"}, "files": ["cards/front.png", "cards/back.png"]}),
         ),
         (
