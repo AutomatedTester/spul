@@ -43,8 +43,11 @@ fn type_into(name: &str, text: &str) -> ActPerformParams {
     ActPerformParams {
         session: String::new(),
         intent: Intent::Type,
-        locator: by("textbox", name),
+        locator: Some(by("textbox", name)),
         text: Some(text.into()),
+        key: None,
+        files: None,
+        to: None,
         max_bytes: None,
     }
 }
