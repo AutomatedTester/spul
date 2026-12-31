@@ -110,7 +110,7 @@ impl History {
         History {
             // Firefox puts the first page in the place of the empty one.
             before: AtomicU64::new(match kind {
-                BrowserKind::Chrome => 1,
+                BrowserKind::Chrome | BrowserKind::Edge => 1,
                 BrowserKind::Firefox => 0,
             }),
             coming: Mutex::new(None),

@@ -204,6 +204,16 @@ export type ProbeCommand =
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
   | { type: "chosen" }
+  /** How to type this text into this field, which has the focus, if the browser gives it parts of its own, as a date input has. locale: the browser's own language, which orders them. */
+  | { type: "fill"; node: string; text: string; locale?: string }
+  /** Ends the last fill. Says whether the field took the text. */
+  | { type: "filled" }
+  /** The mouse button is held down for a drag: marks an input, and is no work. */
+  | { type: "drag.held" }
+  /** The button is released: marks an input, and waits for a drag of the browser's own to end. */
+  | { type: "drag.released" }
+  /** Whether that drag ended. */
+  | { type: "drag.ended" }
   | { type: "register"; work: string; periodic: boolean }
   /** Marks what the page may not have been told of: an input, such as a hover
    * (the default), or a step in the tab's history. */
@@ -245,6 +255,14 @@ export interface ProbeChoice {
   marks: number;
 }
 
+/** The reply to a fill command. Without keys, nothing was done. */
+export interface ProbeFilling {
+  /** The keys to press and release one after the other, each as WebDriver writes it. */
+  keys?: string[];
+  /** How a text for the field is written, as this one is not. Without it and keys, no keys can set it: none do, or it does not have the focus. */
+  takes?: string;
+}
+
 /** The clock probe's reply to clock.advance and clock.now. Times are Date.now values. */
 export interface ProbeClockState {
   now_ms: number;
@@ -271,6 +289,12 @@ export interface ProbeReplies {
   wheel: ProbeWheel | null;
   choose: ProbeChoice | null;
   chosen: boolean;
+  /** Null for a field that takes a text as it is. */
+  fill: ProbeFilling | null;
+  filled: boolean;
+  "drag.held": null;
+  "drag.released": null;
+  "drag.ended": boolean;
   register: null;
   mark: null;
   "navigation.ended": null;
@@ -878,10 +902,17 @@ export interface Methods {
   "act.perform": {
     params: {
       session: string;
-      intent: "tap" | "type" | "choose" | "scroll" | "hover" | "check" | "uncheck";
-      locator: Locator;
+      intent: "tap" | "type" | "choose" | "scroll" | "hover" | "press" | "upload" | "drag" | "check" | "uncheck";
+      /** What to act on. Only press goes without: its key goes to whatever has the focus. */
+      locator?: Locator;
       /** What to type, or the accessible name of the option to choose in the <select> or the listbox. */
       text?: string;
+      /** What press presses, such as "a", "Escape" or "Shift+Tab". */
+      key?: string;
+      /** The files that upload picks, by their paths from the root of the repository. */
+      files?: string[];
+      /** Where drag lets go of what locator finds. */
+      to?: Locator;
       max_bytes?: number;
     };
     result: ActPerformResult;
