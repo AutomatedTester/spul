@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
-import { node, pythonAiohttp, type ProbeUnderTest } from "../src/probes.ts";
+import { node, pythonAiohttp, ruby, type ProbeUnderTest } from "../src/probes.ts";
 import { remove } from "../src/postgres.ts";
 import { Service, unlessFailed } from "../src/service.ts";
 
@@ -28,6 +28,7 @@ interface Library {
 const app = [process.execPath, fileURLToPath(new URL("../fixtures/sqlite/app.mjs", import.meta.url))];
 const [python] = pythonAiohttp.start;
 const pythonApp = [python!, fileURLToPath(new URL("../fixtures/sqlite/app.py", import.meta.url))];
+const rubyApp = [ruby.start[0]!, fileURLToPath(new URL("../fixtures/sqlite/app.rb", import.meta.url))];
 const libraries: Library[] = [
   { name: "better-sqlite3", probe: { ...node, start: app }, clock: true, plain: true },
   { name: "node:sqlite", probe: { ...node, start: app }, clock: true, plain: true },
@@ -37,10 +38,12 @@ const libraries: Library[] = [
   { name: "aiosqlite", probe: { ...pythonAiohttp, start: pythonApp }, clock: true },
   { name: "Django", probe: { ...pythonAiohttp, start: pythonApp }, clock: true },
   { name: "SQLAlchemy", probe: { ...pythonAiohttp, start: pythonApp }, clock: true },
+  { name: "Ruby's sqlite3", probe: { ...ruby, start: rubyApp }, clock: true, plain: true },
+  { name: "Active Record", probe: { ...ruby, start: rubyApp }, clock: true },
 ];
 
 const each = (name: string, fn: (t: TestContext, library: Library) => Promise<void>, which = (_: Library) => true) => {
-  for (const library of libraries.filter(which)) nodeTest(`${library.name}: ${name}`, { timeout: 30_000 }, (t) => fn(t, library));
+  for (const library of libraries.filter(which)) nodeTest(`${library.name}: ${name}`, { timeout: 30_000, skip: library.probe.missing ?? false }, (t) => fn(t, library));
 };
 const clocked = (library: Library) => library.clock;
 const plain = (library: Library) => library.plain === true;
