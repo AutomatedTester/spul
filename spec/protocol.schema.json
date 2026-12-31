@@ -348,7 +348,7 @@
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, navigation.ended, import.started and import.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen and filled, ProbeFilling or null for fill, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, navigation.ended, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -382,6 +382,20 @@
           "type": "object",
           "required": ["type"],
           "properties": { "type": { "const": "chosen" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Asks how to type this text into the field of this node id, which has the focus, where the browser gives the field parts of its own, such as a date input. locale is the language of the browser itself, which orders those parts, and not one that the page was told instead. Replies ProbeFilling, or null for any other field: the text is typed there as it is.",
+          "type": "object",
+          "required": ["type", "node", "text"],
+          "properties": { "type": { "const": "fill" }, "node": { "type": "string" }, "text": { "type": "string" }, "locale": { "type": "string", "minLength": 1 } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Ends the last fill, once its keys are pressed or will not be. Replies whether the field took the text, as of the last input that the browser told the page of.",
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "filled" } },
           "additionalProperties": false
         },
         {
@@ -470,6 +484,19 @@
           "type": "integer",
           "minimum": 0
         }
+      },
+      "additionalProperties": false
+    },
+    "ProbeFilling": {
+      "description": "The reply to fill. keys set the field. Without them nothing was done: takes shows how a text for this field is written, as the text is not, and without it no key sets such a field, as for a color input.",
+      "type": "object",
+      "properties": {
+        "keys": {
+          "description": "The keys to press and release one after the other, each as WebDriver writes it. The probe marks an input for each.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "takes": { "description": "Such as 2026-12-31.", "type": "string", "minLength": 1 }
       },
       "additionalProperties": false
     },
@@ -853,7 +880,7 @@
         "session": { "type": "string" },
         "intent": { "enum": ["tap", "type", "choose", "scroll", "hover"] },
         "locator": { "$ref": "#/$defs/Locator" },
-        "text": { "description": "What to type, or the accessible name of the option to choose in the <select> or the listbox that locator finds. A name that no option there has fails with not_found, whose choices list those that could be chosen. choose can also find the option itself with locator, and then needs no text.", "type": "string" },
+        "text": { "description": "What to type. A date or time input takes what its value would be, whatever order it shows the parts in: 2026-12-31, 14:30, 2026-12-31T14:30, 2026-12 or 2026-W53. Any other text fails there with invalid_params, but for none, which empties it. For choose, the accessible name of the option to choose in the <select> or the listbox that locator finds. A name that no option there has fails with not_found, whose choices list those that could be chosen. choose can also find the option itself with locator, and then needs no text.", "type": "string" },
         "max_bytes": { "type": "integer", "minimum": 1 }
       },
       "additionalProperties": false
