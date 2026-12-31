@@ -401,7 +401,7 @@ jobs:
         run: |
           files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | .filename, (.previous_filename // empty)')
           gone=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[] | select(.status == "removed" or .status == "renamed") | .filename')
-          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills)|client/ts|e2e/src)/|crates/spul/(src/client|tests/explain)\.rs$|package(-lock)?\.json$|LICENSE$|spec/platforms\.md$|spul\.toml$|\.github/(workflows/ci\.yml$|actions/setup/))'
+          pattern='^((site|docs|crates/spul-build|examples/checkout/(suite|skills)|client/ts|e2e/src)/|crates/spul/(src/client|tests/explain)\.rs$|package(-lock)?\.json$|LICENSE$|spec/(platforms|performance)\.md$|(spul|budgets)\.toml$|\.github/(workflows/(ci|speed-nightly)\.yml$|actions/setup/))'
           if [ -n "$gone" ] || grep -qE "$pattern" <<< "$files"; then
             echo "touched=true" >> "$GITHUB_OUTPUT"
           else
