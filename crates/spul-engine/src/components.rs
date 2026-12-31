@@ -13,13 +13,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use spul_act::closest;
 use spul_build::{
     components::{built_at, page_dir, page_url, Components, Page, PREFIX},
     driver::Driver,
 };
 use spul_daemon::engine::EngineResult;
 use spul_protocol::{
-    protocol::{BuildRunParams, Choice, Error, ErrorKind, ItemOutcome},
+    protocol::{BuildRunParams, Error, ErrorKind, ItemOutcome},
     tool::ToolError,
     world::{Fixture, FixtureResponse, RequestMatch},
 };
@@ -179,36 +180,6 @@ impl Pages {
     }
 }
 
-/// `names` as an error's choices for `name`, the closest first.
-pub(crate) fn closest(name: &str, mut names: Vec<String>) -> Vec<Choice> {
-    names.sort_by_key(|n| distance(n, name));
-    names
-        .into_iter()
-        .map(|value| Choice {
-            value,
-            detail: None,
-        })
-        .collect()
-}
-
-/// The edit distance between two names, to list the closest first.
-fn distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut prev = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let next = (prev + usize::from(ca != *cb))
-                .min(row[j] + 1)
-                .min(row[j + 1] + 1);
-            prev = row[j + 1];
-            row[j + 1] = next;
-        }
-    }
-    row[b.len()]
-}
-
 /// Runs [`Pages::get`] off the async threads.
 pub(crate) async fn built(
     pages: Arc<Pages>,
@@ -221,16 +192,4 @@ pub(crate) async fn built(
     })
     .await
     .unwrap_or_else(|e| Err(ToolError::Internal(format!("build driver panicked: {e}")).into()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_closest_first() {
-        assert_eq!(distance("badge", "badges"), 1);
-        assert_eq!(distance("badge", "badge"), 0);
-        assert_eq!(distance("", "abc"), 3);
-    }
 }

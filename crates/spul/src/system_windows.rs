@@ -3,7 +3,7 @@
 use std::{
     ffi::OsStr,
     future::Future,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
 };
 
@@ -70,6 +70,17 @@ pub(crate) async fn end(child: &mut Child, _now: impl Future<Output = ()>) {
 /// A command's exit code. Windows has larger ones than Spul can give.
 pub(crate) fn exit_code(status: ExitStatus) -> Option<u8> {
     u8::try_from(status.code()?).ok()
+}
+
+/// The name of the file that holds the program `name`.
+pub(crate) fn file(name: &str) -> String {
+    format!("{name}.exe")
+}
+
+/// Has the program at `from` be at `to` as well. A link to a file takes a
+/// right that few have on Windows.
+pub(crate) fn also_at(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(drop))
 }
 
 /// `name` as the system starts it. Windows finds a script, such as `npx.cmd`,
