@@ -133,6 +133,9 @@ fn reason<'a, 'i: 'a>(
             .unwrap_or("failed")
             .to_string();
     };
+    if m == "collection failure" {
+        return not_collected(m, n.text().unwrap_or_default());
+    }
     if !m.contains(" panicked at ") {
         return m.to_string();
     }
@@ -154,6 +157,55 @@ fn reason<'a, 'i: 'a>(
         }
     }
     m.to_string()
+}
+
+/// Why pytest could not collect the tests of a file, and where. Its message,
+/// `m`, says only that it could not. The lines of `text` that start with `E`
+/// say what was raised, below the place that raised it.
+fn not_collected(m: &str, text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let raised = |l: &str| l == "E" || l.starts_with("E  ");
+    let Some(end) = lines.iter().rposition(|l| raised(l)) else {
+        let said: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
+        let said = said.join(" ");
+        return match said.trim() {
+            "" => m.to_string(),
+            said => clip(&format!("{m}: {said}")),
+        };
+    };
+    let start = lines[..end].iter().rposition(|l| !raised(l));
+    let start = start.map_or(0, |i| i + 1);
+    let said: Vec<&str> = lines[start..=end]
+        .iter()
+        .map(|l| l.get(4..).unwrap_or_default())
+        .collect();
+    // Of a syntax error, the place and the code come first, indented.
+    let message = said
+        .iter()
+        .position(|l| !l.starts_with(' ') && !l.is_empty());
+    let (code, message) = said.split_at(message.unwrap_or(0));
+    let in_code = code.iter().find_map(|l| {
+        let (file, line) = l.trim().strip_prefix("File \"")?.split_once("\", line ")?;
+        Some(format!("{file}:{}", line.split(',').next()?))
+    });
+    let place = in_code.or_else(|| {
+        lines[..start].iter().rev().find_map(|l| {
+            let (place, _) = l.split_once(": ")?;
+            let (file, line) = place.rsplit_once(':')?;
+            // pytest names the project's own files from its directory.
+            let own = !file.starts_with([' ', '<', '/'])
+                && !std::path::Path::new(file).is_absolute()
+                && !file.contains("site-packages");
+            let is_place = own && line.parse::<u32>().is_ok();
+            is_place.then(|| place.to_string())
+        })
+    });
+    let message: Vec<&str> = message.iter().map(|l| l.trim()).collect();
+    let message = message.join(" ");
+    clip(&match place {
+        Some(place) => format!("{} ({place})", message.trim()),
+        None => message.trim().to_string(),
+    })
 }
 
 /// The most of a panic message a reason keeps.
@@ -223,6 +275,64 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    /// What pytest 9 writes of a test file that it could not import.
+    #[test]
+    fn a_pytest_file_that_does_not_load_says_why_and_where() {
+        let why = |text: &str| {
+            let xml = format!(
+                r#"<testsuite><testcase classname="" name="test_a"><error message="collection failure">{text}</error></testcase></testsuite>"#
+            );
+            parse(&xml).unwrap().remove(0).reason.unwrap()
+        };
+        assert_eq!(
+            why("ImportError while importing test module '/w/test_a.py'.\n\
+                 Hint: make sure your test modules/packages have valid Python names.\n\
+                 Traceback:\n\
+                 /usr/lib/python3.13/importlib/__init__.py:88: in import_module\n\
+                 \x20   return _bootstrap._gcd_import(name[level:], package, level)\n\
+                 test_a.py:1: in &lt;module&gt;\n\
+                 \x20   import nope\n\
+                 E   ModuleNotFoundError: No module named 'nope'"),
+            "ModuleNotFoundError: No module named 'nope' (test_a.py:1)"
+        );
+        assert_eq!(
+            why("/usr/lib/python3.13/ast.py:50: in parse\n\
+                 \x20   return compile(source, filename, mode, flags,\n\
+                 E     File \"/w/test_a.py\", line 3\n\
+                 E       def test_b(:\n\
+                 E                  ^\n\
+                 E   SyntaxError: invalid syntax"),
+            "SyntaxError: invalid syntax (/w/test_a.py:3)"
+        );
+        // An error raised from another: the last is the one that stopped it.
+        assert_eq!(
+            why("test_a.py:3: in &lt;module&gt;\n\
+                 \x20   int('x')\n\
+                 E   ValueError: invalid literal\n\n\
+                 The above exception was the direct cause of the following exception:\n\
+                 test_a.py:5: in &lt;module&gt;\n\
+                 \x20   raise RuntimeError('no\\nshop')\n\
+                 E   RuntimeError: no\n\
+                 E   shop"),
+            "RuntimeError: no shop (test_a.py:5)"
+        );
+        // Raised by a library, for what the project gave it.
+        assert_eq!(
+            why("test_a.py:4: in &lt;module&gt;\n\
+                 \x20   json.loads('{')\n\
+                 /usr/lib/python3.13/json/decoder.py:361: in raw_decode\n\
+                 \x20   obj, end = self.scan_once(s, idx)\n\
+                 E   json.decoder.JSONDecodeError: Expecting property name"),
+            "json.decoder.JSONDecodeError: Expecting property name (test_a.py:4)"
+        );
+        assert_eq!(
+            why("in \"parametrize\" the number of names (2):\n  ['a', 'b']"),
+            "collection failure: in \"parametrize\" the number of names (2): ['a', 'b']"
+        );
+        assert_eq!(why("something else"), "collection failure: something else");
+        assert_eq!(why(""), "collection failure");
     }
 
     #[test]

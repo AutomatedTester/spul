@@ -48,6 +48,7 @@ impl Engine for App {
             },
             bytes: None,
             handles: None,
+            downloads: None,
         })
     }
 
