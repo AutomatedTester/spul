@@ -278,6 +278,17 @@ struct Page {
     trusted: Vec<String>,
 }
 
+impl Page {
+    /// Has the person answer what a page at `url` asks for as the world says.
+    async fn permit(&self, url: &str) -> ToolResult<()> {
+        let Some(device) = &self.device else {
+            return Ok(());
+        };
+        let (bidi, context) = (self.tab.bidi(), self.tab.user_context());
+        spul_world::device::permit(bidi, context, device, url).await
+    }
+}
+
 /// Where a session's app runs.
 enum Place {
     Page(Box<Page>),
@@ -1148,9 +1159,11 @@ impl Browsers {
         };
         let device = world.as_ref().and_then(|w| w.device.clone());
         let options = LaunchOptions {
-            trusted: match (&world, &device) {
-                (Some(world), Some(device)) if spul_world::device::needs_trust(device) => {
-                    world::served(&self.root, world)?
+            trusted: match &device {
+                Some(device) if spul_world::device::needs_trust(device) => {
+                    let mut hosts = world::declared(&self.root)?;
+                    hosts.extend(COMPONENT_ORIGIN.strip_prefix("http://").map(Into::into));
+                    hosts
                 }
                 _ => Vec::new(),
             },
@@ -1164,6 +1177,11 @@ impl Browsers {
             false => tapes,
         };
         let gated = world.is_some() && (services || !open);
+        let headers = world.as_ref().and_then(|w| w.headers.as_ref());
+        if !gated && headers.is_some_and(|h| !h.is_empty()) {
+            let what = "headers in a world whose network is open, but in front of a slice,";
+            return Err(ToolError::NotImplemented(what).into());
+        }
         let slice = match world.as_ref().and_then(|w| Some((w, w.slice.as_deref()?))) {
             Some((w, _)) if w.snapshot.is_some() => return Err(slice::SNAPSHOTS.into()),
             Some((world, name)) => {
@@ -1193,10 +1211,6 @@ impl Browsers {
                 if device.touch == Some(true) {
                     tab.use_fingers();
                 }
-            }
-            if let Some(headers) = world.as_ref().and_then(|w| w.headers.as_ref()) {
-                let context = tab.user_context();
-                spul_world::device::send_headers(tab.bidi(), context, headers).await?;
             }
             ToolResult::Ok(())
         };
@@ -1570,10 +1584,17 @@ impl Browsers {
                     && closed.is_ok()
                     && served < retire_after(browser.kind())
                     && !gone(&browser).await;
+                let mut instead = None;
                 let kept = reusable && {
                     // Under the lock that shutdown takes the idle list with.
                     let mut idle = self.idle.lock().expect("idle browsers lock");
-                    let keep = !*self.stopping.borrow() && idle.len() < MAX_IDLE;
+                    let stopping = *self.stopping.borrow();
+                    if !stopping && idle.len() == MAX_IDLE {
+                        // One of another kind, which these sessions cannot use.
+                        let other = idle.iter().position(|w| w.trusted != trusted);
+                        instead = other.map(|at| idle.remove(at));
+                    }
+                    let keep = !stopping && idle.len() < MAX_IDLE;
                     if keep {
                         idle.push(Warm {
                             spare: Spare::soon(&browser, gated),
@@ -1584,6 +1605,9 @@ impl Browsers {
                     }
                     keep
                 };
+                if let Some(other) = instead {
+                    other.close().await;
+                }
                 if !kept {
                     close(browser).await;
                 }
@@ -1608,10 +1632,7 @@ impl Browsers {
         live.writer.trace(|t| t.calling("open"));
         let result = async {
             if let Place::Page(page) = &live.place {
-                if let Some(device) = &page.device {
-                    let (bidi, context) = (page.tab.bidi(), page.tab.user_context());
-                    spul_world::device::permit(bidi, context, device, &params.url).await?;
-                }
+                page.permit(&params.url).await?;
             }
             live.place.open(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
@@ -2110,7 +2131,8 @@ async fn mount(
     props: serde_json::Map<String, Value>,
     built: &Built,
 ) -> EngineResult<ComponentMountResult> {
-    let tab = &live.page("component.mount for a native app")?.tab;
+    let page = live.page("component.mount for a native app")?;
+    let tab = &page.tab;
     let origin = live
         .app_url
         .lock()
@@ -2153,6 +2175,7 @@ async fn mount(
             .is_some_and(|m| m.component == here.component && m.hash == here.hash);
         if !same_page {
             *mounted = None;
+            page.permit(&url).await?;
             tab.navigate(&url).await?;
             live.settle(SettleFrom::Load, Some(&cause)).await?;
         }

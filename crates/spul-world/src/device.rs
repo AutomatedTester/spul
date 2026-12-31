@@ -146,38 +146,29 @@ pub async fn permit(
             "userContext": user_context,
         });
         let done = bidi.command("permissions.setPermission", params).await;
-        done.map_err(|e| {
-            let answer = answer.name();
-            ToolError::Internal(format!("cannot have the permission {name} {answer}: {e}"))
+        done.map_err(|e| match e {
+            BidiError::Command { error, .. } if lacks(&error) => {
+                ToolError::NotImplemented("a device's permissions in this browser")
+            }
+            e => {
+                let answer = answer.name();
+                ToolError::Internal(format!("cannot have the permission {name} {answer}: {e}"))
+            }
         })?;
     }
     Ok(())
 }
 
-/// The scheme, host and port of a network address.
-fn origin(url: &str) -> Option<&str> {
+/// The scheme, host and port of a network address, without the name and
+/// password that it may have.
+fn origin(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     if !["http", "https"].contains(&scheme.to_ascii_lowercase().as_str()) {
         return None;
     }
-    let host = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    Some(&url[..scheme.len() + 3 + host])
-}
-
-/// Has every request of `user_context` carry `headers`.
-pub async fn send_headers(
-    bidi: &BidiClient,
-    user_context: &str,
-    headers: &BTreeMap<String, String>,
-) -> ToolResult<()> {
-    let headers: Vec<_> = headers
-        .iter()
-        .map(|(name, value)| json!({"name": name, "value": {"type": "string", "value": value}}))
-        .collect();
-    let params = json!({"headers": headers, "userContexts": [user_context]});
-    let done = bidi.command("network.setExtraHeaders", params).await;
-    done.map(drop)
-        .map_err(|e| ToolError::Internal(format!("cannot send the world's headers: {e}")))
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    Some(format!("{scheme}://{host}"))
 }
 
 #[cfg(test)]
@@ -194,10 +185,11 @@ mod tests {
             ),
             ("http://localhost:80", Some("http://localhost:80")),
             ("http://a?b", Some("http://a")),
+            ("http://ada:s3@shop:8080/@x", Some("http://shop:8080")),
             ("about:blank", None),
             ("data:text/html,http://a/", None),
         ] {
-            assert_eq!(origin(url), is, "{url}");
+            assert_eq!(origin(url).as_deref(), is, "{url}");
         }
     }
 

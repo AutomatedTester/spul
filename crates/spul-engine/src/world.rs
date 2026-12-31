@@ -51,18 +51,11 @@ pub(crate) fn services(root: &Path) -> ToolResult<ServicesConfig> {
         .map_err(|e| ToolError::Internal(format!("bad spul.toml: {e}")))
 }
 
-/// The services whose pages `world` serves for real, by name.
-pub(crate) fn served(root: &Path, world: &World) -> ToolResult<Vec<String>> {
-    let Some(slice) = &world.slice else {
-        return Ok(Vec::new());
-    };
-    let mut names = match services(root)?.slices.unwrap_or_default().remove(slice) {
-        Some(slice) => slice.services,
-        // Said when it starts.
-        None => Vec::new(),
-    };
-    names.sort();
-    Ok(names)
+/// The services that `spul.toml` declares, by name. All of them, whatever
+/// answers for each: a recording and its replay have the same browser.
+pub(crate) fn declared(root: &Path) -> ToolResult<Vec<String>> {
+    let services = services(root)?.services.unwrap_or_default();
+    Ok(services.into_keys().collect())
 }
 
 /// The `[world]` table of the repository at `root`, or `None` when there
