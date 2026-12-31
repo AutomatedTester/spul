@@ -30,6 +30,9 @@ pub enum SettleFrom {
     /// `lifecycle`, or the `load` of a page that is shown in place of the one
     /// there was.
     Lifecycle,
+    /// After the inputs of a double click. The last one goes nowhere, or to
+    /// the next page, if the click before it led there.
+    DoubleClick { inputs: usize },
 }
 
 /// What the app reported while it settled.
@@ -137,7 +140,7 @@ async fn settle_with(
     // Marks still to see before an idle counts: the inputs sent, or the
     // new page's load.
     let mut marks_left = match from {
-        SettleFrom::Input { inputs } => inputs,
+        SettleFrom::Input { inputs } | SettleFrom::DoubleClick { inputs } => inputs,
         SettleFrom::Load | SettleFrom::Clock | SettleFrom::Lifecycle => 1,
     };
     let mut pending: Vec<String> = Vec::new();
@@ -157,7 +160,9 @@ async fn settle_with(
                 soon_due_ms,
             } => {
                 let marks = match from {
-                    SettleFrom::Input { .. } => reasons.len() == 1 && reasons[0] == INPUT,
+                    SettleFrom::Input { .. } | SettleFrom::DoubleClick { .. } => {
+                        reasons.len() == 1 && reasons[0] == INPUT
+                    }
                     SettleFrom::Load => reasons.iter().any(|r| r == LOAD),
                     SettleFrom::Clock => reasons.len() == 1 && reasons[0] == BUSY_CLOCK,
                     SettleFrom::Lifecycle => {
@@ -171,7 +176,11 @@ async fn settle_with(
                     }
                     marks_left = marks_left.saturating_sub(1);
                 }
-                if marks_left == 0 && reasons.iter().any(|r| r == LOAD) {
+                let loads = reasons.iter().any(|r| r == LOAD);
+                if loads && marks_left == 1 && matches!(from, SettleFrom::DoubleClick { .. }) {
+                    marks_left = 0;
+                }
+                if marks_left == 0 && loads {
                     navigated = true;
                 }
                 let soon = soon_due_ms.zip(within);
@@ -317,6 +326,27 @@ mod tests {
             .await
             .unwrap();
         assert!(s.navigated);
+    }
+
+    #[tokio::test]
+    async fn a_double_click_is_over_once_its_first_click_led_to_another_page() {
+        let messages = |first: &[&str]| {
+            let idle = ProbeMessage::Idle {
+                version: 1,
+                soon_due_ms: None,
+            };
+            vec![busy(first), busy(&["load"]), idle]
+        };
+        let twice = SettleFrom::DoubleClick { inputs: 2 };
+        let s = settle(&page_saying(messages(&["input"])), twice, SHORT).await;
+        assert!(s.unwrap().navigated);
+        // That page came before the first click, which the wait is for too.
+        let s = settle(&page_saying(messages(&["fetch"])), twice, SHORT).await;
+        assert_eq!(s.unwrap_err().data.kind, ErrorKind::NotIdle);
+        // A text that was cut short is not one that was typed.
+        let text = SettleFrom::Input { inputs: 2 };
+        let s = settle(&page_saying(messages(&["input"])), text, SHORT).await;
+        assert_eq!(s.unwrap_err().data.kind, ErrorKind::NotIdle);
     }
 
     #[tokio::test]

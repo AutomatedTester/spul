@@ -21,7 +21,7 @@ use crate::{
     keys,
     tap::Tap,
     upload::{self, File},
-    ActResult, Actor, Input, Settled,
+    ActResult, Actor, Input, SettleFrom, Settled,
 };
 
 /// Where the pipeline will press, once it has aimed on a still tree.
@@ -418,7 +418,12 @@ async fn press_with(
     session: &str,
     cause: &str,
 ) -> ActResult<bool> {
-    let settled = perform_and_settle(actor, input, cause).await?;
+    let twice = matches!(&input, Input::Tap { how, .. } if how.twice);
+    let mut settled = perform_and_settle(actor, input, cause).await?;
+    if twice && settled.navigated {
+        // The first click may have led there, and this one is on that page.
+        settled.marked_by.pop();
+    }
     if landed_elsewhere(&settled, aim) {
         return Err(not_actionable(
             format!(
@@ -647,9 +652,13 @@ pub(crate) fn landed_elsewhere(settled: &Settled, aim: &Aim) -> bool {
 /// came, the action goes on. That page may have come by itself and not from
 /// the press, which no browser tells apart.
 async fn perform_and_settle(actor: &Actor<'_>, input: Input, cause: &str) -> ActResult<Settled> {
-    let marks = actor.app.marks(&input);
+    let inputs = actor.app.marks(&input);
+    let from = match &input {
+        Input::Tap { how, .. } if how.twice => SettleFrom::DoubleClick { inputs },
+        _ => SettleFrom::Input { inputs },
+    };
     let performed = actor.app.input(input).await;
-    let settled = settle_and_log(actor, marks, Some(cause)).await;
+    let settled = settle_from(actor, from, Some(cause)).await;
     match performed {
         Ok(()) => settled,
         Err(_) if settled.as_ref().is_ok_and(|s| s.navigated) => settled,
@@ -674,7 +683,15 @@ pub(crate) async fn settle_and_log(
     inputs: usize,
     cause: Option<&str>,
 ) -> ActResult<Settled> {
-    let mut settled = actor.settle(inputs, cause).await?;
+    settle_from(actor, SettleFrom::Input { inputs }, cause).await
+}
+
+async fn settle_from(
+    actor: &Actor<'_>,
+    from: SettleFrom,
+    cause: Option<&str>,
+) -> ActResult<Settled> {
+    let mut settled = actor.settle_from(from, cause).await?;
     for (level, text) in std::mem::take(&mut settled.logs) {
         actor
             .timeline

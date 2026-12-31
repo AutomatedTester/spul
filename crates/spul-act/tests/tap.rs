@@ -5,7 +5,7 @@
 mod page;
 
 use page::{by, Page};
-use spul_protocol::protocol::{ActPerformParams, Button, ErrorKind, Intent, Modifier};
+use spul_protocol::protocol::{ActPerformParams, Button, ErrorKind, Intent, Modifier, TreeOp};
 
 /// Its log says what the page hears of the mouse, and whether a script sent it.
 const PAGE: &str = "<!doctype html><title>Orders</title>
@@ -130,7 +130,9 @@ async fn keys_are_down_for_the_tap_alone() {
 
 #[tokio::test]
 async fn a_key_is_not_left_down_when_the_tap_leads_to_another_page() {
-    let away = "<script>addEventListener('mousedown', () => { location.href = 'about:blank'; });\
+    let away = "<script>addEventListener('mousedown', (e) => {\
+                  if (e.shiftKey) location.href = 'about:blank';\
+                });\
                 </script>";
     let Some(page) = Page::open(&format!("{PAGE}{away}")).await else {
         return;
@@ -139,10 +141,50 @@ async fn a_key_is_not_left_down_when_the_tap_leads_to_another_page() {
         holding: Some(vec![Modifier::Shift]),
         ..tap("Oak")
     };
-    page.act(shift).await.unwrap();
+    let done = page.act(shift).await.unwrap();
+    let whole = matches!(done.diff.ops[..], [TreeOp::Root { .. }]);
+    assert!(whole, "another page came: {:?}", done.diff);
     page.show(PAGE).await;
     page.act(tap("Oak")).await.unwrap();
     assert_eq!(page.log().await, ["click Oak"]);
+    page.close().await;
+}
+
+#[tokio::test]
+async fn a_double_click_can_lead_to_another_page() {
+    for on in ["mousedown", "click", "dblclick"] {
+        let away =
+            format!("<script>addEventListener('{on}', () => {{ location.href = 'about:blank'; }});</script>");
+        let Some(page) = Page::open(&format!("{PAGE}{away}")).await else {
+            return;
+        };
+        let twice = ActPerformParams {
+            times: Some(2),
+            ..tap("Oak")
+        };
+        let done = page
+            .act(twice)
+            .await
+            .unwrap_or_else(|e| panic!("{on}: {e:?}"));
+        let whole = matches!(done.diff.ops[..], [TreeOp::Root { .. }]);
+        assert!(whole, "{on}: another page came: {:?}", done.diff);
+        page.close().await;
+    }
+}
+
+#[tokio::test]
+async fn keys_are_down_wherever_the_focus_is() {
+    let frame = "<iframe srcdoc='<input autofocus onfocus=&quot;parent.say(`focus`, event)&quot;>'></iframe>\
+                 <script>globalThis.say = say</script>";
+    let Some(page) = Page::open(&format!("{PAGE}{frame}")).await else {
+        return;
+    };
+    let shift = ActPerformParams {
+        holding: Some(vec![Modifier::Shift]),
+        ..tap("Oak")
+    };
+    page.act(shift).await.unwrap();
+    assert_eq!(page.log().await, ["focus", "shift click Oak"]);
     page.close().await;
 }
 

@@ -137,9 +137,12 @@ impl<'a> Actor<'a> {
         }
     }
 
-    /// Settles after `inputs` marks, which `cause` led to.
-    pub(crate) async fn settle(&self, inputs: usize, cause: Option<&str>) -> ActResult<Settled> {
-        let from = SettleFrom::Input { inputs };
+    /// Settles after what `from` names, which `cause` led to.
+    pub(crate) async fn settle_from(
+        &self,
+        from: SettleFrom,
+        cause: Option<&str>,
+    ) -> ActResult<Settled> {
         let ceiling = self.config.idle_ceiling;
         match self.soon {
             Some(soon) => {

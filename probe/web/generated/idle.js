@@ -1908,7 +1908,10 @@ var __spulIdle = (() => {
     };
     const newPress = trackDrags(win, probeGlobal(win), tracker, () => letGo(), setTimeout);
     const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
-    held("keydown", ["keyup", "pagehide"], "key pressed");
+    const keyUp = held("keydown", ["keyup", "pagehide"], "key pressed");
+    win.addEventListener("blur", (e) => {
+      if (e?.target === win) keyUp();
+    }, capture);
     const quietEnds = isGecko(win);
     let scroll;
     const endScroll = () => {
