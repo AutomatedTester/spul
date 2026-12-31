@@ -138,7 +138,12 @@ globalThis.__spulProbe = {
   has settled, and presses those. They go through the parts one by one: they
   empty each, and then type the year first, as a day can need its month and year.
   So all that the page hears is trusted, and it hears of dates on the way, as it
-  does when a person types one.
+  does when a person types one. The daemon presses the last key by itself: a page
+  that leaves before it has left with another date, as 3 is on the way to 31.
+
+  The keys go to what has the focus, so that is what `fill` asks about. If it is
+  no such field, but `node` is one, no keys can set it. A picker that the page
+  opened would take the keys, so the probe shuts it, as it does a list.
 
   The browser shows the parts in the order of its own language. The daemon gives
   that as `locale`, because `navigator.language` is what the test's device says.

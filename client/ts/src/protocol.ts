@@ -251,7 +251,7 @@ export interface ProbeChoice {
 export interface ProbeFilling {
   /** The keys to press and release one after the other, each as WebDriver writes it. */
   keys?: string[];
-  /** How a text for the field is written, as this one is not. Without it and keys, no key sets such a field. */
+  /** How a text for the field is written, as this one is not. Without it and keys, no keys can set it: none do, or it does not have the focus. */
   takes?: string;
 }
 

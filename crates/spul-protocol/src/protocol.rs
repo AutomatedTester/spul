@@ -751,8 +751,8 @@ pub struct ProbeWheel {
 }
 
 /// The reply to `fill`. Without `keys` nothing was done: the text is not
-/// written as `takes` shows, or no key sets such a field if there is no
-/// `takes` either.
+/// written as `takes` shows, or without `takes` either, no keys can set the
+/// field: none do, or it does not have the focus.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProbeFilling {
