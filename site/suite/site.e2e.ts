@@ -14,6 +14,19 @@ test("the home page leads to the guides, and a guide leads home", async (session
   await expect(app.heading("When a test fails, see the first thing that changed")).toBeVisible();
 });
 
+test("the home page leads to how fast Spul is, and to moving a suite", async (session) => {
+  const { app } = session;
+  await open(session, "/");
+  await app.navigation("Main").link("Numbers").tap();
+  await expect(app.heading("How fast Spul is")).toBeVisible();
+  await app.link("spul").tap();
+  await app.link("Move a Playwright suite").tap();
+  await expect(app.heading("Coming from Playwright")).toBeVisible();
+  await app.link("spul").tap();
+  await app.link("Move a WebdriverIO suite").tap();
+  await expect(app.heading("Coming from WebdriverIO")).toBeVisible();
+});
+
 test("the list of frameworks leads to the guide of each", async (session) => {
   const { app } = session;
   await open(session, "/docs/frameworks/");
@@ -66,4 +79,14 @@ test("light or dark, once chosen, stays on the next page", async (session) => {
   await app.navigation("Main").link("Supported frameworks").tap();
   await expect(app.heading("Supported frameworks")).toBeVisible();
   await expect(app.role("combobox", "Select theme")).toHaveValue("Light");
+});
+
+test("the numbers page is in the menu, and shows the earlier runs of a number", async (session) => {
+  const { app } = session;
+  await open(session, "/docs/adopting/");
+  await app.navigation("Main").link("How fast Spul is").tap();
+  await expect(app.heading("From saving a file to its test results")).toBeVisible();
+  await app.button("Earlier runs of One tap in Chrome").tap();
+  await expect(app.role("list", "Earlier runs of One tap in Chrome")).toBeVisible();
+  await expect(app.link("This page in Markdown")).toBeVisible();
 });

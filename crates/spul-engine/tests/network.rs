@@ -1241,14 +1241,12 @@ async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
 async fn an_answer_goes_as_soon_as_the_page_has_done_with_the_one_before() {
     let Some(options) = browser() else { return };
     let html = r#"<p id="out">waiting</p><iframe src="/frame"></iframe><script>
-const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async () => {
-  for (let i = 0; i < 5; i++) await fetch('http://app.test/value?worker' + i).catch(() => {});
-  postMessage('done');
+const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async ({ data }) => {
+  await fetch('http://app.test/value?worker' + data).catch(() => {});
+  postMessage(data);
 }`])));
 (async () => {
   const from = performance.now();
-  const work = new Promise((done) => (worker.onmessage = done));
-  worker.postMessage('go');
   const asks = [];
   for (let i = 0; i < 5; i++) {
     asks.push(fetch('/value?status' + i).then((r) => r.ok));
@@ -1256,7 +1254,14 @@ const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async () =>
     asks.push(fetch('/value?copy' + i).then((r) => r.clone().json()));
     asks.push(fetch('/none?' + i).then((r) => r.status));
   }
-  await Promise.all([...asks, work]);
+  await Promise.all(asks);
+  // One at a time, and after the rest: a worker that is silent for two seconds
+  // is waited for no longer.
+  for (let i = 0; i < 5; i++) {
+    const said = new Promise((done) => (worker.onmessage = done));
+    worker.postMessage(i);
+    await said;
+  }
   const took = performance.now() - from;
   document.getElementById('out').textContent = took < 4000 ? 'Quick' : `Took ${took} ms`;
 })();
