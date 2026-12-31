@@ -76,7 +76,8 @@ const CARD: &str = "<!doctype html><title>Card</title>\
         log.textContent = `${type} ${e.isTrusted} ${e.target.value}`; })</script>";
 
 /// Serves each page at its name, on any host. `SITE` in one stands for this
-/// server at `localhost`.
+/// server at `localhost`. One whose name starts with `slow` takes a second,
+/// and one that is `none` brings no page.
 async fn serve(pages: &[(&'static str, &str)]) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -97,8 +98,17 @@ async fn serve(pages: &[(&'static str, &str)]) -> String {
                 let request = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let path = request.split(' ').nth(1).unwrap_or("/");
                 let html = pages.get(path).map(String::as_str).unwrap_or_default();
+                if path.starts_with("/slow") {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                let status = if html == "none" {
+                    "204 No Content"
+                } else {
+                    "200 OK"
+                };
+                let html = html.trim_start_matches("none");
                 let reply = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
+                    "HTTP/1.1 {status}\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{html}",
                     html.len()
                 );
                 let _ = tcp.write_all(reply.as_bytes()).await;
@@ -391,6 +401,37 @@ async fn a_link_in_a_frame_changes_only_the_frame() {
     assert_ne!(finish.id, next.id);
     app.act(Intent::Tap, "button", "Finish", None).await;
     app.says("Done true").await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_frame_on_its_way_to_a_slow_page_is_waited_for() {
+    let page = "<!doctype html><h1>Shop</h1><iframe title=Card src='SITE/first'></iframe>";
+    let first = "<!doctype html><button onclick='location = `/slow`'>Leave</button>\
+        <a href='/slow-link'>Next</a><a href='/slow-none'>File</a>";
+    let pages = [
+        ("page", page),
+        ("first", first),
+        (
+            "slow",
+            "<!doctype html><h2>Left</h2><a href='/slow-link'>Next</a>",
+        ),
+        (
+            "slow-link",
+            "<!doctype html><h2>Followed</h2><a href='/slow-none'>File</a>",
+        ),
+        ("slow-none", "none"),
+    ];
+    let Some(app) = App::open(&pages).await else {
+        return;
+    };
+    app.act(Intent::Tap, "button", "Leave", None).await;
+    app.find("heading", "Left").await;
+    app.act(Intent::Tap, "link", "Next", None).await;
+    app.find("heading", "Followed").await;
+    // No page comes, which only the browser hears.
+    app.act(Intent::Tap, "link", "File", None).await;
+    app.find("heading", "Followed").await;
     app.close().await;
 }
 
