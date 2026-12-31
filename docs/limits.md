@@ -69,6 +69,10 @@ and where, is in [Supported frameworks](frameworks.md).
   that closes: `session.lifecycle({ event: "close_tab" })` closes it. It cannot
   switch between tabs that stay open, or see a link lead into one that is open
   already.
+- **New tabs without an opener, in Chrome**, which is what `target="_blank"` opens
+  unless the link has `rel="opener"`. Chrome often runs the page's scripts before
+  Spul's there. Spul then cannot tell what the page is at, and the action ends in a
+  tool error. Firefox does not do this.
 - **PDFs in Firefox.** A link to one ends in a tool error, as Spul cannot tell that
   Firefox's own viewer has loaded.
 - **Back and forward work, and other events around the app do not yet**, such as
