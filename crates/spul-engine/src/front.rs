@@ -327,6 +327,9 @@ impl BrowserSession for Front<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.page.show().await
     }
+    async fn language(&self) -> ToolResult<Option<String>> {
+        self.page.language().await
+    }
     async fn traverse_history(
         &self,
         step: spul_browser::HistoryStep,
