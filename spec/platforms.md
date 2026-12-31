@@ -71,6 +71,7 @@ because it acts on the app, beside `app.open`; the client calls it as
 | `install_over` | none | the app is updated in place to the build under test, keeping its data |
 | `back` | one step back in the tab's history, as with the browser's button | Android: the system's back button or gesture; iOS: none |
 | `forward` | one step forward in the tab's history | none |
+| `reload` | the page is loaded again, as with the browser's button | none |
 
 `url` goes with `open_link` and `payload` with `push`, and with nothing
 else. The payload is delivered as its JSON text, so `event.data.json()`
@@ -93,6 +94,11 @@ have to come back to, from another origin and out of the back-forward cache,
 the step Spul takes to find the edge can load that page again. On Android `back` always does something: on the
 first screen the app leaves the screen.
 
+`reload` loads the page there is again, at the address it has now. What the page
+kept in memory is gone, and what it stored is still there. On web it is
+WebDriver BiDi's `browsingContext.reload`. Before the app has opened a page it
+fails with `not_actionable`.
+
 An event the platform has none of fails with `invalid_params`, whose
 `choices` list the events it has. An event the platform has but Spul
 cannot send there yet fails with `not_implemented`, a tool error, never
@@ -112,15 +118,15 @@ action. Replay and `session.fork` send it again at the same point, and
 
 The top-level document's probe marks the event with a `lifecycle` busy
 ([probe.md](probe.md)), and Spul settles on the idle after it. An event can
-bring another page, as `open_link`, `back` and `forward` do unless they stay
-in the one there is. When that takes the mark away, Spul settles on the page
+bring another page, as `reload` does, and `open_link`, `back` and `forward`
+unless they stay in the one there is. When that takes the mark away, Spul settles on the page
 that is there then, as after `app.open`. A push runs in a service worker,
 which has no probe: Spul answers once the worker's handler has finished and
 the page is idle. While the page is hidden the virtual clock stands still as at any other time,
 but for the page's soon timers ("Due soon" there).
 
 After `terminate` the app has no tree: `app.lifecycle` returns the last
-tree version, and `tree.get`, `act.perform`, `back` and `forward` fail with
+tree version, and `tree.get`, `act.perform`, `back`, `forward` and `reload` fail with
 `not_actionable` until `foreground` starts the app again.
 
 A `back` or `forward` that failed stays on the action stream, where nothing
