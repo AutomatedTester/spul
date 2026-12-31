@@ -830,6 +830,11 @@ async fn every_fixture_produces_its_expected_tree() {
     let mut failures = Vec::new();
     for f in FIXTURES {
         page.load(f.html).await;
+        // A frame in it has loaded by then too.
+        page.eval(
+            "if (document.readyState !== 'complete') await new Promise((r) => addEventListener('load', r))",
+        )
+        .await;
         let (_, root) = within(page.tree.snapshot()).await.unwrap();
         let got = outline_children(&root);
         let want = expected(f, page.browser.kind()).trim_matches('\n');
