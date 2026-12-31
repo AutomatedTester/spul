@@ -23,6 +23,7 @@ var __spulIdle = (() => {
   var idle_exports = {};
   __export(idle_exports, {
     AWAIT_FRAMES: () => AWAIT_FRAMES,
+    CLICK_AFTER_TOUCH_MS: () => CLICK_AFTER_TOUCH_MS,
     FRAME_ANSWER_MS: () => FRAME_ANSWER_MS,
     FRAME_LOAD_MS: () => FRAME_LOAD_MS,
     INPUT: () => INPUT,
@@ -1319,6 +1320,7 @@ var __spulIdle = (() => {
   var MOVING_MS = 1e3;
   var BRINGS_A_PAGE = /^(https?|file|blob|about):/i;
   var WHEEL_FRAMES = 2;
+  var CLICK_AFTER_TOUCH_MS = 1e3;
   var WHEEL_SCROLL_FRAMES = 60;
   var SCROLL_QUIET_FRAMES = 5;
   function isGecko(win) {
@@ -1761,6 +1763,10 @@ var __spulIdle = (() => {
       capture
     );
   }
+  function byFinger(e) {
+    const pointer = e;
+    return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
+  }
   function isLinkHere(n) {
     const link = n;
     if (link.localName !== "a" && link.localName !== "area") return false;
@@ -1811,6 +1817,45 @@ var __spulIdle = (() => {
         );
       }
     };
+    let finger;
+    const lift = () => {
+      finger?.end();
+      finger = void 0;
+    };
+    win.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (byFinger(e)) finger ??= { end: tracker.begin("touch"), clicks: true };
+      },
+      capture
+    );
+    for (const type of ["touchstart", "touchend"]) {
+      win.addEventListener(
+        type,
+        (e) => {
+          const touched = finger;
+          if (!touched) return;
+          setTimeout(() => {
+            if (cancelled(e)) touched.clicks = false;
+            if (type === "touchend" && !touched.clicks && finger === touched) lift();
+          }, 0);
+          if (type === "touchend") {
+            setTimeout(() => {
+              if (finger === touched) lift();
+            }, CLICK_AFTER_TOUCH_MS);
+          }
+        },
+        capture
+      );
+    }
+    win.addEventListener(
+      "click",
+      (e) => {
+        if (e?.isTrusted !== false) lift();
+      },
+      capture
+    );
+    for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
     held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed");
     held("keydown", ["keyup", "pagehide"], "key pressed");
     const quietEnds = isGecko(win);

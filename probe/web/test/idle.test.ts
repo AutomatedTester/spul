@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
+import { CLICK_AFTER_TOUCH_MS,
   IdleTracker,
   frameSender,
   WHEEL_SCROLL_FRAMES,
@@ -535,6 +535,38 @@ test("a press stays busy until the button is released", async () => {
   p.fire("pointerup");
   await tick();
   assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a finger's tap stays busy until its click, unless the page takes the touch", async () => {
+  const p = installed();
+  const idle = { type: "idle", version: 1 };
+  const finger = { pointerType: "touch", isTrusted: true };
+  const lifts = async (touch: object) => {
+    p.fire("pointerdown", finger);
+    p.fire("touchstart", { isTrusted: true });
+    p.fire("pointerup", finger);
+    p.fire("touchend", touch);
+    p.runTimersOf(0);
+    await tick();
+  };
+  await lifts({ isTrusted: true });
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["touch"] });
+  // One that a script sends is not the browser's.
+  p.fire("click", { isTrusted: false, composedPath: () => [] });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["touch"] });
+  p.fire("click", { isTrusted: true, composedPath: () => [] });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), idle);
+
+  await lifts({ isTrusted: true, defaultPrevented: true });
+  assert.deepEqual(p.sent.at(-1), idle);
+
+  await lifts({ isTrusted: true });
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["touch"] });
+  p.runTimersOf(CLICK_AFTER_TOUCH_MS);
+  await tick();
+  assert.deepEqual(p.sent.at(-1), idle);
 });
 
 test("a key stays busy until it is released", async () => {
