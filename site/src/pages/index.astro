@@ -83,6 +83,16 @@ import { REPOSITORY } from "../lib/repository.ts";
             <p>{home.frameworks.says} <a href="/docs/frameworks/">See each version</a></p>
           </section>
           <section>
+            <h2>{home.suite.says}</h2>
+            <pre>{home.suite.commands.join("\n")}</pre>
+            <p>{home.recording.says}</p>
+            <p>{home.recorded.says}</p>
+            <p>{home.compared.says}</p>
+            <p class="guides">
+              {home.suiteGuides.map(({ tool, address, part }) => <a href={address + part}>{`Record a ${tool} suite`}</a>)}
+            </p>
+          </section>
+          <section class="across">
             <h2>{home.errors.says}</h2>
             <pre class="output">{home.errors.output}</pre>
           </section>

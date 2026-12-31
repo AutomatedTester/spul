@@ -51,7 +51,8 @@ complete.
   Spul is not told which test failed, so when the suite fails, all of its runs
   are marked as failed.
 - **Nothing is held still.** The page has no probe and the clock is real, so two
-  runs of a test differ. Finding the first divergence starts at rung 2.
+  runs of a test differ. Finding the first divergence starts at rung 2, and
+  [Coming from WebdriverIO](coming-from-webdriverio.md) says how to get there.
 - **A recording holds what the tests typed**, passwords included. It stays in
   `target/spul/timelines` on your machine until you delete it.
 
