@@ -1669,7 +1669,9 @@ impl Browsers {
             | Lifecycle::Terminate
             | Lifecycle::OpenLink
             | Lifecycle::CloseTab
-            | Lifecycle::Push => {
+            | Lifecycle::Push
+            | Lifecycle::Offline
+            | Lifecycle::Online => {
                 let missing = ToolError::NotImplemented("app.lifecycle, but for back and forward,");
                 let result = Err(missing.into());
                 live.note(&result, |_: &AppLifecycleResult| Outcome::Pass);

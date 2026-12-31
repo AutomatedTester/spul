@@ -366,6 +366,7 @@ pub(crate) async fn perform(
         diff,
         bytes: None,
         handles: None,
+        downloads: None,
     })
 }
 
