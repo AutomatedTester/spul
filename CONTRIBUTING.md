@@ -197,7 +197,8 @@ typing, run it on your branch with
 `gh workflow run mac-nightly.yml --ref <branch>`.
 `.github/workflows/windows.yml` runs `spul ci` on Windows too, split in much
 the same way, in Chrome for the pull requests that can affect it and in Firefox
-each night. The plays with a step cut out run only on Linux.
+each night. The plays with a step cut out run only on Linux. Each night one test
+starts Edge there: `gh workflow run windows.yml --ref <branch> -f browser=edge`.
 `.github/workflows/starters.yml` makes a project with each framework's own
 starter each night, and has Spul build and test it unchanged
 ([starters](starters/README.md)).
@@ -401,8 +402,8 @@ Chrome by default, or Edge or Firefox with `SPUL_BROWSER=edge` or
   `SPUL_CHROMEDRIVER`, `SPUL_CHROME` and `SPUL_CHROME_ARGS` (for example
   `--no-sandbox` in a container).
 - Edge (`SPUL_BROWSER=edge`) is the same with msedgedriver: `SPUL_EDGEDRIVER`,
-  `SPUL_EDGE` and `SPUL_EDGE_ARGS`. CI does not run in it,
-  and neither do spul-bench and rung 1 of `e2e`.
+  `SPUL_EDGE` and `SPUL_EDGE_ARGS`. CI runs one test in it, each night on
+  Windows. spul-bench and rung 1 of `e2e` do not run in it.
 - Firefox speaks BiDi itself, so Spul starts it directly with its BiDi
   server on. The tests look for `firefox` on `PATH`, or take
   `SPUL_FIREFOX` and `SPUL_FIREFOX_ARGS`. Clients that start their session
