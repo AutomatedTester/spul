@@ -55,7 +55,7 @@ const tree = __spulTree.createTreeProbe(document, (message) => {{
 }});
 spul.tree = tree;
 spul.handlers.snapshot = () => tree.snapshot();
-spul.handlers.hitTest = (command) => tree.hitTest(command.x, command.y);
+spul.handlers.hitTest = (command) => tree.hitTest(command.x, command.y, command.node);
 spul.handlers.wheel = (command) => tree.wheel(command.node);
 // The idle probe marks the choice before the page hears of it.
 const mark = () => spul.handlers.mark?.({{type: "mark"}});
@@ -81,6 +81,16 @@ impl WebTree {
     async fn call(&self, command: ProbeCommand) -> ToolResult<Value> {
         let command = serde_json::to_value(command).map_err(internal)?;
         self.browser.probe_call(command).await
+    }
+
+    async fn hit(&self, command: ProbeCommand) -> ToolResult<Option<String>> {
+        match self.call(command).await? {
+            Value::Null => Ok(None),
+            Value::String(id) => Ok(Some(id)),
+            other => Err(internal(format!(
+                "the probe's hit-test answer {other} is not an id"
+            ))),
+        }
     }
 }
 
@@ -109,16 +119,12 @@ impl TreeSource for WebTree {
     }
 
     async fn hit_test(&self, x: f64, y: f64) -> ToolResult<Option<String>> {
-        let reply = self
-            .call(ProbeCommand::HitTest { x, y, node: None })
-            .await?;
-        match reply {
-            Value::Null => Ok(None),
-            Value::String(id) => Ok(Some(id)),
-            other => Err(internal(format!(
-                "the probe's hit-test answer {other} is not an id"
-            ))),
-        }
+        self.hit(ProbeCommand::HitTest { x, y, node: None }).await
+    }
+
+    async fn hit_test_for(&self, x: f64, y: f64, node: &str) -> ToolResult<Option<String>> {
+        let node = Some(node.to_owned());
+        self.hit(ProbeCommand::HitTest { x, y, node }).await
     }
 
     async fn wheel(&self, node: &str) -> ToolResult<Option<ProbeWheel>> {

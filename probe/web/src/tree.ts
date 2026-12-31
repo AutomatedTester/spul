@@ -89,7 +89,7 @@ export type Browser = "chrome" | "firefox";
 
 export interface TreeProbe {
   snapshot(): { version: number; root: TreeNode };
-  hitTest(x: number, y: number): string | null;
+  hitTest(x: number, y: number, node?: string): string | null;
   /** The next turn of the wheel towards a node that a panel cuts off, or null. */
   wheel(id: string): Wheel | null;
   /**
@@ -360,6 +360,21 @@ function drawsAnything(st: CSSStyleDeclaration): boolean {
   return (["Top", "Right", "Bottom", "Left"] as const).some(
     (side) => parseFloat(st[`border${side}Width`]) > 0 && !CLEAR.test(st[`border${side}Color`]),
   );
+}
+
+/** What takes a click on it for itself where it stands in a label. */
+const TAKES_CLICKS =
+  "a[href],button,input,select,textarea,details,iframe,embed,object,audio[controls],video[controls]";
+
+/** Whether the browser hands `box` a click on `el`, as its label does. */
+function clickReaches(el: Element, box: HTMLInputElement): boolean {
+  for (let n: Node | null = el; n; n = flatParent(n)) {
+    if (n === box) return true;
+    if (!isElement(n)) continue;
+    if (tag(n) === "label") return (n as HTMLLabelElement).control === box;
+    if (n.matches(TAKES_CLICKS)) return false;
+  }
+  return false;
 }
 
 /** The parent in the flat tree. */
@@ -835,6 +850,8 @@ class Builder {
   /** Elements that are nodes of the snapshot; text under any other element belongs to its nearest one. */
   private nodes = new Set<Element>();
   emitted = new Map<Node, string>();
+  /** For each checkbox or radio that is hidden itself, what a person clicks. */
+  standIns = new Map<Node, Element>();
   shadowRoots: ShadowRoot[] = [];
 
   constructor(doc: Document, ids: WeakMap<Node, string>, next: { n: number }) {
@@ -992,12 +1009,19 @@ class Builder {
     } else {
       boxes = [...el.getClientRects()];
     }
-    const r = boxes.length ? union(boxes) : el.getBoundingClientRect();
+    let r = boxes.length ? union(boxes) : el.getBoundingClientRect();
+    let hidden = this.hiddenAt(el, boxes, [el]);
+    const standIn = hidden && mayBeDrawnByPage(el) ? this.standIn(el) : undefined;
+    if (standIn) {
+      this.standIns.set(el, standIn);
+      r = standIn.getBoundingClientRect();
+      hidden = false;
+    }
     const node: TreeNode = {
       id: this.id(el),
       role,
       name: n.name,
-      states: statesOf(el, role, n.states, this.hiddenAt(el, boxes, [el]), this.focused),
+      states: statesOf(el, role, n.states, hidden, this.focused),
       actions: actionsOf(el, role),
       bounds: boundsOf(r),
       children: [],
@@ -1091,6 +1115,29 @@ class Builder {
         return fits(parseFloat(drawn.width), parseFloat(drawn.height)) && drawsAnything(drawn);
       });
     });
+  }
+
+  /**
+   * What a person sees and clicks for a control that is hidden itself: what
+   * its label draws, or else the label. The drawing comes first, as the words
+   * beside it can be a link.
+   */
+  private standIn(el: HTMLInputElement): Element | undefined {
+    const seen = (e: Element) => !this.hiddenAt(e, [...e.getClientRects()], [e]);
+    const says = (e: Element) => collapse(e.textContent ?? "") !== "";
+    for (const label of el.labels ?? []) {
+      const drawn = [label, ...label.querySelectorAll("*")].find(
+        (e) =>
+          e !== el &&
+          !says(e) &&
+          (paintOf(e) !== "nothing" || drawsAnything(getComputedStyle(e))) &&
+          clickReaches(e, el) &&
+          seen(e),
+      );
+      if (drawn) return drawn;
+      if (says(label) && seen(label)) return label;
+    }
+    return undefined;
   }
 
   /**
@@ -1378,6 +1425,7 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
 
   let emitted = new Map<Node, string>();
   let byId = new Map<string, Node>();
+  let standIns = new Map<Node, Element>();
   let version = 1;
   let current = build();
   let pending: number | undefined;
@@ -1386,6 +1434,7 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
     const b = new Builder(doc, ids, counter);
     const root = b.build();
     emitted = b.emitted;
+    standIns = b.standIns;
     byId = new Map([...emitted].map(([n, id]) => [id, n]));
     for (const sr of b.shadowRoots) {
       if (!observed.has(sr)) {
@@ -1458,11 +1507,13 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
       flush();
       return { version, root: structuredClone(current) };
     },
-    hitTest(x, y) {
+    hitTest(x, y, node) {
       flush();
-      let n: Node | null = deepElementFromPoint(doc, x, y);
-      if (!n) return null;
-      for (; n; n = flatParent(n)) {
+      const el = deepElementFromPoint(doc, x, y);
+      if (!el) return null;
+      const aim = node === undefined ? undefined : byId.get(node);
+      if (aim && isElement(aim) && mayBeDrawnByPage(aim) && clickReaches(el, aim)) return node!;
+      for (let n: Node | null = el; n; n = flatParent(n)) {
         const id = emitted.get(n);
         if (id) return id;
       }
@@ -1470,8 +1521,9 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
     },
     wheel(id) {
       flush();
-      const n = byId.get(id);
+      let n = byId.get(id);
       if (!n) return null;
+      n = standIns.get(n) ?? n;
       // One that has no box of its own has that of what it holds.
       if (isElement(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
       const range = doc.createRange();

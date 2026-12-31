@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:688c3fed82e60d7228d34fe1f055e70cabfac5d81b62331ba867ef233b34d3a9
+# spul:generated sha256:d9bb5d46bb91b47c628a2ac6be795d9c1583ae6f5cc37cb8c5540c838c2b887d
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
@@ -111,7 +111,7 @@ line: read what each test is about, and write that.
 | `addValue(v)` | `type(old + v)` |
 | `keys("Enter")` after typing | `type("mug\n")` |
 | `selectByVisibleText(v)` | `choose(v)` |
-| `click` on a checkbox to set it | `check()`, `uncheck()`: they press only if they have to. A box that is not visible, as the page draws its own, cannot be pressed: leave that test where it is, and say so |
+| `click` on a checkbox to set it | `check()`, `uncheck()`: they press only if they have to. A box that the page hides is pressed on its label. If that has none a person can see, or the box has `display: none`, leave that test where it is, and say so |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
 | `browser.refresh()` | `session.reload()` |
 | `waitForDisplayed`, `waitUntil`, `pause` | Nothing if it only waited. If it checks something, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |

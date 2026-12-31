@@ -86,7 +86,7 @@ pub(crate) async fn perform(
         match tick::to_press(target, params.intent) {
             Ok(true) => {}
             Ok(false) => {
-                check_visible(target, params.intent, session)?;
+                check_visible(target, session)?;
                 break Aim {
                     target: target.id.clone(),
                     ancestors: ancestors(&root, &target.id),
@@ -729,26 +729,18 @@ fn disabled(n: &Node, session: &str) -> Error {
     not_actionable(format!("{} is disabled", describe(n)), session)
 }
 
-fn check_visible(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
+fn check_visible(n: &Node, session: &str) -> ActResult<()> {
     if visible(n) {
         return Ok(());
     }
-    // A page often hides the real box and draws its own, whose label takes
-    // the click.
-    let hint = match intent {
-        Intent::Check | Intent::Uncheck => {
-            "; one that the page hides behind its own drawing cannot be pressed yet"
-        }
-        _ => "",
-    };
     Err(not_actionable(
-        format!("{} is not visible{hint}", describe(n)),
+        format!("{} is not visible", describe(n)),
         session,
     ))
 }
 
 fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
-    check_visible(n, intent, session)?;
+    check_visible(n, session)?;
     let needs = match intent {
         Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => Some("press"),
         Intent::Type => Some("type"),
@@ -883,8 +875,8 @@ const AIM_POINTS: [(f64, f64); 9] = [
     (0.75, 0.75),
 ];
 
-/// The first point in the node's visible box that a hit-test says reaches
-/// the node or one of its descendants.
+/// The first point in the node's visible box where a hit-test says that a
+/// click reaches the node or one of its descendants.
 async fn pick_point(
     actor: &Actor<'_>,
     root: &Node,
@@ -895,7 +887,8 @@ async fn pick_point(
     let mut blocker = None;
     for (fx, fy) in AIM_POINTS {
         let point = (b.x + b.width * fx, b.y + b.height * fy);
-        match actor.tree.hit_test(point.0, point.1).await? {
+        let hit = actor.tree.hit_test_for(point.0, point.1, &target.id);
+        match hit.await? {
             Some(id) if find(target, &id).is_some() => return Ok(point),
             hit => {
                 blocker = blocker.or(hit);

@@ -1751,6 +1751,16 @@ var __spulTree = (() => {
       (side) => parseFloat(st[`border${side}Width`]) > 0 && !CLEAR.test(st[`border${side}Color`])
     );
   }
+  var TAKES_CLICKS = "a[href],button,input,select,textarea,details,iframe,embed,object,audio[controls],video[controls]";
+  function clickReaches(el, box) {
+    for (let n = el; n; n = flatParent(n)) {
+      if (n === box) return true;
+      if (!isElement2(n)) continue;
+      if (tag(n) === "label") return n.control === box;
+      if (n.matches(TAKES_CLICKS)) return false;
+    }
+    return false;
+  }
   function flatParent(n) {
     const slot = n.assignedSlot;
     if (slot) return slot;
@@ -2087,6 +2097,8 @@ var __spulTree = (() => {
     /** Elements that are nodes of the snapshot; text under any other element belongs to its nearest one. */
     nodes = /* @__PURE__ */ new Set();
     emitted = /* @__PURE__ */ new Map();
+    /** For each checkbox or radio that is hidden itself, what a person clicks. */
+    standIns = /* @__PURE__ */ new Map();
     shadowRoots = [];
     constructor(doc, ids, next) {
       this.doc = doc;
@@ -2224,12 +2236,19 @@ var __spulTree = (() => {
       } else {
         boxes = [...el.getClientRects()];
       }
-      const r = boxes.length ? union(boxes) : el.getBoundingClientRect();
+      let r = boxes.length ? union(boxes) : el.getBoundingClientRect();
+      let hidden = this.hiddenAt(el, boxes, [el]);
+      const standIn = hidden && mayBeDrawnByPage(el) ? this.standIn(el) : void 0;
+      if (standIn) {
+        this.standIns.set(el, standIn);
+        r = standIn.getBoundingClientRect();
+        hidden = false;
+      }
       const node = {
         id: this.id(el),
         role,
         name: n.name,
-        states: statesOf(el, role, n.states, this.hiddenAt(el, boxes, [el]), this.focused),
+        states: statesOf(el, role, n.states, hidden, this.focused),
         actions: actionsOf(el, role),
         bounds: boundsOf(r),
         children: []
@@ -2309,6 +2328,23 @@ var __spulTree = (() => {
           return fits(parseFloat(drawn.width), parseFloat(drawn.height)) && drawsAnything(drawn);
         });
       });
+    }
+    /**
+     * What a person sees and clicks for a control that is hidden itself: what
+     * its label draws, or else the label. The drawing comes first, as the words
+     * beside it can be a link.
+     */
+    standIn(el) {
+      const seen = (e) => !this.hiddenAt(e, [...e.getClientRects()], [e]);
+      const says = (e) => collapse(e.textContent ?? "") !== "";
+      for (const label of el.labels ?? []) {
+        const drawn = [label, ...label.querySelectorAll("*")].find(
+          (e) => e !== el && !says(e) && (paintOf(e) !== "nothing" || drawsAnything(getComputedStyle(e))) && clickReaches(e, el) && seen(e)
+        );
+        if (drawn) return drawn;
+        if (says(label) && seen(label)) return label;
+      }
+      return void 0;
     }
     /**
      * Rendered but not really visible: zero size, transparent, inert, placed
@@ -2517,6 +2553,7 @@ var __spulTree = (() => {
     const options = { subtree: true, childList: true, attributes: true, characterData: true };
     let emitted = /* @__PURE__ */ new Map();
     let byId = /* @__PURE__ */ new Map();
+    let standIns = /* @__PURE__ */ new Map();
     let version = 1;
     let current = build();
     let pending;
@@ -2524,6 +2561,7 @@ var __spulTree = (() => {
       const b = new Builder(doc, ids, counter);
       const root = b.build();
       emitted = b.emitted;
+      standIns = b.standIns;
       byId = new Map([...emitted].map(([n, id]) => [id, n]));
       for (const sr of b.shadowRoots) {
         if (!observed.has(sr)) {
@@ -2586,11 +2624,13 @@ var __spulTree = (() => {
         flush();
         return { version, root: structuredClone(current) };
       },
-      hitTest(x, y) {
+      hitTest(x, y, node) {
         flush();
-        let n = deepElementFromPoint(doc, x, y);
-        if (!n) return null;
-        for (; n; n = flatParent(n)) {
+        const el = deepElementFromPoint(doc, x, y);
+        if (!el) return null;
+        const aim = node === void 0 ? void 0 : byId.get(node);
+        if (aim && isElement2(aim) && mayBeDrawnByPage(aim) && clickReaches(el, aim)) return node;
+        for (let n = el; n; n = flatParent(n)) {
           const id = emitted.get(n);
           if (id) return id;
         }
@@ -2598,8 +2638,9 @@ var __spulTree = (() => {
       },
       wheel(id) {
         flush();
-        const n = byId.get(id);
+        let n = byId.get(id);
         if (!n) return null;
+        n = standIns.get(n) ?? n;
         if (isElement2(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
         const range2 = doc.createRange();
         range2.selectNodeContents(n);

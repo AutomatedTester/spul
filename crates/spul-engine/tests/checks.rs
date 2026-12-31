@@ -498,9 +498,8 @@ async fn a_box_hidden_behind_one_the_page_draws_is_pressed_where_a_person_would(
     }
     heard.push("Dark.".into());
     assert_eq!(app.does("tap", "switch", "Dark").await, heard.join(" "));
-    // The words beside a box are there to tap as before.
     heard.push("List.".into());
-    assert_eq!(app.does("tap", "text", "List").await, heard.join(" "));
+    assert_eq!(app.does("tap", "radio", "List").await, heard.join(" "));
 
     // Nothing to see, nothing but a link to press, or something over it.
     app.cannot("check", "checkbox", "Unseen", "is not visible")

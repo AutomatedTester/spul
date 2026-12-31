@@ -432,6 +432,35 @@ button "E" [focusable] {press}
 "##,
     },
     Fixture {
+        name: "a checkbox or radio hidden behind its label is seen where the label is",
+        html: r##"<style>
+          input { position: absolute; width: 1px; height: 1px; margin: -1px; clip-path: inset(50%) }
+          label { position: relative }
+          i { display: inline-block; width: 16px; height: 16px; border: 1px solid }
+          .off { position: absolute; left: -999px }
+        </style>
+        <label><input type="checkbox"><i></i>Gift</label>
+        <label><input type="radio" name="card">Visa</label>
+        <input type="checkbox" id="wrap"><label for="wrap">Wrap</label>
+        <label class="off"><input type="checkbox"><i></i>Off</label>
+        <label><input type="checkbox" aria-label="Bare"></label>
+        <input type="checkbox" aria-label="Lone">
+        <label><input type="text" aria-label="Trap"><i></i></label>"##,
+        tree: r##"
+checkbox "Gift" [focusable] {press}
+text "Gift"
+radio "Visa" [focusable] {press}
+text "Visa"
+checkbox "Wrap" [focusable] {press}
+text "Wrap"
+checkbox "Off" [hidden focusable] {press}
+text "Off" [hidden]
+checkbox "Bare" [hidden focusable] {press}
+checkbox "Lone" [hidden focusable] {press}
+textbox "Trap" = "" [hidden focusable] {type}
+"##,
+    },
+    Fixture {
         name: "a transparent checkbox or radio over the one a page draws is seen",
         html: r##"<style>
           label { position: relative; padding-left: 24px }
