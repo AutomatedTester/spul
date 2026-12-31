@@ -1142,8 +1142,17 @@ pub struct StateExpectation {
 pub enum AttributeExpectation {
     /// Whether the element has it, with any value.
     There(bool),
-    /// Its value, where `*` matches any run of characters.
+    /// Its whole value.
     Value(String),
+    /// Part of its value.
+    Part(ValuePart),
+}
+
+/// Part of an attribute's value, in the same case.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValuePart {
+    pub contains: String,
 }
 
 /// With a `locator`, `expect` is about what it finds. Without one it is `url`,

@@ -926,11 +926,16 @@
             "count": { "description": "How many elements the locator finds that are not hidden. Several are not ambiguous here. It goes alone.", "type": "integer", "minimum": 0 },
             "url": { "description": "The page's address, where * matches any run of characters. One that starts with / is compared with what comes after the origin: the path, query and fragment. It goes alone, without a locator.", "type": "string", "minLength": 1 },
             "attributes": {
-              "description": "Attributes of the element as the page wrote them, by name, such as a link's href. A string is the value, where * matches any run of characters. true says that the attribute is there with any value, and false that it is not. An app that is not a web page has none: a check of them fails with not_implemented.",
+              "description": "Attributes of the element as the page wrote them, by name, such as a link's href. A string is the whole value, and contains a part of it, in the same case. true says that the attribute is there with any value, and false that it is not. An app that is not a web page has none: a check of them fails with not_implemented.",
               "type": "object",
               "minProperties": 1,
               "propertyNames": { "minLength": 1 },
-              "additionalProperties": { "type": ["string", "boolean"] }
+              "additionalProperties": {
+                "type": ["string", "boolean", "object"],
+                "properties": { "contains": { "type": "string", "minLength": 1 } },
+                "required": ["contains"],
+                "additionalProperties": false
+              }
             }
           },
           "dependentSchemas": { "count": { "maxProperties": 1 }, "url": { "maxProperties": 1 } },
