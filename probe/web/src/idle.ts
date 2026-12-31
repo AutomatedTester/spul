@@ -70,6 +70,7 @@
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
 import { Answers, registerAnswers, trackScripts, type Taking } from "./taken.ts";
+import { giveWhole } from "./whole.ts";
 import { trackWorkers } from "./workers.ts";
 
 /** What the probe says that is no state of the page's. */
@@ -2184,7 +2185,7 @@ function replace(of: object, name: PropertyKey, by: (native: Method) => Method):
 /** Keeps a response pending while the app reads its body. */
 function trackBody(response: unknown, answer: Answer): void {
   if (typeof response !== "object" || response === null) return;
-  const { what, signal, tracker, clock, taking } = answer;
+  const { what, signal, tracker, clock, setTimeout, clearTimeout, taking } = answer;
   for (const name of BODY_READERS) {
     replace(response, name, (read) => (...args) => {
       const end = tracker.begin(`read ${what}`);
@@ -2215,7 +2216,10 @@ function trackBody(response: unknown, answer: Answer): void {
   Object.defineProperty(r, "body", {
     get: () => {
       const now = Reflect.get(Object.getPrototypeOf(r), "body", r) as unknown;
-      if (now !== stream) trackStream(now, answer);
+      if (now !== stream) {
+        if (now && taking?.isHeld()) giveWhole(now as Parameters<typeof giveWhole>[0], setTimeout, clearTimeout);
+        trackStream(now, answer);
+      }
       return (stream = now);
     },
     configurable: true,
