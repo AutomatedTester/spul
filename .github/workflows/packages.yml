@@ -1,8 +1,8 @@
 # Makes the npm packages people install Spul from (packaging/), and tries them
 # on machines with no browser and nothing of this repository: installs Spul by
 # name, tests a small app, breaks it and opens the live view. It also runs the
-# README's commands on new apps, which may take five minutes at most. It
-# publishes nothing.
+# README's commands on new apps, which may take five minutes at most, and plays
+# the workflow of docs/ci.md on them. It publishes nothing.
 #
 # Mac runners are scarce, so a pull request tries Linux and Windows alone, and
 # all systems are tried each night on trunk. To try them on a branch:
@@ -22,6 +22,7 @@ on:
       - "probe/node/src/**"
       - "probe/python/src/**"
       - "probe/ruby/lib/**"
+      - "docs/ci.md"
       - "crates/spul/src/init.rs"
       - "crates/spul/src/first_test.rs"
       - "crates/spul/src/frameworks.rs"
@@ -197,5 +198,34 @@ jobs:
           path: npm-packages
       - run: elsewhere/packaging/no-browsers.sh
       - run: node elsewhere/packaging/src/first.ts --packages npm-packages --app "$APP"
+        env:
+          APP: ${{ matrix.app }}
+
+  ci-page:
+    name: The workflow of docs/ci.md with ${{ matrix.app }}
+    needs: pack
+    # The workflow is for Linux.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [vite, next, express]
+    steps:
+      # With the README and the page.
+      - uses: actions/checkout@v4
+        with:
+          path: elsewhere
+          sparse-checkout: |
+            packaging
+            docs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: npm-packages
+      - run: node elsewhere/packaging/src/ci.ts --packages npm-packages --app "$APP"
         env:
           APP: ${{ matrix.app }}

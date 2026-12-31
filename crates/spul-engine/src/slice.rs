@@ -519,6 +519,14 @@ impl Observer for Steps {
         };
         let _ = tokio::time::timeout(HEAR_CEILING, heard).await;
     }
+
+    /// Its probe has answered by now, or gone. So what the next request
+    /// meets does not depend on how soon it comes.
+    async fn lost(&self, service: &str) {
+        if let Some(live) = self.live.get().and_then(Weak::upgrade) {
+            live.see_exits(Some(service)).await;
+        }
+    }
 }
 
 /// Stops a task when dropped.
@@ -1464,15 +1472,20 @@ impl Live {
         self.scribe.passed_through.load(Ordering::SeqCst)
     }
 
-    /// Waits for each service whose probe is gone to exit: its connection
-    /// closes a moment before the process can be seen to have exited.
-    async fn see_exits(&self) {
-        let connected = self.hub.connected(&self.session);
-        let gone = |member: &Member| self.probes.contains(member) && !connected.contains(member);
+    /// Waits for each service and worker whose probe is gone, or only for
+    /// `service` itself, to have gone too: the probe's connection closes a
+    /// moment before the process can be seen to have exited.
+    async fn see_exits(&self, service: Option<&str>) {
         let going = || {
+            let connected = self.hub.connected(&self.session);
+            let gone = |member: &Member| {
+                service.map_or(true, |only| *member == Member::start(only))
+                    && self.probes.contains(member)
+                    && !connected.contains(member)
+            };
             let mut running = self.running.lock().expect("running lock");
             let mut gone = running.iter_mut().filter(|s| gone(&s.member));
-            gone.any(|s| s.exited().is_none())
+            gone.any(|s| !s.has_gone())
         };
         let deadline = tokio::time::Instant::now() + EXIT_GRACE;
         while going() && tokio::time::Instant::now() < deadline {
@@ -1486,7 +1499,7 @@ impl Live {
         if self.scribe.closed.load(Ordering::SeqCst) {
             return;
         }
-        self.see_exits().await;
+        self.see_exits(None).await;
         self.reports.drain();
         let mut exited = Vec::new();
         {
@@ -2473,7 +2486,7 @@ impl Live {
         loop {
             self.all_in(began, &mut seen).await?;
             self.settle().await?;
-            self.see_exits().await;
+            self.see_exits(None).await;
             self.all_run().await?;
             if self.missing().is_empty() {
                 break;

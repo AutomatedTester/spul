@@ -179,6 +179,10 @@ pub trait Observer: Send + Sync {
     /// hear what it did to answer. `open` counts the calls to it that are
     /// still open, this one included.
     async fn answering(&self, _service: &str, _open: usize) {}
+
+    /// After that, if the connection to `service` closed before a whole
+    /// answer came: the time for the service to have gone, if it is dying.
+    async fn lost(&self, _service: &str) {}
 }
 
 impl<F: Fn(Step) + Send + Sync> Observer for F {
@@ -630,7 +634,7 @@ impl ServiceGate {
             Some(given) => given.map_err(Trouble::Spul),
             None => {
                 let answer = self.shared.forward(&asked).await;
-                self.shared.answering(&asked.to).await;
+                self.shared.answering(&asked.to, &answer).await;
                 answer
             }
         };
@@ -1264,7 +1268,7 @@ impl Shared {
             (None, Decision::Open | Decision::Record) => (self.forward(&asked).await, None),
         };
         if in_slice && !faulted {
-            self.answering(&asked.to).await;
+            self.answering(&asked.to, &answer).await;
         }
         match answer {
             Ok(answer) => {
@@ -1288,7 +1292,7 @@ impl Shared {
     }
 
     /// Lets the sink hear what `service` did before a call to it ends.
-    async fn answering(&self, service: &str) {
+    async fn answering(&self, service: &str, answer: &Result<Answer, Trouble>) {
         let open = {
             let state = self.lock();
             // One held was answered already, and the service has yet to
@@ -1298,6 +1302,9 @@ impl Shared {
             open.filter(|c| c.to == service).count()
         };
         self.sink.answering(service, open).await;
+        if matches!(answer, Err(Trouble::Service(Failure::Reset))) {
+            self.sink.lost(service).await;
+        }
     }
 
     /// Asks the real service, on its declared port, or the real host.

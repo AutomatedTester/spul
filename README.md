@@ -22,6 +22,8 @@ Chrome, which Spul downloads if you have none, or in Firefox with
 - [Your first test](docs/first-test.md): what those commands did, a test that
   uses the app, and what a failure looks like.
 - [Adopting Spul](docs/adopting.md): bringing in an app that has tests already.
+- [Spul in CI](docs/ci.md): a GitHub Actions workflow to copy, and how to look at
+  a run that failed there.
 - [Frameworks](docs/frameworks.md): what CI tests Spul with, and where.
 
 Spul is said "spool". It needs Node.js 22.18 or newer, on Linux with glibc 2.28

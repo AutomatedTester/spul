@@ -66,6 +66,11 @@ impl Group {
             until_free(port, PORT_CLOSES).await;
         }
     }
+
+    /// Whether that is so by now.
+    pub(super) fn is_closed(&self) -> bool {
+        self.port.map_or(true, is_free)
+    }
 }
 
 /// Waits until nothing listens on `port`, for up to `limit`.
