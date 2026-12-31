@@ -82,6 +82,15 @@ fn text(body: &Value, field: &str) -> Option<String> {
     Some(cut(body.get(field)?.as_str()?, MAX_PART))
 }
 
+/// What the person answers a dialog, as its button says it or as it is typed.
+fn answer(answer: &Value) -> String {
+    match answer {
+        Value::Bool(true) => "OK".into(),
+        Value::Bool(false) => "Cancel".into(),
+        text => text.to_string(),
+    }
+}
+
 /// What the event is about, when its stream says: `GET <url>` for a
 /// request, `tap button "Save"` for an action.
 fn subject(e: &Event) -> Option<String> {
@@ -108,6 +117,10 @@ fn subject(e: &Event) -> Option<String> {
             if let Some(keys) = b.get("holding").and_then(Value::as_array) {
                 let keys: Vec<_> = keys.iter().filter_map(Value::as_str).collect();
                 s = format!("{s} holding {}", keys.join("+"));
+            }
+            if let Some(answers) = b.get("answers").and_then(Value::as_array) {
+                let answers: Vec<_> = answers.iter().map(answer).collect();
+                s = format!("{s} answering {}", answers.join(", "));
             }
             if let Some(to) = b.get("to") {
                 let role = text(to, "role").unwrap_or_default();

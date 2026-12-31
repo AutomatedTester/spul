@@ -390,7 +390,7 @@ function summarizeAction(body: Record<string, unknown>): string {
   else what = `${intent} ${locator}${how(body)}`;
   const outcome = body["outcome"] === undefined ? "" : `: ${String(body["outcome"])}`;
   const detail = body["detail"] === undefined ? "" : `: ${String(body["detail"])}`;
-  return `${what}${outcome}${detail}`;
+  return `${what}${answering(body["answers"])}${outcome}${detail}`;
 }
 
 /** A command that a suite Spul records as it is sent over WebDriver BiDi, or
@@ -446,6 +446,12 @@ function how(body: Record<string, unknown>): string {
   const button = body["button"] === undefined ? "" : ` with the ${String(body["button"])} button`;
   const holding = Array.isArray(body["holding"]) ? ` holding ${body["holding"].join("+")}` : "";
   return twice + button + holding;
+}
+
+/** What the person answers the browser's own dialogs, as their buttons say it. */
+function answering(answers: unknown): string {
+  if (!Array.isArray(answers)) return "";
+  return ` answering ${answers.map((a) => (a === true ? "OK" : a === false ? "Cancel" : JSON.stringify(a))).join(", ")}`;
 }
 
 function countOps(diff: TreeDiff): string {

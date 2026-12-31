@@ -185,6 +185,13 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
                 ("press", None) => "session".to_owned(),
                 _ => element(&locator(p, "locator")?)?,
             };
+            let el = match p.get("answers").and_then(Value::as_array) {
+                Some(answers) => {
+                    let answers: Vec<_> = answers.iter().map(js).collect();
+                    format!("{el}.answering({})", answers.join(", "))
+                }
+                None => el,
+            };
             let call = match text("intent") {
                 "type" => format!("type({})", lit(text("text"))),
                 "choose" => format!("choose({})", lit(text("text"))),
