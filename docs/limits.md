@@ -47,6 +47,9 @@ and where, is in [Supported frameworks](frameworks.md).
   - [WebdriverIO](adopting.md#record-the-suite-you-have) and
     [Selenium](coming-from-selenium.md): once the suite's settings point at Spul.
     Selenium is tried in Python, JavaScript and Java.
+    With `--grid`, the browsers are on
+    [your Selenium Grid](coming-from-selenium.md#on-a-selenium-grid). Its address
+    has to be `http`, so not on a hosted Grid yet.
   - [Cypress](coming-from-cypress.md): as it is, in Firefox only. Its runs in
     Chrome, Edge and Electron are not recorded.
   - Playwright and Puppeteer: not at all.
