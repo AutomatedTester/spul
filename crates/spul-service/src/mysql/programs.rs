@@ -104,14 +104,25 @@ impl Programs {
             let mut version = Command::new(&server);
             version.args(["--no-defaults", "--version"]);
             let version = version.stdin(Stdio::null()).output().await;
-            let version = version.map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
-            if let Some(refused) = flavour.refuses(&version.unwrap_or_default()) {
+            let refused = match version {
+                Err(e) => Some(format!("does not start: {e}")),
+                Ok(out) if !out.status.success() => {
+                    let said = String::from_utf8_lossy(&out.stderr);
+                    Some(format!("does not run: {} {}", out.status, said.trim()))
+                }
+                Ok(out) => flavour.refuses(&String::from_utf8_lossy(&out.stdout)),
+            };
+            if let Some(refused) = refused {
                 why.push(format!("{} {refused}", server.display()));
                 continue;
             }
+            // Its own files are beside it, and not beside a link to it.
+            let server = system::real(&server)
+                .map_err(|e| internal(format!("cannot find {}: {e}", server.display())))?;
             // Debian has the server in `sbin` and the rest in `bin`.
             let mut near = vec![dir.clone()];
             near.extend(dir.parent().map(|up| up.join("bin")));
+            near.extend(server.parent().map(Path::to_path_buf));
             near.extend(path.iter().cloned());
             let Some(client) = program(&near, flavour.clients()) else {
                 why.push(format!("{} has no client beside it", server.display()));
@@ -151,31 +162,39 @@ impl Programs {
         server
     }
 
-    /// What makes the data of a server that has none, in `data`.
-    pub(super) fn initialize(&self, data: &Path) -> Command {
+    /// What makes the data of a server that has none, in `data`. What it
+    /// needs meanwhile goes in `scratch`: a MariaDB that starts deletes the
+    /// temporary tables it finds, also those of another that is starting.
+    pub(super) fn initialize(&self, data: &Path, scratch: &Path) -> ToolResult<Command> {
         let script = ["mariadb-install-db", "mysql_install_db"];
         let near = ["bin", "scripts"].map(|dir| self.base().join(dir));
-        match (self.flavour, program(&near, &script)) {
-            (Flavour::Mariadb, Some(script)) => {
+        let mut command = match self.flavour {
+            Flavour::Mariadb => {
+                let script = program(&near, &script).ok_or_else(|| {
+                    let base = self.base().display();
+                    internal(format!("MariaDB in {base} has no mariadb-install-db"))
+                })?;
                 let mut install = Command::new(script);
-                system::install(&mut install, self.base());
-                install.arg(option("datadir", data));
+                system::install(&mut install, self.base(), scratch);
                 install
             }
-            _ => {
+            Flavour::Mysql => {
                 let mut server = self.server();
                 server
                     .args(["--initialize-insecure", "--innodb-doublewrite=OFF"])
                     .args(["--innodb-flush-log-at-trx-commit=0", "--skip-log-bin"])
+                    // MySQL has had the second since 8.0.30.
                     .args([
                         "--auto-generate-certs=OFF",
-                        "--innodb-redo-log-capacity=64M",
+                        "--loose-innodb-redo-log-capacity=64M",
                     ])
                     .args(system::OPTIONS)
-                    .arg(option("datadir", data));
+                    .arg(option("tmpdir", scratch));
                 server
             }
-        }
+        };
+        command.arg(option("datadir", data));
+        Ok(command)
     }
 
     /// The client, connected to `database` on `port`, or to none if that is
@@ -187,6 +206,9 @@ impl Programs {
             .args([&format!("--port={port}"), &format!("--user={USER}")])
             .args(["--default-character-set=utf8mb4", "--batch"])
             .args(["--raw", "--skip-column-names"])
+            // The user has none, whatever this machine keeps for another.
+            .arg("--skip-password")
+            .env_remove("MYSQL_PWD")
             .arg(match self.flavour {
                 Flavour::Mysql => "--ssl-mode=DISABLED",
                 Flavour::Mariadb => "--skip-ssl",
@@ -201,6 +223,18 @@ impl Programs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_password_for_another_server_is_not_sent() {
+        let programs = Programs {
+            flavour: Flavour::Mysql,
+            server: "mysqld".into(),
+            client: "mysql".into(),
+        };
+        let client = programs.client(1, "");
+        let mut vars = client.as_std().get_envs();
+        assert!(vars.any(|var| var == ("MYSQL_PWD".as_ref(), None)));
+    }
 
     #[test]
     fn only_a_server_of_its_own_kind_and_new_enough_is_run() {

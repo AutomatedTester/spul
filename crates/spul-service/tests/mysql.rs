@@ -199,6 +199,22 @@ async fn a_projects_command_finds_its_databases_in_the_form_it_reads() {
     .await;
 }
 
+#[tokio::test]
+async fn a_server_that_starts_leaves_the_temporary_tables_of_others() {
+    on_both(|flavour, _| async move {
+        // A MariaDB that starts deletes what has such a name.
+        let others = tempfile::Builder::new()
+            .prefix("#sql-temptable-")
+            .tempfile()
+            .unwrap();
+        let server = Mysql::start(flavour).await?;
+        assert!(others.path().exists());
+        server.stop().await.unwrap();
+        Ok(())
+    })
+    .await;
+}
+
 /// All that a probe sets is the time of a connection (`spec/probe.md`), so
 /// the server has to be one where that is the time SQL reads everywhere.
 #[tokio::test]

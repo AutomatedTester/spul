@@ -1,6 +1,6 @@
 //! What of MySQL and MariaDB is so on Windows alone.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The options that only a server here has. MySQL's would otherwise be two
 /// processes, of which the first watches the second.
@@ -28,6 +28,12 @@ pub(super) fn installed() -> Vec<PathBuf> {
     found.into_iter().map(|(_, dir)| dir).collect()
 }
 
+/// The path of a program from the root. Servers do not take the long form that
+/// Windows gives a path without its links.
+pub(super) fn real(program: &Path) -> std::io::Result<PathBuf> {
+    std::path::absolute(program)
+}
+
 /// MariaDB's program that makes a server's data finds the rest beside it, and
 /// takes none of the options that it has elsewhere.
-pub(super) fn install(_program: &mut tokio::process::Command, _base: &std::path::Path) {}
+pub(super) fn install(_program: &mut tokio::process::Command, _base: &Path, _scratch: &Path) {}

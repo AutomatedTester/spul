@@ -20,6 +20,7 @@ use tokio::time::{sleep, timeout, Instant};
 
 use crate::directory::{copy, free_port, Directory};
 use crate::engine::{self, Server};
+use crate::run::Process;
 
 mod migrations;
 mod programs;
@@ -32,6 +33,8 @@ use programs::Programs;
 /// How often a start is tried again on another port, when something else
 /// took the free one first.
 const PORT_TRIES: usize = 3;
+/// How long creating a server's data may take.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long the server has to accept connections once started.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often that is checked.
@@ -100,7 +103,7 @@ impl Flavour {
 #[derive(Debug)]
 pub struct Mysql {
     // Before `dir`, so a dropped server has stopped before its data goes.
-    process: Process,
+    process: Running,
     programs: Programs,
     port: u16,
     dir: Directory,
@@ -112,12 +115,7 @@ impl Mysql {
     pub async fn start(flavour: Flavour) -> ToolResult<Mysql> {
         let programs = Programs::find(flavour).await?;
         let dir = directory()?;
-        let data = dir.path().join(DATA);
-        run(
-            programs.initialize(&data),
-            &format!("creating a {} server's data", flavour.called()),
-        )
-        .await?;
+        create_data(&programs, dir.path()).await?;
         // Its own administrator may sign in only by a socket, which Windows
         // does not have.
         let users = dir.path().join("users.sql");
@@ -263,6 +261,28 @@ impl Server for Mysql {
     }
 }
 
+/// Makes the data of a server that has none, in `dir`. MariaDB does it with a
+/// script that starts the server, so all of it ends when this is given up.
+async fn create_data(programs: &Programs, dir: &Path) -> ToolResult<()> {
+    let command = programs.initialize(&dir.join(DATA), dir)?;
+    let command = command.as_std();
+    let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+    let args: Vec<String> = command.get_args().map(text).collect();
+    // For the programs that take no option for it.
+    let scratch = ["TMPDIR", "TMP", "TEMP"].map(|name| (name.to_owned(), text(dir.as_ref())));
+    let what = format!("creating a {} server's data", programs.flavour.called());
+    Process::start(
+        what.clone(),
+        &text(command.get_program()),
+        &args,
+        dir,
+        &scratch.into(),
+    )
+    .map_err(|e| internal(format!("{what}: {e}")))?
+    .succeed(CREATE_TIMEOUT)
+    .await
+}
+
 fn directory() -> ToolResult<Directory> {
     Directory::new("spul-my-")
 }
@@ -297,7 +317,7 @@ async fn serve(
     dir: &Path,
     port: u16,
     first: Option<&Path>,
-) -> ToolResult<Process> {
+) -> ToolResult<Running> {
     let called = programs.flavour.called();
     // MySQL gives the name an ending of its own if it has none.
     let (log, said) = (dir.join("log.err"), dir.join("stderr"));
@@ -311,7 +331,8 @@ async fn serve(
         .args(system::OPTIONS)
         .arg(format!("--port={port}"))
         .arg(option("datadir", &dir.join(DATA)))
-        .arg(option("socket", &dir.join("sock")))
+        // In its data: the whole path may be longer than a socket's can be.
+        .arg("--socket=sock")
         .arg(option("pid-file", &dir.join("pid")))
         .arg(option("tmpdir", dir))
         .arg(option("log-error", &log));
@@ -325,7 +346,7 @@ async fn serve(
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| internal(format!("cannot start {called}: {e}")))?;
-    let mut server = Process(server);
+    let mut server = Running(server);
     let deadline = Instant::now() + START_TIMEOUT;
     let read = |path: &Path| {
         let text = std::fs::read(path).unwrap_or_default();
@@ -363,15 +384,15 @@ fn option(name: &str, path: &Path) -> std::ffi::OsString {
 /// The server's process. It leaves nothing but its directory behind, so it
 /// is killed when its data is not kept.
 #[derive(Debug)]
-struct Process(Child);
+struct Running(Child);
 
-impl Process {
+impl Running {
     async fn kill(&mut self) {
         let _ = timeout(KILL_GRACE, self.0.kill()).await;
     }
 }
 
-impl Drop for Process {
+impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.0.start_kill();
         let deadline = std::time::Instant::now() + KILL_GRACE;
@@ -396,9 +417,45 @@ async fn run_on(mut command: Command, stdin: Stdio, what: &str) -> ToolResult<St
         .map_err(|e| internal(format!("{what}: {e}")))?;
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim_end().to_owned();
     if !out.status.success() {
-        // MariaDB's script says on stdout what went wrong.
-        let why = [text(&out.stderr), text(&out.stdout)].join("\n");
-        return Err(internal(format!("{what} failed: {}", why.trim())));
+        return Err(internal(format!("{what} failed: {}", text(&out.stderr))));
     }
     Ok(text(&out.stdout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How many bytes are in `dir`.
+    fn size(dir: &Path) -> u64 {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        let sizes = entries.map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => size(&entry.path()),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        });
+        sizes.sum()
+    }
+
+    #[tokio::test]
+    async fn a_server_given_up_as_its_data_is_created_writes_no_more_of_it() {
+        for flavour in [Flavour::Mysql, Flavour::Mariadb] {
+            let programs = match Programs::find(flavour).await {
+                Ok(programs) => programs,
+                Err(e) => {
+                    eprintln!("skipped: {e}");
+                    continue;
+                }
+            };
+            for ms in [30, 100, 200] {
+                let dir = directory().unwrap();
+                let create = create_data(&programs, dir.path());
+                drop(timeout(Duration::from_millis(ms), create).await);
+                sleep(Duration::from_millis(200)).await;
+                let left = size(dir.path());
+                sleep(Duration::from_secs(1)).await;
+                assert_eq!(size(dir.path()), left, "{flavour:?} after {ms} ms");
+            }
+        }
+    }
 }
