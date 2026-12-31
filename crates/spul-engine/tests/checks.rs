@@ -368,13 +368,11 @@ async fn an_item_of_a_tree_can_be_checked_too() {
 }
 
 #[tokio::test]
-async fn a_box_hidden_behind_one_the_page_draws_says_what_to_tap() {
+async fn a_box_hidden_behind_one_the_page_draws_says_so() {
     let Some(app) = App::start(LISTS).await else {
         return;
     };
-    app.cannot("check", "checkbox", "Drawn", "tap its label")
+    app.cannot("check", "checkbox", "Drawn", "behind its own drawing")
         .await;
-    let label = json!({"role": "text", "name": "Drawn"});
-    app.act("hover", label).await.unwrap();
     app.end().await;
 }

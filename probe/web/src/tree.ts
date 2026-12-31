@@ -417,8 +417,10 @@ function statesOf(
   const h = el as HTMLElement;
   if (!disabled && (h.tabIndex >= 0 || el.hasAttribute("tabindex") || isEditableRoot(el))) s.add("focusable");
   if (el === focused || aria["focused"] === true) s.add("focused");
-  if (aria["checked"] === true) s.add("checked");
-  if (aria["checked"] === "mixed") s.add("mixed");
+  // ARIA lets these two be checked, and the atoms do not say so.
+  const checked = role === "option" || role === "treeitem" ? el.getAttribute("aria-checked") : String(aria["checked"]);
+  if (checked === "true") s.add("checked");
+  if (checked === "mixed") s.add("mixed");
   if (aria["selected"] === true) s.add("selected");
   if (aria["expanded"] === true) s.add("expanded");
   if (!["", "false"].includes(el.getAttribute("aria-current") ?? "")) s.add("current");

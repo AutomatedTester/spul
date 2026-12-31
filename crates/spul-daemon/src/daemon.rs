@@ -1090,10 +1090,13 @@ impl Daemon {
             Ok(result) => result,
             // The harness page opened before the component's mount threw:
             // what the session does next acts on that page. A step back that
-            // was not there may be there in the code as it is now.
+            // was not there may be there in the code as it is now. An action
+            // that failed after its press has changed the page.
             Err(e)
-                if matches!(method, Method::ComponentMount | Method::AppLifecycle)
-                    && e.data.kind == ErrorKind::NotActionable =>
+                if e.data.kind == ErrorKind::NotActionable
+                    && (matches!(method, Method::ComponentMount | Method::AppLifecycle)
+                        || method == Method::ActPerform
+                            && acted(&*self.engine, &entry, &step.params).await) =>
             {
                 step.end = last_seq(&*self.engine, &entry, method).await;
                 step.failed = true;
@@ -1204,15 +1207,17 @@ impl Daemon {
                 if let Some(step) = steps.iter().find(|s| s.failed) {
                     // Written, the call would fail the test; left out, what
                     // came after it would act on a page the test never had.
-                    let what = step
-                        .params
-                        .get("component")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
+                    let of = |key: &str| step.params.get(key).cloned().unwrap_or_default();
+                    let what = match step.method {
+                        Method::ActPerform => {
+                            format!("{} on {}", of("intent"), of("locator"))
+                        }
+                        _ => of("component").to_string(),
+                    };
                     return Err(Error::new(
                         ErrorKind::InvalidParams,
                         format!(
-                            "session {} cannot be promoted: its {} of {what:?} failed, and a test cannot repeat a call that failed; fix it, fork the run and promote the fork",
+                            "session {} cannot be promoted: its {} of {what} failed, and a test cannot repeat a call that failed; fix it, fork the run and promote the fork",
                             session.id,
                             step.method.as_str()
                         ),
@@ -1620,6 +1625,22 @@ async fn last_seq(engine: &dyn Engine, entry: &Entry, method: Method) -> Option<
         // the first, before any event.
         None => Some(from.saturating_sub(1)),
     }
+}
+
+/// Whether the action `params` asks for was begun, of those since the last
+/// step: its record comes right before its input.
+async fn acted(engine: &dyn Engine, entry: &Entry, params: &Value) -> bool {
+    let query = TimelineQueryParams {
+        run: entry.session.run.clone(),
+        streams: Some(vec![Stream::Action]),
+        from_seq: Some(*entry.next_seq.lock().expect("seq lock")),
+        to_seq: None,
+        max_bytes: None,
+    };
+    let intent = params.get("intent");
+    let events = engine.events(&query).await.unwrap_or_default();
+    let mut begun = events.iter().map(|e| e.body.get("intent"));
+    begun.any(|begun| begun.is_some() && begun == intent)
 }
 
 /// The seq of the event a call of `method` ended on, of those recorded since

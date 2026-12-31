@@ -135,7 +135,8 @@ export class Element extends Scope {
   choose(option: string): Promise<ActResult> { return this.#act("choose", option); }
   /** Presses it if it is not checked, and fails if it still is not. */
   check(): Promise<ActResult> { return this.#act("check"); }
-  /** Presses it if it is checked, and fails if it still is. */
+  /** Presses it if it is checked, and fails if it still is. One that is partly
+   * checked fails: a press would check it. */
   uncheck(): Promise<ActResult> { return this.#act("uncheck"); }
   scroll(): Promise<ActResult> { return this.#act("scroll"); }
   hover(): Promise<ActResult> { return this.#act("hover"); }
