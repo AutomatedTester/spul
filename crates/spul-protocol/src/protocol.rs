@@ -3,6 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::codes::ErrorCode;
 use crate::timeline::{ClockMode, Event, Origin, ServiceBody, Stream};
 
 /// A field that must be present but may be `null`: unlike a plain
@@ -290,7 +291,8 @@ pub struct ErrResponse {
 pub struct Error {
     pub code: i64,
     pub message: String,
-    pub data: ErrorData,
+    /// Boxed, so that a `Result` with this error in it stays small.
+    pub data: Box<ErrorData>,
 }
 
 impl Error {
@@ -298,13 +300,20 @@ impl Error {
         Error {
             code: kind.code(),
             message: message.into(),
-            data: ErrorData {
+            data: Box::new(ErrorData {
                 kind,
+                error_code: None,
                 candidates: Vec::new(),
                 choices: None,
                 next: Vec::new(),
-            },
+            }),
         }
+    }
+
+    /// Says which problem this is, so that `spul explain` can tell more.
+    pub fn with_code(mut self, code: ErrorCode) -> Self {
+        self.data.error_code = Some(code.as_str().to_string());
+        self
     }
 
     pub fn with_next(mut self, next: Vec<NextCall>) -> Self {
@@ -322,6 +331,9 @@ impl Error {
 #[serde(deny_unknown_fields)]
 pub struct ErrorData {
     pub kind: ErrorKind,
+    /// The problem, in words, such as `no-browser`, when it has a code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     pub candidates: Vec<Candidate>,
     /// For a value that named nothing: the values that would have,
     /// closest first.
@@ -626,9 +638,13 @@ pub const BUSY_LIFECYCLE: &str = "lifecycle";
 pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
-/// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeClockState`]
-/// for `clock.advance` and `clock.now`, and `null` for `register`, `mark`,
-/// `navigation.ended`, `import.started` and `import.ended`.
+/// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeWheel`] or
+/// `null` for `wheel`, a [`ProbeChoice`] or `null` for `choose`, a
+/// [`ProbeFilling`] or `null` for `fill`, `true` or `false` for `chosen`,
+/// `filled` and `drag.ended`, a [`ProbeClockState`] for `clock.advance` and
+/// `clock.now`, `true`, `false` or `null` for `answer.taken`, and `null` for
+/// `register`, `mark`, `drag.held`, `drag.released`, `navigation.ended`,
+/// `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum ProbeCommand {
@@ -636,6 +652,52 @@ pub enum ProbeCommand {
     Snapshot,
     #[serde(rename = "hitTest")]
     HitTest { x: f64, y: f64 },
+    /// Asks how to scroll the node `node` into view if a panel, not the page,
+    /// cuts it off. Replies with the next turn of the wheel, or null if no
+    /// panel does, none can be reached or there is no such node.
+    #[serde(rename = "wheel")]
+    Wheel { node: String },
+    /// Gets the `<select>` of the option `node` ready for the keys that choose
+    /// it, once a click has opened its list. Marks an input as the browser says
+    /// that it is chosen, before the page hears of it. Replies a [`ProbeChoice`] with
+    /// those keys, or null, with nothing done, if there is no such option any
+    /// more, or it is disabled or hidden.
+    #[serde(rename = "choose")]
+    Choose { node: String },
+    /// Ends the last `choose`, once its keys are pressed or will not be, and
+    /// closes the list. Replies whether the option was chosen.
+    #[serde(rename = "chosen")]
+    Chosen,
+    /// Asks how to type `text` into the field `node`, which has the focus, where
+    /// the browser gives the field parts of its own, such as a date input.
+    /// `locale` is the language of the browser itself, which orders those parts.
+    /// Replies a [`ProbeFilling`], or null for any other field.
+    #[serde(rename = "fill")]
+    Fill {
+        node: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<String>,
+    },
+    /// Ends the last `fill`, once its keys are pressed or will not be. Replies
+    /// whether the field took the text.
+    #[serde(rename = "filled")]
+    Filled,
+    /// The daemon holds the mouse button down to drag something, and has just
+    /// pressed it or moved the mouse. Marks an input. Until the button is
+    /// released, that it is down keeps the page busy no more. Replies null.
+    #[serde(rename = "drag.held")]
+    DragHeld,
+    /// The daemon has released the button. Marks an input, and keeps the page
+    /// busy until a drag that the browser carries by itself (of a `draggable`
+    /// element) has ended. Replies null.
+    #[serde(rename = "drag.released")]
+    DragReleased,
+    /// Asks, once the page has settled after
+    /// [`DragReleased`](Self::DragReleased), whether the drag ended. Replies
+    /// false if the browser still carries the element.
+    #[serde(rename = "drag.ended")]
+    DragEnded,
     #[serde(rename = "register")]
     Register { work: String, periodic: bool },
     /// Marks what the page may not have been told of: an input (a hover) or
@@ -670,6 +732,15 @@ pub enum ProbeCommand {
     /// over. `loaded` says that it brought the code. Replies null.
     #[serde(rename = "import.ended")]
     ImportEnded { url: String, loaded: bool },
+    /// Asks what becomes of the document's `fetch`, `XMLHttpRequest` or script
+    /// element that runs as soon as it comes, of this method and URL (the
+    /// first one, if it is redirected). Replies true once the page has taken
+    /// the answer: read its body, or run the script or heard that it failed,
+    /// and run the tasks that this set off. Replies false if the page gave up
+    /// on the request, and null if it knows of none that it was not asked
+    /// about before.
+    #[serde(rename = "answer.taken")]
+    AnswerTaken { method: String, url: String },
 }
 
 /// The probe's reply to [`ProbeCommand::Snapshot`].
@@ -683,6 +754,45 @@ pub struct ProbeSnapshot {
 /// The probe's reply to [`ProbeCommand::HitTest`]: the id of the node at
 /// the point, or `None` when no node is there.
 pub type ProbeHitTest = Option<String>;
+
+/// The probe's reply to [`ProbeCommand::Wheel`]: turn the wheel at `x` and
+/// `y`, viewport CSS pixels, by `dx` and `dy`, to the right and down.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeWheel {
+    pub x: f64,
+    pub y: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
+
+/// The reply to `fill`. Without `keys` nothing was done: the text is not
+/// written as `takes` shows, or without `takes` either, no keys can set the
+/// field: none do, or it does not have the focus.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeFilling {
+    /// The keys to press and release one after the other, each as WebDriver
+    /// writes it. The probe marks an input for each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<String>>,
+    /// How a text for the field is written, such as `2026-12-31`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes: Option<String>,
+}
+
+/// The reply to `choose`: what chooses the option.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeChoice {
+    /// The keys to press and release one after the other, each as WebDriver
+    /// writes it. If the option is chosen already they close the list, or
+    /// there are none.
+    pub keys: Vec<String>,
+    /// How many inputs the probe marks as they are pressed: each key that the
+    /// page hears, and the choice unless the option is chosen already.
+    pub marks: usize,
+}
 
 /// The clock probe's reply to `clock.advance` and `clock.now`. Times are
 /// `Date.now` values.
@@ -803,7 +913,9 @@ pub struct ServiceWork {
     /// Declared periodic work, which settling never waits for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub periodic: Option<bool>,
-    /// A job that waits to run, here or in another process of the service.
+    /// A job that waits to run, here or in another process of the service, or
+    /// a message that queues jobs which have no id yet and is named after the
+    /// queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -952,26 +1064,63 @@ pub struct AppOpenResult {
     pub version: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Intent {
+    #[default]
     Tap,
     Type,
     Choose,
     Scroll,
     Hover,
+    Press,
+    Upload,
+    Drag,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActPerformParams {
     pub session: String,
     pub intent: Intent,
-    pub locator: Locator,
+    /// What to act on. Only `press` goes without: its key then goes to
+    /// whatever has the focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locator: Option<Locator>,
+    /// What to type, or the accessible name of the option to choose in the
+    /// `<select>` or the listbox that `locator` finds. `choose` needs none if
+    /// `locator` finds the option itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// What `press` presses: a character or the name of a key, after the
+    /// modifiers held with it, as in `Shift+Tab`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The files that `upload` picks, by their paths from the root of the
+    /// repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    /// Where `drag` lets go of what `locator` finds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Locator>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
+}
+
+impl ActPerformParams {
+    /// What to act on, or an error that says the intent needs it.
+    pub fn locator(&self) -> Result<&Locator, Error> {
+        self.locator.as_ref().ok_or_else(|| {
+            let intent = serde_json::to_value(self.intent).unwrap_or_default();
+            Error::new(
+                ErrorKind::InvalidParams,
+                format!(
+                    "{} needs a locator",
+                    intent.as_str().unwrap_or("the intent")
+                ),
+            )
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1104,6 +1253,10 @@ pub struct AssertResult {
     pub detail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<u64>>,
+    /// The problem, in words, such as `request-not-answered`, when it has a
+    /// code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1177,6 +1330,9 @@ pub struct RunItem {
     pub outcome: ItemOutcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The problem, in words, such as `no-browser`, when it has a code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1185,6 +1341,12 @@ pub struct RunResult {
     pub outcome: Outcome,
     pub run: String,
     pub items: Vec<RunItem>,
+    /// Why the run came out as it did, when no item says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The code of the problem `reason` describes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
     /// When items were cut to fit `max_bytes`: handles for the rest.
@@ -1483,7 +1645,8 @@ pub struct SnapshotRecord {
 }
 
 /// Compares a run's timeline with a baseline's. `baseline` defaults to the
-/// last passing run of the same test at the nearest ancestor commit.
+/// last passing run of the same test at the nearest ancestor commit, or for
+/// a run on changed files an earlier pass on such files (`spec/diverge.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DivergeParams {

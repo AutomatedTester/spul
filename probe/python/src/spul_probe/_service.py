@@ -14,7 +14,7 @@ import threading
 import time
 import warnings
 
-from . import _celery, _clock, _db, _django_tasks, _http, _jobs, _outside, _procrastinate, _servers, _ws
+from . import _celery, _celery_beat, _clock, _db, _django_tasks, _http, _jobs, _outside, _procrastinate, _servers, _ws
 
 PROBE_NAME = "spul-probe-python"
 PROBE_VERSION = "0.1.0"
@@ -236,6 +236,7 @@ def start(env=None):
         if not _installed:
             _install(probe)
             _installed = True
+            _celery_beat.starting(probe)
         else:
             _reconnect(probe)
     except Exception as e:  # noqa: BLE001 - the service runs on without the probe
@@ -268,6 +269,10 @@ class _Delegate:
         if current is not None:
             current.escaped(api, detail)
 
+    def files(self):
+        """What a process that closes its files has to leave open."""
+        return [current.socket] if current is not None else []
+
     @property
     def clock(self):
         return current.clock if current is not None else None
@@ -290,9 +295,11 @@ def _install(probe):
     _servers.instrument(delegate)
     _db.instrument_asyncpg(delegate)
     _db.instrument_psycopg(delegate)
+    _db.instrument_django(delegate)
     _django_tasks.instrument(delegate)
     _procrastinate.instrument(delegate)
     _celery.instrument(delegate)
+    _celery_beat.instrument(delegate)
     if hasattr(os, "register_at_fork"):
         os.register_at_fork(before=_count_fork, after_in_child=_after_fork)
 

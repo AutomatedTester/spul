@@ -1,4 +1,4 @@
-# Throwaway: never merged. What a page hears of a click in a frame of another origin.
+# Throwaway: never merged. What holds a driver's folder after its browser ended.
 name: Windows try
 on:
   push:
@@ -9,9 +9,10 @@ jobs:
   act:
     runs-on: windows-latest
     strategy:
+      fail-fast: false
       matrix:
-        machine: [1, 2]
-    timeout-minutes: 50
+        many: [6, 14]
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -19,14 +20,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-windows
         with:
-          browser: firefox
+          browser: chrome
           save-cache: false
-      - run: cargo test -p spul-act --test idle_probe --no-run
+      - run: cargo test -p spul-browser --test reaping --no-run
       - run: |
           set +e +o pipefail
-          B=$(find target/debug -name "idle_probe-*.exe" | head -1)
-          export N=1 SPUL_REQUIRE_BROWSER=1
-          seq 1500 | timeout 1900 xargs -P 14 -I{} "$B" zz_diag --nocapture > out.log 2>&1
-          echo "ok: $(grep -ac 'DIAG . ok' out.log)  bad: $(grep -ac 'DIAG . BAD' out.log)"
-          grep -aE "DIAG . BAD|panicked" -A1 out.log | cut -c1-6000 | head -60
-          python -I try/scan.py out.log
+          B=$(find target/debug -name "reaping-*.exe" | head -1)
+          export SPUL_REQUIRE_BROWSER=1 DIAG_WHO="$(cygpath -w "$PWD/try/who.ps1")"
+          mkdir out
+          seq 600 | timeout 900 xargs -P ${{ matrix.many }} -I{} sh -c '"$1" closing_the_endpoint_ends_the_sessions_that_are_open --nocapture > out/{}.log 2>&1' _ "$B"
+          echo "ok $(grep -l 'result: ok' out/* | wc -l) failed $(grep -l FAILED out/* | wc -l) of $(ls out | wc -l)"
+          echo "families not gone in 5 s: $(cat out/* | grep -c 'DIAG end of.*false')"
+          echo "slowest ends"; cat out/* | grep -aE 'DIAG (end|all gone)' | grep -aoE "(in|after) [0-9.]+m?s" | sed 's/.* //' | awk '{v=$1; if(v~/ms$/){sub(/ms/,"",v);v/=1000}else sub(/s/,"",v); print v}' | sort -rn | head -12 | tr '\n' ' '
+          echo; echo "slowest removals"; cat out/* | grep -aE 'DIAG removed' | grep -aoE "after [0-9.]+m?s" | sed 's/.* //' | awk '{v=$1; if(v~/ms$/){sub(/ms/,"",v);v/=1000}else sub(/s/,"",v); print v}' | sort -rn | tee all.txt | head -30 | tr '\n' ' '; wc -l all.txt
+          grep -ah "DIAG busy" -A32 out/* | cut -c1-300 | head -400
+          grep -ahE "could not remove|panicked" -A1 out/* | head -20

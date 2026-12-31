@@ -14,7 +14,7 @@ use spul_engine::Wired;
 use spul_protocol::{
     protocol::{
         Capability, ErrorKind, GapFinding, GapList, GraphGapsParams, GraphGapsResult, ItemOutcome,
-        Method, NextCall, RunItem, Selection, TestRunParams,
+        Method, NextCall, Platform, PlatformName, RunItem, Selection, TestRunParams,
     },
     timeline::{RunOutcome, Stream},
     tool::ToolResult,
@@ -77,6 +77,7 @@ impl BuildAdapter for Fake {
                         _ => ItemOutcome::Pass,
                     },
                     reason: None,
+                    error_code: None,
                 }
             })
             .collect())
@@ -137,6 +138,18 @@ impl Repo {
     /// the app and after each action, with the name of the button pressed
     /// between them.
     fn record(&self, id: &str, test: &str, at: At, screens: &[&[Value]], pressed: &[&str]) {
+        self.record_in(None, (id, test), at, screens, pressed);
+    }
+
+    /// [`Repo::record`], in a browser the run names.
+    fn record_in(
+        &self,
+        browser: Option<&str>,
+        (id, test): (&str, &str),
+        at: At,
+        screens: &[&[Value]],
+        pressed: &[&str],
+    ) {
         let (commit, dep_hash) = match at {
             At::Base => (Some(self.base.clone()), None),
             At::Now => (None, Some(self.hash("npm:shop"))),
@@ -151,6 +164,12 @@ impl Repo {
                     test: Some(test.into()),
                     commit,
                     dep_hash,
+                    platform: browser.map(|browser| Platform {
+                        name: PlatformName::Web,
+                        browser: Some(browser.into()),
+                        version: None,
+                        form: None,
+                    }),
                     ..RunOptions::default()
                 },
             )
@@ -1227,4 +1246,41 @@ clock = {{ mode = "real" }}
         ["when log (shop/main.js:9) does nothing, all 2 tests that run still pass"]
     );
     assert!(!d.join("calls").exists(), "written in the copy only");
+}
+
+/// The controls are the same in each, so any browser's screens at the base do.
+#[tokio::test]
+async fn what_was_on_screen_at_the_base_in_another_browser_is_not_new() {
+    let r = Repo::new();
+    let screen = [button(1, "Help", &["press"])];
+    r.record_in(
+        Some("chrome"),
+        ("r1", "shop::pays"),
+        At::Base,
+        &[&screen],
+        &[],
+    );
+    r.record_in(
+        Some("firefox"),
+        ("r2", "shop::asks"),
+        At::Base,
+        &[&screen],
+        &[],
+    );
+    r.write("shop/main.ts", "edited");
+    r.record_in(
+        Some("firefox"),
+        ("r3", "shop::pays"),
+        At::Now,
+        &[&screen],
+        &[],
+    );
+    r.record_in(
+        Some("chrome"),
+        ("r4", "shop::asks"),
+        At::Now,
+        &[&screen],
+        &[],
+    );
+    assert_eq!(lines(&r.unexercised().await), Vec::<&str>::new());
 }

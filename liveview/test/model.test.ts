@@ -59,6 +59,15 @@ test("frameAt finds the latest frame at or before the event", () => {
   assert.equal(frameAt(events, 8)?.seq, 8);
 });
 
+const acted = (body: Record<string, unknown>): string =>
+  summary(parseEvents(JSON.stringify({ seq: 0, t: 0, stream: "action", run: "r", body }))[0]!);
+
+test("summary says which key was pressed, and on what if the test named it", () => {
+  const field = { role: "textbox", name: "Search" };
+  assert.equal(acted({ intent: "press", key: "Shift+Tab", locator: field }), 'press Shift+Tab on textbox "Search"');
+  assert.equal(acted({ intent: "press", key: "Escape", role: "document", name: "Shop" }), "press Escape");
+});
+
 test("summary describes each stream in one line", () => {
   const { events } = fixture("checkout-fail");
   const lines = events.map(summary);
@@ -197,6 +206,37 @@ test("summary describes Spul's own records on the action stream", () => {
     summary({ seq: 0, t: 0, stream: "action", run: "r", body: { source: "spul", event: "http.sent", service: "cart", method: "PUT", path: "/api/carts/1/code" } }),
     "send PUT /api/carts/1/code to cart",
   );
+});
+
+test("summary describes the commands of a suite that Spul records as it is", () => {
+  const action = (body: Record<string, unknown>) => summary({ seq: 0, t: 0, stream: "action", run: "r", body });
+  const bidi = (command: string, params: unknown) => action({ source: "bidi", id: 7, command, params });
+  assert.equal(bidi("browsingContext.navigate", { context: "C1", url: "http://shop.test/", wait: "complete" }), "browsingContext.navigate http://shop.test/");
+  assert.equal(bidi("browsingContext.locateNodes", { locator: { type: "css", value: "#email" } }), "browsingContext.locateNodes css #email");
+  assert.equal(bidi("browsingContext.locateNodes", { locator: { type: "accessibility", value: { role: "link" } } }), 'browsingContext.locateNodes accessibility {"role":"link"}');
+  assert.equal(bidi("browsingContext.getTree", {}), "browsingContext.getTree");
+  assert.equal(action({ source: "bidi", reply_to: 7, ok: true }), "browser answered command 7");
+  assert.equal(action({ source: "bidi", reply_to: 7, ok: false, error: "no such node", message: "it went" }), "command 7 failed: no such node: it went");
+
+  const http = (method: string, path: string, body: unknown = null) => action({ source: "webdriver", id: 3, method, path, body });
+  assert.equal(http("POST", "/session", { capabilities: {} }), "POST /session");
+  assert.equal(http("DELETE", "/session/0a38"), "DELETE /session/…");
+  assert.equal(http("POST", "/session/0a38/url", { url: "http://shop.test/" }), "POST url http://shop.test/");
+  assert.equal(http("POST", "/session/0a38/element", { using: "css selector", value: "#email" }), "POST element css selector #email");
+  assert.equal(http("POST", "/session/0a38/element/f.25.d.18.e.3/click", {}), "POST element/…/click");
+  assert.equal(http("POST", "/session/0a38/element/f.25.d.18.e.3/value", { text: "ada" }), 'POST element/…/value "ada"');
+  assert.equal(action({ source: "webdriver", reply_to: 3, status: 200 }), "browser answered request 3");
+  assert.equal(action({ source: "webdriver", reply_to: 3, status: 404 }), "request 3 failed: 404");
+});
+
+test("summary describes the commands of a Cypress suite", () => {
+  const action = (body: Record<string, unknown>) => summary({ seq: 0, t: 0, stream: "action", run: "r", body: { source: "cypress", ...body } });
+  assert.equal(action({ id: 1, command: "type", args: ["ada", { force: true }], test: "shop > signs in" }), 'cy.type("ada", {"force":true}) in shop > signs in');
+  assert.equal(action({ id: 2, command: "click", args: [] }), "cy.click()");
+  assert.equal(action({ id: 3, command: "then", args: ["function"] }), 'cy.then("function")');
+  assert.equal(action({ reply_to: 1, ok: true }), "Cypress finished command 1");
+  assert.equal(action({ reply_to: 1, ok: false, error: "never found it" }), "command 1 failed: never found it");
+  assert.equal(action({ ok: false, error: "the app broke" }), "test failed: the app broke");
 });
 
 const span = (seq: number, id: string, parent?: string, attributes?: Record<string, unknown>): TimelineEvent => ({

@@ -1,7 +1,9 @@
 # Spul builds and tests Spul on Windows, in much the parts ci.yml has on Linux:
 # how processes stop and how paths are spelled differ there, which any of
-# the tests may run into. ci.yml calls it with Chrome. Firefox takes three
-# times as long to start, so it runs each night.
+# the tests may run into. ci.yml calls it with Chrome, and with the parts that
+# a pull request can affect. Firefox takes three times as long to start, so it
+# runs each night. Edge is built from the same source as Chrome, so one test
+# each night shows that it starts.
 name: Spul on Windows
 
 on:
@@ -12,13 +14,17 @@ on:
       browser:
         description: Which browser
         type: choice
-        options: [firefox, chrome]
+        options: [firefox, chrome, edge]
   workflow_call:
     inputs:
       browser:
         description: chrome or firefox
         type: string
         default: firefox
+      parts:
+        description: The parts to run, as .github/plan prints them. Without any, all of them
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -29,26 +35,32 @@ env:
   BROWSER: ${{ inputs.browser || 'firefox' }}
 
 jobs:
+  parts:
+    name: Which parts there are
+    if: ${{ !inputs.parts && inputs.browser != 'edge' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.parts.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: parts
+        shell: bash
+        run: node .github/plan/src/main.ts --everything | tee -a "$GITHUB_OUTPUT"
+
   windows:
     name: ${{ matrix.part }}, ${{ inputs.browser || 'firefox' }}
+    needs: parts
+    if: ${{ !cancelled() && (inputs.parts || needs.parts.result == 'success') }}
     runs-on: windows-latest
     timeout-minutes: ${{ inputs.browser == 'chrome' && 20 || 45 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Everything but the parts below, and the static checks.
-          - { part: spul ci, filter: "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-" }
-          - { part: checkout, filter: "npm:@spul/checkout" }
-          # The scenarios play one at a time, so three machines share the
-          # files.
-          - { part: skills 1, filter: "npm:@spul/skill-scenarios", node: "--test-shard=1/3" }
-          - { part: skills 2, filter: "npm:@spul/skill-scenarios", node: "--test-shard=2/3" }
-          - { part: skills 3, filter: "npm:@spul/skill-scenarios", node: "--test-shard=3/3" }
-          - { part: Rust engine, filter: "cargo:spul-engine" }
-          - { part: Rust act and browser, filter: "cargo:spul-act,cargo:spul-browser" }
-          - { part: "Rust build, gaps and bench", filter: "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench" }
-          - { part: Rust rest, filter: "cargo:,!cargo:spul-engine,!cargo:spul-act,!cargo:spul-browser,!cargo:spul-build,!cargo:spul-gaps,!cargo:spul-bench" }
+        include: ${{ fromJSON(inputs.parts || needs.parts.outputs.windows) }}
     defaults:
       run:
         shell: bash
@@ -96,3 +108,35 @@ jobs:
           path: target/spul/logs
           retention-days: 7
           if-no-files-found: ignore
+
+  edge:
+    name: Edge starts and opens a page
+    if: ${{ !inputs.parts && (github.event_name == 'schedule' || inputs.browser == 'edge') }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      # As in setup-windows, whose Rust cache this restores.
+      CARGO_PROFILE_DEV_DEBUG: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spul-windows
+          save-if: false
+      - uses: taiki-e/install-action@nextest
+      # nextest fails when no test has this name.
+      - name: Start Edge and open a page in it
+        run: |
+          export SPUL_EDGEDRIVER="$EdgeWebDriver\\msedgedriver.exe"
+          "$SPUL_EDGEDRIVER" --version
+          cargo nextest run -p spul-browser --test browser \
+            -E 'test(=navigate_loads_the_page_in_the_sessions_context)'
+        env:
+          SPUL_BROWSER: edge
+          SPUL_REQUIRE_BROWSER: 1
+          SPUL_EDGE: C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe

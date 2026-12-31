@@ -61,6 +61,14 @@ globalThis.__spulProbe = {
   | --- | --- |
   | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
+  | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
+  | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
+  | `chosen` | `true` or `false` |
+  | `fill` | `ProbeFilling`: `{ keys }`, `{ takes }` or `{}`, or `null` |
+  | `filled` | `true` or `false` |
+  | `drag.held` | `null` |
+  | `drag.released` | `null` |
+  | `drag.ended` | `true` or `false` |
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
@@ -68,6 +76,7 @@ globalThis.__spulProbe = {
   | `navigation.ended` | `null` |
   | `import.started` | `null` |
   | `import.ended` | `null` |
+  | `answer.taken` | `true`, `false` or `null` |
 
   `hitTest`'s `x` and `y` are viewport CSS pixels, the same space as a
   `Node`'s `bounds`. `register` declares app work: periodic work is never
@@ -75,6 +84,95 @@ globalThis.__spulProbe = {
   work registered through it keeps the page busy until the page unloads;
   the daemon sends `register` only for periodic work. Non-periodic work is
   declared by the app in the page, where it gets a function that ends it.
+
+- `wheel` asks how to bring the middle of `node` into view if a panel, not the
+  page, cuts it off. A panel is an element that a person can scroll
+  (`overflow` `auto` or `scroll`, with more in it than it shows). The reply is
+  the next turn of the wheel: at `x` and `y`, viewport CSS pixels, by `dx` and
+  `dy`, CSS pixels to the right and down. If the panel is itself out of view, or
+  shows too little to fit the node, the turn brings more of the panel into view
+  first, so the point need not be over the panel. The probe scrolls nothing
+  itself: the daemon turns the browser's own wheel and asks again. It stops once
+  it can act on the node, once a turn moved nothing, or after a number of turns
+  of its choice, as a page can keep the wheel to itself.
+
+  The reply is `null` if no panel cuts off the node's middle, if one does and
+  cannot be reached (something covers it, say), or if there is no such node any
+  more. So `null` does not say that the node is in view: the daemon looks.
+
+  A node that a person can scroll a panel to is not `hidden` in the tree, as one
+  further down the page is not. A node is, if less than a pixel of it can ever
+  show: `overflow: hidden` cuts it off, it lies outside what its panel scrolls
+  over, or its panel is collapsed or cut off for good itself.
+
+- `choose` and `chosen` choose an option of a `<select>`, with input that the
+  browser itself sends the page, so that its events are trusted
+  (`isTrusted`). The daemon clicks the `<select>`, which opens its list. The
+  page may fill the list again as it hears of that, so the daemon waits until
+  the page has settled and looks the option up in the tree it has then.
+  `choose` gets the `<select>` ready for the keys that take it to the option
+  `node`, and replies with those. The daemon presses them.
+
+  Which keys they are depends on the browser. Where keys of WebDriver's reach
+  the open list, they are those that go to the option, and Enter. The page hears
+  of the choice and not of the way there, unless it styles the list itself
+  (`appearance: base-select`): then it hears each key. Keys do not reach a list
+  that the browser draws in Firefox, nor in Chrome on macOS. There the probe
+  shuts the list and replies with the one key that goes on to the option from
+  right before it. The `<select>` stands there only once the page has heard of
+  that key, and the page hears one `input` and `change`. It must not hear that
+  the probe moved the focus to shut the list.
+
+  `marks` says how many inputs the probe marks: each of the keys that the page
+  hears, and the choice, as the browser says that it is made and before the page
+  hears of it. An option that is chosen already is no choice, and with no marks
+  the daemon asks for one. `choose` replies `null`, and has done nothing, if the
+  page has no such option any more or a person could not choose it: it is
+  disabled or hidden.
+
+  `chosen` ends that, once the keys are pressed or if they will not be. It shuts
+  the list if it is open, and replies whether the option was chosen. If it was
+  not, the `<select>` is as it was before, unless the page has heard of another
+  choice: that one stays.
+
+- `fill` and `filled` set a field that the browser gives parts of its own, such
+  as the day, month and year of a date input. A text typed as it is would leave
+  it empty. The daemon presses the field, asks `fill` for the keys once the page
+  has settled, and presses those. They go through the parts one by one: they
+  empty each, and then type the year first, as a day can need its month and year.
+  So all that the page hears is trusted, and it hears of dates on the way, as it
+  does when a person types one. The daemon presses the last key by itself: a page
+  that leaves before it has left with another date, as 3 is on the way to 31.
+
+  The keys go to what has the focus, so that is what `fill` asks about. If it is
+  no such field, but `node` is one, no keys can set it. A picker that the page
+  opened would take the keys, so the probe shuts it, as it does a list.
+
+  The browser shows the parts in the order of its own language. The daemon gives
+  that as `locale`, because `navigator.language` is what the test's device says.
+  An order that the probe gets wrong gives another date: `filled` compares, and
+  the daemon then says that it could not set the field.
+
+- `drag.held`, `drag.released` and `drag.ended` follow a drag. The daemon
+  presses the mouse button over an element, moves the mouse to another and
+  releases it there, and lets the page settle after each step, so that the
+  page can lift the element and make room for it. A page hears nothing it
+  could be marked by as the mouse moves, and one whose button is down is busy
+  until it is up. So after the press and after each move the daemon sends
+  `drag.held`: the probe marks an input, and no longer counts the button that is
+  down as work.
+
+  A page moves the element itself, or leaves that to the browser
+  (`draggable`). Then the page hears `dragstart`, and no more of the mouse until
+  `drop` and `dragend`, which can come after the button is up. After the release
+  the daemon sends `drag.released`: the probe marks an input, and keeps the page
+  busy with `drag` until the `dragend` of a `dragstart` that the page did not
+  cancel, for no more than a second of real time. The element may have left the
+  page by then, so the probe listens on the element itself.
+
+  `drag.ended` then replies whether that drag is over: `true` if there was none,
+  or if a `drop` or its `dragend` came. `false` says that the browser never let
+  go, which is a tool error.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
@@ -91,8 +189,15 @@ globalThis.__spulProbe = {
   brought the code. The page then stays busy until that code has run (see
   "Code on demand").
 
+- `answer.taken` asks a document what becomes of a `fetch`, an
+  `XMLHttpRequest` or a script element of its own, by the request's method and
+  absolute URL (the first URL, if it is redirected). The probe compares URLs without their
+  fragments, and methods in upper case. It replies once it can tell (see
+  "Answers the page takes").
+
 - A missing hook, a missing handler, a thrown error or a rejected promise
-  is a tool error, never a pass or a fail.
+  is a tool error, never a pass or a fail,
+  except for `answer.taken`.
 
 ## Busy reasons
 
@@ -145,6 +250,36 @@ meaning (`ProbeBusyReason`), and the daemon's settling depends on them:
 - `hydration`: the document came from a server, and the framework that will
   take over its markup has not done so yet (see "Hydration").
 
+A page is busy with `read <method> <url>` while it waits for the body of a
+`fetch`'s answer. If it reads the body as a stream, it is busy only while it
+waits for the next part, and no longer once the stream has sent nothing for two
+seconds or has gone on for five. With `pipeTo` only the end is seen, so only the
+five seconds count. A stream of events (`text/event-stream`, asked for with
+GET) that is read as a stream does not keep the page busy.
+
+A page that reads the body of a `fetch`'s answer as a stream is given it in
+one part if the gate had asked about the request (`answer.taken`) by then,
+because how many parts a browser delivers one in is chance. One passed on
+from outside can be a stream that goes on, so the page is given what has come
+once nothing more has for 250 ms, or a second after the first of it. The two
+seconds above count from what the browser delivers. Left as they come are the
+text of an `XMLHttpRequest` that is not over, copies made with
+`Response.clone`, a body handed to the browser itself, as in
+`new Response(response.body)`, and streams of events asked for with GET.
+
+A page is busy with `worker <url>` from when it posts a message to a `Worker`
+or a `SharedWorker` until one has come back for it. The wait ends once the
+worker has said nothing for two seconds. Those start once its script has
+loaded, where the browser tells the page so: for a `Worker` made from an http or
+https URL. One that has never said anything is
+then not waited for again until it speaks. A page and a worker that go on for
+five seconds after the last input are not waited for until they fall quiet.
+Nor is a worker that was stopped, or whose script did not load.
+
+A page is busy with `image <url>` while an image in the document loads. A lazy
+image (`loading="lazy"`) counts only while some of it is in view, as the browser
+may never load one that is not. A page that is hidden waits for no lazy image.
+
 ### Code on demand
 
 Code a page loads on demand is work too, from when it is asked for until it
@@ -179,6 +314,44 @@ own timer), and settling does not wait for that answer. So neither
 left are requests whose answers wait for the clock: the page may be held up
 by them, and only `clock.advance` can end it. An `import` is such a request
 itself, and its reason names it as a `fetch`'s does.
+
+### Answers the page takes
+
+The browser can say that an answer has arrived before the page has seen it.
+What the page does with it can decide what becomes of the next one, so the
+network gate gives a page one answer at a time, and waits until the page has
+taken it ([world.md](world.md), "Holding responses"). The probe says so in its
+reply to `answer.taken`:
+
+- `true`: the page has taken the answer. It has read as much of the body as it
+  began to read, and has then run the tasks that it had posted itself on a
+  `MessageChannel` and, under a virtual clock, the timers due now. The probe
+  looks for those up to twenty times after each step, once a task, so a page
+  that goes on posting itself tasks is not waited for. A page that reads no
+  body, or whose request failed, has taken the answer in the same way once it
+  has been told of the response or the failure. A script element that runs as
+  soon as it comes (a classic one whose `async` is true, as it is for one that
+  a script creates) has taken its answer in the same way once it has run or
+  failed.
+- `false`: the page gave up on the request before it had a response.
+- `null`: the page made no such request, or the daemon has already asked about
+  each one it made. It is the reply for any other script too (a module, or one
+  that is deferred, ordered or holds up the parser): that can wait for an
+  answer that the gate holds behind its own. So it is for a script that the
+  probe does not see: one inside another element that is added, or in a shadow
+  root.
+
+The daemon asks once about each such request that the browser tells it of,
+whether or not the gate holds it, as soon as it hears of it. Several with the
+same method and URL are told apart by that order. Of some the browser tells
+nothing, so the probe forgets one that has been over for two seconds. Chrome can tell of one that
+the page gave up on at once only after the next one like it, and those two are
+then taken for each other.
+
+A document with no such handler, one that has gone and a call that fails count
+as `null`. For this command that is no tool error: the browser's word that the
+answer has arrived is enough then. The same goes for tasks the probe cannot
+see, such as a `setTimeout` under a real clock or an animation frame.
 
 ## Hydration
 
@@ -412,6 +585,16 @@ without a probe.
   has taken it, so one that a queue drops as a duplicate, and says so, is not
   waited for. If a queue drops one in silence, settling waits for a job that
   never starts, and `not_idle` names it.
+- A worker can start a job before the process that queued it has recorded it
+  `queued`. So that the timeline has the two in one order in each run, a probe
+  reports the job's item before it asks the queue to take the job, and the
+  daemon then holds the record that it `started` until the other is there, for
+  a second at most. Some queues give a job its `id` only as they take it. For
+  those, a probe reports a `message` with `queued` true whose `id` is the
+  queue, and leaves it out once it has recorded what it queued. While another
+  process of the service reports one, the daemon holds the start of a job on
+  that queue that it has heard nothing of yet. After a start has waited its
+  second, no other waits for that process until it has left the message out.
 - Where the queue has room for it, the probe sends the trace along with the
   job, so the job runs in the trace it was queued in. A job queued for
   later, such as one that is tried again in ten minutes, is not work until it

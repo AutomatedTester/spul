@@ -172,6 +172,45 @@ async fn no_accepted_baseline_is_not_found() {
     }
 }
 
+/// Before a first commit, or while a new test is not in one yet.
+#[tokio::test]
+async fn a_failure_on_changed_files_is_compared_with_the_last_pass_on_them() {
+    let r = repo();
+    let c1 = r.commits[1].as_str();
+    let changed = |id: &str, second: u8, status: &str, outcome| {
+        let options = RunOptions {
+            started_at: format!("2026-12-20T10:00:0{second}Z"),
+            test: Some("t".into()),
+            changed_from: Some(c1.into()),
+            ..RunOptions::default()
+        };
+        let w = r.store.create_run(id, options).unwrap();
+        let said = json!({"level": "info", "text": status});
+        w.append(Stream::Log, None, said).unwrap();
+        w.finish(outcome).unwrap();
+    };
+    changed("r1", 1, "Count is 1", RunOutcome::Pass);
+    // Another session of the failing test is no baseline for it.
+    changed("r2", 2, "Count is 1", RunOutcome::Pass);
+    changed("r3", 3, "Count is 2", RunOutcome::Fail);
+    let result = r.engine.diverge(&params("r3", None)).await.unwrap();
+    assert_eq!(result.baseline, "r2");
+    let failed = spul_protocol::protocol::RunItem {
+        error_code: None,
+        name: "t".into(),
+        outcome: spul_protocol::protocol::ItemOutcome::Fail,
+        reason: Some("no such text".into()),
+    };
+    let runs = ["r2", "r3"].map(String::from);
+    let items = r.engine.first_divergences(vec![failed], &runs).await;
+    let reason = items[0].reason.as_deref().unwrap();
+    assert!(
+        reason.contains("first divergence from r1 in run r3"),
+        "{reason}"
+    );
+    assert!(reason.contains("Count is 2"), "{reason}");
+}
+
 #[tokio::test]
 async fn an_unknown_run_or_baseline_is_not_found() {
     let r = repo();
@@ -255,7 +294,9 @@ async fn a_run_on_changed_files_records_no_commit() {
     let r = repo();
     std::fs::write(r.dir.path().join("a.txt"), "changed").unwrap();
     build(&r.engine, "b1").await;
-    assert_eq!(r.engine.run_info("b1").unwrap().commit, None);
+    let run = r.engine.run_info("b1").unwrap();
+    assert_eq!(run.commit, None);
+    assert_eq!(run.changed_from.as_deref(), Some(r.commits[1].as_str()));
 }
 
 #[tokio::test]
@@ -332,6 +373,7 @@ fn item(
         name: name.into(),
         outcome,
         reason: Some("it broke".into()),
+        error_code: None,
     }
 }
 
@@ -391,7 +433,7 @@ async fn a_failing_test_names_its_first_divergence_from_its_baseline() {
     // No passing run of u to compare with: it says why.
     assert_eq!(
         items[1].reason.as_deref(),
-        Some("it broke; run r3 has no accepted baseline: no passing run of \"u\" at its commit or an ancestor")
+        Some("it broke; run r3 has no accepted baseline: no passing run of \"u\" at its commit or an ancestor, nor on files changed from one")
     );
     // A passing item is left as it was.
     assert_eq!(items[2].reason.as_deref(), Some("it broke"));
@@ -416,6 +458,7 @@ async fn a_passing_test_whose_timeline_changed_on_the_same_inputs_says_so() {
         name: name.into(),
         outcome: ItemOutcome::Pass,
         reason: None,
+        error_code: None,
     };
     let items = ["t", "u", "v", "w"].map(passed).to_vec();
     let runs = ["t1", "u1", "v1", "w1"].map(String::from);

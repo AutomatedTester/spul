@@ -54,7 +54,7 @@ const CHROME_REQUEST: &str = "goog:cdp.Network.requestWillBeSent";
 /// The event that says that a page asked for something.
 fn request_event(kind: BrowserKind) -> &'static str {
     match kind {
-        BrowserKind::Chrome => CHROME_REQUEST,
+        BrowserKind::Chrome | BrowserKind::Edge => CHROME_REQUEST,
         BrowserKind::Firefox => REQUEST,
     }
 }
@@ -447,28 +447,31 @@ impl Lane {
     /// Opens the lane's page, which Spul answers for itself. Without it
     /// Firefox can be behind with a page's request once it has told of the
     /// lane's. That is no reason to have no browser: one that takes too long
-    /// over it gets the page when the lane is next used.
+    /// to ask for it gets the page when the lane is next used.
+    ///
+    /// Once it has the page, this waits until that has loaded, as long as any
+    /// command may take. A page left loading would say so to whoever drives the
+    /// first tab next, who takes it for the word of a page of their own. A
+    /// Firefox that cannot load it in that time fails to start.
     async fn show_page(&self, bidi: &BidiClient) -> ToolResult<()> {
         let (tell, told) = oneshot::channel();
         {
             let mut laps = self.laps.lock().expect("laps lock");
             laps.waiting.insert(LANE_PAGE.to_owned(), tell);
         }
-        let opened = bidi.command(
+        let mut opened = std::pin::pin!(bidi.command(
             "browsingContext.navigate",
             json!({"context": self.tab, "url": LANE_PAGE, "wait": "complete"}),
-        );
-        let opened = async {
-            tokio::join!(opened, async {
-                if told.await.is_ok() {
-                    self.answer_held(bidi);
-                }
-            })
-        };
-        match tokio::time::timeout(LANE_CEILING, opened).await {
-            Ok((opened, ())) => opened.map(drop).map_err(Into::into),
-            Err(_) => Ok(()),
+        ));
+        tokio::select! {
+            biased;
+            opened = &mut opened => return opened.map(drop).map_err(Into::into),
+            told = tokio::time::timeout(LANE_CEILING, told) => match told {
+                Ok(Ok(())) => self.answer_held(bidi),
+                _ => return Ok(()),
+            },
         }
+        opened.await.map(drop).map_err(Into::into)
     }
 
     /// Gives the lane's page to whoever asked for it, and nothing to the rest.
@@ -713,6 +716,50 @@ mod tests {
         assert!(of("http://b.test/x.js", Some("*")));
         assert!(of("http://b.test/x.js", Some("http://a.test")));
         assert!(!of("http://b.test/x.js", Some("http://c.test")));
+    }
+
+    /// Whoever drives the first tab next would take what the lane's page says
+    /// of its load for the word of its own page.
+    #[tokio::test]
+    async fn the_lane_s_page_has_loaded_before_the_tab_is_anyone_else_s() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/session", listener.local_addr().unwrap());
+        let opening = tokio::spawn(async move {
+            let bidi = BidiClient::connect(&url).await.unwrap();
+            Lane::open(&bidi, "tab").await.map(drop)
+        });
+        // A Firefox that is slow to load the page it has been given.
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut client = tokio_tungstenite::accept_async(stream).await.unwrap();
+        let text = |message: Value| Message::Text(message.to_string().into());
+        let mut navigation = Value::Null;
+        loop {
+            let asked = client.next().await.unwrap().unwrap().into_text().unwrap();
+            let asked: Value = serde_json::from_str(&asked).unwrap();
+            let reply = json!({"type": "success", "id": asked["id"], "result": {}});
+            match asked["method"].as_str().unwrap() {
+                "browsingContext.navigate" => {
+                    navigation = reply;
+                    let request = json!({"request": "1", "url": LANE_PAGE});
+                    let params = json!({"context": "tab", "request": request});
+                    let event = json!({"type": "event", "method": REQUEST, "params": params});
+                    client.send(text(event)).await.unwrap();
+                }
+                "network.provideResponse" => break,
+                _ => client.send(text(reply)).await.unwrap(),
+            }
+        }
+        tokio::time::pause();
+        tokio::time::advance(2 * LANE_CEILING).await;
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!opening.is_finished(), "the page was still loading");
+        tokio::time::resume();
+        client.send(text(navigation)).await.unwrap();
+        opening.await.unwrap().unwrap();
     }
 
     fn event(method: &str, params: Value) -> BidiEvent {

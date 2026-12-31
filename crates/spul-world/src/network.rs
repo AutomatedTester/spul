@@ -49,6 +49,7 @@ use spul_browser::{
     counts,
 };
 use spul_protocol::{
+    protocol::ProbeCommand,
     timeline::{AnsweredBy, FaultRef},
     tool::{ToolError, ToolResult},
     world::{
@@ -68,6 +69,7 @@ use crate::{
     },
     faults::Applied,
     gate::{Decision, Gate, Mode},
+    paused::{Paused, PAUSED},
     services::{self, Answer, PageRequest, SendError, ServiceGate, BROWSER},
     tape,
 };
@@ -114,6 +116,11 @@ const REQUEST_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(5)
 
 /// How long stop asks for the body of a response the page never read.
 const UNREAD_BODY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Asks a document whether it has taken an answer (`answer.taken` in
+/// `spec/probe.md`). One with no probe has nothing to say.
+const TAKEN: &str = "(command) => \
+    globalThis.__spulProbe?.handlers?.['answer.taken']?.(JSON.parse(command)) ?? null";
 
 /// Anything that owns a BiDi connection the interceptor can use.
 pub trait HasBidi: Send + Sync + 'static {
@@ -274,6 +281,9 @@ struct State {
     /// Those of them that name a request the gate never held, though it
     /// reached the network: see [`Interceptor::escaped`].
     escaped: Vec<String>,
+    /// Those of them that say why Spul kept an answer from a page: see
+    /// [`Interceptor::unanswered`].
+    unanswered: Vec<String>,
     /// Whether a catcher sees the requests the browser does not hold.
     catching: bool,
     /// Those of them that it stopped, each `METHOD url`: nothing said what
@@ -285,6 +295,12 @@ struct State {
 }
 
 impl State {
+    /// A page did not get what the world answers, which `error` says.
+    fn unanswered(&mut self, error: String) {
+        self.unanswered.push(error.clone());
+        self.tool_errors.push(error);
+    }
+
     /// `hop`, a request's `METHOD url`, reached the network and not the gate.
     fn escaped(&mut self, hop: &str) {
         let error = escape(hop);
@@ -532,7 +548,7 @@ pub struct Interceptor {
     correct: Mutex<Option<Arc<Correct>>>,
     intercept: Option<String>,
     collector: Option<String>,
-    subscription: Option<String>,
+    subscriptions: Vec<String>,
     /// The parameters that let the browser use its cache again.
     cache: Option<Value>,
     task: Option<JoinHandle<()>>,
@@ -592,7 +608,7 @@ impl Interceptor {
             correct: Mutex::new(None),
             intercept: None,
             collector: None,
-            subscription: None,
+            subscriptions: Vec::new(),
             cache: None,
             task: None,
             stop: None,
@@ -605,7 +621,12 @@ impl Interceptor {
         let gate = Gate::new(&options.world, options.mode, options.tape.as_ref())?
             .in_repository(&options.root);
         let bidi = owner.bidi();
-        let events = bidi.events_where(is_network_event);
+        let paused = Paused::default();
+        let hearing = paused.clone();
+        let events = bidi.events_where(move |event| {
+            hearing.hear(event);
+            is_network_event(event)
+        });
         let scope = |mut params: Value| {
             if let Some(contexts) = &options.contexts {
                 params["contexts"] = json!(contexts);
@@ -672,10 +693,17 @@ impl Interceptor {
                 Err(_) => {}
             }
         }
+        // Of its own, since only Chrome knows the event. Firefox refuses it,
+        // and has no need of it.
+        let holds = bidi.ask("session.subscribe", scope(json!({"events": [PAUSED]})));
         let subscribed = bidi
             .command("session.subscribe", scope(json!({"events": wanted})))
             .await?;
-        me.subscription = subscribed["subscription"].as_str().map(str::to_owned);
+        let holds = holds.await.unwrap_or_default();
+        me.subscriptions = [subscribed, holds]
+            .iter()
+            .filter_map(|s| s["subscription"].as_str().map(str::to_owned))
+            .collect();
         let intercept = bidi
             .command("network.addIntercept", scope(json!({"phases": phases})))
             .await?;
@@ -714,6 +742,9 @@ impl Interceptor {
             recording: options.mode == Mode::Record,
             queue: VecDeque::new(),
             released: None,
+            taken: HashMap::new(),
+            silent: false,
+            taking: JoinSet::new(),
             gate,
             intercept: me.intercept.clone(),
             collector: me.collector.clone(),
@@ -727,6 +758,7 @@ impl Interceptor {
             tape: options.tape,
             tape_path: options.tape_path,
             told: me.told.clone(),
+            paused,
             asked_by: HashMap::new(),
             redirected: HashMap::new(),
             caught: HashMap::new(),
@@ -877,6 +909,13 @@ impl Interceptor {
             .filter(|_| !self.recording)
             .filter_map(|hop| state.of_hidden(hop));
         state.escaped.iter().cloned().chain(hidden).collect()
+    }
+
+    /// Why each request that Spul could not answer went without, each a tool
+    /// error naming it. What the page has shown since says nothing about the
+    /// app.
+    pub fn unanswered(&self) -> Vec<String> {
+        lock(&self.state).unanswered.clone()
     }
 
     /// Every request handled so far.
@@ -1105,10 +1144,11 @@ impl Interceptor {
                 .bidi()
                 .send_and_forget("network.setCacheBehavior", cache);
         }
-        if let Some(subscription) = self.subscription.take() {
+        let subscriptions = std::mem::take(&mut self.subscriptions);
+        if !subscriptions.is_empty() {
             commands.push((
                 "session.unsubscribe",
-                json!({"subscriptions": [subscription]}),
+                json!({"subscriptions": subscriptions}),
             ));
         }
         commands
@@ -1477,6 +1517,30 @@ struct Answered {
     index: usize,
 }
 
+/// What Firefox says of a request that the page gave up as it got its answer,
+/// as BiDi says it. Firefox says that the response is held, though the request
+/// is gone, and then every answer to it fails with `NS_ERROR_UNEXPECTED`.
+///
+/// A way around <https://bugzilla.mozilla.org/show_bug.cgi?id=2112446>: once
+/// the Firefox versions that Spul supports have the fix, remove this and its
+/// use.
+fn given_up(e: BidiError) -> BidiError {
+    match e {
+        BidiError::Command {
+            method,
+            error,
+            message,
+        } if error == "unknown error" && message.contains("(NS_ERROR_UNEXPECTED)") => {
+            BidiError::Command {
+                method,
+                error: "no such request".into(),
+                message,
+            }
+        }
+        other => other,
+    }
+}
+
 /// The redirect that `args`, for `network.provideResponse`, gives the request
 /// in `asked`, if a caught request can come of it.
 fn redirect(asked: Value, args: &Value) -> Option<Redirect> {
@@ -1739,6 +1803,25 @@ struct Held {
     index: usize,
 }
 
+/// A response on its way to the page.
+struct Released {
+    key: (String, u64),
+    at: tokio::time::Instant,
+    /// Whether the browser is done with it.
+    delivered: bool,
+}
+
+/// What a page says of the answer to a `fetch` or an `XMLHttpRequest`.
+#[derive(Clone, Copy, PartialEq)]
+enum Taken {
+    /// Nothing so far.
+    NotYet,
+    /// It has taken it, or cannot say.
+    Yes,
+    /// It has given up on the request.
+    GivenUp,
+}
+
 struct Task {
     owner: Arc<dyn HasBidi>,
     /// The slice the page is in front of.
@@ -1759,9 +1842,18 @@ struct Task {
     recording: bool,
     /// Held responses, in the order their requests were sent.
     queue: VecDeque<Held>,
-    /// The released response the browser is still delivering, and when
-    /// it was released.
-    released: Option<((String, u64), tokio::time::Instant)>,
+    /// The released response the browser is still delivering, or the page
+    /// has yet to take.
+    released: Option<Released>,
+    /// What the pages say of the answers to their requests, by the request's
+    /// id. One that is not there was not asked about.
+    taken: HashMap<String, Taken>,
+    /// Whether a page has let a second pass without a word, and none has said
+    /// anything since: a synchronous request may hold it up, or a dialog. The
+    /// browser's word is enough until then.
+    silent: bool,
+    /// The pages being asked.
+    taking: JoinSet<(String, Taken)>,
     gate: Gate,
     intercept: Option<String>,
     collector: Option<String>,
@@ -1782,6 +1874,7 @@ struct Task {
     /// Every request and redirect hop whose response completed.
     done: HashSet<(String, u64)>,
     told: Arc<Told>,
+    paused: Paused,
     /// The `network.beforeRequestSent` of each request the gate has yet to
     /// answer.
     asked_by: HashMap<Hop, Value>,
@@ -1869,15 +1962,26 @@ impl Task {
                     continue;
                 }
                 Some(_) = self.asking.join_next() => continue,
+                Some(said) = self.taking.join_next() => {
+                    if let Ok((id, taken)) = said {
+                        self.silent = false;
+                        self.taken.insert(id, taken);
+                        self.go_on();
+                        self.release().await;
+                    }
+                    self.progress.notify_waiters();
+                    continue;
+                }
                 // A released response the browser never reports finished
                 // (Firefox says nothing for a request the page gave up
                 // on): the next goes anyway.
                 _ = async {
                     match self.released.as_ref() {
-                        Some((_, at)) => tokio::time::sleep_until(*at + RESPONSE_GRACE).await,
+                        Some(r) => tokio::time::sleep_until(r.at + RESPONSE_GRACE).await,
                         None => std::future::pending().await,
                     }
                 } => {
+                    self.silent = self.released.as_ref().is_some_and(|r| r.delivered);
                     self.set_released(None);
                     self.release().await;
                     self.progress.notify_waiters();
@@ -1902,12 +2006,10 @@ impl Task {
                     lock(&self.state).flushing = true;
                     self.release().await;
                     self.asking.shutdown().await;
-                    for (id, _) in self.documents.drain() {
-                        let fail = self
-                            .owner
-                            .bidi()
-                            .command("network.failRequest", json!({"request": id}));
-                        let _ = fail.await;
+                    for (id, _) in std::mem::take(&mut self.documents) {
+                        let _ = self
+                            .answer("network.failRequest", json!({"request": id}))
+                            .await;
                     }
                     while self.bodies.join_next().await.is_some() {}
                     for (_, hop) in self.at_hand.drain() {
@@ -1932,6 +2034,12 @@ impl Task {
                 "network.responseStarted" => self.started(&event.params).await,
                 "network.fetchError" => {
                     self.was_at_hand(&event.params);
+                    // Chrome may first tell of a request as the page has
+                    // given up on it.
+                    let id = event.params["request"]["request"].as_str();
+                    if !id.is_some_and(|id| self.taken.contains_key(id)) {
+                        self.ask_page(&event.params);
+                    }
                     self.failed(&event.params);
                     let hop = catcher::hop(&event.params);
                     self.redirected.retain(|(id, _), _| *id != hop.0);
@@ -1994,6 +2102,7 @@ impl Task {
         if size > 0 {
             self.sizes.insert(hop.0.clone(), size);
         }
+        self.ask_page(params);
         self.seen.insert(
             hop,
             (
@@ -2221,7 +2330,7 @@ impl Task {
         let index = {
             let mut state = lock(&self.state);
             if let Verdict::ToolError(e) = &handled.verdict {
-                state.tool_errors.push(format!("{what}: {e}"));
+                state.unanswered(format!("{what}: {e}"));
             }
             let key = (handled.request.clone(), redirect_count);
             state.reading.remove(&key);
@@ -2238,7 +2347,7 @@ impl Task {
         let continues = self
             .released
             .as_ref()
-            .is_some_and(|((r, n), _)| *r == id && *n < redirect_count);
+            .is_some_and(|r| r.key.0 == id && r.key.1 < redirect_count);
         if continues {
             self.set_released(None);
         }
@@ -2326,7 +2435,7 @@ impl Task {
                 let e = format!("{method} {url}: {why}");
                 {
                     let mut state = lock(&self.state);
-                    state.tool_errors.push(e.clone());
+                    state.unanswered(e.clone());
                     state.handled[index].verdict = Verdict::ToolError(e.clone());
                 }
                 let answer = Err(SendError::Spul(e));
@@ -2408,7 +2517,13 @@ impl Task {
         }
         if let Err(SendError::Spul(e)) = &answer {
             // One the gate or this task reports is told once.
-            lock(&self.state).handled[index].verdict = Verdict::ToolError(e.clone());
+            let mut state = lock(&self.state);
+            if !state.unanswered.contains(e) {
+                let asked = &state.handled[index];
+                let named = format!("{} {}: {e}", asked.method, asked.url);
+                state.unanswered.push(named);
+            }
+            state.handled[index].verdict = Verdict::ToolError(e.clone());
         }
         let (command, args) = from_service(&key.0, answer);
         if let Some(held) = self.queue.iter_mut().find(|h| h.key == key) {
@@ -2476,6 +2591,7 @@ impl Task {
             if !delivered {
                 self.set_released(None);
             }
+            self.go_on();
             self.progress.notify_waiters();
         }
     }
@@ -2494,13 +2610,11 @@ impl Task {
         // A redirect the browser follows is not done until its next hop
         // arrives, which takes the redirect's place in line (see
         // `before_request`); a hop that never comes waits out the grace.
-        let response = &params["response"];
-        let followed = matches!(
-            response["status"].as_u64(),
-            Some(301 | 302 | 303 | 307 | 308)
-        ) && header(&response["headers"], "location").is_some();
-        if !followed && self.released.as_ref().is_some_and(|(k, _)| *k == key) {
-            self.set_released(None);
+        if !leads_on(&params["response"]) {
+            if let Some(released) = self.released.as_mut().filter(|r| r.key == key) {
+                released.delivered = true;
+            }
+            self.go_on();
         }
         self.give_up(&key);
         let before = self.queue.len();
@@ -2509,6 +2623,68 @@ impl Task {
             self.count();
         }
         self.release().await;
+    }
+
+    /// Asks the page that makes a request to say when it has taken the answer,
+    /// if a `fetch`, an `XMLHttpRequest` or a script element gets it: what the
+    /// page does with it can decide what becomes of the next. The page tells its requests apart
+    /// by their order, so it is asked about each, held or not.
+    fn ask_page(&mut self, params: &Value) {
+        let request = &params["request"];
+        let text = |key: &str| request[key].as_str().map(str::to_owned);
+        let tells = matches!(
+            request["destination"].as_str(),
+            Some("" | "empty" | "script")
+        );
+        // A page follows a redirect as part of the same request, and a
+        // worker's has no context, and no probe.
+        let first = params["redirectCount"].as_u64().unwrap_or(0) == 0;
+        let context = params["context"].as_str();
+        let (true, Some(context), Some(id), Some(method), Some(url)) = (
+            self.holds && tells && first,
+            context,
+            text("request"),
+            text("method"),
+            text("url"),
+        ) else {
+            return;
+        };
+        let command = json!(ProbeCommand::AnswerTaken { method, url });
+        // Sent now, to be in the order of the requests.
+        let said = self.owner.bidi().ask(
+            "script.callFunction",
+            json!({
+                "functionDeclaration": TAKEN,
+                "arguments": [{"type": "string", "value": command.to_string()}],
+                "target": {"context": context},
+                "awaitPromise": true,
+            }),
+        );
+        self.taken.insert(id.clone(), Taken::NotYet);
+        self.taking.spawn(async move {
+            // A page that has gone, or has no probe, says nothing.
+            let gave_up = said
+                .await
+                .is_some_and(|said| said["result"]["value"] == false);
+            (id, if gave_up { Taken::GivenUp } else { Taken::Yes })
+        });
+    }
+
+    /// Lets the next response go if the browser is done with the one released
+    /// last and the page has taken it. Firefox says nothing more of one that
+    /// the page gave up on.
+    fn go_on(&mut self) {
+        let Some(released) = &self.released else {
+            return;
+        };
+        let over = match self.taken.get(&released.key.0) {
+            Some(Taken::NotYet) => self.silent && released.delivered,
+            Some(Taken::GivenUp) => true,
+            Some(Taken::Yes) | None => released.delivered,
+        };
+        if over {
+            self.set_released(None);
+        }
     }
 
     /// Says how many responses are held.
@@ -2525,7 +2701,18 @@ impl Task {
 
     fn set_released(&mut self, key: Option<(String, u64)>) {
         lock(&self.state).delivering = key.is_some();
-        self.released = key.map(|k| (k, tokio::time::Instant::now()));
+        self.released = key.map(|key| Released {
+            key,
+            at: tokio::time::Instant::now(),
+            delivered: false,
+        });
+    }
+
+    /// Sends a command that answers a request the browser holds.
+    async fn answer(&self, command: &str, args: Value) -> Result<Value, BidiError> {
+        let bidi = self.owner.bidi();
+        let done = self.paused.command(bidi, command, args).await;
+        done.map_err(given_up)
     }
 
     /// Tells the browser the answer for a blocked request. Gives whether
@@ -2544,8 +2731,7 @@ impl Task {
         if self.caught.contains_key(&hop) {
             return self.answer_caught(hop, command, &args, redirect);
         }
-        let bidi = self.owner.bidi();
-        match bidi.command(command, args).await {
+        match self.answer(command, args).await {
             Ok(_) => {
                 self.redirected.extend(redirect.map(|r| (hop.clone(), r)));
                 true
@@ -2567,18 +2753,22 @@ impl Task {
                 false
             }
             Err(e) => {
+                // Said first, so that no check of the page can come between.
+                let e = format!("{what}: the browser refused {command}: {e}");
+                {
+                    let mut state = lock(&self.state);
+                    state.unanswered(e.clone());
+                    state.handled[index].verdict = Verdict::ToolError(e);
+                    let hop = (id.clone(), redirect_count);
+                    if let Some((slot, _)) = state.waiting.remove(&hop) {
+                        state.slots[slot] = None;
+                    }
+                }
                 // Never leave the request blocked: fail it, and the failure
                 // is Spul's, not the app's.
-                let _ = bidi
-                    .command("network.failRequest", json!({"request": id}))
+                let _ = self
+                    .answer("network.failRequest", json!({"request": id}))
                     .await;
-                let e = format!("{what}: the browser refused {command}: {e}");
-                let mut state = lock(&self.state);
-                state.tool_errors.push(e.clone());
-                state.handled[index].verdict = Verdict::ToolError(e);
-                if let Some((slot, _)) = state.waiting.remove(&(id, redirect_count)) {
-                    state.slots[slot] = None;
-                }
                 false
             }
         }
@@ -3043,26 +3233,30 @@ impl Task {
         if !self.ours(params) {
             return Ok(());
         }
-        let bidi = self.owner.bidi();
-        match bidi
-            .command("network.continueResponse", json!({"request": id}))
+        match self
+            .answer("network.continueResponse", json!({"request": id}))
             .await
         {
             Ok(_) => {}
             // Gone: the page went away, or the gate answered it itself.
             Err(BidiError::Command { error, .. }) if error == "no such request" => {}
+            // The same, in Chrome's words (see `send`).
+            Err(BidiError::Command { message, .. })
+                if message.contains("Invalid InterceptionId") => {}
             Err(e) => {
+                let url = params["request"]["url"].as_str().unwrap_or_default();
+                {
+                    let mut state = lock(&self.state);
+                    state.waiting.remove(&key);
+                    state.unanswered(format!(
+                        "{url}: the browser refused network.continueResponse: {e}"
+                    ));
+                }
                 // Never leave the response blocked: fail it, and the
                 // failure is Spul's, not the app's.
-                let _ = bidi
-                    .command("network.failRequest", json!({"request": id}))
+                let _ = self
+                    .answer("network.failRequest", json!({"request": id}))
                     .await;
-                let url = params["request"]["url"].as_str().unwrap_or_default();
-                let mut state = lock(&self.state);
-                state.waiting.remove(&key);
-                state.tool_errors.push(format!(
-                    "{url}: the browser refused network.continueResponse: {e}"
-                ));
             }
         }
         Ok(())
@@ -3106,6 +3300,14 @@ impl Task {
             (decided.0)();
         }
     }
+}
+
+/// Whether a response is a redirect that a browser follows, unless it was
+/// asked not to.
+fn leads_on(response: &Value) -> bool {
+    let status = response["status"].as_u64();
+    matches!(status, Some(301 | 302 | 303 | 307 | 308))
+        && header(&response["headers"], "location").is_some()
 }
 
 /// Whether `response` answers another URL than `announced`, the one its
@@ -3240,6 +3442,36 @@ mod tests {
         assert_eq!(
             tape_body(&json!({"type": "base64", "value": "/w=="})),
             (Some("/w==".into()), Some(BodyEncoding::Base64))
+        );
+    }
+
+    /// The words are Firefox 162's.
+    #[test]
+    fn what_a_page_gave_up_in_firefox_is_no_such_request() {
+        let refused = |error: &str, message: &str| BidiError::Command {
+            method: "network.continueResponse".into(),
+            error: error.into(),
+            message: message.into(),
+        };
+        let kind = |e| match given_up(e) {
+            BidiError::Command { error, .. } => error,
+            other => panic!("{other:?}"),
+        };
+        let unexpected = "[Exception... \"Unexpected error\"  nsresult: \"0x8000ffff \
+                          (NS_ERROR_UNEXPECTED)\"  location: \"JS frame :: network.sys.mjs :: \
+                          continueResponse :: line 1074\"  data: no]";
+        assert_eq!(
+            kind(refused("unknown error", unexpected)),
+            "no such request"
+        );
+        // Any other error stays what it is.
+        assert_eq!(
+            kind(refused("unknown error", "[Exception... ]")),
+            "unknown error"
+        );
+        assert_eq!(
+            kind(refused("invalid argument", unexpected)),
+            "invalid argument"
         );
     }
 }

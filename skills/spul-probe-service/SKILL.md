@@ -12,8 +12,8 @@ inputs can differ. Spul loads the probe when it starts the service, here
 | Runtime | Requests served | Queries | Jobs |
 | --- | --- | --- | --- |
 | Node.js 20.6 or later; 22.15 for queries and jobs of a service that uses `import` | `http` and `https`, and so Next.js, Nuxt, Express and NestJS | `pg`; ioredis and node-redis (not in a bundle) | pg-boss, BullMQ |
-| Python 3.10 or later | uvicorn, gunicorn and waitress, and so Django, FastAPI and Flask; aiohttp; `http.server` | asyncpg, psycopg 3 | Django's tasks in its database, Procrastinate |
-| Ruby 3.3 or later | Puma, and so Rails | `pg` | Active Job's, on Solid Queue and others |
+| Python 3.10 or later | uvicorn, gunicorn and waitress, and so Django, FastAPI and Flask; aiohttp; `http.server` | asyncpg, psycopg 3 | Celery 5.4 or later, Django's tasks in its database, Procrastinate |
+| Ruby 3.3 or later | Puma, and so Rails | `pg` | Sidekiq 7 or 8; Active Job's, on Solid Queue and others |
 
 {{only cli}}
 A session lives as long as its daemon. Start one with `{{command up}}` in the
@@ -113,9 +113,9 @@ it again after a change to `[world]` or an environment variable.
 
 | Spul says | Why | Do |
 | --- | --- | --- |
-| "its probe never connected" | The start command drops the variable that loads the probe: `NODE_OPTIONS` for Node.js, `PYTHONPATH` for Python, `RUBYOPT` for Ruby. `python -E` does, and so does a script that sets it again | Change `start`, or have the script add to the variable. If `start` is fine, correct or unset `SPUL_PROBE_PYTHON` |
-| "needs the Node.js probe", or the Python or Ruby one | Spul cannot find its probe | Set `SPUL_PROBE_NODE` to the built `dist/probe.js`, or `SPUL_PROBE_PYTHON` or `SPUL_PROBE_RUBY` to the directory that holds `spul_probe`, where Spul starts and not in the service's `env` |
-| "exited (…) before it was ready" or "as the session started" | The service or a worker failed, and its output is in the message. If that says the probe was not found, `SPUL_PROBE_NODE` or `SPUL_PROBE_RUBY` is wrong | Fix that first |
+| "its probe never connected" | The start command drops the variable that loads the probe: `NODE_OPTIONS` for Node.js, `PYTHONPATH` for Python, `RUBYOPT` for Ruby. `python -E` does, and so does a script that sets it again | Change `start`, or have the script add to the variable. If `start` is fine, correct or unset `SPUL_PROBE_NODE` or `SPUL_PROBE_PYTHON` |
+| "needs the Node.js probe", or the Python or Ruby one | Spul cannot find its probe, or its variable names a path that does not exist (`{{command explain no-probe}}`) | Set `SPUL_PROBE_NODE` to the built `dist/probe.js`, or `SPUL_PROBE_PYTHON` or `SPUL_PROBE_RUBY` to the directory that holds `spul_probe`, where Spul starts and not in the service's `env` |
+| "exited (…) before it was ready" or "as the session started" | The service or a worker failed, and its output is in the message. If that says `spul_probe` was not found, `SPUL_PROBE_RUBY` names the wrong directory. If it says a directory import is not supported, `SPUL_PROBE_NODE` names a directory and not `dist/probe.js` | Fix that first |
 
 ## Work the probe cannot see
 

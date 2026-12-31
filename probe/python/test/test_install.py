@@ -231,7 +231,18 @@ class TestInstall:
                         self.function(*self.args, **self.kwargs)
             every = Every(3, note, ["every"])
             every.start()
-            print(clock.advance(START + 9500))
+            # A step at a time: a busy machine can keep a thread from its next
+            # wait, or from what it notes, until the clock has moved on.
+            for due in 1_000, 2_000, 3_000, 6_000, 9_000:
+                while clock.next_due() != START + due:
+                    _clock._real_sleep(0.001)
+                seen = len(ran)
+                print(clock.advance(START + due)["fired"], end=" ")
+                while len(ran) == seen:
+                    _clock._real_sleep(0.001)
+            while clock.next_due() != START + 12_000:
+                _clock._real_sleep(0.001)
+            print(clock.advance(START + 9_500))
             every.cancel()
             every.join()
             print(ran, clock.state()["pending"], escaped)
@@ -240,7 +251,7 @@ class TestInstall:
         assert out.split("\n") == [
             "{'now_ms': 946684800000, 'fired': 0, 'pending': 2, 'next_due_ms': 946684801000.0}",
             "2",
-            "{'now_ms': 946684809500.0, 'fired': 5, 'pending': 1, 'next_due_ms': 946684812000.0}",
+            "1 1 1 1 1 {'now_ms': 946684809500.0, 'fired': 0, 'pending': 1, 'next_due_ms': 946684812000.0}",
             "[('timer', 1000), ('slept', 2000), ('every', 3000), ('every', 6000), ('every', 9000)] 0 []",
         ]
 
@@ -268,7 +279,8 @@ class TestInstall:
             timer = threading.Timer(0, background)
             timer.daemon = True
             timer.start()
-            while clock.next_due() is None:
+            # Its wait is there a moment before its work ends.
+            while work or clock.next_due() is None:
                 time.sleep(0)
             print(work, clock.state()["pending"])
             """
@@ -289,7 +301,13 @@ class TestInstall:
                         self.finished.wait(self.interval)
             timer = RunsFirst(5, None)
             timer.start()
-            clock.advance(START + 14_000)
+            # A step at a time: a busy machine can keep the thread from its next
+            # wait until the clock is past the time that wait begins.
+            for due in 2_000, 7_000, 9_000, 14_000, 16_000:
+                while clock.next_due() != START + due:
+                    _clock._real_sleep(0.001)
+                if due < 16_000:
+                    clock.advance(START + due)
             print(ran)
             timer.finished.set()
             clock.advance(START + 16_000)

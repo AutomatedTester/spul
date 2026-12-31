@@ -191,6 +191,7 @@ pub(crate) fn parse(report: &str, package: &str, dir: &Path) -> ToolResult<Vec<R
                     ItemOutcome::Skipped if test.status == "todo" => Some("todo".into()),
                     _ => None,
                 },
+                error_code: None,
             });
         }
         // One that did not load has no tests to fail, or an error outside them.
@@ -202,6 +203,7 @@ pub(crate) fn parse(report: &str, package: &str, dir: &Path) -> ToolResult<Vec<R
                 name: format!("{package}::{path}"),
                 outcome: ItemOutcome::Fail,
                 reason: Some(reason(file.message.as_deref().unwrap_or_default())),
+                error_code: None,
             });
         }
     }
@@ -249,14 +251,7 @@ mod tests {
         let package = temp.path().join("app");
         std::fs::create_dir_all(package.join("src")).unwrap();
         std::fs::write(package.join("src/app.test.ts"), "").unwrap();
-        #[cfg(unix)]
-        let other = {
-            let link = temp.path().join("link");
-            std::os::unix::fs::symlink(&package, &link).unwrap();
-            link
-        };
-        #[cfg(windows)]
-        let other = package.clone();
+        let other = crate::system::other_name_of(&package, &temp.path().join("link"));
         let report = serde_json::json!({ "testResults": [{
             "name": other.join("src/app.test.ts").to_string_lossy().replace('\\', "/"),
             "status": "passed",

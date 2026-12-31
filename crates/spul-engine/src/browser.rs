@@ -31,19 +31,21 @@ use spul_browser::{
     browser::Tab,
     browser::{Browser, BrowserKind, LaunchOptions},
     counts,
+    finder::Finder,
     record::Recorder,
     BrowserSession, HistoryStep, Traversed,
 };
 use spul_build::components::page_url;
 use spul_daemon::engine::{EngineResult, Session};
+use spul_diverge::baseline::CheckedOut;
 use spul_protocol::{
     protocol::{
         ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, Choice,
         ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
         ComponentMountResult, Error, ErrorKind, EventMatcher, HttpSendParams, HttpSendResult,
-        Lifecycle, Node, Outcome, ProbeClockConfig, SnapshotInfo, SnapshotRestoreParams,
-        SnapshotSaveParams, SnapshotState,
+        Lifecycle, Node, Outcome, Platform, PlatformName, ProbeClockConfig, SnapshotInfo,
+        SnapshotRestoreParams, SnapshotSaveParams, SnapshotState,
     },
     timeline::{
         ClockBody, ClockMode, ComponentMountedBody, ComponentMountedEvent, LifecycleBody,
@@ -129,6 +131,14 @@ async fn within<T>(
 ) -> ToolResult<T> {
     let late = |_| ToolError::Internal(format!("{what} took more than {ceiling:?}"));
     tokio::time::timeout(ceiling, work).await.map_err(late)?
+}
+
+/// Why no session starts any more.
+fn shutting_down() -> Error {
+    Error::new(
+        ErrorKind::ToolError,
+        "the engine is shutting down: it starts no more sessions",
+    )
 }
 
 /// How long a frame may take before the call goes on without it.
@@ -658,7 +668,7 @@ fn explain(front: &Option<Front<'_>>, error: Error) -> Error {
 
 /// The sessions an engine has open.
 pub(crate) struct Browsers {
-    options: Option<LaunchOptions>,
+    finder: Finder,
     /// What gives each session its app, in place of a browser.
     native: Option<Arc<dyn NativeApps>>,
     /// The repository root: `spul.toml`'s `[world]`, which each session's
@@ -682,7 +692,12 @@ pub(crate) struct Browsers {
     keep_warm: bool,
     /// Set by [`Browsers::shutdown`], under the `idle` lock: no session
     /// starts after it, and no browser is kept warm.
-    stopping: std::sync::atomic::AtomicBool,
+    stopping: tokio::sync::watch::Sender<bool>,
+    /// Read while a browser is looked for, and by the start and the end of a
+    /// native app's session while they run. [`Browsers::shutdown`] writes it last, to wait for them: the
+    /// session is not among the live ones then, so nothing else would end
+    /// its app before the process exits.
+    underway: tokio::sync::RwLock<()>,
     launches: Launches,
 }
 
@@ -709,7 +724,7 @@ struct Blank {
 /// Whether the browser may ask for something without holding it for the gate.
 fn slips(kind: BrowserKind) -> bool {
     match kind {
-        BrowserKind::Chrome => true,
+        BrowserKind::Chrome | BrowserKind::Edge => true,
         BrowserKind::Firefox => false,
     }
 }
@@ -816,7 +831,7 @@ impl Warm {
 /// about two seconds to start.
 fn retire_after(kind: BrowserKind) -> usize {
     match kind {
-        BrowserKind::Chrome => 50,
+        BrowserKind::Chrome | BrowserKind::Edge => 50,
         BrowserKind::Firefox => 300,
     }
 }
@@ -863,13 +878,13 @@ impl Launches {
 
 impl Browsers {
     pub(crate) fn new(
-        options: Option<LaunchOptions>,
+        finder: Finder,
         root: std::path::PathBuf,
         led: BTreeMap<String, String>,
         shared: Shared,
     ) -> Self {
         Browsers {
-            options,
+            finder,
             native: None,
             root,
             led,
@@ -878,7 +893,8 @@ impl Browsers {
             live: Mutex::new(HashMap::new()),
             idle: Mutex::new(Vec::new()),
             keep_warm: false,
-            stopping: std::sync::atomic::AtomicBool::new(false),
+            stopping: tokio::sync::watch::Sender::new(false),
+            underway: tokio::sync::RwLock::new(()),
             launches: Launches::default(),
         }
     }
@@ -915,11 +931,12 @@ impl Browsers {
 
     /// Stops for good: starts no more sessions, ends each session still
     /// running as a tool error, and closes every browser, so none outlives
-    /// the process with its profile.
+    /// the process with its profile. Gives up native apps that are starting,
+    /// and waits for those that are closing already.
     pub(crate) async fn shutdown(&self) {
         let idle = {
             let mut idle = self.idle.lock().expect("idle browsers lock");
-            self.stopping.store(true, Ordering::SeqCst);
+            self.stopping.send_replace(true);
             std::mem::take(&mut *idle)
         };
         let mut closing = tokio::task::JoinSet::new();
@@ -943,6 +960,7 @@ impl Browsers {
             let _ = self.finish(live, false).await;
         }
         while closing.join_next().await.is_some() {}
+        drop(self.underway.write().await);
     }
 
     /// How many browsers these sessions have launched.
@@ -971,12 +989,12 @@ impl Browsers {
         }
     }
 
-    pub(crate) fn options(&self) -> Option<LaunchOptions> {
-        self.options.clone()
+    pub(crate) fn finder(&self) -> Finder {
+        self.finder.clone()
     }
 
-    pub(crate) fn with_options(self, options: Option<LaunchOptions>) -> Self {
-        Browsers { options, ..self }
+    pub(crate) fn with_finder(self, finder: Finder) -> Self {
+        Browsers { finder, ..self }
     }
 
     pub(crate) fn native_apps(&self) -> Option<Arc<dyn NativeApps>> {
@@ -1067,14 +1085,14 @@ impl Browsers {
     }
 
     /// Starts the session's browser and run, in what `world` is for its
-    /// test. The run is of `commit`, once that is known. `tape` names the test whose
+    /// test. The run is of `code`, once that is known. `tape` names the test whose
     /// tape the session's requests are answered from (or recorded to).
     pub(crate) async fn start(
         &self,
         store: &Store,
         session: &Session,
         run: RunOptions,
-        commit: tokio::task::JoinHandle<Option<String>>,
+        code: tokio::task::JoinHandle<CheckedOut>,
         world: Option<World>,
         tape: Option<&str>,
     ) -> EngineResult<()> {
@@ -1107,18 +1125,16 @@ impl Browsers {
                     store,
                     session,
                     run,
-                    commit,
+                    code,
                     (&session_clock, seed),
                 )
                 .await;
         }
-        let options = self.options.as_ref().ok_or_else(|| {
-            ToolError::Internal(
-                "no browser: set SPUL_CHROMEDRIVER to a chromedriver matching your Chrome \
-                 (and SPUL_CHROME to that Chrome)"
-                    .into(),
-            )
-        })?;
+        // It may download one, which a shutdown stops and waits for.
+        let options = {
+            let _underway = self.underway.read().await;
+            self.unless_stopping(self.finder.find()).await?
+        };
         let open_world = open;
         // What an open world's services answer is never taped.
         let services = world.as_ref().is_some_and(|w| w.slice.is_some());
@@ -1142,7 +1158,7 @@ impl Browsers {
         // Chrome first: a session that cannot start leaves no run behind,
         // since its caller never learns the run's id.
         self.starting()?;
-        let (blank, served) = self.tab(options, gated).await?;
+        let (blank, served) = self.tab(&options, gated).await?;
         let Blank {
             tab,
             tree,
@@ -1163,7 +1179,16 @@ impl Browsers {
         // event's t is where the clock stood), so the run is not
         // nondeterministic for its wall clock.
         let mut run = run;
-        run.commit = commit.await.ok().flatten();
+        CheckedOut {
+            commit: run.commit,
+            changed_from: run.changed_from,
+        } = code.await.unwrap_or_default();
+        run.platform = Some(Platform {
+            name: PlatformName::Web,
+            browser: Some(browser.kind().name().into()),
+            version: None,
+            form: None,
+        });
         let clock = run_on(&session_clock, &mut run);
         let seed = world.as_ref().and_then(|w| w.seed).unwrap_or(0);
         let started_at = run.started_at.clone();
@@ -1313,20 +1338,27 @@ impl Browsers {
         store: &Store,
         session: &Session,
         mut run: RunOptions,
-        commit: tokio::task::JoinHandle<Option<String>>,
+        code: tokio::task::JoinHandle<CheckedOut>,
         (session_clock, seed): (&SessionClock, u32),
     ) -> EngineResult<()> {
+        let _underway = self.underway.read().await;
         self.starting()?;
-        let app = within(START_CEILING, "starting the native app", apps.start()).await?;
+        let starting = within(START_CEILING, "starting the native app", apps.start());
+        let app = self.unless_stopping(starting).await?;
         let place = Place::Native(app);
-        run.commit = commit.await.ok().flatten();
         let clock = run_on(session_clock, &mut run);
         let started_at = run.started_at.clone();
         let mut writer = None;
         let result = async {
+            let code = async { EngineResult::Ok(code.await.unwrap_or_default()) };
+            CheckedOut {
+                commit: run.commit,
+                changed_from: run.changed_from,
+            } = self.unless_stopping(code).await?;
             if let (Some(clock), Place::Native(app)) = (&clock, &place) {
                 let app = Restarts(app.as_ref());
-                app.start_with(&clock.probe_config()).await?;
+                self.unless_stopping(app.start_with(&clock.probe_config()))
+                    .await?;
             }
             let run = store.create_run(&session.run, run)?;
             let writer = &*writer.insert(Arc::new(Tracked::new(run, seed)));
@@ -1356,13 +1388,23 @@ impl Browsers {
 
     /// Refuses a session once the engine is shutting down.
     fn starting(&self) -> EngineResult<()> {
-        if self.stopping.load(Ordering::SeqCst) {
-            return Err(Error::new(
-                ErrorKind::ToolError,
-                "the engine is shutting down: it starts no more sessions",
-            ));
+        match *self.stopping.borrow() {
+            true => Err(shutting_down()),
+            false => Ok(()),
         }
-        Ok(())
+    }
+
+    /// `work` on starting a session, dropped once the engine shuts down.
+    async fn unless_stopping<T, E: Into<Error>>(
+        &self,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> EngineResult<T> {
+        let mut stopping = self.stopping.subscribe();
+        tokio::select! {
+            biased;
+            _ = stopping.wait_for(|stopping| *stopping) => Err(shutting_down()),
+            done = work => done.map_err(Into::into),
+        }
     }
 
     /// Takes in a session that has started.
@@ -1372,7 +1414,7 @@ impl Browsers {
             let mut all = self.live.lock().expect("session map lock");
             // Looked at again under the lock shutdown takes its sessions
             // under: one it did not see is ended here.
-            let late = self.stopping.load(Ordering::SeqCst);
+            let late = *self.stopping.borrow();
             if !late {
                 all.insert(session.id.clone(), live.clone());
             }
@@ -1391,6 +1433,10 @@ impl Browsers {
     }
 
     pub(crate) async fn end(&self, session: &Session) -> EngineResult<()> {
+        let _underway = match self.is_native(session) {
+            true => Some(self.underway.read().await),
+            false => None,
+        };
         let Some(live) = self
             .live
             .lock()
@@ -1494,7 +1540,7 @@ impl Browsers {
                 let kept = reusable && {
                     // Under the lock that shutdown takes the idle list with.
                     let mut idle = self.idle.lock().expect("idle browsers lock");
-                    let keep = !self.stopping.load(Ordering::SeqCst) && idle.len() < MAX_IDLE;
+                    let keep = !*self.stopping.borrow() && idle.len() < MAX_IDLE;
                     if keep {
                         idle.push(Warm {
                             spare: Spare::soon(&browser, gated),
@@ -1545,7 +1591,7 @@ impl Browsers {
             Ok(AppOpenResult { version })
         }
         .await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |_| Outcome::Pass);
         result
@@ -1583,10 +1629,10 @@ impl Browsers {
                 .await;
             match done {
                 Ok(done) => live.settle_slice().await.map(|()| done),
-                Err(e) => Err(explain(&front, e)),
+                Err(e) => Err(live.unless_silent(explain(&front, e)).await),
             }
         };
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |r| r.outcome);
         let cause = live
@@ -1630,7 +1676,7 @@ impl Browsers {
             }
         };
         let result = go(&live, params.event, step, name).await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |_| Outcome::Pass);
         let cause = live
@@ -1664,7 +1710,7 @@ impl Browsers {
         let live = self.get(session).await?;
         let result = actor(&live).assert_state(&params).await;
         let result = live.with_refusals(result).await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.note(&result, |r| r.outcome);
         with_evidence(&live, result).await
     }
@@ -1698,7 +1744,7 @@ impl Browsers {
             spul_act::assert_history(store, &session.run, &params)
         };
         let result = live.with_refusals(result).await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.note(&result, |r| r.outcome);
         with_evidence(&live, result).await
     }
@@ -2118,7 +2164,7 @@ async fn mount(
         })
     }
     .await;
-    let result = live.unless_escaped(result).await;
+    let result = live.unless_misled(result).await;
     live.end_trace().await;
     live.note(&result, |_| Outcome::Pass);
     let cause = live
@@ -2373,13 +2419,37 @@ impl Live {
 }
 
 impl Live {
+    /// `error`, unless the page did not settle because its browser answers
+    /// nothing any more. That browser is given up, so nothing else waits for it.
+    async fn unless_silent(&self, error: Error) -> Error {
+        let Place::Page(page) = &self.place else {
+            return error;
+        };
+        if error.data.kind != ErrorKind::NotIdle {
+            return error;
+        }
+        match page.tab.browser().silent().await {
+            Some(silent) => silent.into(),
+            None => error,
+        }
+    }
+
     /// Spul's error in the place of any answer once a request got past the
-    /// gate (`spec/world.md`): the page shows what the real network made of
-    /// it, so nothing seen there passes or fails the app.
-    async fn unless_escaped<T>(&self, result: EngineResult<T>) -> EngineResult<T> {
-        let gate = self.gate.lock().await;
-        match gate.as_ref().and_then(SessionGate::escaped) {
-            Some(escaped) => Err(escaped.into()),
+    /// gate (`spec/world.md`), or Spul could not answer one, of the page or of
+    /// its services: the page shows what the real network or that error made
+    /// of it, so nothing seen there passes or fails the app.
+    async fn unless_misled<T>(&self, result: EngineResult<T>) -> EngineResult<T> {
+        if let Some(why) = self
+            .gate
+            .lock()
+            .await
+            .as_ref()
+            .and_then(SessionGate::misled)
+        {
+            return Err(why.into());
+        }
+        match self.slice().and_then(|slice| slice.unanswered()) {
+            Some(why) => Err(ToolError::Internal(why).into()),
             None => result,
         }
     }

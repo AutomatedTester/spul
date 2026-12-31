@@ -952,6 +952,46 @@ async fn hit_testing_returns_the_deepest_node() {
     page.close().await;
 }
 
+#[tokio::test]
+async fn hit_testing_finds_text_that_has_no_element_of_its_own() {
+    let Some(page) = Page::launch().await else {
+        return;
+    };
+    page.load(
+        r#"<body style="margin:0"><div style="width:300px;height:40px">Plain</div>
+        <ul><li id="oak"></li></ul><x-card>Slotted</x-card>
+        <div style="position:absolute;left:0;top:200px;width:300px">Under</div>
+        <div style="position:absolute;left:0;top:200px;width:300px;height:40px;background:white"></div>
+        <script>
+          oak.append("Oak ", "board");
+          customElements.define("x-card", class extends HTMLElement {
+            constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = "<div><slot></slot></div>"; } });
+        </script>"#,
+    )
+    .await;
+    let (_, root) = within(page.tree.snapshot()).await.unwrap();
+    for name in ["Plain", "Oak board", "Slotted"] {
+        let text = find(&root, "text", name).unwrap();
+        let (x, y) = centre(text);
+        assert_eq!(
+            within(page.tree.hit_test(x, y)).await.unwrap(),
+            Some(text.id.clone()),
+            "{name}"
+        );
+    }
+    // Beside the text, and where something covers it, it is not hit.
+    assert_eq!(
+        within(page.tree.hit_test(250.0, 10.0)).await.unwrap(),
+        Some(root.id.clone())
+    );
+    let (x, y) = centre(find(&root, "text", "Under").unwrap());
+    assert_eq!(
+        within(page.tree.hit_test(x, y)).await.unwrap(),
+        Some(root.id.clone())
+    );
+    page.close().await;
+}
+
 /// The diffs the probe sent after `version`, until one reaches a version at
 /// least `until`.
 async fn diffs_after(page: &Page, version: u64) -> Vec<TreeDiff> {
@@ -1290,7 +1330,7 @@ async fn the_cross_check_reports_known_differences_with_their_reason() {
     match page.browser.kind() {
         // Chrome's locator still matches aria-hidden content; the probe
         // knows why.
-        BrowserKind::Chrome => assert!(
+        BrowserKind::Chrome | BrowserKind::Edge => assert!(
             gone.iter()
                 .any(|d| d.difference == Difference::OnlyInBrowser && d.explained.is_some()),
             "{found:?}"

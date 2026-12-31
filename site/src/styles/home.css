@@ -1,0 +1,266 @@
+/* The home page. It shares the guides' colours, which src/styles/theme.css
+ * explains, but not Starlight's layout. Each pair is light, then dark. */
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#f6b01e, #28100c);
+  --ink: light-dark(#3b1712, #fff6e6);
+  --differs: light-dark(#8f1105, #ff9d8a);
+  --film: light-dark(#3b1712, #f6b01e);
+  --frame: light-dark(#bfe3ee, #bfe3ee);
+  --red: light-dark(#d8321c, #d8321c);
+  --red-frame: light-dark(#f0705a, #f0705a);
+  --sheet: light-dark(#ffffff, #3b1712);
+  --typed: light-dark(#f6b01e, #28100c);
+  --printed: light-dark(#3b1712, #28100c);
+  --printed-ink: light-dark(#ffffff, #fff6e6);
+  --foot: light-dark(#3b1712, #28100c);
+  --foot-ink: light-dark(#ffffff, #fff6e6);
+  --edge: clamp(20px, 5vw, 64px);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+@media print {
+  :root:root {
+    color-scheme: light;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font: 17px/1.5 "Schibsted Grotesk Variable", system-ui, sans-serif;
+  overflow-x: hidden;
+}
+
+a {
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+
+a:hover {
+  text-decoration-thickness: 2px;
+}
+
+:focus-visible {
+  outline: 3px solid currentcolor;
+  outline-offset: 3px;
+}
+
+h1,
+h2 {
+  font-weight: 800;
+  text-wrap: balance;
+}
+
+h1 {
+  flex: 3 1 340px;
+  min-width: 0;
+  font-size: clamp(40px, 6.2vw, 80px);
+  line-height: 0.98;
+  letter-spacing: -0.035em;
+}
+
+h2 {
+  font-size: 30px;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+pre {
+  padding: 22px 24px;
+  background: var(--typed);
+  font: 14.5px/1.7 "Spline Sans Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+pre.output {
+  background: var(--printed);
+  color: var(--printed-ink);
+}
+
+.bar,
+.opening,
+.story,
+.start,
+footer {
+  padding-inline: max(var(--edge), (100vw - 1440px) / 2);
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 24px;
+  padding-block: 18px;
+}
+
+.bar a {
+  text-decoration: none;
+}
+
+.bar a:hover {
+  text-decoration: underline;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+nav {
+  display: flex;
+  gap: 22px;
+}
+
+nav a {
+  padding-block: 10px;
+}
+
+.opening {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 20px 56px;
+  padding-top: clamp(28px, 4vw, 56px);
+}
+
+.opening div {
+  flex: 1 1 280px;
+  min-width: 0;
+  font-size: 19px;
+  line-height: 1.45;
+}
+
+.showing {
+  margin-top: 0.8em;
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+.narrow {
+  display: none !important;
+}
+
+@media (max-width: 600px) {
+  .wide {
+    display: none !important;
+  }
+  .narrow {
+    display: block !important;
+  }
+}
+
+.story {
+  padding-bottom: 56px;
+  font-size: 19px;
+}
+
+.story p {
+  max-width: 760px;
+}
+
+ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px 28px;
+  margin-top: 24px;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: flex;
+  flex: 1 1 210px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 15px;
+}
+
+li strong {
+  font-size: 19px;
+  line-height: 1.3;
+}
+
+.same,
+.differs {
+  font-size: 17px;
+}
+
+.differs {
+  color: var(--differs);
+  font-weight: 700;
+}
+
+.start {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 48px 64px;
+  padding-block: clamp(48px, 6vw, 80px);
+  background: var(--sheet);
+}
+
+section {
+  display: flex;
+  flex: 1 1 320px;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.guides {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+
+.across {
+  flex: 1 1 100%;
+  flex-flow: row wrap;
+  gap: 18px 64px;
+}
+
+.across > * {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.across div {
+  display: grid;
+  gap: 18px;
+}
+
+footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 28px;
+  padding-block: 28px;
+  background: var(--foot);
+  color: var(--foot-ink);
+  font-size: 15px;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+}

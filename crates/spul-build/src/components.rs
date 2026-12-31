@@ -687,6 +687,7 @@ impl Components {
             .args(&tests)
             .current_dir(&self.root)
             .stdin(Stdio::null())
+            .env(crate::npm::PACKAGE, target)
             .env_remove("SPUL_DEP_HASH");
         if let Some(hash) = dep_hash {
             cmd.env("SPUL_DEP_HASH", hash);
@@ -1546,6 +1547,7 @@ fn item(name: &str, outcome: ItemOutcome, reason: Option<String>) -> RunItem {
         name: name.to_string(),
         outcome,
         reason,
+        error_code: None,
     }
 }
 

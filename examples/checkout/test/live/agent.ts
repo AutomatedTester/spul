@@ -10,6 +10,9 @@ const PAGE = "examples/checkout/web/src/main.ts";
 const GUARD = /^.*A-Z0-9.*return;\n/m;
 const TEST = "examples/checkout/suite/discount.e2e.ts";
 const CART = "examples/checkout/suite/cart.e2e.ts";
+// In a new project every test is affected, and the Python probe's own take two
+// minutes, which say nothing of the task.
+const CHECKOUT = ["--filter", "npm:@spul/checkout"];
 
 function spul(...args: string[]): any {
   try {
@@ -32,7 +35,7 @@ async function closeGap(): Promise<void> {
   }
   const on = (...args: string[]) => spul(...args, "--daemon", url);
   on("build", "run");
-  const { items } = on("test", "run", "--selection", "affected");
+  const { items } = on("test", "run", "--selection", "affected", ...CHECKOUT);
   const test = items.find((i: { name: string }) => i.name.includes("removing the last of a product")).name;
   const { session } = on("session", "new", "--test", test, "--capabilities", '["promote"]');
   on("app", "open", "--session", session, "--url", "http://checkout.test/");
@@ -48,7 +51,7 @@ async function closeGap(): Promise<void> {
 
 const [does] = process.argv.slice(2);
 if (does === "fix") {
-  const { items } = spul("test", "run", "--selection", "affected");
+  const { items } = spul("test", "run", "--selection", "affected", ...CHECKOUT);
   const reason = items.find((i: { outcome: string }) => i.outcome === "fail").reason as string;
   spul("timeline", "diverge", "--run", /\brun (r-[\w-]+)/.exec(reason.replace(/^.*first divergence from \S+ in /, ""))![1]!);
   edit(PAGE, GUARD, "");

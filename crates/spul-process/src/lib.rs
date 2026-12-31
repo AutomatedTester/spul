@@ -60,6 +60,11 @@ impl Family {
         }
     }
 
+    /// DIAG
+    pub fn running(&self) -> Vec<usize> {
+        self.all.query_process_id_list().unwrap_or_else(|_| vec![0])
+    }
+
     /// Whether every process in it has ended.
     pub fn is_gone(&self) -> bool {
         self.all

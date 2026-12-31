@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use spul_browser::BrowserSession;
 use spul_protocol::{protocol::ProbeMessage, tool::ToolResult};
 
+use crate::select_all::SELECT_ALL_MODIFIER;
+
 /// One input to the app. Points are in the tree's coordinates.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
@@ -23,6 +25,13 @@ pub enum Input {
     Press { at: (f64, f64) },
     /// Replace the text of the field that has the focus.
     ReplaceText { text: String },
+    /// Press and release these keys, one after the other, each as WebDriver
+    /// writes it. Only an app whose probe asks for keys gets any.
+    Keys { keys: Vec<String> },
+    /// Hold these keys down one after the other, each as WebDriver writes it,
+    /// and release them in reverse: a key, after its modifiers. It goes to
+    /// whatever has the focus.
+    Chord { keys: Vec<String> },
     /// Scroll what is under `at` to bring what is `by` away from it there, or
     /// as near as one turn or swipe can. The pipeline looks again, and asks
     /// for the rest.
@@ -104,6 +113,7 @@ impl<B: BrowserSession> App for B {
                 let keys = replace_keys(text);
                 keys.iter().filter(|k| k["type"] == "keyDown").count()
             }
+            Input::Keys { keys } | Input::Chord { keys } => keys.len(),
             _ => 1,
         }
     }
@@ -122,6 +132,18 @@ fn webdriver_input(input: &Input) -> Value {
         ]),
         Input::ReplaceText { text } => {
             json!([{"type": "key", "id": "spul-keyboard", "actions": replace_keys(text)}])
+        }
+        Input::Keys { keys } => {
+            let presses = keys.iter().flat_map(|key| {
+                ["keyDown", "keyUp"].map(|which| json!({"type": which, "value": key}))
+            });
+            json!([{"type": "key", "id": "spul-keyboard", "actions": presses.collect::<Vec<_>>()}])
+        }
+        Input::Chord { keys } => {
+            let down = keys.iter().map(|k| json!({"type": "keyDown", "value": k}));
+            let up = keys.iter().rev();
+            let up = up.map(|k| json!({"type": "keyUp", "value": k}));
+            json!([{"type": "key", "id": "spul-keyboard", "actions": down.chain(up).collect::<Vec<_>>()}])
         }
         // The wheel takes whole pixels.
         Input::Scroll {
@@ -150,15 +172,6 @@ fn pointer(actions: Vec<Value>) -> Value {
         "actions": actions,
     }])
 }
-
-/// The modifier that selects all with A: Command on a Mac, else Control.
-/// The daemon launches Chrome on its own machine, so its OS is the
-/// browser's. CI runs tests/type_text.rs on macOS too.
-pub(crate) const SELECT_ALL_MODIFIER: &str = if cfg!(target_os = "macos") {
-    "\u{E03D}"
-} else {
-    "\u{E009}"
-};
 
 /// The WebDriver Backspace key.
 const BACKSPACE: &str = "\u{E003}";

@@ -374,17 +374,68 @@ function summarizeAction(body: Record<string, unknown>): string {
         ? `send ${String(body["method"])} ${String(body["path"])} to ${String(body["service"])}`
         : `spul: ${String(body["event"])}`;
   }
+  if (body["source"] === "bidi") return summarizeBidi(body);
+  if (body["source"] === "webdriver") return summarizeWebDriver(body);
+  if (body["source"] === "cypress") return summarizeCypress(body);
   const intent = String(body["intent"]);
   const locator = body["locator"] ? describeLocator(body["locator"] as LocatorLike) : "";
   let what: string;
   if (intent === "open") what = `open ${String(body["url"])}`;
   else if (intent === "type") what = `type ${JSON.stringify(body["text"])} into ${locator}`;
+  else if (intent === "press") what = `press ${String(body["key"])}${locator ? ` on ${locator}` : ""}`;
   else if (intent === "choose") what = `choose ${JSON.stringify(body["text"])} in ${locator}`;
   else if (intent === "assert") what = `assert ${locator} ${describeExpect((body["expect"] as Record<string, unknown>) ?? {})}`;
   else what = `${intent} ${locator}`;
   const outcome = body["outcome"] === undefined ? "" : `: ${String(body["outcome"])}`;
   const detail = body["detail"] === undefined ? "" : `: ${String(body["detail"])}`;
   return `${what}${outcome}${detail}`;
+}
+
+/** A command that a suite Spul records as it is sent over WebDriver BiDi, or
+ * the browser's answer to one. */
+function summarizeBidi(body: Record<string, unknown>): string {
+  if (body["reply_to"] !== undefined) {
+    const command = `command ${String(body["reply_to"])}`;
+    return body["ok"] === true ? `browser answered ${command}` : `${command} failed: ${String(body["error"])}: ${String(body["message"])}`;
+  }
+  const params = (body["params"] ?? {}) as { url?: unknown; locator?: { type: string; value: unknown } };
+  const command = String(body["command"]);
+  if (params.locator) {
+    const { type, value } = params.locator;
+    return `${command} ${type} ${typeof value === "string" ? value : JSON.stringify(value)}`;
+  }
+  return typeof params.url === "string" ? `${command} ${params.url}` : command;
+}
+
+/** The same for a request over classic WebDriver. The ids in its path say
+ * nothing to a reader. */
+function summarizeWebDriver(body: Record<string, unknown>): string {
+  if (body["reply_to"] !== undefined) {
+    const request = `request ${String(body["reply_to"])}`;
+    return body["status"] === 200 ? `browser answered ${request}` : `${request} failed: ${String(body["status"])}`;
+  }
+  const path = String(body["path"])
+    .replace(/^\/session\/[^/]+\//, "")
+    .replace(/^\/session\/[^/]+$/, "/session/…")
+    .replace(/^(element|shadow)\/[^/]{8,}/, "$1/…");
+  const sent = (body["body"] ?? {}) as { url?: unknown; using?: unknown; value?: unknown; text?: unknown };
+  let what = "";
+  if (typeof sent.using === "string") what = ` ${sent.using} ${String(sent.value)}`;
+  else if (typeof sent.url === "string") what = ` ${sent.url}`;
+  else if (typeof sent.text === "string") what = ` ${JSON.stringify(sent.text)}`;
+  return `${String(body["method"])} ${path}${what}`;
+}
+
+/** A command of a Cypress suite, as the suite writes it, or how it ended. */
+function summarizeCypress(body: Record<string, unknown>): string {
+  if (body["command"] === undefined && body["reply_to"] === undefined) return `test failed: ${String(body["error"])}`;
+  if (body["reply_to"] !== undefined) {
+    const command = `command ${String(body["reply_to"])}`;
+    return body["ok"] === true ? `Cypress finished ${command}` : `${command} failed: ${String(body["error"])}`;
+  }
+  const args = Array.isArray(body["args"]) ? body["args"].map((arg) => JSON.stringify(arg)).join(", ") : "";
+  const test = typeof body["test"] === "string" ? ` in ${body["test"]}` : "";
+  return `cy.${String(body["command"])}(${args})${test}`;
 }
 
 function countOps(diff: TreeDiff): string {

@@ -196,6 +196,22 @@ export type ProbeMessage =
 export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
+  /** How to scroll this node into view if a panel, not the page, cuts it off. */
+  | { type: "wheel"; node: string }
+  /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
+  | { type: "choose"; node: string }
+  /** Ends the last choose, and closes the list. Says whether the option was chosen. */
+  | { type: "chosen" }
+  /** How to type this text into this field, which has the focus, if the browser gives it parts of its own, as a date input has. locale: the browser's own language, which orders them. */
+  | { type: "fill"; node: string; text: string; locale?: string }
+  /** Ends the last fill. Says whether the field took the text. */
+  | { type: "filled" }
+  /** The mouse button is held down for a drag: marks an input, and is no work. */
+  | { type: "drag.held" }
+  /** The button is released: marks an input, and waits for a drag of the browser's own to end. */
+  | { type: "drag.released" }
+  /** Whether that drag ended. */
+  | { type: "drag.ended" }
   | { type: "register"; work: string; periodic: boolean }
   /** Marks what the page may not have been told of: an input, such as a hover
    * (the default), or a step in the tab's history. */
@@ -208,7 +224,9 @@ export type ProbeCommand =
   /** The document asked for code that its HTML did not name; called: with import(), as far as the browser can tell. */
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
-  | { type: "import.ended"; url: string; loaded: boolean };
+  | { type: "import.ended"; url: string; loaded: boolean }
+  /** What becomes of a fetch, an XMLHttpRequest or a script element that runs as soon as it comes, of the document's: replies once it has taken the answer, or given up. */
+  | { type: "answer.taken"; method: string; url: string };
 
 /** The reply to a snapshot command. */
 export interface ProbeSnapshot {
@@ -218,6 +236,30 @@ export interface ProbeSnapshot {
 
 /** The reply to a hitTest command: the node id at the point, or null. */
 export type ProbeHitTest = string | null;
+
+/** The reply to a wheel command: turn the wheel at x and y, viewport CSS pixels, by dx and dy, CSS pixels to the right and down. */
+export interface ProbeWheel {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
+
+/** The reply to a choose command: what chooses the option. */
+export interface ProbeChoice {
+  /** The keys to press and release one after the other, each as WebDriver writes it. */
+  keys: string[];
+  /** How many inputs the probe marks as they are pressed: each key that the page hears, and the choice. */
+  marks: number;
+}
+
+/** The reply to a fill command. Without keys, nothing was done. */
+export interface ProbeFilling {
+  /** The keys to press and release one after the other, each as WebDriver writes it. */
+  keys?: string[];
+  /** How a text for the field is written, as this one is not. Without it and keys, no keys can set it: none do, or it does not have the focus. */
+  takes?: string;
+}
 
 /** The clock probe's reply to clock.advance and clock.now. Times are Date.now values. */
 export interface ProbeClockState {
@@ -241,11 +283,22 @@ export interface ProbeClockConfig {
 export interface ProbeReplies {
   snapshot: ProbeSnapshot;
   hitTest: ProbeHitTest;
+  /** Null if no panel cuts the node off, or none can be reached. */
+  wheel: ProbeWheel | null;
+  choose: ProbeChoice | null;
+  chosen: boolean;
+  /** Null for a field that takes a text as it is. */
+  fill: ProbeFilling | null;
+  filled: boolean;
+  "drag.held": null;
+  "drag.released": null;
+  "drag.ended": boolean;
   register: null;
   mark: null;
   "navigation.ended": null;
   "import.started": null;
   "import.ended": null;
+  "answer.taken": boolean | null;
   "clock.advance": ProbeClockState;
   "clock.now": ProbeClockState;
 }
@@ -343,7 +396,7 @@ export interface ServiceWork {
   detail?: string;
   /** Declared periodic work, which settling never waits for. */
   periodic?: boolean;
-  /** A job that waits to run, here or in another process of the service. */
+  /** A job that waits to run, here or in another process of the service, or a message that queues jobs which have no id yet and is named after the queue. */
   queued?: boolean;
   trace_id?: string;
 }
@@ -443,6 +496,11 @@ export interface Run {
   test?: string;
   /** The full git commit the run was built from. */
   commit?: string;
+  /**
+   * The full git commit checked out when the run started, where tracked files
+   * differed from it. Never beside commit.
+   */
+  changed_from?: string;
   /** What drove the run's app; absent means browser. */
   client?: SessionClient;
   /** Where the run's app ran; absent means web. */
@@ -599,14 +657,19 @@ export interface Choice {
 export interface ProtocolError {
   code: number;
   message: string;
-  /** choices: for a value that named nothing, the values that would have, closest first. */
-  data: { kind: ErrorKind; candidates: Candidate[]; choices?: Choice[]; next: NextCall[] };
+  /** error_code: the problem, in words, such as no-browser, when it has a code.
+   * choices: for a value that named nothing, the values that would have, closest first. */
+  data: { kind: ErrorKind; error_code?: string; candidates: Candidate[]; choices?: Choice[]; next: NextCall[] };
 }
 
 export interface RunResult {
   outcome: Outcome;
   run: string;
-  items: { name: string; outcome: Outcome | "skipped"; reason?: string }[];
+  items: { name: string; outcome: Outcome | "skipped"; reason?: string; error_code?: string }[];
+  /** Why the run came out as it did, when no item says so. */
+  reason?: string;
+  /** The code of the problem reason describes. */
+  error_code?: string;
   bytes?: number;
   /** When items were cut to fit max_bytes: handles for the rest. */
   handles?: string[];
@@ -790,6 +853,8 @@ export interface AssertResult {
   outcome: Outcome;
   detail: string;
   events?: number[];
+  /** The problem, in words, when it has a code. */
+  error_code?: string;
 }
 
 /** Params and result for each method. */
@@ -815,9 +880,17 @@ export interface Methods {
   "act.perform": {
     params: {
       session: string;
-      intent: "tap" | "type" | "choose" | "scroll" | "hover";
-      locator: Locator;
+      intent: "tap" | "type" | "choose" | "scroll" | "hover" | "press" | "upload" | "drag";
+      /** What to act on. Only press goes without: its key goes to whatever has the focus. */
+      locator?: Locator;
+      /** What to type, or the accessible name of the option to choose in the <select> or the listbox. */
       text?: string;
+      /** What press presses, such as "a", "Escape" or "Shift+Tab". */
+      key?: string;
+      /** The files that upload picks, by their paths from the root of the repository. */
+      files?: string[];
+      /** Where drag lets go of what locator finds. */
+      to?: Locator;
       max_bytes?: number;
     };
     result: ActPerformResult;

@@ -13,7 +13,8 @@ use spul_semantic::TreeSource;
 pub trait NativeApps: Send + Sync {
     /// An app that no other session has, with nothing left in it of an
     /// earlier one's. One that fails, or is dropped before it is done, has
-    /// to end what it started: nothing else will.
+    /// to end what it started: nothing else will. The engine drops it when it
+    /// shuts down, and the process may exit right after.
     async fn start(&self) -> ToolResult<Arc<dyn NativeApp>>;
 }
 

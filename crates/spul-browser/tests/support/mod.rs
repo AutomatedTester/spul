@@ -8,6 +8,7 @@ use std::sync::Arc;
 use spul_browser::{
     browser::{Browser, BrowserKind, LaunchOptions},
     endpoint::{Endpoint, EndpointConfig, Timelines},
+    server::Browsers,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -88,7 +89,7 @@ pub async fn endpoint() -> Option<(Endpoint, Arc<FakeTimeline>)> {
 /// here does, so they have chromedriver talk to Chrome over pipes instead.
 pub async fn endpoint_with(config: EndpointConfig) -> Option<(Endpoint, Arc<FakeTimeline>)> {
     let mut options = options()?;
-    if cfg!(windows) && options.browser == BrowserKind::Chrome {
+    if cfg!(windows) && options.browser != BrowserKind::Firefox {
         options.args.push("--remote-debugging-pipe".to_owned());
     }
     Some(endpoint_of(options, config).await)
@@ -97,13 +98,13 @@ pub async fn endpoint_with(config: EndpointConfig) -> Option<(Endpoint, Arc<Fake
 /// Starts a BiDi endpoint for the browser of these options, and gives the fake
 /// timeline its sessions record into.
 pub async fn endpoint_of(
-    options: LaunchOptions,
+    browsers: impl Into<Browsers>,
     config: EndpointConfig,
 ) -> (Endpoint, Arc<FakeTimeline>) {
     let timeline = Arc::new(FakeTimeline::default());
     let shared = timeline.clone();
     let timelines: Timelines = Arc::new(move || Ok(shared.clone() as Arc<dyn TimelineWriter>));
-    let endpoint = Endpoint::bind_with("127.0.0.1:0", options, timelines, config)
+    let endpoint = Endpoint::bind_with("127.0.0.1:0", browsers, timelines, config)
         .await
         .unwrap();
     (endpoint, timeline)

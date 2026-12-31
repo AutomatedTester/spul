@@ -37,6 +37,9 @@ struct Phone {
     stays: Option<String>,
     /// Whether closing it never ends.
     hangs: bool,
+    /// What it does not get done with until it is told to: `start`,
+    /// `start_clock` or `close`.
+    slow_to: Option<&'static str>,
     /// The clock it is to start with, when that is not the phone's own.
     clock: Option<ProbeClockConfig>,
     /// Why its clock cannot be set.
@@ -90,7 +93,23 @@ impl Phone {
 }
 
 #[derive(Clone, Default)]
-struct Fake(Arc<Mutex<Phone>>);
+struct Fake(Arc<Mutex<Phone>>, Arc<Slow>);
+
+/// What is said about the step the phone is slow to do.
+#[derive(Default)]
+struct Slow {
+    begun: tokio::sync::Notify,
+    go_on: tokio::sync::Notify,
+}
+
+/// A start under way. Dropped, it ends what it started.
+struct Starting(Fake);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        self.0.phone().log.push("start given up".into());
+    }
+}
 
 impl Fake {
     fn phone(&self) -> std::sync::MutexGuard<'_, Phone> {
@@ -99,14 +118,24 @@ impl Fake {
     fn log(&self) -> Vec<String> {
         self.phone().log.clone()
     }
+    async fn slowly(&self, step: &str) {
+        let slow = self.phone().slow_to == Some(step);
+        if slow {
+            self.1.begun.notify_one();
+            self.1.go_on.notified().await;
+        }
+    }
 }
 
 #[async_trait]
 impl NativeApps for Fake {
     async fn start(&self) -> ToolResult<Arc<dyn NativeApp>> {
-        let mut phone = self.phone();
-        phone.log.push("start".into());
-        match phone.broken.clone() {
+        self.phone().log.push("start".into());
+        let starting = Starting(self.clone());
+        self.slowly("start").await;
+        std::mem::forget(starting);
+        let broken = self.phone().broken.clone();
+        match broken {
             Some(why) => Err(ToolError::Internal(why)),
             None => Ok(Arc::new(self.clone())),
         }
@@ -138,6 +167,7 @@ impl NativeApp for Fake {
         Ok(())
     }
     async fn start_clock(&self, config: &ProbeClockConfig) -> ToolResult<()> {
+        self.slowly("start_clock").await;
         let mut phone = self.phone();
         phone.clock = Some(config.clone());
         phone
@@ -156,6 +186,7 @@ impl NativeApp for Fake {
         if hangs {
             std::future::pending::<()>().await;
         }
+        self.slowly("close").await;
         let phone = self.phone();
         phone
             .stays
@@ -626,4 +657,55 @@ async fn shutting_down_closes_the_app() {
     c.daemon.shutdown().await;
     assert_eq!(c.phone.log().last().unwrap(), "close");
     assert_eq!(c.outcome(&run), RunOutcome::ToolError);
+}
+
+/// Shuts the daemon down once the phone is busy with what it is slow to do,
+/// and gives what had been done to the phone by the time that was over.
+async fn shut_down_meanwhile(c: &Client) -> Vec<String> {
+    c.phone.1.begun.notified().await;
+    c.daemon.shutdown().await;
+    c.phone.log()
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutting_down_gives_up_an_app_that_is_starting() {
+    let c = Client::new("");
+    c.phone.phone().slow_to = Some("start");
+    let new = c.call(Method::SessionNew, json!({}));
+    let (new, log) = tokio::join!(new, shut_down_meanwhile(&c));
+    assert_eq!(log, ["start", "start given up"]);
+    let error = new.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::ToolError);
+    assert!(error.message.contains("shutting down"), "{error:?}");
+    assert!(c.store().runs().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutting_down_closes_an_app_whose_clock_is_being_set() {
+    let c = Client::new(ON_A_CLOCK);
+    c.phone.phone().slow_to = Some("start_clock");
+    let new = c.call(Method::SessionNew, json!({}));
+    let (new, log) = tokio::join!(new, shut_down_meanwhile(&c));
+    assert_eq!(log, ["start", "close"]);
+    let error = new.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::ToolError);
+    assert!(error.message.contains("shutting down"), "{error:?}");
+    assert!(c.store().runs().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutting_down_waits_for_an_app_that_is_closing() {
+    let c = Client::new("");
+    let (s, run) = c.opened().await;
+    c.phone.phone().slow_to = Some("close");
+    let (ended, ()) = tokio::join!(c.end(&s), async {
+        c.phone.1.begun.notified().await;
+        let mut shutdown = std::pin::pin!(c.daemon.shutdown());
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut shutdown).await;
+        assert!(early.is_err(), "it did not wait for the app to close");
+        c.phone.1.go_on.notify_one();
+        shutdown.await;
+    });
+    ended.unwrap();
+    assert_eq!(c.outcome(&run), RunOutcome::Pass);
 }

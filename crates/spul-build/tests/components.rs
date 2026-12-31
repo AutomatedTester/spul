@@ -61,7 +61,8 @@ fn repo() -> tempfile::TempDir {
          import { strictEqual } from \"node:assert\";\n\
          import { sides } from \"./sides.mjs\";\n\
          test(\"shows the outcome\", () => strictEqual(sides, 2));\n\
-         test(\"sees its node's hash\", () => strictEqual(process.env.SPUL_DEP_HASH?.startsWith(\"sha256:\"), true));\n",
+         test(\"sees its node's hash\", () => strictEqual(process.env.SPUL_DEP_HASH?.startsWith(\"sha256:\"), true));\n\
+         test(\"sees what it is a test of\", () => strictEqual(process.env.SPUL_PACKAGE, \"component:badge\"));\n",
     );
     write(r, "web/test/sides.mjs", "export const sides = 2;\n");
     t
@@ -425,6 +426,10 @@ fn testing_a_component_builds_its_page_and_runs_its_tests() {
         names,
         [
             ("component:badge::sees its node's hash", ItemOutcome::Pass),
+            (
+                "component:badge::sees what it is a test of",
+                ItemOutcome::Pass
+            ),
             ("component:badge::shows the outcome", ItemOutcome::Pass),
         ],
         "{:?}",

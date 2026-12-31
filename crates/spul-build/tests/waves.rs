@@ -56,6 +56,7 @@ impl BuildAdapter for Fake {
             name: format!("{id}::{name}"),
             outcome,
             reason: None,
+            error_code: None,
         };
         match fs::read_to_string(file).unwrap().as_str() {
             "fail unless again" if !self.root.join("again").exists() => {

@@ -52,7 +52,8 @@ fn what_is_written_out_is_marked_and_has_no_reference_left() {
         )
         .is_empty());
         for text in [&skill.file, &skill.prompt] {
-            assert!(!text.contains("{{"), "{text}");
+            // A workflow's own expressions are written `${{ ... }}`.
+            assert!(!text.replace("${{", "").contains("{{"), "{text}");
         }
         assert!(!skill.prompt.contains("--json"), "{}", skill.prompt);
     }
@@ -151,4 +152,23 @@ fn renaming_a_method_or_a_param_breaks_the_skills_that_use_it() {
         "{}",
         lines(&problems)
     );
+}
+
+/// A skill's own code calls a method by its name in the protocol. Written as
+/// a `tool` reference it would come out as a command or an MCP tool instead.
+#[test]
+fn code_in_a_skill_calls_methods_by_their_names() {
+    let protocol = Protocol::current();
+    let mut wrong = Vec::new();
+    for skill in &Library::shipped().skills {
+        for text in [&skill.file, &skill.prompt] {
+            for after in text.split("caller.call(\"").skip(1) {
+                let name = after.split('"').next().unwrap();
+                if protocol.method(name).is_err() {
+                    wrong.push(format!("{}: {name}", skill.name));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "no such method:\n{}", wrong.join("\n"));
 }

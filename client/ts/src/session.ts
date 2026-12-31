@@ -28,33 +28,45 @@ export interface Caller {
   call<M extends Method>(method: M, params: Methods[M]["params"]): Promise<Methods[M]["result"]>;
 }
 
+/** An error's message, after its code if it has one. A test runner reports
+ * only the message, so this is how the code reaches Spul's result for the test. */
+export function coded(message: string, code: string | undefined): string {
+  return code === undefined ? message : `error[${code}]: ${message}`;
+}
+
 /** The daemon judged the app wrong: an action or assertion failed. */
 export class SpulFailure extends Error {
   readonly events: number[];
-  constructor(detail: string, events: number[] = []) {
-    super(detail);
+  /** The problem, in words, when it has a code. */
+  readonly errorCode: string | undefined;
+  constructor(detail: string, events: number[] = [], errorCode?: string) {
+    super(coded(detail, errorCode));
     this.name = "SpulFailure";
     this.events = events;
+    this.errorCode = errorCode;
   }
 }
 
 /** Spul itself failed. This is neither a pass nor a fail of the app. */
 export class SpulToolError extends Error {
   readonly events: number[];
-  constructor(detail: string, events: number[] = []) {
-    super(detail);
+  /** The problem, in words, such as no-browser, when it has a code. */
+  readonly errorCode: string | undefined;
+  constructor(detail: string, events: number[] = [], errorCode?: string) {
+    super(coded(detail, errorCode));
     this.name = "SpulToolError";
     this.events = events;
+    this.errorCode = errorCode;
   }
 }
 
-function verdict(outcome: Outcome, detail: string, events?: number[]): void {
-  if (outcome === "fail") throw new SpulFailure(detail, events);
-  if (outcome === "tool_error") throw new SpulToolError(detail, events);
+function verdict(outcome: Outcome, detail: string, events?: number[], code?: string): void {
+  if (outcome === "fail") throw new SpulFailure(detail, events, code);
+  if (outcome === "tool_error") throw new SpulToolError(detail, events, code);
 }
 
 function assertion(result: AssertResult): AssertResult {
-  verdict(result.outcome, result.detail, result.events);
+  verdict(result.outcome, result.detail, result.events, result.error_code);
   return result;
 }
 
@@ -118,14 +130,23 @@ export class Element extends Scope {
   choose(option: string): Promise<ActResult> { return this.#act("choose", option); }
   scroll(): Promise<ActResult> { return this.#act("scroll"); }
   hover(): Promise<ActResult> { return this.#act("hover"); }
+  /** Presses a key, such as "Enter", "a" or "Shift+Tab", on this element: one
+   * that has the focus, or that text is typed into. */
+  press(key: string): Promise<ActResult> { return act(this.session, { intent: "press", locator: this.locator, key }); }
 
-  async #act(intent: Methods["act.perform"]["params"]["intent"], text?: string): Promise<ActResult> {
-    const params: Methods["act.perform"]["params"] = { session: this.session.id, intent, locator: this.locator };
-    if (text !== undefined) params.text = text;
-    const result = await this.session.caller.call("act.perform", params);
-    verdict(result.outcome, `${intent} on ${describe(this.locator)}: ${result.outcome}`);
-    return result;
+  #act(intent: Intent, text?: string): Promise<ActResult> {
+    return act(this.session, { intent, locator: this.locator, ...(text === undefined ? {} : { text }) });
   }
+}
+
+type ActParams = Methods["act.perform"]["params"];
+type Intent = ActParams["intent"];
+
+async function act(session: Session, params: Omit<ActParams, "session">): Promise<ActResult> {
+  const result = await session.caller.call("act.perform", { session: session.id, ...params });
+  const on = params.locator ? ` on ${describe(params.locator)}` : "";
+  verdict(result.outcome, `${params.intent}${on}: ${result.outcome}`);
+  return result;
 }
 
 function describe(locator: Locator): string {
@@ -256,6 +277,10 @@ export class Session {
     const { name, setup, inputs } = this.snapshot;
     return this.caller.call("snapshot.save", { session: this.id, name, setup, inputs });
   }
+
+  /** Presses a key, such as "Escape", "a" or "Shift+Tab", wherever the focus
+   * is. */
+  press(key: string): Promise<ActResult> { return act(this, { intent: "press", key }); }
 
   open(url: string): Promise<Methods["app.open"]["result"]> {
     return this.caller.call("app.open", { session: this.id, url });
