@@ -284,6 +284,30 @@ test("a retry waits for its delay on the service's clock", async (t) => {
   assert.deepEqual(said(conn), ["started reminder", "failed reminder", "queued reminder"]);
 });
 
+// Each part of pg-boss that does something now and then locks the same row to
+// say that it does. All of them are due at once when the clock moves, and one
+// that gave up on the row would wait for a time that does not come.
+for (const own of [false, true]) {
+  test(`a scheduled job is sent when the clock passes its time, though pg-boss's own row is locked just then, with pg-boss ${own ? "in the service's own files" : "installed"}`, async (t) => {
+    const { database, web, rows } = await shop(t, 7, undefined, [], own ? await bundled(t, { web: "web.mjs", worker: "worker.mjs" }) : fixture);
+    await web.post("/takings", {});
+    const holder = new pg.Client({ connectionString: postgres!.url(database) });
+    await holder.connect();
+    t.after(() => holder.end());
+    // The database is on real time here, where no minute has passed since.
+    await holder.query("UPDATE pgboss.version SET cron_on = NULL");
+    await holder.query("BEGIN");
+    await holder.query("SELECT 1 FROM pgboss.version FOR UPDATE");
+    await web.conn.command({ type: "clock.advance", to_ms: START + 60_000 });
+    const until = async (sql: string) => {
+      while (!(await rows(sql)).length) await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    await until("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%cron_on%'");
+    await holder.query("COMMIT");
+    await until("SELECT 1 FROM pgboss.job WHERE name = 'takings'");
+  });
+}
+
 test("jobs sent together are each queued, and a duplicate is not", async (t) => {
   const { web } = await shop(t);
   assert.deepEqual(await web.post("/newsletters", { emails: ["a@example.com", "b@example.com"] }), { result: null });
