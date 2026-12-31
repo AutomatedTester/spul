@@ -92,6 +92,16 @@ test("the numbers page is in the menu, and shows the earlier runs of a number", 
   await expect(app.link("This page in Markdown")).toBeVisible();
 });
 
+test("the home page leads to the demo, from its menu and from the failure it tells of", async (session) => {
+  const { app } = session;
+  await open(session, "/");
+  await app.link("See this failure in the live view").tap();
+  await expect(app.heading("One failed test, followed to its cause")).toBeVisible();
+  await app.link("spul").tap();
+  await app.navigation("Main").link("Demo").tap();
+  await expect(app.heading("One failed test, followed to its cause")).toBeVisible();
+});
+
 test("the demo follows a failed test to its cause", async (session) => {
   const { app } = session;
   await open(session, "/demo/");
