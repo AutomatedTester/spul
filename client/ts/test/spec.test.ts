@@ -121,7 +121,7 @@ test("the locators, actions and checks describe schema-valid calls", () => {
   const checks: Methods["assert.state"]["params"][] = [
     { session: "s1", locator: row, expect: { visible: true, checked: false, selected: true, current: false } },
     { session: "s1", locator: row, expect: { count: 2 } },
-    { session: "s1", locator: row, expect: { attributes: { href: "/users/*", download: true, target: false } } },
+    { session: "s1", locator: row, expect: { attributes: { href: { contains: "/users/" }, rel: "next", download: true, target: false } } },
     { session: "s1", expect: { url: "/users?page=*" } },
   ];
   for (const params of checks) assert.ok(validate("protocol", "AssertStateParams", params), JSON.stringify(params));

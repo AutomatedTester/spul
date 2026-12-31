@@ -854,10 +854,12 @@ export interface StateExpectation {
   selected?: boolean;
   /** Whether it says it is the current one of its set (aria-current). */
   current?: boolean;
-  /** Attributes as the page wrote them, by name: the value, where * matches any run of
-   * characters, or whether it is there at all. */
-  attributes?: Record<string, string | boolean>;
+  /** Attributes as the page wrote them, by name. */
+  attributes?: Record<string, AttributeExpectation>;
 }
+
+/** An attribute's whole value, a part of it, or whether it is there at all. */
+export type AttributeExpectation = string | boolean | { contains: string };
 
 /** What assert.state checks of the page. */
 export interface PageExpectation {
