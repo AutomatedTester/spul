@@ -1669,7 +1669,9 @@ impl Browsers {
             | Lifecycle::Foreground
             | Lifecycle::Terminate
             | Lifecycle::OpenLink
-            | Lifecycle::Push => {
+            | Lifecycle::Push
+            | Lifecycle::Offline
+            | Lifecycle::Online => {
                 let missing =
                     ToolError::NotImplemented("app.lifecycle, but for back, forward and reload,");
                 let result = Err(missing.into());
