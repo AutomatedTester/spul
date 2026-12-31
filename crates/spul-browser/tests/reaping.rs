@@ -69,6 +69,7 @@ fn profile_dir(created: &Value) -> std::path::PathBuf {
     caps["moz:profile"]
         .as_str()
         .or_else(|| caps["chrome"]["userDataDir"].as_str())
+        .or_else(|| caps["msedge"]["userDataDir"].as_str())
         .unwrap_or_else(|| panic!("no profile directory in {caps}"))
         .into()
 }
