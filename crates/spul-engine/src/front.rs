@@ -327,6 +327,9 @@ impl BrowserSession for Front<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.page.show().await
     }
+    fn button_down(&self) -> bool {
+        self.page.button_down()
+    }
     async fn traverse_history(
         &self,
         step: spul_browser::HistoryStep,

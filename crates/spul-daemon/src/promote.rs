@@ -189,6 +189,7 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
                 "type" => format!("type({})", lit(text("text"))),
                 "choose" => format!("choose({})", lit(text("text"))),
                 "press" => format!("press({})", lit(text("key"))),
+                "drag" => format!("dragTo({})", element(&locator(p, "to")?)?),
                 "upload" => {
                     let files = p.get("files").and_then(Value::as_array);
                     let files = files.into_iter().flatten().filter_map(Value::as_str);

@@ -11,31 +11,33 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, TreeDiff, TreeOp,
     },
     timeline::Stream,
-    tool::ToolError,
 };
 use spul_semantic::{Look, Resolution};
 
 use crate::{
     closest,
     diff::diff,
+    drag::{self, Landing},
     keys,
     upload::{self, File},
     ActResult, Actor, Input, Settled,
 };
 
 /// Where the pipeline will press, once it has aimed on a still tree.
-struct Aim {
+pub(crate) struct Aim {
     target: String,
     /// The nodes around the target, nearest first, as `{node, role, name}`.
     ancestors: Vec<Value>,
-    role: String,
-    name: String,
-    point: Option<(f64, f64)>,
+    pub(crate) role: String,
+    pub(crate) name: String,
+    pub(crate) point: Option<(f64, f64)>,
     /// Whether it is a `<select>` to choose in: the browser draws its list
     /// outside the page, where nothing can be pressed.
     is_select: bool,
+    /// Where to drop it, for a drag.
+    pub(crate) drop: Option<Landing>,
     /// The document aimed at, if the app can tell.
-    document: Option<String>,
+    pub(crate) document: Option<String>,
 }
 
 pub(crate) async fn perform(
@@ -47,9 +49,6 @@ pub(crate) async fn perform(
             ErrorKind::InvalidParams,
             "type needs the text to type",
         ));
-    }
-    if params.intent == Intent::Drag {
-        return Err(ToolError::NotImplemented("this intent").into());
     }
     let session = params.session.as_str();
     let keys = match params.intent {
@@ -66,6 +65,9 @@ pub(crate) async fn perform(
     };
     let mut first: Option<(Option<String>, u64, Node)> = None;
     let mut chosen: Option<Chosen> = None;
+    let mut chosen_to: Option<Chosen> = None;
+    // Whether the wheel has turned for what to drop on.
+    let mut brought_drop = false;
     let mut attempts = 0;
     // Where the target was when the wheel last turned, and the points
     // already tried from there.
@@ -76,6 +78,10 @@ pub(crate) async fn perform(
     // aiming and pressing.
     if actor.app.show().await? {
         mark(actor).await?;
+        settle_first(actor, 1).await?;
+    }
+    if actor.app.button_down() {
+        drag::let_go(actor).await?;
         settle_first(actor, 1).await?;
     }
     let aim = loop {
@@ -109,6 +115,7 @@ pub(crate) async fn perform(
                 name: target.name.clone(),
                 point: None,
                 is_select: false,
+                drop: None,
                 document,
             };
         }
@@ -118,8 +125,31 @@ pub(crate) async fn perform(
         };
         check_actionable(target, params.intent, session)?;
 
+        let to = match (params.intent, &params.to) {
+            (Intent::Drag, Some(to)) => {
+                let to = choose(actor, &root, &document, to, session, &mut chosen_to)?;
+                drag::check(target, to, session)?;
+                Some(to)
+            }
+            (Intent::Drag, None) => return Err(drag::nowhere()),
+            _ => None,
+        };
+
         let viewport = root.bounds;
-        if !in_view(&target.bounds, &viewport) {
+        let away = !in_view(&target.bounds, &viewport);
+        if away && brought_drop {
+            return Err(drag::too_far(target, to.unwrap_or(target), session));
+        }
+        // What to bring into view, and what box to bring to the middle.
+        let bring = match to {
+            _ if away => Some((target, target.bounds)),
+            Some(to) if !in_view(&to.bounds, &viewport) => {
+                brought_drop = true;
+                Some((to, drag::between(&target.bounds, &to.bounds)))
+            }
+            _ => None,
+        };
+        if let Some((target, middle)) = bring {
             // A turn that moved the target starts afresh; one that did not
             // is tried again from another point, until none is left.
             if scrolled_from != Some(target.bounds) {
@@ -142,7 +172,7 @@ pub(crate) async fn perform(
             wheels += 1;
             tried.push(point);
             scrolled_from = Some(target.bounds);
-            scroll_towards(actor, &target.bounds, point).await?;
+            scroll_towards(actor, &middle, point).await?;
             continue; // Scrolling can re-render: look again.
         }
         // Only aiming counts against a tree that will not hold still.
@@ -155,11 +185,19 @@ pub(crate) async fn perform(
                 name: target.name.clone(),
                 point: None,
                 is_select: false,
+                drop: None,
                 document,
             };
         }
 
         let point = pick_point(actor, &root, target, session).await?;
+        let drop = match to {
+            Some(to) => Some(Landing {
+                node: to.clone(),
+                at: pick_point(actor, &root, to, session).await?,
+            }),
+            None => None,
+        };
         if params.intent == Intent::Hover {
             // The move is the hover itself: it waits for the action event,
             // so all it sets off comes after that event and names it.
@@ -170,6 +208,7 @@ pub(crate) async fn perform(
                 name: target.name.clone(),
                 point: Some(point),
                 is_select: false,
+                drop: None,
                 document,
             };
         }
@@ -196,6 +235,7 @@ pub(crate) async fn perform(
                 name: target.name.clone(),
                 point: Some(point),
                 is_select: option.is_some(),
+                drop,
                 document,
             };
         }
@@ -215,6 +255,9 @@ pub(crate) async fn perform(
     }
     if let (Intent::Press, Some(key)) = (params.intent, &params.key) {
         record["key"] = json!(key);
+    }
+    if let (Some(drop), Some(to)) = (&aim.drop, &params.to) {
+        record["to"] = drop.record(to);
     }
     if params.intent == Intent::Upload {
         record["files"] = files.iter().map(|f| f.record.clone()).collect();
@@ -239,6 +282,7 @@ pub(crate) async fn perform(
             let keys = keys.expect("a press has its keys");
             type_keys(actor, &aim, Input::Chord { keys }, session, &cause).await?
         }
+        Intent::Drag => drag::drag(actor, &aim, params, &mut chosen_to, &cause).await?,
         Intent::Upload => pick(actor, &aim, &files, session, &cause).await?,
         Intent::Hover => {
             if let Some(at) = aim.point {
@@ -250,7 +294,7 @@ pub(crate) async fn perform(
             settle_and_log(actor, 1, Some(&cause)).await?.navigated
         }
         // Scroll already settled after each wheel turn.
-        Intent::Scroll | Intent::Drag => false,
+        Intent::Scroll => false,
     };
 
     let Look {
@@ -285,12 +329,12 @@ pub(crate) async fn perform(
 }
 
 /// Asks the probe to mark an input it cannot see for itself.
-async fn mark(actor: &Actor<'_>) -> ActResult<()> {
+pub(crate) async fn mark(actor: &Actor<'_>) -> ActResult<()> {
     probe(actor, ProbeCommand::Mark { reason: None }).await?;
     Ok(())
 }
 
-async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
+pub(crate) async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
     let command = serde_json::to_value(command).expect("a probe command serialises");
     Ok(actor.app.probe_call(command).await?)
 }
@@ -518,7 +562,7 @@ async fn choose_with_keys(
 }
 
 /// Whether an input landed on another page than the one aimed at.
-fn landed_elsewhere(settled: &Settled, aim: &Aim) -> bool {
+pub(crate) fn landed_elsewhere(settled: &Settled, aim: &Aim) -> bool {
     let aimed_at = aim.document.as_ref();
     aimed_at.is_some_and(|aimed_at| settled.marked_by.iter().any(|by| by != aimed_at))
 }
@@ -552,7 +596,7 @@ async fn settle_first(actor: &Actor<'_>, inputs: usize) -> ActResult<()> {
 }
 
 /// Settles after `inputs` marks and records the logs.
-async fn settle_and_log(
+pub(crate) async fn settle_and_log(
     actor: &Actor<'_>,
     inputs: usize,
     cause: Option<&str>,
@@ -567,7 +611,7 @@ async fn settle_and_log(
 }
 
 /// The node an action chose, on the page it chose it from.
-struct Chosen {
+pub(crate) struct Chosen {
     document: Option<String>,
     node: String,
     /// Whether it has been the only match at every look, hidden ones counted.
@@ -578,7 +622,7 @@ struct Chosen {
 /// later looks stay with that node: scrolling can reveal another match, or
 /// hide this one, and must not swap one for the other. A node drawn again
 /// with a new id is followed only if nothing else ever matched.
-fn choose<'t>(
+pub(crate) fn choose<'t>(
     actor: &Actor<'_>,
     root: &'t Node,
     document: &Option<String>,
@@ -814,7 +858,7 @@ fn has(list: &[String], what: &str) -> bool {
     list.iter().any(|s| s == what)
 }
 
-fn centre(b: &Bounds) -> (f64, f64) {
+pub(crate) fn centre(b: &Bounds) -> (f64, f64) {
     (b.x + b.width / 2.0, b.y + b.height / 2.0)
 }
 
@@ -823,7 +867,7 @@ fn inside(b: &Bounds, (x, y): (f64, f64)) -> bool {
 }
 
 /// In view when its centre is inside the viewport.
-fn in_view(b: &Bounds, viewport: &Bounds) -> bool {
+pub(crate) fn in_view(b: &Bounds, viewport: &Bounds) -> bool {
     inside(viewport, centre(b))
 }
 
@@ -995,7 +1039,7 @@ pub(crate) fn look_at_tree(session: &str) -> Vec<NextCall> {
     }]
 }
 
-fn not_actionable(message: String, session: &str) -> Error {
+pub(crate) fn not_actionable(message: String, session: &str) -> Error {
     Error::new(ErrorKind::NotActionable, message).with_next(look_at_tree(session))
 }
 

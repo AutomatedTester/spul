@@ -98,6 +98,11 @@ pub trait BrowserSession: Send + Sync {
     }
     /// Dispatches primitive input as BiDi `input.performActions` sources.
     async fn perform_input(&self, actions: Value) -> ToolResult<()>;
+    /// Whether the mouse's button is down: input pressed it, and none has
+    /// released it.
+    fn button_down(&self) -> bool {
+        false
+    }
     /// The next dialog for picking files that the page opened, one it opened
     /// before this was asked too, or `None` if none does `within` that time.
     async fn file_dialog(&self, _within: Duration) -> ToolResult<Option<FileDialog>> {

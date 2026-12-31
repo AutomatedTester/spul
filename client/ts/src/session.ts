@@ -136,6 +136,8 @@ export class Element extends Scope {
   /** Presses this, picks these files in the dialog that opens, by their paths
    * from the root of the repository. */
   upload(...files: string[]): Promise<ActResult> { return act(this.session, { intent: "upload", locator: this.locator, files }); }
+  /** Drags this with the mouse, and lets go of it over the middle of `to`. */
+  dragTo(to: Element): Promise<ActResult> { return act(this.session, { intent: "drag", locator: this.locator, to: to.locator }); }
 
   #act(intent: Intent, text?: string): Promise<ActResult> {
     return act(this.session, { intent, locator: this.locator, ...(text === undefined ? {} : { text }) });
@@ -147,7 +149,7 @@ type Intent = ActParams["intent"];
 
 async function act(session: Session, params: Omit<ActParams, "session">): Promise<ActResult> {
   const result = await session.caller.call("act.perform", { session: session.id, ...params });
-  const on = params.locator ? ` on ${describe(params.locator)}` : "";
+  const on = params.locator ? ` on ${describe(params.locator)}${params.to ? ` to ${describe(params.to)}` : ""}` : "";
   verdict(result.outcome, `${params.intent}${on}: ${result.outcome}`);
   return result;
 }

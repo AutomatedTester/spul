@@ -67,6 +67,7 @@
 // a timer due now waits or runs, or clock.advance runs what fell due. When
 // the next soon timer falls due goes with each report but the marks.
 
+import { trackDrags } from "./drag.ts";
 import { trackFiles } from "./files.ts";
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
@@ -1919,27 +1920,25 @@ function installInputs(
   // A pressed button or key is pending until released, so idle cannot
   // fall between pointerdown and the click, or keydown and keyup.
   // One released after the page has gone is released on the next page.
-  const held = (press: string, releases: string[], reason: string) => {
+  const held = (press: string, releases: string[], reason: string, pressed = () => {}) => {
     let release: (() => void) | undefined;
+    const released = () => {
+      release?.();
+      release = undefined;
+    };
     win.addEventListener(
       press,
       () => {
         release ??= tracker.begin(reason);
+        pressed();
       },
       capture,
     );
-    for (const type of releases) {
-      win.addEventListener(
-        type,
-        () => {
-          release?.();
-          release = undefined;
-        },
-        capture,
-      );
-    }
+    for (const type of releases) win.addEventListener(type, released, capture);
+    return released;
   };
-  held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed");
+  const newPress = trackDrags(win as unknown as Window, probeGlobal(win), tracker, () => letGo(), setTimeout);
+  const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
   held("keydown", ["keyup", "pagehide"], "key pressed");
   // A scroll is pending until scrollend. Headless Firefox (no async
   // pan-zoom) sends none after a wheel scroll, so in Gecko a scroll also
