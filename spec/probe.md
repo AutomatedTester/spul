@@ -729,6 +729,28 @@ A probe that knows the service's MongoDB driver does this for each command:
   from a source the probe does not take over, as PyMongo does, the probe seeds
   the driver's own generator.
 
+### MySQL and MariaDB
+
+A query to one is recorded, and is work, as one to Postgres is. `statement` is
+the text the driver sends, with its `?` where it has them; a name in backticks
+is kept as it is, as other quoted text is. `rows` is how many rows came, or how
+many a statement changed. Two things differ:
+
+- **Time.** Under a virtual clock, a probe has each connection of the service
+  read the session's time: before a statement, it sends
+  `SET timestamp = <seconds since 1970>` on the same connection if the clock
+  has moved since it last did, or the connection is new or was reset. So
+  nothing comes between two statements while the clock stands still, and
+  `ROW_COUNT()` and `FOUND_ROWS()` answer for the statement before them. These
+  statements of the probe's own are neither recorded nor work of their own.
+- **After 2038.** MySQL, and MariaDB before 11.5, know no current time after 19
+  January 2038, 03:14:07 UTC. For a later one, SQL gives that moment, and the
+  probe sends `escaped`.
+
+What a driver asks for itself, such as signing in, choosing a character set or
+`COM_PING`, is neither recorded nor work, but opening a connection is work
+until it is open.
+
 ### What the daemon asks
 
 - `clock.advance` with `to_ms` runs every timer due at or before `to_ms`
