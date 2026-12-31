@@ -31,4 +31,9 @@ A guide is read on GitHub too, so write it as plain Markdown: a `# ` heading
 first, a first sentence that says what it is about, and links to files by
 their path. A link to a file that is not there stops the build.
 
-`spul ci --filter npm:spul-site` builds, checks and tests it, as CI does.
+`suite` holds what a reader does on the site, run by Spul in Chrome or Firefox on
+the built files. It is a package of the repository's, so it needs `npm ci` at the
+root. The rules for tests are in [AGENTS.md](../AGENTS.md).
+
+`spul ci --filter npm:spul-site,npm:@spul/site-suite` builds, checks and tests it
+all, as CI does.
