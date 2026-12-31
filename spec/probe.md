@@ -378,11 +378,12 @@ A navigation the page itself hears was aborted needs no command.
 ## Opening a tab
 
 A link, a form or `window.open` can open a tab. The browser tells the daemon of
-it a moment later, while the page has nothing left to do. So the top-level
-document's probe counts it as pending work, `tab`, from the click, the submit or
-the call until the daemon sends `tab.opened`, and for a second at most: a browser
-may refuse to open one, and the page does not hear of that. What the daemon does
-then is in [platforms.md](platforms.md), "Tabs".
+it a moment later, while the page has nothing left to do. So the probe of the
+document that opens it counts it as pending work, `tab`, from the click, the
+submit or the call until the daemon sends that document `tab.opened`, and for a
+second at most: a browser may refuse to open one, and the page does not hear of
+that. A frame's holds the page around it, as its other work does. What the daemon
+does then is in [platforms.md](platforms.md), "Tabs".
 
 ## The clock probe
 
