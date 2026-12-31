@@ -1,0 +1,91 @@
+// Each page is there in Markdown too, for agents and whoever would rather read
+// it so, and llms.txt lists them. Where they are follows https://llmstxt.org:
+// /docs/adopting/ has /docs/adopting/index.md.
+import { parse, postprocess, preprocess } from "micromark";
+import { gfm } from "micromark-extension-gfm";
+import { decodeString } from "micromark-util-decode-string";
+import { linkFrom } from "./guides.ts";
+import { DESCRIPTION, TITLE, caption, errors, frameworks, install, license, showing, steps, summary } from "./home.ts";
+import { REPOSITORY } from "./repository.ts";
+
+export const SITE = "https://spul.dev";
+
+/** The address of the Markdown of the page at `address`, such as `/docs/adopting/`. */
+export const markdownOf = (address: string): string => `${address}index.md`;
+
+/** Where a link in a page leads from its Markdown: to the whole address, as
+ * the file may be read anywhere, and to a page's Markdown rather than the page. */
+function whole(url: string): string {
+  if (!url.startsWith("/")) return url;
+  const [path = "", hash] = url.split("#", 2);
+  return SITE + (path.endsWith("/") ? markdownOf(path) : path) + (hash === undefined ? "" : `#${hash}`);
+}
+
+/** A guide as it was written, but for its links, which lead somewhere from
+ * wherever it is read, and its comments, which are for whoever edits it. */
+export function guideMarkdown(markdown: string, file: string): string {
+  const edits: { from: number; to: number; text: string }[] = [];
+  let images = 0;
+  for (const [event, { type, start, end }] of postprocess(parse({ extensions: [gfm()] }).document().write(preprocess()(markdown, undefined, true)))) {
+    if (type === "image") images += event === "enter" ? 1 : -1;
+    if (event === "exit") continue;
+    const written = markdown.slice(start.offset, end.offset);
+    if (type === "resourceDestinationString" || type === "definitionDestinationString") {
+      const url = decodeString(written);
+      let text = whole(linkFrom(file, url));
+      if (images > 0) text = text.replace(`${REPOSITORY}/blob/`, `${REPOSITORY}/raw/`);
+      if (text !== url) edits.push({ from: start.offset, to: end.offset, text });
+    }
+    if (type === "htmlFlow" || type === "htmlText") {
+      for (const { 0: comment, index } of written.matchAll(/<!--[\s\S]*?-->/g)) {
+        const from = start.offset + index;
+        // One that has lines to itself takes the empty line after it along.
+        const alone = from === 0 || markdown[from - 1] === "\n";
+        const after = from + comment.length;
+        edits.push({ from, to: after + (alone ? /^\n*/.exec(markdown.slice(after))![0].length : 0), text: "" });
+      }
+    }
+  }
+  let text = markdown;
+  for (const { from, to, text: put } of edits.sort((a, b) => b.from - a.from)) text = text.slice(0, from) + put + text.slice(to);
+  return `${text.trim()}\n`;
+}
+
+const block = (code: string): string => `\`\`\`\n${code}\n\`\`\``;
+
+/** The home page. */
+export const homeMarkdown = (): string =>
+  `${[
+    `# ${TITLE}`,
+    summary.says,
+    showing.says,
+    "## One failed test",
+    // The picture's colours are not here to be read.
+    caption.says.replace(/^.*? They match/, "Two runs, the last that passed and one that failed. They match"),
+    steps.map(({ who, says, differs }, at) => `${at + 1}. ${who}: ${says}. ${differs ?? "Same in both runs"}.`).join("\n"),
+    `## ${install.says}`,
+    block(install.commands.join("\n")),
+    `${frameworks.says} See [each version](${SITE}${markdownOf("/docs/frameworks/")}).`,
+    `## ${errors.says}`,
+    block(errors.output),
+    `${license.says}. [Its source is on GitHub](${REPOSITORY}).`,
+  ].join("\n\n")}\n`;
+
+export interface Listed {
+  title: string;
+  description: string;
+  address: string;
+}
+
+/** The list of what there is to read, for agents. */
+export const llms = (guides: Listed[]): string =>
+  `${[
+    "# Spul",
+    `> ${DESCRIPTION}`,
+    `${summary.says.slice(DESCRIPTION.length).trim()} It does not test mobile apps yet.`,
+    "Each page of this site is there in Markdown: add `index.md` to its address.",
+    "## Guides",
+    guides.map(({ title, description, address }) => `- [${title}](${SITE}${markdownOf(address)}): ${description}`).join("\n"),
+    "## Optional",
+    `- [Home page](${SITE}/index.md): what Spul is for, in one failed test\n- [Source](${REPOSITORY}): the code, and the contracts in \`spec/\``,
+  ].join("\n\n")}\n`;

@@ -24,13 +24,22 @@ test("a filter keeps what spul's own does", () => {
 });
 
 test("each target that is no shop's is tested by one part on each system and browser", () => {
-  const targets = ["cargo:spul", "cargo:spul-act", "cargo:spul-bench", "cargo:spul-browser", "cargo:spul-build", "cargo:spul-new", "npm:@spul/checkout", "npm:@spul/skill-scenarios", "npm:@spul/new", "py:spul-probe", CHECKS];
+  const targets = ["cargo:spul", "cargo:spul-act", "cargo:spul-bench", "cargo:spul-browser", "cargo:spul-build", "cargo:spul-new", "npm:@spul/checkout", "npm:@spul/skill-scenarios", "npm:@spul/new", CHECKS];
   // Shards and parts of one crate share a filter, so filters are what counts.
   const places = [linux.filter((p) => p.browser === "chrome"), linux.filter((p) => p.browser === "firefox"), windows];
   for (const parts of places) {
     const filters = [...new Set(parts.map((p) => p.filter))];
     for (const target of targets) assert.equal(filters.filter((f) => keeps(f, target)).length, 1, target);
   }
+});
+
+test("the service probes' own tests, which use no browser, run once on each system", () => {
+  for (const target of ["py:spul-probe", "rb:ruby", "npm:@spul/probe-node", "npm:@spul/probe-conformance"]) {
+    assert.deepEqual(linux.filter((p) => keeps(p.filter, target)).map((p) => `${p.part}, ${p.browser}`), ["spul ci, chrome"], target);
+    assert.deepEqual(windows.filter((p) => keeps(p.filter, target)).map((p) => p.part), ["spul ci"], target);
+  }
+  // The web probe's do.
+  assert.equal(linux.filter((p) => keeps(p.filter, "npm:@spul/probe-web")).length, 2);
 });
 
 test("a change to Spul itself, or to how CI runs, runs everything", () => {

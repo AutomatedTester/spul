@@ -1,48 +1,44 @@
-# What a comparison of two commits' speed needs, after .github/actions/setup
-# has built this checkout's spul: `spul-bench`, and a checkout of each commit
-# with its npm packages and its own spul. The job's own checkout is not
-# measured: it holds what other jobs need too, and a spul that walks past
-# more files is slower. Both are made the same way, so all that differs is
-# the commits. They are built with one target directory, so the base compiles
-# only Spul's own crates.
-name: Build spul-bench and the two checkouts it compares
+# What a comparison of two commits' speed needs, after .github/actions/setup:
+# a checkout of each commit with its npm packages and its own spul. The job's
+# own checkout is not measured: it holds what other jobs need too, and a spul
+# that walks past more files is slower. Both are made the same way, so all that
+# differs is the commits.
+name: Make the two checkouts that a comparison of speed measures
 description: Checks this commit and its base out side by side, each with its spul
 
 inputs:
   base:
     description: The commit to compare with
     required: true
+  built:
+    description: >-
+      The directory with what `sides.sh build` made on another machine. Without
+      it, this builds both and leaves spul-bench in target/release
+    default: ""
 
 outputs:
   ours:
     description: This commit's checkout
-    value: ${{ steps.build.outputs.ours }}
+    value: ${{ steps.lay.outputs.ours }}
   base:
     description: The base's checkout
-    value: ${{ steps.build.outputs.base }}
+    value: ${{ steps.lay.outputs.base }}
 
 runs:
   using: composite
   steps:
-    - name: Build spul-bench
-      shell: bash
-      run: cargo build --release -p spul-bench
-    - name: Build the two checkouts
-      id: build
+    - name: Build both sides and spul-bench
+      if: inputs.built == ''
       shell: bash
       env:
         BASE: ${{ inputs.base }}
+      run: bash .github/actions/speed-checkouts/sides.sh build "$BASE" "$RUNNER_TEMP" "$RUNNER_TEMP/built"
+    - name: Lay out the two checkouts
+      id: lay
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        BUILT: ${{ inputs.built }}
       run: |
-        built="$GITHUB_WORKSPACE/target/release/spul"
-        for side in ours base; do
-          dir="$RUNNER_TEMP/$side"
-          if [ $side = ours ]; then commit=HEAD; else commit="$BASE"; fi
-          git worktree add --detach "$dir" "$commit"
-          (cd "$dir" && npm ci)
-          if [ $side = base ]; then
-            (cd "$dir" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release -p spul)
-          fi
-          mkdir -p "$dir/target/release"
-          cp -p "$built" "$dir/target/release/spul"
-          echo "$side=$dir" >> "$GITHUB_OUTPUT"
-        done
+        bash .github/actions/speed-checkouts/sides.sh lay "$BASE" "$RUNNER_TEMP" "${BUILT:-$RUNNER_TEMP/built}"
+        for side in ours base; do echo "$side=$RUNNER_TEMP/$side" >> "$GITHUB_OUTPUT"; done

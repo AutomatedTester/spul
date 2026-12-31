@@ -1591,7 +1591,7 @@ impl Browsers {
             Ok(AppOpenResult { version })
         }
         .await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |_| Outcome::Pass);
         result
@@ -1629,10 +1629,10 @@ impl Browsers {
                 .await;
             match done {
                 Ok(done) => live.settle_slice().await.map(|()| done),
-                Err(e) => Err(explain(&front, e)),
+                Err(e) => Err(live.unless_silent(explain(&front, e)).await),
             }
         };
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |r| r.outcome);
         let cause = live
@@ -1676,7 +1676,7 @@ impl Browsers {
             }
         };
         let result = go(&live, params.event, step, name).await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |_| Outcome::Pass);
         let cause = live
@@ -1710,7 +1710,7 @@ impl Browsers {
         let live = self.get(session).await?;
         let result = actor(&live).assert_state(&params).await;
         let result = live.with_refusals(result).await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.note(&result, |r| r.outcome);
         with_evidence(&live, result).await
     }
@@ -1744,7 +1744,7 @@ impl Browsers {
             spul_act::assert_history(store, &session.run, &params)
         };
         let result = live.with_refusals(result).await;
-        let result = live.unless_escaped(result).await;
+        let result = live.unless_misled(result).await;
         live.note(&result, |r| r.outcome);
         with_evidence(&live, result).await
     }
@@ -2164,7 +2164,7 @@ async fn mount(
         })
     }
     .await;
-    let result = live.unless_escaped(result).await;
+    let result = live.unless_misled(result).await;
     live.end_trace().await;
     live.note(&result, |_| Outcome::Pass);
     let cause = live
@@ -2419,13 +2419,37 @@ impl Live {
 }
 
 impl Live {
+    /// `error`, unless the page did not settle because its browser answers
+    /// nothing any more. That browser is given up, so nothing else waits for it.
+    async fn unless_silent(&self, error: Error) -> Error {
+        let Place::Page(page) = &self.place else {
+            return error;
+        };
+        if error.data.kind != ErrorKind::NotIdle {
+            return error;
+        }
+        match page.tab.browser().silent().await {
+            Some(silent) => silent.into(),
+            None => error,
+        }
+    }
+
     /// Spul's error in the place of any answer once a request got past the
-    /// gate (`spec/world.md`): the page shows what the real network made of
-    /// it, so nothing seen there passes or fails the app.
-    async fn unless_escaped<T>(&self, result: EngineResult<T>) -> EngineResult<T> {
-        let gate = self.gate.lock().await;
-        match gate.as_ref().and_then(SessionGate::escaped) {
-            Some(escaped) => Err(escaped.into()),
+    /// gate (`spec/world.md`), or Spul could not answer one, of the page or of
+    /// its services: the page shows what the real network or that error made
+    /// of it, so nothing seen there passes or fails the app.
+    async fn unless_misled<T>(&self, result: EngineResult<T>) -> EngineResult<T> {
+        if let Some(why) = self
+            .gate
+            .lock()
+            .await
+            .as_ref()
+            .and_then(SessionGate::misled)
+        {
+            return Err(why.into());
+        }
+        match self.slice().and_then(|slice| slice.unanswered()) {
+            Some(why) => Err(ToolError::Internal(why).into()),
             None => result,
         }
     }

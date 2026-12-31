@@ -230,6 +230,40 @@ async fn a_session_runs_in_the_world_as_it_is_when_it_starts() {
     );
 }
 
+/// Once Spul could not answer a request, what the page shows says nothing of the
+/// app: a check of it is neither passed nor failed, but Spul's error.
+#[tokio::test]
+async fn a_check_after_a_request_spul_could_not_answer_is_no_failure_of_the_apps() {
+    let Some(options) = browser() else { return };
+    // Which of the two answers cannot be told.
+    let world = page_fixture("page", "http://app.test/", &page("/a/b"))
+        + "[world.fixtures.one]\nmatch = { url = \"http://app.test/*/b\" }\n\
+           response = { json = { value = 1 } }\n\
+           [world.fixtures.two]\nmatch = { url = \"http://app.test/a/*\" }\n\
+           response = { json = { value = 2 } }\n";
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let new = json!({"test": "@x/app::tie"});
+    let new = c.ok(Method::SessionNew, new).await;
+    let s = &new["session"];
+    let open = json!({"session": s, "url": "http://app.test/"});
+    // The page asks before or after this has opened it.
+    let _ = c.daemon.call(Method::AppOpen, open).await;
+    for text in ["Got 1", "Failed"] {
+        let locator = json!({"role": "text", "name": text});
+        let check = json!({"session": s, "locator": locator, "expect": {"visible": true}});
+        let said = c.daemon.call(Method::AssertState, check).await;
+        let error = said.expect_err(text);
+        assert_eq!(error.data.kind, ErrorKind::ToolError, "{error:?}");
+        assert!(error.message.contains("/a/b"), "{error:?}");
+    }
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    assert_eq!(
+        c.outcome(new["run"].as_str().unwrap()),
+        RunOutcome::ToolError
+    );
+}
+
 #[tokio::test]
 async fn an_undeclared_request_fails_the_test_by_name() {
     let Some(options) = browser() else { return };
@@ -1013,6 +1047,55 @@ async function load() {
     }
     let all: Vec<Value> = each.iter().cycle().take(8 * each.len()).cloned().collect();
     assert_eq!(told, all);
+}
+
+/// A link that opens a tab with no link back to its page. Chrome answers
+/// nothing more after it before version 160: then the tap says so, soon, and
+/// the next session gets another browser.
+#[tokio::test]
+async fn a_link_that_opens_a_new_tab_never_hangs() {
+    let Some(options) = browser() else { return };
+    let html = r#"<a href="/help" target="_blank">Help</a>"#;
+    let world = page_fixture("page", "http://app.test/", html)
+        + &page_fixture("help", "http://app.test/help", "Opened");
+    let repo = repo(&world);
+    let c = Client::new(repo.path(), options, false);
+    let (s, run) = c.open("@x/app::opens a tab", "http://app.test/").await;
+    let locator = json!({"role": "link", "name": "Help"});
+    let tap = json!({"session": s, "intent": "tap", "locator": locator});
+    let tapped = tokio::time::timeout(
+        Duration::from_secs(40),
+        c.daemon.call(Method::ActPerform, tap),
+    )
+    .await
+    .expect("the tap hangs");
+    let answers = match tapped {
+        Ok(tapped) => {
+            assert_eq!(tapped["outcome"], "pass", "{tapped}");
+            true
+        }
+        // Take this out once no Chrome before 160 runs these.
+        Err(e) => {
+            assert_eq!(e.data.kind, ErrorKind::ToolError, "{e:?}");
+            assert!(e.message.contains("160 or later"), "{e:?}");
+            false
+        }
+    };
+    let _ = tokio::time::timeout(
+        Duration::from_secs(40),
+        c.daemon.call(Method::SessionEnd, json!({"session": s})),
+    )
+    .await
+    .expect("ending the session hangs");
+    if answers {
+        assert_eq!(c.outcome(&run), RunOutcome::Pass);
+    }
+    let next = tokio::time::timeout(
+        Duration::from_secs(40),
+        c.open("@x/app::comes next", "http://app.test/"),
+    );
+    let (s, _) = next.await.expect("the next session hangs");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
 }
 
 /// A page that does what `before` says, and then asks for `/first` and `/second` at once, twenty times over, and

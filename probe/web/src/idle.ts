@@ -1623,11 +1623,17 @@ export function installIdle(
   const frame = nextFrame(win, raf, setTimeout);
   const later = (cb: () => void) =>
     isChild || win.document?.hidden ? void setTimeout(cb, 16) : frame(cb);
-  if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame);
+  /** The inputs so far, while what the page starts is not waited for: up to the next. */
+  let aside: number | undefined;
+  if (!virtual) trackTimers(win, tracker, setTimeout, clearTimeout, raf, frame, () => aside === tracker.marks);
 
   trackWorkers(win, {
     begin: (reason) => tracker.begin(reason),
     inputs: () => tracker.marks,
+    aside: () => {
+      if (aside === undefined) task(() => (aside = undefined));
+      aside = tracker.marks;
+    },
     task,
     setTimeout,
   });
@@ -1677,14 +1683,30 @@ function trackTimers(
   clearTimeout: (id: number | undefined) => void,
   raf: (cb: (t: number) => void) => number,
   frame: (cb: () => void) => void,
+  aside: () => boolean,
 ): void {
   const timers = new Map<number, () => void>();
   let inTimer = false;
+  // Whether what runs was asked for aside.
+  let isAside = false;
+  const asAside =
+    <A extends unknown[]>(cb: (...args: A) => void) =>
+    (...args: A) => {
+      isAside = true;
+      try {
+        cb(...args);
+      } finally {
+        isAside = false;
+      }
+    };
   const nativeSetTimeout = setTimeout as (cb: unknown, ms?: number, ...args: unknown[]) => number;
   win.setTimeout = (cb: unknown, ms?: number, ...args: unknown[]) => {
     const delay = Number(ms ?? 0) || 0;
     if (typeof cb !== "function" || delay > TIMER_HORIZON_MS || inTimer) {
       return nativeSetTimeout(cb, ms, ...args);
+    }
+    if (isAside || aside()) {
+      return nativeSetTimeout(asAside(cb as (...a: unknown[]) => void), ms, ...args);
     }
     const end = tracker.begin(`timer ${delay}ms`);
     const id = nativeSetTimeout(
@@ -1717,6 +1739,7 @@ function trackTimers(
   let inFrame = false;
   win.requestAnimationFrame = (cb) => {
     if (inFrame) return raf(cb);
+    if (isAside || aside()) return raf(asAside(cb));
     const end = tracker.begin("render");
     const id = raf((t) => {
       frames.delete(id);

@@ -44,6 +44,10 @@ async fn within<T>(f: impl Future<Output = T>) -> T {
         .expect("timed out")
 }
 
+/// How long `/slow/worker.js` takes to come: longer than a worker may say
+/// nothing.
+const SLOW: Duration = Duration::from_secs(3);
+
 /// Opens a page that runs `script` once it has loaded, waits until it has
 /// settled, and gives what it logged by then and how long that took. `None`
 /// if there is no browser.
@@ -74,7 +78,11 @@ async fn settled(script: &str) -> Option<(String, Duration)> {
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let n = tcp.read(&mut buf).await.unwrap_or(0);
-                let script = buf[..n].starts_with(b"GET /worker.js");
+                let slow = buf[..n].starts_with(b"GET /slow/worker.js");
+                let script = slow || buf[..n].starts_with(b"GET /worker.js");
+                if slow {
+                    tokio::time::sleep(SLOW).await;
+                }
                 let (kind, body) = if script {
                     ("text/javascript", WORKER)
                 } else {
@@ -157,6 +165,13 @@ async fn a_page_waits_for_what_it_asked_a_worker() {
              w.postMessage([600, 'one ']);",
             "one ",
         ),
+        // It says nothing while its script is on the way.
+        (
+            "const w = new Worker('/slow/worker.js#it');\
+             w.onmessage = heard;\
+             w.postMessage([5, 'one ']);",
+            "one ",
+        ),
     ] {
         let Some((log, _)) = settled(script).await else {
             return;
@@ -183,6 +198,15 @@ async fn a_worker_with_no_answer_does_not_hold_the_page() {
         "const w = new Worker('/worker.js');\
          const ask = () => w.postMessage([20, 'more ']);\
          w.onmessage = () => setTimeout(ask, 50);\
+         ask();",
+        // One that answers at once, so the page is never still for a frame.
+        "const w = new Worker('/worker.js');\
+         const ask = () => w.postMessage([0, 'more ']);\
+         w.onmessage = () => setTimeout(ask, 50);\
+         ask();",
+        "const w = new Worker('/worker.js');\
+         const ask = () => w.postMessage([0, 'more ']);\
+         w.onmessage = () => requestAnimationFrame(() => setTimeout(ask, 200));\
          ask();",
     ] {
         let Some((log, took)) = settled(script).await else {

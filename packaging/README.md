@@ -36,6 +36,15 @@ node packaging/src/try.ts --packages /tmp/packages
 has those files and sends for every other package to npm's. It then runs the app's test,
 breaks the app, runs the test again and opens the live view.
 
+`first.ts` times what the README promises. It makes a new app with Vite's,
+Next.js' or Express' own starter and runs the README's commands in it, as they
+are written there. They have five minutes to end in a passing test. Then it
+breaks the app, and the failure has to name what changed:
+
+```sh
+node packaging/src/first.ts --packages /tmp/packages --app vite
+```
+
 A `spul` built like this runs only on systems with your glibc or a newer one.
 `.github/workflows/packages.yml` builds for glibc 2.28, which Node.js needs
 too. It makes the packages for every system each night, and keeps them for a
