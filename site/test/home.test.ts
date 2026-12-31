@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { errors, install, statements, steps } from "../src/lib/home.ts";
+import { errors, install, statements, steps, suite } from "../src/lib/home.ts";
 import { ROOT } from "../src/lib/repository.ts";
 import { decoded, read } from "./pages.ts";
 
@@ -27,7 +27,7 @@ test("what the home page says is shown by the repository", () => {
 
 test("the home page says those things", () => {
   for (const { says } of statements) assert.ok(text.includes(says), `the page does not say "${says}"`);
-  for (const line of [...install.commands, ...errors.output.split("\n")]) assert.ok(text.includes(line.trim()), `the page does not show "${line}"`);
+  for (const line of [...suite.commands, ...install.commands, ...errors.output.split("\n")]) assert.ok(text.includes(line.trim()), `the page does not show "${line}"`);
   for (const { differs } of steps) if (differs !== undefined) assert.ok(text.includes(differs), `the page does not say "${differs}"`);
 });
 
