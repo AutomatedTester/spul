@@ -94,7 +94,7 @@ const LINKS: &str = "<!doctype html><title>Links</title>\
 
 /// Text the way pages put it together: with markup in it, on lines and in cells
 /// of their own, partly hidden, and in web components.
-const WORDS: &str = "<!doctype html><title>Words</title>\
+const WORDS: &str = "<!doctype html><meta charset=utf-8><title>Words</title>\
     <p>Total: <b>£30</b>\n   <i>today</i></p>\
     <div role=alert>Card <strong>declined</strong><p>Try another</p><ul><li>Visa</li><li>Amex</li></ul></div>\
     <main><h1>Basket</h1><p>Two<span hidden> hundred</span> items\

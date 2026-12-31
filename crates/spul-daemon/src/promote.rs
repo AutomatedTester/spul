@@ -249,13 +249,12 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
                 lines.push(check(match want {
                     Value::String(value) => format!("toHaveAttribute({name}, {})", lit(value)),
                     Value::Bool(false) => format!("toHaveAttribute({name}, false)"),
-                    Value::Object(part) => {
-                        let part = part.get("contains").and_then(Value::as_str);
-                        let part = lit(part.unwrap_or_default());
-                        format!("toHaveAttribute({name}, {{ contains: {part} }})")
-                    }
+                    Value::Object(_) => format!("toHaveAttribute({name}, {})", js(want)),
                     _ => format!("toHaveAttribute({name})"),
                 }));
+            }
+            if let Some(want) = expect.get("text") {
+                lines.push(check(format!("toHaveText({})", js(want))));
             }
             if let Some(count) = expect.get("count").and_then(Value::as_u64) {
                 lines.push(check(format!("toHaveCount({count})")));

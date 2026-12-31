@@ -18,12 +18,12 @@ mod store;
 pub mod web;
 
 pub use diff::diff_trees;
-pub use resolve::{check, matching, name_matches, resolve, Resolution};
+pub use resolve::{check, matching, name_matches, normalize, resolve, Resolution};
 pub use store::TreeStore;
 
 use async_trait::async_trait;
 use spul_protocol::{
-    protocol::{Node, ProbeAttributes, ProbeWheel},
+    protocol::{Node, ProbeAttributes, ProbeTexts, ProbeWheel},
     tool::{ToolError, ToolResult},
 };
 
@@ -72,6 +72,11 @@ pub trait TreeSource: Send + Sync {
         Err(ToolError::NotImplemented(
             "checking an attribute of this app",
         ))
+    }
+    /// Everything that each of `nodes` says, or `None` for one that is not
+    /// there any more.
+    async fn texts(&self, _nodes: Vec<String>) -> ToolResult<ProbeTexts> {
+        Err(ToolError::NotImplemented("checking the text of this app"))
     }
 }
 
