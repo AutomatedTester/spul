@@ -22,10 +22,10 @@ export interface LinuxPart extends Part {
 }
 
 /**
- * Everything but the parts below, and the static checks. The website has a job
- * of its own in ci.yml.
+ * Everything but the parts below, and the static checks. The website and its
+ * suite have a job of their own in ci.yml.
  */
-const REST = "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site";
+const REST = "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site,!npm:@spul/site-suite";
 /** The service probes' own tests. They use no browser, so on Linux only Chrome's rest has them. */
 const PROBES = "py:spul-probe,rb:ruby,npm:@spul/probe-node,npm:@spul/probe-conformance";
 const CHECKOUT = "npm:@spul/checkout";
