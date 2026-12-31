@@ -245,6 +245,11 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
                 lines.push(check(match want {
                     Value::String(value) => format!("toHaveAttribute({name}, {})", lit(value)),
                     Value::Bool(false) => format!("toHaveAttribute({name}, false)"),
+                    Value::Object(part) => {
+                        let part = part.get("contains").and_then(Value::as_str);
+                        let part = lit(part.unwrap_or_default());
+                        format!("toHaveAttribute({name}, {{ contains: {part} }})")
+                    }
                     _ => format!("toHaveAttribute({name})"),
                 }));
             }

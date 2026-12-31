@@ -461,14 +461,19 @@ async fn an_elements_attributes_are_checked_as_the_page_wrote_them() {
     let invoice = json!({"role": "link", "name": "Invoice"});
     app.holds(&invoice, has(json!({"href": "/invoices/7.pdf?copy=1"})))
         .await;
-    let several =
-        json!({"href": "/invoices/*", "download": true, "target": false, "data-kind": ""});
+    let several = json!({"href": {"contains": "/invoices/"}, "download": true, "target": false, "data-kind": ""});
     app.holds(&invoice, json!({"visible": true, "attributes": several}))
         .await;
     app.fails(
         &invoice,
         has(json!({"href": "/invoices/7.pdf"})),
         "expected href \"/invoices/7.pdf\", found \"/invoices/7.pdf?copy=1\"",
+    )
+    .await;
+    app.fails(
+        &invoice,
+        has(json!({"href": {"contains": "/Invoices/*"}})),
+        "expected href with \"/Invoices/*\" in it, found \"/invoices/7.pdf?copy=1\"",
     )
     .await;
     app.fails(
@@ -493,7 +498,7 @@ async fn an_elements_attributes_are_checked_as_the_page_wrote_them() {
     let email = json!({"role": "textbox", "name": "Email"});
     app.holds(
         &email,
-        has(json!({"placeholder": "you@*", "Type": "email"})),
+        has(json!({"placeholder": {"contains": "you@"}, "Type": "email"})),
     )
     .await;
 

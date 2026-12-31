@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:e4d55d5a60a769ddf2bdcbf54c35749c34cb13b302ffc8103091f2e5a048a0cd
+# spul:generated sha256:918401c4e57df57fe64fc82a20cad1243447a7efd3f8e97fddbe062b48add592
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
@@ -124,7 +124,7 @@ line: read what each test is about, and write that.
 | `toBeSelected` on an option | `toBeSelected()`, `toBeSelected(false)` |
 | `toHaveUrl(u)` | `expect(session).toHaveURL(u)`. `*` matches any run of characters, and a `u` that starts with `/` leaves out the origin. Write it as the browser does: `/caf%C3%A9` |
 | `toHaveAttribute("aria-current", v)` | `toBeCurrent()` |
-| `toHaveAttribute` of another | The same, where `*` in the value matches any characters. `(name, false)` when it is not there |
+| `toHaveAttribute` of another | The same, or `{ contains: part }` for the value. `(name, false)` when it is not there |
 | `toBeElementsArrayOfSize(n)` | `toHaveCount(n)`, of the matches a person can see, so not the options of a closed `<select>`. Prefer what must be there, by name, where the test is about that |
 | `browser.mock` of another host | `[world.fixtures.<name>]`, with `match` and `response`. For the page's own request, with `headers = { "access-control-allow-origin" = "*" }` |
 | `browser.mock` of a service Spul runs | A fault of the kind `answer` in `[[world.overrides]]`, for that test. Its `tests` is `<package>::<title>`, or `<package>::<describe> > <title>` |

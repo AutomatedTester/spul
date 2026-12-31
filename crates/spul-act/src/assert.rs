@@ -17,7 +17,7 @@ use spul_protocol::{
     timeline::{Event, Stream},
     tool::ToolError,
 };
-use spul_semantic::Resolution;
+use spul_semantic::{Look, Resolution};
 use spul_timeline::{Query, TimelineReader};
 
 use crate::{
@@ -39,7 +39,7 @@ pub(crate) async fn assert_state(
             "a check of an element needs a locator",
         ));
     };
-    let (_, root) = actor.tree.snapshot().await?;
+    let Look { document, root, .. } = actor.tree.look().await?;
     let wanted = describe_locator(locator);
     let result = |outcome, detail: String| AssertResult {
         outcome,
@@ -93,6 +93,14 @@ pub(crate) async fn assert_state(
             let mut misses = mismatches(node, &params.expect);
             if let Some(want) = &params.expect.attributes {
                 misses.extend(attributes(actor, node, want).await?);
+                // Another page counts its nodes from the start again, so its
+                // node of this id is another one.
+                if actor.app.document().await? != document {
+                    return Err(Error::new(
+                        ErrorKind::ToolError,
+                        format!("another page loaded as {} was read", describe(node)),
+                    ));
+                }
             }
             Ok(if misses.is_empty() {
                 result(Outcome::Pass, format!("{} is as expected", describe(node)))
@@ -141,7 +149,7 @@ async fn attributes(
     n: &Node,
     want: &BTreeMap<String, AttributeExpectation>,
 ) -> ActResult<Vec<String>> {
-    use AttributeExpectation::{There, Value};
+    use AttributeExpectation::{Part, There, Value};
     let names = want.keys().cloned().collect();
     let found = actor.tree.attributes(&n.id, names).await?.ok_or_else(|| {
         Error::new(
@@ -161,9 +169,15 @@ async fn attributes(
             (There(false), Some(it)) => Some(format!("expected no {name}, found {it:?}")),
             (There(true), None) => Some(format!("expected {name}, but it has none")),
             (Value(v), None) => Some(format!("expected {name} {v:?}, but it has none")),
-            (Value(v), Some(it)) if !spul_world::glob::matches(v, it) => {
-                Some(format!("expected {name} {v:?}, found {it:?}"))
-            }
+            (Value(v), Some(it)) if v != it => Some(format!("expected {name} {v:?}, found {it:?}")),
+            (Part(p), None) => Some(format!(
+                "expected {name} with {:?} in it, but it has none",
+                p.contains
+            )),
+            (Part(p), Some(it)) if !it.contains(&p.contains) => Some(format!(
+                "expected {name} with {:?} in it, found {it:?}",
+                p.contains
+            )),
             _ => None,
         }
     };
@@ -721,6 +735,21 @@ mod tests {
             found.contains("expected not current, but it is current"),
             "{found}"
         );
+    }
+
+    #[tokio::test]
+    async fn attributes_of_a_page_that_took_this_ones_place_say_nothing() {
+        let wanted = || StateExpectation {
+            attributes: Some([("download".to_owned(), AttributeExpectation::There(true))].into()),
+            ..StateExpectation::default()
+        };
+        let p = checkout_page();
+        let r = check(&p, expect(by_role_name("button", "Pay"), wanted())).await;
+        assert_eq!(r.unwrap().outcome, Outcome::Pass);
+        p.state.lock().unwrap().on_attributes =
+            Some(Box::new(|page| page.document = Some("the next".into())));
+        let r = check(&p, expect(by_role_name("button", "Pay"), wanted())).await;
+        assert_eq!(r.unwrap_err().data.kind, ErrorKind::ToolError);
     }
 
     /// A basket of three, one of them hidden, and one with no area.

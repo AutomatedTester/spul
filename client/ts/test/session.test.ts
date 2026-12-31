@@ -138,12 +138,12 @@ test("an attribute has a value, or is there, or is not", async () => {
   const { daemon, session } = await started();
   const it = expect(session.app.link("Invoice"));
   daemon.answers.push(pass, pass, pass);
-  await it.toHaveAttribute("href", "/invoices/*");
+  await it.toHaveAttribute("href", { contains: "/invoices/" });
   await it.toHaveAttribute("download");
   await it.toHaveAttribute("target", false);
   assert.deepEqual(
     daemon.calls.map((c) => (c.params as { expect: unknown }).expect),
-    [{ attributes: { href: "/invoices/*" } }, { attributes: { download: true } }, { attributes: { target: false } }],
+    [{ attributes: { href: { contains: "/invoices/" } } }, { attributes: { download: true } }, { attributes: { target: false } }],
   );
 });
 
