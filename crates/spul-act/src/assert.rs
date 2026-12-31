@@ -10,8 +10,8 @@ use serde::Serialize;
 use serde_json::Value;
 use spul_protocol::{
     protocol::{
-        AssertHistoryParams, AssertResult, AssertStateParams, AttributeExpectation, Error,
-        ErrorKind, EventMatcher, HistoryPredicate, Locator, Node, Outcome, ServiceEventKind,
+        AssertHistoryParams, AssertResult, AssertStateParams, AttributeExpectation, Candidate,
+        Error, ErrorKind, EventMatcher, HistoryPredicate, Locator, Node, Outcome, ServiceEventKind,
         ServiceEventPhase, StateExpectation, TextExpectation,
     },
     timeline::{Event, Stream},
@@ -32,9 +32,6 @@ pub(crate) async fn assert_state(
     let e = &params.expect;
     if e.url.is_some() {
         return Err(ToolError::NotImplemented("checking the address of this app").into());
-    }
-    if e.texts.is_some() || e.before.is_some() {
-        return Err(ToolError::NotImplemented("checking the order of elements").into());
     }
     let Some(locator) = &params.locator else {
         return Err(Error::new(
@@ -64,6 +61,21 @@ pub(crate) async fn assert_state(
         let (outcome, detail) = count(&root, locator, want)?;
         return Ok(result(outcome, detail));
     }
+    if let Some(want) = &e.texts {
+        let alone = StateExpectation {
+            texts: e.texts.clone(),
+            ..StateExpectation::default()
+        };
+        if *e != alone {
+            return Err(Error::new(
+                ErrorKind::InvalidParams,
+                "texts are of every match, so they cannot go with a check of one element",
+            ));
+        }
+        let (outcome, detail) = in_order(actor, &root, locator, want).await?;
+        same_page(actor, document, locator).await?;
+        return Ok(result(outcome, detail));
+    }
     match (actor.resolve)(&root, locator)? {
         Resolution::None => {
             let only_hidden = params.expect
@@ -80,12 +92,7 @@ pub(crate) async fn assert_state(
                 result(Outcome::Fail, format!("nothing matches {wanted}"))
             })
         }
-        Resolution::Ambiguous(candidates) => Err(Error::new(
-            ErrorKind::Ambiguous,
-            format!("{wanted} matches {} nodes", candidates.len()),
-        )
-        .with_candidates(candidates)
-        .with_next(look_at_tree(&params.session))),
+        Resolution::Ambiguous(candidates) => Err(ambiguous(locator, candidates, &params.session)),
         Resolution::One(id) => {
             let node = find(&root, &id).ok_or_else(|| {
                 Error::new(
@@ -101,15 +108,11 @@ pub(crate) async fn assert_state(
                 let said = &texts(actor, &[node]).await?[0];
                 misses.extend(text_mismatch(node, want, said));
             }
+            if let Some(other) = &e.before {
+                misses.extend(not_before(actor, &root, node, other, &params.session)?);
+            }
             if e.attributes.is_some() || e.text.is_some() {
-                // Another page counts its nodes from the start again, so its
-                // node of this id is another one.
-                if actor.app.document().await? != document {
-                    return Err(Error::new(
-                        ErrorKind::ToolError,
-                        format!("another page loaded as {} was read", describe(node)),
-                    ));
-                }
+                same_page(actor, document, locator).await?;
             }
             Ok(if misses.is_empty() {
                 result(Outcome::Pass, format!("{} is as expected", describe(node)))
@@ -121,6 +124,137 @@ pub(crate) async fn assert_state(
             })
         }
     }
+}
+
+fn ambiguous(locator: &Locator, candidates: Vec<Candidate>, session: &str) -> Error {
+    let wanted = describe_locator(locator);
+    Error::new(
+        ErrorKind::Ambiguous,
+        format!("{wanted} matches {} nodes", candidates.len()),
+    )
+    .with_candidates(candidates)
+    .with_next(look_at_tree(session))
+}
+
+/// Refuses what was read of the page if another one is open by now: that one
+/// counts its nodes from the start again, so its node of an id is another.
+async fn same_page(
+    actor: &Actor<'_>,
+    document: Option<String>,
+    locator: &Locator,
+) -> ActResult<()> {
+    if actor.app.document().await? == document {
+        return Ok(());
+    }
+    Err(Error::new(
+        ErrorKind::ToolError,
+        format!(
+            "another page loaded as {} was read",
+            describe_locator(locator)
+        ),
+    ))
+}
+
+/// Checks what each match that a person can see says, one after the other.
+async fn in_order(
+    actor: &Actor<'_>,
+    root: &Node,
+    locator: &Locator,
+    want: &[TextExpectation],
+) -> ActResult<(Outcome, String)> {
+    /// Enough to see what is there, without a page of text.
+    const LISTED: usize = 10;
+    let wanted = describe_locator(locator);
+    let matches = spul_semantic::matching(root, locator)?;
+    let nodes: Vec<&Node> = matches.iter().map(|(n, _)| *n).collect();
+    let seen: Vec<&Node> = nodes.into_iter().filter(|n| visible(n)).collect();
+    if seen.is_empty() {
+        let detail = format!("expected {} of {wanted}, found none", want.len());
+        return Ok((Outcome::Fail, detail));
+    }
+    let said = texts(actor, &seen).await?;
+    let differs = |(at, (want, said)): (usize, (&TextExpectation, &String))| {
+        let (want, said) = (describe_text(want), shortened(said));
+        format!(
+            "expected number {} of {wanted} to say {want}, found {said:?}",
+            at + 1
+        )
+    };
+    let what = if want.len() == said.len() {
+        let mut pairs = want.iter().zip(&said).enumerate();
+        match pairs.find(|(_, (want, said))| !text_agrees(want, said)) {
+            None => {
+                return Ok((
+                    Outcome::Pass,
+                    format!("all {} of {wanted} are as expected", said.len()),
+                ))
+            }
+            Some(pair) => differs(pair),
+        }
+    } else {
+        format!("expected {} of {wanted}, found {}", want.len(), said.len())
+    };
+    let mut list: Vec<_> = said
+        .iter()
+        .take(LISTED)
+        .map(|s| format!("{:?}", shortened(s)))
+        .collect();
+    if said.len() > LISTED {
+        list.push(format!("and {} more", said.len() - LISTED));
+    }
+    Ok((
+        Outcome::Fail,
+        format!("{what}. They say: {}", list.join(", ")),
+    ))
+}
+
+/// Why `node` does not come before the one that `other` finds.
+fn not_before(
+    actor: &Actor<'_>,
+    root: &Node,
+    node: &Node,
+    other: &Locator,
+    session: &str,
+) -> ActResult<Option<String>> {
+    let expected = |what: String| {
+        Some(format!(
+            "expected to come before {}, but {what}",
+            describe_locator(other)
+        ))
+    };
+    let id = match (actor.resolve)(root, other)? {
+        Resolution::One(id) => id,
+        Resolution::None => return Ok(expected("nothing matches that".into())),
+        Resolution::Ambiguous(candidates) => return Err(ambiguous(other, candidates, session)),
+    };
+    if id == node.id {
+        return Ok(expected("it is the same element".into()));
+    }
+    if find(node, &id).is_some() {
+        return Ok(expected("that is in it".into()));
+    }
+    let after = find(root, &id).ok_or_else(|| {
+        Error::new(
+            ErrorKind::ToolError,
+            format!("the resolver chose {id}, which is not in the tree"),
+        )
+    })?;
+    if find(after, &node.id).is_some() {
+        return Ok(expected("it is in that".into()));
+    }
+    Ok(if first_of(root, [&node.id, &id]) == Some(&node.id) {
+        None
+    } else {
+        expected("it comes after it".into())
+    })
+}
+
+/// Which of these ids the tree has first.
+fn first_of<'a>(n: &'a Node, ids: [&str; 2]) -> Option<&'a String> {
+    if ids.contains(&n.id.as_str()) {
+        return Some(&n.id);
+    }
+    n.children.iter().find_map(|c| first_of(c, ids))
 }
 
 /// Counts the matches a person can see.

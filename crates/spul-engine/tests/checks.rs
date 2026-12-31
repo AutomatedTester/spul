@@ -626,13 +626,13 @@ async fn what_each_match_says_is_checked_in_order() {
     app.fails(
         &items,
         texts(json!(["Amex", "Visa"])),
-        "expected 2 of listitem: \"Amex\", \"Visa\"; found 2: \"Visa\", \"Amex\"",
+        "to say \"Amex\", found \"Visa\". They say: \"Visa\", \"Amex\"",
     )
     .await;
     app.fails(
         &items,
         texts(json!(["Visa"])),
-        "expected 1 of listitem: \"Visa\"; found 2",
+        "found 2. They say: \"Visa\", \"Amex\"",
     )
     .await;
     let values = json!({"role": "definition", "contains": "a"});
@@ -666,25 +666,17 @@ async fn one_element_comes_before_another() {
     let main = json!({"role": "main"});
     app.holds(&alert, before(&heading)).await;
     app.holds(&alert, before(&main)).await;
-    app.fails(
-        &heading,
-        before(&alert),
-        "expected before alert \"\", but it comes after it",
-    )
-    .await;
-    app.fails(&main, before(&heading), "but heading \"Basket\" is in it")
+    app.fails(&heading, before(&alert), "but it comes after it")
         .await;
-    app.fails(&heading, before(&main), "but it is in main")
+    app.fails(&main, before(&heading), "but that is in it")
+        .await;
+    app.fails(&heading, before(&main), "but it is in that")
         .await;
     app.fails(&heading, before(&heading), "but it is the same element")
         .await;
     let nobody = json!({"role": "button", "name": "Nobody"});
-    app.fails(
-        &alert,
-        before(&nobody),
-        "but nothing matches button \"Nobody\"",
-    )
-    .await;
+    app.fails(&alert, before(&nobody), "but nothing matches that")
+        .await;
     let params = json!({"locator": alert, "expect": {"before": {"role": "listitem"}}});
     let e = app.call(Method::AssertState, params).await.unwrap_err();
     assert_eq!(e.data.kind, ErrorKind::Ambiguous, "{e:?}");

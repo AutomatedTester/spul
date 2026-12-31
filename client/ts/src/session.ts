@@ -197,6 +197,15 @@ export class Expectation {
   /** Everything it says, with all that is in it, as the page draws it: the
    * whole, or a part of it as { contains: "..." }. */
   toHaveText(text: TextExpectation): Promise<AssertResult> { return this.#check({ text }); }
+  /** What each element that matches says, of those a person can see, in their
+   * order on the page: one for each, and no others. */
+  async toHaveTexts(texts: TextExpectation[]): Promise<AssertResult> {
+    const { session, locator } = this.#element;
+    return assertion(await session.caller.call("assert.state", { session: session.id, locator, expect: { texts } }));
+  }
+  /** It comes before `other` on the page, and neither is in the other. The
+   * order is the page's own, as it is read out, wherever CSS puts them. */
+  toComeBefore(other: Element): Promise<AssertResult> { return this.#check({ before: other.locator }); }
   /** How many elements match, of those a person can see. */
   async toHaveCount(count: number): Promise<AssertResult> {
     const { session, locator } = this.#element;
