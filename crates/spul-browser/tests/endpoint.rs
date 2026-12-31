@@ -494,6 +494,10 @@ async fn a_dialog_stays_open_for_the_client_to_answer() {
     let events = timeline.events();
     let frames = events.iter().filter(|e| e.stream == Stream::Frame);
     assert_eq!(frames.count(), 1);
+    let said: Vec<_> = events.iter().filter(|e| e.stream == Stream::Log).collect();
+    let pay = json!({"level": "info", "text": "Pay?", "source": "confirm"});
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].body, pay);
 }
 
 /// One that asked for BiDi gets what a browser does with dialogs over BiDi.
