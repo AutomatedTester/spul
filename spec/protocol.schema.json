@@ -488,7 +488,7 @@
       "additionalProperties": false
     },
     "ProbeFilling": {
-      "description": "The reply to fill. keys set the field. Without them nothing was done: takes shows how a text for this field is written, as the text is not, and without it no key sets such a field, as for a color input.",
+      "description": "The reply to fill. keys set the field. Without them nothing was done: takes shows how a text for this field is written, as the text is not, and without it no keys can set it: the field is of a kind that none set, such as a color input, or does not have the focus.",
       "type": "object",
       "properties": {
         "keys": {
