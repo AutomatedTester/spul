@@ -348,7 +348,7 @@
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeChoice or null for choose, true or false for chosen and drag.ended, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, import.started and import.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen and drag.ended, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -361,6 +361,13 @@
           "required": ["type", "x", "y"],
           "description": "x and y are viewport CSS pixels, the space of Node bounds.",
           "properties": { "type": { "const": "hitTest" }, "x": { "type": "number" }, "y": { "type": "number" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
+          "type": "object",
+          "required": ["type", "node"],
+          "properties": { "type": { "const": "wheel" }, "node": { "type": "string" } },
           "additionalProperties": false
         },
         {
@@ -490,6 +497,18 @@
     "ProbeHitTest": {
       "description": "The probe's reply to a hitTest command: the id of the node at the point, or null when no node is there.",
       "type": ["string", "null"]
+    },
+    "ProbeWheel": {
+      "description": "The reply to wheel: turn the wheel at x and y, viewport CSS pixels, by dx and dy, CSS pixels to the right and down.",
+      "type": "object",
+      "required": ["x", "y", "dx", "dy"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "dx": { "type": "number" },
+        "dy": { "type": "number" }
+      },
+      "additionalProperties": false
     },
     "ProbeClockState": {
       "description": "The clock probe's reply to clock.advance and clock.now. Times are Date.now values. fired counts the timers and animation frames this command ran (0 for clock.now). next_due_ms is when the earliest pending timer is due, or null when none is.",
