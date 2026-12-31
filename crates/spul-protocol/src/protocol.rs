@@ -639,8 +639,8 @@ pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
 /// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeWheel`] or
-/// `null` for `wheel`, `true` or `false` for
-/// `focus` and `choose`, a [`ProbeClockState`] for `clock.advance` and `clock.now`, `true`, `false` or `null` for
+/// `null` for `wheel`, a [`ProbeChoice`] or `null`
+/// for `choose`, `true` or `false` for `chosen`, a [`ProbeClockState`] for `clock.advance` and `clock.now`, `true`, `false` or `null` for
 /// `answer.taken`, and `null` for `register`, `mark`, `navigation.ended`,
 /// `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -655,17 +655,17 @@ pub enum ProbeCommand {
     /// panel does, none can be reached or there is no such node.
     #[serde(rename = "wheel")]
     Wheel { node: String },
-    /// Gives the `<select>` `node` the focus. Marks an input first and replies
-    /// true. Replies false, with nothing done, if there is no such `<select>`
-    /// any more, or it is disabled.
-    #[serde(rename = "focus")]
-    Focus { node: String },
-    /// Selects the option `node` in its `<select>`, which has the focus, and
-    /// fires `input` and `change` if the choice changed. Marks an input first
-    /// and replies true. Replies false, with nothing done, if there is no such
-    /// option any more, or it is disabled or hidden.
+    /// Gets the `<select>` of the option `node` ready for the keys that choose
+    /// it, once a click has opened its list. Marks an input as the browser says
+    /// that it is chosen, before the page hears of it. Replies a [`ProbeChoice`] with
+    /// those keys, or null, with nothing done, if there is no such option any
+    /// more, or it is disabled or hidden.
     #[serde(rename = "choose")]
     Choose { node: String },
+    /// Ends the last `choose`, once its keys are pressed or will not be, and
+    /// closes the list. Replies whether the option was chosen.
+    #[serde(rename = "chosen")]
+    Chosen,
     #[serde(rename = "register")]
     Register { work: String, periodic: bool },
     /// Marks what the page may not have been told of: an input (a hover) or
@@ -730,6 +730,19 @@ pub struct ProbeWheel {
     pub y: f64,
     pub dx: f64,
     pub dy: f64,
+}
+
+/// The reply to `choose`: what chooses the option.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeChoice {
+    /// The keys to press and release one after the other, each as WebDriver
+    /// writes it. If the option is chosen already they close the list, or
+    /// there are none.
+    pub keys: Vec<String>,
+    /// How many inputs the probe marks as they are pressed: each key that the
+    /// page hears, and the choice unless the option is chosen already.
+    pub marks: usize,
 }
 
 /// The clock probe's reply to `clock.advance` and `clock.now`. Times are

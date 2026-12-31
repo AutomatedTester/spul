@@ -62,8 +62,8 @@ globalThis.__spulProbe = {
   | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
   | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
-  | `focus` | `true` or `false` |
-  | `choose` | `true` or `false` |
+  | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
+  | `chosen` | `true` or `false` |
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
@@ -100,17 +100,35 @@ globalThis.__spulProbe = {
   show: `overflow: hidden` cuts it off, it lies outside what its panel scrolls
   over, or its panel is collapsed or cut off for good itself.
 
-- `focus` and `choose` choose an option of a `<select>`. The browser draws its
-  list outside the page, and WebDriver has no input that reaches it, so the
-  probe selects the option by script, as WebDriver's own Element Click does.
-  `focus` gives the `<select>` `node` the focus. The page may fill the list
-  again as it hears of that, so the daemon waits until the page has settled
-  and looks the option up in the tree it has then. `choose` selects the
-  option `node`, and fires `input` and `change` on its `<select>` if that
-  changed anything. Each marks an input before the page hears of it, and
-  replies `true`. It replies `false`, and has done nothing, if the page has
-  no such node any more or a person could not do that to it: it is disabled
-  or hidden, or no `<select>`, or no option of one.
+- `choose` and `chosen` choose an option of a `<select>`, with input that the
+  browser itself sends the page, so that its events are trusted
+  (`isTrusted`). The daemon clicks the `<select>`, which opens its list. The
+  page may fill the list again as it hears of that, so the daemon waits until
+  the page has settled and looks the option up in the tree it has then.
+  `choose` gets the `<select>` ready for the keys that take it to the option
+  `node`, and replies with those. The daemon presses them.
+
+  Which keys they are depends on the browser. Where keys of WebDriver's reach
+  the open list, they are those that go to the option, and Enter. The page hears
+  of the choice and not of the way there, unless it styles the list itself
+  (`appearance: base-select`): then it hears each key. Keys do not reach a list
+  that the browser draws in Firefox, nor in Chrome on macOS. There the probe
+  shuts the list and replies with the one key that goes on to the option from
+  right before it. The `<select>` stands there only once the page has heard of
+  that key, and the page hears one `input` and `change`. It must not hear that
+  the probe moved the focus to shut the list.
+
+  `marks` says how many inputs the probe marks: each of the keys that the page
+  hears, and the choice, as the browser says that it is made and before the page
+  hears of it. An option that is chosen already is no choice, and with no marks
+  the daemon asks for one. `choose` replies `null`, and has done nothing, if the
+  page has no such option any more or a person could not choose it: it is
+  disabled or hidden.
+
+  `chosen` ends that, once the keys are pressed or if they will not be. It shuts
+  the list if it is open, and replies whether the option was chosen. If it was
+  not, the `<select>` is as it was before, unless the page has heard of another
+  choice: that one stays.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").

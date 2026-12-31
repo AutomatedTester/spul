@@ -3,6 +3,7 @@
 use std::{
     future::Future,
     os::unix::process::ExitStatusExt,
+    path::Path,
     process::{ExitStatus, Stdio},
     time::Duration,
 };
@@ -117,6 +118,16 @@ async fn signal_group(group: u32, signal: &str) -> bool {
 pub(crate) fn exit_code(status: ExitStatus) -> Option<u8> {
     let code = status.code().or_else(|| Some(128 + status.signal()?));
     u8::try_from(code?).ok()
+}
+
+/// The name of the file that holds the program `name`.
+pub(crate) fn file(name: &str) -> String {
+    name.to_owned()
+}
+
+/// Has the program at `from` be at `to` as well.
+pub(crate) fn also_at(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(from, to)
 }
 
 /// `name` as the system starts it.

@@ -198,10 +198,10 @@ export type ProbeCommand =
   | { type: "hitTest"; x: number; y: number }
   /** How to scroll this node into view if a panel, not the page, cuts it off. */
   | { type: "wheel"; node: string }
-  /** Gives the <select> of this node id the focus. False if there is none, or it is disabled. */
-  | { type: "focus"; node: string }
-  /** Selects the option of this node id in its <select>. False if there is none, or it is disabled or hidden. */
+  /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
+  /** Ends the last choose, and closes the list. Says whether the option was chosen. */
+  | { type: "chosen" }
   | { type: "register"; work: string; periodic: boolean }
   /** Marks what the page may not have been told of: an input, such as a hover
    * (the default), or a step in the tab's history. */
@@ -235,6 +235,14 @@ export interface ProbeWheel {
   dy: number;
 }
 
+/** The reply to a choose command: what chooses the option. */
+export interface ProbeChoice {
+  /** The keys to press and release one after the other, each as WebDriver writes it. */
+  keys: string[];
+  /** How many inputs the probe marks as they are pressed: each key that the page hears, and the choice. */
+  marks: number;
+}
+
 /** The clock probe's reply to clock.advance and clock.now. Times are Date.now values. */
 export interface ProbeClockState {
   now_ms: number;
@@ -259,8 +267,8 @@ export interface ProbeReplies {
   hitTest: ProbeHitTest;
   /** Null if no panel cuts the node off, or none can be reached. */
   wheel: ProbeWheel | null;
-  focus: boolean;
-  choose: boolean;
+  choose: ProbeChoice | null;
+  chosen: boolean;
   register: null;
   mark: null;
   "navigation.ended": null;

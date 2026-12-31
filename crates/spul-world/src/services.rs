@@ -362,6 +362,8 @@ struct State {
     tunnels: BTreeMap<u64, OpenCall>,
     tunnelled: u64,
     report: Report,
+    /// See [`ServiceGate::unanswered`].
+    unanswered: Vec<String>,
     /// Record mode: each taped request by its call's number, with its entry
     /// once it is answered. One that failed is taken out.
     slots: BTreeMap<u64, (TapeRequest, Option<TapeEntry>)>,
@@ -496,6 +498,7 @@ impl ServiceGate {
                 tunnels: BTreeMap::new(),
                 tunnelled: 0,
                 report: Report::default(),
+                unanswered: Vec::new(),
                 slots: BTreeMap::new(),
                 taken: false,
                 from_tape: Vec::new(),
@@ -964,6 +967,12 @@ impl ServiceGate {
     /// Spul's own failures so far.
     pub fn tool_errors(&self) -> Vec<String> {
         self.shared.lock().report.tool_errors.clone()
+    }
+
+    /// Those of them that say why a call went without its answer, each named
+    /// `METHOD url`. What the app has done since says nothing about it.
+    pub fn unanswered(&self) -> Vec<String> {
+        self.shared.lock().unanswered.clone()
     }
 
     /// Stops the gate, ending the calls still under way, and says what it
@@ -1659,6 +1668,7 @@ impl<'a> Call<'a> {
         let id = self.id;
         self.end(step, |state| {
             state.slots.remove(&id);
+            state.unanswered.push(error.clone());
             state.report.tool_errors.push(error);
         });
     }
