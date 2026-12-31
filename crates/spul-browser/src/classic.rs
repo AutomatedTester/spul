@@ -533,7 +533,7 @@ impl Classic {
         let (server, driver) = match &self.browsers {
             Browsers::Here(options) => {
                 let driver = start_driver(options).await?;
-                if options.browser == BrowserKind::Chrome {
+                if options.browser != BrowserKind::Firefox {
                     keep_profile_in(driver.scratch.path(), &mut request["capabilities"]);
                 }
                 (Server::driver(driver.port), Some(driver))

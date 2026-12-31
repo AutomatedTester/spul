@@ -22,10 +22,14 @@ export interface Page {
   html: string;
 }
 
+/** A page without the code that its copy buttons hold: a tag in there is text,
+ * not a part of the page. */
+const withoutCopies = (html: string): string => html.replace(/ data-code="[^"]*"/g, "");
+
 /** Every page, less the one that says there is none at an address. */
 export const pages: Page[] = files
   .filter((path) => path.endsWith("index.html"))
-  .map((path) => ({ address: `/${path.slice(0, -"index.html".length)}`, html: read(path) }));
+  .map((path) => ({ address: `/${path.slice(0, -"index.html".length)}`, html: withoutCopies(read(path)) }));
 
 /** The file that answers at `address` on a static host. */
 export function fileAt(address: string): string | undefined {

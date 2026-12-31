@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { guideSlugs, isGuide, linkFrom, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
+import { byPart, fileOf, guideSlugs, isGuide, linkFrom, menu, summaryOf, titleOf, toPage, type Node } from "../src/lib/guides.ts";
 import { BRANCH, REPOSITORY, ROOT } from "../src/lib/repository.ts";
 
 const adopting = join(ROOT, "docs", "adopting.md");
@@ -22,6 +22,15 @@ test("a guide says what it is about in its first sentence", () => {
 test("a link to another guide leads to its page", () => {
   assert.equal(linkFrom(adopting, "frameworks.md"), "/docs/frameworks/");
   assert.equal(linkFrom(adopting, "../docs/frameworks.md#on-windows"), "/docs/frameworks/#on-windows");
+  assert.equal(linkFrom(adopting, "frameworks/next.md"), "/docs/frameworks/next/");
+  assert.equal(linkFrom(join(ROOT, "docs", "frameworks", "next.md"), "../frameworks.md"), "/docs/frameworks/");
+});
+
+test("a link to an error's page, or to the list of them, leads to it on the site", () => {
+  assert.equal(linkFrom(adopting, "errors/no-browser.md#fix"), "/errors/no-browser/#fix");
+  assert.equal(linkFrom(join(ROOT, "docs", "errors", "no-browser.md"), "no-daemon.md"), "/errors/no-daemon/");
+  assert.equal(linkFrom(adopting, "errors/README.md"), "/errors/");
+  assert.equal(linkFrom(adopting, "errors/"), "/errors/");
 });
 
 test("a link to any other file leads to the repository", () => {
@@ -55,8 +64,32 @@ test("a guide's page has its title once, and its links lead somewhere", () => {
   assert.equal(link.url, "/docs/frameworks/");
 });
 
-test("the guides are the files in docs/", () => {
+test("the guides are the files in docs/ and its directories", () => {
   assert.ok(guideSlugs().includes("docs/adopting"));
+  assert.ok(guideSlugs().includes("docs/frameworks/next"));
+  assert.ok(guideSlugs().includes("errors/no-browser"));
+  assert.ok(!guideSlugs().some((slug) => slug.includes("README")));
+  for (const slug of guideSlugs()) assert.ok(isGuide(fileOf(slug)), slug);
   assert.ok(isGuide(adopting));
   assert.ok(!isGuide(join(ROOT, "README.md")));
+});
+
+test("the menu has each guide once, by kind, and the errors by their codes", () => {
+  const parts = new Map(menu().map(({ label, items }) => [label, items]));
+  const slugs = (label: string) => parts.get(label)!.flatMap((item) => ("slug" in item ? [item.slug] : []));
+  assert.deepEqual([...parts.keys()].flatMap(slugs).sort(), guideSlugs());
+  assert.ok(slugs("Guides").includes("docs/limits"));
+  assert.ok(slugs("Frameworks").includes("docs/frameworks/next"));
+  const [all, ...codes] = parts.get("Error codes")!;
+  assert.deepEqual(all, { label: "All codes", link: "/errors/" });
+  assert.ok(codes.some((item) => item.label === "no-browser" && "slug" in item && item.slug === "errors/no-browser"));
+});
+
+test("the guides for those who come from another tool are a part, once there is one", () => {
+  const parts = (...slugs: string[]) => byPart(slugs, (slug) => slug).map(({ label, pages }) => [label, ...pages]);
+  assert.deepEqual(parts("docs/adopting", "docs/coming-from-webdriverio"), [
+    ["Guides", "docs/adopting"],
+    ["Coming from another tool", "docs/coming-from-webdriverio"],
+  ]);
+  assert.deepEqual(parts("docs/adopting"), [["Guides", "docs/adopting"]]);
 });
