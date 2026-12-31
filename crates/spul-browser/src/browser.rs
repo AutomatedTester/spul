@@ -1836,10 +1836,12 @@ impl Driving<'_> {
                 stayed = navigations.stayed(self.context) => {
                     let ended = ProbeCommand::NavigationEnded { url: stayed.url };
                     // A page with no probe is not waiting for it either.
-                    self.bidi.send_and_forget(
-                        "script.callFunction",
-                        probe_call_params(&stayed.context, &json!(ended)),
-                    );
+                    for context in &stayed.contexts {
+                        self.bidi.send_and_forget(
+                            "script.callFunction",
+                            probe_call_params(context, &json!(ended)),
+                        );
+                    }
                 }
                 event = realms.recv() => match event {
                     Some(event) => self.reconnect(&event),
