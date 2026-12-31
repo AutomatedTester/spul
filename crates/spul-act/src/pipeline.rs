@@ -71,6 +71,11 @@ pub(crate) async fn perform(
     let mut scrolled_from: Option<Bounds> = None;
     let mut tried: Vec<(f64, f64)> = Vec::new();
     let mut wheels = 0;
+    // A tab the app has opened since is what a person looks at.
+    if actor.app.follow().await? {
+        mark(actor).await?;
+        settle_first(actor, 1).await?;
+    }
     // A page that is shown again may change, and must not do so between
     // aiming and pressing.
     if actor.app.show().await? {
@@ -260,6 +265,12 @@ pub(crate) async fn perform(
         // Scroll already settled after each wheel turn.
         Intent::Scroll => false,
     };
+    // The action goes on in the tab it opened.
+    let followed = actor.app.follow().await?;
+    if followed {
+        mark(actor).await?;
+        settle_and_log(actor, 1, Some(&cause)).await?;
+    }
 
     let Look {
         document,
@@ -268,7 +279,7 @@ pub(crate) async fn perform(
     } = actor.tree.look().await?;
     let (first_document, from_version, before) =
         first.expect("the loop takes at least one snapshot");
-    let diff = if navigated || document != first_document {
+    let diff = if navigated || followed || document != first_document {
         // A new page: its probe numbered its nodes afresh, so ids shared
         // with the last page mean nothing. The whole new tree, alone.
         TreeDiff {

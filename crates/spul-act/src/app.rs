@@ -84,6 +84,12 @@ pub trait App: Send + Sync {
     /// Brings the app to where a person can use it, if something hides it,
     /// and says whether it had to.
     async fn show(&self) -> ToolResult<bool>;
+    /// Goes where the app has gone, if it opened a new screen of its own to
+    /// use, such as a tab, or closed the one in front, and says whether it
+    /// did. By default an app has one, which stays.
+    async fn follow(&self) -> ToolResult<bool> {
+        Ok(false)
+    }
     /// Sends one input. An input the platform has not is a tool error.
     async fn input(&self, input: Input) -> ToolResult<()>;
     /// How many `input` marks the probe makes for this input, asked only of
@@ -118,6 +124,9 @@ impl<B: BrowserSession> App for B {
     }
     async fn show(&self) -> ToolResult<bool> {
         BrowserSession::show(self).await
+    }
+    async fn follow(&self) -> ToolResult<bool> {
+        BrowserSession::follow(self).await
     }
     async fn input(&self, input: Input) -> ToolResult<()> {
         self.perform_input(webdriver_input(&input)).await

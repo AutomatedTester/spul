@@ -56,6 +56,9 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Frames that a script writes into** with `document.write`, as some older text
   editors do, and frames that are turned or skewed. Spul shows what is in them,
   but an action there may not work.
+- **Tabs.** A test goes with the app into a tab or a window it opens, and back when
+  that closes: `session.lifecycle({ event: "close_tab" })` closes it. It cannot
+  switch between tabs that stay open.
 - **Back and forward work, and other events around the app do not yet**, such as
   going to the background or getting a push message.
 

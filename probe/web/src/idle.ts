@@ -248,6 +248,12 @@ export class IdleTracker {
     this.#schedule();
   }
 
+  /** Re-checks soon, though a check is on its way: the page it was asked in has gone, and took it along. */
+  restart(): void {
+    this.#scheduled = this.#begun = this.#late = false;
+    this.#schedule();
+  }
+
   /** Re-checks after a frame of its own, though one may have begun. */
   observes(): void {
     this.#schedule();
@@ -330,6 +336,7 @@ interface IdleWindow {
   MessagePort?: unknown;
   IntersectionObserver?: typeof IntersectionObserver;
   top?: unknown;
+  open?: (...args: unknown[]) => unknown;
   closed?: boolean;
   postMessage?: (data: unknown, origin: string) => void;
   location?: { href: string };
@@ -355,6 +362,7 @@ interface IdleWindow {
     hidden?: boolean;
     querySelectorAll?: (selector: string) => ArrayLike<{ src?: unknown; href?: unknown }>;
     readyState?: string;
+    querySelector?: (selector: string) => object | null;
     getElementsByTagName?: (name: "iframe") => ArrayLike<AddedFrame>;
     images?: ArrayLike<HTMLImageElement>;
     addEventListener?: (type: string, cb: (e?: unknown) => void, options?: unknown) => void;
@@ -443,12 +451,12 @@ function trackImages(
   later: (cb: () => void) => void,
   setTimeout: (cb: () => void, ms: number) => unknown,
 ): void {
-  const doc = win.document;
-  if (!doc?.images) return;
+  // A tab the page opens keeps its window as its first page comes.
+  if (!win.document?.images) return;
   const loads = lazyLoads(win, tracker, setTimeout);
   tracker.addCheck(() => {
     const reasons: string[] = [];
-    const images = doc.images!;
+    const images = win.document!.images!;
     for (let i = 0; i < images.length; i++) {
       const image = images[i]!;
       if (image.loading === "lazy" ? loads(image) : !image.complete) {
@@ -459,8 +467,8 @@ function trackImages(
     return reasons;
   });
   const settled = () => tracker.recheck();
-  doc.addEventListener?.("load", settled, { capture: true });
-  doc.addEventListener?.("error", settled, { capture: true });
+  onDocument(win, "load", settled);
+  onDocument(win, "error", settled);
 }
 
 /**
@@ -844,8 +852,8 @@ function trackCode(
     ran.add(script);
     for (const code of asked) if (code.there && bare(code.url) === bare(script.src)) isOver(code);
   };
-  doc?.addEventListener?.("load", heard, { capture: true });
-  doc?.addEventListener?.("error", heard, { capture: true });
+  onDocument(win, "load", heard);
+  onDocument(win, "error", heard);
   // One can be taken out before it loads.
   if (doc && win.MutationObserver) {
     const observer = new win.MutationObserver((changes) => {
@@ -857,7 +865,7 @@ function trackCode(
         for (const node of Array.from(addedNodes)) {
           if (!isNaming(node)) continue;
           name(node);
-          const added = doc.readyState !== "loading" ? addedByVite(node) : undefined;
+          const added = win.document?.readyState !== "loading" ? addedByVite(node) : undefined;
           if (added === "code") {
             bundled.add(bare(node.href)!);
             awaitBundled(node);
@@ -865,11 +873,13 @@ function trackCode(
           if (added === "style") {
             sheets.set(node, tracker.begin(`style sheet ${bare(node.href)}`));
           }
-          if (node.type === "module" && !node.src && doc.readyState !== "loading") inline = true;
+          if (node.type === "module" && !node.src && win.document?.readyState !== "loading") inline = true;
         }
       }
     });
-    observer.observe(doc, { childList: true, subtree: true });
+    const observe = () => observer.observe(win.document as unknown as Node, { childList: true, subtree: true });
+    observe();
+    onNextPage(win, observe);
   }
 
   return {
@@ -1100,15 +1110,36 @@ const BRINGS_A_FRAME = /^(https?|blob|data|about|javascript):/i;
 function onFrameLoad(win: IdleWindow, loaded: (frame: IdleWindow) => void): void {
   // Load events do not bubble, but they pass the document while capturing.
   // They never reach the window, whose own load event is another.
-  win.document?.addEventListener?.(
-    "load",
-    (e?: unknown) => {
-      const frame = (e as { target?: { contentWindow?: unknown } } | undefined)?.target
-        ?.contentWindow as IdleWindow | null | undefined;
-      if (frame) loaded(frame);
-    },
-    { capture: true },
-  );
+  onDocument(win, "load", (e?: unknown) => {
+    const frame = (e as { target?: { contentWindow?: unknown } } | undefined)?.target
+      ?.contentWindow as IdleWindow | null | undefined;
+    if (frame) loaded(frame);
+  });
+}
+
+/**
+ * Calls `then` once another document has taken the place of the window's: a
+ * tab that the page opens keeps its window, and with it this probe, as its
+ * first page comes. What listens on the window stays, but observers do not see
+ * the new document, and frames asked for never come. Chrome does not tell the
+ * window that such a page is parsed, only that it has loaded.
+ */
+function onNextPage(win: IdleWindow, then: () => void): void {
+  const first = win.document;
+  let over = false;
+  const look = () => {
+    if (over || win.document === first) return;
+    over = true;
+    then();
+  };
+  for (const type of ["DOMContentLoaded", "load"]) win.addEventListener(type, look, { capture: true });
+}
+
+/** Listens on the window's document, and on the one that takes its place. */
+function onDocument(win: IdleWindow, type: string, heard: (e?: unknown) => void): void {
+  const listen = () => win.document?.addEventListener?.(type, heard, { capture: true });
+  listen();
+  onNextPage(win, listen);
 }
 
 /** The probe of a frame that is of the page's own origin. */
@@ -1159,8 +1190,7 @@ function trackAddedFrames(
   /** Those waited for so far, and those no longer. */
   const seen = new WeakSet<object>();
   const started = new WeakSet<object>();
-  const doc = win.document;
-  const added = () => Array.from(doc?.getElementsByTagName?.("iframe") ?? []);
+  const added = () => Array.from(win.document?.getElementsByTagName?.("iframe") ?? []);
   const start = (frame: object) => {
     started.add(frame);
     tracker.recheck();
@@ -1180,7 +1210,7 @@ function trackAddedFrames(
   };
   onMessage(win, "spulAnswer", start);
   // The load events of those in a page that has loaded are past.
-  if (doc?.readyState === "complete") {
+  if (win.document?.readyState === "complete") {
     for (const { contentWindow } of added()) if (contentWindow) started.add(contentWindow);
   }
   tracker.addCheck(() => {
@@ -1517,6 +1547,9 @@ export function installIdle(
       }
     } else if (!passing) end();
   }
+
+  // The frame that the next check waits for went with the old page.
+  onNextPage(win, () => tracker.restart());
 
   const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
   const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
@@ -1868,6 +1901,99 @@ function trackLeaving(
   );
 }
 
+/**
+ * The page is busy from when it opens a tab until the daemon knows of the tab,
+ * which the browser tells it a moment later. A frame's holds the page around
+ * it. `setTimeout` must run in a hidden page: the new tab hides this one.
+ */
+function trackTabs(
+  win: IdleWindow,
+  tracker: IdleTracker,
+  setTimeout: (cb: () => void, ms: number) => unknown,
+): void {
+  const holds: Array<() => void> = [];
+  const opening = () => {
+    const end = tracker.begin("tab");
+    const mine = () => {
+      const at = holds.indexOf(mine);
+      if (at < 0) return;
+      holds.splice(at, 1);
+      end();
+    };
+    holds.push(mine);
+    setTimeout(mine, OPENING_MS);
+    return mine;
+  };
+  probeGlobal(win).handlers["tab.opened"] = () => {
+    holds[0]?.();
+    return null;
+  };
+  // Once every handler has run: an app can take a link or a form over.
+  const unlessTakenOver = (event: { defaultPrevented: boolean }) => {
+    const over = opening();
+    setTimeout(() => {
+      if (event.defaultPrevented) over();
+    }, 0);
+  };
+  const capture = { capture: true, passive: true };
+  win.addEventListener(
+    "click",
+    (e?: unknown) => {
+      const click = e as { composedPath: () => unknown[]; defaultPrevented: boolean } | undefined;
+      const link = click?.composedPath().find(isLink);
+      if (click && link && !link.hasAttribute?.("download") && opensTab(win, link.target)) unlessTakenOver(click);
+    },
+    capture,
+  );
+  win.addEventListener(
+    "submit",
+    (e?: unknown) => {
+      const submit = e as
+        | { target?: { target?: unknown }; submitter?: { getAttribute?: (name: string) => string | null } | null; defaultPrevented: boolean }
+        | undefined;
+      const target = submit?.submitter?.getAttribute?.("formtarget") ?? submit?.target?.target;
+      if (submit && opensTab(win, target)) unlessTakenOver(submit);
+    },
+    capture,
+  );
+  const open = win.open;
+  if (!open) return;
+  const known = new WeakSet<object>();
+  win.open = function (this: unknown, ...args: unknown[]) {
+    const opened = open.apply(this, args) as { parent?: unknown } | null;
+    // One that is cut off from its opener is not said to be there.
+    const isCutOff = !opened && /\b(noopener|noreferrer)\b/.test(String(args[2] ?? ""));
+    const isNew = opened && !known.has(opened) && opened.parent === opened && opened !== (win.top as unknown);
+    if (opened) known.add(opened);
+    if (isCutOff || isNew) opening();
+    return opened;
+  };
+}
+
+/** How long a tab has to open: a browser can refuse, and the page is not told. */
+export const OPENING_MS = 1000;
+
+interface Link {
+  localName?: string;
+  target?: unknown;
+  hasAttribute?: (name: string) => boolean;
+}
+
+function isLink(n: unknown): n is Link {
+  const { localName, hasAttribute } = n as Link;
+  return (localName === "a" || localName === "area") && !!hasAttribute?.call(n, "href");
+}
+
+/** Whether this target of a link or form is a window that is not there yet, as far as the page can tell. */
+function opensTab(win: IdleWindow, target: unknown): boolean {
+  const base = () => (win.document?.querySelector?.("base[target]") as { target?: string } | null | undefined)?.target;
+  const name = (typeof target === "string" && target) || base() || "_self";
+  if (/^_(self|top|parent)$/i.test(name)) return false;
+  if (/^_blank$/i.test(name)) return true;
+  const named = Array.from(win.document?.getElementsByTagName?.("iframe") ?? []) as Array<{ name?: string }>;
+  return !named.some((frame) => frame.name === name);
+}
+
 /** Whether a node of a click's path is a link that opens in this window. */
 function isLinkHere(n: unknown): boolean {
   const link = n as { localName?: string; target?: unknown; hasAttribute?: (name: string) => boolean };
@@ -1899,6 +2025,7 @@ function installInputs(
       capture,
     );
   }
+  trackTabs(win, tracker, setTimeout);
   // Frames post their inputs and their work here, to be counted as ours.
   if (!isChild) {
     trackAddedFrames(win, tracker, later, setTimeout, trackFrames(win, tracker, later, setTimeout));

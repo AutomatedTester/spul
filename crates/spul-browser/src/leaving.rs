@@ -72,11 +72,11 @@ fn about(kind: BrowserKind, context: &str) -> impl Fn(&BidiEvent) -> bool + Send
 }
 
 /// The navigation events of a connection, and each context's latest
-/// navigation.
+/// navigation, in every tab.
 #[derive(Debug)]
 pub(crate) struct Navigations {
     events: mpsc::UnboundedReceiver<BidiEvent>,
-    /// The page's frames, each with the context it is in.
+    /// The frames, each with the context it is in.
     frames: HashMap<String, String>,
     /// The navigation that started last in each, as `(id, url)`.
     latest: HashMap<String, (String, String)>,
@@ -123,7 +123,9 @@ impl Navigations {
             let event = match self.events.try_recv() {
                 Ok(event) => event,
                 Err(_) => {
-                    if let Some((of, url)) = self.ended.pop() {
+                    let ours = |(of, _): &(String, String)| self.page_of(of) == page;
+                    if let Some(at) = self.ended.iter().rposition(ours) {
+                        let (of, url) = self.ended.remove(at);
                         let context = self.frames.get(&of).cloned().unwrap_or(of);
                         return Stayed { context, url };
                     }
@@ -134,23 +136,36 @@ impl Navigations {
                     }
                 }
             };
-            self.read(&event, page);
+            self.read(&event);
         }
     }
 
-    fn read(&mut self, event: &BidiEvent, page: &str) {
+    /// The tab that a context is in, or is.
+    fn page_of<'a>(&'a self, mut context: &'a str) -> &'a str {
+        while let Some(parent) = self.frames.get(context) {
+            context = parent;
+        }
+        context
+    }
+
+    /// Whether the context has set off for a page and has not been said to
+    /// stay. One that is there counts too.
+    pub(crate) fn sets_off(&mut self, context: &str) -> bool {
+        while let Ok(event) = self.events.try_recv() {
+            self.read(&event);
+        }
+        let latest = self.latest.get(context);
+        latest.is_some_and(|(_, url)| url != "about:blank")
+    }
+
+    fn read(&mut self, event: &BidiEvent) {
         if let Some((frame, parent)) = frame_made(event) {
-            if parent == page || self.frames.contains_key(parent) {
-                self.frames.insert(frame.to_owned(), parent.to_owned());
-            }
+            self.frames.insert(frame.to_owned(), parent.to_owned());
             return;
         }
         let Some(context) = event.params["context"].as_str() else {
             return;
         };
-        if context != page && !self.frames.contains_key(context) {
-            return;
-        }
         let Some(id) = event.params["navigation"].as_str() else {
             return;
         };

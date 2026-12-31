@@ -697,6 +697,12 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Option<Value>> {
         self.browser.probe_call_frame(frame, command).await
     }
+    async fn follow(&self) -> ToolResult<bool> {
+        self.browser.follow().await
+    }
+    async fn close_tab(&self) -> ToolResult<bool> {
+        self.browser.close_tab().await
+    }
     async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
         self.browser.frame_document(frame).await
     }

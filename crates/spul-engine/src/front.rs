@@ -307,6 +307,12 @@ impl BrowserSession for Front<'_> {
     async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Option<Value>> {
         self.page.probe_call_frame(frame, command).await
     }
+    async fn follow(&self) -> ToolResult<bool> {
+        self.page.follow().await
+    }
+    async fn close_tab(&self) -> ToolResult<bool> {
+        self.page.close_tab().await
+    }
     async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
         self.page.frame_document(frame).await
     }

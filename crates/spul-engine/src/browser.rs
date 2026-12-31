@@ -1661,16 +1661,18 @@ impl Browsers {
         let live = self.get(session).await?;
         live.page("app.lifecycle for a native app")?;
         let (step, name) = match params.event {
-            Lifecycle::Back => (HistoryStep::Back, "back"),
-            Lifecycle::Forward => (HistoryStep::Forward, "forward"),
+            Lifecycle::Back => (Some(HistoryStep::Back), "back"),
+            Lifecycle::Forward => (Some(HistoryStep::Forward), "forward"),
+            Lifecycle::CloseTab => (None, "close_tab"),
             Lifecycle::InstallOver => return Err(not_on_web()),
             Lifecycle::Background
             | Lifecycle::Foreground
             | Lifecycle::Terminate
             | Lifecycle::OpenLink
-            | Lifecycle::CloseTab
             | Lifecycle::Push => {
-                let missing = ToolError::NotImplemented("app.lifecycle, but for back and forward,");
+                let missing = ToolError::NotImplemented(
+                    "app.lifecycle, but for back, forward and close_tab,",
+                );
                 let result = Err(missing.into());
                 live.note(&result, |_: &AppLifecycleResult| Outcome::Pass);
                 return result;
@@ -1859,7 +1861,7 @@ impl Browsers {
                 spul_world::snapshot::restore(
                     page.tab.bidi(),
                     page.tab.user_context(),
-                    page.tab.context(),
+                    &page.tab.context(),
                     &state,
                 )
                 .await
@@ -2184,11 +2186,12 @@ async fn mount(
     result
 }
 
-/// Goes one step in the browser's history, and settles where that leads.
+/// Goes one step in the browser's history, or with no step to the tab that the
+/// one in front was opened from, and settles where that leads.
 async fn go(
     live: &Live,
     kind: Lifecycle,
-    step: HistoryStep,
+    step: Option<HistoryStep>,
     name: &str,
 ) -> EngineResult<AppLifecycleResult> {
     let tab = &live.page("app.lifecycle for a native app")?.tab;
@@ -2203,16 +2206,21 @@ async fn go(
     let seq = live.writer.append(Stream::Action, None, to_body(&body)?)?;
     let cause = seq.to_string();
     let nowhere = || {
-        Error::new(
-            ErrorKind::NotActionable,
-            format!("there is no page to go {name} to in the app's history"),
-        )
+        let what = match step {
+            Some(_) => format!("there is no page to go {name} to in the app's history"),
+            None => "the app has opened no tab that is still there to close".to_owned(),
+        };
+        Error::new(ErrorKind::NotActionable, what)
     };
     // What a restored snapshot left in the tab is not the app's.
     if !live.opened.load(Ordering::SeqCst) {
         return Err(nowhere());
     }
-    let traversed = tab.traverse_history(step).await?;
+    let traversed = match step {
+        Some(step) => tab.traverse_history(step).await?,
+        None if tab.close_tab().await? => Traversed::Went,
+        None => Traversed::NoStep,
+    };
     if traversed == Traversed::NoStep {
         return Err(nowhere());
     }
