@@ -12,7 +12,8 @@ and where, is in [Supported frameworks](frameworks.md).
   best results from what only an app's own team can give it: the build, to know
   which tests a change reaches, and the services, to run them on the test's own
   time and data.
-- **Browsers other than Chrome and Firefox.** There is no Safari.
+- **Browsers other than Chrome, Edge and Firefox.** There is no Safari. CI does not
+  run in Edge, which is built from the same source as Chrome.
 - **macOS.** CI tests Spul on Linux and Windows. On a Mac it tests how Spul
   acts on a page, in Chrome, each night.
 - **Celery and Sidekiq on Windows.** Celery does not support Windows, and

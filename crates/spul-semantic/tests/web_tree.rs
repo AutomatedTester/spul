@@ -1330,7 +1330,7 @@ async fn the_cross_check_reports_known_differences_with_their_reason() {
     match page.browser.kind() {
         // Chrome's locator still matches aria-hidden content; the probe
         // knows why.
-        BrowserKind::Chrome => assert!(
+        BrowserKind::Chrome | BrowserKind::Edge => assert!(
             gone.iter()
                 .any(|d| d.difference == Difference::OnlyInBrowser && d.explained.is_some()),
             "{found:?}"

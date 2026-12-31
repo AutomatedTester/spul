@@ -14,7 +14,7 @@ line: read what each test is about, and write that.
    page objects and custom commands. Some tests stay in WebdriverIO, as Spul has
    nothing for them. They need:
 
-   - Safari, Edge or Appium, or a site the project does not build;
+   - Safari or Appium, or a site the project does not build;
    - a drag by a number of pixels, or a file dropped on the page from outside;
    - what is inside an iframe, or a link that opens a new tab;
    - a yes to the browser's own `alert`, `confirm` or `prompt`;

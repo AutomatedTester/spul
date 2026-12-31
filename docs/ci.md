@@ -2,7 +2,8 @@
 
 `spul ci` builds everything, then tests everything, and fails when either does.
 This page has a GitHub Actions workflow that runs it, and says how to look at
-a run that failed there.
+a run that failed there. An agent can write the workflow for you: ask it to use the
+skill `spul-set-up-ci`, which `npx spul init` puts in your project.
 
 ## A workflow to copy
 
