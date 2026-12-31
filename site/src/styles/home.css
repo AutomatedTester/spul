@@ -243,6 +243,11 @@ section {
   min-width: 0;
 }
 
+.across div {
+  display: grid;
+  gap: 18px;
+}
+
 footer {
   display: flex;
   flex-wrap: wrap;

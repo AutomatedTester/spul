@@ -166,13 +166,13 @@ impl App {
         within(actor.perform(&ActPerformParams {
             session: "s".into(),
             intent: Intent::Tap,
-            locator: Locator {
+            locator: Some(Locator {
                 role: Some(role.into()),
                 name: Some(name.into()),
                 ..Locator::default()
-            },
+            }),
             text: None,
-            max_bytes: None,
+            ..ActPerformParams::default()
         }))
         .await
         .unwrap_or_else(|e| panic!("{name}: {e:?}"));

@@ -34,6 +34,8 @@ export interface Taking {
   answered: () => void;
   /** The page has given up on it. */
   dropped: () => void;
+  /** Whether the gate has asked about it: it has the answer whole, unless it passes on one from outside. */
+  isHeld: () => boolean;
 }
 
 /** What has become of a request. */
@@ -44,7 +46,7 @@ interface Asked {
   tell?: (taken: boolean) => void;
 }
 
-/** The requests that the page has made with `fetch` and `XMLHttpRequest`. */
+/** The requests that the page has made, of the kinds it can tell of. */
 export class Answers {
   /** Those the gate has not asked about, by method and URL, oldest first. */
   readonly #asked = new Map<string, Asked[]>();
@@ -72,13 +74,18 @@ export class Answers {
     this.#setTimeout = setTimeout;
   }
 
-  /** The page asks for something. */
-  asks(method: string, url: string): Taking {
+  /**
+   * The page asks for something. If it only may, as nobody can tell whether a
+   * script element will run, the gate has a while to ask about it: it does so
+   * at once if there is a request.
+   */
+  asks(method: string, url: string, onlyMay = false): Taking {
     const key = this.#key(method, url);
     const asked: Asked = {};
     const alike = this.#asked.get(key);
     if (alike) alike.push(asked);
     else this.#asked.set(key, [asked]);
+    if (onlyMay) this.#setTimeout(() => this.#forget(key, asked), UNASKED_MS);
     let reading = 0;
     /** Which of the page's steps came last: it goes on after each. */
     let step = 0;
@@ -110,6 +117,7 @@ export class Answers {
       },
       answered: goesOn,
       dropped: () => over(false),
+      isHeld: () => asked.tell !== undefined,
     };
   }
 
@@ -141,6 +149,69 @@ export class Answers {
     }
     return `${method.toUpperCase()} ${whole.split("#", 1)[0]}`;
   }
+}
+
+/** A script element, as far as this looks at one. */
+interface Script {
+  localName?: string;
+  src?: unknown;
+  type?: string;
+  async?: boolean;
+  noModule?: boolean;
+  addEventListener?: (type: "load" | "error", cb: () => void) => void;
+}
+
+/** Whether a script runs as soon as it has come. */
+const runsAlone = ({ type, async, noModule }: Script) =>
+  async === true && !noModule && (!type || /^(text|application)\/(java|ecma)script$/i.test(type));
+
+/**
+ * A page has the answer to a script that it adds once the script has run.
+ *
+ * That is so for one that runs as soon as it comes, which is what a bundler
+ * adds for the code of another page. Any other can wait for an answer that the
+ * gate gives only after its own: a module for what it imports, and one in the
+ * page's own text for the scripts and style sheets before it. For those the
+ * browser's word is enough. One inside another element that is added, or in a
+ * shadow root, is not seen.
+ *
+ * One made by `innerHTML`, or a copy of one that ran, never runs, and nothing
+ * tells it from the others. The gate may take the request of the next one with
+ * its URL for its own, so it is over when that one is.
+ */
+export function trackScripts(win: object, answers: Answers): void {
+  const { document: doc, MutationObserver: Observer } = win as {
+    document?: object;
+    MutationObserver?: new (
+      cb: (changes: Array<{ addedNodes: ArrayLike<Script> }>) => void,
+    ) => { observe: (target: object, options: object) => void };
+  };
+  if (!doc || !Observer) return;
+  // One that is moved is not asked for again.
+  const known = new WeakSet<Script>();
+  /** Those that have not run, by URL, in the order they were added. */
+  const waiting = new Map<string, Taking[]>();
+  const over = (url: string, taking: Taking) => {
+    const all = waiting.get(url) ?? [];
+    for (const one of all.splice(0, all.indexOf(taking) + 1)) one.answered();
+    if (all.length === 0) waiting.delete(url);
+  };
+  const observer = new Observer((changes) => {
+    for (const { addedNodes } of changes) {
+      for (const script of Array.from(addedNodes)) {
+        if (script.localName !== "script" || known.has(script)) continue;
+        if (typeof script.src !== "string" || !script.src || !runsAlone(script)) continue;
+        known.add(script);
+        const url = script.src;
+        const taking = answers.asks("GET", url, true);
+        waiting.set(url, [...(waiting.get(url) ?? []), taking]);
+        for (const type of ["load", "error"] as const) {
+          script.addEventListener?.(type, () => over(url, taking));
+        }
+      }
+    }
+  });
+  observer.observe(doc, { childList: true, subtree: true });
 }
 
 /** Adds the gate's question to the shared probe object. */

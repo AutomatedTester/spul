@@ -31,6 +31,10 @@ pub enum Input {
     /// Press and release these keys, one after the other, each as WebDriver
     /// writes it. Only an app whose probe asks for keys gets any.
     Keys { keys: Vec<String> },
+    /// Hold these keys down one after the other, each as WebDriver writes it,
+    /// and release them in reverse: a key, after its modifiers. It goes to
+    /// whatever has the focus.
+    Chord { keys: Vec<String> },
     /// Scroll what is under `at` to bring what is `by` away from it there, or
     /// as near as one turn or swipe can. The pipeline looks again, and asks
     /// for the rest.
@@ -145,7 +149,7 @@ impl<B: BrowserSession> App for B {
                 let keys = replace_keys(text);
                 keys.iter().filter(|k| k["type"] == "keyDown").count()
             }
-            Input::Keys { keys } => keys.len(),
+            Input::Keys { keys } | Input::Chord { keys } => keys.len(),
             _ => 1,
         }
     }
@@ -170,6 +174,12 @@ fn webdriver_input(input: &Input) -> Value {
                 ["keyDown", "keyUp"].map(|which| json!({"type": which, "value": key}))
             });
             json!([{"type": "key", "id": "spul-keyboard", "actions": presses.collect::<Vec<_>>()}])
+        }
+        Input::Chord { keys } => {
+            let down = keys.iter().map(|k| json!({"type": "keyDown", "value": k}));
+            let up = keys.iter().rev();
+            let up = up.map(|k| json!({"type": "keyUp", "value": k}));
+            json!([{"type": "key", "id": "spul-keyboard", "actions": down.chain(up).collect::<Vec<_>>()}])
         }
         // The wheel takes whole pixels.
         Input::Scroll {

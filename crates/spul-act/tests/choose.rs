@@ -228,9 +228,9 @@ impl Settings {
         within(actor.perform(&ActPerformParams {
             session: "s".into(),
             intent,
-            locator,
+            locator: Some(locator),
             text: text.map(str::to_owned),
-            max_bytes: None,
+            ..ActPerformParams::default()
         }))
         .await
     }

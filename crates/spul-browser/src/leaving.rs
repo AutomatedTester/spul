@@ -28,7 +28,7 @@ pub(crate) const STARTED: &str = "browsingContext.navigationStarted";
 /// a download, and tells of the rest only in its network events.
 pub(crate) fn events(kind: BrowserKind) -> &'static [&'static str] {
     match kind {
-        BrowserKind::Chrome => &[
+        BrowserKind::Chrome | BrowserKind::Edge => &[
             STARTED,
             "browsingContext.navigationFailed",
             "browsingContext.navigationAborted",
