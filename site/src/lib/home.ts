@@ -114,6 +114,34 @@ export const recorded: Statement = {
   ],
 };
 
+export const grid: Statement = {
+  says: "The browsers can stay on your Selenium Grid, if its address is http and not https.",
+  shownBy: [
+    { file: "docs/coming-from-selenium.md", has: "With `--grid`, the browsers open on your Grid, and Spul starts none itself" },
+    { file: "docs/coming-from-selenium.md", has: "**The address has to be `http`.**" },
+  ],
+};
+
+export const moving: Statement = {
+  says: "Or move it, one spec file at a time",
+  shownBy: [
+    { file: "docs/coming-from-webdriverio.md", has: "Move one spec file at a time." },
+    { file: "docs/coming-from-playwright.md", has: "Move one spec file at a time." },
+  ],
+};
+
+/** The part above is about recording, and names no Playwright. */
+export const playwright: Statement = {
+  says: "A Playwright suite cannot be recorded, but it can move.",
+  shownBy: [{ file: "docs/coming-from-playwright.md", has: "`spul record` cannot record a Playwright suite as it is." }],
+};
+
+/** What to read before moving a suite. */
+export const movingGuides = [
+  { tool: "WebdriverIO", address: "/docs/coming-from-webdriverio/" },
+  { tool: "Playwright", address: "/docs/coming-from-playwright/" },
+];
+
 /** What to read before recording a suite. */
 export const suiteGuides = [
   { tool: "Selenium", address: "/docs/coming-from-selenium/", part: "" },
@@ -163,4 +191,4 @@ export const license: Statement = {
 };
 
 /** Everything the page says. */
-export const statements: Statement[] = [headline, summary, showing, caption, ...steps, suite, recording, recorded, compared, install, frameworks, errors, license];
+export const statements: Statement[] = [headline, summary, showing, caption, ...steps, suite, recording, recorded, grid, moving, compared, playwright, install, frameworks, errors, license];

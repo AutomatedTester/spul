@@ -5,7 +5,7 @@ import { parse, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
 import { LIST, byPart, errorCodes, linkFrom } from "./guides.ts";
-import { DESCRIPTION, TITLE, caption, compared, errors, frameworks, install, license, recorded, recording, showing, steps, suite, suiteGuides, summary } from "./home.ts";
+import { DESCRIPTION, TITLE, caption, compared, errors, frameworks, grid, install, license, moving, movingGuides, playwright, recorded, recording, showing, steps, suite, suiteGuides, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
 
 export const SITE = "https://spul.dev";
@@ -65,11 +65,14 @@ export const homeMarkdown = (): string =>
     steps.map(({ who, says, differs }, at) => `${at + 1}. ${who}: ${says}. ${differs ?? "Same in both runs"}.`).join("\n"),
     `## ${install.says}`,
     block(install.commands.join("\n")),
-    `${frameworks.says} See [each version](${SITE}${markdownOf("/docs/frameworks/")}).`,
+    `${frameworks.says} See [each version](${SITE}${markdownOf("/docs/frameworks/")}), and [how fast Spul is](${SITE}${markdownOf("/numbers/")}).`,
     `## ${suite.says}`,
     block(suite.commands.join("\n")),
-    `${recording.says} ${recorded.says} ${compared.says}`,
+    `${recording.says} ${recorded.says} ${grid.says}`,
     suiteGuides.map(({ tool, address, part }) => `- [Record a ${tool} suite](${SITE}${markdownOf(address)}${part})`).join("\n"),
+    `## ${moving.says}`,
+    `${compared.says} ${playwright.says}`,
+    movingGuides.map(({ tool, address }) => `- [Move a ${tool} suite](${SITE}${markdownOf(address)})`).join("\n"),
     `## ${errors.says}`,
     block(errors.output),
     `${license.says}. [Its source is on GitHub](${REPOSITORY}).`,
