@@ -739,7 +739,8 @@ A query to one is recorded, and is work, as one to Postgres is, but for this:
   placeholders are the driver's own, `?` or `%s`. Each run of whitespace
   outside quotes is one space. Quotes are `'`, `"` and backticks, and in the
   first two a backslash keeps the character after it from ending them.
-  `database` is the name of the connection's database on the server.
+  `database` is the name of the connection's database on the server, or `(none)`
+  if it has none.
 - **How many rows.** How many rows came, or for a statement that returns none
   the number of affected rows in the server's answer. By that count an update
   that changes nothing may have 0, or, if the driver asks for the rows it
