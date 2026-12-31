@@ -83,6 +83,15 @@ const FORM: &str = "<!doctype html><title>Form</title><script>\
 const STEPS: &str = "<!doctype html><title>Steps</title>\
     <button onclick=\"history.pushState(null, '', '/steps/2?from=basket&n=1#pay')\">Next</button>";
 
+/// Links and a field, with attributes that only the page's code can see. A
+/// press changes one, which changes nothing in the tree.
+const LINKS: &str = "<!doctype html><title>Links</title>\
+    <a href='/invoices/7.pdf?copy=1' download data-kind=''>Invoice</a>\
+    <a href='https://docs.test/' target=_blank rel=noopener>Docs</a>\
+    <label>Email <input type=email placeholder='you@shop.test' required></label>\
+    <button data-state=closed onclick=\"this.dataset.state = 'open'\">Menu</button>\
+    <p>Loose words</p>";
+
 /// Lists whose rows are drawn again in place, each row with what comes at its
 /// place now: what is done sinks to the end, or leaves. And ways to say that
 /// something is checked.
@@ -440,6 +449,77 @@ async fn the_pages_address_is_checked_whole_or_from_its_path() {
         let e = check(params.clone()).await.expect_err("refused");
         assert_eq!(e.data.kind, ErrorKind::InvalidParams, "{params}: {e:?}");
     }
+    app.end().await;
+}
+
+#[tokio::test]
+async fn an_elements_attributes_are_checked_as_the_page_wrote_them() {
+    let Some(app) = App::start(LINKS).await else {
+        return;
+    };
+    let has = |attributes: Value| json!({ "attributes": attributes });
+    let invoice = json!({"role": "link", "name": "Invoice"});
+    app.holds(&invoice, has(json!({"href": "/invoices/7.pdf?copy=1"})))
+        .await;
+    let several =
+        json!({"href": "/invoices/*", "download": true, "target": false, "data-kind": ""});
+    app.holds(&invoice, json!({"visible": true, "attributes": several}))
+        .await;
+    app.fails(
+        &invoice,
+        has(json!({"href": "/invoices/7.pdf"})),
+        "expected href \"/invoices/7.pdf\", found \"/invoices/7.pdf?copy=1\"",
+    )
+    .await;
+    app.fails(
+        &invoice,
+        has(json!({"target": "_blank"})),
+        "expected target \"_blank\", but it has none",
+    )
+    .await;
+    app.fails(
+        &invoice,
+        has(json!({"target": true})),
+        "expected target, but it has none",
+    )
+    .await;
+    app.fails(
+        &invoice,
+        has(json!({"download": false})),
+        "expected no download, found \"\"",
+    )
+    .await;
+    // Any case will do for a name, as in HTML.
+    let email = json!({"role": "textbox", "name": "Email"});
+    app.holds(
+        &email,
+        has(json!({"placeholder": "you@*", "Type": "email"})),
+    )
+    .await;
+
+    let menu = json!({"role": "button", "name": "Menu"});
+    app.holds(&menu, has(json!({"data-state": "closed"}))).await;
+    app.act("tap", menu.clone()).await.unwrap();
+    app.holds(&menu, has(json!({"data-state": "open"}))).await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn what_has_no_attributes_fails_a_check_that_one_is_not_there() {
+    let Some(app) = App::start(LINKS).await else {
+        return;
+    };
+    let words = json!({"role": "text", "name": "Loose words"});
+    app.holds(&words, json!({"visible": true})).await;
+    let none = json!({"attributes": {"hidden": false}});
+    app.fails(&words, none.clone(), "text has no attributes")
+        .await;
+    let nobody = json!({"role": "link", "name": "Nobody"});
+    app.fails(&nobody, none, "nothing matches").await;
+    let with_count = json!({"count": 2, "attributes": {"href": true}});
+    let params = json!({"locator": {"role": "link"}, "expect": with_count});
+    let e = app.call(Method::AssertState, params).await.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::InvalidParams, "{e:?}");
     app.end().await;
 }
 

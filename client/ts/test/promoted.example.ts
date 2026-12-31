@@ -23,6 +23,9 @@ promoted(
     await expect(session.app.role("checkbox", "Gift")).toBeChecked();
     await expect(session.app.role("tab", "Card")).toBeSelected(false);
     await expect(session.app.role("link", "Checkout")).toBeCurrent();
+    await expect(session.app.role("link", "Receipt")).toHaveAttribute("download");
+    await expect(session.app.role("link", "Receipt")).toHaveAttribute("href", "/receipts/*");
+    await expect(session.app.role("link", "Receipt")).toHaveAttribute("target", false);
     await session.reload();
     await expect(session).toHaveURL("/checkout?step=*");
     await session.history.once({ method: "POST", stream: "network", url: "/api/pay" });

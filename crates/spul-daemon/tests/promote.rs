@@ -256,6 +256,10 @@ async fn checkout(daemon: &Daemon, s: &str) {
             json!({"session": s, "locator": {"role": "link", "name": "Checkout"}, "expect": {"current": true}}),
         ),
         (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "link", "name": "Receipt"}, "expect": {"attributes": {"download": true, "href": "/receipts/*", "target": false}}}),
+        ),
+        (
             Method::AppLifecycle,
             json!({"session": s, "event": "reload"}),
         ),
