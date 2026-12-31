@@ -1103,6 +1103,20 @@ pub struct ActPerformResult {
     /// When the diff was cut to fit `max_bytes`: handles for the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handles: Option<Vec<String>>,
+    /// The files the browser saved because of the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<Vec<Download>>,
+}
+
+/// A file the browser saved for the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Download {
+    /// The name the browser suggested.
+    pub name: String,
+    pub bytes: u64,
+    /// Reads what is in it (`handle.read`).
+    pub handle: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

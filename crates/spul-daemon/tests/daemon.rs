@@ -171,6 +171,7 @@ impl Engine for Fake {
             },
             bytes: None,
             handles: None,
+            downloads: None,
         })
     }
     async fn tree(&self, _: &Session) -> EngineResult<(u64, Node)> {
