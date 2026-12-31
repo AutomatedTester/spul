@@ -32,7 +32,7 @@ use spul_browser::{
     browser::{Browser, BrowserKind, LaunchOptions},
     counts,
     finder::Finder,
-    record::Recorder,
+    record::{Recorder, NAME_SHARED},
     BrowserSession, HistoryStep, Traversed,
 };
 use spul_build::components::page_url;
@@ -154,6 +154,8 @@ struct Tracked {
     last_action: Mutex<Option<u64>>,
     /// The files downloaded since they were last asked for.
     downloads: Mutex<Vec<Download>>,
+    /// The name of one of them that another took the place of.
+    replaced: Mutex<Option<String>>,
     /// The gate's decisions, once the session's network is gated: network
     /// events are written with them (see [`gate::Annotator`]).
     annotator: std::sync::OnceLock<gate::Annotator>,
@@ -176,6 +178,7 @@ impl Tracked {
             inner: Arc::new(run),
             last_action: Mutex::new(None),
             downloads: Mutex::default(),
+            replaced: Mutex::default(),
             annotator: std::sync::OnceLock::new(),
             undecided: Mutex::default(),
             quiet: std::sync::atomic::AtomicBool::new(false),
@@ -193,8 +196,19 @@ impl Tracked {
         }
     }
 
-    fn take_downloads(&self) -> Vec<Download> {
-        std::mem::take(&mut *self.downloads.lock().expect("downloads lock"))
+    fn take_downloads(&self) -> EngineResult<Vec<Download>> {
+        let downloads = std::mem::take(&mut *self.downloads.lock().expect("downloads lock"));
+        let replaced = self.replaced.lock().expect("replaced lock").take();
+        match replaced {
+            None => Ok(downloads),
+            Some(name) => Err(Error::new(
+                ErrorKind::ToolError,
+                format!(
+                    "the action downloaded more than one file named {name:?} at once, and the \
+                     browser saved each over the last: Spul cannot tell what was in them"
+                ),
+            )),
+        }
     }
 
     fn trace(&self, change: impl FnOnce(&mut Traces)) {
@@ -231,6 +245,10 @@ impl TimelineWriter for Tracked {
                 drop(undecided);
                 annotator.annotate(&mut body);
             }
+        }
+        if stream == Stream::Log && body["error"] == NAME_SHARED {
+            let name = body["text"].as_str().map(str::to_owned);
+            *self.replaced.lock().expect("replaced lock") = name;
         }
         let saved = body["bytes"].as_u64().filter(|_| {
             stream == Stream::Log && body["source"] == "download" && body["file"].is_string()
@@ -1629,7 +1647,7 @@ impl Browsers {
         let live = self.get(session).await?;
         live.writer.trace(Traces::acting);
         // What came between two actions is no doing of this one's.
-        live.writer.take_downloads();
+        let _ = live.writer.take_downloads();
         let result = {
             // Only borrowed while the holder is taken: the gate stays free
             // for the rest of the session while the action runs.
@@ -1660,9 +1678,11 @@ impl Browsers {
         };
         let result = live.unless_misled(result).await;
         live.end_trace().await;
-        let result = result.map(|done: ActPerformResult| ActPerformResult {
-            downloads: Some(live.writer.take_downloads()).filter(|d| !d.is_empty()),
-            ..done
+        let result = result.and_then(|done: ActPerformResult| {
+            Ok(ActPerformResult {
+                downloads: Some(live.writer.take_downloads()?).filter(|d| !d.is_empty()),
+                ..done
+            })
         });
         live.note(&result, |r| r.outcome);
         let cause = live

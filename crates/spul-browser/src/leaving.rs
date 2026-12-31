@@ -2,11 +2,10 @@
 //!
 //! The idle probe keeps a page busy from the moment it sets off for another
 //! one (see "Leaving the page" in `spec/probe.md`), and the page never hears
-//! that none is coming: a download, a 204 or a failure. (A download is over once
-//! the browser has the file.) The browser says so
-//! in its navigation events, and [`Navigations`] picks those out. A page
-//! waits for the frames it adds too, and hears as little of one that gets no
-//! page.
+//! that none is coming: a download, which is over once the browser has the file,
+//! a 204 or a failure. The browser says so in its navigation events, and
+//! [`Navigations`] picks those out. A page waits for the frames it adds too, and
+//! hears as little of one that gets no page.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -15,8 +14,6 @@ use std::{
 };
 
 use tokio::{sync::mpsc, time::Instant};
-
-use serde_json::Value;
 
 use crate::{
     bidi::{BidiClient, BidiEvent},
@@ -105,6 +102,14 @@ pub(crate) struct Navigations {
     /// What a page may wait for that is over, whatever has set off since: a
     /// download, or a request that failed and may have been for one.
     over: Vec<Stayed>,
+    /// Firefox's requests that were redirected, as the request and the URL it
+    /// was first for.
+    redirected: HashMap<String, String>,
+    /// Where those URLs led, as the last one's and the first one's.
+    led: HashMap<String, String>,
+    /// The URLs that the pages set off for, for the downloads that began under
+    /// another.
+    began: HashMap<String, String>,
 }
 
 /// A navigation that brought no page.
@@ -114,6 +119,8 @@ pub(crate) struct Stayed {
     /// one a frame that did is in.
     pub(crate) context: String,
     pub(crate) url: String,
+    /// Whether it was for a file.
+    pub(crate) download: bool,
 }
 
 impl Navigations {
@@ -136,6 +143,9 @@ impl Navigations {
             ended: Vec::new(),
             aborted: Vec::new(),
             over: Vec::new(),
+            redirected: HashMap::new(),
+            led: HashMap::new(),
+            began: HashMap::new(),
         }
     }
 
@@ -154,7 +164,11 @@ impl Navigations {
                     self.no_download_began();
                     if let Some((of, url)) = self.ended.pop() {
                         let context = self.frames.get(&of).cloned().unwrap_or(of);
-                        return Stayed { context, url };
+                        return Stayed {
+                            context,
+                            url,
+                            download: false,
+                        };
                     }
                     let until = self.aborted.iter().map(|(.., until)| *until).min();
                     let waited = async {
@@ -190,6 +204,56 @@ impl Navigations {
         });
     }
 
+    /// Tells the document that asked for `url`, and the one a frame that did is
+    /// in, that it is over.
+    fn over(&mut self, context: &str, url: &str, download: bool) {
+        let told = [Some(context), self.frames.get(context).map(String::as_str)];
+        for context in told.into_iter().flatten() {
+            self.over.push(Stayed {
+                context: context.to_owned(),
+                url: url.to_owned(),
+                download,
+            });
+        }
+    }
+
+    /// The URL that a request of Firefox's was first for, before redirects.
+    fn first_url(&mut self, event: &BidiEvent, url: &str) -> String {
+        let request = event.params["request"]["request"].as_str();
+        let request = request.unwrap_or_default();
+        let first = self.redirected.remove(request);
+        let status = event.params["response"]["status"].as_u64();
+        if matches!(status, Some(300..=399)) {
+            let first = first.unwrap_or_else(|| url.to_owned());
+            self.redirected.insert(request.to_owned(), first.clone());
+            return first;
+        }
+        let Some(first) = first else {
+            self.led.remove(url);
+            return url.to_owned();
+        };
+        self.led.insert(url.to_owned(), first.clone());
+        first
+    }
+
+    /// Notes the URL that the page set off for, if a redirect led to another.
+    fn download_began(&mut self, event: &BidiEvent, context: &str) {
+        let url = event.params["url"].as_str().unwrap_or_default();
+        let mut set_off = self.led.remove(url);
+        if let Some(id) = event.params["navigation"].as_str() {
+            // Chrome says first that the navigation failed.
+            if let Some(at) = self.aborted.iter().position(|(_, a, ..)| a == id) {
+                set_off = Some(self.aborted.remove(at).2);
+            }
+            if self.latest.get(context).is_some_and(|(l, _)| l == id) {
+                self.latest.remove(context);
+            }
+        }
+        if let Some(set_off) = set_off {
+            self.began.insert(download_of(event).to_owned(), set_off);
+        }
+    }
+
     fn read(&mut self, event: &BidiEvent, page: &str) {
         if let Some((frame, parent)) = frame_made(event) {
             if parent == page || self.frames.contains_key(parent) {
@@ -203,37 +267,30 @@ impl Navigations {
         if context != page && !self.frames.contains_key(context) {
             return;
         }
-        // The document that asked for the file, and the one a frame that did
-        // is in.
-        let mut over = |url: &Value| {
-            let url = url.as_str().unwrap_or_default();
-            let told = [Some(context), self.frames.get(context).map(String::as_str)];
-            self.over
-                .extend(told.into_iter().flatten().map(|context| Stayed {
-                    context: context.to_owned(),
-                    url: url.to_owned(),
-                }));
-        };
+        if event.method == DOWNLOAD_BEGAN {
+            self.download_began(event, context);
+            return;
+        }
         if event.method == DOWNLOAD_ENDED {
-            over(&event.params["url"]);
+            let url = event.params["url"].as_str().unwrap_or_default();
+            let began = self.began.remove(download_of(event));
+            self.over(context, began.as_deref().unwrap_or(url), true);
             return;
         }
         let Some(id) = event.params["navigation"].as_str() else {
             return;
         };
-        if event.method == DOWNLOAD_BEGAN {
-            self.aborted.retain(|(_, aborted, ..)| aborted != id);
-            if self.latest.get(context).is_some_and(|(l, _)| l == id) {
-                self.latest.remove(context);
+        // Firefox gives a download's request, and that of a navigation like
+        // the last one, the id of an earlier navigation: go by its URL.
+        if let Some(url) = event.params["request"]["url"].as_str() {
+            let first = self.first_url(event, url);
+            if brings_no_page(event) {
+                self.over(context, &first, false);
+                if self.latest.get(context).is_some_and(|(l, _)| l == id) {
+                    self.latest.remove(context);
+                }
             }
             return;
-        }
-        // Firefox gives a download's request the id of an earlier navigation.
-        if event.method == "network.fetchError"
-            && brings_no_page(event)
-            && event.params["request"]["url"].is_string()
-        {
-            over(&event.params["request"]["url"]);
         }
         if event.method == STARTED {
             let url = event.params["url"].as_str().unwrap_or_default();
@@ -258,6 +315,13 @@ impl Navigations {
             }
         }
     }
+}
+
+/// Which download an event is of.
+pub(crate) fn download_of(event: &BidiEvent) -> &str {
+    // An older browser has no id for one.
+    let id = event.params["download"].as_str();
+    id.or(event.params["url"].as_str()).unwrap_or_default()
 }
 
 /// Whether an event of a navigation, not its start, says it brings no page.
@@ -302,7 +366,7 @@ fn leaves_the_browser(location: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn event(method: &str, id: &str, more: Value) -> BidiEvent {
         let mut params = json!({"context": "tab", "navigation": id});
@@ -431,6 +495,7 @@ mod tests {
             let told = Stayed {
                 context: parent.into(),
                 url: "/x".into(),
+                download: false,
             };
             assert_eq!(stayed(events).await, Some(told));
         }
@@ -467,6 +532,30 @@ mod tests {
         // And of a link that says it downloads.
         let events = [DOWNLOAD_BEGAN, DOWNLOAD_ENDED].map(|what| download(what, None, "/file"));
         assert_eq!(after(events.to_vec()).await.as_deref(), Some("/file"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_redirected_file_is_told_of_by_the_url_the_page_set_off_for() {
+        // Chrome's, which names both URLs under one navigation.
+        let mut chrome = vec![started("1", "/moved"), failed("1")];
+        chrome.extend(
+            [DOWNLOAD_BEGAN, DOWNLOAD_ENDED].map(|what| download(what, Some("1"), "/file")),
+        );
+        assert_eq!(after(chrome).await.as_deref(), Some("/moved"));
+        // Firefox's, whose navigation can be an earlier one's.
+        let response = |url: &str, status: u64| {
+            let request = json!({"request": "7", "url": url});
+            let more = json!({"request": request, "response": {"status": status}});
+            event("network.responseStarted", "0", more)
+        };
+        let mut firefox = vec![response("/moved", 302), response("/file", 200)];
+        firefox.extend(
+            [DOWNLOAD_BEGAN, DOWNLOAD_ENDED].map(|what| download(what, Some("0"), "/file")),
+        );
+        assert_eq!(after(firefox).await.as_deref(), Some("/moved"));
+        // One that brings nothing, though no navigation is known to have begun.
+        let nothing = vec![response("/nothing", 204)];
+        assert_eq!(after(nothing).await.as_deref(), Some("/nothing"));
     }
 
     #[tokio::test(start_paused = true)]

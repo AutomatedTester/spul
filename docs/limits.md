@@ -66,6 +66,9 @@ and where, is in [Supported frameworks](frameworks.md).
   anyone. In a test with a `[world]`, a fixture or a tape cannot answer that, and
   the action is a tool error; a service of the slice can. A file that the page
   makes, or that the server sends as an attachment, works in both browsers.
+- **A download from a frame's link or a new tab** is recorded, and no action waits
+  for it. An action that saves several files of one name at once is a tool error
+  in Chrome, which writes each over the last.
 - **Back and forward work, and other events around the app do not yet**, such as
   going to the background or getting a push message.
 

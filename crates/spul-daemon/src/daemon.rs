@@ -841,7 +841,6 @@ impl Daemon {
         Ok(reply)
     }
 
-    /// `handle.read`: the part a handle names, cut to fit like any reply.
     /// The body of a run's event, and the bytes of the blob that `field` of it
     /// names. `None` if there is no such thing.
     async fn stored(
@@ -875,6 +874,7 @@ impl Daemon {
         }
     }
 
+    /// `handle.read`: the part a handle names, cut to fit like any reply.
     async fn handle_read(&self, params: HandleReadParams) -> EngineResult<Value> {
         let budget = params.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
         let gone = || {

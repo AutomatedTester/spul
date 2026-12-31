@@ -1800,7 +1800,10 @@ impl Driving<'_> {
                     self.tell(&mut imports, news);
                 },
                 stayed = navigations.stayed(self.context) => {
-                    let ended = ProbeCommand::NavigationEnded { url: stayed.url, download: None };
+                    let ended = ProbeCommand::NavigationEnded {
+                        url: stayed.url,
+                        download: stayed.download.then_some(true),
+                    };
                     // A page with no probe is not waiting for it either.
                     self.bidi.send_and_forget(
                         "script.callFunction",

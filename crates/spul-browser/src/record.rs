@@ -43,7 +43,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::{
     bidi::{is_browser_favicon, BidiClient, BidiEvent},
-    leaving::{DOWNLOAD_BEGAN, DOWNLOAD_ENDED},
+    leaving::{download_of, DOWNLOAD_BEGAN, DOWNLOAD_ENDED},
 };
 
 /// The BiDi events a recorder needs. Subscribe to them with
@@ -69,6 +69,10 @@ pub async fn subscribe(bidi: &BidiClient, context: &str) -> ToolResult<Value> {
     Ok(bidi.command("session.subscribe", events).await?)
 }
 
+/// Why a file is not recorded that the browser saved in the place of another,
+/// as Chrome does with those of one name that a page downloads at once.
+pub const NAME_SHARED: &str = "another file of this name was saved in its place";
+
 /// What the caller asks the recorder's task to do. Each one is handled
 /// only after every event already received, so it lands in order.
 enum Op {
@@ -90,8 +94,8 @@ struct Task {
     leaves_out: fn(&Value) -> bool,
     /// Where the downloads to record are saved.
     downloads: Option<PathBuf>,
-    /// The names of those that began, by the page and the URL.
-    names: HashMap<(String, String), String>,
+    /// The name of each that began, and whether another had it meanwhile.
+    names: HashMap<String, (String, bool)>,
 }
 
 impl Task {
@@ -128,21 +132,29 @@ impl Task {
             return Ok(None);
         };
         let p = &event.params;
-        let text = |of: &str| p[of].as_str().unwrap_or_default().to_owned();
-        let which = (text("context"), text("url"));
         if event.method == DOWNLOAD_BEGAN {
-            self.names.insert(which, text("suggestedFilename"));
+            let name = p["suggestedFilename"].as_str().unwrap_or("download");
+            let mut shared = false;
+            for (other, theirs) in self.names.values_mut() {
+                // Some systems tell no case apart.
+                if other.to_lowercase() == name.to_lowercase() {
+                    (*theirs, shared) = (true, true);
+                }
+            }
+            let began = (name.to_owned(), shared);
+            self.names.insert(download_of(event).to_owned(), began);
             return Ok(None);
         }
         if event.method != DOWNLOAD_ENDED {
             return Ok(None);
         }
-        let name = self.names.remove(&which).unwrap_or_default();
+        let (name, shared) = match self.names.remove(download_of(event)) {
+            Some(began) => began,
+            None => ("download".to_owned(), false),
+        };
+        let failed = |name: &str, why: &Value| json!({"level": "warn", "source": "download", "text": name, "error": why});
         if p["status"] != "complete" {
-            let failed = json!({
-                "level": "warn", "source": "download", "text": name, "error": p["status"],
-            });
-            return Ok(Some(failed));
+            return Ok(Some(failed(&name, &p["status"])));
         }
         // An older Firefox leaves out where it is.
         let path = match p["filepath"].as_str() {
@@ -153,7 +165,15 @@ impl Task {
             return Ok(None);
         }
         let read = |e| ToolError::Internal(format!("cannot read the download {name:?}: {e}"));
-        let bytes = std::fs::read(&path).map_err(read)?;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) if !shared => bytes,
+            // It was in the place of one that has been read since.
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(read(e)),
+            _ => {
+                let _ = std::fs::remove_file(&path);
+                return Ok(Some(failed(&name, &json!(NAME_SHARED))));
+            }
+        };
         // The next of this name keeps it, as nothing is in its way.
         let _ = std::fs::remove_file(&path);
         let file = self.writer.put_blob(&bytes)?;
