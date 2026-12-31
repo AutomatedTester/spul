@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use spul_browser::{browser::BrowserKind, BrowserSession, Snapshot};
 use spul_protocol::{
-    protocol::{Node, ProbeCommand, ProbeSnapshot, ProbeWheel},
+    protocol::{Bounds, Node, ProbeCommand, ProbeSnapshot, ProbeWheel},
     tool::{ToolError, ToolResult},
 };
 
@@ -81,7 +81,7 @@ spul.handlers.snapshot = () => {{
   return snapshot;
 }};
 spul.handlers.hitTest = (command) => tree().hitTest(command.x, command.y);
-spul.handlers.wheel = (command) => tree().wheel(command.node);
+spul.handlers.wheel = (command) => tree().wheel(command.node, command.bounds);
 // The idle probe marks the choice before the page hears of it.
 const mark = () => spul.handlers.mark?.({{type: "mark"}});
 spul.handlers.choose = (command) => tree().choose(command.node, mark);
@@ -242,31 +242,28 @@ impl TreeSource for WebTree {
         }
     }
 
-    /// A panel in the node's own document comes before one that cuts off the
-    /// frame it is in.
-    async fn wheel(&self, node: &str) -> ToolResult<Option<ProbeWheel>> {
-        let mut node = node.to_owned();
-        loop {
-            let place = self.frames().place(&node);
-            let command = ProbeCommand::Wheel { node: place.node };
-            let command = serde_json::to_value(command).map_err(internal)?;
-            let reply = match &place.frame {
-                None => self.browser.probe_call(command).await?,
-                Some(frame) => {
-                    let reply = self.browser.probe_call_frame(frame, command).await?;
-                    reply.unwrap_or(Value::Null)
-                }
-            };
-            let turn: Option<ProbeWheel> = serde_json::from_value(reply.clone())
-                .map_err(|e| internal(format!("the probe's turn of the wheel {reply}: {e}")))?;
-            let Some((around, frame)) = self.frames().holding(&node) else {
-                return Ok(turn);
-            };
-            if let Some(turn) = turn {
-                return Ok(Some(frame.turn(turn)));
+    async fn wheel(&self, node: &str, part: Option<&Bounds>) -> ToolResult<Option<ProbeWheel>> {
+        let place = self.frames().place(node);
+        let inside = self.frames().holding(node);
+        let own = |b: &Bounds| inside.as_ref().map_or(*b, |frame| frame.own(b));
+        let command = ProbeCommand::Wheel {
+            node: place.node,
+            bounds: part.map(own),
+        };
+        let command = serde_json::to_value(command).map_err(internal)?;
+        let reply = match &place.frame {
+            None => self.browser.probe_call(command).await?,
+            Some(frame) => {
+                let reply = self.browser.probe_call_frame(frame, command).await?;
+                reply.unwrap_or(Value::Null)
             }
-            node = around;
-        }
+        };
+        let turn: Option<ProbeWheel> = serde_json::from_value(reply.clone())
+            .map_err(|e| internal(format!("the probe's turn of the wheel {reply}: {e}")))?;
+        Ok(match inside {
+            Some(frame) => turn.map(|turn| frame.turn(turn)),
+            None => turn,
+        })
     }
 }
 

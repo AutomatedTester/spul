@@ -197,7 +197,7 @@ export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
   /** How to scroll this node into view if a panel, not the page, cuts it off. */
-  | { type: "wheel"; node: string }
+  | { type: "wheel"; node: string; bounds?: Bounds }
   /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */

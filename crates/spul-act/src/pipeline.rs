@@ -6,7 +6,7 @@ use spul_protocol::{
     codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, Bounds, Error, ErrorKind, Intent, Locator, Method,
-        NextCall, Node, Outcome, ProbeChoice, ProbeCommand, TreeDiff, TreeOp,
+        NextCall, Node, Outcome, ProbeChoice, ProbeCommand, ProbeWheel, TreeDiff, TreeOp,
     },
     timeline::Stream,
 };
@@ -15,7 +15,9 @@ use spul_semantic::{Look, Place, Resolution};
 use crate::{
     closest,
     diff::diff,
-    view::{centre, clip, cut, inside, over_frame, seen_around, shown, Cut},
+    view::{
+        centre, clip, cut, cut_part, inside, over_frame, pages, seen_around, shown, Around, Cut,
+    },
     ActResult, Actor, Input, Settled,
 };
 
@@ -123,34 +125,26 @@ pub(crate) async fn perform(
                     return Err(covered)
                 }
                 Err(covered) => {
-                    turn = actor.tree.wheel(out.node).await?;
+                    turn = panel_turn(actor, &root, &out).await?;
                     if turn.is_none() {
                         return Err(covered);
                     }
                 }
             }
         } else {
-            turn = actor.tree.wheel(out.node).await?;
+            turn = panel_turn(actor, &root, &out).await?;
         }
-        // A panel in a frame that reaches over the window's edge: the page is
-        // scrolled first, to where the wheel can be turned over it.
-        let off = turn.filter(|turn| !inside(&root.bounds, (turn.x, turn.y)));
+        // The panel can be out of view where the wheel is to be turned over
+        // it: the page or the frame that cuts it off there is scrolled first.
+        let off = turn.and_then(|(turn, node)| cut_part(&root, node, at_point(&turn)));
+        let mut turn = turn.map(|(turn, _)| turn);
+        let to_scroll = !in_view || turn.is_some();
         if let Some(off) = off {
             turn = None;
-            out = Cut {
-                page: &root,
-                seen: root.bounds,
-                what: Bounds {
-                    x: off.x,
-                    y: off.y,
-                    width: 0.0,
-                    height: 0.0,
-                },
-                ..out
-            };
+            out = off;
         }
         let mut next = None;
-        if !in_view || turn.is_some() || off.is_some() {
+        if to_scroll {
             // A turn that moved the target starts afresh; one that did not
             // is tried again from another point, until none is left.
             if scrolled_from != Some(target.bounds) {
@@ -798,6 +792,41 @@ fn towards(b: &Bounds, points: Vec<(f64, f64)>) -> Vec<((f64, f64), (f64, f64))>
     let (x, y) = centre(b);
     let turn = |at: (f64, f64)| (at, (x - at.0, y - at.1));
     points.into_iter().map(turn).collect()
+}
+
+/// The point to turn the wheel at, as a box to bring into view.
+fn at_point(turn: &ProbeWheel) -> Bounds {
+    Bounds {
+        x: turn.x,
+        y: turn.y,
+        width: 1.0,
+        height: 1.0,
+    }
+}
+
+/// The next turn of the wheel over a panel that hides what is to be brought
+/// into view, with the id of a node in the panel's document. Each document
+/// knows its own panels only. The outermost comes first, as the wheel cannot
+/// be turned over one that is itself hidden.
+async fn panel_turn<'t>(
+    actor: &Actor<'_>,
+    root: &'t Node,
+    out: &Cut<'t>,
+) -> ActResult<Option<(ProbeWheel, &'t str)>> {
+    let (mut node, mut what, mut part) = (out.node, out.what, None);
+    let mut found = None;
+    for Around { page, frame, .. } in pages(root, node).into_iter().rev() {
+        if let Some(turn) = actor.tree.wheel(node, part.as_ref()).await? {
+            what = at_point(&turn);
+            found = Some((turn, node));
+        }
+        // What the frame does not show, no panel around it can.
+        if !inside(&page.bounds, centre(&what)) {
+            what = page.bounds;
+        }
+        (node, part) = (frame, Some(what));
+    }
+    Ok(found)
 }
 
 /// Turns the wheel at `at`, then settles.

@@ -618,3 +618,64 @@ async fn a_panel_in_a_frame_that_reaches_over_the_windows_edge_is_scrolled_to() 
     pay(&app).await;
     app.close().await;
 }
+
+/// A frame as high as this, that shows the form at its end.
+fn form_down_a_frame(height: u32) -> String {
+    CARD.replace(
+        "<label>Number",
+        &format!("<div style='height:{height}px'>Terms</div><label>Number"),
+    )
+}
+
+#[tokio::test]
+async fn a_frame_higher_than_the_panel_around_it_is_scrolled_to_what_matters() {
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <div style='height:200px;width:500px;overflow:auto'>\
+        <iframe src='SITE/inside' width=400 height=500 style='border:0'></iframe></div>";
+    let inside = form_down_a_frame(400);
+    let Some(app) = App::open(&[("page", page), ("inside", &inside)]).await else {
+        return;
+    };
+    pay(&app).await;
+    // What shows already stays where it is.
+    app.act(Intent::Scroll, "button", "Pay", None).await;
+    app.act(Intent::Tap, "button", "Pay", None).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_scroll_brings_what_a_panel_hides_of_a_high_frame_into_view() {
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <div id=panel style='height:200px;width:500px;overflow:auto'>\
+        <iframe src='SITE/inside' width=400 height=500 style='border:0'></iframe></div>";
+    let inside = form_down_a_frame(400);
+    let Some(app) = App::open(&[("page", page), ("inside", &inside)]).await else {
+        return;
+    };
+    app.act(Intent::Scroll, "button", "Pay", None).await;
+    let pay = app.find("button", "Pay").await.bounds;
+    let panel = app
+        .run("const b = panel.getBoundingClientRect(); return b.bottom")
+        .await;
+    let bottom = panel.as_f64().unwrap();
+    assert!(pay.y + pay.height / 2.0 < bottom, "{pay:?} {bottom}");
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_panel_where_the_frame_around_it_is_cut_off_is_scrolled_to() {
+    // The inner frame's panel is below what the outer frame shows of it.
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <iframe src='SITE/outer' width=500 height=200></iframe><div style='height:3000px'></div>";
+    let outer = "<!doctype html><iframe src='/inner' width=400 height=600></iframe>";
+    let inner = form_in_a_panel(200).replace(
+        "<div id=panel>",
+        "<div style='height:300px'>Offers</div><div id=panel>",
+    );
+    let pages = [("page", page), ("outer", outer), ("inner", &inner)];
+    let Some(app) = App::open(&pages).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
