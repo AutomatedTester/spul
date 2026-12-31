@@ -413,6 +413,16 @@ impl Servers {
         self.0.iter().flat_map(of).collect()
     }
 
+    /// The names of the databases that a probe knows only by their server's
+    /// address, by that.
+    pub fn addresses(&self) -> BTreeMap<String, String> {
+        let of = |serving: &Serving| {
+            let name = serving.recipes.keys().next()?;
+            Some((serving.server.address()?, name.clone()))
+        };
+        self.0.iter().filter_map(of).collect()
+    }
+
     /// The clock of all the databases. They keep real time until it is first
     /// set.
     pub fn clock(&self) -> Clocks {

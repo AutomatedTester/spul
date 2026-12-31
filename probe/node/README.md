@@ -157,8 +157,21 @@ are recorded as queries: `HSET cart:1`, with the keys and never a value.
   if it is a common one, or a script. node-redis's subscriptions are not
   recorded.
 
+The commands a service sends to MongoDB with its
+[driver](https://github.com/mongodb/node-mongodb-native) (`mongodb`, tested
+with 4.17, 5.9, 6.22, 7.10 and 8.0), or through
+[Mongoose](https://mongoosejs.com) (6 to 9), are recorded as queries:
+`find orders {customer}`, with the fields of the filter and never a value.
+
+- A command is work until it is answered, and so is waiting for a connection.
+  A read that waits for something new, as a change stream does, is not.
+- The driver's own timers keep to real time, so a day goes by at once. An
+  `ObjectId` comes from the session's clock and seed.
+- The ids by which MongoDB knows the driver's sessions are not seeded: it
+  refuses a write from a session it has seen before.
+
 Not yet: `pg` cursors and streams, older clients for Redis (`redis` before 5),
-either client bundled into the application's own files, and `http2` servers.
+any of these clients bundled into the application's own files, and `http2` servers.
 
 ```sh
 npm run build -w probe/node     # dist/probe.js, what Spul loads

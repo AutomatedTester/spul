@@ -15,6 +15,7 @@ import nodeCrypto from "node:crypto";
 import { bytesRandom, installClock, installRandom, installRandomBytes, natives, seededRandom, uuidFrom, VirtualClock, whose, type ClockState, type Natives } from "./clock.ts";
 import { instrumentClient, instrumentFetch, instrumentServer, type HttpProbe, type RequestBody, type Trace } from "./http.ts";
 import { onModule } from "./modules.ts";
+import { instrumentMongodb } from "./mongodb.ts";
 import { idleJob, jobs, jobSteps, type Job, type JobBody, type JobProbe } from "./jobs.ts";
 import { hearWorkers, installOutside, outsideOf, tellMain, type Blocked, type Outside } from "./outside.ts";
 import { instrumentPg, type QueryBody, type QueryProbe } from "./pg.ts";
@@ -218,6 +219,7 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     send(detail === undefined ? { type: "escaped", api } : { type: "escaped", api, detail });
   };
 
+  const unseeded = nodeCrypto.randomUUID;
   if (welcome.clock === "virtual") {
     clock = new VirtualClock(welcome.now_ms, welcome.seed, own, {
       due: (id) => work.add({ kind: "timer", id }),
@@ -307,6 +309,9 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     const { default: Cluster } = load<{ default: { prototype: object } }>("./lib/cluster/index.js");
     const { ErrorReply } = load<{ ErrorReply: NodeRedisModules["ErrorReply"] }>("./lib/errors.js");
     instrumentNodeRedis({ Client, Queue, Parser, Cluster, ErrorReply, ...(Pool && { Pool }) }, redisProbe);
+  });
+  onModule("mongodb", (mongodb: Parameters<typeof instrumentMongodb>[0], load) => {
+    instrumentMongodb(mongodb, { utils: load("./utils.js"), pool: load("./cmap/connection_pool.js") }, { ...httpProbe, own, uuid: unseeded });
   });
   followSandbox(httpProbe.trace);
 

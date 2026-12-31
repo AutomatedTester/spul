@@ -45,6 +45,12 @@ pub trait Server: Debug + Send + Sync {
     /// What the variable of `database` carries.
     fn url(&self, database: &str) -> String;
 
+    /// Its `host:port`, if that is all that a probe can tell of the database
+    /// it asks: only for a server with one database of a session.
+    fn address(&self) -> Option<String> {
+        None
+    }
+
     /// Creates `database` afresh, replacing one of that name, with nothing
     /// in it.
     async fn create_empty(&self, database: &str) -> ToolResult<()>;
