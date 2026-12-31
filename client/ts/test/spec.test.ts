@@ -12,7 +12,7 @@ import type { BudgetResult, BudgetsConfig } from "../src/index.ts";
 import type { DivergeResult, Locator, Methods, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
 import type { ProbeClockConfig, ProbeClockState } from "../src/index.ts";
 import type { ClockBody, NetworkBody, SnapshotRestoredBody, Tape, World } from "../src/index.ts";
-import type { ProbeAttributes, ProbeChoice, ProbeCommand, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
+import type { ProbeAttributes, ProbeChoice, ProbeCommand, ProbeFilling, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
 import type { Event, ServiceBody, ServiceProbeCommand, ServiceProbeMessage, ServicesConfig } from "../src/index.ts";
 
 const spec = join(import.meta.dirname, "../../../spec");
@@ -64,6 +64,13 @@ test("request() builds schema-valid requests", () => {
   });
   assert.ok(validate("protocol", "Request", msg));
   assert.ok(validate("protocol", "ActPerformParams", msg.params));
+
+  const others: Methods["act.perform"]["params"][] = [
+    { session: "s1", intent: "press", key: "Shift+Tab" },
+    { session: "s1", intent: "upload", locator: { role: "button", name: "Add photos" }, files: ["fixtures/oak.png"] },
+    { session: "s1", intent: "drag", locator: { role: "listitem", name: "Oak" }, to: { role: "list", name: "Basket" } },
+  ];
+  for (const params of others) assert.ok(validate("protocol", "ActPerformParams", params), JSON.stringify(params));
 });
 
 test("the probe channel and global match the schema", () => {
@@ -90,6 +97,9 @@ test("the probe types describe schema-valid messages, commands and replies", () 
     { type: "hitTest", x: 1, y: 2 },
     { type: "hitTest", x: 1, y: 2, node: "n1" },
     { type: "register", work: "upload", periodic: false },
+    { type: "drag.held" },
+    { type: "drag.released" },
+    { type: "drag.ended" },
   ];
   for (const c of commands) assert.ok(validate("protocol", "ProbeCommand", c), JSON.stringify(c));
   const snapshot: ProbeSnapshot = {
@@ -109,6 +119,10 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   assert.ok(validate("protocol", "ProbeAttributes", attributes));
   const choice: ProbeChoice = { keys: ["\uE015", "\uE007"], marks: 1 };
   assert.ok(validate("protocol", "ProbeChoice", choice));
+  const fill: ProbeCommand = { type: "fill", node: "n1", text: "14:30", locale: "en-GB" };
+  assert.ok(validate("protocol", "ProbeCommand", fill));
+  const fillings: ProbeFilling[] = [{ keys: ["1", "4"] }, { takes: "14:30" }, {}];
+  for (const f of fillings) assert.ok(validate("protocol", "ProbeFilling", f));
 });
 
 test("the locators, actions and checks describe schema-valid calls", () => {
