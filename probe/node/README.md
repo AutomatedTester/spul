@@ -157,8 +157,26 @@ are recorded as queries: `HSET cart:1`, with the keys and never a value.
   if it is a common one, or a script. node-redis's subscriptions are not
   recorded.
 
+The statements a service runs on MySQL or MariaDB with
+[mysql2](https://github.com/sidorares/node-mysql2) (tested with 3.9 and 3.27) or
+[MariaDB's own driver](https://github.com/mariadb-corporation/mariadb-connector-nodejs)
+(`mariadb`, with 3.4 and 3.5) are recorded as the service wrote them, with
+their placeholders and never a value.
+
+- SQL reads the session's clock: `NOW()`, a column's `DEFAULT CURRENT_TIMESTAMP`
+  and the like. The probe tells a connection the time, with `SET timestamp`,
+  before its next statement once the clock has moved. MySQL and MariaDB have no
+  time before 1970 or after 19 January 2038, so there it is the nearest that
+  they have, and the run says so.
+- A batch is one statement where the driver sends it as one, and one for each
+  row where it does not.
+- A statement that fails is not recorded, nor is what the driver asks to set up
+  its connection.
+- Either driver may be bundled into the service's own files.
+
 Not yet: `pg` cursors and streams, older clients for Redis (`redis` before 5),
-either client bundled into the application's own files, and `http2` servers.
+either client for Redis bundled into the application's own files, and `http2`
+servers.
 
 ```sh
 npm run build -w probe/node     # dist/probe.js, what Spul loads
