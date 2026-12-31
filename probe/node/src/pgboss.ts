@@ -14,7 +14,7 @@
 // goes through; it is patched there. A version without what is needed is
 // left as it is, with a warning.
 
-import type { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Natives, VirtualClock } from "./clock.ts";
 import { parseTraceparent, type Trace } from "./http.ts";
 import type { JobProbe, Run, Steps } from "./jobs.ts";
@@ -432,13 +432,17 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
   const latest = new Map<string, Attempt>();
   const attempts = new WeakMap<object, Attempt>();
   const traces = new Map<string, Trace | undefined>();
-  const start = (queue: string, it: PgBossJob, fetched = false) => {
+  // What a worker fetched, while it is handled. Since 12.44.0 a handler gets
+  // copies of its jobs, while pg-boss itself settles those it fetched.
+  const batches = new AsyncLocalStorage<PgBossJob[]>();
+  const start = (queue: string, it: PgBossJob, fetched = false, original = it) => {
     const key = keyOf(queue, it.id);
-    const run = job(queue, it.id).started(traces.get(key) ?? modules.traceOf?.(it));
+    const run = job(queue, it.id).started(traces.get(key) ?? modules.traceOf?.(original));
     traces.delete(key);
     const attempt: Attempt = { id: it.id, run, retries: it.retryCount ?? 0, fetched, over: false };
     latest.set(key, attempt);
     attempts.set(it, attempt);
+    attempts.set(original, attempt);
     return attempt;
   };
   /** The attempts that a call to pg-boss names, by their jobs or ids. */
@@ -492,7 +496,8 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
     if (internal(name) || typeof handler !== "function") return work(manager, name, ...args);
     args[at] = async (jobs: PgBossJob[], ...rest: unknown[]) => {
       await reported(jobs.map((it) => keyOf(name, it.id)));
-      const its = jobs.map((it) => start(name, it));
+      const batch = batches.getStore();
+      const its = jobs.map((it) => start(name, it, false, batch?.find(({ id }) => id === it.id)));
       const found = its.map((it) => it.run.trace);
       // Jobs handled together belong to one trace only if all of them do.
       const trace = found.every((it) => it?.trace_id === found[0]?.trace_id) ? found[0] : undefined;
@@ -542,7 +547,7 @@ export function instrumentPgBoss(modules: PgBossModules, probe: BossProbe): void
       worker.onFetch = async (jobs) => {
         try {
           if (jobs.length) await look(() => caughtUp(manager));
-          await onFetch.call(worker, jobs);
+          await batches.run(jobs, () => onFetch.call(worker, jobs));
         } finally {
           const its = jobs.flatMap((it) => attempts.get(it) ?? []);
           await look(() => settled(manager, name, its));

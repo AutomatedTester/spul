@@ -69,7 +69,8 @@
 
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
-import { Answers, registerAnswers, type Taking } from "./taken.ts";
+import { Answers, registerAnswers, trackScripts, type Taking } from "./taken.ts";
+import { giveWhole } from "./whole.ts";
 import { trackWorkers } from "./workers.ts";
 
 /** What the probe says that is no state of the page's. */
@@ -1525,6 +1526,7 @@ export function installIdle(
   const isAtWork = () => hasTasks() || (clock.virtual && clock.reasons().length > 0);
   const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
   registerAnswers(probeGlobal(target), answers);
+  trackScripts(win, answers);
 
   const fetch = win.fetch;
   if (fetch) {
@@ -1540,7 +1542,7 @@ export function installIdle(
         return fetch.call(win, input, init).then(
           (r) => {
             joinChain();
-            trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout, taking });
+            trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout, taking, hearing: new Set() });
             taking?.answered();
             end();
             return r;
@@ -2168,6 +2170,8 @@ interface Answer {
   setTimeout: (cb: () => void, ms: number) => number;
   clearTimeout: (id: number | undefined) => void;
   taking: Taking | undefined;
+  /** Told of each part that comes and is not given to the page yet. */
+  hearing: Set<() => void>;
 }
 
 type Method = (...args: unknown[]) => unknown;
@@ -2183,7 +2187,8 @@ function replace(of: object, name: PropertyKey, by: (native: Method) => Method):
 /** Keeps a response pending while the app reads its body. */
 function trackBody(response: unknown, answer: Answer): void {
   if (typeof response !== "object" || response === null) return;
-  const { what, signal, tracker, clock, taking } = answer;
+  const { what, signal, tracker, clock, setTimeout, clearTimeout, taking, hearing } = answer;
+  const heard = () => hearing.forEach((hear) => hear());
   for (const name of BODY_READERS) {
     replace(response, name, (read) => (...args) => {
       const end = tracker.begin(`read ${what}`);
@@ -2214,7 +2219,12 @@ function trackBody(response: unknown, answer: Answer): void {
   Object.defineProperty(r, "body", {
     get: () => {
       const now = Reflect.get(Object.getPrototypeOf(r), "body", r) as unknown;
-      if (now !== stream) trackStream(now, answer);
+      if (now !== stream) {
+        if (now && taking?.isHeld()) {
+          giveWhole(now as Parameters<typeof giveWhole>[0], setTimeout, clearTimeout, heard);
+        }
+        trackStream(now, answer);
+      }
       return (stream = now);
     },
     configurable: true,
@@ -2227,7 +2237,7 @@ function trackBody(response: unknown, answer: Answer): void {
  */
 function trackStream(stream: unknown, answer: Answer): void {
   if (typeof stream !== "object" || stream === null) return;
-  const { what, signal, tracker, clock, setTimeout, clearTimeout, taking } = answer;
+  const { what, signal, tracker, clock, setTimeout, clearTimeout, taking, hearing } = answer;
   /** Ends what the page waits for: a part each, or the whole of it. */
   const waits = new Set<() => void>();
   let endless = false;
@@ -2245,8 +2255,13 @@ function trackStream(stream: unknown, answer: Answer): void {
   };
   const listen = () => {
     clearTimeout(silence);
+    silence = undefined;
     if (waits.size > 0 && !endless) silence = setTimeout(isEndless, STREAM_SILENCE_MS);
   };
+  hearing.add(() => {
+    // Of what is waited for whole, silence is not measured.
+    if (silence !== undefined) listen();
+  });
   /** Waits for what `asked` brings: the next part, unless it is `whole`. */
   const waited = (asked: Promise<unknown>, whole = false): Promise<unknown> => {
     if (endless) return asked;

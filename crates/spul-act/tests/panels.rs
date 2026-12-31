@@ -156,13 +156,12 @@ async fn act(
     let params = ActPerformParams {
         session: "s".into(),
         intent,
-        locator: Locator {
+        locator: Some(Locator {
             role: Some("button".into()),
             name: Some(name.into()),
             ..Locator::default()
-        },
-        text: None,
-        max_bytes: None,
+        }),
+        ..ActPerformParams::default()
     };
     let done = within(actor.perform(&params)).await;
     done.map(|_| ()).map_err(|e| (e.data.kind, e.message))
@@ -414,13 +413,12 @@ async fn a_scroll_to_a_text_in_a_panel_brings_the_text_into_view() {
             let params = ActPerformParams {
                 session: "s".into(),
                 intent: Intent::Scroll,
-                locator: Locator {
+                locator: Some(Locator {
                     role: Some("text".into()),
                     name: Some(format!("Line {line}")),
                     ..Locator::default()
-                },
-                text: None,
-                max_bytes: None,
+                }),
+                ..ActPerformParams::default()
             };
             within(actor.perform(&params)).await.unwrap();
             let shown = format!(

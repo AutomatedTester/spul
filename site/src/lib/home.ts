@@ -114,6 +114,38 @@ export const recorded: Statement = {
   ],
 };
 
+export const grid: Statement = {
+  says: "With --grid, a Selenium suite’s browsers open on your Selenium Grid, if its address is http and not https.",
+  shownBy: [
+    { file: "docs/coming-from-selenium.md", has: "With `--grid`, the browsers open on your Grid, and Spul starts none itself" },
+    { file: "docs/coming-from-selenium.md", has: "**The address has to be `http`.**" },
+  ],
+};
+
+export const moving: Statement = {
+  says: "Or move it, one spec file at a time",
+  shownBy: [
+    { file: "docs/coming-from-webdriverio.md", has: "Move one spec file at a time." },
+    { file: "docs/coming-from-playwright.md", has: "Move one spec file at a time." },
+  ],
+};
+
+/** What cannot be moved yet, and what cannot be recorded. */
+export const staying: Statement = {
+  says: "Each guide lists the tests that cannot move yet. A Playwright suite cannot be recorded.",
+  shownBy: [
+    { file: "docs/coming-from-webdriverio.md", has: "Keep these tests in WebdriverIO. Spul has nothing for them yet" },
+    { file: "docs/coming-from-playwright.md", has: "Keep these tests in Playwright. Spul has nothing for them yet" },
+    { file: "docs/coming-from-playwright.md", has: "`spul record` cannot record a Playwright suite as it is." },
+  ],
+};
+
+/** What to read before moving a suite. */
+export const movingGuides = [
+  { tool: "WebdriverIO", address: "/docs/coming-from-webdriverio/" },
+  { tool: "Playwright", address: "/docs/coming-from-playwright/" },
+];
+
 /** What to read before recording a suite. */
 export const suiteGuides = [
   { tool: "Selenium", address: "/docs/coming-from-selenium/", part: "" },
@@ -163,4 +195,4 @@ export const license: Statement = {
 };
 
 /** Everything the page says. */
-export const statements: Statement[] = [headline, summary, showing, caption, ...steps, suite, recording, recorded, compared, install, frameworks, errors, license];
+export const statements: Statement[] = [headline, summary, showing, caption, ...steps, suite, recording, recorded, grid, moving, compared, staying, install, frameworks, errors, license];

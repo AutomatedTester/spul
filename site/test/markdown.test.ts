@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { guideSlugs } from "../src/lib/guides.ts";
+import { fileOf, guideSlugs } from "../src/lib/guides.ts";
 import { guideMarkdown } from "../src/lib/markdown.ts";
 import { ROOT } from "../src/lib/repository.ts";
 import { attributes, decoded, fileAt, files, ORIGIN, pages, read } from "./pages.ts";
@@ -44,7 +44,7 @@ test("only where a link leads changes, and nothing else goes", () => {
 
 test("the site serves each guide's Markdown whole", () => {
   for (const slug of guideSlugs()) {
-    const file = join(ROOT, `${slug}.md`);
+    const file = fileOf(slug);
     assert.equal(read(`${slug}/index.md`), guideMarkdown(readFileSync(file, "utf8"), file));
   }
 });
@@ -79,6 +79,8 @@ test("a page and its Markdown have the same headings", () => {
 test("llms.txt lists every page, in the form of the proposal", () => {
   const list = read("llms.txt");
   assert.match(list, /^# Spul\n\n> .+\n\n[\s\S]*?\n## Guides\n\n- \[/);
+  assert.match(list, /\n## Frameworks\n\n- \[Angular\]/);
+  assert.match(list, /\n## Error codes\n\n- \[Error codes\]\(https:\/\/spul\.dev\/errors\/index\.md\)/);
   for (const { address } of pages) assert.ok(list.includes(`](${ORIGIN}${address}index.md): `), `llms.txt does not list ${address}`);
   const items = list.split("\n").filter((line) => line.startsWith("- "));
   for (const item of items) assert.match(item, /^- \[[^\]]+\]\(https:\/\/[^)]+\): \S/);

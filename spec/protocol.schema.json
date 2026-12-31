@@ -348,7 +348,7 @@
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, navigation.ended, import.started and import.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen, filled and drag.ended, ProbeFilling or null for fill, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -382,6 +382,41 @@
           "type": "object",
           "required": ["type"],
           "properties": { "type": { "const": "chosen" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Asks how to type this text into the field of this node id, which has the focus, where the browser gives the field parts of its own, such as a date input. locale is the language of the browser itself, which orders those parts, and not one that the page was told instead. Replies ProbeFilling, or null for any other field: the text is typed there as it is.",
+          "type": "object",
+          "required": ["type", "node", "text"],
+          "properties": { "type": { "const": "fill" }, "node": { "type": "string" }, "text": { "type": "string" }, "locale": { "type": "string", "minLength": 1 } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Ends the last fill, once its keys are pressed or will not be. Replies whether the field took the text, as of the last input that the browser told the page of.",
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "filled" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "The daemon holds the mouse button down to drag something, and has just pressed it or moved the mouse. Marks an input. Until the button is released, that it is down keeps the page busy no more. Replies null.",
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "drag.held" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "The daemon has released the button. Marks an input, and keeps the page busy until a drag that the browser carries by itself (of a draggable element) has ended. Replies null.",
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "drag.released" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Asks, once the page has settled after drag.released, whether the drag ended. Replies false if the browser still carries the element: it never dropped it.",
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "drag.ended" } },
           "additionalProperties": false
         },
         {
@@ -470,6 +505,19 @@
           "type": "integer",
           "minimum": 0
         }
+      },
+      "additionalProperties": false
+    },
+    "ProbeFilling": {
+      "description": "The reply to fill. keys set the field. Without them nothing was done: takes shows how a text for this field is written, as the text is not, and without it no keys can set it: the field is of a kind that none set, such as a color input, or does not have the focus.",
+      "type": "object",
+      "properties": {
+        "keys": {
+          "description": "The keys to press and release one after the other, each as WebDriver writes it. The probe marks an input for each.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "takes": { "description": "Such as 2026-12-31.", "type": "string", "minLength": 1 }
       },
       "additionalProperties": false
     },
@@ -848,14 +896,22 @@
     },
     "ActPerformParams": {
       "type": "object",
-      "required": ["session", "intent", "locator"],
+      "required": ["session", "intent"],
       "properties": {
         "session": { "type": "string" },
-        "intent": { "enum": ["tap", "type", "choose", "scroll", "hover"] },
-        "locator": { "$ref": "#/$defs/Locator" },
-        "text": { "description": "What to type, or the accessible name of the option to choose in the <select> or the listbox that locator finds. A name that no option there has fails with not_found, whose choices list those that could be chosen. choose can also find the option itself with locator, and then needs no text.", "type": "string" },
+        "intent": { "enum": ["tap", "type", "choose", "scroll", "hover", "press", "upload", "drag"] },
+        "locator": { "description": "What to act on. Every intent needs it but press, whose key then goes to whatever has the focus. For upload it is what a person presses to pick files: a file input, or whatever else opens the same dialog.", "$ref": "#/$defs/Locator" },
+        "text": { "description": "What to type. A date or time input takes what its value would be, whatever order it shows the parts in: 2026-12-31, 14:30, 2026-12-31T14:30, 2026-12 or 2026-W53. Any other text fails there with invalid_params, but for none, which empties it. For choose, the accessible name of the option to choose in the <select> or the listbox that locator finds. A name that no option there has fails with not_found, whose choices list those that could be chosen. choose can also find the option itself with locator, and then needs no text.", "type": "string" },
+        "key": { "description": "What press presses: a character, such as a, or the name that KeyboardEvent.key has for a key, such as Escape, Enter, Tab or ArrowDown. Modifiers go before it, each with a +, as in Shift+Tab: Shift, Control, Alt, Meta, and ControlOrMeta, which is Meta on macOS and Control elsewhere. Space is the space bar. A letter after Shift is its capital, and any other character is itself: name !, and not Shift+1. A name that is no key fails with invalid_params. With locator, that element has to have the focus, or be one that text is typed into, which is pressed first to give it the focus.", "type": "string", "minLength": 1 },
+        "files": { "description": "The files that upload picks, by their paths from the root of the repository, with / between the parts. An absolute path works too. A file that is not there, or is outside the repository, fails with invalid_params.", "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        "to": { "description": "Where drag lets go of what locator finds: the middle of this element. Both have to fit in the viewport at once.", "$ref": "#/$defs/Locator" },
         "max_bytes": { "type": "integer", "minimum": 1 }
       },
+      "allOf": [
+        { "if": { "properties": { "intent": { "const": "press" } } }, "then": { "required": ["key"] }, "else": { "required": ["locator"], "properties": { "key": false } } },
+        { "if": { "properties": { "intent": { "const": "upload" } } }, "then": { "required": ["files"] }, "else": { "properties": { "files": false } } },
+        { "if": { "properties": { "intent": { "const": "drag" } } }, "then": { "required": ["to"] }, "else": { "properties": { "to": false } } }
+      ],
       "additionalProperties": false
     },
     "ActPerformResult": {

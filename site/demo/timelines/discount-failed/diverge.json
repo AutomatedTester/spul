@@ -1,0 +1,1789 @@
+{
+  "aligned": 105,
+  "baseline": "discount-passed",
+  "bytes": 20521,
+  "first": {
+    "causes": [
+      {
+        "baseline_seq": 112,
+        "line": "service:cart's POST http://pricing/quote: response_body.discount.cents is 120, was 240",
+        "process": "service:cart",
+        "seq": 112
+      },
+      {
+        "baseline_seq": 110,
+        "line": "service:pricing's query SELECT min_subtotal_cents, percent FROM discount_tiers WHERE code = $1 ORDER BY min_subtotal_cents: rows is 2, was 1",
+        "process": "service:pricing",
+        "seq": 110
+      },
+      {
+        "baseline_seq": 102,
+        "line": "service:cart's POST http://pricing/quote: response_body.discount.cents is 120, was 240",
+        "process": "service:cart",
+        "seq": 102
+      },
+      {
+        "baseline_seq": 100,
+        "line": "service:pricing's query SELECT min_subtotal_cents, percent FROM discount_tiers WHERE code = $1 ORDER BY min_subtotal_cents: rows is 2, was 1",
+        "process": "service:pricing",
+        "seq": 100
+      }
+    ],
+    "counterpart": {
+      "body": {
+        "diff": {
+          "from_version": 10,
+          "ops": [
+            {
+              "id": "n92",
+              "op": "remove"
+            },
+            {
+              "id": "n93",
+              "op": "remove"
+            },
+            {
+              "id": "n108",
+              "op": "remove"
+            },
+            {
+              "id": "n125",
+              "op": "remove"
+            },
+            {
+              "id": "n131",
+              "op": "remove"
+            },
+            {
+              "index": 0,
+              "node": {
+                "actions": [],
+                "bounds": {
+                  "height": 48,
+                  "width": 672,
+                  "x": 24,
+                  "y": 24
+                },
+                "children": [],
+                "id": "n142",
+                "name": "Checkout",
+                "role": "heading",
+                "states": []
+              },
+              "op": "add",
+              "parent": "n1"
+            },
+            {
+              "index": 1,
+              "node": {
+                "actions": [],
+                "bounds": {
+                  "height": 260.734375,
+                  "width": 672,
+                  "x": 24,
+                  "y": 93.4375
+                },
+                "children": [
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 27.609375,
+                      "width": 630,
+                      "x": 45,
+                      "y": 110.4375
+                    },
+                    "children": [],
+                    "id": "n144",
+                    "name": "Products",
+                    "role": "heading",
+                    "states": []
+                  },
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 187.125,
+                      "width": 630,
+                      "x": 45,
+                      "y": 150.046875
+                    },
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 46.78125,
+                          "width": 630,
+                          "x": 45,
+                          "y": 150.046875
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 251.765625,
+                              "x": 45,
+                              "y": 163.4375
+                            },
+                            "children": [],
+                            "id": "n147",
+                            "name": "House blend beans, 250 g, £8.50",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [
+                              "press"
+                            ],
+                            "bounds": {
+                              "height": 35.59375,
+                              "width": 261.859375,
+                              "x": 413.140625,
+                              "y": 155.640625
+                            },
+                            "children": [],
+                            "id": "n148",
+                            "name": "Add House blend beans, 250 g",
+                            "role": "button",
+                            "states": [
+                              "focusable"
+                            ]
+                          }
+                        ],
+                        "id": "n146",
+                        "name": "",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 46.78125,
+                          "width": 630,
+                          "x": 45,
+                          "y": 196.828125
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 152.609375,
+                              "x": 45,
+                              "y": 210.21875
+                            },
+                            "children": [],
+                            "id": "n150",
+                            "name": "Enamel mug, £12.00",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [
+                              "press"
+                            ],
+                            "bounds": {
+                              "height": 35.59375,
+                              "width": 155.796875,
+                              "x": 519.203125,
+                              "y": 202.421875
+                            },
+                            "children": [],
+                            "id": "n151",
+                            "name": "Add Enamel mug",
+                            "role": "button",
+                            "states": [
+                              "focusable"
+                            ]
+                          }
+                        ],
+                        "id": "n149",
+                        "name": "",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 46.78125,
+                          "width": 630,
+                          "x": 45,
+                          "y": 243.609375
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 241.296875,
+                              "x": 45,
+                              "y": 257
+                            },
+                            "children": [],
+                            "id": "n153",
+                            "name": "Paper filters, pack of 100, £4.50",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [
+                              "press"
+                            ],
+                            "bounds": {
+                              "height": 35.59375,
+                              "width": 251.546875,
+                              "x": 423.453125,
+                              "y": 249.203125
+                            },
+                            "children": [],
+                            "id": "n154",
+                            "name": "Add Paper filters, pack of 100",
+                            "role": "button",
+                            "states": [
+                              "focusable"
+                            ]
+                          }
+                        ],
+                        "id": "n152",
+                        "name": "",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 46.78125,
+                          "width": 630,
+                          "x": 45,
+                          "y": 290.390625
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 160.625,
+                              "x": 45,
+                              "y": 303.78125
+                            },
+                            "children": [],
+                            "id": "n156",
+                            "name": "Hand grinder, £39.95",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [
+                              "press"
+                            ],
+                            "bounds": {
+                              "height": 35.59375,
+                              "width": 161.921875,
+                              "x": 513.078125,
+                              "y": 295.984375
+                            },
+                            "children": [],
+                            "id": "n157",
+                            "name": "Add Hand grinder",
+                            "role": "button",
+                            "states": [
+                              "focusable"
+                            ]
+                          }
+                        ],
+                        "id": "n155",
+                        "name": "",
+                        "role": "listitem",
+                        "states": []
+                      }
+                    ],
+                    "id": "n145",
+                    "name": "Products",
+                    "role": "list",
+                    "states": []
+                  }
+                ],
+                "id": "n143",
+                "name": "Products",
+                "role": "region",
+                "states": []
+              },
+              "op": "add",
+              "parent": "n1"
+            },
+            {
+              "index": 2,
+              "node": {
+                "actions": [],
+                "bounds": {
+                  "height": 261.140625,
+                  "width": 672,
+                  "x": 24,
+                  "y": 370.171875
+                },
+                "children": [
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 27.609375,
+                      "width": 630,
+                      "x": 45,
+                      "y": 387.171875
+                    },
+                    "children": [],
+                    "id": "n159",
+                    "name": "Your cart",
+                    "role": "heading",
+                    "states": []
+                  },
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 46.78125,
+                      "width": 630,
+                      "x": 45,
+                      "y": 426.78125
+                    },
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 46.78125,
+                          "width": 630,
+                          "x": 45,
+                          "y": 426.78125
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 122.40625,
+                              "x": 45,
+                              "y": 440.171875
+                            },
+                            "children": [],
+                            "id": "n162",
+                            "name": "2 × Enamel mug",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 53.46875,
+                              "x": 285.109375,
+                              "y": 440.171875
+                            },
+                            "children": [],
+                            "id": "n163",
+                            "name": "£24.00",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [
+                              "press"
+                            ],
+                            "bounds": {
+                              "height": 35.59375,
+                              "width": 218.734375,
+                              "x": 456.265625,
+                              "y": 432.375
+                            },
+                            "children": [],
+                            "id": "n164",
+                            "name": "Remove one Enamel mug",
+                            "role": "button",
+                            "states": [
+                              "focusable"
+                            ]
+                          }
+                        ],
+                        "id": "n161",
+                        "name": "2 × Enamel mug, £24.00",
+                        "role": "listitem",
+                        "states": []
+                      }
+                    ],
+                    "id": "n160",
+                    "name": "Cart",
+                    "role": "list",
+                    "states": []
+                  },
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 140.75,
+                      "width": 630,
+                      "x": 45,
+                      "y": 473.5625
+                    },
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 35.1875,
+                          "width": 630,
+                          "x": 45,
+                          "y": 473.5625
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 62.375,
+                              "x": 45,
+                              "y": 481.15625
+                            },
+                            "children": [],
+                            "id": "n167",
+                            "name": "Subtotal",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 53.46875,
+                              "x": 621.53125,
+                              "y": 481.15625
+                            },
+                            "children": [],
+                            "id": "n168",
+                            "name": "£24.00",
+                            "role": "text",
+                            "states": []
+                          }
+                        ],
+                        "id": "n166",
+                        "name": "Subtotal £24.00",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 35.1875,
+                          "width": 630,
+                          "x": 45,
+                          "y": 508.75
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 218.3125,
+                              "x": 45,
+                              "y": 516.34375
+                            },
+                            "children": [],
+                            "id": "n170",
+                            "name": "Discount WELCOME10 (10%)",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 55.15625,
+                              "x": 619.84375,
+                              "y": 516.34375
+                            },
+                            "children": [],
+                            "id": "n171",
+                            "name": "−£2.40",
+                            "role": "text",
+                            "states": []
+                          }
+                        ],
+                        "id": "n169",
+                        "name": "Discount WELCOME10 (10%) −£2.40",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 35.1875,
+                          "width": 630,
+                          "x": 45,
+                          "y": 543.9375
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 29.953125,
+                              "x": 45,
+                              "y": 551.53125
+                            },
+                            "children": [],
+                            "id": "n173",
+                            "name": "VAT",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 43.390625,
+                              "x": 631.609375,
+                              "y": 551.53125
+                            },
+                            "children": [],
+                            "id": "n174",
+                            "name": "£4.32",
+                            "role": "text",
+                            "states": []
+                          }
+                        ],
+                        "id": "n172",
+                        "name": "VAT £4.32",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 35.1875,
+                          "width": 630,
+                          "x": 45,
+                          "y": 579.125
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 38.15625,
+                              "x": 45,
+                              "y": 586.71875
+                            },
+                            "children": [],
+                            "id": "n176",
+                            "name": "Total",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 54.84375,
+                              "x": 620.15625,
+                              "y": 586.71875
+                            },
+                            "children": [],
+                            "id": "n177",
+                            "name": "£25.92",
+                            "role": "text",
+                            "states": []
+                          }
+                        ],
+                        "id": "n175",
+                        "name": "Total £25.92",
+                        "role": "listitem",
+                        "states": []
+                      }
+                    ],
+                    "id": "n165",
+                    "name": "Totals",
+                    "role": "list",
+                    "states": []
+                  }
+                ],
+                "id": "n158",
+                "name": "Your cart",
+                "role": "region",
+                "states": []
+              },
+              "op": "add",
+              "parent": "n1"
+            },
+            {
+              "index": 3,
+              "node": {
+                "actions": [],
+                "bounds": {
+                  "height": 153.203125,
+                  "width": 672,
+                  "x": 24,
+                  "y": 647.3125
+                },
+                "children": [
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 27.609375,
+                      "width": 630,
+                      "x": 45,
+                      "y": 664.3125
+                    },
+                    "children": [],
+                    "id": "n179",
+                    "name": "Discount code",
+                    "role": "heading",
+                    "states": []
+                  },
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 24,
+                      "width": 630,
+                      "x": 45,
+                      "y": 707.921875
+                    },
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 20,
+                          "width": 163.140625,
+                          "x": 45,
+                          "y": 709.921875
+                        },
+                        "children": [],
+                        "id": "n181",
+                        "name": "WELCOME10 applied.",
+                        "role": "text",
+                        "states": []
+                      }
+                    ],
+                    "id": "n180",
+                    "name": "",
+                    "role": "paragraph",
+                    "states": []
+                  },
+                  {
+                    "actions": [
+                      "press"
+                    ],
+                    "bounds": {
+                      "height": 35.59375,
+                      "width": 233.71875,
+                      "x": 45,
+                      "y": 747.921875
+                    },
+                    "children": [],
+                    "id": "n182",
+                    "name": "Remove code WELCOME10",
+                    "role": "button",
+                    "states": [
+                      "focusable"
+                    ]
+                  }
+                ],
+                "id": "n178",
+                "name": "Discount code",
+                "role": "region",
+                "states": []
+              },
+              "op": "add",
+              "parent": "n1"
+            },
+            {
+              "index": 4,
+              "node": {
+                "actions": [],
+                "bounds": {
+                  "height": 248.328125,
+                  "width": 672,
+                  "x": 24,
+                  "y": 816.515625
+                },
+                "children": [
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 27.609375,
+                      "width": 630,
+                      "x": 45,
+                      "y": 833.515625
+                    },
+                    "children": [],
+                    "id": "n184",
+                    "name": "Payment",
+                    "role": "heading",
+                    "states": []
+                  },
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 123.125,
+                      "width": 630,
+                      "x": 45,
+                      "y": 873.125
+                    },
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 20,
+                          "width": 65.640625,
+                          "x": 47,
+                          "y": 875.125
+                        },
+                        "children": [],
+                        "id": "n186",
+                        "name": "Pay with",
+                        "role": "text",
+                        "states": []
+                      },
+                      {
+                        "actions": [
+                          "press"
+                        ],
+                        "bounds": {
+                          "height": 13,
+                          "width": 13,
+                          "x": 50,
+                          "y": 913.3125
+                        },
+                        "children": [],
+                        "id": "n187",
+                        "name": "Visa ending 4242, expires 12/2030",
+                        "role": "radio",
+                        "states": [
+                          "focusable"
+                        ]
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 20,
+                          "width": 267.875,
+                          "x": 66,
+                          "y": 910.3125
+                        },
+                        "children": [],
+                        "id": "n188",
+                        "name": "Visa ending 4242, expires 12/2030",
+                        "role": "text",
+                        "states": []
+                      },
+                      {
+                        "actions": [
+                          "press"
+                        ],
+                        "bounds": {
+                          "height": 13,
+                          "width": 13,
+                          "x": 50,
+                          "y": 943.6875
+                        },
+                        "children": [],
+                        "id": "n189",
+                        "name": "Mastercard ending 4444, expires 08/2028",
+                        "role": "radio",
+                        "states": [
+                          "focusable"
+                        ]
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 20,
+                          "width": 325.6875,
+                          "x": 66,
+                          "y": 940.6875
+                        },
+                        "children": [],
+                        "id": "n190",
+                        "name": "Mastercard ending 4444, expires 08/2028",
+                        "role": "text",
+                        "states": []
+                      },
+                      {
+                        "actions": [
+                          "press"
+                        ],
+                        "bounds": {
+                          "height": 13,
+                          "width": 13,
+                          "x": 50,
+                          "y": 974.0625
+                        },
+                        "children": [],
+                        "id": "n191",
+                        "name": "Visa ending 0005, expired 11/2025",
+                        "role": "radio",
+                        "states": [
+                          "focusable"
+                        ]
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 20,
+                          "width": 265.125,
+                          "x": 66,
+                          "y": 971.0625
+                        },
+                        "children": [],
+                        "id": "n192",
+                        "name": "Visa ending 0005, expired 11/2025",
+                        "role": "text",
+                        "states": []
+                      }
+                    ],
+                    "id": "n185",
+                    "name": "Pay with",
+                    "role": "group",
+                    "states": []
+                  },
+                  {
+                    "actions": [
+                      "press"
+                    ],
+                    "bounds": {
+                      "height": 35.59375,
+                      "width": 114.984375,
+                      "x": 45,
+                      "y": 1012.25
+                    },
+                    "children": [],
+                    "id": "n193",
+                    "name": "Pay £25.92",
+                    "role": "button",
+                    "states": [
+                      "disabled"
+                    ]
+                  }
+                ],
+                "id": "n183",
+                "name": "Payment",
+                "role": "region",
+                "states": []
+              },
+              "op": "add",
+              "parent": "n1"
+            },
+            {
+              "fields": {
+                "bounds": {
+                  "height": 1104.84375,
+                  "width": 720,
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              "id": "n1",
+              "op": "change"
+            }
+          ],
+          "to_version": 12
+        }
+      },
+      "cause": "90",
+      "origin": {
+        "process": "browser",
+        "trace_id": "fc90a97d83904c2b96d004ebeb3dbb61"
+      },
+      "run": "discount-passed",
+      "seq": 115,
+      "stream": "tree",
+      "t": 0
+    },
+    "event": {
+      "body": {
+        "diff": {
+          "from_version": 9,
+          "ops": [
+            {
+              "id": "n92",
+              "op": "remove"
+            },
+            {
+              "id": "n93",
+              "op": "remove"
+            },
+            {
+              "id": "n108",
+              "op": "remove"
+            },
+            {
+              "id": "n125",
+              "op": "remove"
+            },
+            {
+              "id": "n131",
+              "op": "remove"
+            },
+            {
+              "index": 0,
+              "node": {
+                "actions": [],
+                "bounds": {
+                  "height": 48,
+                  "width": 672,
+                  "x": 24,
+                  "y": 24
+                },
+                "children": [],
+                "id": "n142",
+                "name": "Checkout",
+                "role": "heading",
+                "states": []
+              },
+              "op": "add",
+              "parent": "n1"
+            },
+            {
+              "index": 1,
+              "node": {
+                "actions": [],
+                "bounds": {
+                  "height": 260.734375,
+                  "width": 672,
+                  "x": 24,
+                  "y": 93.4375
+                },
+                "children": [
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 27.609375,
+                      "width": 630,
+                      "x": 45,
+                      "y": 110.4375
+                    },
+                    "children": [],
+                    "id": "n144",
+                    "name": "Products",
+                    "role": "heading",
+                    "states": []
+                  },
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 187.125,
+                      "width": 630,
+                      "x": 45,
+                      "y": 150.046875
+                    },
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 46.78125,
+                          "width": 630,
+                          "x": 45,
+                          "y": 150.046875
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 251.765625,
+                              "x": 45,
+                              "y": 163.4375
+                            },
+                            "children": [],
+                            "id": "n147",
+                            "name": "House blend beans, 250 g, £8.50",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [
+                              "press"
+                            ],
+                            "bounds": {
+                              "height": 35.59375,
+                              "width": 261.859375,
+                              "x": 413.140625,
+                              "y": 155.640625
+                            },
+                            "children": [],
+                            "id": "n148",
+                            "name": "Add House blend beans, 250 g",
+                            "role": "button",
+                            "states": [
+                              "focusable"
+                            ]
+                          }
+                        ],
+                        "id": "n146",
+                        "name": "",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 46.78125,
+                          "width": 630,
+                          "x": 45,
+                          "y": 196.828125
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 152.609375,
+                              "x": 45,
+                              "y": 210.21875
+                            },
+                            "children": [],
+                            "id": "n150",
+                            "name": "Enamel mug, £12.00",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [
+                              "press"
+                            ],
+                            "bounds": {
+                              "height": 35.59375,
+                              "width": 155.796875,
+                              "x": 519.203125,
+                              "y": 202.421875
+                            },
+                            "children": [],
+                            "id": "n151",
+                            "name": "Add Enamel mug",
+                            "role": "button",
+                            "states": [
+                              "focusable"
+                            ]
+                          }
+                        ],
+                        "id": "n149",
+                        "name": "",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 46.78125,
+                          "width": 630,
+                          "x": 45,
+                          "y": 243.609375
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 241.296875,
+                              "x": 45,
+                              "y": 257
+                            },
+                            "children": [],
+                            "id": "n153",
+                            "name": "Paper filters, pack of 100, £4.50",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [
+                              "press"
+                            ],
+                            "bounds": {
+                              "height": 35.59375,
+                              "width": 251.546875,
+                              "x": 423.453125,
+                              "y": 249.203125
+                            },
+                            "children": [],
+                            "id": "n154",
+                            "name": "Add Paper filters, pack of 100",
+                            "role": "button",
+                            "states": [
+                              "focusable"
+                            ]
+                          }
+                        ],
+                        "id": "n152",
+                        "name": "",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 46.78125,
+                          "width": 630,
+                          "x": 45,
+                          "y": 290.390625
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 160.625,
+                              "x": 45,
+                              "y": 303.78125
+                            },
+                            "children": [],
+                            "id": "n156",
+                            "name": "Hand grinder, £39.95",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [
+                              "press"
+                            ],
+                            "bounds": {
+                              "height": 35.59375,
+                              "width": 161.921875,
+                              "x": 513.078125,
+                              "y": 295.984375
+                            },
+                            "children": [],
+                            "id": "n157",
+                            "name": "Add Hand grinder",
+                            "role": "button",
+                            "states": [
+                              "focusable"
+                            ]
+                          }
+                        ],
+                        "id": "n155",
+                        "name": "",
+                        "role": "listitem",
+                        "states": []
+                      }
+                    ],
+                    "id": "n145",
+                    "name": "Products",
+                    "role": "list",
+                    "states": []
+                  }
+                ],
+                "id": "n143",
+                "name": "Products",
+                "role": "region",
+                "states": []
+              },
+              "op": "add",
+              "parent": "n1"
+            },
+            {
+              "index": 2,
+              "node": {
+                "actions": [],
+                "bounds": {
+                  "height": 261.140625,
+                  "width": 672,
+                  "x": 24,
+                  "y": 370.171875
+                },
+                "children": [
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 27.609375,
+                      "width": 630,
+                      "x": 45,
+                      "y": 387.171875
+                    },
+                    "children": [],
+                    "id": "n159",
+                    "name": "Your cart",
+                    "role": "heading",
+                    "states": []
+                  },
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 46.78125,
+                      "width": 630,
+                      "x": 45,
+                      "y": 426.78125
+                    },
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 46.78125,
+                          "width": 630,
+                          "x": 45,
+                          "y": 426.78125
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 122.40625,
+                              "x": 45,
+                              "y": 440.171875
+                            },
+                            "children": [],
+                            "id": "n162",
+                            "name": "2 × Enamel mug",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 53.46875,
+                              "x": 285.109375,
+                              "y": 440.171875
+                            },
+                            "children": [],
+                            "id": "n163",
+                            "name": "£24.00",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [
+                              "press"
+                            ],
+                            "bounds": {
+                              "height": 35.59375,
+                              "width": 218.734375,
+                              "x": 456.265625,
+                              "y": 432.375
+                            },
+                            "children": [],
+                            "id": "n164",
+                            "name": "Remove one Enamel mug",
+                            "role": "button",
+                            "states": [
+                              "focusable"
+                            ]
+                          }
+                        ],
+                        "id": "n161",
+                        "name": "2 × Enamel mug, £24.00",
+                        "role": "listitem",
+                        "states": []
+                      }
+                    ],
+                    "id": "n160",
+                    "name": "Cart",
+                    "role": "list",
+                    "states": []
+                  },
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 140.75,
+                      "width": 630,
+                      "x": 45,
+                      "y": 473.5625
+                    },
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 35.1875,
+                          "width": 630,
+                          "x": 45,
+                          "y": 473.5625
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 62.375,
+                              "x": 45,
+                              "y": 481.15625
+                            },
+                            "children": [],
+                            "id": "n167",
+                            "name": "Subtotal",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 53.46875,
+                              "x": 621.53125,
+                              "y": 481.15625
+                            },
+                            "children": [],
+                            "id": "n168",
+                            "name": "£24.00",
+                            "role": "text",
+                            "states": []
+                          }
+                        ],
+                        "id": "n166",
+                        "name": "Subtotal £24.00",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 35.1875,
+                          "width": 630,
+                          "x": 45,
+                          "y": 508.75
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 211.4375,
+                              "x": 45,
+                              "y": 516.34375
+                            },
+                            "children": [],
+                            "id": "n170",
+                            "name": "Discount WELCOME10 (5%)",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 51.328125,
+                              "x": 623.671875,
+                              "y": 516.34375
+                            },
+                            "children": [],
+                            "id": "n171",
+                            "name": "−£1.20",
+                            "role": "text",
+                            "states": []
+                          }
+                        ],
+                        "id": "n169",
+                        "name": "Discount WELCOME10 (5%) −£1.20",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 35.1875,
+                          "width": 630,
+                          "x": 45,
+                          "y": 543.9375
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 29.953125,
+                              "x": 45,
+                              "y": 551.53125
+                            },
+                            "children": [],
+                            "id": "n173",
+                            "name": "VAT",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 43.609375,
+                              "x": 631.390625,
+                              "y": 551.53125
+                            },
+                            "children": [],
+                            "id": "n174",
+                            "name": "£4.56",
+                            "role": "text",
+                            "states": []
+                          }
+                        ],
+                        "id": "n172",
+                        "name": "VAT £4.56",
+                        "role": "listitem",
+                        "states": []
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 35.1875,
+                          "width": 630,
+                          "x": 45,
+                          "y": 579.125
+                        },
+                        "children": [
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 38.15625,
+                              "x": 45,
+                              "y": 586.71875
+                            },
+                            "children": [],
+                            "id": "n176",
+                            "name": "Total",
+                            "role": "text",
+                            "states": []
+                          },
+                          {
+                            "actions": [],
+                            "bounds": {
+                              "height": 20,
+                              "width": 52.390625,
+                              "x": 622.609375,
+                              "y": 586.71875
+                            },
+                            "children": [],
+                            "id": "n177",
+                            "name": "£27.36",
+                            "role": "text",
+                            "states": []
+                          }
+                        ],
+                        "id": "n175",
+                        "name": "Total £27.36",
+                        "role": "listitem",
+                        "states": []
+                      }
+                    ],
+                    "id": "n165",
+                    "name": "Totals",
+                    "role": "list",
+                    "states": []
+                  }
+                ],
+                "id": "n158",
+                "name": "Your cart",
+                "role": "region",
+                "states": []
+              },
+              "op": "add",
+              "parent": "n1"
+            },
+            {
+              "index": 3,
+              "node": {
+                "actions": [],
+                "bounds": {
+                  "height": 153.203125,
+                  "width": 672,
+                  "x": 24,
+                  "y": 647.3125
+                },
+                "children": [
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 27.609375,
+                      "width": 630,
+                      "x": 45,
+                      "y": 664.3125
+                    },
+                    "children": [],
+                    "id": "n179",
+                    "name": "Discount code",
+                    "role": "heading",
+                    "states": []
+                  },
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 24,
+                      "width": 630,
+                      "x": 45,
+                      "y": 707.921875
+                    },
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 20,
+                          "width": 163.140625,
+                          "x": 45,
+                          "y": 709.921875
+                        },
+                        "children": [],
+                        "id": "n181",
+                        "name": "WELCOME10 applied.",
+                        "role": "text",
+                        "states": []
+                      }
+                    ],
+                    "id": "n180",
+                    "name": "",
+                    "role": "paragraph",
+                    "states": []
+                  },
+                  {
+                    "actions": [
+                      "press"
+                    ],
+                    "bounds": {
+                      "height": 35.59375,
+                      "width": 233.71875,
+                      "x": 45,
+                      "y": 747.921875
+                    },
+                    "children": [],
+                    "id": "n182",
+                    "name": "Remove code WELCOME10",
+                    "role": "button",
+                    "states": [
+                      "focusable"
+                    ]
+                  }
+                ],
+                "id": "n178",
+                "name": "Discount code",
+                "role": "region",
+                "states": []
+              },
+              "op": "add",
+              "parent": "n1"
+            },
+            {
+              "index": 4,
+              "node": {
+                "actions": [],
+                "bounds": {
+                  "height": 248.328125,
+                  "width": 672,
+                  "x": 24,
+                  "y": 816.515625
+                },
+                "children": [
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 27.609375,
+                      "width": 630,
+                      "x": 45,
+                      "y": 833.515625
+                    },
+                    "children": [],
+                    "id": "n184",
+                    "name": "Payment",
+                    "role": "heading",
+                    "states": []
+                  },
+                  {
+                    "actions": [],
+                    "bounds": {
+                      "height": 123.125,
+                      "width": 630,
+                      "x": 45,
+                      "y": 873.125
+                    },
+                    "children": [
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 20,
+                          "width": 65.640625,
+                          "x": 47,
+                          "y": 875.125
+                        },
+                        "children": [],
+                        "id": "n186",
+                        "name": "Pay with",
+                        "role": "text",
+                        "states": []
+                      },
+                      {
+                        "actions": [
+                          "press"
+                        ],
+                        "bounds": {
+                          "height": 13,
+                          "width": 13,
+                          "x": 50,
+                          "y": 913.3125
+                        },
+                        "children": [],
+                        "id": "n187",
+                        "name": "Visa ending 4242, expires 12/2030",
+                        "role": "radio",
+                        "states": [
+                          "focusable"
+                        ]
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 20,
+                          "width": 267.875,
+                          "x": 66,
+                          "y": 910.3125
+                        },
+                        "children": [],
+                        "id": "n188",
+                        "name": "Visa ending 4242, expires 12/2030",
+                        "role": "text",
+                        "states": []
+                      },
+                      {
+                        "actions": [
+                          "press"
+                        ],
+                        "bounds": {
+                          "height": 13,
+                          "width": 13,
+                          "x": 50,
+                          "y": 943.6875
+                        },
+                        "children": [],
+                        "id": "n189",
+                        "name": "Mastercard ending 4444, expires 08/2028",
+                        "role": "radio",
+                        "states": [
+                          "focusable"
+                        ]
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 20,
+                          "width": 325.6875,
+                          "x": 66,
+                          "y": 940.6875
+                        },
+                        "children": [],
+                        "id": "n190",
+                        "name": "Mastercard ending 4444, expires 08/2028",
+                        "role": "text",
+                        "states": []
+                      },
+                      {
+                        "actions": [
+                          "press"
+                        ],
+                        "bounds": {
+                          "height": 13,
+                          "width": 13,
+                          "x": 50,
+                          "y": 974.0625
+                        },
+                        "children": [],
+                        "id": "n191",
+                        "name": "Visa ending 0005, expired 11/2025",
+                        "role": "radio",
+                        "states": [
+                          "focusable"
+                        ]
+                      },
+                      {
+                        "actions": [],
+                        "bounds": {
+                          "height": 20,
+                          "width": 265.125,
+                          "x": 66,
+                          "y": 971.0625
+                        },
+                        "children": [],
+                        "id": "n192",
+                        "name": "Visa ending 0005, expired 11/2025",
+                        "role": "text",
+                        "states": []
+                      }
+                    ],
+                    "id": "n185",
+                    "name": "Pay with",
+                    "role": "group",
+                    "states": []
+                  },
+                  {
+                    "actions": [
+                      "press"
+                    ],
+                    "bounds": {
+                      "height": 35.59375,
+                      "width": 112.53125,
+                      "x": 45,
+                      "y": 1012.25
+                    },
+                    "children": [],
+                    "id": "n193",
+                    "name": "Pay £27.36",
+                    "role": "button",
+                    "states": [
+                      "disabled"
+                    ]
+                  }
+                ],
+                "id": "n183",
+                "name": "Payment",
+                "role": "region",
+                "states": []
+              },
+              "op": "add",
+              "parent": "n1"
+            },
+            {
+              "fields": {
+                "bounds": {
+                  "height": 1104.84375,
+                  "width": 720,
+                  "x": 0,
+                  "y": 0
+                }
+              },
+              "id": "n1",
+              "op": "change"
+            }
+          ],
+          "to_version": 11
+        }
+      },
+      "cause": "90",
+      "origin": {
+        "process": "browser",
+        "trace_id": "fc90a97d83904c2b96d004ebeb3dbb61"
+      },
+      "run": "discount-failed",
+      "seq": 115,
+      "stream": "tree",
+      "t": 0
+    },
+    "frames": {
+      "after": {
+        "blob": "sha256:46d160c12150e09f6c57b60fd2dcab288718ef6f1adce5e40890c2022daf7210",
+        "handle": "h:f.722d316132633263373336636570353038622d32.116",
+        "run": "discount-failed",
+        "seq": 116
+      },
+      "baseline_after": {
+        "blob": "sha256:412de83f35d15f3128c9bfac421ffe3c9c316be0ee1655d0ca3ab6de56d94cd9",
+        "handle": "h:f.722d316132633263373262326670346637392d32.116",
+        "run": "discount-passed",
+        "seq": 116
+      },
+      "baseline_before": {
+        "blob": "sha256:313f317a4fdb18f63b9f046101520c87d25eb8d87c0c5f34010a5d89329f0bc5",
+        "handle": "h:f.722d316132633263373262326670346637392d32.89",
+        "run": "discount-passed",
+        "seq": 89
+      },
+      "before": {
+        "blob": "sha256:313f317a4fdb18f63b9f046101520c87d25eb8d87c0c5f34010a5d89329f0bc5",
+        "handle": "h:f.722d316132633263373336636570353038622d32.89",
+        "run": "discount-failed",
+        "seq": 89
+      }
+    },
+    "kind": "changed",
+    "line": "event 115 (tree): tree.children[0].children[2].children[2].children[1].name is \"Discount WELCOME10 (5%) −£1.20\"; the baseline discount-passed had \"Discount WELCOME10 (10%) −£2.40\" at event 115, because service:cart's POST http://pricing/quote: response_body.discount.cents is 120, was 240, because service:pricing's query SELECT min_subtotal_cents, percent FROM discount_tiers WHERE code = $1 ORDER BY min_subtotal_cents: rows is 2, was 1",
+    "process": "browser"
+  },
+  "outcome": "diverged",
+  "run": "discount-failed",
+  "same_inputs": false
+}

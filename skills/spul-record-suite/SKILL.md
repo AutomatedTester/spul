@@ -42,8 +42,8 @@ tests written for Spul: {{skill spul-run-tests}} is.
    {{command record -- <command>}}
    ```
 
-   Spul drives Chrome. For a suite in Firefox, and always for Cypress, set
-   `SPUL_BROWSER=firefox`; Cypress needs `--browser firefox` as well. It prints
+   Spul drives Chrome. For a suite in Edge, set `SPUL_BROWSER=edge`. For one in
+   Firefox, and always for Cypress, set `SPUL_BROWSER=firefox`; Cypress needs `--browser firefox` as well. It prints
    `recorded` and a run for each browser. The exit code is the suite's own, or 3
    when the suite passed and its recording is missing or not complete: then read
    what it says, and do not count the suite as recorded.
