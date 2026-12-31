@@ -9,6 +9,7 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, TreeDiff, TreeOp,
     },
     timeline::Stream,
+    tool::ToolError,
 };
 use spul_semantic::{Look, Resolution};
 
@@ -39,7 +40,11 @@ pub(crate) async fn perform(
             "type needs the text to type",
         ));
     }
+    if matches!(params.intent, Intent::Press | Intent::Upload | Intent::Drag) {
+        return Err(ToolError::NotImplemented("this intent").into());
+    }
     let session = params.session.as_str();
+    let locator = params.locator()?;
     let mut first: Option<(Option<String>, u64, Node)> = None;
     let mut chosen: Option<Chosen> = None;
     let mut attempts = 0;
@@ -59,7 +64,7 @@ pub(crate) async fn perform(
             return Err(not_actionable(
                 format!(
                     "{} did not hold still: the tree changed under it in {attempts} attempts",
-                    describe_locator(&params.locator)
+                    describe_locator(locator)
                 ),
                 session,
             ));
@@ -71,14 +76,7 @@ pub(crate) async fn perform(
             root,
         } = actor.tree.look().await?;
         first.get_or_insert_with(|| (document.clone(), version, root.clone()));
-        let target = choose(
-            actor,
-            &root,
-            &document,
-            &params.locator,
-            session,
-            &mut chosen,
-        )?;
+        let target = choose(actor, &root, &document, locator, session, &mut chosen)?;
         let (target, option) = match params.intent {
             Intent::Choose => option_of(actor, &root, target, params)?,
             _ => (target, None),
@@ -219,7 +217,7 @@ pub(crate) async fn perform(
 
     let mut record = json!({
         "intent": params.intent,
-        "locator": params.locator,
+        "locator": locator,
         "node": aim.target,
         "role": aim.role,
         "name": aim.name,
@@ -289,7 +287,7 @@ pub(crate) async fn perform(
             settle_and_log(actor, 1, Some(&cause)).await?.navigated
         }
         // Scroll already settled after each wheel turn.
-        Intent::Scroll => false,
+        Intent::Scroll | Intent::Press | Intent::Upload | Intent::Drag => false,
     };
 
     let Look {
@@ -399,7 +397,7 @@ async fn choose_with_keys(
         if document != aim.document {
             return Err(not_chosen("a new page took its page's place"));
         }
-        let target = choose(actor, &root, &document, &params.locator, session, chosen)?;
+        let target = choose(actor, &root, &document, params.locator()?, session, chosen)?;
         let (list, option) = option_of(actor, &root, target, params)?;
         check_actionable(list, params.intent, session)?;
         let Some(node) = option else {
@@ -658,7 +656,7 @@ fn option_of<'t>(
         }
         // The resolver names each by a locator of its own.
         _ => {
-            let all = named(Some(name), Some(&params.locator));
+            let all = named(Some(name), params.locator.as_ref());
             let mut several = Error::new(
                 ErrorKind::Ambiguous,
                 format!(
@@ -690,7 +688,7 @@ fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
     let needs = match intent {
         Intent::Tap | Intent::Choose => Some("press"),
         Intent::Type => Some("type"),
-        Intent::Hover | Intent::Scroll => None,
+        Intent::Hover | Intent::Scroll | Intent::Press | Intent::Upload | Intent::Drag => None,
     };
     if let Some(action) = needs {
         if has(&n.states, "disabled") {
@@ -949,9 +947,8 @@ mod tests {
         ActPerformParams {
             session: "s1".into(),
             intent,
-            locator,
-            text: None,
-            max_bytes: None,
+            locator: Some(locator),
+            ..ActPerformParams::default()
         }
     }
 
