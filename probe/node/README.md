@@ -157,7 +157,25 @@ are recorded as queries: `HSET cart:1`, with the keys and never a value.
   if it is a common one, or a script. node-redis's subscriptions are not
   recorded.
 
-Not yet: `pg` cursors and streams, older clients for Redis (`redis` before 5),
+What a service asks SQLite is recorded too, through
+[better-sqlite3](https://github.com/WiseLibs/better-sqlite3) (tested with 13.2),
+Node.js's own `node:sqlite`, [`@libsql/client`](https://github.com/tursodatabase/libsql-client-ts)
+on a file (with 0.18) and [sqlite3](https://github.com/TryGhost/node-sqlite3)
+(with 6.0):
+
+- A statement is recorded once it has run, or, with `iterate`, once its rows
+  are taken or no more of them are. A script given to `exec` is one record. A
+  `PRAGMA` is not recorded.
+- Only `sqlite3` answers later, so only its statements are work.
+- Under a virtual clock, `CURRENT_TIMESTAMP`, `datetime('now')`, `unixepoch()`
+  and SQLite's other functions for the time give the session's time, in a
+  column's default, a trigger and a view too. `sqlite3` and libSQL take no
+  functions, so theirs give the real time, which is reported as `escaped` once
+  a statement, or the schema it writes to, reads it.
+- The probe keeps `PRAGMA trusted_schema` on, which its functions need.
+
+Not yet: `node:sqlite`'s tagged statements (`createTagStore`), Prisma's own
+engine, `pg` cursors and streams, older clients for Redis (`redis` before 5),
 either client bundled into the application's own files, and `http2` servers.
 
 ```sh
