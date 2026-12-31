@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { giveWhole, SILENCE_MS } from "../src/whole.ts";
+import { giveWhole, SILENCE_MS, WAIT_MS } from "../src/whole.ts";
 
 const text = (part: unknown) => new TextDecoder().decode(part as Uint8Array);
 
@@ -13,13 +13,12 @@ function body() {
     start: (controller) => void (from = controller),
     cancel: (reason) => void (why = reason),
   });
-  const timers = new Map<number, () => void>();
+  const timers = new Map<number, { ms: number; then: () => void }>();
   let last = 0;
   giveWhole(
     stream,
     (then, ms) => {
-      assert.equal(ms, SILENCE_MS);
-      timers.set(++last, then);
+      timers.set(++last, { ms, then });
       return last;
     },
     (id) => void timers.delete(id!),
@@ -36,8 +35,9 @@ function body() {
       await turn();
     },
     fail: (e: Error) => from.error(e),
-    silence: async () => {
-      for (const [id, then] of timers) if (timers.delete(id)) then();
+    /** Lets the time pass that a timer waits for. */
+    after: async (wait: number) => {
+      for (const [id, { ms, then }] of timers) if (ms === wait && timers.delete(id)) then();
       await turn();
     },
     why: () => why,
@@ -81,15 +81,41 @@ for (const [way, read] of Object.entries(ways)) {
 test("what has come is given once no more does, and nothing is lost", async () => {
   const b = body();
   const all = parts(b.stream);
-  await b.silence();
+  await b.after(SILENCE_MS);
   await b.send("one ");
   await b.send("two ");
-  await b.silence();
+  await b.after(SILENCE_MS);
   await b.send("three ");
-  await b.silence();
+  await b.after(SILENCE_MS);
   await b.send("four");
   await b.end();
   assert.deepEqual(await all, ["one two ", "three ", "four"]);
+});
+
+test("what has come of a body that never pauses is given after a while", async () => {
+  const b = body();
+  const all = parts(b.stream);
+  await b.send("one ");
+  await b.send("two ");
+  await b.after(WAIT_MS);
+  await b.send("three ");
+  await b.send("four");
+  await b.end();
+  assert.deepEqual(await all, ["one two ", "three four"]);
+});
+
+test("a page can have a ReadableStream of its own making", async () => {
+  const native = globalThis.ReadableStream;
+  const b = body();
+  globalThis.ReadableStream = class {} as never;
+  try {
+    const all = parts(b.stream);
+    await b.send("one");
+    await b.end();
+    assert.deepEqual(await all, ["one"]);
+  } finally {
+    globalThis.ReadableStream = native;
+  }
 });
 
 test("an empty body has no parts", async () => {
@@ -99,13 +125,16 @@ test("an empty body has no parts", async () => {
   assert.deepEqual(await all, []);
 });
 
-test("a body that fails says why", async () => {
+test("a body that fails gives what has come of it, and says why", async () => {
   const b = body();
-  const all = parts(b.stream);
-  await b.send("one");
+  const reader = b.stream.getReader();
+  const read = reader.read();
+  await b.send("one ");
+  await b.send("two");
   const e = new Error("gone");
   b.fail(e);
-  await assert.rejects(all, (said) => said === e);
+  assert.equal(text((await read).value), "one two");
+  await assert.rejects(reader.read(), (said) => said === e);
 });
 
 test("a page that cancels a body cancels the browser's", async () => {
@@ -130,6 +159,17 @@ test("a reader into the page's own memory fills it", async () => {
   assert.equal((await reader.read(new Uint8Array(5))).done, true);
 });
 
+test("readers into the page's own memory that ask for too much are answered", { timeout: 5000 }, async () => {
+  const b = body();
+  const reader = b.stream.getReader({ mode: "byob" });
+  const reads = [reader.read(new Uint8Array(5)), reader.read(new Uint8Array(5))];
+  await b.send("one");
+  await b.end();
+  const [first, second] = await Promise.all(reads);
+  assert.equal(text(first!.value), "one");
+  assert.equal(second!.done, true);
+});
+
 test("a body is locked as long as its reader is, and other readers read on", async () => {
   const b = body();
   const { stream } = b;
@@ -139,7 +179,7 @@ test("a body is locked as long as its reader is, and other readers read on", asy
   assert.throws(() => stream.getReader(), TypeError);
   const read = reader.read();
   await b.send("one");
-  await b.silence();
+  await b.after(SILENCE_MS);
   assert.equal(text((await read).value), "one");
   reader.releaseLock();
   assert.equal(stream.locked, false);

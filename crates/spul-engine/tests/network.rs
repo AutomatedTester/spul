@@ -1270,6 +1270,61 @@ const ways = [
     assert!(tree.to_string().contains("Came as 100000\""), "{tree}");
 }
 
+/// An answer from outside can be a stream that goes on, such as a chat's. The
+/// page shows it as it comes, and settles once it is over.
+#[tokio::test]
+async fn a_stream_from_outside_that_never_pauses_is_waited_for() {
+    let Some(options) = browser() else { return };
+    let html = r#"<p id="out">waiting</p><script>
+(async () => {
+  const reader = (await fetch('/talk', { method: 'POST' })).body.getReader();
+  let words = 0, parts = 0;
+  for (let r; !(r = await reader.read()).done; parts++) words += r.value.length / 5;
+  document.getElementById('out').textContent = `${words} words, ${parts > 1 ? 'as they came' : 'at once'}`;
+})();
+</script>"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let read = stream.read(&mut buf).await.unwrap_or(0);
+                let asks = String::from_utf8_lossy(&buf[..read]).into_owned();
+                let head = |kind: &str| {
+                    format!("HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\nconnection: close\r\n\r\n")
+                };
+                if !asks.starts_with("POST /talk") {
+                    let page = head("text/html") + html;
+                    let _ = stream.write_all(page.as_bytes()).await;
+                    return;
+                }
+                let _ = stream.write_all(head("text/plain").as_bytes()).await;
+                for _ in 0..30 {
+                    let _ = stream.write_all(b"word ").await;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            });
+        }
+    });
+    let dir = repo("pass_through = [\"127.0.0.1:*\"]\n");
+    let c = Client::new(dir.path(), options, false);
+    let started = c
+        .ok(
+            Method::SessionNew,
+            json!({"test": "@x/app::talk", "capabilities": ["real_clock", "pass_through"]}),
+        )
+        .await;
+    let s = started["session"].as_str().unwrap().to_owned();
+    c.ok(Method::AppOpen, json!({"session": s, "url": url}))
+        .await;
+    let tree = c.ok(Method::TreeGet, json!({"session": s})).await;
+    assert!(
+        tree.to_string().contains("30 words, as they came"),
+        "{tree}"
+    );
+}
+
 /// The page takes the answers it only looks at the status of, those of two
 /// requests that are alike, one it copies, and those of a frame; what a worker
 /// asks for, no probe sees. There are five of each kind: if Spul waited in vain
