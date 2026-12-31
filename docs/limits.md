@@ -39,13 +39,20 @@ and where, is in [Supported frameworks](frameworks.md).
 
 - **Tests written with Spul's client are in TypeScript or JavaScript.** Your unit
   tests stay in the language and the runner they have.
-- **A WebDriver suite is recorded, and no more.** `spul record` runs a
-  [WebdriverIO](adopting.md#record-the-suite-you-have) or
-  [Selenium](coming-from-selenium.md) suite once its settings point at Spul.
-  Selenium is tried in Python, JavaScript and Java. Spul does not wait for the
-  app in those tests, or find what first differed between two runs. Nor does it
-  know which of them failed: when the suite fails, all its runs are marked as
-  failed. For all of that, a test has to use Spul's client.
+- **A suite in some other tools is recorded, and no more.** `spul record` runs
+  your suite once and keeps what happened for you to read. Nothing is played
+  again. Spul does not wait for the app in those tests, or find what first
+  differed between two runs. When the suite fails, all that was recorded is
+  marked as failed. To have more, write the test with Spul's client.
+  - [WebdriverIO](adopting.md#record-the-suite-you-have) and
+    [Selenium](coming-from-selenium.md): once the suite's settings point at Spul.
+    Selenium is tried in Python, JavaScript and Java.
+    With `--grid`, the browsers are on
+    [your Selenium Grid](coming-from-selenium.md#on-a-selenium-grid). Its address
+    has to be `http`, so a hosted Grid does not work yet.
+  - [Cypress](coming-from-cypress.md): as it is, in Firefox only. Its runs in
+    Chrome, Edge and Electron are not recorded.
+  - Playwright and Puppeteer: not at all.
 - **Spul's client finds elements by role and name.** There are no CSS
   selectors, XPath or test ids. A control that has no accessible name needs one,
   unless it is the only one of its role. A test cannot take the first or the
