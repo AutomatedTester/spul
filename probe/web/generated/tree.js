@@ -33,13 +33,13 @@ var __spulTree = (() => {
     diffTrees: () => diffTrees
   });
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/attribute.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/attribute.js
   var SPLIT_STYLE_ATTRIBUTE_ON_SEMICOLONS = new RegExp(`[;]+(?=(?:(?:[^"]*"){2})*[^"]*$)(?=(?:(?:[^']*'){2})*[^']*$)(?=(?:[^()]*\\([^()]*\\))*[^()]*$)`);
   function getProperty(element, propertyName) {
     return element[propertyName];
   }
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/element.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/element.js
   var tagNameDescriptor = null;
   function getTagNameDescriptor() {
     if (tagNameDescriptor === null) {
@@ -65,7 +65,7 @@ var __spulTree = (() => {
     return !!upperTagName && (!normalizedTagName || upperTagName === normalizedTagName);
   }
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/roles.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/roles.js
   var CONCRETE_ROLES = /* @__PURE__ */ new Set([
     "alert",
     "alertdialog",
@@ -461,7 +461,7 @@ var __spulTree = (() => {
     return explicit;
   }
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/context.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/context.js
   function createContext(options) {
     return {
       interestingOnly: options === void 0 || options === null || options.interestingOnly !== false,
@@ -504,7 +504,7 @@ var __spulTree = (() => {
     return style;
   }
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/hidden.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/hidden.js
   var DOCUMENT_NODE = 9;
   var DOCUMENT_FRAGMENT_NODE = 11;
   var NOT_RENDERED = /* @__PURE__ */ Symbol("not rendered");
@@ -646,7 +646,7 @@ var __spulTree = (() => {
     return isHiddenByAncestor(element, context);
   }
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/value.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/value.js
   var TEXT_ROLES = /* @__PURE__ */ new Set(["textbox", "searchbox"]);
   var SELECTION_ROLES = /* @__PURE__ */ new Set(["combobox", "listbox"]);
   var RANGE_ROLES = /* @__PURE__ */ new Set(["meter", "progressbar", "scrollbar", "slider", "spinbutton"]);
@@ -703,7 +703,7 @@ var __spulTree = (() => {
     return null;
   }
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/accname.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/accname.js
   var TEXT_NODE = 3;
   var ELEMENT_NODE = 1;
   var NAME_FROM_CONTENT = /* @__PURE__ */ new Set([
@@ -1150,7 +1150,7 @@ var __spulTree = (() => {
     return description;
   }
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/enabled.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/enabled.js
   var DISABLED_ATTRIBUTE_SUPPORTED = ["BUTTON", "INPUT", "OPTGROUP", "OPTION", "SELECT", "TEXTAREA"];
   function getPreviousElementSibling(node) {
     let sibling = node.previousSibling;
@@ -1194,7 +1194,7 @@ var __spulTree = (() => {
     return !isInsideDisabledFieldset(element);
   }
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/states.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/states.js
   var CHECKED_ROLES = /* @__PURE__ */ new Set(["checkbox", "menuitemcheckbox", "menuitemradio", "radio", "switch"]);
   var MIXED_ALLOWED = /* @__PURE__ */ new Set(["checkbox", "menuitemcheckbox"]);
   var ALWAYS_SELECTED_ROLES = /* @__PURE__ */ new Set(["option", "tab", "treeitem"]);
@@ -1352,7 +1352,7 @@ var __spulTree = (() => {
     return VALUE_ROLES.has(role) ? embeddedValue(element, role) : null;
   }
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/tree.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/tree.js
   var ELEMENT_NODE2 = 1;
   var TEXT_NODE2 = 3;
   var CHILDREN_PRESENTATIONAL = /* @__PURE__ */ new Set([
@@ -1538,7 +1538,7 @@ var __spulTree = (() => {
     return node;
   }
 
-  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/snapshot.js
+  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/snapshot.js
   var DOCUMENT_NODE2 = 9;
   function isDocument(node) {
     return !!node && typeof node === "object" && node.nodeType === DOCUMENT_NODE2;
@@ -1820,7 +1820,187 @@ var __spulTree = (() => {
     const root = doc.scrollingElement ?? (doc.compatMode === "CSS1Compat" ? doc.documentElement : null);
     return { width: root?.clientWidth || win.innerWidth, height: root?.clientHeight || win.innerHeight };
   }
-  var EVERYWHERE = { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+  var AXES = [
+    { overflow: "overflowX", start: "left", end: "right", size: "width", at: "scrollLeft", all: "scrollWidth", shown: "clientWidth", box: "offsetWidth" },
+    { overflow: "overflowY", start: "top", end: "bottom", size: "height", at: "scrollTop", all: "scrollHeight", shown: "clientHeight", box: "offsetHeight" }
+  ];
+  function holdsFixed(style) {
+    const isSet = (value) => !!value && value !== "none";
+    return [style.transform, style.translate, style.scale, style.rotate, style.perspective, style.filter].some(isSet) || isSet(style.getPropertyValue("backdrop-filter")) || /transform|translate|scale|rotate|perspective|filter/.test(style.willChange) || /paint|layout|strict|content/.test(style.contain);
+  }
+  function* cutters(doc, n, withBody = false) {
+    let out = isElement2(n) ? getComputedStyle(n).position : "";
+    for (let p = flatParent(n); p && isElement2(p); p = flatParent(p)) {
+      if (p === doc.scrollingElement) continue;
+      const style = getComputedStyle(p);
+      const isOut = out === "fixed" || out === "absolute";
+      const moves = !isOut || holdsFixed(style) || out === "absolute" && style.position !== "static";
+      if (moves) out = style.position;
+      if (p === doc.body && !(withBody && isOwnScroller(doc, p, style))) continue;
+      if (style.overflowX !== "visible" || style.overflowY !== "visible") yield { el: p, style, moves };
+    }
+  }
+  function isOwnScroller(doc, body, style) {
+    const root = getComputedStyle(doc.documentElement);
+    if (root.overflowX === "visible" && root.overflowY === "visible") return false;
+    return AXES.some((axis) => reach(body, style, axis).some((far) => far !== 0));
+  }
+  function insideOf(panel, style) {
+    const box = panel.getBoundingClientRect();
+    if (style.display === "inline") return box;
+    const [x, y] = [scale(panel, box, AXES[0]), scale(panel, box, AXES[1])];
+    return new DOMRect(
+      box.x + panel.clientLeft * x,
+      box.y + panel.clientTop * y,
+      panel.clientWidth * x,
+      panel.clientHeight * y
+    );
+  }
+  function uncut(doc, n, area) {
+    const left = { ...area };
+    for (const { el: p, style } of cutters(doc, n)) {
+      const box = insideOf(p, style);
+      for (const { overflow, start, end } of AXES) {
+        if (style[overflow] === "visible") continue;
+        left[start] = Math.max(left[start], box[start]);
+        left[end] = Math.min(left[end], box[end]);
+      }
+    }
+    return left;
+  }
+  function isReversed(style, axis) {
+    const upright = !/^(vertical|sideways)/.test(style.writingMode);
+    const flows = /flex/.test(style.display) ? style.flexDirection : "";
+    return axis.start === "left" === upright ? style.direction === "rtl" !== (flows === "row-reverse") : /-rl$/.test(style.writingMode) !== (flows === "column-reverse");
+  }
+  function reach(panel, style, axis) {
+    const shown = panel[axis.shown];
+    if (!/^(auto|scroll)$/.test(style[axis.overflow]) || shown <= 1) return [0, 0];
+    return range(panel, style, axis);
+  }
+  function range(panel, style, axis) {
+    const most = panel[axis.all] - panel[axis.shown];
+    const at = panel[axis.at];
+    return at < 0 || isReversed(style, axis) ? [-most - at, -at] : [-at, most - at];
+  }
+  function scale(panel, box, axis) {
+    return box[axis.size] / panel[axis.box] || 1;
+  }
+  function keptBy(doc, n, r, isOpen2) {
+    const box = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    let isMoved = false;
+    for (const { el: p, style, moves } of cutters(doc, n)) {
+      const c = insideOf(p, style);
+      for (const axis of AXES) {
+        const { overflow, start, end } = axis;
+        if (style[overflow] === "visible") continue;
+        if (Math.min(box[end], c[end]) - Math.max(box[start], c[start]) >= 1) continue;
+        const [back, on] = moves ? reach(p, style, axis) : [0, 0];
+        const by = scale(p, p.getBoundingClientRect(), axis);
+        const from = Math.max(c[start], box[start] - on * by);
+        const to = Math.min(c[end], box[end] - back * by);
+        if ((back !== 0 || on !== 0) && to - from >= 1 && isOpen2(p)) {
+          isMoved = true;
+          box[start] = from;
+          box[end] = to;
+        } else if (box[start] >= c[end] || box[end] <= c[start]) {
+          return void 0;
+        }
+      }
+    }
+    return isMoved ? box : r;
+  }
+  function seenOf(doc, panel, inside) {
+    const { width, height } = viewportSize(doc);
+    return uncut(doc, panel, {
+      left: Math.max(0, inside.left),
+      top: Math.max(0, inside.top),
+      right: Math.min(width, inside.right),
+      bottom: Math.min(height, inside.bottom)
+    });
+  }
+  var isEmpty = (e) => e.right - e.left < 1 || e.bottom - e.top < 1;
+  function* pointsOver(doc, panel, seen) {
+    for (const [fx, fy] of [...SAMPLES, [0.5, 1], [0.5, 0], [1, 0.5], [0, 0.5]]) {
+      const inset = (from, to, f) => to - from < 4 ? (from + to) / 2 : Math.floor(from + 1 + (to - from - 3) * f);
+      const x = inset(seen.left, seen.right, fx);
+      const y = inset(seen.top, seen.bottom, fy);
+      const hit = deepElementFromPoint(doc, x, y);
+      if (hit && contains(panel, hit)) yield { x, y, hit };
+    }
+  }
+  function isTurnable(doc, panel, modals) {
+    if (modals.length > 0 && !modals.some((modal) => contains(modal, panel))) return false;
+    const seen = seenOf(doc, panel, insideOf(panel, getComputedStyle(panel)));
+    return isEmpty(seen) || !pointsOver(doc, panel, seen).next().done;
+  }
+  function wheelTowards(doc, n, r) {
+    const middle = (e, axis) => (e[axis.start] + e[axis.end]) / 2;
+    const { width, height } = viewportSize(doc);
+    const [mx, my] = [middle(r, AXES[0]), middle(r, AXES[1])];
+    const inSight = mx >= 0 && my >= 0 && mx < width && my < height && deepElementFromPoint(doc, mx, my);
+    if (inSight && contains(isElement2(n) ? n : flatParent(n), inSight)) return null;
+    let target = r;
+    let lacks = [];
+    let atLeast = null;
+    for (const { el: p, style, moves } of cutters(doc, n, true)) {
+      if (!moves) continue;
+      const box = p.getBoundingClientRect();
+      const c = insideOf(p, style);
+      const seen = seenOf(doc, p, c);
+      const by2 = { left: 0, top: 0 };
+      const short = [];
+      for (const axis of AXES) {
+        const { start, end, size } = axis;
+        const at = middle(target, axis);
+        if (lacks.length > 0 ? !lacks.includes(axis) : at >= c[start] && at < c[end]) continue;
+        const [back, on] = reach(p, style, axis);
+        const needed = Math.max(1, target[end] - target[start]);
+        const fits = seen[end] - seen[start] >= (needed < c[size] ? needed : c[size] / 2);
+        const far = (at - middle(fits ? seen : c, axis)) / scale(p, box, axis);
+        by2[start] = Math.min(on, Math.max(back, far));
+        if (Math.abs(by2[start]) < 1) by2[start] = 0;
+        else if (!fits) short.push(axis);
+      }
+      if (by2.left === 0 && by2.top === 0) continue;
+      for (const axis of AXES) if (seen[axis.end] - seen[axis.start] < 1 && !short.includes(axis)) short.push(axis);
+      const turn2 = isEmpty(seen) ? null : turnOver(doc, p, seen, by2, atLeast === null);
+      if (short.length === 0) return turn2 ?? atLeast;
+      atLeast ??= turn2;
+      target = c;
+      lacks = short;
+    }
+    const page = doc.scrollingElement;
+    if (lacks.length === 0 || !page) return atLeast;
+    const styles = [page, doc.body].map((e) => getComputedStyle(e));
+    const by = { left: 0, top: 0 };
+    for (const axis of lacks) {
+      if (styles.some((style) => /^(hidden|clip)$/.test(style[axis.overflow]))) continue;
+      const [back, on] = range(page, styles[0], axis);
+      by[axis.start] = Math.min(on, Math.max(back, middle(target, axis) - (axis.start === "left" ? width : height) / 2));
+    }
+    if (Math.abs(by.left) < 1 && Math.abs(by.top) < 1) return atLeast;
+    const turn = turnOver(doc, page, { left: 0, top: 0, right: width, bottom: height }, by, false);
+    return turn ?? atLeast ?? { x: Math.floor(width / 2), y: Math.floor(height / 2), dx: by.left, dy: by.top };
+  }
+  function turnOver(doc, panel, seen, by, orInside) {
+    let any = null;
+    for (const { x, y, hit } of pointsOver(doc, panel, seen)) {
+      const turn = { x, y, dx: by.left, dy: by.top };
+      if (!isTakenInside(doc, panel, hit, by)) return turn;
+      if (orInside) any ??= turn;
+    }
+    return any;
+  }
+  function isTakenInside(doc, panel, hit, by) {
+    for (let n = hit; n && n !== panel; n = flatParent(n)) {
+      if (!isElement2(n) || n === doc.body) continue;
+      const el = n;
+      const style = getComputedStyle(el);
+      if (AXES.some((axis) => by[axis.start] !== 0 && reach(el, style, axis).some((far) => far !== 0))) return true;
+    }
+    return false;
+  }
   var SAMPLES = [
     [0.5, 0.5],
     [0.25, 0.25],
@@ -1897,6 +2077,8 @@ var __spulTree = (() => {
     focused;
     opacity = /* @__PURE__ */ new Map();
     paint = /* @__PURE__ */ new Map();
+    open = /* @__PURE__ */ new Map();
+    modals;
     /** Elements that are nodes of the snapshot; text under any other element belongs to its nearest one. */
     nodes = /* @__PURE__ */ new Set();
     emitted = /* @__PURE__ */ new Map();
@@ -1969,9 +2151,9 @@ var __spulTree = (() => {
     renderedText(t) {
       const parent = t.parentElement;
       if (parent && getComputedStyle(parent).visibility !== "visible") return false;
-      const range = this.doc.createRange();
-      range.selectNodeContents(t);
-      return range.getClientRects().length > 0;
+      const range2 = this.doc.createRange();
+      range2.selectNodeContents(t);
+      return range2.getClientRects().length > 0;
     }
     /**
      * The tree nodes for a snapshot node's children. A plain unnamed wrapper
@@ -2033,9 +2215,9 @@ var __spulTree = (() => {
       }
       let boxes;
       if (getComputedStyle(el).display === "contents") {
-        const range = this.doc.createRange();
-        range.selectNodeContents(el);
-        boxes = [...range.getClientRects()];
+        const range2 = this.doc.createRange();
+        range2.selectNodeContents(el);
+        boxes = [...range2.getClientRects()];
       } else {
         boxes = [...el.getClientRects()];
       }
@@ -2060,15 +2242,15 @@ var __spulTree = (() => {
       let r;
       let hidden = false;
       if (t && end) {
-        const range = this.doc.createRange();
-        range.setStart(t, 0);
-        range.setEnd(end, end.length);
-        boxes = [...range.getClientRects()];
-        r = range.getBoundingClientRect();
+        const range2 = this.doc.createRange();
+        range2.setStart(t, 0);
+        range2.setEnd(end, end.length);
+        boxes = [...range2.getClientRects()];
+        r = range2.getBoundingClientRect();
         const parent = flatParent(t);
         const owner = parent && isElement2(parent) ? parent : holder;
         const self = t.parentElement && t.parentElement !== owner ? [owner, t.parentElement] : [owner];
-        hidden = this.hiddenAt(owner, boxes, self);
+        hidden = this.hiddenAt(owner, boxes, self, t);
       } else {
         const boxes2 = [...holder.getClientRects()];
         r = holder.getBoundingClientRect();
@@ -2132,9 +2314,10 @@ var __spulTree = (() => {
      * Rendered but not really visible: zero size, transparent, inert, placed
      * off the page, clipped away by an overflow container, or covered at every
      * sample point by something that paints. `boxes` are the element's client rects (several when
-     * inline content wraps); `self` is what a hit-test must land in.
+     * inline content wraps); `self` is what a hit-test must land in. `from` is
+     * the node itself, if that is a text in `el`.
      */
-    hiddenAt(el, boxes, self) {
+    hiddenAt(el, boxes, self, from = el) {
       const sized = boxes.filter((b) => b.width > 0 && b.height > 0);
       if (sized.length === 0) return true;
       if (this.transparent(el)) {
@@ -2144,8 +2327,10 @@ var __spulTree = (() => {
       if (el.closest("[inert]")) return true;
       const win = this.doc.defaultView;
       const r = union(sized);
-      if (r.right + win.scrollX <= 0 || r.bottom + win.scrollY <= 0) return true;
-      if (this.clipped(el, r)) return true;
+      const kept = keptBy(this.doc, from, r, (panel) => this.isOpen(panel));
+      if (!kept) return true;
+      if (kept.right + win.scrollX <= 0 || kept.bottom + win.scrollY <= 0) return true;
+      if (kept !== r) return false;
       if (getComputedStyle(el).pointerEvents === "none") return false;
       const { width, height } = viewportSize(this.doc);
       let inView = false;
@@ -2159,7 +2344,7 @@ var __spulTree = (() => {
         }
       }
       if (!inView) return false;
-      const seen = this.uncut(el, { left: 0, top: 0, right: width, bottom: height });
+      const seen = uncut(this.doc, from, { left: 0, top: 0, right: width, bottom: height });
       for (const b of sized) {
         const left = Math.max(b.left, seen.left);
         const top = Math.max(b.top, seen.top);
@@ -2169,6 +2354,11 @@ var __spulTree = (() => {
         if (SAMPLES.some(([fx, fy]) => this.seenAt(left + w * fx, top + h * fy, self))) return false;
       }
       return true;
+    }
+    isOpen(panel) {
+      let open = this.open.get(panel);
+      if (open === void 0) this.open.set(panel, open = isTurnable(this.doc, panel, this.modals ??= [...this.doc.querySelectorAll(":modal")]));
+      return open;
     }
     /** Whether `self` is what can be seen at a point of the viewport. */
     seenAt(x, y, self) {
@@ -2206,31 +2396,6 @@ var __spulTree = (() => {
       if (paint === void 0) this.paint.set(el, paint = paintOf(el));
       if (paint !== "box") return paint === "all";
       return [...el.getClientRects()].some((b) => x >= b.left && x < b.right && y >= b.top && y < b.bottom);
-    }
-    /** Whether an overflow-clipping ancestor cuts the box away entirely. */
-    clipped(el, r) {
-      const { left, top, right, bottom } = this.uncut(el, EVERYWHERE);
-      return r.right <= left || r.left >= right || r.bottom <= top || r.top >= bottom;
-    }
-    /** What of `area` the overflow-clipping ancestors of an element leave. */
-    uncut(el, area) {
-      let { left, top, right, bottom } = area;
-      const scroller = this.doc.scrollingElement;
-      for (let p = flatParent(el); p && isElement2(p); p = flatParent(p)) {
-        if (p === scroller || p === this.doc.body) continue;
-        const st = getComputedStyle(p);
-        if (st.overflowX === "visible" && st.overflowY === "visible") continue;
-        const c = p.getBoundingClientRect();
-        if (st.overflowX !== "visible") {
-          left = Math.max(left, c.left);
-          right = Math.min(right, c.right);
-        }
-        if (st.overflowY !== "visible") {
-          top = Math.max(top, c.top);
-          bottom = Math.min(bottom, c.bottom);
-        }
-      }
-      return { left, top, right, bottom };
     }
   };
   function canChoose(option, select) {
@@ -2416,11 +2581,11 @@ var __spulTree = (() => {
       for (const t of held) {
         const end = textEnds.get(t);
         if (!end) continue;
-        const range = doc.createRange();
-        range.setStart(t, 0);
-        range.setEnd(end, end.length);
+        const range2 = doc.createRange();
+        range2.setStart(t, 0);
+        range2.setEnd(end, end.length);
         const at = (r) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        if ([...range.getClientRects()].some(at)) return emitted.get(t);
+        if ([...range2.getClientRects()].some(at)) return emitted.get(t);
       }
       return void 0;
     };
@@ -2451,6 +2616,15 @@ var __spulTree = (() => {
           if (id) return id;
         }
         return current.id;
+      },
+      wheel(id) {
+        flush();
+        const n = byId.get(id);
+        if (!n) return null;
+        if (isElement2(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
+        const range2 = doc.createRange();
+        range2.selectNodeContents(n);
+        return wheelTowards(doc, n, range2.getBoundingClientRect());
       },
       choose(id, mark) {
         const option = byId.get(id);

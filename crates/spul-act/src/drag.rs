@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use spul_protocol::protocol::{
-    ActPerformParams, Bounds, Error, ErrorKind, Locator, Node, ProbeCommand,
+    ActPerformParams, Bounds, Error, ErrorKind, Locator, Node, ProbeCommand, ProbeWheel,
 };
 
 use crate::{
@@ -83,6 +83,22 @@ pub(crate) fn between(a: &Bounds, b: &Bounds) -> Bounds {
         y: ay.min(by),
         width: (ax - bx).abs(),
         height: (ay - by).abs(),
+    }
+}
+
+/// The part of a turn towards `to` that brings the point halfway from `target`
+/// there instead.
+pub(crate) fn halfway(turn: ProbeWheel, target: &Bounds, to: &Bounds) -> ProbeWheel {
+    let ((x, y), (to_x, to_y)) = (centre(target), centre(to));
+    // Not where it does not turn, nor back: a panel near its end turns less.
+    let less = |by: f64, half: f64| match by * (by - half) > 0.0 {
+        true => by - half,
+        false => by,
+    };
+    ProbeWheel {
+        dx: less(turn.dx, (to_x - x) / 2.0),
+        dy: less(turn.dy, (to_y - y) / 2.0),
+        ..turn
     }
 }
 
