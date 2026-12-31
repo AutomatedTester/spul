@@ -368,9 +368,9 @@ test("a timer runs in the async context it was set in", async () => {
 
 test("a timer is whose a library says, and otherwise by the file that sets it", () => {
   const setBy = (file: string) => vm.runInThisContext("(set) => set()", { filename: `/app/${file}` })(() => whose()) as string;
-  const all = () => ["server.js", "node_modules/pg-boss/dist/boss.js", "node_modules/pg/lib/client.js"].map(setBy);
-  assert.deepEqual(all(), ["service", "background", "runtime"]);
-  assert.deepEqual(inBackground(all), ["background", "background", "runtime"]);
-  assert.deepEqual(onRealTime(all), ["runtime", "runtime", "runtime"]);
+  const all = () => ["server.js", "node_modules/pg-boss/dist/boss.js", "node_modules/pg-boss/dist/db.js", "node_modules/pg/lib/client.js"].map(setBy);
+  assert.deepEqual(all(), ["service", "background", "runtime", "runtime"]);
+  assert.deepEqual(inBackground(all), ["background", "background", "runtime", "runtime"]);
+  assert.deepEqual(onRealTime(all), ["runtime", "runtime", "runtime", "runtime"]);
   assert.deepEqual(inBackground(() => [onRealTime(all)[0], all()[0]]), ["runtime", "background"]);
 });
