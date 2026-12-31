@@ -39,16 +39,16 @@ pub(crate) fn inside(b: &Bounds, (x, y): (f64, f64)) -> bool {
 }
 
 /// A document around a node.
-struct Around<'t> {
-    page: &'t Node,
+pub(crate) struct Around<'t> {
+    pub page: &'t Node,
     /// What can be seen of its viewport.
     seen: Bounds,
     /// The id of the frame that shows it, or its own.
-    frame: &'t str,
+    pub frame: &'t str,
 }
 
 /// The documents around a node, the page first.
-fn pages<'t>(root: &'t Node, id: &str) -> Vec<Around<'t>> {
+pub(crate) fn pages<'t>(root: &'t Node, id: &str) -> Vec<Around<'t>> {
     let mut path = Vec::new();
     crate::pipeline::path_to(root, id, &mut path);
     let mut seen = root.bounds;
@@ -95,9 +95,13 @@ pub(crate) fn over_frame(page: &Node, at: (f64, f64)) -> bool {
 /// What to scroll next to bring the node's centre into view, or `None` if it
 /// is there. A frame is scrolled first, unless it is out of view itself.
 pub(crate) fn cut<'t>(root: &'t Node, target: &'t Node) -> Option<Cut<'t>> {
-    let mut what = target.bounds;
-    let mut node = target.id.as_str();
-    for Around { page, seen, frame } in pages(root, &target.id).into_iter().rev() {
+    cut_part(root, &target.id, target.bounds)
+}
+
+/// What to scroll next to bring the centre of `what`, which is in the document
+/// of this node, into view.
+pub(crate) fn cut_part<'t>(root: &'t Node, mut node: &'t str, mut what: Bounds) -> Option<Cut<'t>> {
+    for Around { page, seen, frame } in pages(root, node).into_iter().rev() {
         let is_top = page.id == root.id;
         if inside(&page.bounds, centre(&what)) {
             continue;

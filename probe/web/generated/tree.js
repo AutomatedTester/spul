@@ -2619,10 +2619,11 @@ var __spulTree = (() => {
         }
         return current.id;
       },
-      wheel(id) {
+      wheel(id, part) {
         flush();
         const n = byId.get(id);
         if (!n) return null;
+        if (part) return wheelTowards(doc, n, new DOMRect(part.x, part.y, part.width, part.height));
         if (isElement2(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
         const range2 = doc.createRange();
         range2.selectNodeContents(n);

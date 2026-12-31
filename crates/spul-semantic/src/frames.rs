@@ -81,6 +81,18 @@ impl Frame {
         ((x - left) / scale, (y - top) / scale)
     }
 
+    /// A box of the top-level viewport, in the frame's own.
+    pub(crate) fn own(&self, b: &Bounds) -> Bounds {
+        let (x, y) = self.point(b.x, b.y);
+        let scale = self.view.scale;
+        Bounds {
+            x,
+            y,
+            width: b.width / scale,
+            height: b.height / scale,
+        }
+    }
+
     /// A turn of the wheel in the frame's viewport, in the top-level one.
     pub(crate) fn turn(&self, turn: ProbeWheel) -> ProbeWheel {
         let View { left, top, scale } = self.view;
@@ -216,14 +228,13 @@ impl Frames {
         self.frames.get(node)
     }
 
-    /// The innermost frame that this node of the last tree is in, with the id
-    /// of the frame's own node.
-    pub(crate) fn holding(&self, node: &str) -> Option<(String, Frame)> {
+    /// The innermost frame that this node of the last tree is in.
+    pub(crate) fn holding(&self, node: &str) -> Option<Frame> {
         self.frames
-            .iter()
-            .filter(|(_, frame)| node.starts_with(&frame.prefix))
-            .max_by_key(|(_, frame)| frame.prefix.len())
-            .map(|(id, frame)| (id.clone(), frame.clone()))
+            .values()
+            .filter(|frame| node.starts_with(&frame.prefix))
+            .max_by_key(|frame| frame.prefix.len())
+            .cloned()
     }
 
     /// Whose node of the last tree this is.

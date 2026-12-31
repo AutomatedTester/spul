@@ -25,7 +25,7 @@ pub use store::TreeStore;
 
 use async_trait::async_trait;
 use spul_protocol::{
-    protocol::{Node, ProbeWheel},
+    protocol::{Bounds, Node, ProbeWheel},
     tool::{ToolError, ToolResult},
 };
 
@@ -84,8 +84,10 @@ pub trait TreeSource: Send + Sync {
     /// The id of the deepest node a hit-test at this point returns, if any.
     async fn hit_test(&self, x: f64, y: f64) -> ToolResult<Option<String>>;
     /// The next turn of the wheel towards a node that a panel, not the page,
-    /// cuts off. `None` if no panel does, or the source cannot tell.
-    async fn wheel(&self, _node: &str) -> ToolResult<Option<ProbeWheel>> {
+    /// cuts off, or towards `part` of it, a box of the viewport. Only panels in
+    /// the node's own document count. `None` if none does, or the source
+    /// cannot tell.
+    async fn wheel(&self, _node: &str, _part: Option<&Bounds>) -> ToolResult<Option<ProbeWheel>> {
         Ok(None)
     }
 }
