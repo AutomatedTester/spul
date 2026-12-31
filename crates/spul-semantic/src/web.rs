@@ -154,7 +154,7 @@ impl WebTree {
                     return Inside::Unread;
                 }
                 match self.page(Some(&context), depth + 1).await {
-                    Ok(Some(page)) => Inside::Page(context, page),
+                    Ok(Some(page)) => Inside::Page(context, page.into()),
                     Ok(None) => Inside::Nothing,
                     Err(_) => Inside::Unread,
                 }

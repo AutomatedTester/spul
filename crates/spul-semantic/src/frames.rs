@@ -20,7 +20,7 @@ pub(crate) struct Page {
 /// What a frame shows.
 pub(crate) enum Inside {
     /// A page, in this browsing context.
-    Page(String, Page),
+    Page(String, Box<Page>),
     /// No page with a probe.
     Nothing,
     /// A page that did not give its tree.
@@ -159,7 +159,7 @@ impl Frames {
                 continue;
             };
             let (context, page) = match inside {
-                Inside::Page(context, page) => (context, page),
+                Inside::Page(context, page) => (context, *page),
                 Inside::Nothing => continue,
                 Inside::Unread => {
                     node.states.push(UNREAD.into());
@@ -282,7 +282,7 @@ mod tests {
             snapshot: serde_json::from_value(snapshot).unwrap(),
             inside: vec![inside.map_or(Inside::Nothing, |page| {
                 let context = format!("context of {}", page.document.as_deref().unwrap());
-                Inside::Page(context, page)
+                Inside::Page(context, page.into())
             })],
         }
     }
