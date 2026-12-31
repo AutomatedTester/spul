@@ -5,7 +5,8 @@ description: Record the WebdriverIO, Selenium or Cypress tests a project has, as
 # Record the suite a project has
 
 Spul records each browser that the suite opens: every command, request and console
-message, with pictures. The tests stay as they are. This is not the way to run
+message, with pictures. A recording is for reading, in any browser: nothing is
+played again. The tests stay as they are. This is not the way to run
 tests written for Spul: {{skill spul-run-tests}} is.
 
 ## Steps
@@ -32,7 +33,8 @@ tests written for Spul: {{skill spul-run-tests}} is.
    - Selenium: a remote driver at that address, with the options it has now:
      `webdriver.Remote(command_executor=url, options=options)`,
      `builder.usingServer(url)` or `new RemoteWebDriver(url, options)`.
-   - Cypress: change nothing. It is recorded in Firefox only.
+   - Cypress: change nothing. Its tests have to run in Firefox while they are
+     recorded: Cypress drives Chrome without WebDriver, so Spul sees nothing there.
 
 3. **Record one spec file.** Put its command after `--`:
 
@@ -40,14 +42,18 @@ tests written for Spul: {{skill spul-run-tests}} is.
    {{command record -- <command>}}
    ```
 
-   Spul drives Chrome. For a suite in Firefox, and always for Cypress, set
-   `SPUL_BROWSER=firefox`; Cypress needs `--browser firefox` as well. It prints
+   Spul drives Chrome. For a suite in Edge, set `SPUL_BROWSER=edge`. For one in
+   Firefox, and always for Cypress, set `SPUL_BROWSER=firefox`; Cypress needs `--browser firefox` as well. It prints
    `recorded` and a run for each browser. The exit code is the suite's own, or 3
    when the suite passed and its recording is missing or not complete: then read
    what it says, and do not count the suite as recorded.
 
+   If the suite runs on a Selenium Grid and needs the browsers there, name the Grid
+   by its `http` address: `{{command record --grid http://grid:4444 -- <command>}}`.
+   Its options then choose the browser, not `SPUL_BROWSER`. Cypress cannot use one.
+
    If the suite ends otherwise than it did without Spul, do not blame the app yet.
-   A file upload in Python fails with `se/file` unless the driver has
+   A file upload in Python fails with `se/file` where there is no Grid, unless the driver has
    `file_detector = UselessFileDetector()`. An `alert` that no test answers stays
    open, where the browser used to dismiss it.
 

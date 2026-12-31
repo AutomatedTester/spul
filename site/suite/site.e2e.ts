@@ -1,0 +1,41 @@
+// @live spul-daemon: a real Spul daemon serves the website's built files and drives them in a browser.
+import { expect } from "../../client/ts/src/index.ts";
+import { open, test } from "./harness.ts";
+
+test("the home page leads to the guides, and a guide leads home", async (session) => {
+  const { app } = session;
+  await open(session, "/");
+  await expect(app.heading("When a test fails, see the first thing that changed")).toBeVisible();
+  await app.navigation("Main").link("Guides").tap();
+  await expect(app.heading("Adopting Spul")).toBeVisible();
+  await app.navigation("Main").link("Supported frameworks").tap();
+  await expect(app.heading("Supported frameworks")).toBeVisible();
+  await app.link("spul").tap();
+  await expect(app.heading("When a test fails, see the first thing that changed")).toBeVisible();
+});
+
+test("on a phone the guides are behind a menu", async (session) => {
+  const { app } = session;
+  await open(session, "/docs/adopting/");
+  await expect(app.link("Supported frameworks")).toBeHidden();
+  await app.button("Menu").tap();
+  await app.link("Supported frameworks").tap();
+  await expect(app.heading("Supported frameworks")).toBeVisible();
+});
+
+test("each page offers its Markdown", async (session) => {
+  await open(session, "/");
+  await expect(session.app.link("This page in Markdown")).toBeVisible();
+  await expect(session.app.link("llms.txt")).toBeVisible();
+  await open(session, "/docs/adopting/");
+  await expect(session.app.link("This page in Markdown")).toBeVisible();
+});
+
+test("a search finds the part of a guide that has the word", async (session) => {
+  const { app } = session;
+  await open(session, "/docs/frameworks/");
+  await app.button("Search").tap();
+  await app.dialog("Search").textbox("Search").type("slow");
+  await app.dialog("Search").link("Finding out why a run is slow").tap();
+  await expect(app.heading("Adopting Spul")).toBeVisible();
+});

@@ -58,6 +58,7 @@ use crate::{
     },
     classic::{json_response, session_id, Body, Classic},
     record::{self, Recorder},
+    server::Browsers,
 };
 
 /// A client's WebSocket, after the HTTP upgrade.
@@ -167,7 +168,7 @@ impl Open {
         refused.push(why);
     }
 
-    async fn closing(&self) {
+    pub(crate) async fn closing(&self) {
         let _ = self.closing.subscribe().wait_for(|closing| *closing).await;
     }
 }
@@ -191,26 +192,27 @@ impl Endpoint {
     /// [`EndpointConfig`].
     pub async fn bind(
         addr: &str,
-        options: LaunchOptions,
+        browsers: impl Into<Browsers>,
         timelines: Timelines,
     ) -> ToolResult<Self> {
-        Self::bind_with(addr, options, timelines, EndpointConfig::default()).await
+        Self::bind_with(addr, browsers, timelines, EndpointConfig::default()).await
     }
 
     /// Like [`Endpoint::bind`], with its configuration.
     pub async fn bind_with(
         addr: &str,
-        options: LaunchOptions,
+        browsers: impl Into<Browsers>,
         timelines: Timelines,
         config: EndpointConfig,
     ) -> ToolResult<Self> {
+        let browsers = browsers.into();
         let listener = TcpListener::bind(addr).await.map_err(internal)?;
         let addr = listener.local_addr().map_err(internal)?;
         let (report, finished) = mpsc::unbounded_channel();
         let open = Arc::new(Open::default());
         let shared = Arc::new(Shared {
             classic: Arc::new(Classic::new(
-                options.clone(),
+                browsers.clone(),
                 Arc::clone(&timelines),
                 addr,
                 report.clone(),
@@ -218,7 +220,7 @@ impl Endpoint {
                 Arc::clone(&open),
             )),
             open,
-            options,
+            browsers,
             timelines,
             report,
         });
@@ -289,7 +291,7 @@ impl Endpoint {
 
 /// What every connection shares.
 struct Shared {
-    options: LaunchOptions,
+    browsers: Browsers,
     timelines: Timelines,
     report: mpsc::UnboundedSender<ToolResult<()>>,
     classic: Arc<Classic>,
@@ -356,7 +358,7 @@ async fn route(shared: Arc<Shared>, request: Request<Incoming>) -> Response<Body
             None => {
                 if let Some((outcome, _working)) = connection(
                     socket,
-                    shared.options.clone(),
+                    shared.browsers.clone(),
                     Arc::clone(&shared.timelines),
                     &shared.open,
                 )
@@ -475,7 +477,7 @@ fn parse(text: &str) -> Result<Command, Message> {
 /// started, and what to hold until that is reported.
 async fn connection(
     socket: Socket,
-    options: LaunchOptions,
+    browsers: Browsers,
     timelines: Timelines,
     open: &Open,
 ) -> Option<(ToolResult<()>, Working)> {
@@ -533,6 +535,12 @@ async fn connection(
             let _ = to_client.send(error_reply(Some(first.id), "session not created", CLOSING));
             return None;
         }
+    };
+    let Browsers::Here(options) = browsers else {
+        let why = "a Grid starts no session over BiDi alone, only over HTTP";
+        open.refused(why.into());
+        let _ = to_client.send(error_reply(Some(first.id), "session not created", why));
+        return None;
     };
     let session = match Session::start(&options, &timelines, &first, &to_client).await {
         Ok(session) => session,
