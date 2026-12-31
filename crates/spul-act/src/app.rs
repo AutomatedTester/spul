@@ -85,6 +85,11 @@ pub trait App: Send + Sync {
     /// Brings the app to where a person can use it, if something hides it,
     /// and says whether it had to.
     async fn show(&self) -> ToolResult<bool>;
+    /// The language of the browser that shows the app, or `None` if none does:
+    /// see [`BrowserSession::language`].
+    async fn language(&self) -> ToolResult<Option<String>> {
+        Ok(None)
+    }
     /// Sends one input. An input the platform has not is a tool error.
     async fn input(&self, input: Input) -> ToolResult<()>;
     /// Whether a [`Hold`](Input::Hold) was not let go, as when its action was
@@ -131,6 +136,9 @@ impl<B: BrowserSession> App for B {
     }
     fn button_down(&self) -> bool {
         BrowserSession::button_down(self)
+    }
+    async fn language(&self) -> ToolResult<Option<String>> {
+        BrowserSession::language(self).await
     }
     async fn input(&self, input: Input) -> ToolResult<()> {
         self.perform_input(webdriver_input(&input)).await
