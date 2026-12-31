@@ -96,7 +96,7 @@ ROUTES = {
     e.message
   end,
   "/strict" => lambda do |_|
-    STORE.script("PRAGMA trusted_schema = OFF")
+    STORE.script("PRAGMA foreign_keys = ON; DROP TABLE IF EXISTS gone; PRAGMA trusted_schema = OFF")
     STORE.run("INSERT INTO notes (text) VALUES ('strict')")
     STORE.all("SELECT at FROM notes WHERE text = 'strict'")
   end,

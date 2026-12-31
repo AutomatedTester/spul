@@ -47,6 +47,57 @@ class SqliteTest < Minitest::Test
     ], seen
   end
 
+  def test_rows_taken_by_hand_are_recorded_before_what_is_asked_next
+    _, seen = queries(<<~'RUBY')
+      rows = db.query("SELECT 1 UNION SELECT 2 UNION SELECT 3")
+      rows.next
+      db.execute("SELECT 4")
+      rows.next
+      db.query("SELECT 5 UNION SELECT 6").each { db.execute("SELECT 7") }
+      open = db.prepare("SELECT 8 UNION SELECT 9")
+      open.step
+      db.close
+    RUBY
+    assert_equal [
+      ["SELECT 1 UNION SELECT 2 UNION SELECT 3", 1], ["SELECT 4", 1], ["SELECT 7", 1], ["SELECT 7", 1],
+      ["SELECT 5 UNION SELECT 6", 2], ["SELECT 8 UNION SELECT 9", 1]
+    ], seen
+  end
+
+  def test_text_in_another_encoding_is_asked_and_recorded
+    out, seen = queries(<<~'RUBY')
+      asked = "SELECT '\u00e9'"
+      p [asked.encode("UTF-16LE"), asked].map { |sql| db.execute(sql) == [["\u00e9"]] }
+    RUBY
+    assert_equal "[true, true]\n", out
+    assert_equal [["SELECT 'é'", 1]] * 2, seen
+  end
+
+  def test_a_statement_that_is_tried_again_is_recorded
+    _, seen = queries(<<~'RUBY')
+      db.execute("CREATE TABLE a (b)")
+      other = SQLite3::Database.new(PATH)
+      other.execute("BEGIN IMMEDIATE")
+      add = db.prepare("INSERT INTO a VALUES (1)")
+      begin
+        add.step
+      rescue SQLite3::BusyException
+        other.execute("ROLLBACK")
+        add.step
+      end
+      add.close
+    RUBY
+    assert_equal ["INSERT INTO a VALUES (1)", 1], seen.last
+  end
+
+  def test_a_script_has_the_time_after_it_turns_trust_in_the_schema_off
+    out, = queries(<<~'RUBY')
+      db.execute_batch("CREATE TABLE a (b, at DEFAULT CURRENT_TIMESTAMP); PRAGMA trusted_schema = OFF; INSERT INTO a (b) VALUES (1);")
+      puts db.get_first_value("SELECT at FROM a")
+    RUBY
+    assert_equal "2000-01-01 00:00:00\n", out
+  end
+
   def test_a_connection_has_the_time_in_the_block_that_opens_it
     out, = queries("SQLite3::Database.new(PATH) { |db| puts db.get_first_value(\"SELECT datetime('now')\") }", connect: "")
     assert_equal "2000-01-01 00:00:00\n", out

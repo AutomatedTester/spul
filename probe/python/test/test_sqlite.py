@@ -156,3 +156,93 @@ def test_a_query_that_the_collector_ends_is_sent_after_what_is_being_sent():
         """
     )
     assert sent == ["first", "the end of the first", "within"]
+
+
+def test_rows_read_in_blocks_are_counted_to_the_last():
+    """As aiosqlite, Django's ``iterator`` and SQLAlchemy's streams read them."""
+    records = run(
+        """
+        db = sqlite3.connect(":memory:")
+        rows = db.execute("SELECT value FROM json_each('[1, 2, 3, 4, 5]')")
+        while rows.fetchmany(2):
+            db.execute("SELECT 1").fetchall()
+        print(json.dumps(probe.records[-2]))
+        """
+    )
+    assert records == ["SELECT value FROM json_each('[1, 2, 3, 4, 5]')", 5]
+
+
+def test_the_time_is_told_whatever_turns_trust_in_the_schema_off():
+    times = run(
+        """
+        from spul_probe import _db
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        db.execute("CREATE TABLE t (at DEFAULT CURRENT_TIMESTAMP, n)")
+        add = "INSERT INTO t (n) VALUES (1)"
+        # As Django's own, on opening one.
+        token = _db._internal.set("django")
+        db.executescript("PRAGMA journal_mode = WAL; PRAGMA trusted_schema=OFF;")
+        _db._internal.reset(token)
+        db.execute(add)
+        db.executescript("PRAGMA main.trusted_schema(0); " + add)
+        db.executescript("SELECT 1; pragma trusted_schema = 'no'; " + add)
+        if hasattr(db, "setconfig"):
+            db.setconfig(sqlite3.SQLITE_DBCONFIG_TRUSTED_SCHEMA, False)
+        db.execute(add)
+        print(json.dumps([list(r) for r in db.execute("SELECT DISTINCT at FROM t")]))
+        """
+    )
+    assert times == [["2000-01-01 00:00:00"]]
+
+
+def test_a_thread_that_ends_leaves_no_connection_open():
+    seen = run(
+        """
+        import warnings
+        warnings.simplefilter("always")
+        seen = []
+        sys.unraisablehook = lambda it: seen.append(str(it.exc_value))
+        warnings.showwarning = lambda message, *a, **k: seen.append(str(message))
+        def ask():
+            db = sqlite3.connect(":memory:")
+            seen.append(db.execute("SELECT date(x'6e6f77')").fetchone()[0])
+            db.close()
+        thread = threading.Thread(target=ask)
+        thread.start(), thread.join()
+        del thread
+        gc.collect()
+        print(json.dumps(seen))
+        """
+    )
+    assert seen == ["2000-01-01"]
+
+
+def test_a_call_to_aiosqlite_that_is_given_up_is_work_until_it_is_over():
+    seen = run(
+        """
+        import asyncio, aiosqlite
+        started, go = threading.Event(), threading.Event()
+        def slow():
+            started.set()
+            go.wait(10)
+        def work():
+            return [item["id"] for item in probe.work.items()]
+        async def main():
+            async with aiosqlite.connect(":memory:") as db:
+                await db.create_function("slow", 0, slow)
+                asked = asyncio.ensure_future(db.execute("SELECT slow()"))
+                while not started.is_set():
+                    await asyncio.sleep(0)
+                queued = asyncio.ensure_future(db.execute("SELECT 2"))
+                await asyncio.sleep(0)
+                for call in (asked, queued):
+                    call.cancel()
+                await asyncio.gather(asked, queued, return_exceptions=True)
+                during = len(work())
+                go.set()
+                await db.execute("SELECT 3")
+                return [during, len(work())]
+        print(json.dumps(asyncio.run(main())))
+        """
+    )
+    assert seen == [2, 0]

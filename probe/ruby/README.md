@@ -140,14 +140,15 @@ supervisor happens to check (every five real minutes) just then.
 What a service asks SQLite through the `sqlite3` gem (2.12 is tested), by itself or
 under Active Record, is recorded too, also by jobs on Solid Queue in SQLite:
 
-- A statement is recorded once it has given its last row, or is reset or closed.
-  `execute_batch` is one record, and a `PRAGMA` is none. A statement that is
-  neither finished nor closed before the garbage collector takes it is not recorded.
+- A statement is recorded once it has given its last row, is reset or closed, or once
+  another is asked after `step` or `next` took rows of it. `execute_batch` is one
+  record, and a `PRAGMA` is none. A statement that is left as it is, and never
+  finished or closed, is not recorded.
 - It runs on the thread that asks for it, so it is no work.
 - Under a virtual clock, `CURRENT_TIMESTAMP`, `datetime('now')`, `unixepoch()` and
   SQLite's other functions for the time give the session's time, in a column's
-  default, a trigger and a view too. The probe keeps `PRAGMA trusted_schema` on for
-  this. SQLite's wait for a lock (`timeout` in `database.yml`) keeps real time.
+  default, a trigger and a view too. SQLite refuses `date('now')`
+  in an index, but not under this clock. SQLite's wait for a lock (`timeout` in `database.yml`) keeps real time.
 
 Not yet: a job that failed for good and is put back on Solid Queue by hand
 (`retry`), jobs that queues other than Sidekiq run without Active Job, pg's

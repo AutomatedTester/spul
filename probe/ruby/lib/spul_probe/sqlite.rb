@@ -10,7 +10,8 @@ module SpulProbe
   # uses too, and the time that SQLite tells it.
   #
   # A statement gives its rows one at a time. It is recorded once it has given
-  # the last, or is reset or closed before. It runs on the thread that asks for
+  # the last, is reset or closed before, or once another is asked after rows of it
+  # were taken by hand. It runs on the thread that asks for
   # it, so it is no work.
   #
   # SQLite reads the machine's clock for `datetime('now')`,
@@ -19,8 +20,9 @@ module SpulProbe
   # in a query, a column's default, a trigger or a view. They ask SQLite's own,
   # on a database in memory, with the session's time in the place of `now`.
   module Sqlite
-    PRAGMA = %r{\A(?:\s|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*(?!/))*\*/)*pragma\b}i
-    TRUSTED = /\btrusted_schema\b/i
+    COMMENTS = %r{(?:\s|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*(?!/))*\*/)*}
+    # Text of which each statement is a PRAGMA.
+    PRAGMA = /\A(?:#{COMMENTS}pragma\b[^;]*(?:;|\z))+#{COMMENTS}\z/i
 
     # A statement that runs.
     class Asked
@@ -38,7 +40,9 @@ module SpulProbe
 
       # Active Record's own, about the types and tables there are, are left out.
       def done(script: false)
-        return if Thread.current[Postgres::SCHEMA]
+        return if @done || Thread.current[Postgres::SCHEMA]
+
+        @done = true
 
         # SQLite counts what the last statement to change something did.
         @rows = @connection.changes if @rows.zero? && !script && @connection.total_changes != @changed
@@ -53,9 +57,10 @@ module SpulProbe
       AT = { "date" => 0, "time" => 0, "datetime" => 0, "julianday" => 0, "unixepoch" => 0, "strftime" => 1 }.freeze
       # What SQL's keywords for the time call, and what gives the same.
       KEYWORDS = { "current_timestamp" => "datetime", "current_date" => "date", "current_time" => "time" }.freeze
-      # SQLITE_UTF8, and that the same arguments give the same answer: an index
-      # and a generated column take no others.
-      FLAGS = 0x1 | 0x800
+      # SQLITE_UTF8; that the same arguments give the same answer, as an index
+      # and a generated column take no others (SQLITE_DETERMINISTIC); and that a
+      # schema that is not trusted may ask them too (SQLITE_INNOCUOUS).
+      FLAGS = 0x1 | 0x800 | 0x200000
       REFERENCE = :spul_sqlite
       NOW = %w[now].freeze
       TO_THE_MS = %w[subsec subsecond].freeze
@@ -72,14 +77,6 @@ module SpulProbe
         KEYWORDS.each do |name, does|
           connection.define_function_with_flags(name, FLAGS) { |*| ask(does, [now(clock)]) }
         end
-        trust(connection)
-      end
-
-      # SQLite refuses the probe's functions in a schema that it does not trust.
-      def trust(connection)
-        Postgres.quietly { connection.execute("PRAGMA trusted_schema = ON") }
-      rescue ::SQLite3::Exception
-        nil # It is on unless turned off.
       end
 
       def timed(args, at, clock)
@@ -132,23 +129,27 @@ module SpulProbe
       asked = asked(connection, sql)
       result = Postgres.quietly { yield }
       asked&.done(script: true)
-      settle(connection, sql)
       result
     end
 
     # What was asked, unless that is not to be recorded.
     def self.asked(connection, sql)
+      return if Thread.current[Postgres::QUIET]
+
+      connection.spul_asks(nil)
       probe = Service.current
-      return if Thread.current[Postgres::QUIET] || !probe&.connected? || sql.match?(PRAGMA)
+      return unless probe&.connected?
+
+      sql = readable(sql)
+      return if sql.match?(PRAGMA)
 
       text = Postgres.statement(sql)
       Asked.new(probe, connection, text) unless text.empty? || Postgres.bookkeeping?
     end
 
-    def self.settle(connection, sql)
-      return if Thread.current[Postgres::QUIET] || !Service.current&.clock
-
-      Time.trust(connection) if sql.match?(TRUSTED) && sql.match?(PRAGMA)
+    def self.readable(sql)
+      sql = sql.dup.force_encoding(Encoding::UTF_8) if sql.encoding == Encoding::BINARY
+      sql.encode(Encoding::UTF_8, invalid: :replace, undef: :replace).scrub
     end
 
     module Database
@@ -167,6 +168,18 @@ module SpulProbe
       def execute_batch(sql, *rest) = Sqlite.script(self, sql.to_s) { super }
 
       def execute_batch2(sql, &block) = Sqlite.script(self, sql.to_s) { super }
+
+      def close(...)
+        spul_asks(nil)
+        super
+      end
+
+      # What some rows were taken of by hand is over once another is asked.
+      def spul_asks(asked)
+        before = @spul_asked
+        @spul_asked = asked
+        before&.done unless before.equal?(asked)
+      end
 
       # The file's absolute path, with its links followed.
       def spul_file
@@ -191,10 +204,25 @@ module SpulProbe
       def initialize(connection, sql, *)
         super
         @spul_connection = connection
-        @spul_sql = sql.to_s.delete_suffix(remainder.to_s)
+        @spul_sql = Sqlite.readable(sql.to_s).delete_suffix(Sqlite.readable(remainder.to_s))
       end
 
-      def step = spul_run(->(_) { done? ? 0 : 1 }) { super }
+      def step
+        row = spul_run(->(_) { done? ? 0 : 1 }) { super }
+        @spul_connection.spul_asks(@spul_asked) if @spul_asked && !@spul_loops
+        row
+      end
+
+      def each(&block) = spul_loop { super(&block) }
+
+      # Takes rows until there are no more, whatever else is asked meanwhile.
+      def spul_loop
+        before = @spul_loops
+        @spul_loops = true
+        yield
+      ensure
+        @spul_loops = before
+      end
 
       # Its rows at once, which the gem has in C.
       def to_a = spul_run(:size.to_proc) { super }
@@ -229,15 +257,13 @@ module SpulProbe
           taken = yield
         rescue ::SQLite3::Exception
           @spul_asked = nil # It failed.
+          @spul_runs = false
           raise
         ensure
           @spul_within = false
         end
         @spul_asked&.took(count.call(taken))
-        if done?
-          spul_done
-          Sqlite.settle(@spul_connection, @spul_sql)
-        end
+        spul_done if done?
         taken
       end
 
@@ -248,9 +274,16 @@ module SpulProbe
       end
     end
 
+    module ResultSet
+      def each(&block) = block ? @stmt.spul_loop { super } : super
+
+      def each_hash(&block) = block ? @stmt.spul_loop { super } : super
+    end
+
     def self.install
       Constants.on("SQLite3::Database") { |database| Wrapping.wrap(database, Database) }
       Constants.on("SQLite3::Statement") { |statement| Wrapping.wrap(statement, Statement) }
+      Constants.on("SQLite3::ResultSet") { |rows| Wrapping.wrap(rows, ResultSet) }
     end
   end
 end

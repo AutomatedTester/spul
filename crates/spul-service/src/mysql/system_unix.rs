@@ -1,6 +1,6 @@
 //! What of MySQL and MariaDB is so on all systems but Windows.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The options that only a server here has.
 pub(super) const OPTIONS: &[&str] = &["--innodb-flush-method=nosync"];
@@ -22,11 +22,17 @@ pub(super) fn installed() -> Vec<PathBuf> {
     .into()
 }
 
+/// The path of a program with no link in it.
+pub(super) fn real(program: &Path) -> std::io::Result<PathBuf> {
+    program.canonicalize()
+}
+
 /// Tells MariaDB's script, which makes a server's data, where its files are
 /// and to add nothing that needs the rights of an administrator.
-pub(super) fn install(script: &mut tokio::process::Command, base: &std::path::Path) {
+pub(super) fn install(script: &mut tokio::process::Command, base: &Path, scratch: &Path) {
     script
         .arg("--no-defaults")
         .arg(super::option("basedir", base))
+        .arg(super::option("tmpdir", scratch))
         .args(["--auth-root-authentication-method=normal", "--skip-test-db"]);
 }

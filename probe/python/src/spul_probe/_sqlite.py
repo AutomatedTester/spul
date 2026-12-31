@@ -19,6 +19,7 @@ a query, a column's default, a trigger or a view. They ask SQLite's own, on a
 database in memory, with the session's time in the place of ``now``.
 """
 
+import asyncio
 import contextvars
 import datetime
 import functools
@@ -35,14 +36,19 @@ _TIMES = {"date": 0, "time": 0, "datetime": 0, "julianday": 0, "unixepoch": 0, "
 #: What SQL's keywords for the time call, and what gives the same.
 _KEYWORDS = {"current_timestamp": "datetime", "current_date": "date", "current_time": "time"}
 
-_PRAGMA = re.compile(r"(?:\s|--[^\n]*(?:\n|$)|/\*(?:[^*]|\*(?!/))*\*/)*pragma\b", re.I)
-_TRUSTED = re.compile(r"\btrusted_schema\b", re.I)
+_COMMENTS = r"(?:\s|--[^\n]*(?:\n|\Z)|/\*(?:[^*]|\*(?!/))*\*/)*"
+#: Text of which each statement is a PRAGMA.
+_PRAGMA = re.compile(r"(?:%spragma\b[^;]*(?:;|\Z))+%s\Z" % (_COMMENTS, _COMMENTS), re.I)
+#: What turns trust in the schema on or off, up to which.
+_TRUSTED = re.compile(r"""(\bpragma\s+(?:\w+\s*\.\s*)?trusted_schema\s*[=(]\s*)(?:'[^']*'|"[^"]*"|\w+)""", re.I)
 
 _EPOCH = datetime.datetime(1970, 1, 1)
 _timedelta = datetime.timedelta
 
 
 def _is_word(value, *words):
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
     return isinstance(value, str) and value.lower() in words
 
 
@@ -80,11 +86,22 @@ class _Asked:
             pass
 
 
+class _Reference:
+    """A thread's database in memory, closed as the thread ends."""
+
+    def __init__(self, connection):
+        self.connection = connection
+
+    def __del__(self):
+        self.connection.close()
+
+
 class _Clock:
     """SQLite's functions for the time, as of the probe's clock."""
 
-    def __init__(self, probe, Connection):
+    def __init__(self, probe, Connection, Cursor):
         self._probe = probe
+        self._Cursor = Cursor
         self._Connection = Connection
         #: A database in memory for each thread, whose functions are SQLite's own.
         self._local = threading.local()
@@ -92,8 +109,8 @@ class _Clock:
     def _ask(self, name, args):
         reference = getattr(self._local, "reference", None)
         if reference is None:
-            reference = self._local.reference = self._Connection(":memory:", check_same_thread=False)
-        return reference.execute("SELECT %s(%s)" % (name, ", ".join("?" * len(args))), args).fetchone()[0]
+            reference = self._local.reference = _Reference(self._Connection(":memory:", check_same_thread=False))
+        return reference.connection.execute("SELECT %s(%s)" % (name, ", ".join("?" * len(args))), args).fetchone()[0]
 
     def _function(self, name, at):
         def function(*args):
@@ -127,7 +144,7 @@ class _Clock:
     def trust(self, connection):
         """SQLite refuses the probe's functions in a schema that it does not trust."""
         try:
-            self._Connection.execute(connection, "PRAGMA trusted_schema = ON", ()).close()
+            self._Cursor.execute(self._Cursor(connection), "PRAGMA trusted_schema = ON").close()
         except Exception:  # noqa: BLE001 - it is on unless turned off
             pass
 
@@ -135,7 +152,7 @@ class _Clock:
 def _classes(probe, sqlite3):
     """The connection and the cursor to give ``sqlite3``, the module ``sqlite3.dbapi2``."""
     CConnection, CCursor, Error = sqlite3.Connection, sqlite3.Cursor, sqlite3.Error
-    clock = _Clock(probe, CConnection) if probe.clock is not None else None
+    clock = _Clock(probe, CConnection, CCursor) if probe.clock is not None else None
 
     def file_of(connection):
         """The absolute path of a connection's file, with its links followed."""
@@ -160,6 +177,10 @@ def _classes(probe, sqlite3):
         def _spul_run(self, run, sql, *args, script=False):
             self._spul_done()
             connection = self.connection
+            asks = sql
+            if clock and isinstance(sql, str) and "trusted_schema" in sql.lower():
+                # SQLite refuses the probe's functions in a schema that it does not trust.
+                sql = _TRUSTED.sub(r"\1ON", sql)
             if not isinstance(sql, str) or _db._internal.get() or not isinstance(connection, Connection):
                 return run(self, sql, *args)
             before = connection._spul_taken
@@ -167,10 +188,9 @@ def _classes(probe, sqlite3):
             if before is not None and before is not self:
                 before._spul_done()
             connection._spul_taken = None
-            pragma = _PRAGMA.match(sql)
             asked = None
-            if not pragma:
-                statement = _db.statement_of(sql)
+            if not _PRAGMA.match(asks):
+                statement = _db.statement_of(asks)
                 asked = statement and _Asked(probe, connection._spul_file, statement)
             result = run(self, sql, *args)
             if asked:
@@ -181,8 +201,6 @@ def _classes(probe, sqlite3):
                     asked.done()
                 else:
                     self._spul = asked
-            elif pragma and clock and _TRUSTED.search(sql):
-                clock.trust(connection)
             return result
 
         def execute(self, sql, *args):
@@ -217,20 +235,20 @@ def _classes(probe, sqlite3):
             asked.rows += 1
             return row
 
-        def _spul_took(self, rows, all):
+        def _spul_took(self, rows, all, single=False):
             asked = self._spul
             if asked is None:
                 return
             asked.rows += rows
             if all:
                 self._spul_done()
-            elif not asked.taken:
+            elif single and not asked.taken:
                 asked.taken = True
                 self.connection._spul_taken = weakref.ref(self)
 
         def fetchone(self):
             row = self._spul_fetch(CCursor.fetchone)
-            self._spul_took(int(row is not None), row is None)
+            self._spul_took(int(row is not None), row is None, single=True)
             return row
 
         def fetchmany(self, *args, **kwargs):
@@ -267,6 +285,14 @@ def _classes(probe, sqlite3):
 
         def cursor(self, factory=Cursor):
             return CConnection.cursor(self, factory)
+
+        def _spul_setconfig(self, *args):
+            CConnection.setconfig(self, *args)
+            if clock:
+                clock.trust(self)
+
+        if hasattr(CConnection, "setconfig"):  # Python 3.12 has it.
+            setconfig = _spul_setconfig
 
         # Those written in C ask a cursor of their own, in some builds.
         def execute(self, *args):
@@ -318,10 +344,34 @@ def _instrument_aiosqlite(probe, core):
     async def _execute(self, fn, *args, **kwargs):
         sql = args[0] if args and isinstance(args[0], str) else None
         end = begin(getattr(fn, "__name__", "call"), ": " + _db.statement_of(sql) if sql else "")
+        context = contextvars.copy_context()
+        left = 2
+        lock = threading.Lock()
+
+        def over():
+            """Either the thread or who asked is done with it."""
+            nonlocal left
+            with lock:
+                left -= 1
+                last = left == 0
+            if last:
+                end()
+
+        def run(*args, **kwargs):
+            try:
+                return context.run(fn, *args, **kwargs)
+            finally:
+                over()
+
         try:
-            return await execute(self, contextvars.copy_context().run, fn, *args, **kwargs)
+            return await execute(self, run, *args, **kwargs)
+        except asyncio.CancelledError:
+            raise  # The thread runs it nevertheless.
+        except BaseException:
+            end()  # It may not have got to the thread.
+            raise
         finally:
-            end()
+            over()
 
     @functools.wraps(connect)
     async def _connect(self):
