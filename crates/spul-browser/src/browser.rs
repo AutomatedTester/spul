@@ -577,6 +577,11 @@ impl BrowserGuard {
         Self { pid: None }
     }
 
+    /// The browser it would stop.
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     pub(crate) fn disarm(&mut self) {
         self.pid = None;
     }
@@ -1334,7 +1339,13 @@ impl Served {
 
     /// Stops it at once.
     pub(crate) async fn kill(&mut self) {
-        end_started_by(&self.0);
+        self.kill_but(None).await;
+    }
+
+    /// Stops it at once, but not the `browser` it started: that one is still
+    /// to be asked, so that it can write what it has to its profile.
+    pub(crate) async fn kill_but(&mut self, browser: Option<u32>) {
+        end_started_by(&self.0, browser);
         let _ = self.0.kill().await;
     }
 }
@@ -1342,7 +1353,7 @@ impl Served {
 impl Drop for Served {
     /// The process itself is killed as the [`Child`] drops, next.
     fn drop(&mut self) {
-        end_started_by(&self.0);
+        end_started_by(&self.0, None);
     }
 }
 

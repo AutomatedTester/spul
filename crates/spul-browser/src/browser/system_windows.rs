@@ -65,7 +65,7 @@ impl Drop for Profile {
 pub(super) fn signal(_pid: u32, _name: &str) {}
 
 /// Nothing: [`Users`] holds and ends them.
-pub(super) fn end_started_by(_process: &Child) {}
+pub(super) fn end_started_by(_process: &Child, _but: Option<u32>) {}
 
 /// Nothing is waited for by its pid: [`Users::end`] waits.
 pub(super) fn is_alive(_pid: u32) -> bool {

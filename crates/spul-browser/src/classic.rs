@@ -193,8 +193,13 @@ impl Ends {
                 .unwrap_or_else(|e| e.into_inner())
                 .disarm();
         }
+        let browser = session
+            .browser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pid();
         match &mut *session.driver.lock().await {
-            Some(driver) => driver.kill().await,
+            Some(driver) => driver.kill_but(browser).await,
             // On a Grid there is no process of Spul's to stop.
             None if !deleted => {
                 self.delete(&session.server, id).await;

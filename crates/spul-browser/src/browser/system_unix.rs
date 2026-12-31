@@ -46,13 +46,16 @@ pub(super) fn signal(pid: u32, name: &str) {
 /// Kills all that `process` started, and what those did in turn: a driver can
 /// be a program that starts the real one, as npm's `chromedriver` is, and
 /// that one would run on. Called while `process` still runs, as afterwards
-/// nothing says who started them.
-pub(super) fn end_started_by(process: &Child) {
+/// nothing says who started them. The process `but`, and what it started, are
+/// left to run.
+pub(super) fn end_started_by(process: &Child, but: Option<u32>) {
     // None once it has been waited for: another process can have its pid.
     let Some(pid) = process.id() else {
         return;
     };
-    let started = started_by(pid, &parents());
+    let mut parents = parents();
+    parents.retain(|(pid, _)| Some(*pid) != but);
+    let started = started_by(pid, &parents);
     if !started.is_empty() {
         let _ = std::process::Command::new("kill")
             .arg("-KILL")
@@ -107,6 +110,26 @@ mod tests {
         let driver = driver_in(server.profile.as_ref().unwrap().path());
         server.stop().await;
         assert!(wait_for_exit(driver, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn what_a_process_started_is_found_however_far_down() {
+        // The last two are of a list that was not of one moment.
+        let parents = [(4, 3), (3, 2), (2, 1), (5, 1), (6, 2), (7, 8), (8, 7)];
+        assert_eq!(super::started_by(2, &parents), [3, 6, 4]);
+        assert_eq!(super::started_by(7, &parents), [8]);
+    }
+
+    #[tokio::test]
+    async fn a_browser_is_left_to_stop_by_itself_when_its_driver_is_killed() {
+        let mut server = start_driver(&wrapped()).await.unwrap();
+        // It stands for the browser here: what the process started.
+        let browser = driver_in(server.scratch.path());
+        server.process.kill_but(Some(browser)).await;
+        assert!(!wait_for_exit(browser, Duration::from_millis(200)));
+        let pid = browser.to_string();
+        let killed = std::process::Command::new("kill").arg(&pid).status();
+        assert!(killed.unwrap().success());
     }
 
     #[tokio::test]
