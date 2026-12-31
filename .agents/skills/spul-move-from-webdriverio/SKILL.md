@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:9c4fc406504488af267a0d75920ab3b426b2b3325da5569be5db348b2afccb1e
+# spul:generated sha256:fe16a9835d1cc8e90fc9314456165bbe584ee6556cce6ef4f7096773176f15c1
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
@@ -17,7 +17,7 @@ line: read what each test is about, and write that.
    page objects and custom commands. Some tests stay in WebdriverIO, as Spul has
    nothing for them. They need:
 
-   - Safari, Edge or Appium, or a site the project does not build;
+   - Safari or Appium, or a site the project does not build;
    - a file upload, a drag, or a key pressed by itself (Enter after typing works);
    - what is inside an iframe, or a link that opens a new tab;
    - a yes to the browser's own `alert`, `confirm` or `prompt`;
