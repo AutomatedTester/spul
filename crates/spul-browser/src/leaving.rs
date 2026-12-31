@@ -29,14 +29,23 @@ pub(crate) const STARTED: &str = "browsingContext.navigationStarted";
 pub(crate) const DOWNLOAD_BEGAN: &str = "browsingContext.downloadWillBegin";
 pub(crate) const DOWNLOAD_ENDED: &str = "browsingContext.downloadEnd";
 
+/// The event that says that an answer came.
+const ANSWERED: &str = "network.responseStarted";
+
 /// How long after Chrome says that a navigation failed a download can begin
-/// for it. It says no more of why, and tells of the download a moment later.
+/// for it, where no answer was seen to come. It says no more of why, and tells
+/// of the download a moment later.
 const DOWNLOAD_BEGINS_WITHIN: Duration = Duration::from_millis(250);
+
+/// The same where an answer with content did come. That is a file, but for a
+/// page that may not be shown in a frame ([`is_a_file`]), so the download is on its way however
+/// slow the machine is: the first one in a browser can take long to begin.
+const FILE_BEGINS_WITHIN: Duration = Duration::from_secs(10);
 
 /// The events that say a page set off, or that it is staying.
 ///
-/// Chrome reports `navigationFailed` whenever no page comes. Firefox tells of
-/// that only in its network events.
+/// Chrome reports `navigationFailed` whenever no page comes, and its network
+/// events tell whether an answer did. Firefox tells of both only in those.
 pub(crate) fn events(kind: BrowserKind) -> &'static [&'static str] {
     match kind {
         BrowserKind::Chrome | BrowserKind::Edge => &[
@@ -45,13 +54,14 @@ pub(crate) fn events(kind: BrowserKind) -> &'static [&'static str] {
             "browsingContext.navigationAborted",
             DOWNLOAD_BEGAN,
             DOWNLOAD_ENDED,
+            ANSWERED,
         ],
         BrowserKind::Firefox => &[
             STARTED,
             "browsingContext.navigationFailed",
             DOWNLOAD_BEGAN,
             DOWNLOAD_ENDED,
-            "network.responseStarted",
+            ANSWERED,
             "network.fetchError",
         ],
     }
@@ -94,6 +104,8 @@ pub(crate) struct Navigations {
     frames: HashMap<String, String>,
     /// The navigation that started last in each, as `(id, url)`.
     latest: HashMap<String, (String, String)>,
+    /// The latest navigations, by context, that an answer with content came for.
+    answered: HashSet<String>,
     /// Those that ended without a page, as `(context, url)`.
     ended: Vec<(String, String)>,
     /// Those that a download may yet begin for, as `(context, id, url)`, and
@@ -140,6 +152,7 @@ impl Navigations {
             events,
             frames: HashMap::new(),
             latest: HashMap::new(),
+            answered: HashSet::new(),
             ended: Vec::new(),
             aborted: Vec::new(),
             over: Vec::new(),
@@ -289,6 +302,11 @@ impl Navigations {
                 if self.latest.get(context).is_some_and(|(l, _)| l == id) {
                     self.latest.remove(context);
                 }
+            } else if event.method == ANSWERED
+                && is_a_file(event, context != page)
+                && self.latest.get(context).is_some_and(|(l, _)| l == id)
+            {
+                self.answered.insert(context.to_owned());
             }
             return;
         }
@@ -296,6 +314,7 @@ impl Navigations {
             let url = event.params["url"].as_str().unwrap_or_default();
             let latest = (id.to_owned(), url.to_owned());
             self.latest.insert(context.to_owned(), latest);
+            self.answered.remove(context);
             self.ended.retain(|(of, _)| of != context);
             self.aborted.retain(|(of, ..)| of != context);
         } else if brings_no_page(event)
@@ -308,7 +327,11 @@ impl Navigations {
                 return;
             };
             if event.method == "browsingContext.navigationFailed" {
-                let until = Instant::now() + DOWNLOAD_BEGINS_WITHIN;
+                let within = match self.answered.remove(context) {
+                    true => FILE_BEGINS_WITHIN,
+                    false => DOWNLOAD_BEGINS_WITHIN,
+                };
+                let until = Instant::now() + within;
                 self.aborted.push((context.to_owned(), id, url, until));
             } else {
                 self.ended.push((context.to_owned(), url));
@@ -324,13 +347,32 @@ pub(crate) fn download_of(event: &BidiEvent) -> &str {
     id.or(event.params["url"].as_str()).unwrap_or_default()
 }
 
+/// Whether an answer that brought no page was a file: it has content, and is
+/// not a page that may not be shown in the frame (`in_frame`) it came for.
+fn is_a_file(event: &BidiEvent, in_frame: bool) -> bool {
+    let response = &event.params["response"];
+    let headers = response["headers"].as_array().into_iter().flatten();
+    let has = |name: &str, value: &str| {
+        headers.clone().any(|h| {
+            let is = h["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name));
+            let said = h["value"]["value"].as_str().unwrap_or_default();
+            is && said.trim_start().to_ascii_lowercase().starts_with(value)
+        })
+    };
+    let guarded = in_frame && (has("x-frame-options", "") || has("content-security-policy", ""));
+    matches!(response["status"].as_u64(), Some(200..=299))
+        && (!guarded || has("content-disposition", "attachment"))
+}
+
 /// Whether an event of a navigation, not its start, says it brings no page.
 pub(crate) fn brings_no_page(event: &BidiEvent) -> bool {
     match event.method.as_str() {
         // When a second navigation replaces the first, Firefox reports the
         // first one's request as aborted, under the second one's id.
         "network.fetchError" => return event.params["errorText"] != "NS_BINDING_ABORTED",
-        "network.responseStarted" => {}
+        ANSWERED => {}
         _ => return true,
     }
     let response = &event.params["response"];
@@ -425,7 +467,8 @@ mod tests {
         let keeps = about(BrowserKind::Firefox, "tab");
         assert!(keeps(&response()));
         assert!(!keeps(&of("another", response())));
-        assert!(!about(BrowserKind::Chrome, "tab")(&response()));
+        let failed = event("network.fetchError", "1", json!({}));
+        assert!(keeps(&failed) && !about(BrowserKind::Chrome, "tab")(&failed));
         // Its frames' are its own, once the browser has told of them.
         assert!(!keeps(&of("frame", response())));
         assert!(keeps(&made("frame", Some("tab"))) && keeps(&made("inner", Some("frame"))));
@@ -571,8 +614,8 @@ mod tests {
         assert!(from.elapsed() >= DOWNLOAD_BEGINS_WITHIN);
     }
 
-    /// How long after Chrome's word that a navigation failed `stayed` still
-    /// finds the download that begins for it `later`, and what it was for.
+    /// What `stayed` says of a navigation that Chrome said had failed after an
+    /// answer with `status`, when a download begins for it `later`.
     async fn begun_after(later: Duration, status: u64) -> Stayed {
         let (tx, rx) = mpsc::unbounded_channel();
         let request = json!({"request": "7", "url": "/file"});
@@ -602,6 +645,26 @@ mod tests {
         let from = Instant::now();
         assert!(!begun_after(Duration::from_secs(2), 204).await.download);
         assert_eq!(from.elapsed(), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_page_that_a_frame_may_not_show_is_no_file() {
+        let answer = |headers: &[(&str, &str)]| {
+            let headers: Vec<Value> = headers
+                .iter()
+                .map(|(name, value)| json!({"name": name, "value": {"value": value}}))
+                .collect();
+            let response = json!({"response": {"status": 200, "headers": headers}});
+            event(ANSWERED, "1", response)
+        };
+        let (denied, file) = (
+            ("X-Frame-Options", "DENY"),
+            ("Content-Disposition", "Attachment; filename=a.csv"),
+        );
+        assert!(is_a_file(&answer(&[]), true));
+        assert!(!is_a_file(&answer(&[denied]), true));
+        assert!(is_a_file(&answer(&[denied]), false));
+        assert!(is_a_file(&answer(&[denied, file]), true));
     }
 
     #[test]
