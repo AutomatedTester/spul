@@ -4,6 +4,7 @@
 import { parse, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
+import * as demo from "./demo.ts";
 import { LIST, byPart, errorCodes, linkFrom } from "./guides.ts";
 import { DESCRIPTION, TITLE, caption, compared, errors, frameworks, grid, install, license, moving, movingGuides, recorded, recording, showing, staying, steps, suite, suiteGuides, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
@@ -88,6 +89,26 @@ export const errorsMarkdown = (): string =>
   `# ${LIST.title}\n\n${ABOUT_ERRORS}\n\n${errorCodes()
     .map(({ code, says, address }) => `- [${code}](${SITE}${markdownOf(address)}): ${says}`)
     .join("\n")}\n`;
+
+/** What llms.txt says of the demo. */
+export const listedDemo = `- [${demo.TITLE}](${SITE}${markdownOf(demo.ADDRESS)}): ${demo.DESCRIPTION}`;
+
+/** The demo, with the events that its live view shows as text. */
+export const demoMarkdown = (): string =>
+  `${[
+    `# ${demo.TITLE}`,
+    ...demo.INTRO.map((says) => says.replace("Below is its live view on those recordings", `[The live view shows those recordings](${SITE}${demo.viewOf(demo.FAILED, demo.PARTS)})`)),
+    `## ${demo.HEADINGS.parts}`,
+    demo.PARTING,
+    demo.steps.map(({ who, says, event }, at) => `${at + 1}. ${who} ${says} Event ${event}.`).join("\n"),
+    "Spul says so in one line:",
+    block(demo.LINE),
+    `## ${demo.HEADINGS.view}`,
+    "What happened from the last tap to where the runs part, as the live view lists it:",
+    block(demo.lastTap().join("\n")),
+    `## ${demo.HEADINGS.test}`,
+    block(demo.TEST),
+  ].join("\n\n")}\n`;
 
 export interface Listed {
   title: string;

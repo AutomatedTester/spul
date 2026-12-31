@@ -202,6 +202,10 @@ export type ProbeCommand =
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
   | { type: "chosen" }
+  /** How to type this text into this field, which has the focus, if the browser gives it parts of its own, as a date input has. locale: the browser's own language, which orders them. */
+  | { type: "fill"; node: string; text: string; locale?: string }
+  /** Ends the last fill. Says whether the field took the text. */
+  | { type: "filled" }
   /** The mouse button is held down for a drag: marks an input, and is no work. */
   | { type: "drag.held" }
   /** The button is released: marks an input, and waits for a drag of the browser's own to end. */
@@ -249,6 +253,14 @@ export interface ProbeChoice {
   marks: number;
 }
 
+/** The reply to a fill command. Without keys, nothing was done. */
+export interface ProbeFilling {
+  /** The keys to press and release one after the other, each as WebDriver writes it. */
+  keys?: string[];
+  /** How a text for the field is written, as this one is not. Without it and keys, no keys can set it: none do, or it does not have the focus. */
+  takes?: string;
+}
+
 /** The clock probe's reply to clock.advance and clock.now. Times are Date.now values. */
 export interface ProbeClockState {
   now_ms: number;
@@ -275,6 +287,9 @@ export interface ProbeReplies {
   wheel: ProbeWheel | null;
   choose: ProbeChoice | null;
   chosen: boolean;
+  /** Null for a field that takes a text as it is. */
+  fill: ProbeFilling | null;
+  filled: boolean;
   "drag.held": null;
   "drag.released": null;
   "drag.ended": boolean;

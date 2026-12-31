@@ -639,11 +639,12 @@ pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
 /// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeWheel`] or
-/// `null` for `wheel`, a [`ProbeChoice`] or `null` for `choose`, `true` or
-/// `false` for `chosen` and `drag.ended`, a [`ProbeClockState`] for
-/// `clock.advance` and `clock.now`, `true`, `false` or `null` for
-/// `answer.taken`, and `null` for `register`, `mark`, `drag.held`,
-/// `drag.released`, `navigation.ended`, `import.started` and `import.ended`.
+/// `null` for `wheel`, a [`ProbeChoice`] or `null` for `choose`, a
+/// [`ProbeFilling`] or `null` for `fill`, `true` or `false` for `chosen`,
+/// `filled` and `drag.ended`, a [`ProbeClockState`] for `clock.advance` and
+/// `clock.now`, `true`, `false` or `null` for `answer.taken`, and `null` for
+/// `register`, `mark`, `drag.held`, `drag.released`, `navigation.ended`,
+/// `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum ProbeCommand {
@@ -667,6 +668,21 @@ pub enum ProbeCommand {
     /// closes the list. Replies whether the option was chosen.
     #[serde(rename = "chosen")]
     Chosen,
+    /// Asks how to type `text` into the field `node`, which has the focus, where
+    /// the browser gives the field parts of its own, such as a date input.
+    /// `locale` is the language of the browser itself, which orders those parts.
+    /// Replies a [`ProbeFilling`], or null for any other field.
+    #[serde(rename = "fill")]
+    Fill {
+        node: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<String>,
+    },
+    /// Ends the last `fill`, once its keys are pressed or will not be. Replies
+    /// whether the field took the text.
+    #[serde(rename = "filled")]
+    Filled,
     /// The daemon holds the mouse button down to drag something, and has just
     /// pressed it or moved the mouse. Marks an input. Until the button is
     /// released, that it is down keeps the page busy no more. Replies null.
@@ -754,6 +770,21 @@ pub struct ProbeWheel {
     pub y: f64,
     pub dx: f64,
     pub dy: f64,
+}
+
+/// The reply to `fill`. Without `keys` nothing was done: the text is not
+/// written as `takes` shows, or without `takes` either, no keys can set the
+/// field: none do, or it does not have the focus.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeFilling {
+    /// The keys to press and release one after the other, each as WebDriver
+    /// writes it. The probe marks an input for each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<String>>,
+    /// How a text for the field is written, such as `2026-12-31`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes: Option<String>,
 }
 
 /// The reply to `choose`: what chooses the option.

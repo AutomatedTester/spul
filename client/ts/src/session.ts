@@ -159,15 +159,24 @@ export class Element extends Scope {
   choose(option: string): Promise<ActResult> { return this.#act("choose", option); }
   scroll(): Promise<ActResult> { return this.#act("scroll"); }
   hover(): Promise<ActResult> { return this.#act("hover"); }
+  /** Presses a key, such as "Enter", "a" or "Shift+Tab", on this element: one
+   * that has the focus, or that text is typed into. */
+  press(key: string): Promise<ActResult> { return act(this.session, { intent: "press", locator: this.locator, key }); }
 
-  async #act(intent: Methods["act.perform"]["params"]["intent"], text?: string): Promise<ActResult> {
-    const params: Methods["act.perform"]["params"] = { session: this.session.id, intent, locator: this.locator };
-    if (text !== undefined) params.text = text;
-    const result = await this.session.caller.call("act.perform", params);
-    verdict(result.outcome, `${intent} on ${describe(this.locator)}: ${result.outcome}`);
-    const { caller } = this.session;
-    return { ...result, downloads: (result.downloads ?? []).map((file) => new SavedFile(caller, file)) };
+  #act(intent: Intent, text?: string): Promise<ActResult> {
+    return act(this.session, { intent, locator: this.locator, ...(text === undefined ? {} : { text }) });
   }
+}
+
+type ActParams = Methods["act.perform"]["params"];
+type Intent = ActParams["intent"];
+
+async function act(session: Session, params: Omit<ActParams, "session">): Promise<ActResult> {
+  const result = await session.caller.call("act.perform", { session: session.id, ...params });
+  const on = params.locator ? ` on ${describe(params.locator)}` : "";
+  verdict(result.outcome, `${params.intent}${on}: ${result.outcome}`);
+  const { caller } = session;
+  return { ...result, downloads: (result.downloads ?? []).map((file) => new SavedFile(caller, file)) };
 }
 
 function describe(locator: Locator): string {
@@ -298,6 +307,10 @@ export class Session {
     const { name, setup, inputs } = this.snapshot;
     return this.caller.call("snapshot.save", { session: this.id, name, setup, inputs });
   }
+
+  /** Presses a key, such as "Escape", "a" or "Shift+Tab", wherever the focus
+   * is. */
+  press(key: string): Promise<ActResult> { return act(this, { intent: "press", key }); }
 
   open(url: string): Promise<Methods["app.open"]["result"]> {
     return this.caller.call("app.open", { session: this.id, url });
