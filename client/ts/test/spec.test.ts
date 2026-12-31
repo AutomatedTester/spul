@@ -88,6 +88,7 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   const commands: ProbeCommand[] = [
     { type: "snapshot" },
     { type: "hitTest", x: 1, y: 2 },
+    { type: "hitTest", x: 1, y: 2, node: "n1" },
     { type: "register", work: "upload", periodic: false },
   ];
   for (const c of commands) assert.ok(validate("protocol", "ProbeCommand", c), JSON.stringify(c));
