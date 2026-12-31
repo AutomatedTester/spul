@@ -257,6 +257,16 @@ seconds or has gone on for five. With `pipeTo` only the end is seen, so only the
 five seconds count. A stream of events (`text/event-stream`, asked for with
 GET) that is read as a stream does not keep the page busy.
 
+A page that reads the body of a `fetch`'s answer as a stream is given it in
+one part if the gate had asked about the request (`answer.taken`) by then,
+because how many parts a browser delivers one in is chance. One passed on
+from outside can be a stream that goes on, so the page is given what has come
+once nothing more has for 250 ms, or a second after the first of it. The two
+seconds above count from what the browser delivers. Left as they come are the
+text of an `XMLHttpRequest` that is not over, copies made with
+`Response.clone`, a body handed to the browser itself, as in
+`new Response(response.body)`, and streams of events asked for with GET.
+
 A page is busy with `worker <url>` from when it posts a message to a `Worker`
 or a `SharedWorker` until one has come back for it. The wait ends once the
 worker has said nothing for two seconds. Those start once its script has
