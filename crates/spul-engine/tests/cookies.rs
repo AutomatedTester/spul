@@ -151,6 +151,21 @@ async fn a_tests_override_changes_a_cookie() {
     assert!(tree.contains("Sent consent=; filter="), "{tree}");
 }
 
+/// Chrome does not set such a cookie at `http`, and Firefox does.
+#[tokio::test]
+async fn a_name_that_needs_https_is_refused_without_it() {
+    let world = "[world]\nnetwork = \"open\"\ncookies = { __Host-flag = \"on\" }\n";
+    let Some(app) = App::new(world, None).await else {
+        return;
+    };
+    let open = json!({"session": app.session, "url": serve().await});
+    let refused = app.daemon.call(Method::AppOpen, open).await.unwrap_err();
+    assert!(
+        refused.message.contains("needs an https address"),
+        "{refused:?}"
+    );
+}
+
 /// A name such as `__Host-` asks for one that only `https` has.
 #[tokio::test]
 async fn an_https_app_has_them_too() {
