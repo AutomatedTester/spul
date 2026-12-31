@@ -148,6 +148,52 @@ apart. An icon with no text needs a name too: `<button aria-label="Empty basket"
 These are changes to your app. They also make it work for people who use a screen
 reader.
 
+### Page objects
+
+Keep them. A class keeps its name, its getters and its methods. Copy it to a new file for
+the new tests, as the old suite still needs its own. What changes is that it takes the
+session, as each test has its own:
+
+```ts
+// e2e/pages/login.ts
+import type { Session } from "@spul/test";
+
+export class LoginPage {
+  readonly session: Session;
+
+  constructor(session: Session) {
+    this.session = session;
+  }
+
+  get email() {
+    return this.session.app.textbox("Email");
+  }
+
+  async signIn(email: string) {
+    await this.session.open("http://shop/");
+    await this.email.type(email);
+    await this.session.app.button("Sign in").tap();
+  }
+}
+```
+
+So `export default new LoginPage()` goes, and a test makes one:
+
+```ts
+test("signs in", async (session) => {
+  const login = new LoginPage(session);
+  await login.signIn("ada@example.com");
+  await expect(session.app.heading("Products")).toBeVisible();
+});
+```
+
+- **A class for a part of the page** takes an `Element` in place of a selector, and looks
+  inside it: `new Card(session.app.role("listitem", "Oak board"))`.
+- **Write fields out, as above.** Node.js runs the file as it is, and stops at
+  `constructor(private session: Session)`.
+- **A method that gave a text or a count** gives the element, and the test checks that.
+- **A method that only waited** can go.
+
 ## Command by command
 
 | WebdriverIO | Spul |
@@ -177,7 +223,8 @@ reader.
 | `browser.execute()`, `getCSSProperty()` | Nothing. Check what a person would see |
 | `browser.mock(url)` | An answer in `spul.toml`: see below |
 | `saveScreenshot()` | Nothing. Every step has one, in `spul view` |
-| Page objects | Functions that take the session. Many are no longer worth having |
+| Page objects | [Page objects](#page-objects), made from the session |
+| `browser.addCommand()` | A function that takes the session |
 
 ### Text
 
