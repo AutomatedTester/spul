@@ -49,6 +49,14 @@ class OnceJob < ActiveJob::Base
   def perform(_name) = nil
 end
 
+# Fails unless SQLite, in the process of the job, has the session's time.
+class TimeJob < ActiveJob::Base
+  def perform
+    now = ActiveRecord::Base.connection.select_value("SELECT datetime('now')")
+    raise "it is #{now}" unless now.start_with?("2000-01-01")
+  end
+end
+
 # Its second step fails, and it goes on from there five seconds later.
 class StepsJob < ActiveJob::Base
   include ActiveJob::Continuable
