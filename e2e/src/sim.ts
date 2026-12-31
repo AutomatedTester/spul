@@ -231,8 +231,14 @@ export class SimDaemon implements Caller {
   }
 
   #act(params: Methods["act.perform"]["params"]): Methods["act.perform"]["result"] {
-    if (params.intent !== "tap") fail("not_implemented", `${params.intent} is not simulated; the live view only needs tap`);
+    const ticks = params.intent === "check" || params.intent === "uncheck";
+    if (params.intent !== "tap" && !ticks) fail("not_implemented", `${params.intent} is not simulated; the live view only needs tap, check and uncheck`);
     const node = this.#one(params.locator);
+    if (ticks && node.role !== "checkbox") fail("not_actionable", `a ${node.role} is never checked`);
+    if (ticks && node.states.includes("checked") === (params.intent === "check")) {
+      this.#actions.push(params.locator);
+      return { outcome: "pass", received_by: "sim", diff: { from_version: this.#version, to_version: this.#version, ops: [] } };
+    }
     const msg = node.el?.onClick;
     if (!msg) fail("not_actionable", `${describe(params.locator)} has no tap action`);
     this.#actions.push(params.locator);
@@ -261,6 +267,10 @@ export class SimDaemon implements Caller {
     if (expect.enabled !== undefined && expect.enabled === node.states.includes("disabled")) {
       problems.push(expect.enabled ? "is disabled" : "is enabled");
     }
+    if (expect.checked !== undefined && node.role !== "checkbox") problems.push(`is a ${node.role}, which is never checked`);
+    else if (expect.checked !== undefined && expect.checked !== node.states.includes("checked")) problems.push(expect.checked ? "is not checked" : "is checked");
+    if (expect.selected !== undefined) problems.push("is never selected in the live view");
+    if (expect.current !== undefined && expect.current !== node.states.includes("current")) problems.push(expect.current ? "is not current" : "is current");
     if (expect.name !== undefined && node.name !== expect.name) problems.push(`is named ${JSON.stringify(node.name)}`);
     if (expect.value !== undefined) problems.push("has no value in the live view");
     return problems.length === 0

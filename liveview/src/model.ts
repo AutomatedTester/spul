@@ -338,9 +338,11 @@ export function describeLocator(locator: LocatorLike): string {
 
 function describeExpect(expect: Record<string, unknown>): string {
   return Object.entries(expect)
-    .map(([key, value]) =>
-      key === "visible" ? (value ? "visible" : "hidden") : key === "enabled" ? (value ? "enabled" : "disabled") : `${key} ${JSON.stringify(value)}`,
-    )
+    .map(([key, value]) => {
+      if (key === "visible") return value ? "visible" : "hidden";
+      if (key === "enabled") return value ? "enabled" : "disabled";
+      return typeof value === "boolean" ? `${value ? "" : "not "}${key}` : `${key} ${JSON.stringify(value)}`;
+    })
     .join(", ");
 }
 

@@ -13,7 +13,7 @@ use spul_protocol::{
 };
 use spul_semantic::{Look, Resolution};
 
-use crate::{closest, diff::diff, ActResult, Actor, Input, Settled};
+use crate::{closest, diff::diff, tick, ActResult, Actor, Input, Settled};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
 struct Aim {
@@ -39,9 +39,6 @@ pub(crate) async fn perform(
             ErrorKind::InvalidParams,
             "type needs the text to type",
         ));
-    }
-    if matches!(params.intent, Intent::Check | Intent::Uncheck) {
-        return Err(ToolError::NotImplemented("this intent").into());
     }
     let session = params.session.as_str();
     let mut first: Option<(Option<String>, u64, Node)> = None;
@@ -87,6 +84,22 @@ pub(crate) async fn perform(
             Intent::Choose => option_of(actor, &root, target, params)?,
             _ => (target, None),
         };
+        match tick::to_press(target, params.intent) {
+            Ok(true) => {}
+            Ok(false) => {
+                check_visible(target, session)?;
+                break Aim {
+                    target: target.id.clone(),
+                    ancestors: ancestors(&root, &target.id),
+                    role: target.role.clone(),
+                    name: target.name.clone(),
+                    point: None,
+                    is_select: false,
+                    document,
+                };
+            }
+            Err(why) => return Err(not_actionable(why, session)),
+        }
         check_actionable(target, params.intent, session)?;
 
         let viewport = root.bounds;
@@ -238,6 +251,8 @@ pub(crate) async fn perform(
 
     let navigated = match params.intent {
         Intent::Choose if aim.is_select => select(actor, &aim, params, &mut chosen, &cause).await?,
+        // It is as asked already.
+        Intent::Check | Intent::Uncheck if aim.point.is_none() => false,
         Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => {
             press(actor, &aim, session, &cause).await?
         }
@@ -288,6 +303,13 @@ pub(crate) async fn perform(
     } = actor.tree.look().await?;
     let (first_document, from_version, before) =
         first.expect("the loop takes at least one snapshot");
+    let unticked = match params.intent {
+        Intent::Check | Intent::Uncheck if aim.point.is_some() => {
+            let page = (&after, &document);
+            not_ticked(actor, page, &aim, params, &mut chosen)?
+        }
+        _ => None,
+    };
     let diff = if navigated || document != first_document {
         // A new page: its probe numbered its nodes afresh, so ids shared
         // with the last page mean nothing. The whole new tree, alone.
@@ -302,6 +324,9 @@ pub(crate) async fn perform(
     actor
         .timeline
         .append(Stream::Tree, Some(&cause), json!({ "diff": diff }))?;
+    if let Some(why) = unticked {
+        return Err(not_actionable(why, session));
+    }
 
     Ok(ActPerformResult {
         outcome: Outcome::Pass,
@@ -310,6 +335,41 @@ pub(crate) async fn perform(
         bytes: None,
         handles: None,
     })
+}
+
+/// Why the box that was pressed is not as asked, on the settled page, or that
+/// it is not there to tell. The page may have drawn it again, or have led to
+/// another page that has it.
+fn not_ticked(
+    actor: &Actor<'_>,
+    (root, document): (&Node, &Option<String>),
+    aim: &Aim,
+    params: &ActPerformParams,
+    chosen: &mut Option<Chosen>,
+) -> ActResult<Option<String>> {
+    let same_page = *document == aim.document;
+    let mut now = same_page.then(|| find(root, &aim.target)).flatten();
+    // A handle names a node of the page it was read from.
+    if now.is_none() && (same_page || !by_handle(&params.locator)) {
+        let session = params.session.as_str();
+        now = match choose(actor, root, document, &params.locator, session, chosen) {
+            Ok(node) => Some(node),
+            Err(e) if e.data.kind == ErrorKind::ToolError => return Err(e),
+            Err(_) => None,
+        };
+    }
+    Ok(match now {
+        Some(node) => tick::still(node, params.intent),
+        None => Some(format!(
+            "{} \"{}\" was pressed, but it is no longer there, so nothing says whether it is \
+             checked; tap it if that is what the app does",
+            aim.role, aim.name
+        )),
+    })
+}
+
+fn by_handle(l: &Locator) -> bool {
+    l.handle.is_some() || l.within.as_deref().is_some_and(by_handle)
 }
 
 /// Asks the probe to mark an input it cannot see for itself.
@@ -669,13 +729,18 @@ fn disabled(n: &Node, session: &str) -> Error {
     not_actionable(format!("{} is disabled", describe(n)), session)
 }
 
-fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
-    if !visible(n) {
-        return Err(not_actionable(
-            format!("{} is not visible", describe(n)),
-            session,
-        ));
+fn check_visible(n: &Node, session: &str) -> ActResult<()> {
+    if visible(n) {
+        return Ok(());
     }
+    Err(not_actionable(
+        format!("{} is not visible", describe(n)),
+        session,
+    ))
+}
+
+fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
+    check_visible(n, session)?;
     let needs = match intent {
         Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => Some("press"),
         Intent::Type => Some("type"),

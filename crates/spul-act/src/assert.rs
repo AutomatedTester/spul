@@ -19,7 +19,7 @@ use spul_timeline::{Query, TimelineReader};
 
 use crate::{
     pipeline::{describe, describe_locator, find, has_state, look_at_tree, visible},
-    ActResult, Actor,
+    tick, ActResult, Actor,
 };
 
 pub(crate) async fn assert_state(
@@ -27,8 +27,7 @@ pub(crate) async fn assert_state(
     params: &AssertStateParams,
 ) -> ActResult<AssertResult> {
     let e = &params.expect;
-    let states = [e.checked, e.selected, e.current];
-    if states.iter().any(Option::is_some) || e.url.is_some() {
+    if e.url.is_some() {
         return Err(ToolError::NotImplemented("this check").into());
     }
     let Some(locator) = &params.locator else {
@@ -151,6 +150,21 @@ fn mismatches(n: &Node, e: &StateExpectation) -> Vec<String> {
                 word(enabled, "enabled", "disabled")
             ));
         }
+    }
+    let current = Ok(has_state(n, "current"));
+    for (want, is, state) in [
+        (e.checked, tick::checked(n), "checked"),
+        (e.selected, tick::selected(n), "selected"),
+        (e.current, current, "current"),
+    ] {
+        let Some(want) = want else { continue };
+        let not = |b: bool| if b { "" } else { "not " };
+        let found = match is {
+            Ok(is) if is == want => continue,
+            Ok(is) => format!("it is {}{state}", not(is)),
+            Err(why) => why,
+        };
+        out.push(format!("expected {}{state}, but {found}", not(want)));
     }
     if let Some(want) = &e.value {
         let found = n.value.as_deref().unwrap_or_default();

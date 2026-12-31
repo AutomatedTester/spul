@@ -223,6 +223,17 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
             if let Some(name) = expect.get("name").and_then(Value::as_str) {
                 lines.push(check(format!("toHaveName({})", lit(name))));
             }
+            for (state, matcher) in [
+                ("checked", "toBeChecked"),
+                ("selected", "toBeSelected"),
+                ("current", "toBeCurrent"),
+            ] {
+                match expect.get(state).and_then(Value::as_bool) {
+                    Some(true) => lines.push(check(format!("{matcher}()"))),
+                    Some(false) => lines.push(check(format!("{matcher}(false)"))),
+                    None => {}
+                }
+            }
             if let Some(count) = expect.get("count").and_then(Value::as_u64) {
                 lines.push(check(format!("toHaveCount({count})")));
             }
