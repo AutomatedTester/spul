@@ -266,6 +266,13 @@ await expect(session.app.role("alert")).toHaveText("Card declined. Try another")
 await expect(session.app.role("region", "Basket")).toHaveText({ contains: "Total: £30" });
 ```
 
+In a `<dl>`, the `<dt>` is the name of its `<dd>`. So a helper that looks for the value
+beside a label becomes:
+
+```ts
+await expect(session.app.role("definition", "Delivery")).toHaveText("Next day");
+```
+
 A line break counts as a space, and what CSS writes in capitals is in capitals. What
 is in a field is not text: check that with `toHaveValue()`.
 

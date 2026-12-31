@@ -121,6 +121,7 @@ If a run says only that a file failed, it did not load: `node <file>` says why.
 | `pause(ms)` for a timer of the app, longer than 300 ms | `session.caller.call("{{literal clock.advance}}", { session: session.id, ms })` |
 | `toBeDisplayed`, `not.toExist` | `toBeVisible()`, `toBeHidden()` |
 | `toHaveText(t)`, `getText()` | On a heading, button, link or cell: `toBeVisible()` on that role and name. Otherwise `toHaveText(t)` on an element found without its text, such as the only `alert` or a named `region`, or `toBeVisible()` on `role("text", t)`. `stringContaining(p)` is `{ contains: p }` |
+| The value beside a label in a `<dl>`, such as `//dt[.="Tax"]/following-sibling::dd` | `role("definition", "Tax")` |
 | `toHaveValue`, `toBeEnabled`, `toBeDisabled` | The same |
 | `toHaveTitle(t)` | `toBeVisible()` on `role("document", t)` |
 | `toBeChecked`, `toBeSelected` on a checkbox or radio | `toBeChecked()`, `toBeChecked(false)` |
