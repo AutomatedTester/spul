@@ -2626,19 +2626,22 @@ impl Task {
     }
 
     /// Asks the page that makes a request to say when it has taken the answer,
-    /// if a `fetch` or an `XMLHttpRequest` gets it: what the page does with it
-    /// can decide what becomes of the next. The page tells its requests apart
+    /// if a `fetch`, an `XMLHttpRequest` or a script element gets it: what the
+    /// page does with it can decide what becomes of the next. The page tells its requests apart
     /// by their order, so it is asked about each, held or not.
     fn ask_page(&mut self, params: &Value) {
         let request = &params["request"];
         let text = |key: &str| request[key].as_str().map(str::to_owned);
-        let by_script = matches!(request["destination"].as_str(), Some("" | "empty"));
+        let tells = matches!(
+            request["destination"].as_str(),
+            Some("" | "empty" | "script")
+        );
         // A page follows a redirect as part of the same request, and a
         // worker's has no context, and no probe.
         let first = params["redirectCount"].as_u64().unwrap_or(0) == 0;
         let context = params["context"].as_str();
         let (true, Some(context), Some(id), Some(method), Some(url)) = (
-            self.holds && by_script && first,
+            self.holds && tells && first,
             context,
             text("request"),
             text("method"),
