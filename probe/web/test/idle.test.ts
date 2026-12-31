@@ -294,6 +294,17 @@ function navigable() {
 const LEAVING = { type: "busy", reasons: ["navigation"] };
 const IDLE = { type: "idle", version: 1 };
 
+test("a page is busy with a download until the browser has the file", async () => {
+  const p = navigable();
+  const urls = ["http://a.test/file", "data:text/plain,x", "blob:http://a.test/1"];
+  for (const url of urls) p.navigate(url, { downloadRequest: "" });
+  await tick();
+  assert.deepEqual(p.sent, [{ type: "busy", reasons: ["download", "download", "download"] }]);
+  for (const url of urls) p.t.staying(url);
+  await tick();
+  assert.deepEqual(p.sent.at(-1), IDLE);
+});
+
 test("a page on its way to another is busy until it hears it is staying", async () => {
   const p = navigable();
   const event = p.navigate("http://a.test/x");
@@ -499,10 +510,9 @@ test("a navigation that another replaces does not end the wait for that one", as
   assert.deepEqual(p.sent, [LEAVING]);
 });
 
-test("a change within the document, a download and another program are not leaving", async () => {
+test("a change within the document and another program are not leaving", async () => {
   const p = navigable();
   p.navigate("http://a.test/#x", { sameDocument: true });
-  p.navigate("http://a.test/file", { downloadRequest: "" });
   p.navigate("mailto:a@b.test");
   p.navigate("data:text/html,x");
   await tick();
