@@ -225,6 +225,51 @@ mod tests {
         );
     }
 
+    /// What pytest 9 writes of a test file that it could not import.
+    #[test]
+    fn a_pytest_file_that_does_not_load_says_why_and_where() {
+        let why = |text: &str| {
+            let xml = format!(
+                r#"<testsuite><testcase classname="" name="test_a"><error message="collection failure">{text}</error></testcase></testsuite>"#
+            );
+            parse(&xml).unwrap().remove(0).reason.unwrap()
+        };
+        assert_eq!(
+            why("ImportError while importing test module '/w/test_a.py'.\n\
+                 Hint: make sure your test modules/packages have valid Python names.\n\
+                 Traceback:\n\
+                 /usr/lib/python3.13/importlib/__init__.py:88: in import_module\n\
+                 \x20   return _bootstrap._gcd_import(name[level:], package, level)\n\
+                 test_a.py:1: in &lt;module&gt;\n\
+                 \x20   import nope\n\
+                 E   ModuleNotFoundError: No module named 'nope'"),
+            "ModuleNotFoundError: No module named 'nope' (test_a.py:1)"
+        );
+        assert_eq!(
+            why("/usr/lib/python3.13/ast.py:50: in parse\n\
+                 \x20   return compile(source, filename, mode, flags,\n\
+                 E     File \"/w/test_a.py\", line 3\n\
+                 E       def test_b(:\n\
+                 E                  ^\n\
+                 E   SyntaxError: invalid syntax"),
+            "SyntaxError: invalid syntax (/w/test_a.py:3)"
+        );
+        // An error raised from another: the last is the one that stopped it.
+        assert_eq!(
+            why("test_a.py:3: in &lt;module&gt;\n\
+                 \x20   int('x')\n\
+                 E   ValueError: invalid literal\n\n\
+                 The above exception was the direct cause of the following exception:\n\
+                 test_a.py:5: in &lt;module&gt;\n\
+                 \x20   raise RuntimeError('no\\nshop')\n\
+                 E   RuntimeError: no\n\
+                 E   shop"),
+            "RuntimeError: no shop (test_a.py:5)"
+        );
+        assert_eq!(why("something else"), "collection failure: something else");
+        assert_eq!(why(""), "collection failure");
+    }
+
     #[test]
     fn reads_how_long_each_case_took() {
         let xml = r#"<testsuites><testsuite name="a">

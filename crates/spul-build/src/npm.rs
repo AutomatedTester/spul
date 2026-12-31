@@ -1326,6 +1326,99 @@ mod tests {
         );
     }
 
+    /// What `items` say of each failed file in `test` of `@x/a`, by its name.
+    fn reasons_of_files(files: &[(&str, &str)]) -> BTreeMap<String, String> {
+        let t = workspace();
+        std::fs::remove_file(t.path().join("packages/a/test/a.test.mjs")).unwrap();
+        for (file, text) in files {
+            write(t.path(), &format!("packages/a/{file}"), text);
+        }
+        let items = Npm::new(t.path()).test(&["npm:@x/a".into()]).unwrap();
+        let failed = items.into_iter().filter(|i| i.outcome == ItemOutcome::Fail);
+        failed
+            .map(|i| {
+                let name = i.name.strip_prefix("@x/a::").unwrap().replace('\\', "/");
+                let name = name.rsplit('/').next().unwrap().to_string();
+                (name, i.reason.unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_test_file_that_does_not_load_says_why_and_where() {
+        let why = reasons_of_files(&[
+            ("pages/cart.ts", "export class Cart {}\n"),
+            (
+                "pages/pay.ts",
+                "export class Pay {\n  constructor(private page: string) {}\n}\n",
+            ),
+            ("test/import.test.ts", "import '../pages/cart';\n"),
+            ("test/syntax.test.ts", "import '../pages/pay.ts';\n"),
+            (
+                "test/name.test.ts",
+                "import { Till } from '../pages/cart.ts';\nnew Till();\n",
+            ),
+            (
+                "test/throws.test.ts",
+                "console.error('Error: only logged');\nthrow new Error('no shop\\n  at all');\n",
+            ),
+        ]);
+        let import = &why["import.test.ts"];
+        assert!(
+            import.starts_with("Error [ERR_MODULE_NOT_FOUND]: Cannot find module '"),
+            "{import}"
+        );
+        assert!(import.contains("cart' imported from "), "{import}");
+        let syntax = &why["syntax.test.ts"];
+        assert!(
+            syntax.contains("TypeScript parameter property is not supported in strip-only mode"),
+            "{syntax}"
+        );
+        assert!(syntax.ends_with(" (pages/pay.ts:2)"), "{syntax}");
+        let name = &why["name.test.ts"];
+        assert!(
+            name.contains("does not provide an export named 'Till'"),
+            "{name}"
+        );
+        assert!(name.ends_with(" (test/name.test.ts:1)"), "{name}");
+        assert_eq!(
+            why["throws.test.ts"],
+            "Error: no shop at all (test/throws.test.ts:2)"
+        );
+    }
+
+    /// Node.js 22 and 24 say what a file throws once it has loaded `node:test`
+    /// in different places.
+    #[test]
+    fn a_test_file_that_fails_outside_its_tests_says_why() {
+        let with_test = |then: &str| {
+            format!("import test from 'node:test';\ntest('passes', () => {{}});\n{then}\n")
+        };
+        let (throws, late) = (
+            with_test("throw new Error('no shop\\n  at all');"),
+            with_test("setTimeout(() => { throw new Error('too late'); }, 50);"),
+        );
+        let (exits, hangs) = (
+            with_test("process.exit(3);"),
+            with_test("await new Promise(() => {});"),
+        );
+        let why = reasons_of_files(&[
+            ("test/throws.test.mjs", &throws),
+            ("test/late.test.mjs", &late),
+            ("test/exits.test.mjs", &exits),
+            ("test/hangs.test.mjs", &hangs),
+        ]);
+        let throws = &why["throws.test.mjs"];
+        assert!(throws.starts_with("Error: no shop at all"), "{throws}");
+        assert_eq!(why["late.test.mjs"], "Error: too late");
+        assert_eq!(why["exits.test.mjs"], "exited with code 3");
+        let hangs = &why["hangs.test.mjs"];
+        assert!(
+            hangs.starts_with("exited with code 13: Warning: Detected unsettled top-level await"),
+            "{hangs}"
+        );
+    }
+
     #[test]
     fn a_test_script_that_runs_node_test_twice_reports_both_runs() {
         let t = workspace();
