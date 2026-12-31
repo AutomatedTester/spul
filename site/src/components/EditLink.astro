@@ -1,12 +1,13 @@
 ---
 // Under each guide: Starlight's link to edit it, and one to its Markdown.
 import Default from "@astrojs/starlight/components/EditLink.astro";
+import { hasMarkdown } from "../lib/guides.ts";
 import { markdownOf } from "../lib/markdown.ts";
 const { id } = Astro.locals.starlightRoute.entry;
 ---
 
 <Default />
-{id.startsWith("docs/") && <a href={markdownOf(`/${id}/`)}>This page in Markdown</a>}
+{hasMarkdown(id) && <a href={markdownOf(`/${id}/`)}>This page in Markdown</a>}
 
 <style>
   a {

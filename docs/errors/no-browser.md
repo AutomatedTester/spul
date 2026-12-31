@@ -14,12 +14,13 @@ spul session new
 
 ## Why
 
-Spul drives a real browser. `SPUL_BROWSER` says which: `chrome`, the default, or
-`firefox`. Chrome also needs chromedriver, of the same version. Spul looks in
-this order:
+Spul drives a real browser. `SPUL_BROWSER` says which: `chrome`, the default,
+`edge` or `firefox`. Chrome also needs chromedriver, and Edge msedgedriver, of the
+same version. Spul looks in this order:
 
-1. The variables: `SPUL_CHROMEDRIVER` for Chrome, `SPUL_FIREFOX` for Firefox.
-2. `chromedriver`, or `firefox`, on `PATH`.
+1. The variables: `SPUL_CHROMEDRIVER` for Chrome, `SPUL_EDGEDRIVER` for Edge,
+   `SPUL_FIREFOX` for Firefox.
+2. `chromedriver`, `msedgedriver` or `firefox`, on `PATH`.
 3. Selenium Manager, which finds the browser that is installed and downloads what
    is missing. Spul uses the one at `SE_MANAGER_PATH`, or the one in the npm
    package `@selenium/manager`, where Spul was installed with npm.
@@ -45,7 +46,9 @@ reach the network, or that a proxy or firewall stops the download.
   ```
 
   `SPUL_CHROME` is needed only when Chrome is not where chromedriver looks for
-  it. For Firefox, set `SPUL_FIREFOX`.
+  it. For Edge, set `SPUL_EDGEDRIVER` and `SPUL_EDGE`; the driver is at
+  <https://developer.microsoft.com/microsoft-edge/tools/webdriver/>. For Firefox,
+  set `SPUL_FIREFOX`.
 
 A daemon that already runs (`spul up`) keeps the environment it started with.
 Stop it and start it again after you set a variable.

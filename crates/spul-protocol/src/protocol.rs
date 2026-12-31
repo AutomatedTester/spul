@@ -639,9 +639,11 @@ pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
 /// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeWheel`] or
-/// `null` for `wheel`, a [`ProbeChoice`] or `null`
-/// for `choose`, `true` or `false` for `chosen`, a [`ProbeClockState`] for `clock.advance` and `clock.now`, `true`, `false` or `null` for
-/// `answer.taken`, and `null` for `register`, `mark`, `navigation.ended`,
+/// `null` for `wheel`, a [`ProbeChoice`] or `null` for `choose`, a
+/// [`ProbeFilling`] or `null` for `fill`, `true` or `false` for `chosen`,
+/// `filled` and `drag.ended`, a [`ProbeClockState`] for `clock.advance` and
+/// `clock.now`, `true`, `false` or `null` for `answer.taken`, and `null` for
+/// `register`, `mark`, `drag.held`, `drag.released`, `navigation.ended`,
 /// `tab.opened`, `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
@@ -672,6 +674,36 @@ pub enum ProbeCommand {
     /// closes the list. Replies whether the option was chosen.
     #[serde(rename = "chosen")]
     Chosen,
+    /// Asks how to type `text` into the field `node`, which has the focus, where
+    /// the browser gives the field parts of its own, such as a date input.
+    /// `locale` is the language of the browser itself, which orders those parts.
+    /// Replies a [`ProbeFilling`], or null for any other field.
+    #[serde(rename = "fill")]
+    Fill {
+        node: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<String>,
+    },
+    /// Ends the last `fill`, once its keys are pressed or will not be. Replies
+    /// whether the field took the text.
+    #[serde(rename = "filled")]
+    Filled,
+    /// The daemon holds the mouse button down to drag something, and has just
+    /// pressed it or moved the mouse. Marks an input. Until the button is
+    /// released, that it is down keeps the page busy no more. Replies null.
+    #[serde(rename = "drag.held")]
+    DragHeld,
+    /// The daemon has released the button. Marks an input, and keeps the page
+    /// busy until a drag that the browser carries by itself (of a `draggable`
+    /// element) has ended. Replies null.
+    #[serde(rename = "drag.released")]
+    DragReleased,
+    /// Asks, once the page has settled after
+    /// [`DragReleased`](Self::DragReleased), whether the drag ended. Replies
+    /// false if the browser still carries the element.
+    #[serde(rename = "drag.ended")]
+    DragEnded,
     #[serde(rename = "register")]
     Register { work: String, periodic: bool },
     /// Marks what the page may not have been told of: an input (a hover) or
@@ -758,6 +790,21 @@ pub struct ProbeWheel {
     pub y: f64,
     pub dx: f64,
     pub dy: f64,
+}
+
+/// The reply to `fill`. Without `keys` nothing was done: the text is not
+/// written as `takes` shows, or without `takes` either, no keys can set the
+/// field: none do, or it does not have the focus.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeFilling {
+    /// The keys to press and release one after the other, each as WebDriver
+    /// writes it. The probe marks an input for each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys: Option<Vec<String>>,
+    /// How a text for the field is written, such as `2026-12-31`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takes: Option<String>,
 }
 
 /// The reply to `choose`: what chooses the option.
@@ -1043,29 +1090,63 @@ pub struct AppOpenResult {
     pub version: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Intent {
+    #[default]
     Tap,
     Type,
     Choose,
     Scroll,
     Hover,
+    Press,
+    Upload,
+    Drag,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActPerformParams {
     pub session: String,
     pub intent: Intent,
-    pub locator: Locator,
+    /// What to act on. Only `press` goes without: its key then goes to
+    /// whatever has the focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locator: Option<Locator>,
     /// What to type, or the accessible name of the option to choose in the
     /// `<select>` or the listbox that `locator` finds. `choose` needs none if
     /// `locator` finds the option itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// What `press` presses: a character or the name of a key, after the
+    /// modifiers held with it, as in `Shift+Tab`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The files that `upload` picks, by their paths from the root of the
+    /// repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+    /// Where `drag` lets go of what `locator` finds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Locator>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
+}
+
+impl ActPerformParams {
+    /// What to act on, or an error that says the intent needs it.
+    pub fn locator(&self) -> Result<&Locator, Error> {
+        self.locator.as_ref().ok_or_else(|| {
+            let intent = serde_json::to_value(self.intent).unwrap_or_default();
+            Error::new(
+                ErrorKind::InvalidParams,
+                format!(
+                    "{} needs a locator",
+                    intent.as_str().unwrap_or("the intent")
+                ),
+            )
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

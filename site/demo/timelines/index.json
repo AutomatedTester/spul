@@ -1,0 +1,6 @@
+{
+  "runs": [
+    "discount-failed",
+    "discount-passed"
+  ]
+}
