@@ -74,6 +74,11 @@ pub trait App: Send + Sync {
     /// Brings the app to where a person can use it, if something hides it,
     /// and says whether it had to.
     async fn show(&self) -> ToolResult<bool>;
+    /// The language of the browser that shows the app, or `None` if none does:
+    /// see [`BrowserSession::language`].
+    async fn language(&self) -> ToolResult<Option<String>> {
+        Ok(None)
+    }
     /// Sends one input. An input the platform has not is a tool error.
     async fn input(&self, input: Input) -> ToolResult<()>;
     /// How many `input` marks the probe makes for this input, asked only of
@@ -102,6 +107,9 @@ impl<B: BrowserSession> App for B {
     }
     async fn show(&self) -> ToolResult<bool> {
         BrowserSession::show(self).await
+    }
+    async fn language(&self) -> ToolResult<Option<String>> {
+        BrowserSession::language(self).await
     }
     async fn input(&self, input: Input) -> ToolResult<()> {
         match (&input, self.touch()) {
