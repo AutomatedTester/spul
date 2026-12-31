@@ -14,6 +14,8 @@ const code = (text: string) => text.split("`");
     description: demo.DESCRIPTION,
     template: "splash",
     editUrl: false,
+    prev: false,
+    next: false,
     head: [{ tag: "link", attrs: { rel: "alternate", type: "text/markdown", href: markdownOf(demo.ADDRESS) } }],
   }}
 >
