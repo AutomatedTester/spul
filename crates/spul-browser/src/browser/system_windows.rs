@@ -39,17 +39,7 @@ impl Users {
     /// Ends them, and waits a while for them to go. Blocking.
     pub(super) fn end(&mut self) {
         if let Some(family) = self.0.take() {
-            let began = std::time::Instant::now();
-            let before = family.running().len();
-            let ended = family.end(BROWSER_EXIT);
-            let after = began.elapsed();
-            eprintln!("DIAG end of {before}: {ended} in {after:?}, left {:?}", family.running());
-            if !ended {
-                while !family.is_gone() && began.elapsed().as_secs() < 90 {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                eprintln!("DIAG all gone after {:?}", began.elapsed());
-            }
+            family.end(BROWSER_EXIT);
         }
     }
 }

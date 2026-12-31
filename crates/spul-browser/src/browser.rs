@@ -1185,23 +1185,16 @@ pub(crate) fn remove_profile(mut profile: Profile) {
 fn remove_profile_dir(path: &Path) {
     end_processes_naming(path);
     let began = std::time::Instant::now();
-    let deadline = began + Duration::from_secs(90);
-    let (mut asked, mut tries) = (false, 0);
+    let deadline = began + Duration::from_secs(50);
+    let (mut tries, mut first, mut late) = (0, None, false);
     loop {
         tries += 1;
         let removed = std::fs::remove_dir_all(path);
+        let now = began.elapsed().as_millis();
+        first.get_or_insert(now);
+        late |= removed.is_err() && now >= 5000;
         if removed.is_ok() {
-            eprintln!("DIAG removed after {:?}, {tries} tries", began.elapsed());
-        } else if !asked && began.elapsed().as_millis() > 1500 {
-            asked = true;
-            let said = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-                .arg(std::env::var("DIAG_WHO").unwrap_or_default())
-                .arg(path)
-                .output();
-            eprintln!("DIAG busy at {:?} {removed:?}: {}", began.elapsed(),
-                said.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()
-                    + &String::from_utf8_lossy(&o.stderr)).unwrap_or_default());
+            eprintln!("DIAG removed {now} first {} tries {tries} late {late}", first.unwrap_or(0));
         }
         match removed {
             // A process caught mid-exec (its command line briefly empty)
