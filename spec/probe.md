@@ -767,10 +767,10 @@ library through which the service uses it does this for each connection:
   `PRAGMA`, as how many there are depends on how many connections a pool
   opened.
 - **Which database.** The probe gives the file's absolute path, with its links
-  followed, as `database`, and the daemon puts the name from `[databases]` in
-  its place. Another file inside the service's working directory has its path
-  from there, with `/` between its parts, and a database in memory is
-  `:memory:`.
+  followed, as `database`; of a file that is not made yet, with those of its
+  directory followed. The daemon puts the name from `[databases]` in its place,
+  and for another file inside the service's working directory its path from
+  there, with `/` between its parts. A database in memory is `:memory:`.
 - **What is work.** A statement that the service's own thread runs is none: the
   service does nothing else meanwhile, and what it was asked for is work
   already. One that a library runs on another thread is work until it is
@@ -779,7 +779,8 @@ library through which the service uses it does this for each connection:
   own in the place of SQLite's functions for the time, and of the ones behind
   `CURRENT_TIMESTAMP`, `CURRENT_DATE` and `CURRENT_TIME`, before the service's
   first statement on the connection. They give what SQLite's own give for the
-  session's time. The probe keeps `trusted_schema` on, as SQLite otherwise
+  session's time wherever those read the clock: for `'now'`, for no time at
+  all, and for `'subsec'` or `'subsecond'` in the time's place. The probe keeps `trusted_schema` on, as SQLite otherwise
   refuses such a function in a default or a trigger. A function of the same
   name that the service defines itself comes first. A library that takes no
   functions keeps the real time, which the probe reports as `escaped`. The
