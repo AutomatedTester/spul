@@ -281,6 +281,9 @@ struct State {
     /// Those of them that name a request the gate never held, though it
     /// reached the network: see [`Interceptor::escaped`].
     escaped: Vec<String>,
+    /// Those of them that say why Spul kept an answer from a page: see
+    /// [`Interceptor::unanswered`].
+    unanswered: Vec<String>,
     /// Whether a catcher sees the requests the browser does not hold.
     catching: bool,
     /// Those of them that it stopped, each `METHOD url`: nothing said what
@@ -292,6 +295,12 @@ struct State {
 }
 
 impl State {
+    /// A page did not get what the world answers, which `error` says.
+    fn unanswered(&mut self, error: String) {
+        self.unanswered.push(error.clone());
+        self.tool_errors.push(error);
+    }
+
     /// `hop`, a request's `METHOD url`, reached the network and not the gate.
     fn escaped(&mut self, hop: &str) {
         let error = escape(hop);
@@ -902,6 +911,13 @@ impl Interceptor {
         state.escaped.iter().cloned().chain(hidden).collect()
     }
 
+    /// Why each request that Spul could not answer went without, each a tool
+    /// error naming it. What the page has shown since says nothing about the
+    /// app.
+    pub fn unanswered(&self) -> Vec<String> {
+        lock(&self.state).unanswered.clone()
+    }
+
     /// Every request handled so far.
     pub fn handled(&self) -> Vec<Handled> {
         lock(&self.state).handled.clone()
@@ -1499,6 +1515,30 @@ struct Answered {
     answer: Result<Answer, SendError>,
     /// Its place in `State::handled`.
     index: usize,
+}
+
+/// What Firefox says of a request that the page gave up as it got its answer,
+/// as BiDi says it. Firefox says that the response is held, though the request
+/// is gone, and then every answer to it fails with `NS_ERROR_UNEXPECTED`.
+///
+/// A way around <https://bugzilla.mozilla.org/show_bug.cgi?id=2112446>: once
+/// the Firefox versions that Spul supports have the fix, remove this and its
+/// use.
+fn given_up(e: BidiError) -> BidiError {
+    match e {
+        BidiError::Command {
+            method,
+            error,
+            message,
+        } if error == "unknown error" && message.contains("(NS_ERROR_UNEXPECTED)") => {
+            BidiError::Command {
+                method,
+                error: "no such request".into(),
+                message,
+            }
+        }
+        other => other,
+    }
 }
 
 /// The redirect that `args`, for `network.provideResponse`, gives the request
@@ -2290,7 +2330,7 @@ impl Task {
         let index = {
             let mut state = lock(&self.state);
             if let Verdict::ToolError(e) = &handled.verdict {
-                state.tool_errors.push(format!("{what}: {e}"));
+                state.unanswered(format!("{what}: {e}"));
             }
             let key = (handled.request.clone(), redirect_count);
             state.reading.remove(&key);
@@ -2395,7 +2435,7 @@ impl Task {
                 let e = format!("{method} {url}: {why}");
                 {
                     let mut state = lock(&self.state);
-                    state.tool_errors.push(e.clone());
+                    state.unanswered(e.clone());
                     state.handled[index].verdict = Verdict::ToolError(e.clone());
                 }
                 let answer = Err(SendError::Spul(e));
@@ -2477,7 +2517,13 @@ impl Task {
         }
         if let Err(SendError::Spul(e)) = &answer {
             // One the gate or this task reports is told once.
-            lock(&self.state).handled[index].verdict = Verdict::ToolError(e.clone());
+            let mut state = lock(&self.state);
+            if !state.unanswered.contains(e) {
+                let asked = &state.handled[index];
+                let named = format!("{} {}: {e}", asked.method, asked.url);
+                state.unanswered.push(named);
+            }
+            state.handled[index].verdict = Verdict::ToolError(e.clone());
         }
         let (command, args) = from_service(&key.0, answer);
         if let Some(held) = self.queue.iter_mut().find(|h| h.key == key) {
@@ -2662,7 +2708,8 @@ impl Task {
     /// Sends a command that answers a request the browser holds.
     async fn answer(&self, command: &str, args: Value) -> Result<Value, BidiError> {
         let bidi = self.owner.bidi();
-        self.paused.command(bidi, command, args).await
+        let done = self.paused.command(bidi, command, args).await;
+        done.map_err(given_up)
     }
 
     /// Tells the browser the answer for a blocked request. Gives whether
@@ -2703,18 +2750,22 @@ impl Task {
                 false
             }
             Err(e) => {
+                // Said first, so that no check of the page can come between.
+                let e = format!("{what}: the browser refused {command}: {e}");
+                {
+                    let mut state = lock(&self.state);
+                    state.unanswered(e.clone());
+                    state.handled[index].verdict = Verdict::ToolError(e);
+                    let hop = (id.clone(), redirect_count);
+                    if let Some((slot, _)) = state.waiting.remove(&hop) {
+                        state.slots[slot] = None;
+                    }
+                }
                 // Never leave the request blocked: fail it, and the failure
                 // is Spul's, not the app's.
                 let _ = self
                     .answer("network.failRequest", json!({"request": id}))
                     .await;
-                let e = format!("{what}: the browser refused {command}: {e}");
-                let mut state = lock(&self.state);
-                state.tool_errors.push(e.clone());
-                state.handled[index].verdict = Verdict::ToolError(e);
-                if let Some((slot, _)) = state.waiting.remove(&(id, redirect_count)) {
-                    state.slots[slot] = None;
-                }
                 false
             }
         }
@@ -3190,17 +3241,19 @@ impl Task {
             Err(BidiError::Command { message, .. })
                 if message.contains("Invalid InterceptionId") => {}
             Err(e) => {
+                let url = params["request"]["url"].as_str().unwrap_or_default();
+                {
+                    let mut state = lock(&self.state);
+                    state.waiting.remove(&key);
+                    state.unanswered(format!(
+                        "{url}: the browser refused network.continueResponse: {e}"
+                    ));
+                }
                 // Never leave the response blocked: fail it, and the
                 // failure is Spul's, not the app's.
                 let _ = self
                     .answer("network.failRequest", json!({"request": id}))
                     .await;
-                let url = params["request"]["url"].as_str().unwrap_or_default();
-                let mut state = lock(&self.state);
-                state.waiting.remove(&key);
-                state.tool_errors.push(format!(
-                    "{url}: the browser refused network.continueResponse: {e}"
-                ));
             }
         }
         Ok(())
@@ -3386,6 +3439,36 @@ mod tests {
         assert_eq!(
             tape_body(&json!({"type": "base64", "value": "/w=="})),
             (Some("/w==".into()), Some(BodyEncoding::Base64))
+        );
+    }
+
+    /// The words are Firefox 162's.
+    #[test]
+    fn what_a_page_gave_up_in_firefox_is_no_such_request() {
+        let refused = |error: &str, message: &str| BidiError::Command {
+            method: "network.continueResponse".into(),
+            error: error.into(),
+            message: message.into(),
+        };
+        let kind = |e| match given_up(e) {
+            BidiError::Command { error, .. } => error,
+            other => panic!("{other:?}"),
+        };
+        let unexpected = "[Exception... \"Unexpected error\"  nsresult: \"0x8000ffff \
+                          (NS_ERROR_UNEXPECTED)\"  location: \"JS frame :: network.sys.mjs :: \
+                          continueResponse :: line 1074\"  data: no]";
+        assert_eq!(
+            kind(refused("unknown error", unexpected)),
+            "no such request"
+        );
+        // Any other error stays what it is.
+        assert_eq!(
+            kind(refused("unknown error", "[Exception... ]")),
+            "unknown error"
+        );
+        assert_eq!(
+            kind(refused("invalid argument", unexpected)),
+            "invalid argument"
         );
     }
 }
