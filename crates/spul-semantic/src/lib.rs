@@ -13,11 +13,13 @@
 //! - actions: `press` (tap or choose) and `type` (accepts text).
 
 mod diff;
+mod frames;
 mod resolve;
 mod store;
 pub mod web;
 
 pub use diff::diff_trees;
+pub use frames::is_page;
 pub use resolve::{matching, resolve, Resolution};
 pub use store::TreeStore;
 
@@ -40,6 +42,15 @@ pub struct Look {
     pub root: Node,
 }
 
+/// Whose probe knows a node of the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The frame it is in, by its browsing context; `None` for the app itself.
+    pub frame: Option<String>,
+    /// The id that the frame's own probe gave it.
+    pub node: String,
+}
+
 /// Where the tree comes from: in-page script, or the engine itself.
 #[async_trait]
 pub trait TreeSource: Send + Sync {
@@ -49,6 +60,13 @@ pub trait TreeSource: Send + Sync {
     async fn snapshot(&self) -> ToolResult<(u64, Node)> {
         let look = self.look().await?;
         Ok((look.version, look.root))
+    }
+    /// Whose probe knows this node of the last tree, for a command about it.
+    fn place(&self, node: &str) -> Place {
+        Place {
+            frame: None,
+            node: node.to_owned(),
+        }
     }
     /// The id of the deepest node a hit-test at this point returns, if any.
     async fn hit_test(&self, x: f64, y: f64) -> ToolResult<Option<String>>;

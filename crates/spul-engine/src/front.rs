@@ -298,6 +298,12 @@ impl BrowserSession for Front<'_> {
         }
         reply
     }
+    async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<spul_browser::Snapshot> {
+        self.page.probe_snapshot(frame).await
+    }
+    async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Value> {
+        self.page.probe_call_frame(frame, command).await
+    }
     async fn remove_preload_script(&self, id: &str) -> ToolResult<()> {
         self.page.remove_preload_script(id).await
     }

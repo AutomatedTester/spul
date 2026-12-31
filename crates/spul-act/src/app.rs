@@ -8,7 +8,10 @@
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use spul_browser::BrowserSession;
-use spul_protocol::{protocol::ProbeMessage, tool::ToolResult};
+use spul_protocol::{
+    protocol::ProbeMessage,
+    tool::{ToolError, ToolResult},
+};
 
 use crate::select_all::SELECT_ALL_MODIFIER;
 
@@ -50,6 +53,11 @@ pub trait App: Send + Sync {
     async fn probe_call_frames(&self, _command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
         Ok(Vec::new())
     }
+    /// Sends a command to the probe of one frame, named as the tree source
+    /// names it in [`Place::frame`](spul_semantic::Place::frame).
+    async fn probe_call_frame(&self, _frame: &str, _command: Value) -> ToolResult<Value> {
+        Err(ToolError::NotImplemented("a frame's probe"))
+    }
     /// The next message the probe sent, with the document that sent it, named
     /// as [`document`](Self::document) does. Dropping the future must not
     /// lose one. An app that names its documents has to name them here too:
@@ -86,6 +94,9 @@ impl<B: BrowserSession> App for B {
     }
     async fn probe_call_frames(&self, command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
         BrowserSession::probe_call_frames(self, command).await
+    }
+    async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Value> {
+        BrowserSession::probe_call_frame(self, frame, command).await
     }
     async fn next_probe_message(&self) -> ToolResult<ProbeMessage> {
         BrowserSession::next_probe_message(self).await

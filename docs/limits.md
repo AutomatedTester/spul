@@ -51,9 +51,8 @@ and where, is in [Supported frameworks](frameworks.md).
   unless it is the only one of its role.
 - **Its actions are tap, type, choose, scroll and hover.** There is none yet to
   drag something, to choose a file for an upload or to press a key by itself.
-- **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
-  it, such as a payment form from another company. It does not see into a closed
-  shadow root either.
+- **Closed shadow roots.** Spul sees into frames, those of another site too,
+  and into open shadow roots, but not into a closed one.
 - **Back and forward work, and other events around the app do not yet**, such as
   going to the background or getting a push message.
 

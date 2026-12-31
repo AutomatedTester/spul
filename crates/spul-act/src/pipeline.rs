@@ -10,9 +10,14 @@ use spul_protocol::{
     },
     timeline::Stream,
 };
-use spul_semantic::{Look, Resolution};
+use spul_semantic::{Look, Place, Resolution};
 
-use crate::{closest, diff::diff, ActResult, Actor, Input, Settled};
+use crate::{
+    closest,
+    diff::diff,
+    view::{centre, clip, cut, seen_around, Cut},
+    ActResult, Actor, Input, Settled,
+};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
 struct Aim {
@@ -85,19 +90,18 @@ pub(crate) async fn perform(
         };
         check_actionable(target, params.intent, session)?;
 
-        let viewport = root.bounds;
-        if !in_view(&target.bounds, &viewport) {
+        if let Some(cut) = cut(&root, target) {
             // A turn that moved the target starts afresh; one that did not
             // is tried again from another point, until none is left.
             if scrolled_from != Some(target.bounds) {
                 tried.clear();
             }
-            // The viewport's centre first; other points only once a turn
+            // The centre of what shows first; other points only once a turn
             // there has moved nothing, as finding them costs hit-tests.
             let points = if tried.is_empty() {
-                vec![viewport_centre(&root)]
+                vec![rounded(&cut.seen)]
             } else {
-                wheel_points(actor, &root, target).await?
+                wheel_points(actor, &cut, target).await?
             };
             let next = points.into_iter().find(|p| !tried.contains(p));
             let Some(point) = next.filter(|_| wheels < MAX_WHEELS) else {
@@ -109,7 +113,7 @@ pub(crate) async fn perform(
             wheels += 1;
             tried.push(point);
             scrolled_from = Some(target.bounds);
-            scroll_towards(actor, &target.bounds, point).await?;
+            scroll_towards(actor, &cut.what, point).await?;
             continue; // Scrolling can re-render: look again.
         }
         // Only aiming counts against a tree that will not hold still.
@@ -264,8 +268,20 @@ async fn mark(actor: &Actor<'_>) -> ActResult<()> {
 }
 
 async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
+    probe_in(actor, None, command).await
+}
+
+/// Sends a command to the probe of the frame, or of the app itself.
+async fn probe_in(
+    actor: &Actor<'_>,
+    frame: Option<&str>,
+    command: ProbeCommand,
+) -> ActResult<Value> {
     let command = serde_json::to_value(command).expect("a probe command serialises");
-    Ok(actor.app.probe_call(command).await?)
+    Ok(match frame {
+        None => actor.app.probe_call(command).await?,
+        Some(frame) => actor.app.probe_call_frame(frame, command).await?,
+    })
 }
 
 /// Presses and settles; says whether that loaded a new page. The browser
@@ -307,7 +323,8 @@ async fn select(
     };
     if done.is_err() {
         // The list is not left open over the page. Another error came first.
-        let _ = probe(actor, ProbeCommand::Chosen).await;
+        let frame = actor.tree.place(&aim.target).frame;
+        let _ = probe_in(actor, frame.as_deref(), ProbeCommand::Chosen).await;
     }
     done
 }
@@ -339,7 +356,9 @@ async fn choose_with_keys(
         let Some(node) = option else {
             return Err(not_chosen("the page put another list in its place"));
         };
-        let choice = probe(actor, ProbeCommand::Choose { node }).await?;
+        let Place { frame, node } = actor.tree.place(&node);
+        let frame = frame.as_deref();
+        let choice = probe_in(actor, frame, ProbeCommand::Choose { node }).await?;
         let choice: Option<ProbeChoice> = serde_json::from_value(choice).map_err(|e| {
             Error::new(
                 ErrorKind::ToolError,
@@ -352,7 +371,7 @@ async fn choose_with_keys(
         if !keys.is_empty() {
             let pressed = actor.app.input(Input::Keys { keys }).await;
             // An answer from another page says nothing of this one.
-            let done = probe(actor, ProbeCommand::Chosen).await;
+            let done = probe_in(actor, frame, ProbeCommand::Chosen).await;
             let stayed = actor.app.document().await? == aim.document;
             if stayed {
                 pressed?;
@@ -653,19 +672,6 @@ fn has(list: &[String], what: &str) -> bool {
     list.iter().any(|s| s == what)
 }
 
-fn centre(b: &Bounds) -> (f64, f64) {
-    (b.x + b.width / 2.0, b.y + b.height / 2.0)
-}
-
-fn inside(b: &Bounds, (x, y): (f64, f64)) -> bool {
-    x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height
-}
-
-/// In view when its centre is inside the viewport.
-fn in_view(b: &Bounds, viewport: &Bounds) -> bool {
-    inside(viewport, centre(b))
-}
-
 /// The most wheel turns one action makes to bring its target into view.
 const MAX_WHEELS: u32 = 20;
 
@@ -680,30 +686,33 @@ async fn scroll_towards(actor: &Actor<'_>, b: &Bounds, at: (f64, f64)) -> ActRes
     settle_first(actor, marks).await
 }
 
-/// The viewport's centre, rounded: the wheel takes whole pixels.
-fn viewport_centre(root: &Node) -> (f64, f64) {
-    let (x, y) = centre(&root.bounds);
+/// The centre of a box, rounded: the wheel takes whole pixels.
+fn rounded(b: &Bounds) -> (f64, f64) {
+    let (x, y) = centre(b);
     (x.round(), y.round())
 }
 
-/// Where to turn the wheel to scroll the target into view: the viewport's
-/// centre, then the visible centre of each node around the target, nearest
+/// Where to turn the wheel to scroll the target into view: the centre of what
+/// shows of its page or frame, then the visible centre of each node around the target, nearest
 /// first, where a hit-test lands inside that node. The tree leaves out
 /// plain wrappers, so a node here is not always the element that scrolls,
 /// but a turn over the target's own table or list reaches the scroller
 /// holding it whenever something else sits under the viewport's centre.
-async fn wheel_points(actor: &Actor<'_>, root: &Node, target: &Node) -> ActResult<Vec<(f64, f64)>> {
+async fn wheel_points(
+    actor: &Actor<'_>,
+    cut: &Cut<'_>,
+    target: &Node,
+) -> ActResult<Vec<(f64, f64)>> {
     let mut around = vec![];
-    path_to(root, &target.id, &mut around);
-    let mut points = vec![viewport_centre(root)];
-    // around[0] is the root, whose box is the viewport.
+    path_to(cut.page, &target.id, &mut around);
+    let mut points = vec![rounded(&cut.seen)];
+    // around[0] is the page itself, whose box is the viewport.
     for container in around.iter().skip(1).rev() {
-        let b = clip(&container.bounds, &root.bounds);
+        let b = clip(&container.bounds, &cut.seen);
         if b.width < 1.0 || b.height < 1.0 {
             continue;
         }
-        let (x, y) = centre(&b);
-        let point = (x.round(), y.round());
+        let point = rounded(&b);
         if points.contains(&point) {
             continue;
         }
@@ -717,7 +726,7 @@ async fn wheel_points(actor: &Actor<'_>, root: &Node, target: &Node) -> ActResul
 }
 
 /// Pushes the nodes from `n` down to, not including, the one with this id.
-fn path_to<'t>(n: &'t Node, id: &str, out: &mut Vec<&'t Node>) -> bool {
+pub(crate) fn path_to<'t>(n: &'t Node, id: &str, out: &mut Vec<&'t Node>) -> bool {
     if n.id == id {
         return true;
     }
@@ -751,7 +760,7 @@ async fn pick_point(
     target: &Node,
     session: &str,
 ) -> ActResult<(f64, f64)> {
-    let b = clip(&target.bounds, &root.bounds);
+    let b = clip(&target.bounds, &seen_around(root, &target.id));
     let mut blocker = None;
     for (fx, fy) in AIM_POINTS {
         let point = (b.x + b.width * fx, b.y + b.height * fy);
@@ -774,17 +783,6 @@ async fn pick_point(
         ),
         session,
     ))
-}
-
-fn clip(b: &Bounds, viewport: &Bounds) -> Bounds {
-    let x = b.x.max(viewport.x);
-    let y = b.y.max(viewport.y);
-    Bounds {
-        x,
-        y,
-        width: (b.x + b.width).min(viewport.x + viewport.width) - x,
-        height: (b.y + b.height).min(viewport.y + viewport.height) - y,
-    }
 }
 
 /// The nodes around the one with this id, nearest first, as action records

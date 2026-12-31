@@ -9,24 +9,35 @@
 //! `choose` and `chosen` handlers on `globalThis.__spulProbe`, which
 //! [`BrowserSession::probe_call`] calls.
 
-use std::sync::Arc;
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 use async_trait::async_trait;
 use serde_json::Value;
 use spul_browser::{browser::BrowserKind, BrowserSession};
 use spul_protocol::{
-    protocol::{Node, ProbeCommand},
+    protocol::{Node, ProbeCommand, ProbeSnapshot},
     tool::{ToolError, ToolResult},
 };
 
-use crate::{Look, TreeSource};
+use crate::{
+    frames::{is_page, Frames, Inside, Page},
+    Look, Place, TreeSource,
+};
+
+/// How many frames deep a tree goes.
+const MAX_DEPTH: usize = 16;
 
 /// The tree probe as a plain script that defines `var __spulTree`, whose
 /// `createTreeProbe` starts it.
 pub const TREE_PROBE: &str = include_str!("../../../probe/web/generated/tree.js");
 
-/// The preload function that installs the tree probe in every top-level
-/// page.
+/// The preload function that installs the tree probe in every document. Only
+/// the top-level one tells of its tree's changes: frames share the probe
+/// channel, and theirs could not be told apart from the page's.
 ///
 /// `globalThis.__spulProbe` is shared by every probe: an object with a
 /// `handlers` map from command type to function and a `call(command)` that
@@ -35,9 +46,6 @@ pub const TREE_PROBE: &str = include_str!("../../../probe/web/generated/tree.js"
 pub fn preload_script() -> String {
     format!(
         r#"(send) => {{
-// Frames share the probe channel, and their diffs could not be told apart
-// from the page's: only the top-level document builds a tree.
-if (window !== window.top) return;
 {TREE_PROBE}
 const spul = (globalThis.__spulProbe ??= {{
   handlers: {{}},
@@ -47,19 +55,34 @@ const spul = (globalThis.__spulProbe ??= {{
     return handle(command);
   }},
 }});
+const isTop = window === window.top;
 // The idle probe reports the tree version with each idle; keep the latest.
-spul.version = 1;
-const tree = __spulTree.createTreeProbe(document, (message) => {{
+const tell = (message) => {{
   if (message.type === "tree.diff") spul.version = message.diff.to_version;
   send(message);
-}});
-spul.tree = tree;
-spul.handlers.snapshot = () => tree.snapshot();
-spul.handlers.hitTest = (command) => tree.hitTest(command.x, command.y);
+}};
+// A window that a script opened shows its first page in place of the empty
+// one it had, and does not run this again.
+const tree = () => {{
+  const last = spul.tree;
+  if (last?.doc !== document) {{
+    last?.stop();
+    spul.tree = __spulTree.createTreeProbe(document, isTop ? tell : undefined, last?.reached());
+    if (isTop) spul.version = spul.tree.reached().version;
+  }}
+  return spul.tree;
+}};
+if (isTop) tree();
+spul.handlers.snapshot = () => {{
+  const snapshot = tree().snapshot();
+  spul.frames = tree().windows();
+  return snapshot;
+}};
+spul.handlers.hitTest = (command) => tree().hitTest(command.x, command.y);
 // The idle probe marks the choice before the page hears of it.
 const mark = () => spul.handlers.mark?.({{type: "mark"}});
-spul.handlers.choose = (command) => tree.choose(command.node, mark);
-spul.handlers.chosen = () => tree.chosen();
+spul.handlers.choose = (command) => tree().choose(command.node, mark);
+spul.handlers.chosen = () => tree().chosen();
 }}"#
     )
 }
@@ -67,6 +90,7 @@ spul.handlers.chosen = () => tree.chosen();
 /// A [`TreeSource`] backed by the tree probe in a browser page.
 pub struct WebTree {
     browser: Arc<dyn BrowserSession>,
+    frames: Mutex<Frames>,
 }
 
 impl WebTree {
@@ -74,12 +98,56 @@ impl WebTree {
     /// from now on.
     pub async fn install(browser: Arc<dyn BrowserSession>) -> ToolResult<Self> {
         browser.add_preload_script(&preload_script()).await?;
-        Ok(WebTree { browser })
+        Ok(WebTree {
+            browser,
+            frames: Mutex::default(),
+        })
     }
 
-    async fn call(&self, command: ProbeCommand) -> ToolResult<Value> {
-        let command = serde_json::to_value(command).map_err(internal)?;
-        self.browser.probe_call(command).await
+    fn frames(&self) -> MutexGuard<'_, Frames> {
+        self.frames.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The tree of a frame's document, or of the page's, and those in it.
+    fn page<'a>(
+        &'a self,
+        frame: Option<&'a str>,
+        depth: usize,
+    ) -> Pin<Box<dyn Future<Output = ToolResult<Page>> + Send + 'a>> {
+        Box::pin(async move {
+            let said = self.browser.probe_snapshot(frame).await?;
+            let snapshot: ProbeSnapshot = serde_json::from_value(said.reply)
+                .map_err(|e| internal(format!("the probe's snapshot: {e}")))?;
+            let inside = said.frames.into_iter().map(|context| async move {
+                let context = context.filter(|_| depth < MAX_DEPTH)?;
+                // One that shows an error page or a PDF has no probe, and one
+                // may go as it is asked.
+                let page = self.page(Some(&context), depth + 1).await.ok()?;
+                Some(Inside { context, page })
+            });
+            Ok(Page {
+                document: said.document,
+                inside: futures_util::future::join_all(inside).await,
+                snapshot,
+            })
+        })
+    }
+
+    /// The id that a document's own probe gives for the deepest node at a
+    /// point of its viewport.
+    async fn hit(&self, frame: Option<&str>, x: f64, y: f64) -> ToolResult<Option<String>> {
+        let command = serde_json::to_value(ProbeCommand::HitTest { x, y }).map_err(internal)?;
+        let reply = match frame {
+            None => self.browser.probe_call(command).await?,
+            Some(frame) => self.browser.probe_call_frame(frame, command).await?,
+        };
+        match reply {
+            Value::Null => Ok(None),
+            Value::String(id) => Ok(Some(id)),
+            other => Err(internal(format!(
+                "the probe's hit-test answer {other} is not an id"
+            ))),
+        }
     }
 }
 
@@ -87,34 +155,31 @@ fn internal(e: impl std::fmt::Display) -> ToolError {
     ToolError::Internal(e.to_string())
 }
 
-#[derive(serde::Deserialize)]
-struct Snapshot {
-    version: u64,
-    root: Node,
-}
-
 #[async_trait]
 impl TreeSource for WebTree {
     async fn look(&self) -> ToolResult<Look> {
-        let command = serde_json::to_value(ProbeCommand::Snapshot).map_err(internal)?;
-        let (document, reply) = self.browser.probe_call_from(command).await?;
-        let Snapshot { version, root } = serde_json::from_value(reply.clone())
-            .map_err(|e| internal(format!("the probe's snapshot {reply}: {e}")))?;
-        Ok(Look {
-            document,
-            version,
-            root,
-        })
+        let page = self.page(None, 0).await?;
+        Ok(self.frames().join(page))
+    }
+
+    fn place(&self, node: &str) -> Place {
+        self.frames().place(node)
     }
 
     async fn hit_test(&self, x: f64, y: f64) -> ToolResult<Option<String>> {
-        let reply = self.call(ProbeCommand::HitTest { x, y }).await?;
-        match reply {
-            Value::Null => Ok(None),
-            Value::String(id) => Ok(Some(id)),
-            other => Err(internal(format!(
-                "the probe's hit-test answer {other} is not an id"
-            ))),
+        let Some(mut hit) = self.hit(None, x, y).await? else {
+            return Ok(None);
+        };
+        loop {
+            let Some(frame) = self.frames().frame(&hit).cloned() else {
+                return Ok(Some(hit));
+            };
+            let (x, y) = frame.point(x, y);
+            // On the frame's border, or in one that has just gone.
+            let Ok(Some(inside)) = self.hit(Some(&frame.context), x, y).await else {
+                return Ok(Some(hit));
+            };
+            hit = frame.id(&inside);
         }
     }
 }
@@ -289,7 +354,7 @@ pub async fn cross_check(
     use std::collections::{BTreeMap, BTreeSet};
 
     let mut all = Vec::new();
-    crate::walk(root, &mut all);
+    own_nodes(root, &mut all);
     let by_id: BTreeMap<&str, &Node> = all.iter().map(|n| (n.id.as_str(), *n)).collect();
     // The probe's nodes, keyed by the role the browser's locator knows them by.
     let mut ours: BTreeMap<&str, Vec<&Node>> = BTreeMap::new();
@@ -382,6 +447,15 @@ pub async fn cross_check(
         }
     }
     Ok(out)
+}
+
+/// The nodes of a document, without those of the documents in its frames:
+/// the browser's locator does not look there either.
+fn own_nodes<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
+    out.push(node);
+    for child in node.children.iter().filter(|child| !is_page(child)) {
+        own_nodes(child, out);
+    }
 }
 
 fn ids(found: &[Identified]) -> std::collections::BTreeSet<String> {
