@@ -62,6 +62,8 @@ enum Op {
     /// A frame, with the cause to use instead of the current one, if any.
     Frame(Vec<u8>, Option<String>, oneshot::Sender<ToolResult<u64>>),
     Action(Value, Option<String>, oneshot::Sender<ToolResult<u64>>),
+    /// Records nothing of the browser that this is true for.
+    LeaveOut(fn(&Value) -> bool, oneshot::Sender<()>),
     Stop(oneshot::Sender<Option<ToolError>>),
 }
 
@@ -71,6 +73,7 @@ struct Task {
     events: broadcast::Receiver<BidiEvent>,
     cause: Option<String>,
     failure: Option<ToolError>,
+    leaves_out: fn(&Value) -> bool,
 }
 
 impl Task {
@@ -88,6 +91,9 @@ impl Task {
         let Some((stream, body)) = to_timeline(event) else {
             return;
         };
+        if (self.leaves_out)(&body) {
+            return;
+        }
         if let Err(e) = self.writer.append(stream, self.cause.as_deref(), body) {
             self.fail(e);
         }
@@ -130,6 +136,10 @@ impl Task {
                         Some(Op::Action(body, cause, done)) => {
                             let cause = cause.as_deref().or(self.cause.as_deref());
                             let _ = done.send(self.writer.append(Stream::Action, cause, body));
+                        }
+                        Some(Op::LeaveOut(which, done)) => {
+                            self.leaves_out = which;
+                            let _ = done.send(());
                         }
                         Some(Op::Stop(done)) => {
                             let _ = done.send(self.failure.take());
@@ -175,6 +185,7 @@ impl Recorder {
             events,
             cause: None,
             failure: None,
+            leaves_out: |_| false,
         };
         tokio::spawn(task.run(queue));
         Self { ops }
@@ -184,6 +195,15 @@ impl Recorder {
     pub async fn set_cause(&self, cause: Option<String>) {
         let (done, wait) = oneshot::channel();
         if self.ops.send(Op::Cause(cause, done)).is_ok() {
+            let _ = wait.await;
+        }
+    }
+
+    /// Records nothing from now on of what the browser does and `which` is
+    /// true for.
+    pub(crate) async fn leave_out(&self, which: fn(&Value) -> bool) {
+        let (done, wait) = oneshot::channel();
+        if self.ops.send(Op::LeaveOut(which, done)).is_ok() {
             let _ = wait.await;
         }
     }

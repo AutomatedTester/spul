@@ -7,7 +7,7 @@
 use std::process::{Command, Output};
 
 use serde_json::Value;
-use spul_browser::browser::LaunchOptions;
+use spul_browser::browser::{BrowserKind, LaunchOptions};
 
 /// Opens a page in a session of its own, then does what `then` says.
 fn suite(then: &str) -> String {
@@ -215,4 +215,55 @@ fn stop(then: &str, says: &[&str]) {
     assert_eq!(spul.wait().unwrap().code(), Some(128 + 15));
     let outcomes: Vec<Value> = runs(&repo).iter().map(|r| r["outcome"].clone()).collect();
     assert_eq!(outcomes, ["tool_error"]);
+}
+
+#[test]
+fn a_suite_for_another_browser_is_told_how_to_record_it() {
+    let then = r#"
+      const caps = { alwaysMatch: { browserName: "firefox" }, firstMatch: [] };
+      await send("POST", "/session", { capabilities: caps }).catch(() => {});
+    "#;
+    let Some((out, _)) = record(then) else {
+        return;
+    };
+    if LaunchOptions::from_env().unwrap().browser == BrowserKind::Firefox {
+        return;
+    }
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("SPUL_BROWSER=firefox"), "{said}");
+}
+
+/// Cypress starts the driver that `GECKODRIVER_PATH` names, on a port it
+/// picks, and has no setting for one that runs already.
+#[test]
+fn a_command_that_starts_geckodriver_starts_one_that_leads_to_spul() {
+    let then = r#"
+      const { spawn } = require("node:child_process");
+      const { createServer } = require("node:net");
+      const port = await new Promise((done) => {
+        const free = createServer().listen(0, "127.0.0.1", () => {
+          const { port } = free.address();
+          free.close(() => done(port));
+        });
+      });
+      const args = ["--host=127.0.0.1", "--websocket-port=0", `--port=${port}`];
+      const driver = spawn(process.env.GECKODRIVER_PATH, args, { stdio: ["ignore", "pipe", "inherit"] });
+      await new Promise((listening) => driver.stdout.once("data", listening));
+      const there = `http://127.0.0.1:${port}/session`;
+      const body = JSON.stringify({ capabilities: {} });
+      const { value } = await (await fetch(there, { method: "POST", body })).json();
+      await fetch(`${there}/${value.sessionId}`, { method: "DELETE" });
+      process.exit();
+    "#;
+    let Some((out, repo)) = record(then) else {
+        return;
+    };
+    if LaunchOptions::from_env().unwrap().browser == BrowserKind::Chrome {
+        // A suite that starts a Firefox of its own still can.
+        assert_eq!(out.status.code(), Some(70), "{out:?}");
+        return;
+    }
+    // Reading its output waited for the driver, which nothing stopped.
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(runs(&repo).len(), 1);
 }

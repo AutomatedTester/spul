@@ -3433,7 +3433,10 @@ async fn a_fault_the_page_s_request_cannot_meet_yet_is_a_tool_error() {
     let Some(api) = behind(dir.path()).await else {
         return;
     };
-    api.tap("Order").await;
+    let params = json!({"intent": "tap", "locator": {"role": "button", "name": "Order"}});
+    let error = api.call(Method::ActPerform, params).await.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::ToolError);
+    assert!(error.message.contains("a reorder fault"), "{error:?}");
     assert_eq!(api.end().await.outcome, RunOutcome::ToolError);
     let logged = api.events(Stream::Log);
     let says = |e: &Event| e.body.to_string().contains("a reorder fault");
@@ -3664,6 +3667,48 @@ async fn a_service_that_calls_what_nothing_answers_fails_the_page_s_next_check()
     let detail = checked["detail"].as_str().unwrap();
     assert!(detail.contains("GET http://pricing/healthz"), "{detail}");
     assert_eq!(api.end().await.outcome, RunOutcome::Fail);
+}
+
+/// Once Spul could not answer a service, what the app does says nothing of it: a
+/// check that would fail gives Spul's error, with a page and without.
+#[tokio::test]
+async fn a_check_after_a_call_spul_could_not_answer_is_no_failure_of_the_apps() {
+    // Which of the two answers cannot be told.
+    let world = "slice = \"shop\"\n\
+                 [world.fixtures.one]\nmatch = { url = \"http://pricing/*z\" }\n\
+                 response = { json = { total = 1 } }\n\
+                 [world.fixtures.two]\nmatch = { url = \"http://pricing/h*\" }\n\
+                 response = { json = { total = 2 } }";
+    let dir = repo(world, "");
+    let never = json!({"stream": "service", "process": "service:shop", "phase": "received",
+                       "path": "/never"});
+    let history = json!({"predicate": "once", "subject": never});
+    let heading = json!({"role": "heading", "name": "Priced"});
+    let state = json!({"locator": heading, "expect": {"visible": true}});
+    let could_not_tell = |checked: Result<Value, Error>| {
+        let error = checked.unwrap_err();
+        assert_eq!(error.data.kind, ErrorKind::ToolError, "{error:?}");
+        assert!(
+            error.message.contains("GET http://pricing/healthz"),
+            "{error:?}"
+        );
+    };
+
+    let api = start(dir.path()).await.unwrap();
+    // The shop hangs up, for want of its answer.
+    let ask = json!({"service": "shop", "method": "GET", "path": "/ask"});
+    could_not_tell(api.call(Method::HttpSend, ask).await);
+    could_not_tell(api.call(Method::AssertHistory, history.clone()).await);
+    assert_eq!(api.end().await.outcome, RunOutcome::ToolError);
+
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    let ask = json!({"intent": "tap", "locator": {"role": "button", "name": "Ask"}});
+    could_not_tell(api.call(Method::ActPerform, ask).await);
+    could_not_tell(api.call(Method::AssertState, state).await);
+    could_not_tell(api.call(Method::AssertHistory, history).await);
+    assert_eq!(api.end().await.outcome, RunOutcome::ToolError);
 }
 
 const TAPED: &str = "tapes = { slice = \"both\" }\nclock = { start = \"2026-01-01T00:00:00Z\" }";

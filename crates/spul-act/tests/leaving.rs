@@ -159,7 +159,9 @@ fn home() -> String {
              location.href = '/receipt/{delay}'\">Twice {delay}</button>\
              <button onclick=\"location.href = '/receipt/{delay}'; \
              setTimeout(() => location.href = '/receipt/{delay}', 10)\">Again {delay}</button>\
-             <form action='/receipt/{delay}'><input name=q aria-label='Form {delay}'></form>"
+             <form action='/receipt/{delay}'><input name=q aria-label='Form {delay}'></form>\
+             <select aria-label='List {delay}' onchange='location.href = this.value'>\
+             <option value=''>Stay<option value='/receipt/{delay}'>Go</select>"
         );
     }
     html
@@ -334,6 +336,11 @@ async fn an_action_that_leads_to_another_page_settles_there() {
             .act(Intent::Type, "textbox", &field, Some("tea\n"))
             .await;
         assert_eq!(page, "Receipt", "form, {delay} ms");
+
+        app.open().await;
+        let list = format!("List {delay}");
+        let page = app.act(Intent::Choose, "combobox", &list, Some("Go")).await;
+        assert_eq!(page, "Receipt", "list, {delay} ms");
     }
     app.close().await;
 }

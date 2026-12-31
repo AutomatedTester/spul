@@ -245,6 +245,40 @@ async fn a_session_runs_in_the_world_as_it_is_when_it_starts() {
     );
 }
 
+/// Once Spul could not answer a request, what the page shows says nothing of the
+/// app: a check of it is neither passed nor failed, but Spul's error.
+#[tokio::test]
+async fn a_check_after_a_request_spul_could_not_answer_is_no_failure_of_the_apps() {
+    let Some(options) = browser() else { return };
+    // Which of the two answers cannot be told.
+    let world = page_fixture("page", "http://app.test/", &page("/a/b"))
+        + "[world.fixtures.one]\nmatch = { url = \"http://app.test/*/b\" }\n\
+           response = { json = { value = 1 } }\n\
+           [world.fixtures.two]\nmatch = { url = \"http://app.test/a/*\" }\n\
+           response = { json = { value = 2 } }\n";
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let new = json!({"test": "@x/app::tie"});
+    let new = c.ok(Method::SessionNew, new).await;
+    let s = &new["session"];
+    let open = json!({"session": s, "url": "http://app.test/"});
+    // The page asks before or after this has opened it.
+    let _ = c.daemon.call(Method::AppOpen, open).await;
+    for text in ["Got 1", "Failed"] {
+        let locator = json!({"role": "text", "name": text});
+        let check = json!({"session": s, "locator": locator, "expect": {"visible": true}});
+        let said = c.daemon.call(Method::AssertState, check).await;
+        let error = said.expect_err(text);
+        assert_eq!(error.data.kind, ErrorKind::ToolError, "{error:?}");
+        assert!(error.message.contains("/a/b"), "{error:?}");
+    }
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    assert_eq!(
+        c.outcome(new["run"].as_str().unwrap()),
+        RunOutcome::ToolError
+    );
+}
+
 #[tokio::test]
 async fn an_undeclared_request_fails_the_test_by_name() {
     let Some(options) = browser() else { return };
