@@ -64,10 +64,20 @@ const SETTINGS: &str = "<!doctype html><title>Settings</title>\
     });\
     </script>";
 
-/// Saves nothing.
-const FORM: &str = "<!doctype html><title>Form</title>\
-    <label>Name <input></label><label><input type=checkbox>News</label>\
-    <label>Kind <select><option>Coffee<option>Tea</select></label>";
+/// Saves nothing, and starts from other values the second time. The status
+/// says what the page before had in the field as it went.
+const FORM: &str = "<!doctype html><title>Form</title><script>\
+    const again = 'gone' in sessionStorage;\
+    document.write(`<label>Name <input value='${again ? 'Bea' : ''}'></label>\
+      <label>Note <textarea>${again ? 'Hi' : ''}</textarea></label>\
+      <label><input type=checkbox>News</label>\
+      <label><input type=checkbox ${again && 'checked'}>Terms</label>\
+      <label>Kind <select><option>Coffee<option>Tea<option ${again && 'selected'}>Milk</select></label>\
+      <p role=status>${sessionStorage.gone}</p>`);\
+    addEventListener('pagehide', () => {\
+      sessionStorage.gone = document.querySelector('input').value;\
+    });\
+    </script>";
 
 /// Leads on without another page.
 const STEPS: &str = "<!doctype html><title>Steps</title>\
@@ -452,8 +462,11 @@ async fn a_reload_forgets_what_was_typed_and_checked() {
     let name = json!({"role": "textbox", "name": "Name"});
     let news = json!({"role": "checkbox", "name": "News"});
     let kind = json!({"role": "combobox", "name": "Kind"});
+    let note = json!({"role": "textbox", "name": "Note"});
+    let terms = json!({"role": "checkbox", "name": "Terms"});
     for (intent, locator, text) in [
         ("type", &name, Some("Ada")),
+        ("type", &note, Some("Bye")),
         ("check", &news, None),
         ("choose", &kind, Some("Tea")),
     ] {
@@ -466,8 +479,13 @@ async fn a_reload_forgets_what_was_typed_and_checked() {
     app.holds(&name, json!({"value": "Ada"})).await;
     let reload = json!({"event": "reload"});
     app.call(Method::AppLifecycle, reload).await.unwrap();
-    app.holds(&name, json!({"value": ""})).await;
+    app.holds(&name, json!({"value": "Bea"})).await;
+    app.holds(&note, json!({"value": "Hi"})).await;
     app.holds(&news, json!({"checked": false})).await;
-    app.holds(&kind, json!({"value": "Coffee"})).await;
+    app.holds(&terms, json!({"checked": true})).await;
+    app.holds(&kind, json!({"value": "Milk"})).await;
+    // The page still had it all when it went.
+    let gone = json!({"role": "text", "name": "Ada"});
+    app.holds(&gone, json!({"visible": true})).await;
     app.end().await;
 }
