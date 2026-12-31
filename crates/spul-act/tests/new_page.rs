@@ -339,13 +339,13 @@ async fn act(
     let reply = within(actor.perform(&ActPerformParams {
         session: "s".into(),
         intent,
-        locator: Locator {
+        locator: Some(Locator {
             role: Some(role.into()),
             name: Some(name.into()),
             ..Locator::default()
-        },
+        }),
         text,
-        max_bytes: None,
+        ..ActPerformParams::default()
     }))
     .await;
     if arrives == Arrives::FromThePress {
@@ -355,13 +355,12 @@ async fn act(
         within(actor.perform(&ActPerformParams {
             session: "s".into(),
             intent: Intent::Tap,
-            locator: Locator {
+            locator: Some(Locator {
                 role: Some("button".into()),
                 name: Some(next.into()),
                 ..Locator::default()
-            },
-            text: None,
-            max_bytes: None,
+            }),
+            ..ActPerformParams::default()
         }))
         .await
         .unwrap();

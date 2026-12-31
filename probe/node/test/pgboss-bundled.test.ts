@@ -3,9 +3,10 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { findPgBoss } from "../src/pgboss-bundled.ts";
+import { natives, whose } from "../src/clock.ts";
 import type { BossProbe } from "../src/pgboss.ts";
 
-const probe = { trace: new AsyncLocalStorage(), asking: new AsyncLocalStorage() } as unknown as BossProbe;
+const probe = { trace: new AsyncLocalStorage(), asking: new AsyncLocalStorage(), own: natives() } as unknown as BossProbe;
 const none = async () => {};
 const methods = ["createJob", "insert", "upsert", "update", "work", "addWorker", "fetch", "complete", "fail", "cancel", "deleteJob", "resume", "retry", "deleteQueuedJobs", "deleteAllJobs", "deleteQueue"];
 
@@ -44,6 +45,34 @@ test("one without what is needed is left as it is, with a warning", async () => 
   const said = await warnings(() => void new Manager());
   assert.deepEqual(said, ["the Spul service probe could not instrument pg-boss: Error: this version has no addWorker"]);
   assert.deepEqual(await warnings(() => void new Manager()), []);
+});
+
+test("what pg-boss's own connection sets a timer for, when one of its timers runs, is on real time", async () => {
+  class Db extends EventEmitter {
+    clock = {
+      now: () => Date.now(),
+      setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+      clearTimeout: (handle: NodeJS.Timeout) => clearTimeout(handle),
+      setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
+      clearInterval: (handle: NodeJS.Timeout) => clearInterval(handle),
+    };
+    async executeSql() {}
+    async listen() {}
+    async withTransaction() {}
+  }
+  class Boss extends manager([...methods, "schedule"]) {
+    db: Db;
+    constructor() {
+      super();
+      this.db = new Db();
+    }
+  }
+  const { db } = new Boss();
+  await new Promise((resolve) => setImmediate(resolve));
+  // As it asks whether the connection is alive, and limits how long that may take.
+  const limit = () => whose();
+  assert.equal(await new Promise((resolve) => db.clock.setTimeout(() => resolve(limit()), 1)), "runtime");
+  assert.equal(limit(), "service");
 });
 
 test("an emitter of the service's own is made as ever, whatever its class does when asked", async () => {

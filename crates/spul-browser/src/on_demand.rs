@@ -54,7 +54,7 @@ const CHROME_REQUEST: &str = "goog:cdp.Network.requestWillBeSent";
 /// The event that says that a page asked for something.
 fn request_event(kind: BrowserKind) -> &'static str {
     match kind {
-        BrowserKind::Chrome => CHROME_REQUEST,
+        BrowserKind::Chrome | BrowserKind::Edge => CHROME_REQUEST,
         BrowserKind::Firefox => REQUEST,
     }
 }
