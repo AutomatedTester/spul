@@ -26,6 +26,11 @@ const PAGE: &str = "<!doctype html><title>Stock</title>\
     <button onclick=\"save('data.txt', 'data:text/plain,given')\">Given</button>\
     <button onclick=\"save('1.txt', 'data:,one'); save('2.txt', '/plain.txt')\">Both</button>\
     <button onclick=\"fetch('/plain.txt').then((r) => r.blob()).then((b) => save('late.txt', window.URL.createObjectURL(b)))\">Late</button>\
+    <a href=/moved.csv>Moved</a> <a href=/moved.csv download>Moved too</a>\
+    <a href=/nothing download>Nothing too</a>\
+    <button onclick=\"save('a.txt', '/plain.txt'); save('b.txt', '/plain.txt')\">Twice</button>\
+    <button onclick=\"for (const text of 'xyz') save('same.txt', 'data:,' + text)\">Same</button>\
+    <button onclick=\"for (let i = 0; i < 12; i++) save(i + '.txt', 'data:,' + i)\">Many</button>\
     <button onclick=\"document.title = 'Pressed'\">None</button>\
     <script>const save = (download, href) => Object.assign(document.createElement('a'), { download, href }).click();</script>";
 
@@ -47,6 +52,12 @@ async fn serve() -> String {
                         "oak,3\npine,4\n",
                     ),
                     "/plain.txt" => ("200 OK", "content-type: text/plain\r\n", "plain"),
+                    "/moved.csv" => ("302 Found", "location: /slow.csv?signed\r\n", ""),
+                    "/slow.csv?signed" => (
+                        "200 OK",
+                        "content-disposition: attachment; filename=moved.csv\r\n",
+                        "elm,5\n",
+                    ),
                     "/nothing" => ("204 No Content", "", ""),
                     "/gone.txt" => ("404 Not Found", "", ""),
                     _ => ("200 OK", "content-type: text/html\r\n", PAGE),
@@ -189,6 +200,74 @@ async fn an_action_says_what_it_saved() {
     assert!(saved.iter().all(|e| e["cause"].is_string()), "{saved:?}");
 }
 
+fn in_firefox() -> bool {
+    std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox")
+}
+
+#[tokio::test]
+async fn a_file_is_matched_to_the_link_that_asked_for_it() {
+    let origin = serve().await;
+    let Some(app) = App::open("", &origin).await else {
+        return;
+    };
+    // Twice: nothing the first leaves pending holds up the second.
+    for _ in 0..2 {
+        for link in ["Moved", "Moved too"] {
+            assert_eq!(app.saves("link", link).await, file("moved.csv", "elm,5\n"));
+        }
+        assert_eq!(app.saves("link", "Nothing").await, []);
+        assert_eq!(app.saves("link", "Nothing too").await, []);
+        let mut twice = app.saves("button", "Twice").await;
+        twice.sort();
+        let both = [file("a.txt", "plain"), file("b.txt", "plain")];
+        assert_eq!(twice, both.concat());
+    }
+}
+
+/// Chrome starts ten in a second, and says nothing of the rest.
+#[tokio::test]
+async fn an_action_waits_for_no_more_files_than_the_browser_saves() {
+    let origin = serve().await;
+    let Some(app) = App::open("", &origin).await else {
+        return;
+    };
+    let saves = if in_firefox() { 12 } else { 10 };
+    assert_eq!(app.saves("button", "Many").await.len(), saves);
+    if in_firefox() {
+        return;
+    }
+    let query = json!({"run": app.run, "streams": ["log"]});
+    let log = app.call(Method::TimelineQuery, query).await.unwrap();
+    let log = log.to_string();
+    assert!(log.contains("It left out data:,10"), "{log}");
+}
+
+/// Chrome saves files of one name in one place, each over the last.
+#[tokio::test]
+async fn files_of_one_name_are_not_taken_for_each_other() {
+    let origin = serve().await;
+    let Some(app) = App::open("", &origin).await else {
+        return;
+    };
+    if in_firefox() {
+        let mut texts: Vec<_> = app.saves("button", "Same").await;
+        texts.sort_by(|a, b| a.1.cmp(&b.1));
+        let texts: Vec<_> = texts.into_iter().map(|(_, text)| text).collect();
+        assert_eq!(texts, ["x", "y", "z"]);
+        return;
+    }
+    let locator = json!({"role": "button", "name": "Same"});
+    let tap = json!({"session": app.session, "intent": "tap", "locator": locator});
+    let clash = app.call(Method::ActPerform, tap).await.unwrap_err();
+    assert_eq!(clash.data.kind, ErrorKind::ToolError, "{clash:?}");
+    assert!(clash.message.contains("same.txt"), "{}", clash.message);
+    // The next has nothing of theirs, and the session ends as usual.
+    let given = app.saves("button", "Given").await;
+    assert_eq!(given, file("data.txt", "given"));
+    let end = json!({"session": app.session});
+    app.call(Method::SessionEnd, end).await.unwrap();
+}
+
 /// A world whose fixtures are the app at `origin`.
 fn world(origin: &str) -> String {
     format!(
@@ -212,7 +291,7 @@ async fn a_file_that_a_fixture_gives_is_saved_like_any_other() {
         };
         assert_eq!(app.saves("link", "Page").await, file("stock.csv", "oak,3"));
         assert_eq!(app.saves("button", "Late").await, file("late.txt", "plain"));
-        if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
+        if in_firefox() {
             assert_eq!(
                 app.saves("link", "Attribute").await,
                 file("mine.txt", "plain")
