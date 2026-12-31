@@ -28,7 +28,8 @@ pub struct World {
     pub seed: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<Device>,
-    /// Headers the browser sends with every request, by name.
+    /// Headers the app's servers get with each request of the browser, by
+    /// name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -70,7 +71,8 @@ pub struct WorldOverride {
     pub seed: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<Device>,
-    /// Headers the browser sends with every request, by name.
+    /// Headers the app's servers get with each request of the browser, by
+    /// name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -521,6 +523,7 @@ pub fn snapshot_inputs(
     device: Option<&Device>,
     clock: Option<&ClockDecl>,
     seed: Option<u32>,
+    headers: Option<&BTreeMap<String, String>>,
 ) -> String {
     use sha2::{Digest, Sha256};
     let device = device.cloned().unwrap_or_default();
@@ -559,6 +562,11 @@ pub fn snapshot_inputs(
     }));
     for (name, answer) in device.permissions.iter().flatten() {
         lines.push(format!("permission={name}:{}", answer.name()));
+    }
+    let headers = headers.into_iter().flatten();
+    let headers: BTreeMap<_, _> = headers.map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
+    for (name, value) in headers {
+        lines.push(format!("header={name}:{value}"));
     }
     lines.push(format!("clock={mode}@{start}+{soon}"));
     lines.push(format!("seed={}", seed.unwrap_or(0)));

@@ -189,7 +189,7 @@
       "maximum": 4294967295
     },
     "RequestHeaders": {
-      "description": "Headers the browser sends with every request, by name, such as one that a proxy in front of the app adds once it is deployed. One of a name that the browser sends itself takes its place.",
+      "description": "Headers the app's servers get with each request the browser sends them, by name, as a proxy in front of a deployed app adds them. Those servers are the services in the slice and the origin of the session's first app.open, and no other host gets them. One takes the place of the browser's own of that name, whatever the case. Without a gate to add them (network open and no slice) they are a tool error.",
       "type": "object",
       "propertyNames": { "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$" },
       "additionalProperties": { "type": "string", "pattern": "^[ -~]*$" }
@@ -207,7 +207,7 @@
         "touch": { "description": "A touch screen: the page is told of one, and a tap is a finger's and not a mouse's.", "type": "boolean" },
         "location": { "$ref": "#/$defs/Location" },
         "permissions": {
-          "description": "What the person answers when the app asks for a permission, by the name the Permissions API gives it, such as geolocation, notifications or camera. It holds for the origin of each address that app.open opens. A name the browser does not know is a tool error.",
+          "description": "What the person answers when the app asks for a permission, by the name the Permissions API gives it, such as geolocation, notifications or camera. It holds for the origin of each address that app.open opens, and for that of a component's page. A name the browser does not know is a tool error.",
           "type": "object",
           "propertyNames": { "minLength": 1 },
           "additionalProperties": { "enum": ["granted", "denied"] }
