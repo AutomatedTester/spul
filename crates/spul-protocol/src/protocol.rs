@@ -1072,8 +1072,37 @@ pub struct ActPerformParams {
     /// Where `drag` lets go of what `locator` finds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Locator>,
+    /// How many times `tap` presses: 2 is a double click. 1 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<u8>,
+    /// The mouse button that `tap` presses, the left one by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<Button>,
+    /// The keys that `tap` holds down as it presses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holding: Option<Vec<Modifier>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
+}
+
+/// A button of the mouse.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Button {
+    #[default]
+    Left,
+    Right,
+}
+
+/// A key that changes what a press does while it is down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Modifier {
+    Shift,
+    Control,
+    Alt,
+    Meta,
+    /// `Meta` on macOS and `Control` elsewhere.
+    ControlOrMeta,
 }
 
 impl ActPerformParams {

@@ -11,6 +11,7 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, ProbeWheel, TreeDiff, TreeOp,
     },
     timeline::Stream,
+    tool::ToolError,
 };
 use spul_semantic::{Look, Resolution};
 
@@ -49,6 +50,11 @@ pub(crate) async fn perform(
             ErrorKind::InvalidParams,
             "type needs the text to type",
         ));
+    }
+    if params.times.is_some() || params.button.is_some() || params.holding.is_some() {
+        return Err(
+            ToolError::NotImplemented("a tap other than one press of the left button").into(),
+        );
     }
     let session = params.session.as_str();
     let keys = match params.intent {

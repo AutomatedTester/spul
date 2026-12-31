@@ -876,6 +876,12 @@ export interface Methods {
       files?: string[];
       /** Where drag lets go of what locator finds. */
       to?: Locator;
+      /** How many times tap presses: 2 is a double click. */
+      times?: 1 | 2;
+      /** The mouse button that tap presses, the left one if left out. */
+      button?: "left" | "right";
+      /** The keys that tap holds down as it presses. */
+      holding?: Modifier[];
       max_bytes?: number;
     };
     result: ActPerformResult;
@@ -929,6 +935,10 @@ export interface Methods {
   "http.send": { params: HttpSendParams; result: HttpSendResult };
   "component.mount": { params: ComponentMountParams; result: ComponentMountResult };
 }
+
+/** A key that changes what a press does while it is down. ControlOrMeta is Meta
+ * on macOS and Control elsewhere. */
+export type Modifier = "Shift" | "Control" | "Alt" | "Meta" | "ControlOrMeta";
 
 export interface ActPerformResult {
   outcome: Outcome;
