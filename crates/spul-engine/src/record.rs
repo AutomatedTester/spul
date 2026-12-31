@@ -11,8 +11,8 @@ use std::{
 };
 
 use spul_browser::{
-    browser::LaunchOptions,
     endpoint::{Endpoint, EndpointConfig, Timelines},
+    server::Browsers,
 };
 use spul_protocol::{
     timeline::RunOutcome,
@@ -46,8 +46,8 @@ pub struct Recorded {
 
 impl Wired {
     /// Listens on a free port of this machine for the sessions of a WebDriver
-    /// client, and opens each in the browser of `options`.
-    pub async fn record(&self, options: LaunchOptions) -> ToolResult<Recording> {
+    /// client, and opens each in a browser of `browsers`.
+    pub async fn record(&self, browsers: impl Into<Browsers>) -> ToolResult<Recording> {
         let runs = Arc::new(Mutex::new(Vec::new()));
         let commit = self.run_options().await.commit;
         let (store, made) = (self.store.clone(), runs.clone());
@@ -66,7 +66,7 @@ impl Wired {
         });
         // The one who asked for the recording says when it is over.
         let config = EndpointConfig { idle_timeout: None };
-        let endpoint = Endpoint::bind_with("127.0.0.1:0", options, timelines, config).await?;
+        let endpoint = Endpoint::bind_with("127.0.0.1:0", browsers, timelines, config).await?;
         Ok(Recording { endpoint, runs })
     }
 }

@@ -196,6 +196,8 @@ export type ProbeMessage =
 export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
+  /** How to scroll this node into view if a panel, not the page, cuts it off. */
+  | { type: "wheel"; node: string }
   /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
@@ -213,7 +215,7 @@ export type ProbeCommand =
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
   | { type: "import.ended"; url: string; loaded: boolean }
-  /** What becomes of a fetch or an XMLHttpRequest of the document's: replies once it has taken the answer, or given up. */
+  /** What becomes of a fetch, an XMLHttpRequest or a script element that runs as soon as it comes, of the document's: replies once it has taken the answer, or given up. */
   | { type: "answer.taken"; method: string; url: string };
 
 /** The reply to a snapshot command. */
@@ -224,6 +226,14 @@ export interface ProbeSnapshot {
 
 /** The reply to a hitTest command: the node id at the point, or null. */
 export type ProbeHitTest = string | null;
+
+/** The reply to a wheel command: turn the wheel at x and y, viewport CSS pixels, by dx and dy, CSS pixels to the right and down. */
+export interface ProbeWheel {
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
 
 /** The reply to a choose command: what chooses the option. */
 export interface ProbeChoice {
@@ -255,6 +265,8 @@ export interface ProbeClockConfig {
 export interface ProbeReplies {
   snapshot: ProbeSnapshot;
   hitTest: ProbeHitTest;
+  /** Null if no panel cuts the node off, or none can be reached. */
+  wheel: ProbeWheel | null;
   choose: ProbeChoice | null;
   chosen: boolean;
   register: null;

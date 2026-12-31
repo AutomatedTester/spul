@@ -638,7 +638,8 @@ pub const BUSY_LIFECYCLE: &str = "lifecycle";
 pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
-/// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeChoice`] or `null`
+/// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeWheel`] or
+/// `null` for `wheel`, a [`ProbeChoice`] or `null`
 /// for `choose`, `true` or `false` for `chosen`, a [`ProbeClockState`] for `clock.advance` and `clock.now`, `true`, `false` or `null` for
 /// `answer.taken`, and `null` for `register`, `mark`, `navigation.ended`,
 /// `import.started` and `import.ended`.
@@ -649,6 +650,11 @@ pub enum ProbeCommand {
     Snapshot,
     #[serde(rename = "hitTest")]
     HitTest { x: f64, y: f64 },
+    /// Asks how to scroll the node `node` into view if a panel, not the page,
+    /// cuts it off. Replies with the next turn of the wheel, or null if no
+    /// panel does, none can be reached or there is no such node.
+    #[serde(rename = "wheel")]
+    Wheel { node: String },
     /// Gets the `<select>` of the option `node` ready for the keys that choose
     /// it, once a click has opened its list. Marks an input as the browser says
     /// that it is chosen, before the page hears of it. Replies a [`ProbeChoice`] with
@@ -694,11 +700,13 @@ pub enum ProbeCommand {
     /// over. `loaded` says that it brought the code. Replies null.
     #[serde(rename = "import.ended")]
     ImportEnded { url: String, loaded: bool },
-    /// Asks what becomes of the document's `fetch` or `XMLHttpRequest` of
-    /// this method and URL (the first one, if it is redirected). Replies true
-    /// once the page has taken the answer: read its body, and run the tasks
-    /// that this set off. Replies false if the page gave up on the request,
-    /// and null if it knows of none that it was not asked about before.
+    /// Asks what becomes of the document's `fetch`, `XMLHttpRequest` or script
+    /// element that runs as soon as it comes, of this method and URL (the
+    /// first one, if it is redirected). Replies true once the page has taken
+    /// the answer: read its body, or run the script or heard that it failed,
+    /// and run the tasks that this set off. Replies false if the page gave up
+    /// on the request, and null if it knows of none that it was not asked
+    /// about before.
     #[serde(rename = "answer.taken")]
     AnswerTaken { method: String, url: String },
 }
@@ -714,6 +722,17 @@ pub struct ProbeSnapshot {
 /// The probe's reply to [`ProbeCommand::HitTest`]: the id of the node at
 /// the point, or `None` when no node is there.
 pub type ProbeHitTest = Option<String>;
+
+/// The probe's reply to [`ProbeCommand::Wheel`]: turn the wheel at `x` and
+/// `y`, viewport CSS pixels, by `dx` and `dy`, to the right and down.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeWheel {
+    pub x: f64,
+    pub y: f64,
+    pub dx: f64,
+    pub dy: f64,
+}
 
 /// The reply to `choose`: what chooses the option.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
