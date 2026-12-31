@@ -22,10 +22,11 @@ pub(super) fn looks_like_a_driven_browser(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether a command line is a Chrome started by chromedriver or a Firefox
+/// Whether a command line is a Chrome or an Edge started by its driver, or a Firefox
 /// started by geckodriver or by Spul.
 fn is_driven_browser(cmdline: &str) -> bool {
-    (cmdline.contains("chrom") && cmdline.contains("--test-type=webdriver"))
+    ((cmdline.contains("chrom") || cmdline.contains("msedge"))
+        && cmdline.contains("--test-type=webdriver"))
         || (cmdline.contains("firefox")
             && (cmdline.contains("-marionette") || cmdline.contains("--remote-debugging-port")))
 }
@@ -153,6 +154,9 @@ mod tests {
     #[test]
     fn only_driven_browsers_are_killed() {
         assert!(is_driven_browser("/opt/chrome\0--test-type=webdriver"));
+        assert!(is_driven_browser(
+            "/opt/microsoft/msedge/msedge\0--test-type=webdriver"
+        ));
         assert!(is_driven_browser("/opt/firefox/firefox\0-marionette"));
         assert!(is_driven_browser(
             "/opt/firefox/firefox\0--remote-debugging-port=0"

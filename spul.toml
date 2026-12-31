@@ -30,7 +30,7 @@ env = ["SPUL_BIN"]
 # Its tests lay out the packages from these, and check that the program looks
 # where they put its files, and that what the READMEs say to run is one thing.
 [build.targets."npm:@spul/packaging"]
-inputs = ["Cargo.toml", "LICENSE", "README.md", "docs/ci.md", "docs/first-test.md", "crates/spul-engine/src/slice.rs"]
+inputs = ["Cargo.toml", "LICENSE", "README.md", "docs/ci.md", "docs/first-test.md", ".agents/skills/spul-set-up-ci", "crates/spul-engine/src/slice.rs"]
 
 # The e2e suite drives the live view through the spul binary: its mock
 # server, and a real daemon that opens Chrome or Firefox (SPUL_BROWSER) over
@@ -43,21 +43,25 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
 # The website makes a page of each guide in docs/. The rest is what shows that
 # its home page is true (site/src/lib/home.ts), and where its tests look for it.
+# Its demo is the built live view, on the runs in site/demo.
 [build.targets."npm:spul-site"]
 inputs = [
   "docs", "examples/checkout/suite", "examples/checkout/skills", "spec/platforms.md", "LICENSE",
   "crates/spul/src/client.rs", "crates/spul/tests/explain.rs", "crates/spul-build/src/world.rs",
+  "budgets.toml", "spec/performance.md", ".github/workflows/speed-nightly.yml",
   "spul.toml", ".github/workflows/ci.yml",
 ]
+deps = ["npm:@spul/liveview"]
 
 # The website's suite, on its built files. It uses e2e's lint and runner.
 [build.targets."npm:@spul/site-suite"]
-inputs = ["e2e/src"]
+inputs = ["e2e/src", "site/demo/record.ts", "examples/checkout/harness", "examples/checkout/scripts"]
 deps = ["cargo:spul", "npm:spul-site", "npm:@spul/client"]
 world = true
 env = [
@@ -80,6 +84,7 @@ env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
   "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
@@ -106,6 +111,7 @@ env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
   "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
@@ -120,6 +126,7 @@ env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
   "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
@@ -133,6 +140,7 @@ env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
   "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
@@ -144,6 +152,7 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
@@ -156,6 +165,7 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
@@ -164,13 +174,14 @@ env = [
 # SPUL_SKILL_REPLAYS=0 leaves out the plays with a step cut out, and `only`
 # leaves out the others.
 [build.targets."npm:@spul/skill-scenarios"]
-inputs = ["skills", "e2e/src"]
+inputs = ["skills", "e2e/src", ".agents/skills/spul-set-up-ci"]
 deps = ["cargo:spul", "npm:@spul/checkout", "npm:@spul/client", "npm:@spul/probe-node", "py:checkout-pricing", "py:spul-probe"]
 world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_SKILL_REPLAYS",
   "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
@@ -195,23 +206,36 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_REQUIRE_BROWSER",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
 ]
 
 # The browser tests drive whichever browser SPUL_BROWSER names, so a
 # result on one browser says nothing about the other, or about another
-# Firefox.
+# Edge or Firefox.
 [build.targets."cargo:spul-browser"]
-env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+env = [
+  "SPUL_BROWSER", "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
 
 [build.targets."cargo:spul-semantic"]
-env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+env = [
+  "SPUL_BROWSER", "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
 
 [build.targets."cargo:spul-act"]
-env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+env = [
+  "SPUL_BROWSER", "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
 
 [build.targets."cargo:spul-world"]
-env = ["SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER"]
+env = [
+  "SPUL_BROWSER", "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+]
 
 # Its Postgres and Redis tests start servers of their own.
 [build.targets."cargo:spul-service"]
@@ -227,7 +251,8 @@ inputs = [
 ]
 deps = ["npm:@spul/probe-node"]
 env = [
-  "SPUL_BROWSER", "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+  "SPUL_BROWSER", "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
   "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
   "SPUL_REQUIRE_CELERY", "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
 ]
@@ -249,6 +274,7 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
 ]
 
@@ -288,6 +314,7 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
 ]
 
@@ -297,6 +324,7 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
 ]
 
@@ -306,6 +334,7 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
 ]
 
@@ -315,6 +344,7 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS",
 ]
 
@@ -451,6 +481,12 @@ tapes = { slice = "checkout" }
 tests = "@spul/checkout::whole: *"
 slice = "checkout"
 
+# The website's demo is a recording of this one, which is in site/demo/record.ts
+# and not in the suite. Its pictures show the whole page.
+[[world.overrides]]
+tests = "@spul/checkout::whole: a discount code takes 10% off"
+device = { viewport = { width = 720, height = 1120 } }
+
 # The checkout's API tests run both services for real, with no browser.
 [[world.overrides]]
 tests = "@spul/checkout::API: *"
@@ -516,6 +552,11 @@ device = { viewport = { width = 1280, height = 800 } }
 [world.overrides.fixtures.site]
 match = { url = "https://spul.dev/*" }
 response = { dir = "site/dist" }
+
+# The demo's live view asks for this of the run that passed, which has none.
+[world.overrides.fixtures.site-demo-same]
+match = { url = "https://spul.dev/demo/live/timelines/discount-passed/diverge.json" }
+response = { status = 404 }
 
 [[world.overrides]]
 tests = "@spul/site-suite::on a phone *"
@@ -701,6 +742,7 @@ env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
   "SPUL_PROBE_RUBY", "SPUL_RUBY",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
@@ -840,6 +882,7 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_PYTHON",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
@@ -898,6 +941,7 @@ world = true
 env = [
   "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_PYTHON",
   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
