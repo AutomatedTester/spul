@@ -101,6 +101,27 @@ paragraph ""
 "##,
     },
     Fixture {
+        name: "a space at the edge of an inline child stays in the name",
+        html: r##"<button>Change<span> plan</span></button>
+          <button><b>Save </b>all</button>
+          <button>Pay<span> </span>now</button>
+          <button> <span> Save <b>now</b></span> </button>
+          <a href="#x">Edit<span><span> this</span></span> <i>page</i></a>
+          <button>Sub<b>total</b></button>
+          <button aria-labelledby="total"></button><span id="total">Total<b> due</b></span>"##,
+        tree: r##"
+button "Change plan" [focusable] {press}
+button "Save all" [focusable] {press}
+button "Pay now" [focusable] {press}
+button "Save now" [focusable] {press}
+link "Edit this page" [focusable] {press}
+button "Subtotal" [focusable] {press}
+button "Total due" [focusable] {press}
+text "Total"
+text "due"
+"##,
+    },
+    Fixture {
         name: "an element between two texts keeps them apart",
         html: r##"<p>Added <b>2</b> mugs<br>to your basket</p>"##,
         tree: r##"
