@@ -826,6 +826,14 @@ fn returned(mut result: Value) -> ToolResult<(Option<String>, Value)> {
 /// goes on and says what the page is still at.
 const TAB_LOADS: Duration = Duration::from_secs(30);
 
+/// Why a page in a tab that the app opened cannot be settled. Chrome gives a
+/// tab without an opener its preload scripts without holding its page, so
+/// either can be first.
+const RAN_UNWATCHED: &str = "the browser ran the scripts of the page in the new tab \
+    before Spul's, so Spul cannot tell what they set off, or when the page has settled. \
+    Chrome does this at times in a tab that is opened without an opener. Spul can test the \
+    link in Firefox, or in Chrome if it has rel=opener";
+
 /// How long one that is empty has to set off for a page.
 const TAB_SETS_OFF: Duration = Duration::from_secs(1);
 
@@ -1987,17 +1995,18 @@ impl Driving<'_> {
             return Ok(false);
         }
         let mut moved = self.hear_of_all_tabs().await;
+        let mut arrived = Ok(());
         if self.tabs.bring_opened(self.history.before()) {
             moved = true;
             self.input.reset();
             // A tab that a page opens has no entry before that page.
             self.history.goes_on_in_a_tab_with(0);
-            self.arrived_in(&self.tabs.front()).await;
+            arrived = self.arrived_in(&self.tabs.front()).await;
         }
         if moved {
             self.imports.lock().await.hold(None);
         }
-        Ok(moved)
+        arrived.map(|()| moved)
     }
 
     async fn hear_of_all_tabs(&self) -> bool {
@@ -2011,16 +2020,18 @@ impl Driving<'_> {
     /// Waits until a tab just opened shows its page. It starts out empty, as
     /// one that never gets a page stays, and the browser says that a page is
     /// coming a moment after it tells of the tab. A tab that closes, as one
-    /// for a download does, is not waited for.
-    async fn arrived_in(&self, tab: &str) {
+    /// for a download does, is not waited for. Fails if the page's scripts ran
+    /// before the probe.
+    async fn arrived_in(&self, tab: &str) -> ToolResult<()> {
         let start = Instant::now();
         while start.elapsed() < TAB_LOADS {
             self.hear_of_all_tabs().await;
             if self.tabs.front() != tab {
-                return;
+                return Ok(());
             }
             let ask = json!({
-                "functionDeclaration": "() => [document.readyState, location.href].join(' ')",
+                "functionDeclaration": "() => [document.readyState, location.href]\
+                    .concat(globalThis.__spulProbe?.late ?? document.scripts.length > 0 ? 'late' : []).join(' ')",
                 "target": {"context": tab},
                 "awaitPromise": false,
             });
@@ -2032,14 +2043,16 @@ impl Driving<'_> {
                 Some("about:blank" | "") => {
                     let comes = self.navigations.lock().await.sets_off(tab);
                     if !comes && start.elapsed() >= TAB_SETS_OFF {
-                        return;
+                        return Ok(());
                     }
                 }
-                Some(_) => return,
+                Some(page) if page.ends_with(" late") => return Err(internal(RAN_UNWATCHED)),
+                Some(_) => return Ok(()),
                 None => {}
             }
             tokio::time::sleep(TAB_ASKED_AFTER).await;
         }
+        Ok(())
     }
 
     async fn close_tab(&self) -> ToolResult<bool> {

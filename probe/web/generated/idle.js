@@ -1566,6 +1566,7 @@ var __spulIdle = (() => {
   function installIdle(target, tracker, load = (url) => import(url)) {
     const win = target;
     const isChild = win.top !== void 0 && win.top !== target;
+    probeGlobal(target).late = (win.document?.scripts?.length ?? 0) > 0;
     const clock = clockLink(target);
     clock.changed = () => tracker.recheck();
     clock.mark = isChild ? () => tracker.recheck() : (reason) => tracker.mark(reason);

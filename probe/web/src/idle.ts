@@ -368,6 +368,7 @@ interface IdleWindow {
     querySelector?: (selector: string) => object | null;
     getElementsByTagName?: (name: "iframe") => ArrayLike<AddedFrame>;
     images?: ArrayLike<HTMLImageElement>;
+    scripts?: ArrayLike<unknown>;
     addEventListener?: (type: string, cb: (e?: unknown) => void, options?: unknown) => void;
     baseURI?: string;
     getAnimations?: () => Array<{
@@ -1508,6 +1509,7 @@ export function installIdle(
 ): Code {
   const win = target as unknown as IdleWindow;
   const isChild = win.top !== undefined && win.top !== target;
+  probeGlobal(target).late = (win.document?.scripts?.length ?? 0) > 0;
   // Under a virtual clock the clock probe owns timers and frames: it
   // reports "timer" while one is due now, and the rest wait for the clock.
   // Its preload may run before or after this one (see ClockLink).
