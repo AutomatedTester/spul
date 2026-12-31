@@ -751,7 +751,7 @@ fn quotes_once(report: String) -> String {
 const REPORTER: &str = r#"import { junit } from "node:test/reporters";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect, stripVTControlCharacters } from "node:util";
 const DIR = __DIR__;
@@ -759,46 +759,59 @@ const oneLine = (said) => said.trim().replace(/\s*\n\s*/g, " ");
 // Anything can be thrown, also what is no text and can't be made into it.
 const text = (thrown) => oneLine([thrown, thrown?.message].find((t) => typeof t === "string" && t) ?? inspect(thrown));
 
-// Where in the project `place`, a file's path or URL and a line, is.
+// `place`, a file's path or URL and a line, from the package's directory, or
+// nothing when it is not the project's own code.
 const where = (place) => {
-  const [, file, line] = /^(.*?):(\d+)(?::\d+)?$/.exec(place) ?? [];
-  if (!file || file.startsWith("node:")) return undefined;
+  const [, file, line] = /^(.*):(\d+)$/.exec(place) ?? [];
   try {
-    const path = relative(process.cwd(), file.startsWith("file:") ? fileURLToPath(file) : file);
-    return `${path.replaceAll("\\", "/")}:${line}`;
+    const path = file.startsWith("file:") ? fileURLToPath(file) : file;
+    if (!isAbsolute(path) || /[\\/]node_modules[\\/]/.test(path)) return undefined;
+    return `${relative(process.cwd(), path).replaceAll("\\", "/")}:${line}`;
   } catch {
     return undefined;
   }
 };
 
-// The error that ended a process. Node writes the place, its code with a line
-// that points into it, the error with its stack, and its own version. Of
-// TypeScript it can't load, more code follows the line that points.
+const PLACE = /^(file:|node:|evalmachine\.|<|\/(?!\/)|[a-z]:[\\/]).*:\d+$/i;
+const POINTS = /^\s*\^+\s*$/;
+const FRAME = /^ {4}at .*(:\d+:\d+\)?|\((<anonymous>|native|index \d+)\))( \{)?$/;
+const FRAME_PLACE = /(?: at |\()(?:async )?((?:file:|\/|[a-z]:[\\/]).*:\d+):\d+/i;
+
+// The error that ended a process, the last thing it wrote. Node writes the
+// place, its code with a line that points into it, the error with its stack,
+// and its own version. Of TypeScript it can't load, more code follows the line
+// that points.
 const fatal = (stderr) => {
-  const lines = stripVTControlCharacters(stderr).split(/\r?\n/);
-  const end = lines.findLastIndex((l) => /^Node\.js v\d/.test(l));
-  const points = lines.findLastIndex((l, i) => i < end && /^\s*\^+\s*$/.test(l));
-  const at = lines.findLastIndex((l, i) => i < points && /^\S.*:\d+$/.test(l));
+  const lines = stripVTControlCharacters(stderr).trimEnd().split(/\r?\n/);
+  if (!/^Node\.js v\d/.test(lines.pop())) return undefined;
+  const points = (at) => {
+    const next = lines.findIndex((l, i) => i > at && (POINTS.test(l) || FRAME.test(l)));
+    return next > 0 && POINTS.test(lines[next]) ? next : undefined;
+  };
+  // Backwards, and no further than it takes: a file can write a lot.
+  let at = lines.length - 1;
+  while (at >= 0 && !(PLACE.test(lines[at]) && points(at))) at--;
   if (at < 0) return undefined;
-  const rest = lines.slice(points + 1, end);
-  const stack = rest.findIndex((l) => /^ {4}at /.test(l));
+  const rest = lines.slice(points(at) + 1);
+  const stack = rest.findIndex((l) => FRAME.test(l));
   const above = (stack < 0 ? rest : rest.slice(0, stack)).filter((l) => !l.startsWith("(Use `node --trace-uncaught"));
   const said = above.slice(Math.max(0, above.findIndex((l) => /^[\w$.]*(Error|Exception)\b/.test(l))));
   const message = oneLine(said.join("\n"));
   if (!message) return undefined;
-  const frames = stack < 0 ? [] : rest.slice(stack).map((l) => /^ {4}at (?:.*\()?(.*?:\d+:\d+)\)?/.exec(l)?.[1] ?? "");
+  const frames = stack < 0 ? [] : rest.slice(stack).map((l) => FRAME_PLACE.exec(l)?.[1] ?? "");
   const place = [lines[at], ...frames].map(where).find(Boolean);
   return place ? `${message} (${place})` : message;
 };
 
 // Why the process of a test file failed.
 const ended = ({ exitCode, signal }, stderr, diagnostics) => {
-  const error = fatal(stderr);
-  if (error) return error;
   for (const said of diagnostics) {
-    const thrown = /created the error "(.*)" (?:and|which) (?:would have )?triggered an /s.exec(said)?.[1];
+    const thrown = /created the error "(.*)" (?:which|and would have) (?:.* )?triggered an /s.exec(said)?.[1];
     if (thrown) return oneLine(thrown);
   }
+  // With another exit code, what is on stderr is of a program it started.
+  const error = [1, 7].includes(exitCode) && fatal(stderr);
+  if (error) return error;
   if (signal) return `ended by ${signal}`;
   const hangs = exitCode === 13 && /^Warning: Detected unsettled top-level await.*/m.exec(stderr)?.[0];
   return `exited with code ${exitCode}${hangs ? `: ${hangs.trim()}` : ""}`;
@@ -1483,6 +1496,65 @@ mod tests {
             hangs.starts_with("exited with code 13: Warning: Detected unsettled top-level await"),
             "{hangs}"
         );
+    }
+
+    #[test]
+    fn what_ended_a_test_file_is_not_taken_from_elsewhere() {
+        let why = reasons_of_files(&[
+            // After its test has ended, which Node.js words another way.
+            (
+                "test/leak.test.mjs",
+                "import test from 'node:test';\n\
+                 test('a', () => { setTimeout(() => { throw new Error('leak'); }, 20); });\n\
+                 test('b', () => new Promise((done) => setTimeout(done, 200)));\n",
+            ),
+            // A program that it started crashed, and that is not why.
+            ("server.mjs", "throw new Error('bad config');\n"),
+            (
+                "test/child.test.mjs",
+                "import { spawnSync } from 'node:child_process';\n\
+                 spawnSync(process.execPath, ['server.mjs'], { stdio: 'inherit' });\n\
+                 process.exit(3);\n",
+            ),
+            // Messages and code that read like what Node.js puts around them.
+            (
+                "test/caret.test.mjs",
+                "throw new Error('bad map:\\na: {b\\n   ^\\n');\n",
+            ),
+            (
+                "test/port.test.mjs",
+                "throw new Error('refused'); // it is at localhost:5432\n",
+            ),
+            (
+                "test/at.test.mjs",
+                "throw new Error('needs:\\n    at least one shop');\n",
+            ),
+            // Raised in code that is not the project's.
+            ("test/json.test.mjs", "\nJSON.parse('{x');\n"),
+            (
+                "node_modules/lib/index.js",
+                "module.exports = () => { throw new Error('no key'); };\n",
+            ),
+            ("test/lib.test.mjs", "import lib from 'lib';\nlib();\n"),
+        ]);
+        assert_eq!(why["leak.test.mjs"], "Error: leak");
+        assert_eq!(why["child.test.mjs"], "exited with code 3");
+        assert_eq!(
+            why["caret.test.mjs"],
+            "Error: bad map: a: {b ^ (test/caret.test.mjs:1)"
+        );
+        assert_eq!(
+            why["port.test.mjs"],
+            "Error: refused (test/port.test.mjs:1)"
+        );
+        assert_eq!(
+            why["at.test.mjs"],
+            "Error: needs: at least one shop (test/at.test.mjs:1)"
+        );
+        let json = &why["json.test.mjs"];
+        assert!(json.starts_with("SyntaxError: "), "{json}");
+        assert!(json.ends_with(" (test/json.test.mjs:2)"), "{json}");
+        assert_eq!(why["lib.test.mjs"], "Error: no key (test/lib.test.mjs:2)");
     }
 
     #[test]

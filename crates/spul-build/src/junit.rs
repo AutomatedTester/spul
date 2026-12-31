@@ -166,8 +166,12 @@ fn not_collected(m: &str, text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let raised = |l: &str| l == "E" || l.starts_with("E  ");
     let Some(end) = lines.iter().rposition(|l| raised(l)) else {
-        let first = lines.iter().map(|l| l.trim()).find(|l| !l.is_empty());
-        return first.map_or_else(|| m.to_string(), |l| clip(&format!("{m}: {l}")));
+        let said: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
+        let said = said.join(" ");
+        return match said.trim() {
+            "" => m.to_string(),
+            said => clip(&format!("{m}: {said}")),
+        };
     };
     let start = lines[..end].iter().rposition(|l| !raised(l));
     let start = start.map_or(0, |i| i + 1);
@@ -188,7 +192,11 @@ fn not_collected(m: &str, text: &str) -> String {
         lines[..start].iter().rev().find_map(|l| {
             let (place, _) = l.split_once(": ")?;
             let (file, line) = place.rsplit_once(':')?;
-            let is_place = !file.starts_with(' ') && line.parse::<u32>().is_ok();
+            // pytest names the project's own files from its directory.
+            let own = !file.starts_with([' ', '<', '/'])
+                && !std::path::Path::new(file).is_absolute()
+                && !file.contains("site-packages");
+            let is_place = own && line.parse::<u32>().is_ok();
             is_place.then(|| place.to_string())
         })
     });
@@ -309,6 +317,19 @@ mod tests {
                  E   RuntimeError: no\n\
                  E   shop"),
             "RuntimeError: no shop (test_a.py:5)"
+        );
+        // Raised by a library, for what the project gave it.
+        assert_eq!(
+            why("test_a.py:4: in &lt;module&gt;\n\
+                 \x20   json.loads('{')\n\
+                 /usr/lib/python3.13/json/decoder.py:361: in raw_decode\n\
+                 \x20   obj, end = self.scan_once(s, idx)\n\
+                 E   json.decoder.JSONDecodeError: Expecting property name"),
+            "json.decoder.JSONDecodeError: Expecting property name (test_a.py:4)"
+        );
+        assert_eq!(
+            why("in \"parametrize\" the number of names (2):\n  ['a', 'b']"),
+            "collection failure: in \"parametrize\" the number of names (2): ['a', 'b']"
         );
         assert_eq!(why("something else"), "collection failure: something else");
         assert_eq!(why(""), "collection failure");
