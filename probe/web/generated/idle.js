@@ -500,7 +500,8 @@ var __spulIdle = (() => {
           };
         },
         answered: goesOn,
-        dropped: () => over(false)
+        dropped: () => over(false),
+        isHeld: () => asked.tell !== void 0
       };
     }
     /**
@@ -562,6 +563,91 @@ var __spulIdle = (() => {
       const { method, url } = command;
       return answers.taken(method, url);
     };
+  }
+
+  // src/whole.ts
+  var SILENCE_MS = 250;
+  var WAIT_MS = 1e3;
+  var Stream = globalThis.ReadableStream;
+  var READERS2 = ["getReader", "pipeThrough", "pipeTo", "tee", "cancel", "values", Symbol.asyncIterator];
+  function giveWhole(stream, setTimeout, clearTimeout, heard) {
+    const native = Object.getPrototypeOf(stream);
+    const isLocked = () => Reflect.get(native, "locked", stream);
+    const getReader = stream.getReader.bind(stream);
+    let whole;
+    for (const name of READERS2) {
+      const method = Reflect.get(native, name);
+      if (!method) continue;
+      const value = (...args) => {
+        if (!whole && isLocked()) return Reflect.apply(method, stream, args);
+        whole ??= gathered(getReader, setTimeout, clearTimeout, heard);
+        return Reflect.apply(method, whole, args);
+      };
+      Object.defineProperty(stream, name, { value, configurable: true, writable: true });
+    }
+    Object.defineProperty(stream, "locked", {
+      get: () => whole?.locked || !whole && isLocked(),
+      configurable: true
+    });
+  }
+  function gathered(getReader, setTimeout, clearTimeout, heard) {
+    let reader;
+    let asked;
+    const after = (ms) => {
+      let timer;
+      const isOver = new Promise((then) => timer = setTimeout(() => then(true), ms));
+      return { isOver, end: () => clearTimeout(timer) };
+    };
+    const isLater = async (next, waited) => {
+      const silence = after(SILENCE_MS);
+      const failed = next.then(
+        () => false,
+        () => true
+      );
+      const said = await Promise.race([failed, silence.isOver, waited]);
+      silence.end();
+      return said;
+    };
+    return new Stream(
+      {
+        type: "bytes",
+        async pull(controller) {
+          reader ??= getReader();
+          const parts = [];
+          let wait;
+          let isDone = false;
+          for (; ; ) {
+            asked ??= reader.read();
+            if (wait && await isLater(asked, wait.isOver)) break;
+            const { done, value } = await asked;
+            isDone = done;
+            if (done) break;
+            asked = void 0;
+            parts.push(value);
+            heard();
+            wait ??= after(WAIT_MS);
+          }
+          wait?.end();
+          if (parts.length > 0) controller.enqueue(joined(parts));
+          if (!isDone) return;
+          controller.close();
+          controller.byobRequest?.respond(0);
+        },
+        cancel: (why) => (reader ??= getReader()).cancel(why)
+      },
+      // Nothing is read that the page has not asked for.
+      { highWaterMark: 0 }
+    );
+  }
+  function joined(parts) {
+    if (parts.length === 1) return parts[0];
+    const whole = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      whole.set(part, at);
+      at += part.length;
+    }
+    return whole;
   }
 
   // src/workers.ts
@@ -1627,7 +1713,7 @@ var __spulIdle = (() => {
           return fetch.call(win, input, init).then(
             (r) => {
               joinChain();
-              trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout, taking });
+              trackBody(r, { what, signal, tracker, clock, setTimeout, clearTimeout, taking, hearing: /* @__PURE__ */ new Set() });
               taking?.answered();
               end();
               return r;
@@ -2074,7 +2160,8 @@ var __spulIdle = (() => {
   }
   function trackBody(response, answer) {
     if (typeof response !== "object" || response === null) return;
-    const { what, signal, tracker, clock, taking } = answer;
+    const { what, signal, tracker, clock, setTimeout, clearTimeout, taking, hearing } = answer;
+    const heard = () => hearing.forEach((hear) => hear());
     for (const name of BODY_READERS) {
       replace(response, name, (read) => (...args) => {
         const end = tracker.begin(`read ${what}`);
@@ -2103,7 +2190,12 @@ var __spulIdle = (() => {
     Object.defineProperty(r, "body", {
       get: () => {
         const now = Reflect.get(Object.getPrototypeOf(r), "body", r);
-        if (now !== stream) trackStream(now, answer);
+        if (now !== stream) {
+          if (now && taking?.isHeld()) {
+            giveWhole(now, setTimeout, clearTimeout, heard);
+          }
+          trackStream(now, answer);
+        }
         return stream = now;
       },
       configurable: true
@@ -2111,7 +2203,7 @@ var __spulIdle = (() => {
   }
   function trackStream(stream, answer) {
     if (typeof stream !== "object" || stream === null) return;
-    const { what, signal, tracker, clock, setTimeout, clearTimeout, taking } = answer;
+    const { what, signal, tracker, clock, setTimeout, clearTimeout, taking, hearing } = answer;
     const waits = /* @__PURE__ */ new Set();
     let endless = false;
     let cancelled2 = false;
@@ -2128,8 +2220,12 @@ var __spulIdle = (() => {
     };
     const listen = () => {
       clearTimeout(silence);
+      silence = void 0;
       if (waits.size > 0 && !endless) silence = setTimeout(isEndless, STREAM_SILENCE_MS);
     };
+    hearing.add(() => {
+      if (silence !== void 0) listen();
+    });
     const waited = (asked, whole = false) => {
       if (endless) return asked;
       longest ??= setTimeout(isEndless, STREAM_MS);
