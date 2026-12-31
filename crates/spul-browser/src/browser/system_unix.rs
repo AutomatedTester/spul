@@ -45,3 +45,39 @@ pub(super) fn signal(pid: u32, name: &str) {
 
 /// Chromedriver makes Chrome's profile where TMPDIR says, which Spul sets.
 pub(crate) fn keep_profile_in(_dir: &Path, _capabilities: &mut Value) {}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::super::{start_bidi_server, start_driver, wait_for_exit, LaunchOptions};
+
+    /// Options for a driver that another program starts, as npm's
+    /// `chromedriver` does.
+    fn wrapped() -> LaunchOptions {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        LaunchOptions::chrome(format!("{dir}/tests/support/wrapped-driver.sh"))
+    }
+
+    /// The pid of the driver itself, which it leaves in `dir`.
+    fn driver_in(dir: &std::path::Path) -> u32 {
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+        pid.trim().parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_another_program_started_is_stopped_with_it() {
+        let mut server = start_bidi_server(&wrapped()).await.unwrap();
+        let driver = driver_in(server.profile.as_ref().unwrap().path());
+        server.stop().await;
+        assert!(wait_for_exit(driver, Duration::from_secs(5)));
+    }
+
+    #[tokio::test]
+    async fn a_driver_that_another_program_started_goes_when_it_is_dropped() {
+        let server = start_driver(&wrapped()).await.unwrap();
+        let driver = driver_in(server.scratch.path());
+        drop(server);
+        assert!(wait_for_exit(driver, Duration::from_secs(5)));
+    }
+}
