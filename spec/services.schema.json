@@ -117,7 +117,7 @@
       "additionalProperties": { "$ref": "#/$defs/Database" }
     },
     "Migrate": {
-      "description": "The command that builds a database, as the project itself runs it. Spul runs it once against an empty database, with DATABASE_URL (or the database's variable) set to it, and gives each session a copy until an input, the command, dir or env changes. inputs are the files and directories, relative to spul.toml, that decide what it writes. A command that exits with anything but 0 is a tool error.",
+      "description": "The command that builds a database, as the project itself runs it. Spul runs it once against an empty database, with the database's variable (DATABASE_URL for postgres) set to it, and gives each session a copy until an input, the command, dir or env changes. inputs are the files and directories, relative to spul.toml, that decide what it writes. A command that exits with anything but 0 is a tool error.",
       "type": "object",
       "required": ["command", "inputs"],
       "properties": {

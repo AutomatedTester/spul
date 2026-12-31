@@ -36,7 +36,7 @@ export interface Slice {
 
 /** The command that builds a database, as the project itself runs it. */
 export interface Migrate {
-  /** The program and its arguments, run without a shell in dir, with DATABASE_URL naming an empty database. */
+  /** The program and its arguments, run without a shell in dir, with DATABASE_URL, or the variable of its database, naming an empty database. */
   command: string[];
   /** Relative to spul.toml; its directory when absent. */
   dir?: string;

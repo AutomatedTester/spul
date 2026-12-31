@@ -516,7 +516,8 @@ pub fn redis_inputs() -> String {
     sha256_of("spul.database-inputs.v1\nengine=redis")
 }
 
-/// The inputs of a database of any other engine: `sha256:<hex>` of
+/// The inputs of a database of `engine`. Those of Postgres and Redis are
+/// [`database_inputs`] and [`redis_inputs`]. Any other's: `sha256:<hex>` of
 /// `spul.database-inputs.v1`, `engine=<name>`, `migrations=<hash, or empty>`
 /// and `seed=<hash, or empty>`, joined by newlines. See `spec/world.md`.
 pub fn engine_inputs(
@@ -524,10 +525,16 @@ pub fn engine_inputs(
     migrations_hash: Option<&str>,
     seed_hash: Option<&str>,
 ) -> String {
+    let built = migrations_hash.unwrap_or_default();
+    match engine {
+        DatabaseEngine::Postgres => return database_inputs(built, seed_hash),
+        DatabaseEngine::Redis => return redis_inputs(),
+        DatabaseEngine::Mongodb => {}
+    }
     sha256_of(&format!(
         "spul.database-inputs.v1\nengine={}\nmigrations={}\nseed={}",
         engine.name(),
-        migrations_hash.unwrap_or_default(),
+        built,
         seed_hash.unwrap_or_default()
     ))
 }

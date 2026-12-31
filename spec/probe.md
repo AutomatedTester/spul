@@ -701,11 +701,20 @@ A probe that knows the service's MongoDB driver does this for each command:
   aggregation has its stages in place of the fields, each with those of a
   `$match`: `aggregate orders [$match {status}, $group, $sort]`. A command
   with no filter has none, as `insert orders`; one on no collection is its
-  name alone, as `commitTransaction`.
-- **How many rows.** How many documents came in the answer, or were inserted,
-  changed or deleted. A cursor's next batch is a `getMore` of its own. A
-  command that MongoDB answers with an error is not recorded, nor is a write
-  none of whose documents were written because of errors.
+  name alone, as `commitTransaction`. A command with several filters, as an
+  `update` of several, has the fields of them all, each once. A `bulkWrite`,
+  which can be on several collections, names each once and no fields:
+  `bulkWrite orders, lines`.
+- **How many rows.** For a read, how many documents came in the answer, or how
+  many values for a `distinct`; a `count` has 1. For a write, the `n` of the
+  answer: how many it inserted, matched or deleted, those an upsert added
+  included. For a `findAndModify`, 1 or 0. A write that asks for no
+  acknowledgement has 0, and is over once it is sent. A cursor's next batch is
+  a `getMore` of its own.
+- **What it does not record.** A command that MongoDB answers with an error, a
+  write with errors whose `n` is 0, and an empty answer to a `getMore` that
+  waited for something new, as how many of those there are depends on real
+  time.
 - **Which database.** The probe gives the server's `host:port` as `database`,
   and the daemon puts the name from `[databases]` in its place.
 - **What is work.** A command is work until it is answered, and so is waiting
@@ -715,8 +724,10 @@ A probe that knows the service's MongoDB driver does this for each command:
   `endSessions`, `killCursors`) is neither recorded nor work.
 - **Time.** The driver's own timers, by which it watches the server and its
   connections, keep to real time and are no timers of the session's clock.
-  Its ids (`ObjectId`) and the app's dates come from the session's clock and
-  seed.
+  Its ids (`ObjectId`) and the app's dates come from the session's clock, and
+  what is random in an id from the session's seed: where the driver draws that
+  from a source the probe does not take over, as PyMongo does, the probe seeds
+  the driver's own generator.
 
 ### What the daemon asks
 

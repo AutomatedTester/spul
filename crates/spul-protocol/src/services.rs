@@ -179,7 +179,7 @@ pub enum BuiltBy<'a> {
 #[serde(deny_unknown_fields)]
 pub struct Migrate {
     /// The program and its arguments, run without a shell in `dir`, with
-    /// `DATABASE_URL` naming an empty database.
+    /// `DATABASE_URL`, or the variable of its database, naming an empty database.
     pub command: Vec<String>,
     /// Relative to `spul.toml`; its directory when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]

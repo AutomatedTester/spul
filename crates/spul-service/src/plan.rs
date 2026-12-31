@@ -97,10 +97,13 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                 .get(&name)
                 .ok_or_else(|| bad(format!("no service called {name} in [services]")))?;
             for db in service.databases() {
-                if !databases.is_some_and(|d| d.contains_key(db)) {
+                let Some(database) = databases.and_then(|d| d.get(db)) else {
                     return Err(bad(format!(
                         "service {name} names database {db}, which [databases] does not declare"
                     )));
+                };
+                if database.engine == DatabaseEngine::Mongodb {
+                    return Err(ToolError::NotImplemented("MongoDB databases"));
                 }
             }
             let dir = match &service.dir {
@@ -178,7 +181,7 @@ fn reserved(name: &str) -> bool {
 fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
     let mut on_server: BTreeMap<String, &str> = BTreeMap::new();
     for (name, database) in config.databases.iter().flatten() {
-        if database.engine != DatabaseEngine::Redis && database.built_by().is_none() {
+        if database.engine == DatabaseEngine::Postgres && database.built_by().is_none() {
             return Err(bad(unbuilt(name)));
         }
         let env = database.migrate.iter().flat_map(|m| m.env.iter().flatten());
@@ -209,7 +212,7 @@ fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
             )));
         }
         // It has a server of its own.
-        if database.engine == DatabaseEngine::Redis {
+        if database.engine != DatabaseEngine::Postgres {
             continue;
         }
         let others: BTreeSet<String> = also().map(|(_, other)| beside(name, other)).collect();
@@ -269,9 +272,6 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
         check_name(name)?;
     }
     for (name, database) in config.databases.iter().flatten() {
-        if database.engine == DatabaseEngine::Mongodb {
-            return Err(ToolError::NotImplemented("MongoDB databases"));
-        }
         let Database {
             engine,
             variable,
@@ -286,6 +286,20 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
                 "database {name}: a Redis database starts empty, so it has no migrations, \
                  migrate, also or seed"
             )));
+        }
+        if *engine == DatabaseEngine::Mongodb {
+            if migrations.is_some() || also.is_some() || seed.is_some() {
+                return Err(bad(format!(
+                    "database {name}: a MongoDB database starts empty or is built by migrate, so \
+                     it has no migrations, also or seed"
+                )));
+            }
+            if ["admin", "config", "local"].contains(&name.as_str()) {
+                return Err(bad(format!(
+                    "database {name}: MongoDB keeps a database of its own called {name}: give this \
+                     one another name"
+                )));
+            }
         }
         let own = |var: &String| RESERVED.contains(&var.as_str()) || var.starts_with("SPUL_");
         if let Some(var) = variable.as_ref().filter(|var| own(var)) {
@@ -373,6 +387,24 @@ mod tests {
     fn a_mongodb_database_is_said_to_be_missing_and_not_run_as_another() {
         let mongodb = refused(json!({"engine": "mongodb"}), json!("jobs"));
         assert!(mongodb.contains("MongoDB databases"), "{mongodb}");
+        let files = json!({"engine": "mongodb", "migrations": "db"});
+        let files = refused(files, json!("jobs"));
+        assert!(files.contains("no migrations"), "{files}");
+    }
+
+    #[test]
+    fn only_a_mongodb_database_that_a_service_of_the_slice_names_stops_it() {
+        let planned = |name: &str| {
+            let config = json!({
+                "services": {"shop": {"start": ["s"], "runtime": "other", "port": 1}},
+                "databases": {name: {"engine": "mongodb"}},
+            });
+            let config: ServicesConfig = serde_json::from_value(config).unwrap();
+            plan(&config, None, Path::new("/repo"))
+        };
+        assert_eq!(planned("shop").unwrap().len(), 1);
+        let own = planned("admin").unwrap_err().to_string();
+        assert!(own.contains("called admin"), "{own}");
     }
 
     #[test]

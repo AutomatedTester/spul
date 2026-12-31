@@ -220,7 +220,7 @@ export function redisInputs(): Promise<string> {
   return sha256("spul.database-inputs.v1\nengine=redis");
 }
 
-/** The inputs of a database of any other engine. The same as Rust's engine_inputs; see spec/world.md. */
+/** The inputs of a database of an engine other than Postgres and Redis. The same as Rust's engine_inputs; see spec/world.md. */
 export function engineInputs(engine: "mongodb", migrationsHash?: string, seedHash?: string): Promise<string> {
   return sha256(["spul.database-inputs.v1", `engine=${engine}`, `migrations=${migrationsHash ?? ""}`, `seed=${seedHash ?? ""}`].join("\n"));
 }

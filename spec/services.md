@@ -269,7 +269,8 @@ inputs = ["scripts/seed.js"]
   database called as its key in `[databases]` is, such as
   `mongodb://127.0.0.1:27017/shop`. The server is the session's alone, so an
   app that names other databases on it itself can use them, and `migrate`
-  can fill them. The rules about variables are those for Redis, so a service
+  can fill them. The key cannot be `admin`, `config` or `local`, which are
+  MongoDB's own. The rules about variables are those for Redis, so a service
   never gets the `MONGODB_URI` of the machine Spul runs on.
 - Each MongoDB database of a session is a server of its own, a replica set of
   one, so transactions and change streams work.
@@ -280,9 +281,12 @@ inputs = ["scripts/seed.js"]
   [`probe.md`](probe.md), "MongoDB".
 - **Documents expire by the session's clock.** MongoDB deletes the documents
   that a TTL index says are over by the machine's clock, which may be years
-  from the session's. In a session whose clock is virtual that is turned off,
-  and Spul deletes them itself: at each stop of the clock on its way to a new
-  time, before any timer due then fires.
+  from the session's. That is turned off while `migrate` runs and in a session
+  whose clock is virtual. There Spul deletes them itself: before the services
+  start, after a reset or a restore, and at each stop of the clock on its way
+  to a new time, before any timer due then fires. The documents of a
+  time-series or a clustered collection, which expire without an index, do not
+  expire in such a session.
 - **The server's own time stays real.** `$$NOW`, `$currentDate` and
   `$$CLUSTER_TIME` give the machine's. An id or a date that the app's driver
   makes has the session's.
