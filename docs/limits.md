@@ -48,13 +48,14 @@ and where, is in [Supported frameworks](frameworks.md).
   failed. For all of that, a test has to use Spul's client.
 - **Spul's client finds elements by role and name.** There are no CSS
   selectors, XPath or test ids. A control that has no accessible name needs one,
-  unless it is the only one of its role.
-- **Its actions are tap, type, choose, scroll and hover.** There is none yet to
+  unless it is the only one of its role. A test cannot take the first or the
+  third of several matches: it says which one it means.
+- **Its actions are tap, type, choose, check, uncheck, scroll and hover.** There is none yet to
   drag something, to choose a file for an upload or to press a key by itself.
 - **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
   it, such as a payment form from another company. It does not see into a closed
   shadow root either.
-- **Back and forward work, and other events around the app do not yet**, such as
+- **Back, forward and reload work, and other events around the app do not yet**, such as
   going to the background or getting a push message.
 
 ## Runs that repeat

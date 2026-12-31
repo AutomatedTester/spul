@@ -125,8 +125,9 @@ test("adds to the basket", async (session) => {
 - **Elements have a role and a name**, as a screen reader says them. There are no
   CSS selectors, XPath or test ids. If you used `aria/` selectors, you have the
   names already.
-- **A name is the whole name.** `"£30"` does not find "Total: £30". Runs of spaces
-  count as one.
+- **A name is the whole name**, unless you say otherwise. `"£30"` does not find
+  "Total: £30", and `{ contains: "£30" }` does. Upper and lower case differ, and
+  runs of spaces count as one.
 - **Two matches are an error**, where `$` takes the first. Look inside something
   that has a name: `session.app.navigation("Main").link("Basket")`.
 - **Time stands still** unless a test moves it. A wait of up to 300 ms, such as that
@@ -163,7 +164,9 @@ reader.
 | `keys("Enter")` after typing | `type("mug\n")` |
 | `selectByVisibleText("Next day")` | `choose("Next day")` |
 | `moveTo()`, `scrollIntoView()` | `hover()`, `scroll()` |
+| `click()` on a checkbox, to tick it | `check()` or `uncheck()`, which press only if they have to |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
+| `browser.refresh()` | `session.reload()` |
 | `waitForDisplayed()`, `waitUntil()`, `pause()` | Nothing, if it only waited. If it is what the test is about, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
 | `pause(3000)`, for a timer of the app | `session.caller.call("clock.advance", { session: session.id, ms: 3000 })` |
 | `expect(el).toBeDisplayed()` | `expect(el).toBeVisible()` |
@@ -171,9 +174,13 @@ reader.
 | `expect(el).toBeEnabled()`, `.toBeDisabled()`, `.toHaveValue(v)` | The same |
 | `expect(el).toHaveText("Total: £30")`, `getText()` | `expect(session.app.role("text", "Total: £30")).toBeVisible()`: see below |
 | `toHaveTitle("Shop")` | `expect(session.app.role("document", "Shop")).toBeVisible()` |
-| `toBeSelected()`, `toBeChecked()` | No assertion yet. `session.tree()` says which are `checked` |
-| `toHaveUrl()`, `toHaveAttribute()` | Nothing. Check what the page shows for it |
-| `$$(".product")` and its length | Check what should be there, and what should not, by name |
+| `toHaveText(expect.stringContaining("£30"))` | `expect(session.app.role("text", { contains: "£30" })).toBeVisible()` |
+| `toBeChecked()`, or `toBeSelected()` on a checkbox or radio | `toBeChecked()`, or `toBeChecked(false)` for not |
+| `toBeSelected()` on an option | `toBeSelected()` |
+| `toHaveUrl("http://shop/basket")` | `expect(session).toHaveURL("/basket")`, where `*` matches any run of characters |
+| `toHaveAttribute("aria-current", "page")` | `toBeCurrent()` |
+| `toHaveAttribute()` of another | Nothing. Check what the page shows for it |
+| `toBeElementsArrayOfSize(3)`, `$$(".product").length` | `expect(session.app.role("listitem")).toHaveCount(3)`, of those a person can see |
 | `browser.execute()`, `getCSSProperty()` | Nothing. Check what a person would see |
 | `browser.mock(url)` | An answer in `spul.toml`: see below |
 | `saveScreenshot()` | Nothing. Every step has one, in `spul view` |
