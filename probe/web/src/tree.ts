@@ -1021,6 +1021,13 @@ class Builder {
     return out;
   }
 
+  /** Its name, which for a definition is its term, before a mere tooltip. */
+  private nameOf(n: AccessibilityNode, el: Element, role: string): string {
+    if (role !== "definition" || tag(el) !== "dd") return n.name;
+    const own = n.name && (el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby"));
+    return own ? n.name : collapse(termsOf(el)) || n.name;
+  }
+
   /** The tree node for an element, or null for a plain unnamed wrapper. */
   private element(n: AccessibilityNode, el: Element): TreeNode | null {
     let role = n.role;
@@ -1063,7 +1070,7 @@ class Builder {
     const node: TreeNode = {
       id: this.id(el),
       role,
-      name: n.name || (role === "definition" && tag(el) === "dd" ? collapse(termsOf(el)) : ""),
+      name: this.nameOf(n, el, role),
       states: statesOf(el, role, n.states, hidden, this.focused),
       actions: actionsOf(el, role),
       bounds: boundsOf(r),

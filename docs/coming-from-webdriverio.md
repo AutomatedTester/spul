@@ -273,8 +273,13 @@ beside a label becomes:
 await expect(session.app.role("definition", "Delivery")).toHaveText("Next day");
 ```
 
+A last `<dd>` with nothing but links or buttons, after another one, is taken for what
+changes that value, and has no name.
+
 A line break counts as a space, and what CSS writes in capitals is in capitals. What
-is in a field is not text: check that with `toHaveValue()`.
+is in a field is not text: check that with `toHaveValue()`. Text that is only moved
+off the page counts, as a screen reader reads it, so check `toBeVisible()` too where
+that matters.
 
 ### What should not be there
 

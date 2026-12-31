@@ -1565,33 +1565,50 @@ var __spulTree = (() => {
 
   // src/said.ts
   var INLINE = /^(inline|contents|ruby)/;
+  var NOT_TEXT = /* @__PURE__ */ new Set([
+    "script",
+    "style",
+    "template",
+    "noscript",
+    "title",
+    "desc",
+    "metadata",
+    "defs",
+    "select",
+    "textarea",
+    "progress",
+    "meter",
+    "video",
+    "audio",
+    "canvas",
+    "iframe"
+  ]);
   var isElement2 = (n) => n.nodeType === 1;
-  function isComposed(el) {
-    return [el, ...el.querySelectorAll("*")].some((e) => e.shadowRoot || e.localName === "slot");
-  }
   function said(n) {
     if (n.nodeType === 9) return said(n.body ?? n.documentElement);
     if (!isElement2(n)) return n.nodeValue ?? "";
-    if (!isComposed(n)) return n.innerText ?? n.textContent ?? "";
-    return joined(n, said, (text, st) => inCase(text, st.textTransform));
+    for (let el = n; el; el = el.assignedSlot ?? el.parentNode ?? el.host ?? null) {
+      if (isElement2(el) && getComputedStyle(el).opacity === "0") return "";
+    }
+    return NOT_TEXT.has(n.localName) ? "" : inside(n);
   }
-  function named(n) {
-    if (!isElement2(n)) return n.nodeValue ?? "";
-    if (n.getAttribute("aria-hidden") === "true") return "";
-    return n.getAttribute("aria-label") ?? (n.localName === "img" ? n.getAttribute("alt") ?? "" : joined(n, named, (text) => text));
+  function named(el) {
+    if (getComputedStyle(el).display === "none" || el.getAttribute("aria-hidden") === "true") return "";
+    return el.getAttribute("aria-label") ?? (el.localName === "img" ? el.getAttribute("alt") ?? "" : inside(el, named, (text) => text));
   }
-  function joined(el, say, textOf) {
+  function inside(el, say = inside, written = inCase) {
     const st = getComputedStyle(el);
+    if (st.contentVisibility === "hidden") return "";
     let text = "";
     for (const child of childrenOf(el)) {
       if (!isElement2(child)) {
-        if (child.nodeType === 3 && st.visibility === "visible") text += textOf(child.nodeValue ?? "", st);
+        if (child.nodeType === 3 && st.visibility === "visible") text += written(child.nodeValue ?? "", st.textTransform);
         continue;
       }
-      const { display } = getComputedStyle(child);
-      if (display === "none") continue;
+      const { display, opacity } = getComputedStyle(child);
+      if (display === "none" || opacity === "0" || NOT_TEXT.has(child.localName)) continue;
       if (child.localName === "br") text += "\n";
-      text += INLINE.test(display) ? say(child) : `
+      else text += INLINE.test(display) ? say(child) : `
 ${say(child)}
 `;
     }
@@ -1599,12 +1616,16 @@ ${say(child)}
   }
   function childrenOf(el) {
     if (el.shadowRoot) return [...el.shadowRoot.childNodes];
+    if (el.localName === "details" && !el.open) {
+      return [...el.children].filter((c) => c.localName === "summary").slice(0, 1);
+    }
     const assigned = el.localName === "slot" ? el.assignedNodes() : [];
     return assigned.length ? assigned : [...el.childNodes];
   }
   function inCase(text, transform) {
     if (transform === "uppercase") return text.toUpperCase();
-    return transform === "lowercase" ? text.toLowerCase() : text;
+    if (transform === "lowercase") return text.toLowerCase();
+    return transform === "capitalize" ? text.replace(/(?<![\p{L}\p{N}\p{M}_'’])\p{L}/gu, (c) => c.toUpperCase()) : text;
   }
   var CONTROLS = "a, button, input, select, textarea, [role=button], [role=link]";
   function isControls(dd) {
@@ -1612,24 +1633,25 @@ ${say(child)}
     const texts = dd.ownerDocument.createTreeWalker(dd, NodeFilter.SHOW_TEXT);
     while (texts.nextNode()) {
       const text = texts.currentNode;
-      if (text.data.trim() && !text.parentElement?.closest(CONTROLS)) return false;
+      const parent = text.parentElement;
+      if (text.data.trim() && parent && !parent.closest(CONTROLS) && parent.getClientRects().length > 0) return false;
     }
     return true;
   }
   function termsOf(dd) {
-    const beside = (from, to, name) => {
-      const found = [];
-      for (let el = from[to]; el && /^(dt|dd|script|template)$/.test(el.localName); el = el[to]) {
-        if (el.localName === name) found.push(el);
-        else if (/^d[td]$/.test(el.localName)) break;
-      }
-      return found;
-    };
-    const before = beside(dd, "previousElementSibling", "dd");
-    const terms = beside(before.at(-1) ?? dd, "previousElementSibling", "dt").reverse();
-    const others = [...before, ...beside(dd, "nextElementSibling", "dd")];
-    if (isControls(dd) && others.some((other) => !isControls(other))) return "";
-    return terms.map(named).join(" ");
+    const terms = [];
+    let isFirst = true;
+    for (let el = dd.previousElementSibling; el; el = el.previousElementSibling) {
+      if (el.localName === "dt") terms.unshift(named(el));
+      else if (el.localName === "dd") {
+        if (terms.length > 0) break;
+        isFirst = false;
+      } else if (!/^(script|template)$/.test(el.localName)) break;
+    }
+    let next = dd.nextElementSibling;
+    while (next && /^(script|template)$/.test(next.localName)) next = next.nextElementSibling;
+    if (!isFirst && next?.localName !== "dd" && isControls(dd)) return "";
+    return terms.join(" ");
   }
 
   // src/tree.ts
@@ -2011,13 +2033,13 @@ ${say(child)}
     }
     return isMoved ? box : r;
   }
-  function seenOf(doc, panel, inside) {
+  function seenOf(doc, panel, inside2) {
     const { width, height } = viewportSize(doc);
     return uncut(doc, panel, {
-      left: Math.max(0, inside.left),
-      top: Math.max(0, inside.top),
-      right: Math.min(width, inside.right),
-      bottom: Math.min(height, inside.bottom)
+      left: Math.max(0, inside2.left),
+      top: Math.max(0, inside2.top),
+      right: Math.min(width, inside2.right),
+      bottom: Math.min(height, inside2.bottom)
     });
   }
   var isEmpty = (e) => e.right - e.left < 1 || e.bottom - e.top < 1;
@@ -2296,6 +2318,12 @@ ${say(child)}
       }
       return out;
     }
+    /** Its name, which for a definition is its term, before a mere tooltip. */
+    nameOf(n, el, role) {
+      if (role !== "definition" || tag(el) !== "dd") return n.name;
+      const own = n.name && (el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby"));
+      return own ? n.name : collapse(termsOf(el)) || n.name;
+    }
     /** The tree node for an element, or null for a plain unnamed wrapper. */
     element(n, el) {
       let role = n.role;
@@ -2335,7 +2363,7 @@ ${say(child)}
       const node = {
         id: this.id(el),
         role,
-        name: n.name || (role === "definition" && tag(el) === "dd" ? collapse(termsOf(el)) : ""),
+        name: this.nameOf(n, el, role),
         states: statesOf(el, role, n.states, hidden, this.focused),
         actions: actionsOf(el, role),
         bounds: boundsOf(r),
@@ -2539,12 +2567,12 @@ ${say(child)}
      * clicks. Undefined when `there`, topmost first, has nothing that settles it.
      */
     showsThrough(there, x, y, self, within = []) {
-      const inside = /* @__PURE__ */ new Map();
+      const inside2 = /* @__PURE__ */ new Map();
       for (const [i, e] of there.entries()) {
         const shadow = e.shadowRoot;
         if (shadow && !within.includes(shadow)) {
-          let left = inside.get(shadow);
-          if (!left) inside.set(shadow, left = shadow.elementsFromPoint(x, y));
+          let left = inside2.get(shadow);
+          if (!left) inside2.set(shadow, left = shadow.elementsFromPoint(x, y));
           const more = left.every((l) => l.getRootNode() === shadow) && there.includes(e, i + 1);
           const run = left.splice(0, more ? 1 : left.length);
           const inner = this.showsThrough(run, x, y, self, [...within, shadow]);
