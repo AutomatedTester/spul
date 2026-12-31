@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:79743548cd62334f143d56bca1bf151112d03e333ec527dc5dd8bef35df81b3f
+# spul:generated sha256:cba814977dba261e128e6ca406c71323d5f4d2234fe01dfa2c59d9df6feec660
 name: spul-move-from-playwright
 description: "Move a project's Playwright tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace Playwright tests."
 license: Apache-2.0
@@ -17,8 +17,8 @@ line: read what each test is about, and write that.
    objects. Some tests stay in Playwright, as Spul has nothing for them. They need:
 
    - WebKit, a phone's touch or user agent, or a site the project does not build;
-   - a file upload or download, a drag, a double or right click, or a key pressed by itself
-     (Enter after typing works);
+   - a download, a double or right click, a drag by a number of pixels, or a file dropped on
+     the page from outside;
    - a date field or a slider: `type` leaves a date empty, and passes;
    - a location, a permission, dark mode, cookies, headers or being offline;
    - an iframe, a new tab, two pages at once, or a yes to the browser's own `confirm`;
@@ -114,7 +114,9 @@ line: read what each test is about, and write that.
 | `a.getByRole`, `filter`, `first`, `nth` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
 | `click`, `hover`, `scrollIntoViewIfNeeded` | `tap()`, `hover()`, `scroll()` |
 | `fill(v)`, `clear()` | `type(v)`, which replaces what is there; `type("")` |
-| `press("Enter")` after typing | `type("mug\n")` |
+| `press(key)`, `keyboard.press(key)` | `type("mug\n")` for Enter after typing. Else `press(key)` on an element that has the focus, or a field; `session.press(key)`: it goes to what has the focus |
+| `setInputFiles(path)` | `upload("path/in/the/repository.png")` on what a person presses to pick the file. For a hidden input that is its button, or `role("text", t)` of its label |
+| `dragTo(other)` | `dragTo(other)`. Firefox does not drop what has `draggable`: run that test in Chrome |
 | `check`, `uncheck` | `tap()`, which turns it to the other |
 | `selectOption(v)` | `choose(text)`: what the option says, not its `value` |
 | `goBack`, `reload` | `session.lifecycle({ event: "back" })`; `session.open()` with the same address |

@@ -42,7 +42,7 @@ Keep these tests in Playwright. Spul has nothing for them yet:
 | --- | --- |
 | Runs in WebKit | Spul runs in Chrome, Edge and Firefox |
 | Needs a phone's touch or user agent, as `devices["iPhone 15"]` gives | Spul sets the size of the page, the locale and the time zone |
-| Uploads or downloads a file, drags something, clicks twice or with the right button, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
+| Downloads a file, clicks twice or with the right button, drags by a number of pixels, or drops a file on the page from outside | There is no such action. A drag goes from one element to another, and a file is picked in the browser's own dialog |
 | Fills in a date, or moves a slider | `type()` does not set these yet. On a date it passes, and the field stays empty |
 | Sets a location, a permission, dark mode, cookies or headers, or goes offline | Spul has no setting for it |
 | Works inside an iframe | Spul sees the frame, and not what is in it |
@@ -294,6 +294,9 @@ shopTest("adds to the basket", async (shop) => {
 | `click()`, `hover()`, `scrollIntoViewIfNeeded()` | `tap()`, `hover()`, `scroll()` |
 | `fill("mug")`, `clear()` | `type("mug")`, which replaces what was there; `type("")` |
 | `press("Enter")` after typing | `type("mug\n")` |
+| `locator.press("ArrowDown")`, `page.keyboard.press("Escape")` | `press("ArrowDown")` on an element that has the focus or a field, `session.press("Escape")` |
+| `setInputFiles("test/photo.png")` | `upload("test/photo.png")` on what a person presses to pick the file |
+| `dragTo(other)` | `dragTo(other)`. Firefox does not drop what has `draggable`: run that test in Chrome |
 | `check()`, `uncheck()` | `tap()`, which turns it to the other |
 | `selectOption("Next day")` | `choose("Next day")`: what it says, and not its `value` |
 | `page.goBack()`, `page.goForward()` | `session.lifecycle({ event: "back" })`, or `"forward"` |
