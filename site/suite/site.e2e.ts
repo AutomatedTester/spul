@@ -39,3 +39,12 @@ test("a search finds the part of a guide that has the word", async (session) => 
   await app.dialog("Search").link("Finding out why a run is slow").tap();
   await expect(app.heading("Adopting Spul")).toBeVisible();
 });
+
+test("light or dark, once chosen, stays on the next page", async (session) => {
+  const { app } = session;
+  await open(session, "/docs/adopting/");
+  await app.role("combobox", "Select theme").choose("Light");
+  await app.navigation("Main").link("Supported frameworks").tap();
+  await expect(app.heading("Supported frameworks")).toBeVisible();
+  await expect(app.role("combobox", "Select theme")).toHaveValue("Light");
+});
