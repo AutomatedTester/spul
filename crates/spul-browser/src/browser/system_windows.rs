@@ -1,7 +1,7 @@
 //! What driving a browser takes on Windows, where a job object holds a
 //! browser with everything it started, and no process is signalled.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use serde_json::{json, Value};
 use tokio::process::Child;
@@ -15,6 +15,10 @@ use super::{remove_profile_dir, BrowserKind, Profile, BROWSER_EXIT};
 /// Chrome has started ("unable to connect to renderer"). With a port among
 /// the arguments too, chromedriver uses that.
 pub(super) const BIDI_ARGS: &[&str] = &["--remote-debugging-pipe"];
+
+/// How long the files of a browser that has ended may stay in use. On a busy
+/// machine that is for seconds after Windows has stopped listing it.
+pub(super) const PROFILE_FREE: Duration = Duration::from_secs(30);
 
 /// What uses a profile: the process Spul started, with the browser and all
 /// its helpers.
@@ -111,7 +115,7 @@ pub(crate) fn keep_profile_in(dir: &Path, capabilities: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-    use std::{process::Stdio, time::Duration};
+    use std::process::Stdio;
 
     use tokio::process::Command;
 
