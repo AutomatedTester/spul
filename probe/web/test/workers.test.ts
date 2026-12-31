@@ -281,3 +281,7 @@ test("what a page starts as it hears a worker is set aside once the two go on fo
   w.says();
   assert.equal(p.asides(), 1);
 });
+
+test("a page is let go of long before Spul gives up on it, after ten seconds", () => {
+  assert.ok(WORKER_SILENCE_MS + WORKER_LIMIT_MS <= 7000);
+});
