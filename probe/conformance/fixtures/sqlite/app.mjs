@@ -69,7 +69,7 @@ const routes = {
   },
   "POST /unheard": async () => store.unheard("SELECT nope FROM notes"),
   "POST /strict": async () => {
-    await store.script("PRAGMA trusted_schema = OFF");
+    await store.script("PRAGMA foreign_keys = ON; DROP TABLE IF EXISTS gone; PRAGMA trusted_schema = OFF");
     await store.run("INSERT INTO notes (text) VALUES ('strict')");
     return store.all("SELECT at FROM notes WHERE text = 'strict'");
   },
