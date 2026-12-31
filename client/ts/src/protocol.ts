@@ -127,7 +127,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "offline", "online"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
@@ -220,7 +220,7 @@ export type ProbeCommand =
   | { type: "clock.advance"; to_ms: number }
   | { type: "clock.now" }
   /** The navigation to url ended and brought no new page: stop waiting for one. */
-  | { type: "navigation.ended"; url: string }
+  | { type: "navigation.ended"; url: string; download?: boolean }
   /** The document asked for code that its HTML did not name; called: with import(), as far as the browser can tell. */
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
@@ -945,6 +945,14 @@ export interface Methods {
   "component.mount": { params: ComponentMountParams; result: ComponentMountResult };
 }
 
+/** A file the browser saved for the person. handle reads what is in it (handle.read), in base64. */
+export interface Download {
+  /** The name the browser suggested. */
+  name: string;
+  bytes: number;
+  handle: string;
+}
+
 export interface ActPerformResult {
   outcome: Outcome;
   received_by: string;
@@ -953,6 +961,8 @@ export interface ActPerformResult {
   bytes?: number;
   /** When the diff was cut to fit max_bytes: handles for the rest. */
   handles?: string[];
+  /** The files the browser saved because of the action. */
+  downloads?: Download[];
 }
 
 export interface HandleReadParams {
