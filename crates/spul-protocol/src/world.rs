@@ -529,7 +529,7 @@ pub fn engine_inputs(
     match engine {
         DatabaseEngine::Postgres => return database_inputs(built, seed_hash),
         DatabaseEngine::Redis => return redis_inputs(),
-        DatabaseEngine::Mongodb => {}
+        DatabaseEngine::Mongodb | DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {}
     }
     sha256_of(&format!(
         "spul.database-inputs.v1\nengine={}\nmigrations={}\nseed={}",
