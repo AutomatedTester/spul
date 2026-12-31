@@ -21,9 +21,6 @@ const FINISH_GRACE: Duration = Duration::from_secs(30);
 /// How long dropping a server waits for it to stop before it is killed.
 const DROP_GRACE: Duration = Duration::from_secs(1);
 
-/// How long a stopped server's directory has to be deleted: once is enough.
-pub(super) const DELETE_GRACE: Duration = Duration::ZERO;
-
 /// Where each version of Postgres is installed, by its number.
 pub(super) fn installed() -> PathBuf {
     "/usr/lib/postgresql".into()

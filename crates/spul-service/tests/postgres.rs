@@ -5,8 +5,11 @@
 use std::{collections::BTreeMap, path::Path};
 
 use serde_json::json;
-use spul_protocol::{services::Database, tool::ToolError};
-use spul_service::{Databases, Postgres, Recipe};
+use spul_protocol::{
+    services::Database,
+    tool::{ToolError, ToolResult},
+};
+use spul_service::{databases::create, engine::Server, postgres, Databases, Postgres, Recipe};
 
 async fn server() -> Option<Postgres> {
     match Postgres::start().await {
@@ -46,7 +49,7 @@ async fn a_database_is_built_from_its_migrations_in_name_order() {
         "CREATE TABLE tiers (percent int);",
     );
     write(dir.path(), "notes.md", "not SQL");
-    pg.create("pricing", dir.path()).await.unwrap();
+    create(&pg, "pricing", dir.path()).await.unwrap();
     assert_eq!(
         pg.query("pricing", "SELECT sum(percent) FROM tiers")
             .await
@@ -76,7 +79,7 @@ async fn a_database_is_built_from_its_migrations_in_name_order() {
     pg.query("pricing", "INSERT INTO tiers VALUES (5)")
         .await
         .unwrap();
-    pg.create("pricing", dir.path()).await.unwrap();
+    create(&pg, "pricing", dir.path()).await.unwrap();
     assert_eq!(
         pg.query("pricing", "SELECT count(*) FROM tiers")
             .await
@@ -91,8 +94,7 @@ async fn a_migration_that_fails_is_a_tool_error_naming_its_file() {
     let Some(pg) = server().await else { return };
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "001_bad.sql", "CREATE TABEL tiers ();");
-    let error = pg
-        .create("pricing", dir.path())
+    let error = create(&pg, "pricing", dir.path())
         .await
         .unwrap_err()
         .to_string();
@@ -100,7 +102,7 @@ async fn a_migration_that_fails_is_a_tool_error_naming_its_file() {
         error.contains("001_bad.sql") && error.contains("TABEL"),
         "{error}"
     );
-    let missing = pg.create("cart", &dir.path().join("none")).await;
+    let missing = create(&pg, "cart", &dir.path().join("none")).await;
     let error = missing.unwrap_err().to_string();
     assert!(error.contains("cart") && error.contains("none"), "{error}");
     pg.stop().await.unwrap();
@@ -147,9 +149,15 @@ fn migrations(name: &str, dir: &Path) -> BTreeMap<String, Recipe> {
     recipe(dir, name, json!({"engine": "postgres", "migrations": "."}))
 }
 
+/// A server with the databases of `from`.
+async fn serve_on(databases: &Databases, from: &BTreeMap<String, Recipe>) -> ToolResult<Postgres> {
+    let server = databases.serve(&postgres::Engine, from).await?;
+    Ok(*server.into_any().downcast().expect("a Postgres server"))
+}
+
 /// A server with the databases of `from`, or `None` where it cannot run.
 async fn serve(databases: &Databases, from: &BTreeMap<String, Recipe>) -> Option<Postgres> {
-    match databases.serve(from).await {
+    match serve_on(databases, from).await {
         Ok(pg) => Some(pg),
         Err(e) => cannot_run(e),
     }
@@ -176,7 +184,7 @@ async fn servers_of_the_same_migrations_are_copies_that_share_nothing() {
         .unwrap();
 
     // While the first still runs.
-    let two = databases.serve(&from).await.unwrap();
+    let two = serve_on(&databases, &from).await.unwrap();
     assert_eq!(two.query("cart", ids).await.unwrap(), built);
     let roles = "SELECT count(*) FROM pg_roles WHERE rolname = 'one'";
     assert_eq!(two.query("cart", roles).await.unwrap(), "0");
@@ -201,12 +209,12 @@ async fn an_edited_migration_is_applied_to_the_next_server() {
     pg.stop().await.unwrap();
 
     write(dir.path(), "001_t.sql", "CREATE TABLE t AS SELECT 2 AS n;");
-    let pg = databases.serve(&from).await.unwrap();
+    let pg = serve_on(&databases, &from).await.unwrap();
     assert_eq!(pg.query("cart", "SELECT n FROM t").await.unwrap(), "2");
     pg.stop().await.unwrap();
 
     write(dir.path(), "002_t.sql", "UPDATE t SET n = 3;");
-    let pg = databases.serve(&from).await.unwrap();
+    let pg = serve_on(&databases, &from).await.unwrap();
     assert_eq!(pg.query("cart", "SELECT n FROM t").await.unwrap(), "3");
     pg.stop().await.unwrap();
 }
@@ -229,7 +237,7 @@ async fn a_migration_that_reads_another_file_is_applied_each_time() {
     pg.stop().await.unwrap();
 
     write(other.path(), "seed.sql", "INSERT INTO t VALUES (2);");
-    let pg = databases.serve(&from).await.unwrap();
+    let pg = serve_on(&databases, &from).await.unwrap();
     assert_eq!(pg.query("cart", "SELECT n FROM t").await.unwrap(), "2");
     pg.stop().await.unwrap();
 }
@@ -355,14 +363,14 @@ async fn a_projects_command_builds_its_databases_once_until_an_input_changes() {
 
     // What Python writes as it runs is no input, and each has its own copy.
     write(dir.path(), "app/db/__pycache__/m.pyc", "");
-    let pg = databases.serve(&from).await.unwrap();
+    let pg = serve_on(&databases, &from).await.unwrap();
     let jobs = "SELECT count(*) FROM jobs";
     assert_eq!(pg.query("shop_queue", jobs).await.unwrap(), "0");
     pg.stop().await.unwrap();
     assert_eq!(times_run(dir.path()), 1);
 
     write(dir.path(), "app/db/2.sql", "UPDATE t SET n = 2");
-    let pg = databases.serve(&from).await.unwrap();
+    let pg = serve_on(&databases, &from).await.unwrap();
     assert_eq!(pg.query("shop", "SELECT n FROM t").await.unwrap(), "2");
     pg.stop().await.unwrap();
     assert_eq!(times_run(dir.path()), 2);
@@ -374,7 +382,7 @@ async fn a_command_that_fails_is_a_tool_error_with_its_output() {
     let (dir, from) = project(json!({}));
     std::env::set_var("SPUL_LEAK", "yes");
     write(dir.path(), "app/db/2.sql", "UPDATE missing SET n = 2");
-    let error = match databases.serve(&from).await {
+    let error = match serve_on(&databases, &from).await {
         Ok(_) => panic!("the migration fails"),
         Err(e) => e.to_string(),
     };
@@ -387,7 +395,12 @@ async fn a_command_that_fails_is_a_tool_error_with_its_output() {
     }
     // Put right, it is built.
     write(dir.path(), "app/db/2.sql", "UPDATE t SET n = 2");
-    databases.serve(&from).await.unwrap().stop().await.unwrap();
+    serve_on(&databases, &from)
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -397,7 +410,7 @@ async fn a_command_or_an_input_that_is_not_there_is_a_tool_error() {
         let migrate = json!({"command": [command], "inputs": [input]});
         let table = json!({"engine": "postgres", "migrate": migrate});
         let from = recipe(dir.path(), "shop", table);
-        let Err(error) = Databases::default().serve(&from).await else {
+        let Err(error) = serve_on(&Databases::default(), &from).await else {
             panic!("{command} {input}");
         };
         let why = error.to_string();
@@ -455,7 +468,7 @@ async fn stopping_ends_a_build_and_what_its_command_started() {
     let from = beating(dir.path(), 60);
     let building = tokio::spawn({
         let databases = databases.clone();
-        async move { databases.serve(&from).await.map(drop) }
+        async move { serve_on(&databases, &from).await.map(drop) }
     });
     while !dir.path().join("beats").exists() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -473,9 +486,9 @@ async fn calls_that_wait_for_a_build_that_fails_fail_with_it() {
     let tool = "import time\nopen('ran', 'a').write('x')\ntime.sleep(1)\nexit('no')\n";
     write(dir.path(), "app/migrate.py", tool);
     let three = tokio::join!(
-        databases.serve(&from),
-        databases.serve(&from),
-        databases.serve(&from)
+        serve_on(&databases, &from),
+        serve_on(&databases, &from),
+        serve_on(&databases, &from)
     );
     for result in [three.0, three.1, three.2] {
         let Err(why) = result else {
@@ -488,7 +501,7 @@ async fn calls_that_wait_for_a_build_that_fails_fail_with_it() {
     }
     assert_eq!(times_run(dir.path()), 1);
     // A later call tries again.
-    assert!(databases.serve(&from).await.is_err());
+    assert!(serve_on(&databases, &from).await.is_err());
     assert_eq!(times_run(dir.path()), 2);
 }
 
@@ -590,7 +603,7 @@ async fn time_read_in_a_database_is_what_its_clock_was_set_to() {
     assert_eq!(ask(&pg, &seconds("now()")).await, "946684802");
 
     // Another session's copy has a time of its own.
-    let other = databases.serve(&from).await.unwrap();
+    let other = serve_on(&databases, &from).await.unwrap();
     assert_eq!(ask(&other, recent).await, "t");
     drop(clock);
     pg.stop().await.unwrap();

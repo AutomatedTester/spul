@@ -53,7 +53,7 @@ use spul_service::{
     plan::{plan, Member, Planned},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
-    DatabaseClock, Postgres, Recipe, Redis,
+    Clocks, Recipe, Redis, Servers,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
@@ -585,10 +585,10 @@ pub(crate) struct Live {
     probed: BTreeSet<String>,
     /// What each service with a probe runs, every one of which loads it.
     probes: BTreeSet<Member>,
-    postgres: Option<Postgres>,
+    databases: Servers,
     redis: Vec<Redis>,
     /// What sets the time its databases read, unless time is real.
-    database_clock: tokio::sync::Mutex<Option<DatabaseClock>>,
+    database_clock: tokio::sync::Mutex<Option<Clocks>>,
     /// `None` when time is real.
     clock: Option<Arc<Position>>,
     seed: u32,
@@ -967,7 +967,7 @@ impl Live {
     pub(crate) fn clock_rests(&self) {
         // One that is being set is in use, and rests after that.
         if let Ok(mut databases) = self.database_clock.try_lock() {
-            databases.iter_mut().for_each(DatabaseClock::rest);
+            databases.iter_mut().for_each(Clocks::rest);
         }
     }
 
@@ -1563,10 +1563,8 @@ impl Live {
                 .scribe
                 .tool_error("a call was still using the services' gate when the session ended"),
         }
-        if let Some(postgres) = self.postgres {
-            if let Err(e) = postgres.stop().await {
-                self.scribe.tool_error(&e.to_string());
-            }
+        for e in self.databases.stop().await {
+            self.scribe.tool_error(&e.to_string());
         }
         for redis in self.redis {
             if let Err(e) = redis.stop().await {
@@ -2092,9 +2090,8 @@ pub(crate) struct Prepared {
     /// The tape to record, and the hash of the code it is recorded from.
     recording: Option<(gate::Recording, String)>,
     load: ProbeLoad,
-    /// How the databases on `postgres` were built, by name.
-    recipes: BTreeMap<String, Recipe>,
-    postgres: Option<Postgres>,
+    /// The servers of all other databases.
+    databases: Servers,
     /// The Redis databases, by name, with the variable of each.
     redis: BTreeMap<String, (String, Redis)>,
 }
@@ -2172,13 +2169,8 @@ impl Prepared {
     ) -> EngineResult<Prepared> {
         let load = probes(root, &planned)?;
         let recipes = recipes(root, &config, &planned)?;
-        let postgres = async {
-            match recipes.is_empty() {
-                true => Ok(None),
-                false => shared.databases.serve(&recipes).await.map(Some),
-            }
-        };
-        let (postgres, redis) = tokio::try_join!(postgres, redis(&config, &planned))?;
+        let databases = shared.databases.servers(recipes);
+        let (databases, redis) = tokio::try_join!(databases, redis(&config, &planned))?;
         Ok(Prepared {
             outside: shared.outside()?,
             root: root.to_path_buf(),
@@ -2190,8 +2182,7 @@ impl Prepared {
             reliance,
             recording,
             load,
-            recipes,
-            postgres,
+            databases,
             redis,
         })
     }
@@ -2210,8 +2201,7 @@ impl Prepared {
             reliance,
             recording,
             load,
-            recipes,
-            postgres,
+            databases,
             redis,
         } = self;
         let (recording, code) = recording.unzip();
@@ -2339,27 +2329,21 @@ impl Prepared {
         .await?;
 
         // Before the services start, which may write to them as they do.
-        let database_clock = match (&postgres, &clock) {
-            (Some(postgres), Some(clock)) => {
-                let mut databases = postgres.clock(&recipes);
+        let database_clock = match &clock {
+            Some(clock) => {
+                let mut databases = databases.clock();
                 databases.set(clock.now()).await?;
                 databases.rest();
                 Some(databases)
             }
-            _ => None,
+            None => None,
         };
         let environment = Environment {
             databases: {
-                let postgres = postgres.iter().flat_map(|postgres| {
-                    let urls = |(name, recipe): (&String, &Recipe)| {
-                        (name.clone(), recipe.urls(name, postgres))
-                    };
-                    recipes.iter().map(urls)
-                });
                 let redis = redis.iter().map(|(name, (variable, redis))| {
                     (name.clone(), [(variable.clone(), redis.url())].into())
                 });
-                postgres.chain(redis).collect()
+                databases.urls().into_iter().chain(redis).collect()
             },
             inherited: spul_service::INHERITED
                 .iter()
@@ -2441,7 +2425,7 @@ impl Prepared {
             services: planned.iter().map(|p| p.name.clone()).collect(),
             probed,
             probes,
-            postgres,
+            databases,
             redis: redis.into_values().map(|(_, redis)| redis).collect(),
             database_clock: tokio::sync::Mutex::new(database_clock),
             clock,
@@ -2602,7 +2586,7 @@ async fn redis(
     Ok(started)
 }
 
-/// How each Postgres database among them is built.
+/// How each database among them is built, but Redis's, which start empty.
 fn recipes(
     root: &Path,
     config: &ServicesConfig,
@@ -2612,7 +2596,7 @@ fn recipes(
     let declared = names(planned)
         .filter_map(|name| Some((name, config.databases.as_ref().and_then(|d| d.get(name))?)));
     declared
-        .filter(|(_, database)| database.engine == DatabaseEngine::Postgres)
+        .filter(|(_, database)| database.engine != DatabaseEngine::Redis)
         .map(|(name, database)| Ok((name.clone(), Recipe::new(name, database, root)?)))
         .collect()
 }
