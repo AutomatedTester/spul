@@ -73,15 +73,20 @@ impl SessionClock {
 }
 
 /// The name of a database that a probe calls `called`, where it has another:
-/// the one in `names`, or for a file inside `dir` its path from there.
+/// the one in `names`, or for a file beside one of those or inside `dir` its
+/// path from there.
 fn name_of(called: &str, names: &BTreeMap<String, String>, dir: Option<&Path>) -> Option<String> {
     let called = system::plain(called);
     if let Some(name) = names.get(&called) {
         return Some(name.clone());
     }
-    let dir = system::plain(&dir?.to_string_lossy());
-    let within = called.strip_prefix(&dir)?.strip_prefix('/')?;
-    Some(within.to_owned())
+    let within = |dir: &str| called.strip_prefix(dir)?.strip_prefix('/');
+    // The session's own directory, whose name is another each time.
+    let mut beside = names.keys().filter_map(|file| file.rsplit_once('/'));
+    if let Some(within) = beside.find_map(|(own, _)| within(own)) {
+        return Some(within.to_owned());
+    }
+    within(&system::plain(&dir?.to_string_lossy())).map(str::to_owned)
 }
 
 /// What a session admits the probes of one service with.
