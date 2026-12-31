@@ -73,6 +73,9 @@ function assertion(result: AssertResult): AssertResult {
 
 type ActResult = Methods["act.perform"]["result"];
 
+/** An accessible name in full, or a part of one. Upper and lower case differ. */
+export type Name = string | { contains: string };
+
 /** A place to look for elements: the whole app, or inside another element. */
 export class Scope {
   readonly session: Session;
@@ -83,10 +86,11 @@ export class Scope {
     this.#within = within;
   }
 
-  /** Any element by its role and, optionally, its accessible name. */
-  role(role: string, name?: string): Element {
-    const locator: Locator = { role };
-    if (name !== undefined) locator.name = name;
+  /** Any element by its role and, optionally, its accessible name or a part
+   * of it: role("row", { contains: "ada@example.com" }). */
+  role(role: string, name?: Name): Element {
+    const locator: Locator =
+      name === undefined ? { role } : typeof name === "string" ? { role, name } : { role, contains: name.contains };
     if (this.#within) locator.within = this.#within;
     return new Element(this.session, locator);
   }
@@ -98,23 +102,23 @@ export class Scope {
     return new Element(this.session, locator);
   }
 
-  alert(name?: string): Element { return this.role("alert", name); }
-  button(name?: string): Element { return this.role("button", name); }
-  checkbox(name?: string): Element { return this.role("checkbox", name); }
-  dialog(name?: string): Element { return this.role("dialog", name); }
-  heading(name?: string): Element { return this.role("heading", name); }
-  img(name?: string): Element { return this.role("img", name); }
-  link(name?: string): Element { return this.role("link", name); }
-  list(name?: string): Element { return this.role("list", name); }
-  navigation(name?: string): Element { return this.role("navigation", name); }
-  region(name?: string): Element { return this.role("region", name); }
-  row(name?: string): Element { return this.role("row", name); }
-  searchbox(name?: string): Element { return this.role("searchbox", name); }
-  status(name?: string): Element { return this.role("status", name); }
-  table(name?: string): Element { return this.role("table", name); }
-  textbox(name?: string): Element { return this.role("textbox", name); }
-  tree(name?: string): Element { return this.role("tree", name); }
-  treeitem(name?: string): Element { return this.role("treeitem", name); }
+  alert(name?: Name): Element { return this.role("alert", name); }
+  button(name?: Name): Element { return this.role("button", name); }
+  checkbox(name?: Name): Element { return this.role("checkbox", name); }
+  dialog(name?: Name): Element { return this.role("dialog", name); }
+  heading(name?: Name): Element { return this.role("heading", name); }
+  img(name?: Name): Element { return this.role("img", name); }
+  link(name?: Name): Element { return this.role("link", name); }
+  list(name?: Name): Element { return this.role("list", name); }
+  navigation(name?: Name): Element { return this.role("navigation", name); }
+  region(name?: Name): Element { return this.role("region", name); }
+  row(name?: Name): Element { return this.role("row", name); }
+  searchbox(name?: Name): Element { return this.role("searchbox", name); }
+  status(name?: Name): Element { return this.role("status", name); }
+  table(name?: Name): Element { return this.role("table", name); }
+  textbox(name?: Name): Element { return this.role("textbox", name); }
+  tree(name?: Name): Element { return this.role("tree", name); }
+  treeitem(name?: Name): Element { return this.role("treeitem", name); }
 }
 
 /** One element, found by meaning. Look inside it with the Scope methods. */
@@ -141,8 +145,14 @@ export class Element extends Scope {
   }
 }
 
+function named(locator: Locator): string {
+  if ("handle" in locator) return "";
+  if (locator.contains !== undefined) return ` containing "${locator.contains}"`;
+  return locator.name === undefined ? "" : ` "${locator.name}"`;
+}
+
 function describe(locator: Locator): string {
-  const self = "handle" in locator ? `handle "${locator.handle}"` : `${locator.role}${locator.name === undefined ? "" : ` "${locator.name}"`}`;
+  const self = "handle" in locator ? `handle "${locator.handle}"` : `${locator.role}${named(locator)}`;
   return locator.within ? `${self} in ${describe(locator.within)}` : self;
 }
 
@@ -158,6 +168,11 @@ export class Expectation {
   toBeDisabled(): Promise<AssertResult> { return this.#check({ enabled: false }); }
   toHaveValue(value: string): Promise<AssertResult> { return this.#check({ value }); }
   toHaveName(name: string): Promise<AssertResult> { return this.#check({ name }); }
+  /** How many elements match, of those a person can see. */
+  async toHaveCount(count: number): Promise<AssertResult> {
+    const { session, locator } = this.#element;
+    return assertion(await session.caller.call("assert.state", { session: session.id, locator, expect: { count } }));
+  }
 
   async #check(expected: StateExpectation): Promise<AssertResult> {
     const { session, locator } = this.#element;

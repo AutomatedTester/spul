@@ -321,12 +321,18 @@ function leadsTo(from: TraceStep, to: TraceStep, spans: Map<string, TraceStep>):
 interface LocatorLike {
   role?: string;
   name?: string;
+  contains?: string;
   handle?: string;
   within?: LocatorLike;
 }
 
+function named({ name, contains }: LocatorLike): string {
+  if (contains !== undefined) return ` containing "${contains}"`;
+  return name === undefined ? "" : ` "${name}"`;
+}
+
 export function describeLocator(locator: LocatorLike): string {
-  const self = locator.handle !== undefined ? `handle "${locator.handle}"` : `${locator.role}${locator.name === undefined ? "" : ` "${locator.name}"`}`;
+  const self = locator.handle !== undefined ? `handle "${locator.handle}"` : `${locator.role}${named(locator)}`;
   return locator.within ? `${self} in ${describeLocator(locator.within)}` : self;
 }
 
