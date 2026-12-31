@@ -64,6 +64,10 @@ const SETTINGS: &str = "<!doctype html><title>Settings</title>\
     });\
     </script>";
 
+/// Leads on without another page.
+const STEPS: &str = "<!doctype html><title>Steps</title>\
+    <button onclick=\"history.pushState(null, '', '/steps/2?from=basket&n=1#pay')\">Next</button>";
+
 async fn serve(page: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -86,6 +90,7 @@ async fn serve(page: &'static str) -> String {
 struct App {
     daemon: Daemon,
     session: String,
+    url: String,
     _dir: tempfile::TempDir,
 }
 
@@ -109,12 +114,12 @@ impl App {
         let mut app = App {
             daemon: Daemon::new(engine),
             session: String::new(),
+            url: serve(page).await,
             _dir: dir,
         };
         let new = app.call(Method::SessionNew, json!({})).await.unwrap();
         app.session = new["session"].as_str().unwrap().to_owned();
-        let url = serve(page).await;
-        app.call(Method::AppOpen, json!({"url": url}))
+        app.call(Method::AppOpen, json!({"url": app.url}))
             .await
             .unwrap();
         Some(app)
@@ -278,5 +283,46 @@ async fn a_partly_ticked_box_is_neither_and_the_page_says_what_is_selected() {
         .await;
     app.holds(&named("link", "Help"), json!({"current": false}))
         .await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn the_pages_address_is_checked_whole_or_from_its_path() {
+    let Some(app) = App::start(STEPS).await else {
+        return;
+    };
+    let at = |url: &str| json!({"expect": {"url": url}});
+    let check = |params: Value| app.call(Method::AssertState, params);
+    assert_eq!(check(at("/")).await.unwrap()["outcome"], "pass");
+    let next = json!({"role": "button", "name": "Next"});
+    app.act("tap", next.clone()).await.unwrap();
+    let whole = format!("{}/steps/2?from=basket&n=1#pay", app.url);
+    for url in [
+        "/steps/2?from=basket&n=1#pay",
+        "/steps/2*",
+        "*?from=basket*",
+        "http://127.0.0.1:*/steps/*",
+        whole.as_str(),
+    ] {
+        let got = check(at(url)).await.unwrap();
+        assert_eq!(got["outcome"], "pass", "{url}: {got}");
+    }
+    for url in ["/steps/2", "/steps/3*", "/", "steps/2*", "https://*"] {
+        let got = check(at(url)).await.unwrap();
+        assert_eq!(got["outcome"], "fail", "{url}: {got}");
+        // It says where the page is.
+        let detail = got["detail"].as_str().unwrap();
+        assert!(detail.contains("/steps/2?from=basket&n=1#pay"), "{detail}");
+    }
+
+    // It is of the page, not of an element.
+    for params in [
+        json!({"expect": {"url": "/"}, "locator": next}),
+        json!({"expect": {"url": "/", "visible": true}}),
+        json!({"expect": {"visible": true}}),
+    ] {
+        let e = check(params.clone()).await.expect_err("refused");
+        assert_eq!(e.data.kind, ErrorKind::InvalidParams, "{params}: {e:?}");
+    }
     app.end().await;
 }

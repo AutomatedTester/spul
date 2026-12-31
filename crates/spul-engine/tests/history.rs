@@ -1,4 +1,5 @@
-//! One step back or forward in the browser's history (`app.lifecycle`),
+//! One step back or forward in the browser's history, and loading a page
+//! again (`app.lifecycle`),
 //! through the wired engine and in a real browser (Chrome, or Firefox with
 //! `SPUL_BROWSER=firefox`): each settles where it led, however slow the
 //! server, and fails as the app's failure when there is no such step.
@@ -536,5 +537,65 @@ async fn what_spul_cannot_send_is_never_the_apps_failure() {
     let choices: Vec<&str> = choices.iter().map(|c| c.value.as_str()).collect();
     assert!(choices.contains(&"back"), "{choices:?}");
     assert!(!choices.contains(&"install_over"), "{choices:?}");
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_reload_keeps_the_address_and_loses_what_the_page_had_in_memory() {
+    let Some(app) = App::start().await else {
+        return;
+    };
+    let port = serve().await;
+    app.open(&format!("http://127.0.0.1:{port}/app")).await;
+    app.tap("button", "Basket").await;
+    app.shows("Basket").await;
+    let loads = |events: &[Value]| {
+        let page = |e: &&Value| {
+            let url = e["body"]["url"].as_str();
+            e["body"]["phase"] == "request" && url.is_some_and(|url| url.contains("/app"))
+        };
+        events.iter().filter(page).count()
+    };
+    assert_eq!(loads(&app.events().await), 1);
+    app.goes("reload", "Basket").await;
+
+    let events = app.events().await;
+    assert_eq!(loads(&events), 2, "{events:#?}");
+    let reload = json!({"source": "spul", "event": "lifecycle", "kind": "reload"});
+    let is = |e: &&Value| e["stream"] == "action" && e["body"] == reload;
+    let seq = events.iter().find(is).expect("reload")["seq"].to_string();
+    let tree = |e: &Value| e["stream"] == "tree" && e["cause"] == seq;
+    assert!(events.iter().any(tree), "{events:#?}");
+    // It is no step in the history.
+    app.goes("back", "Catalogue").await;
+    assert_eq!(app.end().await, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_reload_settles_on_the_new_page_however_slow_it_is() {
+    let Some(app) = App::start().await else {
+        return;
+    };
+    let restless = Arc::new(Restless::default());
+    let port = serve_with(restless.clone()).await;
+    app.open(&format!("http://127.0.0.1:{port}/slow/One")).await;
+    app.goes("reload", "One").await;
+
+    // One that has just loaded again by itself does not pass for it.
+    app.open(&format!("http://127.0.0.1:{port}/restless")).await;
+    restless.turn.notify_one();
+    restless.again.notified().await;
+    app.goes("reload", "First").await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn with_no_page_open_there_is_none_to_reload() {
+    let Some(app) = App::start().await else {
+        return;
+    };
+    let e = app.go("reload").await.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::NotActionable, "{e:?}");
+    assert!(e.message.contains("no page"), "{}", e.message);
     app.end().await;
 }
