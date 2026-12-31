@@ -29,6 +29,8 @@ test("the list of error codes leads to what to do about one", async (session) =>
   await app.role("main").link("no-browser").tap();
   await expect(app.heading("no-browser: Spul has no browser to run in")).toBeVisible();
   await expect(app.heading("Fix")).toBeVisible();
+  await app.navigation("Main").link("no-daemon").tap();
+  await expect(app.heading("no-daemon: nothing answers at the daemon's address")).toBeVisible();
 });
 
 test("on a phone the guides are behind a menu", async (session) => {
