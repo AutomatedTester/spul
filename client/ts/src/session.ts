@@ -18,6 +18,7 @@ import type {
   SessionPromoteResult,
   SessionSnapshot,
   SnapshotInfo,
+  StateExpectation,
   Stream,
 } from "./protocol.ts";
 
@@ -145,8 +146,6 @@ function describe(locator: Locator): string {
   return locator.within ? `${self} in ${describe(locator.within)}` : self;
 }
 
-type Expected = Methods["assert.state"]["params"]["expect"];
-
 /** State assertions on one element, each read once from the settled tree. */
 export class Expectation {
   readonly #element: Element;
@@ -160,7 +159,7 @@ export class Expectation {
   toHaveValue(value: string): Promise<AssertResult> { return this.#check({ value }); }
   toHaveName(name: string): Promise<AssertResult> { return this.#check({ name }); }
 
-  async #check(expected: Expected): Promise<AssertResult> {
+  async #check(expected: StateExpectation): Promise<AssertResult> {
     const { session, locator } = this.#element;
     return assertion(await session.caller.call("assert.state", { session: session.id, locator, expect: expected }));
   }

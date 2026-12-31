@@ -9,6 +9,7 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, TreeDiff, TreeOp,
     },
     timeline::Stream,
+    tool::ToolError,
 };
 use spul_semantic::{Look, Resolution};
 
@@ -38,6 +39,9 @@ pub(crate) async fn perform(
             ErrorKind::InvalidParams,
             "type needs the text to type",
         ));
+    }
+    if matches!(params.intent, Intent::Check | Intent::Uncheck) {
+        return Err(ToolError::NotImplemented("this intent").into());
     }
     let session = params.session.as_str();
     let mut first: Option<(Option<String>, u64, Node)> = None;
@@ -234,7 +238,9 @@ pub(crate) async fn perform(
 
     let navigated = match params.intent {
         Intent::Choose if aim.is_select => select(actor, &aim, params, &mut chosen, &cause).await?,
-        Intent::Tap | Intent::Choose => press(actor, &aim, session, &cause).await?,
+        Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => {
+            press(actor, &aim, session, &cause).await?
+        }
         Intent::Type => {
             press(actor, &aim, session, &cause).await?;
             // The keys go to whatever page has the focus.
@@ -671,7 +677,7 @@ fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
         ));
     }
     let needs = match intent {
-        Intent::Tap | Intent::Choose => Some("press"),
+        Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => Some("press"),
         Intent::Type => Some("type"),
         Intent::Hover | Intent::Scroll => None,
     };

@@ -9,7 +9,7 @@ import addFormatsModule from "ajv-formats";
 import { BLOCK_MARKERS, BOUNDED_METHODS, BUDGET_UNITS, BUDGET_GATES, BUSY_REASONS, CAPABILITIES, FORMS, LIFECYCLE_EVENTS, OWNERS, PLATFORM_NAMES, METHODS, cliCommand, mcpToolName, methodOfMcpTool, databaseInputs, foldDatabases, redisInputs, PROBE_CHANNEL, PROBE_GLOBAL, SERVICE_PROBE_ENV, request, snapshotId, snapshotInputs, traceContext } from "../src/index.ts";
 import type { Subagent } from "../src/index.ts";
 import type { BudgetResult, BudgetsConfig } from "../src/index.ts";
-import type { DivergeResult, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
+import type { DivergeResult, Locator, Methods, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
 import type { ProbeClockConfig, ProbeClockState } from "../src/index.ts";
 import type { ClockBody, NetworkBody, SnapshotRestoredBody, Tape, World } from "../src/index.ts";
 import type { ProbeChoice, ProbeCommand, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
@@ -104,6 +104,24 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   assert.ok(validate("protocol", "ProbeWheel", turn));
   const choice: ProbeChoice = { keys: ["\uE015", "\uE007"], marks: 1 };
   assert.ok(validate("protocol", "ProbeChoice", choice));
+});
+
+test("the locators, actions and checks describe schema-valid calls", () => {
+  const row: Locator = { role: "row", contains: "ada@example.com" };
+  const acts: Methods["act.perform"]["params"][] = [
+    { session: "s1", intent: "check", locator: { role: "checkbox", contains: "terms" } },
+    { session: "s1", intent: "uncheck", locator: { role: "checkbox", within: row } },
+  ];
+  for (const params of acts) assert.ok(validate("protocol", "ActPerformParams", params), JSON.stringify(params));
+  const checks: Methods["assert.state"]["params"][] = [
+    { session: "s1", locator: row, expect: { visible: true, checked: false, selected: true, current: false } },
+    { session: "s1", locator: row, expect: { count: 2 } },
+    { session: "s1", expect: { url: "/users?page=*" } },
+  ];
+  for (const params of checks) assert.ok(validate("protocol", "AssertStateParams", params), JSON.stringify(params));
+  // @ts-expect-error a name is whole or in part, not both
+  const both: Locator = { role: "row", name: "Ada", contains: "Ada" };
+  assert.ok(!validate("protocol", "Locator", both));
 });
 
 test("ProbeHook types each handler by its command and reply", () => {
