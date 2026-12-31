@@ -12,7 +12,7 @@ import type { BudgetResult, BudgetsConfig } from "../src/index.ts";
 import type { DivergeResult, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
 import type { ProbeClockConfig, ProbeClockState } from "../src/index.ts";
 import type { ClockBody, NetworkBody, SnapshotRestoredBody, Tape, World } from "../src/index.ts";
-import type { ProbeChoice, ProbeCommand, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot } from "../src/index.ts";
+import type { ProbeChoice, ProbeCommand, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
 import type { Event, ServiceBody, ServiceProbeCommand, ServiceProbeMessage, ServicesConfig } from "../src/index.ts";
 
 const spec = join(import.meta.dirname, "../../../spec");
@@ -98,6 +98,10 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   assert.ok(validate("protocol", "ProbeSnapshot", snapshot));
   const hits: ProbeHitTest[] = ["n1", null];
   for (const h of hits) assert.ok(validate("protocol", "ProbeHitTest", h));
+  const wheel: ProbeCommand = { type: "wheel", node: "n1" };
+  assert.ok(validate("protocol", "ProbeCommand", wheel));
+  const turn: ProbeWheel = { x: 10, y: 20, dx: 0, dy: 120 };
+  assert.ok(validate("protocol", "ProbeWheel", turn));
   const choice: ProbeChoice = { keys: ["\uE015", "\uE007"], marks: 1 };
   assert.ok(validate("protocol", "ProbeChoice", choice));
 });

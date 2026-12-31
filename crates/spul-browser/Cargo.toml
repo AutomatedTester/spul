@@ -18,6 +18,7 @@ base64 = "0.22"
 bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "client", "http1"] }
+percent-encoding = "2"
 hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "client-legacy"] }
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
