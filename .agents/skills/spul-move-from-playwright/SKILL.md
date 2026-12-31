@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:79743548cd62334f143d56bca1bf151112d03e333ec527dc5dd8bef35df81b3f
+# spul:generated sha256:38b7c70eb65c22695f56a6b2df7853b74be9d5362d7fbbed6a0724e29efc341d
 name: spul-move-from-playwright
 description: "Move a project's Playwright tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace Playwright tests."
 license: Apache-2.0
@@ -17,40 +17,36 @@ line: read what each test is about, and write that.
    objects. Some tests stay in Playwright, as Spul has nothing for them. They need:
 
    - WebKit, a phone's touch or user agent, or a site the project does not build;
-   - a file upload or download, a drag, a double or right click, or a key pressed by itself
-     (Enter after typing works);
+   - a file upload or download, a drag, a double or right click, or a key by itself, but for Enter;
    - a date field or a slider: `type` leaves a date empty, and passes;
    - a location, a permission, dark mode, cookies, headers or being offline;
-   - an iframe, a new tab, two pages at once, or a yes to the browser's own `confirm`;
-   - screenshots that are compared, or Python, Java or C#: Spul's client is in TypeScript.
+   - an iframe, a new tab, two pages at once, a yes to the browser's own `confirm`, compared
+     screenshots, or Python, Java or C#: Spul's client is in TypeScript.
 
    Tell the person which these are, with the reason. Of the rest, start with the
    spec that needs the least set up, unless they named one.
 
 2. **See the old spec pass.** Run it alone, in the browser that Spul uses:
-   `npx playwright test <file> --project <name>`, where that project has
-   `channel: "chrome"`, or `"msedge"` for Edge. If none has, add one in a copy of the
-   config beside it, name it with `--config`, and delete it after. Without a channel,
-   Playwright runs browsers of its own: Chrome Headless Shell, and a Firefox and a WebKit
-   with its patches. A test that passes there and fails in Chrome has met a difference
-   between browsers: tell the person. So too for one that fails now, or passes only when
-   it is retried: it is not one to copy. If it cannot run here, say so and go on.
+   `npx playwright test <file> --project <name>`, where that project has `channel: "chrome"`, or
+   `"msedge"` for Edge. If none has, add one in a copy of the config beside it, name it with
+   `--config`, and delete it after. Without a channel, Playwright runs builds of its own. A test
+   that passes in those and fails in Chrome has met a difference between browsers: tell the
+   person. So too for one that fails now, or passes only when it is retried. If it cannot run
+   here, say so and go on.
 
 3. **Let Spul start the app.** If `spul.toml` runs it already, skip this. Otherwise
-   `spul init --config` writes the tables for the web frameworks it knows. In
-   a project without a `spul.toml` it also writes a first test and the
-   `test` script, unless one is there.
-   For another app, write a `[services.<name>]` with `start`, `runtime` and
-   `port`, a `[slices.<name>]` that lists it, and `slice` in `[world]`. That is
-   what `webServer` and `baseURL` did. Tests open the app at `http://<name>/`.
-   Spul runs the `test` script of `package.json`. If that is Playwright, name it
-   `test:playwright` and give `test` to the new tests:
-   `node --test --test-concurrency=1 "e2e/**/*.test.ts"`, in a directory that is not
-   Playwright's `testDir`. If it runs unit tests, keep them: put `&&` and that command
-   after them, and have them leave out that directory (Vitest: `--exclude 'e2e/**'`).
+   `spul init --config` writes the tables for the web frameworks it knows. In a project
+   without a `spul.toml` it also writes a first test and the `test` script, unless one
+   is there. For another app, write a `[services.<name>]` with `start`, `runtime` and `port`, a
+   `[slices.<name>]` that lists it, and `slice` in `[world]`. That is what `webServer` and
+   `baseURL` did. Tests open the app at `http://<name>/`. Spul runs the `test` script
+   of `package.json`. If that is Playwright, name it `test:playwright` and give `test`
+   to the new tests: `node --test --test-concurrency=1 "e2e/**/*.test.ts"`, in a directory that is
+   not Playwright's `testDir`. If it runs unit tests, keep them: put `&&` and that command after
+   them, and have them leave out that directory (Vitest: `--exclude 'e2e/**'`).
 
-4. **Read the page.** Do what the test does, one action at a time, and read the
-   roles and names that are there:
+4. **Read the page.** Do what the test does, one action at a time, and read the roles and names
+   that are there:
 
    ```sh
    spul build run --json
@@ -61,18 +57,16 @@ line: read what each test is about, and write that.
    ```
 
    A CSS selector or a test id says nothing of the name, and `getByRole` and `getByText` take a
-   part of it in any case, so do not guess it from the code. If the project replays tapes, or
-   has answers for one test alone, start the session with `--test` set to
-   that test's name. Call `spul session end` when you know the steps.
+   part of it in any case, so do not guess it from the code. If the project replays tapes, or has
+   answers for one test alone, start the session with `--test` set to that
+   test's name. Call `spul session end` when you know the steps.
 
-5. **Name what has no name.** A control that the page gives no name, or several
-   with the same one, such as "Remove" on each line of a basket, cannot be told
-   apart. That is so for a person with a screen reader too. Change the app: an
-   `aria-label` on the control, or on the `li` or `section` around it to look
-   inside. Change no more than the test needs, and list each change for the person.
+5. **Name what has no name.** A control that the page gives no name, or several with the same one,
+   such as "Remove" on each line of a basket, cannot be told apart, by a person with a screen
+   reader either. Change the app: an `aria-label` on the control, or on the `li` or `section`
+   around it to look inside. Change no more than the test needs, and list each change.
 
-6. **Write the test.** Give it the old one's title, so that both can be
-   compared:
+6. **Write the test.** Give it the old one's title, so that both can be compared:
 
    ```ts
    import { expect, test } from "@spul/test";
@@ -84,25 +78,34 @@ line: read what each test is about, and write that.
    });
    ```
 
-   If the project already has a helper for Spul tests, use that. The table below has the commands.
-   `expect` takes an element, and has no `.not`: for any other value use
-   `node:assert`. Each test starts afresh: what a `beforeEach`, a fixture or `storageState`
-   did, the test does itself, through a function they share. `toBeHidden()` passes for a name
-   that was never there, so first check the same element with `toBeVisible()`, while it is.
+   If the project has a helper for Spul tests, use that. Page objects stay page objects: see
+   below. `expect` takes an element, and has no `.not`: for any other value use
+   `node:assert`. Each test starts afresh: what a `beforeEach`, a fixture or `storageState` did,
+   it does itself, through a function they share. `toBeHidden()` passes for a name that was never
+   there, so first check the same element with `toBeVisible()`, while it is.
 
-7. **Run it.** `spul test run --selection affected --json`. Each test you wrote
-   must be in `items` with the outcome
-   `pass`. One that is missing is in a file that the
-   `test` script does not run.
+7. **Run it.** `spul test run --selection affected --json`. Each test you wrote must be in
+   `items` with the outcome `pass`. One that
+   is missing is in a file that the `test` script does not run.
 
-8. **See it fail.** For each test, break in the app what it is about, and run it as
-   in step 7. It must be `fail`, for that
-   reason. If it passes, it checks less than the old one did: go back to step 6.
-   Put the app back and run it once more.
+8. **See it fail.** For each test, break in the app what it is about, and run it as in step 7. It
+   must be `fail`, for that reason. If it passes, it checks less
+   than the old one did: go back to step 6. Put the app back and run it once more.
 
-9. **Hand it over.** Say for each old test: moved, or stays and why. Name every
-   check you left out or made weaker, and every change to the app. Delete the old
-   spec only if the person asked for that.
+9. **Hand it over.** Say for each old test: moved, or stays and why. Name every check you left out
+   or made weaker, and every change to the app. Delete the old spec only if the person asked.
+
+## Page objects
+
+Keep them, with their names and methods: they are how the team reads its tests. Copy each to a new
+file for the new tests, as the old suite still needs its own. It takes the `session`
+in place of the `page`, and a locator becomes an element:
+`this.email = session.app.textbox("Email")` looks for nothing until it is used. A class for a part
+of the page takes an element, and looks inside it. A fixture that made one, with `test.extend`,
+becomes a function that calls `test` and hands it over. A method that gave a text or a
+count gives the element, for the test to check. Leave out only what did nothing but wait. Write
+fields out: Node.js runs the file as it is, and does not load one with
+`constructor(private page: Page)`.
 
 ## Commands
 
@@ -112,17 +115,15 @@ line: read what each test is about, and write that.
 | `getByRole(role, { name })`, `getByLabel`, `getByPlaceholder`, `getByAltText`, `getByTitle`, `getByTestId`, `locator` | `session.app.button("Pay")`, or `session.app.role(role, name)`. The whole name in its own case, not a part |
 | `getByText(t)` | `session.app.role("text", t)`, or the heading, button, link or cell whose name it is |
 | `a.getByRole`, `filter`, `first`, `nth` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
-| `click`, `hover`, `scrollIntoViewIfNeeded` | `tap()`, `hover()`, `scroll()` |
-| `fill(v)`, `clear()` | `type(v)`, which replaces what is there; `type("")` |
-| `press("Enter")` after typing | `type("mug\n")` |
-| `check`, `uncheck` | `tap()`, which turns it to the other |
+| `click`, `check`, `uncheck` | `tap()`, which turns a checkbox to the other |
+| `hover`, `scrollIntoViewIfNeeded` | `hover()`, `scroll()` |
+| `fill(v)`, `clear()`, `press("Enter")` after typing | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")` |
 | `selectOption(v)` | `choose(text)`: what the option says, not its `value` |
 | `goBack`, `reload` | `session.lifecycle({ event: "back" })`; `session.open()` with the same address |
-| `waitFor...`, `expect.poll`, `toPass` | Nothing if it only waited. If it checks something, write the check |
+| `waitFor...`, `expect.poll`, `toPass`, `retries`, a longer timeout | Nothing if it only waited. If it checks something, write the check |
 | `waitForRequest` as a check | `session.history.once({ stream: "network", method: "GET", url })`. Sent once in the whole test; `url` is all of the address, no patterns |
 | `clock.runFor(ms)`, or a wait for a timer of the app, longer than 300 ms | `session.caller.call("clock.advance", { session: session.id, ms })` |
-| `toBeVisible`, `toBeHidden`, `toBeEnabled`, `toBeDisabled` | The same |
-| `toHaveValue(v)` | The same. For a `<select>`, what the option says, not its `value` |
+| `toBeVisible`, `toBeHidden`, `toBeEnabled`, `toBeDisabled`, `toHaveValue` | The same. For a `<select>`, `toHaveValue` takes what the option says, not its `value` |
 | `textContent`, `isVisible`, `count`, and an `expect` of what they gave | The check itself, such as `toBeVisible()` |
 | `not.toBeVisible`, `toHaveCount(0)` | `toBeHidden()` |
 | `toHaveText(t)`, `toContainText(t)` | `toBeVisible()` on the element with the whole text, one for each part if there is markup inside |
@@ -134,7 +135,6 @@ line: read what each test is about, and write that.
 | `page.route` of a service Spul runs | A fault of the kind `answer` in `[[world.overrides]]`, for that test. Its `tests` is `<package>::<title>`, or `<package>::<describe> > <title>`. For `route.abort`, the kind `drop` |
 | `request.get(path)` | `session.send("<service>", { method: "GET", path })` |
 | `viewport`, `locale`, `timezoneId` | `device` in `[world]`, or in an override |
-| `retries`, a longer timeout | Nothing |
 
 The clock starts on 1 January 2000. A test that compares with today's date needs
 `clock.start` in `[world]`, or its own dates.
