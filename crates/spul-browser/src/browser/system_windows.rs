@@ -115,7 +115,7 @@ mod tests {
 
     use tokio::process::Command;
 
-    use super::*;
+    use super::{super::remove_profile, *};
 
     /// As when a browser starts and its session cannot: nothing else
     /// removes the profile then.
@@ -141,6 +141,29 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// A browser that has ended, by all that Windows says, can hold its
+    /// files for seconds more on a busy machine.
+    #[test]
+    fn a_profile_is_removed_once_its_files_are_let_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let profile = Profile::new("spul-test-profile-").unwrap();
+        let path = profile.path().to_owned();
+        let held = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(path.join("History"))
+            .unwrap();
+        let holding = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(7));
+            drop(held);
+        });
+        remove_profile(profile);
+        assert!(!path.exists(), "{} is still there", path.display());
+        holding.join().unwrap();
     }
 
     #[test]
