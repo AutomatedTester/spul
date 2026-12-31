@@ -214,6 +214,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, b"\xff\x00\xfe", "application/octet-stream")
         if self.path == "/crash":
             os._exit(3)
+        if self.path == "/crumble":
+            # As Windows does it by itself: its port last, where a connection
+            # is still taken, and closed.
+            if os.name == "nt":
+                os._exit(3)
+            self.server.verify_request = lambda *_: False
+            port = self.server.fileno()
+            os.closerange(3, port)
+            os.closerange(port + 1, 1000)
+            time.sleep(0.3)
+            os._exit(3)
         if self.path == "/doom":
             on_loop(loop.call_later, 1, os._exit, 3)
             return self.answer(200, {})
@@ -760,17 +771,19 @@ async fn a_service_without_a_probe_runs_and_is_declared() {
 #[tokio::test]
 async fn a_service_that_dies_fails_the_request_and_the_test_and_not_spul() {
     let dir = repo(BOTH, "");
-    let api = start(dir.path()).await.unwrap();
-    let reply = api.send("pricing", "GET", "/crash").await;
-    assert_eq!(
-        (&reply["outcome"], &reply["failure"]),
-        (&json!("failed"), &json!("reset"))
-    );
-    let reply = api.send("pricing", "GET", "/healthz").await;
-    assert_eq!(reply["failure"], "refused");
-    let reply = api.send("shop", "POST", "/orders").await;
-    assert_eq!(reply["status"], 502);
-    assert_eq!(api.end().await.outcome, RunOutcome::Fail);
+    for way in ["/crash", "/crumble"] {
+        let api = start(dir.path()).await.unwrap();
+        let reply = api.send("pricing", "GET", way).await;
+        assert_eq!(
+            (&reply["outcome"], &reply["failure"]),
+            (&json!("failed"), &json!("reset"))
+        );
+        let reply = api.send("pricing", "GET", "/healthz").await;
+        assert_eq!(reply["failure"], "refused", "{way}");
+        let reply = api.send("shop", "POST", "/orders").await;
+        assert_eq!(reply["status"], 502);
+        assert_eq!(api.end().await.outcome, RunOutcome::Fail);
+    }
 }
 
 #[tokio::test]

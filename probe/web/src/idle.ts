@@ -29,7 +29,7 @@
 // top document: a frame inside a frame, or inside a shadow root, that shows
 // a page the probe never reaches stays pending until the ceiling. While a
 // frame is pending, a hidden page looks again on a timer Chrome may
-// throttle to a second or more. Leaving the page is busy from the moment it
+// throttle to a second or more. Leaving a page, a frame's too, is busy from the moment it
 // sets off until the next page's probe takes over, or the daemon says that
 // no page is coming. A fetch stays pending until
 // its body is read. A wheel stays pending until the scroll it starts ends.
@@ -193,8 +193,8 @@ export class IdleTracker {
    * Marks the page as on its way to `url`. Call the returned function if
    * the page hears that this navigation is over.
    */
-  leaving(url: string): () => void {
-    const leaving = { url, end: this.begin("navigation") };
+  leaving(url: string, reason = "navigation"): () => void {
+    const leaving = { url, end: this.begin(reason) };
     this.#leaving.add(leaving);
     return () => {
       leaving.end();
@@ -1771,11 +1771,16 @@ function trackTimers(
  *
  * `setTimeout` must not be tracked work, and must run in a hidden page: a
  * form that opens a tab hides this one.
+ *
+ * A frame says "leaving" until it goes, and "navigation" from then on: the
+ * page around it waits for the server as long as it takes, but only
+ * FRAME_LOAD_MS for a page to speak up in the place of one that has gone.
  */
 function trackLeaving(
   win: IdleWindow,
   tracker: IdleTracker,
   setTimeout: (cb: () => void, ms: number) => unknown,
+  isChild: boolean,
 ): void {
   const navigation = win.navigation;
   if (!navigation) return;
@@ -1795,7 +1800,7 @@ function trackLeaving(
     settingOff?.();
     if (typeof e.downloadRequest === "string" || !BRINGS_A_PAGE.test(e.destination.url)) return;
     // One that this one replaces hears that it was aborted.
-    const over = tracker.leaving(e.destination.url);
+    const over = tracker.leaving(e.destination.url, isChild ? "leaving" : "navigation");
     leaving.set(e, over);
     e.signal.addEventListener("abort", over);
   });
@@ -1899,10 +1904,10 @@ function installInputs(
       capture,
     );
   }
+  trackLeaving(win, tracker, setTimeout, isChild);
   // Frames post their inputs and their work here, to be counted as ours.
   if (!isChild) {
     trackAddedFrames(win, tracker, later, setTimeout, trackFrames(win, tracker, later, setTimeout));
-    trackLeaving(win, tracker, setTimeout);
   } else {
     const ask = (answered: () => void) =>
       tracker.after(ANSWER_CHECKS, () => {

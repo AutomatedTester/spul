@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use spul_protocol::protocol::{Bounds, Node, ProbeFrame, ProbeSnapshot};
+use spul_protocol::protocol::{Bounds, Node, ProbeFrame, ProbeSnapshot, ProbeWheel};
 
 use crate::{Look, Place, Shown};
 
@@ -79,6 +79,17 @@ impl Frame {
     pub(crate) fn point(&self, x: f64, y: f64) -> (f64, f64) {
         let View { left, top, scale } = self.view;
         ((x - left) / scale, (y - top) / scale)
+    }
+
+    /// A turn of the wheel in the frame's viewport, in the top-level one.
+    pub(crate) fn turn(&self, turn: ProbeWheel) -> ProbeWheel {
+        let View { left, top, scale } = self.view;
+        ProbeWheel {
+            x: (left + turn.x * scale).round(),
+            y: (top + turn.y * scale).round(),
+            dx: turn.dx * scale,
+            dy: turn.dy * scale,
+        }
     }
 
     /// The id in the whole tree of a node of the frame's own.
@@ -203,6 +214,16 @@ impl Frames {
     /// The frame that this node of the last tree is.
     pub(crate) fn frame(&self, node: &str) -> Option<&Frame> {
         self.frames.get(node)
+    }
+
+    /// The innermost frame that this node of the last tree is in, with the id
+    /// of the frame's own node.
+    pub(crate) fn holding(&self, node: &str) -> Option<(String, Frame)> {
+        self.frames
+            .iter()
+            .filter(|(_, frame)| node.starts_with(&frame.prefix))
+            .max_by_key(|(_, frame)| frame.prefix.len())
+            .map(|(id, frame)| (id.clone(), frame.clone()))
     }
 
     /// Whose node of the last tree this is.

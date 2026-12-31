@@ -14,6 +14,8 @@ pub(crate) struct Cut<'t> {
     pub seen: Bounds,
     /// What is out of view: the target, or a frame around it.
     pub what: Bounds,
+    /// The id of that.
+    pub node: &'t str,
 }
 
 /// What `viewport` shows of a box; with no width or height, nothing.
@@ -32,29 +34,51 @@ pub(crate) fn centre(b: &Bounds) -> (f64, f64) {
     (b.x + b.width / 2.0, b.y + b.height / 2.0)
 }
 
-fn inside(b: &Bounds, (x, y): (f64, f64)) -> bool {
+pub(crate) fn inside(b: &Bounds, (x, y): (f64, f64)) -> bool {
     x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height
 }
 
-/// The documents around a node, the page first, each with what can be seen of
-/// its viewport.
-fn pages<'t>(root: &'t Node, id: &str) -> Vec<(&'t Node, Bounds)> {
-    let mut around = Vec::new();
-    crate::pipeline::path_to(root, id, &mut around);
+/// A document around a node.
+struct Around<'t> {
+    page: &'t Node,
+    /// What can be seen of its viewport.
+    seen: Bounds,
+    /// The id of the frame that shows it, or its own.
+    frame: &'t str,
+}
+
+/// The documents around a node, the page first.
+fn pages<'t>(root: &'t Node, id: &str) -> Vec<Around<'t>> {
+    let mut path = Vec::new();
+    crate::pipeline::path_to(root, id, &mut path);
     let mut seen = root.bounds;
     let mut out = Vec::new();
-    for page in around.into_iter().filter(|n| n.id == root.id || is_page(n)) {
+    for (i, page) in path.iter().copied().enumerate() {
+        if page.id != root.id && !is_page(page) {
+            continue;
+        }
         seen = clip(&page.bounds, &seen);
-        out.push((page, seen));
+        let frame = &path[i.saturating_sub(1)].id;
+        out.push(Around { page, seen, frame });
     }
     out
 }
 
 /// What can be seen where the node is, which the frames around it cut.
 pub(crate) fn seen_around(root: &Node, id: &str) -> Bounds {
-    pages(root, id)
-        .last()
-        .map_or(root.bounds, |(_, seen)| *seen)
+    pages(root, id).last().map_or(root.bounds, |p| p.seen)
+}
+
+/// The node as its own document shows it, with nothing to scroll to but what
+/// a panel hides.
+pub(crate) fn shown<'t>(root: &'t Node, target: &'t Node) -> Cut<'t> {
+    let around = pages(root, &target.id).pop();
+    Cut {
+        page: around.as_ref().map_or(root, |p| p.page),
+        seen: around.map_or(root.bounds, |p| p.seen),
+        what: target.bounds,
+        node: &target.id,
+    }
 }
 
 /// Whether a frame in this document is at the point.
@@ -70,17 +94,24 @@ pub(crate) fn over_frame(page: &Node, at: (f64, f64)) -> bool {
 
 /// What to scroll next to bring the node's centre into view, or `None` if it
 /// is there. A frame is scrolled first, unless it is out of view itself.
-pub(crate) fn cut<'t>(root: &'t Node, target: &Node) -> Option<Cut<'t>> {
+pub(crate) fn cut<'t>(root: &'t Node, target: &'t Node) -> Option<Cut<'t>> {
     let mut what = target.bounds;
-    for (page, seen) in pages(root, &target.id).into_iter().rev() {
+    let mut node = target.id.as_str();
+    for Around { page, seen, frame } in pages(root, &target.id).into_iter().rev() {
         let is_top = page.id == root.id;
         if inside(&page.bounds, centre(&what)) {
             continue;
         }
         if is_top || (seen.width >= 1.0 && seen.height >= 1.0) {
-            return Some(Cut { page, seen, what });
+            return Some(Cut {
+                page,
+                seen,
+                what,
+                node,
+            });
         }
         what = page.bounds;
+        node = frame;
     }
     None
 }

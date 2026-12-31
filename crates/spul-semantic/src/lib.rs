@@ -25,7 +25,7 @@ pub use store::TreeStore;
 
 use async_trait::async_trait;
 use spul_protocol::{
-    protocol::Node,
+    protocol::{Node, ProbeWheel},
     tool::{ToolError, ToolResult},
 };
 
@@ -83,6 +83,11 @@ pub trait TreeSource: Send + Sync {
     }
     /// The id of the deepest node a hit-test at this point returns, if any.
     async fn hit_test(&self, x: f64, y: f64) -> ToolResult<Option<String>>;
+    /// The next turn of the wheel towards a node that a panel, not the page,
+    /// cuts off. `None` if no panel does, or the source cannot tell.
+    async fn wheel(&self, _node: &str) -> ToolResult<Option<ProbeWheel>> {
+        Ok(None)
+    }
 }
 
 /// The stub callers use until the web tree source is wired to a browser.

@@ -30,7 +30,7 @@ env = ["SPUL_BIN"]
 # Its tests lay out the packages from these, and check that the program looks
 # where they put its files, and that what the READMEs say to run is one thing.
 [build.targets."npm:@spul/packaging"]
-inputs = ["Cargo.toml", "LICENSE", "README.md", "docs/first-test.md", "crates/spul-engine/src/slice.rs"]
+inputs = ["Cargo.toml", "LICENSE", "README.md", "docs/ci.md", "docs/first-test.md", "crates/spul-engine/src/slice.rs"]
 
 # The e2e suite drives the live view through the spul binary: its mock
 # server, and a real daemon that opens Chrome or Firefox (SPUL_BROWSER) over
@@ -53,6 +53,17 @@ inputs = [
   "docs", "examples/checkout/suite", "examples/checkout/skills", "spec/platforms.md", "LICENSE",
   "crates/spul/src/client.rs", "crates/spul/tests/explain.rs", "crates/spul-build/src/world.rs",
   "spul.toml", ".github/workflows/ci.yml",
+]
+
+# The website's suite, on its built files. It uses e2e's lint and runner.
+[build.targets."npm:@spul/site-suite"]
+inputs = ["e2e/src"]
+deps = ["cargo:spul", "npm:spul-site", "npm:@spul/client"]
+world = true
+env = [
+  "SPUL_BIN", "SPUL_BROWSER",
+  "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+  "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
 # The checkout reference app's suite drives its web client through the
@@ -496,6 +507,19 @@ slice = "checkout"
 [world.overrides.fixtures.shop-vue]
 match = { url = "http://cart/*" }
 response = { dir = "examples/shop-vue/dist", fallback = "index.html", except = ["/api/*"] }
+
+# The website, as a static host serves it.
+[[world.overrides]]
+tests = "@spul/site-suite::*"
+device = { viewport = { width = 1280, height = 800 } }
+
+[world.overrides.fixtures.site]
+match = { url = "https://spul.dev/*" }
+response = { dir = "site/dist" }
+
+[[world.overrides]]
+tests = "@spul/site-suite::on a phone *"
+device = { viewport = { width = 390, height = 844 } }
 
 # The Nuxt shop runs whole. Only the mail provider is somebody else's.
 [[world.overrides]]
