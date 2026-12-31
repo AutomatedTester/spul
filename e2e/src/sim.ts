@@ -232,6 +232,7 @@ export class SimDaemon implements Caller {
 
   #act(params: Methods["act.perform"]["params"]): Methods["act.perform"]["result"] {
     if (params.intent !== "tap") fail("not_implemented", `${params.intent} is not simulated; the live view only needs tap`);
+    if (!params.locator) fail("invalid_params", "tap needs a locator");
     const node = this.#one(params.locator);
     const msg = node.el?.onClick;
     if (!msg) fail("not_actionable", `${describe(params.locator)} has no tap action`);

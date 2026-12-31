@@ -230,13 +230,13 @@ impl<S: BrowserSession + 'static> App<S> {
         within(actor.perform(&ActPerformParams {
             session: "s".into(),
             intent,
-            locator: Locator {
+            locator: Some(Locator {
                 role: Some(role.into()),
                 name: Some(name.into()),
                 ..Locator::default()
-            },
+            }),
             text: text.map(str::to_owned),
-            max_bytes: None,
+            ..ActPerformParams::default()
         }))
         .await
         .unwrap_or_else(|e| panic!("{intent:?} {name}: {e:?}"));
@@ -416,7 +416,7 @@ async fn an_action_whose_navigation_brings_no_page_settles_where_it_is() {
     ] {
         // Chrome would open the mail program of whoever runs the test. Spul
         // starts Firefox so that it does not.
-        if name == "Mail" && app.browser.kind() == BrowserKind::Chrome {
+        if name == "Mail" && app.browser.kind() != BrowserKind::Firefox {
             continue;
         }
         app.open().await;

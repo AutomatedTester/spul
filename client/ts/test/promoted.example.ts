@@ -6,6 +6,8 @@ promoted(
   "pays by card",
   async (session) => {
     await session.app.role("combobox", "Saved card").choose("Visa \\ 4242");
+    await session.app.role("textbox", "CVC").press("Enter");
+    await session.press("Shift+Tab");
     await session.lifecycle({ event: "push", payload: { ["__proto__"]: { x: true }, "a-b": [1, null], title: "Paid" } });
     await session.lifecycle({ event: "background" });
     await session.caller.call("clock.advance", { session: session.id, to: "next_timer" });
