@@ -1,6 +1,8 @@
 //! The input pipeline: resolve, check, scroll into view, aim, move, press
 //! on an unchanged tree of the same page, confirm, settle, diff.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use spul_protocol::{
     codes::ErrorCode,
@@ -13,7 +15,13 @@ use spul_protocol::{
 };
 use spul_semantic::{Look, Resolution};
 
-use crate::{closest, diff::diff, keys, ActResult, Actor, Input, Settled};
+use crate::{
+    closest,
+    diff::diff,
+    keys,
+    upload::{self, File},
+    ActResult, Actor, Input, Settled,
+};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
 struct Aim {
@@ -40,13 +48,17 @@ pub(crate) async fn perform(
             "type needs the text to type",
         ));
     }
-    if matches!(params.intent, Intent::Upload | Intent::Drag) {
+    if params.intent == Intent::Drag {
         return Err(ToolError::NotImplemented("this intent").into());
     }
     let session = params.session.as_str();
     let keys = match params.intent {
         Intent::Press => Some(keys::chord(params.key.as_deref())?),
         _ => None,
+    };
+    let files = match params.intent {
+        Intent::Upload => upload::files(actor.repository, params.files.as_deref())?,
+        _ => Vec::new(),
     };
     let locator = match (params.intent, &params.locator) {
         (Intent::Press, None) => None,
@@ -204,6 +216,9 @@ pub(crate) async fn perform(
     if let (Intent::Press, Some(key)) = (params.intent, &params.key) {
         record["key"] = json!(key);
     }
+    if params.intent == Intent::Upload {
+        record["files"] = files.iter().map(|f| f.record.clone()).collect();
+    }
     let action = actor.timeline.append(Stream::Action, None, record)?;
     let cause = action.to_string();
 
@@ -224,6 +239,7 @@ pub(crate) async fn perform(
             let keys = keys.expect("a press has its keys");
             type_keys(actor, &aim, Input::Chord { keys }, session, &cause).await?
         }
+        Intent::Upload => pick(actor, &aim, &files, session, &cause).await?,
         Intent::Hover => {
             if let Some(at) = aim.point {
                 actor.app.input(Input::Hover { at }).await?;
@@ -234,7 +250,7 @@ pub(crate) async fn perform(
             settle_and_log(actor, 1, Some(&cause)).await?.navigated
         }
         // Scroll already settled after each wheel turn.
-        Intent::Scroll | Intent::Upload | Intent::Drag => false,
+        Intent::Scroll | Intent::Drag => false,
     };
 
     let Look {
@@ -297,6 +313,50 @@ async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActR
         ));
     }
     Ok(settled.navigated)
+}
+
+/// How long the dialog for picking files may take to open once the app has
+/// settled after the press. The browser says so on its own, and is on time
+/// unless there is none.
+const DIALOG: Duration = Duration::from_secs(3);
+
+/// Presses what opens the dialog for picking files, picks them there and
+/// settles; says whether that loaded a new page.
+async fn pick(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    files: &[File],
+    session: &str,
+    cause: &str,
+) -> ActResult<bool> {
+    // One that an earlier action opened and left is not this one's.
+    while actor.app.file_dialog(Duration::ZERO).await?.is_some() {}
+    let navigated = press(actor, aim, session, cause).await?;
+    let not_picked = |why: &str| {
+        not_actionable(
+            format!("no file was picked: {} \"{}\" {why}", aim.role, aim.name),
+            session,
+        )
+    };
+    if navigated {
+        return Err(not_picked("led to a new page when it was pressed"));
+    }
+    let Some(dialog) = actor.app.file_dialog(DIALOG).await? else {
+        return Err(not_picked(
+            "opened no dialog for picking files when it was pressed",
+        ));
+    };
+    if files.len() > 1 && !dialog.multiple {
+        return Err(not_picked(&format!(
+            "takes one file at a time, and there are {}",
+            files.len()
+        )));
+    }
+    let paths: Vec<_> = files.iter().map(|f| f.at.clone()).collect();
+    actor.app.pick_files(&dialog, &paths).await?;
+    // The page has heard of the files by now, and the probe of nothing.
+    mark(actor).await?;
+    Ok(settle_and_log(actor, 1, Some(cause)).await?.navigated)
 }
 
 /// Presses a field so that the keys that come next go to it.
@@ -697,10 +757,20 @@ fn disabled(n: &Node, session: &str) -> Error {
 
 fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
     if !visible(n) {
+        // Pages often hide the browser's own file input behind a label.
+        let instead = match intent {
+            Intent::Upload => {
+                ": upload to what a person presses instead, such as the text of its label"
+            }
+            _ => "",
+        };
         return Err(not_actionable(
-            format!("{} is not visible", describe(n)),
+            format!("{} is not visible{instead}", describe(n)),
             session,
         ));
+    }
+    if intent == Intent::Upload && has(&n.states, "disabled") {
+        return Err(disabled(n, session));
     }
     if intent == Intent::Press && !has(&n.actions, "type") {
         return Err(not_actionable(
@@ -955,6 +1025,7 @@ mod tests {
             },
             soon: None,
             beside: None,
+            repository: None,
         }
     }
 

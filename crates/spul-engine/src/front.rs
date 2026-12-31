@@ -336,6 +336,19 @@ impl BrowserSession for Front<'_> {
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
         self.page.perform_input(actions).await
     }
+    async fn file_dialog(
+        &self,
+        within: std::time::Duration,
+    ) -> ToolResult<Option<spul_browser::FileDialog>> {
+        self.page.file_dialog(within).await
+    }
+    async fn pick_files(
+        &self,
+        dialog: &spul_browser::FileDialog,
+        files: &[std::path::PathBuf],
+    ) -> ToolResult<()> {
+        self.page.pick_files(dialog, files).await
+    }
     async fn capture_frame(&self) -> ToolResult<Vec<u8>> {
         self.page.capture_frame().await
     }

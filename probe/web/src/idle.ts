@@ -67,6 +67,7 @@
 // a timer due now waits or runs, or clock.advance runs what fell due. When
 // the next soon timer falls due goes with each report but the marks.
 
+import { trackFiles } from "./files.ts";
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
 import { Answers, registerAnswers, type Taking } from "./taken.ts";
@@ -1488,6 +1489,7 @@ export function installIdle(
   tracker.addSoon(() => clock.soonDue());
   const virtual = clock.virtual;
   const raf = clock.native?.requestAnimationFrame ?? win.requestAnimationFrame.bind(win);
+  trackFiles(target, tracker);
 
   // Every fresh probe marks its page, even one that has already loaded:
   // the daemon waits for the mark after each navigation. A frame's load is

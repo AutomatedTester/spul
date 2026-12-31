@@ -51,6 +51,37 @@ var __spulIdle = (() => {
     viewReports: () => viewReports
   });
 
+  // src/files.ts
+  var READERS = ["readAsArrayBuffer", "readAsBinaryString", "readAsDataURL", "readAsText"];
+  var BLOB_READERS = ["arrayBuffer", "bytes", "text"];
+  function wrap(of, name, by) {
+    const native = of[name];
+    if (typeof native !== "function") return;
+    const value = by(native);
+    Object.defineProperty(of, name, { value, configurable: true, writable: true });
+  }
+  function until(tracker, native) {
+    return function(...args) {
+      const reading = Reflect.apply(native, this, args);
+      const end = tracker.begin("read file");
+      reading.then(end, end);
+      return reading;
+    };
+  }
+  function trackFiles(win, tracker) {
+    const { FileReader, Blob, createImageBitmap } = win;
+    for (const name of READERS) {
+      if (!FileReader) break;
+      wrap(FileReader.prototype, name, (native) => function(...args) {
+        Reflect.apply(native, this, args);
+        const end = tracker.begin("read file");
+        this.addEventListener("loadend", end, { once: true });
+      });
+    }
+    for (const name of BLOB_READERS) if (Blob) wrap(Blob.prototype, name, (native) => until(tracker, native));
+    if (createImageBitmap) wrap(win, "createImageBitmap", (native) => until(tracker, native));
+  }
+
   // src/hydration.ts
   var HYDRATION = "hydration";
   var STALLED_FRAMES = 60;
@@ -1433,6 +1464,7 @@ var __spulIdle = (() => {
     tracker.addSoon(() => clock.soonDue());
     const virtual = clock.virtual;
     const raf = clock.native?.requestAnimationFrame ?? win.requestAnimationFrame.bind(win);
+    trackFiles(target, tracker);
     if (win.document?.readyState !== void 0) {
       const end = isChild ? tracker.begin(LOAD) : tracker.loading();
       const passing = !isChild && win.location?.href === "";
