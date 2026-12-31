@@ -68,6 +68,12 @@ test("summary says which key was pressed, and on what if the test named it", () 
   assert.equal(acted({ intent: "press", key: "Escape", role: "document", name: "Shop" }), "press Escape");
 });
 
+test("summary says how something was tapped", () => {
+  const locator = { role: "row", name: "Oak" };
+  assert.equal(acted({ intent: "tap", locator, times: 2 }), 'tap row "Oak" twice');
+  assert.equal(acted({ intent: "tap", locator, button: "right", holding: ["Alt", "Shift"] }), 'tap row "Oak" with the right button holding Alt+Shift');
+});
+
 test("summary names the files that were uploaded", () => {
   const files = [{ path: "photos/oak.png", bytes: 12, hash: "sha256:0" }, { path: "photos/ash.png", bytes: 9, hash: "sha256:1" }];
   const locator = { role: "button", name: "Add photos" };

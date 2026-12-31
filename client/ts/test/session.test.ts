@@ -104,6 +104,16 @@ test("every intent maps to act.perform, with text where it takes one", async () 
   );
 });
 
+test("a tap is once with the left button, unless it says how", async () => {
+  const { daemon, session } = await started();
+  const row = session.app.role("row", "Oak");
+  daemon.answers.push(actPass, actPass);
+  await row.tap();
+  await row.tap({ times: 2, button: "right", holding: ["Shift"] });
+  const tap = { session: session.id, intent: "tap", locator: { role: "row", name: "Oak" } };
+  assert.deepEqual(daemon.calls.map((c) => c.params), [tap, { ...tap, times: 2, button: "right", holding: ["Shift"] }]);
+});
+
 test("a key goes to an element, or wherever the focus is", async () => {
   const { daemon, session } = await started();
   daemon.answers.push(actPass, actPass);

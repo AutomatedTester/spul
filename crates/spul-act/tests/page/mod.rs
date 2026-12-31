@@ -122,15 +122,22 @@ impl Page {
         )))
         .await
         .unwrap();
-        within(browser.navigate(&data_url(html))).await.unwrap();
-        within(settle(browser.as_ref(), SettleFrom::Load, CEILING))
-            .await
-            .unwrap();
-        Some(Page {
+        let page = Page {
             whole,
             browser,
             tree,
-        })
+        };
+        page.show(html).await;
+        Some(page)
+    }
+
+    /// Shows another page in its place.
+    pub async fn show(&self, html: &str) {
+        let browser = self.browser.as_ref();
+        within(browser.navigate(&data_url(html))).await.unwrap();
+        within(settle(browser, SettleFrom::Load, CEILING))
+            .await
+            .unwrap();
     }
 
     /// Performs an action, whose session need not be named.
