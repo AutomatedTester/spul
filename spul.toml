@@ -53,6 +53,7 @@ env = [
 inputs = [
   "docs", "examples/checkout/suite", "examples/checkout/skills", "spec/platforms.md", "LICENSE",
   "crates/spul/src/client.rs", "crates/spul/tests/explain.rs", "crates/spul-build/src/world.rs",
+  "budgets.toml", "spec/performance.md", ".github/workflows/speed-nightly.yml",
   "spul.toml", ".github/workflows/ci.yml",
 ]
 
