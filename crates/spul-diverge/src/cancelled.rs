@@ -34,13 +34,18 @@ fn ends(events: &[&Event], origin: Option<&str>) -> HashMap<String, Vec<End>> {
             continue;
         };
         if text("phase") == Some("request") {
-            asked.entry(id).or_insert_with(|| {
-                let (_, _, body) = key(e, origin);
-                let what = format!("{} {}", body["method"], body["url"]);
-                let same = ends.entry(what.clone()).or_default();
-                same.push(End::Untold);
-                (what, same.len() - 1)
-            });
+            if let Some((what, n)) = asked.get(id) {
+                // The redirect was not its end.
+                if let Some(end) = ends.get_mut(what).and_then(|same| same.get_mut(*n)) {
+                    *end = End::Untold;
+                }
+                continue;
+            }
+            let (_, _, body) = key(e, origin);
+            let what = format!("{} {}", body["method"], body["url"]);
+            let same = ends.entry(what.clone()).or_default();
+            same.push(End::Untold);
+            asked.insert(id, (what, same.len() - 1));
         } else if let Some((what, n)) = asked.get(id) {
             let cancelled = text("error").is_some_and(|error| CANCELLED.contains(&error));
             if let Some(end) = ends.get_mut(what).and_then(|same| same.get_mut(*n)) {

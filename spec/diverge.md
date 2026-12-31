@@ -47,10 +47,12 @@ take part:
   be sampled: they are detail under the events they hang from, never
   compared ([services.md](services.md));
 - the end of a request that a page made and cancelled (`error` is
-  `NS_BINDING_ABORTED` or `net::ERR_ABORTED`), where the other run has no end
-  of the same request. A browser does not always say that a request was
-  cancelled. The same request is the one with the same method and URL, as
-  compared below, that has as many like it before it in its run.
+  `NS_BINDING_ABORTED` or `net::ERR_ABORTED`), where the other run made
+  the same request and has no end of it. A browser does not always say that a
+  request was cancelled. The same request is the one that was first made with
+  the same method and URL, as compared below, and has as many like it before
+  it in its run. What this gives up: a request that one run cancelled and the
+  other still waited for when it ended is no difference by itself.
 
 Two events match when their `stream` is the same and their bodies are equal
 after leaving out the fields that differ between any two runs:
