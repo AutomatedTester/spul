@@ -113,6 +113,9 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                     DatabaseEngine::Mariadb => {
                         return Err(ToolError::NotImplemented("MariaDB databases"));
                     }
+                    DatabaseEngine::Sqlite => {
+                        return Err(ToolError::NotImplemented("SQLite databases"));
+                    }
                 }
             }
             let dir = match &service.dir {
@@ -193,6 +196,11 @@ fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
         if database.engine.is_sql() && database.built_by().is_none() {
             return Err(bad(unbuilt(name)));
         }
+        if database.migrations.is_some() && database.migrate.is_some() {
+            return Err(bad(format!(
+                "database {name} can have migrations or migrate, and not both"
+            )));
+        }
         let env = database.migrate.iter().flat_map(|m| m.env.iter().flatten());
         let env = || env.clone().map(|(var, _)| var);
         let also = || database.also.iter().flatten();
@@ -220,8 +228,8 @@ fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
                 "database {name}: its URL and also both set {var}: give it another variable"
             )));
         }
-        // It has a server of its own.
-        if !database.engine.is_sql() {
+        // It has a server of its own. A SQLite one is a file beside the others.
+        if !database.engine.is_sql() && database.engine != DatabaseEngine::Sqlite {
             continue;
         }
         let others: BTreeSet<String> = also().map(|(_, other)| beside(name, other)).collect();
@@ -229,7 +237,7 @@ fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
         for named in others.into_iter().chain([name.clone()]) {
             if let Some(other) = on_server.insert((engine, named.clone()), name) {
                 return Err(bad(format!(
-                    "databases {other} and {name} both have one called {named} on the server"
+                    "databases {other} and {name} both have one called {named}"
                 )));
             }
         }
@@ -291,11 +299,27 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
             also,
             seed,
         } = database;
+        let sqlite = *engine == DatabaseEngine::Sqlite;
+        if sqlite && seed.is_some() {
+            return Err(bad(format!(
+                "database {name}: a SQLite database is built by migrations or migrate, so it has \
+                 no seed"
+            )));
+        }
+        if let Some(url) = url.as_ref().filter(|_| sqlite) {
+            let rest = url.replacen("{path}", "", 1);
+            if rest == *url || rest.contains(['{', '}']) {
+                return Err(bad(format!(
+                    "database {name}: url needs {{path}} once, and nothing else in braces, not \
+                     {url:?}"
+                )));
+            }
+        }
         let mysql = matches!(engine, DatabaseEngine::Mysql | DatabaseEngine::Mariadb);
-        if let Some(url) = url {
+        if let Some(url) = url.as_ref().filter(|_| !sqlite) {
             if !mysql {
                 return Err(bad(format!(
-                    "database {name}: only a MySQL or a MariaDB database has a url"
+                    "database {name}: only a MySQL, a MariaDB or a SQLite database has a url"
                 )));
             }
             let mut rest = url.clone();

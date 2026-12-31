@@ -115,7 +115,7 @@ pub struct Slice {
 /// A database Spul runs for the services that name it. A Postgres, a MySQL or
 /// a MariaDB one is built by one of `migrations` and `migrate`; a Redis one starts empty and
 /// has no field but `engine` and `variable`; a MongoDB one can have `migrate`
-/// too.
+/// too. A SQLite one is a file, built as a Postgres one is or by nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Database {
@@ -123,7 +123,7 @@ pub struct Database {
     /// The variable that carries its URL; see [`Database::url_variable`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variable: Option<String>,
-    /// The form of its URL, for MySQL and MariaDB; see [`Database::url_form`].
+    /// The form of its URL, for MySQL, MariaDB and SQLite; see [`Database::url_form`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     /// A directory of files applied in name order, relative to `spul.toml`.
@@ -146,29 +146,32 @@ impl Database {
     /// The variable that carries its URL to the services that name it.
     pub fn url_variable(&self) -> &str {
         self.variable.as_deref().unwrap_or(match self.engine {
-            DatabaseEngine::Postgres | DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
-                "DATABASE_URL"
-            }
+            DatabaseEngine::Postgres
+            | DatabaseEngine::Mysql
+            | DatabaseEngine::Mariadb
+            | DatabaseEngine::Sqlite => "DATABASE_URL",
             DatabaseEngine::Redis => "REDIS_URL",
             DatabaseEngine::Mongodb => "MONGODB_URI",
         })
     }
 
     /// The form of its URL, with `{host}`, `{port}`, `{user}` and
-    /// `{database}` where those go, or `None` for an engine that has but one.
+    /// `{database}` where those go, or, for SQLite, `{path}`. `None` for an
+    /// engine that has but one.
     pub fn url_form(&self) -> Option<&str> {
         match self.engine {
             DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
                 let usual = "mysql://{user}@{host}:{port}/{database}";
                 Some(self.url.as_deref().unwrap_or(usual))
             }
+            DatabaseEngine::Sqlite => Some(self.url.as_deref().unwrap_or("sqlite:///{path}")),
             DatabaseEngine::Postgres | DatabaseEngine::Redis | DatabaseEngine::Mongodb => None,
         }
     }
 
     /// What builds it, or `None` when it names neither way or both, which
     /// the schema rejects for an engine that [`DatabaseEngine::is_sql`]. Nothing builds a Redis database, and
-    /// a MongoDB one need not be built.
+    /// a MongoDB or a SQLite one need not be built.
     pub fn built_by(&self) -> Option<BuiltBy<'_>> {
         match (&self.migrations, &self.migrate) {
             (Some(dir), None) => Some(BuiltBy::Files(dir)),
@@ -216,6 +219,7 @@ pub enum DatabaseEngine {
     Mongodb,
     Mysql,
     Mariadb,
+    Sqlite,
 }
 
 impl DatabaseEngine {
@@ -227,6 +231,7 @@ impl DatabaseEngine {
             DatabaseEngine::Mongodb => "mongodb",
             DatabaseEngine::Mysql => "mysql",
             DatabaseEngine::Mariadb => "mariadb",
+            DatabaseEngine::Sqlite => "sqlite",
         }
     }
 

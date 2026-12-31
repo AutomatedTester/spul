@@ -354,6 +354,22 @@ fn the_variable_of_a_database_reaches_the_services_on_it() {
     assert_ne!(before[2], queued[2]);
 }
 
+/// So does the form of its URL, which the service and the command read.
+#[test]
+fn the_form_of_a_databases_url_reaches_what_reads_it() {
+    let hashes = |more: &str| {
+        let dir = repo();
+        let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\"] }";
+        let toml = TOML.replace("migrations = \"app/db\"", &format!("{built}{more}"));
+        write(dir.path(), "spul.toml", &toml);
+        let graph = graph(dir.path()).unwrap();
+        ["database:cart", "service:cart"].map(|id| graph.node_of(id).unwrap().hash.clone())
+    };
+    let (before, after) = (hashes(""), hashes("\nurl = \"file:{path}\""));
+    assert_ne!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
+}
+
 #[test]
 fn the_variable_of_a_database_reaches_the_command_that_builds_it() {
     let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\"] }";
