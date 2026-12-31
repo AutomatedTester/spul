@@ -1245,17 +1245,9 @@ const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = async ({ da
   await fetch('http://app.test/value?worker' + data).catch(() => {});
   postMessage(data);
 }`])));
-// It answers each, as one that is silent for two seconds is waited for no longer.
-const work = async () => {
-  for (let i = 0; i < 5; i++) {
-    const said = new Promise((done) => (worker.onmessage = done));
-    worker.postMessage(i);
-    await said;
-  }
-};
 (async () => {
   const from = performance.now();
-  const asks = [work()];
+  const asks = [];
   for (let i = 0; i < 5; i++) {
     asks.push(fetch('/value?status' + i).then((r) => r.ok));
     asks.push(fetch('/value').then((r) => r.json()));
@@ -1263,6 +1255,13 @@ const work = async () => {
     asks.push(fetch('/none?' + i).then((r) => r.status));
   }
   await Promise.all(asks);
+  // One at a time, and after the rest: a worker that is silent for two seconds
+  // is waited for no longer.
+  for (let i = 0; i < 5; i++) {
+    const said = new Promise((done) => (worker.onmessage = done));
+    worker.postMessage(i);
+    await said;
+  }
   const took = performance.now() - from;
   document.getElementById('out').textContent = took < 4000 ? 'Quick' : `Took ${took} ms`;
 })();
