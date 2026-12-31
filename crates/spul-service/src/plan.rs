@@ -97,14 +97,11 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                 .get(&name)
                 .ok_or_else(|| bad(format!("no service called {name} in [services]")))?;
             for db in service.databases() {
-                let Some(database) = databases.and_then(|d| d.get(db)) else {
+                if databases.and_then(|d| d.get(db)).is_none() {
                     return Err(bad(format!(
                         "service {name} names database {db}, which [databases] does not declare"
                     )));
                 };
-                if database.engine == DatabaseEngine::Mongodb {
-                    return Err(ToolError::NotImplemented("MongoDB databases"));
-                }
             }
             let dir = match &service.dir {
                 Some(dir) => root.join(dir),
@@ -393,10 +390,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mongodb_database_that_a_service_of_the_slice_names_stops_it() {
+    fn a_mongodb_database_is_not_called_as_one_of_mongodbs_own() {
         let planned = |name: &str| {
             let config = json!({
-                "services": {"shop": {"start": ["s"], "runtime": "other", "port": 1}},
+                "services": {"shop": {
+                    "start": ["s"], "runtime": "other", "port": 1, "database": name,
+                }},
                 "databases": {name: {"engine": "mongodb"}},
             });
             let config: ServicesConfig = serde_json::from_value(config).unwrap();

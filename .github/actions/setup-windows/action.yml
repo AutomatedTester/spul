@@ -1,6 +1,6 @@
 # What a Windows job needs before it runs Spul, as setup/ is for Linux: the
 # toolchain, the npm packages and `spul` itself, built with cargo. The runner
-# has the browsers and Postgres; Spul and its tests are told where through the
+# has the browsers, Postgres and MongoDB; Spul and its tests are told where through the
 # environment.
 name: Set up Spul on Windows
 description: Installs the toolchain and the npm packages, and builds spul
@@ -58,6 +58,8 @@ runs:
           echo "SPUL_REQUIRE_BROWSER=1"
           echo "SPUL_REQUIRE_POSTGRES=1"
           echo "SPUL_POSTGRES_BIN=$PGBIN"
+          echo "SPUL_REQUIRE_MONGODB=1"
+          echo "SPUL_MONGOD=$(cygpath -w "$(ls "/c/Program Files/MongoDB/Server/"*/bin/mongod.exe | sort -V | tail -n 1)")"
           echo "SPUL_TIMINGS=1"
           echo "SPUL_LOG_DIR=$GITHUB_WORKSPACE\\target\\spul\\logs"
         } >> "$GITHUB_ENV"

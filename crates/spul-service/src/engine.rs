@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use spul_protocol::services::DatabaseEngine;
 use spul_protocol::tool::{ToolError, ToolResult};
 
-use crate::postgres;
+use crate::{mongodb, postgres};
 
 /// A kind of database server.
 #[async_trait]
@@ -62,6 +62,13 @@ pub trait Server: Debug + Send + Sync {
     /// Stops it and keeps its data, for others to start from.
     async fn keep(self: Box<Self>) -> ToolResult<Arc<dyn Template>>;
 
+    /// Says that the session has no clock of its own, before its services
+    /// start. Until then, or until the clock is set, a server does nothing by
+    /// the machine's time that a session at another time would notice.
+    async fn time_is_real(&self) -> ToolResult<()> {
+        Ok(())
+    }
+
     /// What sets the time that `databases` read, which is the real one until
     /// then. `None` when the engine reads no time.
     fn clock(&self, _databases: BTreeSet<String>) -> Option<Box<dyn Clock>> {
@@ -97,7 +104,7 @@ pub trait Clock: Debug + Send + Sync {
 pub(crate) fn of(engine: DatabaseEngine) -> ToolResult<&'static dyn Engine> {
     match engine {
         DatabaseEngine::Postgres => Ok(&postgres::Engine),
-        DatabaseEngine::Mongodb => Err(ToolError::NotImplemented("MongoDB databases")),
+        DatabaseEngine::Mongodb => Ok(&mongodb::Engine),
         DatabaseEngine::Redis => Err(ToolError::Internal(
             "a Redis database starts empty: nothing builds it".into(),
         )),

@@ -134,6 +134,20 @@ runs:
         sudo apt-get install -y -qq --no-install-recommends redis-server
         sudo systemctl stop redis-server
         redis-server --version
+    # The program alone, from MongoDB itself: Ubuntu has no package of it.
+    - name: Install MongoDB
+      shell: bash
+      env:
+        ARCHIVE: mongodb-linux-x86_64-ubuntu2404-8.0.40
+        SHA256: edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa
+      run: |
+        archive="$RUNNER_TEMP/$ARCHIVE.tgz"
+        curl -fsSL --retry 5 -o "$archive" "https://fastdl.mongodb.org/linux/$ARCHIVE.tgz"
+        echo "$SHA256  $archive" | sha256sum --check
+        tar -xzf "$archive" -C "$RUNNER_TEMP" "$ARCHIVE/bin/mongod"
+        rm "$archive"
+        echo "SPUL_MONGOD=$RUNNER_TEMP/$ARCHIVE/bin/mongod" >> "$GITHUB_ENV"
+        "$RUNNER_TEMP/$ARCHIVE/bin/mongod" --version
     - name: Tell Spul and its tests what they run with
       shell: bash
       env:
@@ -149,6 +163,7 @@ runs:
           # Redis was installed above. Windows has no build of it, so there
           # these tests are skipped.
           echo "SPUL_REQUIRE_REDIS=1"
+          echo "SPUL_REQUIRE_MONGODB=1"
           # Log how long each cargo and npm command takes.
           echo "SPUL_TIMINGS=1"
           # Keep what each command printed, such as a hung test's node

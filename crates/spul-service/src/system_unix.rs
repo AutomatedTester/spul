@@ -17,6 +17,9 @@ pub(crate) const PATH_SEPARATOR: char = ':';
 /// What else to say where no Redis is found.
 pub(crate) const NO_REDIS: &str = "";
 
+/// What else to start MongoDB with: it would leave a socket in `/tmp`.
+pub(crate) const MONGOD: &[&str] = &["--nounixsocket"];
+
 /// The URL of a path.
 pub(crate) fn file_url(path: &str) -> String {
     format!("file://{}", percent_encoded(path))
