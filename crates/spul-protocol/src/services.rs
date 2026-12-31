@@ -247,6 +247,7 @@ mod tests {
         };
         assert_eq!(variable(r#"{"engine":"postgres"}"#), "DATABASE_URL");
         assert_eq!(variable(r#"{"engine":"redis"}"#), "REDIS_URL");
+        assert_eq!(variable(r#"{"engine":"mongodb"}"#), "MONGODB_URI");
         assert_eq!(
             variable(r#"{"engine":"redis","variable":"CACHE_URL"}"#),
             "CACHE_URL"
