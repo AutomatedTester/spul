@@ -17,12 +17,19 @@ use crate::postgres;
 /// A kind of database server.
 #[async_trait]
 pub trait Engine: Debug + Send + Sync {
-    /// The databases of a slice whose engines have the same name here share
-    /// a server.
+    /// What tells its databases from those of other engines.
     fn name(&self) -> &'static str;
 
-    /// Starts a server to build databases on, with none yet. It may have
-    /// other settings than those that start from what is kept of it.
+    /// Whether the databases of a slice on this engine share a server. Each
+    /// has one of its own otherwise.
+    fn shares_a_server(&self) -> bool {
+        true
+    }
+
+    /// Starts a server to build databases on, with none yet. A
+    /// slice runs on it too, where [`Engine::may_differ`] says so: only an
+    /// engine for which that is never the case may give it other settings
+    /// than those that start from what is kept of it.
     async fn start(&self) -> ToolResult<Box<dyn Server>>;
 
     /// Whether a migration, in lower case, may do something else the next
@@ -42,7 +49,8 @@ pub trait Server: Debug + Send + Sync {
     /// in it.
     async fn create_empty(&self, database: &str) -> ToolResult<()>;
 
-    /// Applies one migration to `database`, all of it or nothing.
+    /// Applies one migration to `database`, in one transaction where the
+    /// engine can. After an error the server is thrown away.
     async fn apply(&self, database: &str, migration: &Path) -> ToolResult<()>;
 
     /// Does what is left once `database` is built, or says what is wrong
@@ -63,7 +71,8 @@ pub trait Server: Debug + Send + Sync {
     /// Stops it, closing every connection at once, and deletes its data.
     async fn stop(self: Box<Self>) -> ToolResult<()>;
 
-    /// The server itself, for what only its engine has.
+    /// The server itself, for what only its engine has, such as asking it
+    /// something in a test.
     fn into_any(self: Box<Self>) -> Box<dyn Any>;
 }
 

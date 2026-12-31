@@ -10,7 +10,7 @@
 //! first. It refuses to run as root.
 
 use std::any::Any;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,7 +20,6 @@ use async_trait::async_trait;
 use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::process::Command;
 
-use crate::databases::Recipe;
 use crate::directory::{copy, free_port, Directory};
 use crate::engine::{self, Clock, Server};
 
@@ -109,13 +108,6 @@ impl Postgres {
         self.server.finish().await?;
         let Postgres { bin, dir, .. } = self;
         Ok(Template { bin, dir })
-    }
-
-    /// The clock of the databases that `recipes` built here. They keep real
-    /// time until it is first set.
-    pub fn clock(&self, recipes: &BTreeMap<String, Recipe>) -> DatabaseClock {
-        let databases = recipes.iter().flat_map(|(name, r)| r.databases(name));
-        DatabaseClock::new(self, databases)
     }
 
     /// The port it listens on.

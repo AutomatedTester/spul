@@ -2090,7 +2090,7 @@ pub(crate) struct Prepared {
     /// The tape to record, and the hash of the code it is recorded from.
     recording: Option<(gate::Recording, String)>,
     load: ProbeLoad,
-    /// The servers of all other databases.
+    /// The servers of all databases but Redis's.
     databases: Servers,
     /// The Redis databases, by name, with the variable of each.
     redis: BTreeMap<String, (String, Redis)>,

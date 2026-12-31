@@ -9,7 +9,11 @@ use spul_protocol::{
     services::Database,
     tool::{ToolError, ToolResult},
 };
-use spul_service::{databases::create, engine::Server, postgres, Databases, Postgres, Recipe};
+use spul_service::{
+    databases::create,
+    engine::{Clock, Server},
+    postgres, Databases, Postgres, Recipe,
+};
 
 async fn server() -> Option<Postgres> {
     match Postgres::start().await {
@@ -147,6 +151,13 @@ fn recipe(root: &Path, name: &str, table: serde_json::Value) -> BTreeMap<String,
 /// One built from the migrations in `dir`.
 fn migrations(name: &str, dir: &Path) -> BTreeMap<String, Recipe> {
     recipe(dir, name, json!({"engine": "postgres", "migrations": "."}))
+}
+
+/// The clock of `databases`.
+fn clock_of(pg: &Postgres, databases: &[&str]) -> Box<dyn Clock> {
+    let databases = databases.iter().map(|name| (*name).to_owned());
+    pg.clock(databases.collect())
+        .expect("Postgres reads the time")
 }
 
 /// A server with the databases of `from`.
@@ -566,7 +577,7 @@ async fn time_read_in_a_database_is_what_its_clock_was_set_to() {
     let built = "SELECT placed > '2026-01-01' FROM orders";
     assert_eq!(ask(&pg, built).await, "t");
 
-    let mut clock = pg.clock(&from);
+    let mut clock = clock_of(&pg, &["shop", "shop_queue"]);
     for now_ms in [START, START + 1_500.0] {
         clock.set(now_ms).await.unwrap();
         for time in [
@@ -638,7 +649,7 @@ async fn a_default_that_is_a_keyword_for_the_time_follows_the_clock() {
     let Some(pg) = serve(&databases, &from).await else {
         return;
     };
-    let mut clock = pg.clock(&from);
+    let mut clock = clock_of(&pg, &["shop"]);
     clock.set(START + 1_600.0).await.unwrap();
     ask(&pg, r#"INSERT INTO "Sales"."Order" (id) VALUES (1)"#).await;
     let row = r#"SET timezone = 'UTC'; SELECT "createdAt", precise, due, day, at, wall, zoned, note, by_whom
@@ -694,7 +705,7 @@ async fn the_clock_is_not_in_the_way_of_what_an_app_does_with_its_databases() {
     let Some(pg) = serve(&databases, &from).await else {
         return;
     };
-    let mut clock = pg.clock(&from);
+    let mut clock = clock_of(&pg, &["shop", "shop_queue"]);
     clock.set(START).await.unwrap();
     clock.set(START + 1_000.0).await.unwrap();
     assert_eq!(ask(&pg, &seconds("now()")).await, "946684801");
@@ -728,7 +739,9 @@ async fn the_clock_is_not_in_the_way_of_what_an_app_does_with_its_databases() {
 
     // However many set it, there is one time to read.
     let rows = "SELECT count(*) FROM pg_catalog.spul_clock";
-    let mut others: Vec<_> = (0..8).map(|_| pg.clock(&from)).collect();
+    let mut others: Vec<_> = (0..8)
+        .map(|_| clock_of(&pg, &["shop", "shop_queue"]))
+        .collect();
     let all = others.iter_mut().map(|other| other.set(START));
     for set in futures_util::future::join_all(all).await {
         set.unwrap();

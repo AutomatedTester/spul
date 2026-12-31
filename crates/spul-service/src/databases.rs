@@ -132,7 +132,7 @@ impl Recipe {
     }
 
     /// The databases it makes on the server: `name`, and those beside it.
-    pub(crate) fn databases(&self, name: &str) -> BTreeSet<String> {
+    fn databases(&self, name: &str) -> BTreeSet<String> {
         let others = self.also.values().map(|other| beside(name, other));
         others.chain([name.to_owned()]).collect()
     }
@@ -235,14 +235,23 @@ impl Databases {
         }
     }
 
-    /// Starts a server for each engine among `databases`, with those of that
-    /// engine. See [`Databases::serve`].
+    /// Starts the servers of `databases`: one for each engine, or for each
+    /// database where they do not share one. See [`Databases::serve`].
     pub async fn servers(&self, databases: BTreeMap<String, Recipe>) -> ToolResult<Servers> {
+        self.servers_of(databases, engine::of).await
+    }
+
+    async fn servers_of(
+        &self,
+        databases: BTreeMap<String, Recipe>,
+        of: impl Fn(DatabaseEngine) -> ToolResult<&'static dyn Engine>,
+    ) -> ToolResult<Servers> {
         let mut engines = BTreeMap::new();
         for (name, recipe) in databases {
-            let engine = engine::of(recipe.engine)?;
+            let engine = of(recipe.engine)?;
+            let alone = (!engine.shares_a_server()).then(|| name.clone());
             let (_, its) = engines
-                .entry(engine.name())
+                .entry((engine.name(), alone))
                 .or_insert_with(|| (engine, BTreeMap::new()));
             its.insert(name, recipe);
         }
@@ -300,8 +309,8 @@ impl Databases {
                 return Ok(server);
             }
             // Something cleaned up temporary files, or moved the server's
-            // program: they
-            // are built again, unless another slice has done so by now.
+            // program: they are built again, unless another slice has done so
+            // by now.
             kept = slot.kept.lock().await;
             if let Some(built) = kept.built.as_ref().filter(|b| b.from == from) {
                 if !Arc::ptr_eq(&built.template, &template) {
@@ -376,7 +385,7 @@ impl Databases {
     }
 }
 
-/// The servers of a slice's databases, one for each engine among them.
+/// The servers of a slice's databases.
 /// Dropping it stops them.
 #[derive(Debug, Default)]
 pub struct Servers(Vec<Serving>);
@@ -555,6 +564,8 @@ mod tests {
     struct Files {
         /// Where each server that databases were built on is.
         built: Mutex<Vec<PathBuf>>,
+        /// Whether each database has a server of its own.
+        apart: bool,
     }
 
     #[derive(Debug)]
@@ -564,6 +575,9 @@ mod tests {
     impl Engine for Files {
         fn name(&self) -> &'static str {
             "files"
+        }
+        fn shares_a_server(&self) -> bool {
+            !self.apart
         }
         async fn start(&self) -> ToolResult<Box<dyn Server>> {
             let dir = tempfile::tempdir().unwrap();
@@ -654,6 +668,29 @@ mod tests {
             assert_eq!(read(&*server, "cart"), "RANDOM");
         }
         assert_eq!(files.built.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn databases_share_a_server_unless_their_engine_keeps_them_apart() {
+        for (apart, servers) in [(false, 1), (true, 2)] {
+            let files = Files {
+                apart,
+                ..Files::default()
+            };
+            let files: &'static Files = Box::leak(Box::new(files));
+            let (_dir, mut recipes) = from("one");
+            recipes.insert("stock".into(), recipes["cart"].clone());
+            let databases = Databases::default();
+            let served = databases.servers_of(recipes, |_| Ok(files)).await.unwrap();
+            assert_eq!(files.built.lock().unwrap().len(), servers);
+            let urls = served.urls();
+            for name in ["cart", "stock"] {
+                let url = &urls[name]["DATABASE_URL"];
+                assert!(url.ends_with(name), "{url}");
+                assert!(urls[name]["QUEUE_URL"].ends_with(&format!("{name}_queue")));
+            }
+            assert!(served.stop().await.is_empty());
+        }
     }
 
     #[tokio::test]
