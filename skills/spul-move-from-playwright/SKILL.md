@@ -17,7 +17,7 @@ line: read what each test is about, and write that.
    - a file upload or download, a drag, a double or right click, or a key by itself, but for Enter;
    - a date field or a slider: `type` leaves a date empty, and passes;
    - a location, a permission, dark mode, cookies, headers or being offline;
-   - a link into a new tab in Chrome without `rel="opener"`, two pages at once, a yes to the
+   - a link into a new tab in Chrome before 160 without `rel="opener"`, two pages at once, a yes to the
      browser's own `confirm`, compared screenshots, or Python, Java or C#: the client is TypeScript.
 
    Tell the person which these are, with the reason. Of the rest, start with the

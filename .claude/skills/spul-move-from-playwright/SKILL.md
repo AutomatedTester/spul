@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:7c8300aef1b420064759f13c9cd5f8aa200bc1297cf07b5c1727dd0389288141
+# spul:generated sha256:170bf6ed1911be4376ead62fb3b8e9ce6ce82a34184510e95f4f3e5f893cbcb8
 name: spul-move-from-playwright
 description: "Move a project's Playwright tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace Playwright tests."
 license: Apache-2.0
@@ -20,7 +20,7 @@ line: read what each test is about, and write that.
    - a file upload or download, a drag, a double or right click, or a key by itself, but for Enter;
    - a date field or a slider: `type` leaves a date empty, and passes;
    - a location, a permission, dark mode, cookies, headers or being offline;
-   - a link into a new tab in Chrome without `rel="opener"`, two pages at once, a yes to the
+   - a link into a new tab in Chrome before 160 without `rel="opener"`, two pages at once, a yes to the
      browser's own `confirm`, compared screenshots, or Python, Java or C#: the client is TypeScript.
 
    Tell the person which these are, with the reason. Of the rest, start with the

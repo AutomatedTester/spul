@@ -45,7 +45,7 @@ Keep these tests in Playwright. Spul has nothing for them yet:
 | Uploads or downloads a file, drags something, clicks twice or with the right button, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
 | Fills in a date, or moves a slider | `type()` does not set these yet. On a date it passes, and the field stays empty |
 | Sets a location, a permission, dark mode, cookies or headers, or goes offline | Spul has no setting for it |
-| Follows a link into a new tab in Chrome, unless the link has `rel="opener"` | Chrome often runs the page there before Spul can watch it, and the test ends with a tool error. It works in Firefox |
+| Follows a link into a new tab in Chrome 159, unless the link has `rel="opener"` | The test ends with a tool error there. It works from Chrome 160 where a `[world]` answers the page, and in Firefox: [what Spul does not do](limits.md) says more |
 | Uses two pages at once | A test goes into the tab the app opens, and back when that closes, and to no other |
 | Says yes to `alert`, `confirm` or `prompt` | The browser's own dialogs are dismissed, as Playwright does when nothing handles them. A dialog that your page draws works |
 | Compares screenshots | Spul records them, and compares what the page says |

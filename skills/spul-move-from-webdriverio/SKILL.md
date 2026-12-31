@@ -16,7 +16,7 @@ line: read what each test is about, and write that.
 
    - Safari or Appium, or a site the project does not build;
    - a file upload, a drag, or a key pressed by itself (Enter after typing works);
-   - a link into a new tab in Chrome, unless it has `rel="opener"`: the tap ends in a tool error;
+   - a link into a new tab in Chrome before 160, unless it has `rel="opener"`: the tap ends in a tool error;
    - switching between tabs that stay open;
    - a yes to the browser's own `alert`, `confirm` or `prompt`;
    - screenshots that are compared;
