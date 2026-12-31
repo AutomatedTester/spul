@@ -166,18 +166,28 @@ impl LaunchOptions {
         on_path: impl Fn(&str) -> Option<PathBuf>,
     ) -> Self {
         let asked = self.args.iter().any(|arg| arg == NO_SANDBOX);
-        if !in_doubt || asked || self.browser != BrowserKind::Chrome {
+        if !in_doubt || asked {
             return self;
         }
-        // With none named, chromedriver starts the one that is installed.
-        let installed = ["google-chrome", "chrome", "chromium", "chromium-browser"];
+        // With none named, the driver starts the one that is installed.
+        let (name, installed): (_, &[_]) = match self.browser {
+            BrowserKind::Chrome => (
+                "Chrome",
+                &["google-chrome", "chrome", "chromium", "chromium-browser"],
+            ),
+            BrowserKind::Edge => (
+                "Edge",
+                &["microsoft-edge", "microsoft-edge-stable", "msedge"],
+            ),
+            BrowserKind::Firefox => return self,
+        };
         let named = self.binary.clone();
-        let Some(chrome) = named.or_else(|| installed.into_iter().find_map(on_path)) else {
+        let Some(chrome) = named.or_else(|| installed.iter().copied().find_map(on_path)) else {
             return self;
         };
         if sandbox_is_blocked(&chrome).await {
             eprintln!(
-                "spul: this machine blocks Chrome's sandbox, so Chrome runs without it \
+                "spul: this machine blocks {name}'s sandbox, so {name} runs without it \
                  ({NO_SANDBOX}). Open only pages you trust."
             );
             self.args.push(NO_SANDBOX.into());
@@ -193,6 +203,7 @@ impl LaunchOptions {
     ) -> ToolResult<Self> {
         let (browser_var, driver_var) = match kind {
             BrowserKind::Chrome => ("SPUL_CHROME", "SPUL_CHROMEDRIVER"),
+            BrowserKind::Edge => ("SPUL_EDGE", "SPUL_EDGEDRIVER"),
             BrowserKind::Firefox => ("SPUL_FIREFOX", "SPUL_GECKODRIVER"),
         };
         let found = run(manager, kind, var(browser_var)).await?;

@@ -4,6 +4,7 @@ mod support;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
+use spul_browser::browser::BrowserKind;
 use spul_protocol::timeline::Stream;
 use support::{endpoint, http, serve, within};
 use tokio::net::TcpStream;
@@ -90,9 +91,11 @@ async fn a_bidi_client_drives_the_browser_through_spul_and_the_session_is_record
         .await;
     assert_eq!(new["type"], "success", "{new}");
     let configured = support::options().unwrap().browser;
+    let name = new["result"]["capabilities"]["browserName"].as_str();
     assert_eq!(
-        new["result"]["capabilities"]["browserName"],
-        configured.name()
+        name.and_then(BrowserKind::from_name),
+        Some(configured),
+        "{new}"
     );
 
     let tree = client

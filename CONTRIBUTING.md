@@ -392,6 +392,8 @@ Chrome by default, or Firefox with `SPUL_BROWSER=firefox`.
   Chrome's. The tests look for `chromedriver` on `PATH`, or take
   `SPUL_CHROMEDRIVER`, `SPUL_CHROME` and `SPUL_CHROME_ARGS` (for example
   `--no-sandbox` in a container).
+- Edge (`SPUL_BROWSER=edge`) is the same with msedgedriver: `SPUL_EDGEDRIVER`,
+  `SPUL_EDGE` and `SPUL_EDGE_ARGS`. CI does not run in it.
 - Firefox speaks BiDi itself, so Spul starts it directly with its BiDi
   server on. The tests look for `firefox` on `PATH`, or take
   `SPUL_FIREFOX` and `SPUL_FIREFOX_ARGS`. Clients that start their session

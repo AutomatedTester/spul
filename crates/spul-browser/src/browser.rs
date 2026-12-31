@@ -91,10 +91,10 @@ const INPUT_SLOW: Duration = Duration::from_secs(5);
 const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 
 /// Said when Chrome answers nothing any more.
-const CHROME_IS_SILENT: &str = "Chrome stopped answering during this action. Before version 160 \
-     it does so when a page whose requests Spul answers opens a new tab, as a link with \
-     target=\"_blank\" does: if that is what the action did, use Chrome and chromedriver 160 \
-     or later";
+const CHROME_IS_SILENT: &str = "the browser stopped answering during this action. Before \
+     version 160 Chrome and Edge do so when a page whose requests Spul answers opens a new tab, \
+     as a link with target=\"_blank\" does: if that is what the action did, use version 160 \
+     or later of the browser and its driver";
 
 /// Whether the browser that a `session.new` result names is one that stops
 /// answering when a page opens a tab. It is a fault of chromium-bidi, which
@@ -109,6 +109,8 @@ fn falls_silent(kind: BrowserKind, session: &Value) -> bool {
     let mut next = || parts.next().and_then(Result::ok);
     match (kind, next(), next(), next()) {
         (BrowserKind::Chrome, Some(major), _, Some(build)) => (major, build) < (160, 8186),
+        // Its builds are counted in another way.
+        (BrowserKind::Edge, Some(major), ..) => major < 160,
         _ => false,
     }
 }
@@ -191,19 +193,25 @@ pub enum BrowserKind {
     /// Chrome or Chromium, through chromedriver.
     #[default]
     Chrome,
+    /// Microsoft Edge, through msedgedriver. It is Chrome in all that Spul
+    /// does, but for the names of its driver and its options.
+    Edge,
     /// Firefox, over its own BiDi server (geckodriver for classic clients).
     Firefox,
 }
 
 impl BrowserKind {
     /// Every browser Spul can drive.
-    pub const ALL: [BrowserKind; 2] = [BrowserKind::Chrome, BrowserKind::Firefox];
+    pub const ALL: [BrowserKind; 3] =
+        [BrowserKind::Chrome, BrowserKind::Edge, BrowserKind::Firefox];
 
     /// Reads a browser's name as `SPUL_BROWSER` spells it: `chrome` (or
-    /// `chromium`) or `firefox`, in any case.
+    /// `chromium`), `edge` (or `MicrosoftEdge`, its name in WebDriver) or
+    /// `firefox`, in any case.
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "chrome" | "chromium" => Some(Self::Chrome),
+            "edge" | "microsoftedge" => Some(Self::Edge),
             "firefox" => Some(Self::Firefox),
             _ => None,
         }
@@ -213,6 +221,7 @@ impl BrowserKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Chrome => "chrome",
+            Self::Edge => "edge",
             Self::Firefox => "firefox",
         }
     }
@@ -221,6 +230,7 @@ impl BrowserKind {
     fn options_key(self) -> &'static str {
         match self {
             Self::Chrome => "goog:chromeOptions",
+            Self::Edge => "ms:edgeOptions",
             Self::Firefox => "moz:firefoxOptions",
         }
     }
@@ -232,7 +242,7 @@ impl BrowserKind {
     /// seconds, too long to say that it has settled.
     fn own_args(self) -> &'static [&'static str] {
         match self {
-            Self::Chrome => &["--headless=new", "--disable-renderer-backgrounding"],
+            Self::Chrome | Self::Edge => &["--headless=new", "--disable-renderer-backgrounding"],
             Self::Firefox => &["-headless"],
         }
     }
@@ -241,6 +251,7 @@ impl BrowserKind {
     pub(crate) fn driver_name(self) -> &'static str {
         match self {
             Self::Chrome => "chromedriver",
+            Self::Edge => "msedgedriver",
             Self::Firefox => "geckodriver",
         }
     }
@@ -258,7 +269,8 @@ pub struct LaunchOptions {
     /// Which browser.
     pub browser: BrowserKind,
     /// The WebDriver server: chromedriver, whose major version must match
-    /// Chrome's and which every Chrome session needs, or geckodriver, which
+    /// Chrome's and which every Chrome session needs, msedgedriver, which is
+    /// the same for Edge, or geckodriver, which
     /// only classic WebDriver clients of Firefox need.
     pub driver: Option<PathBuf>,
     /// The browser binary. For Chrome, `None` lets chromedriver find it;
@@ -300,11 +312,13 @@ impl LaunchOptions {
         Self::try_from_env().ok()
     }
 
-    /// Reads `SPUL_BROWSER` (`chrome`, the default, or `firefox`), then
+    /// Reads `SPUL_BROWSER` (`chrome`, the default, `edge` or `firefox`), then
     /// that browser's settings:
     ///
     /// - Chrome: `SPUL_CHROMEDRIVER` (default: `chromedriver` on `PATH`,
     ///   required), `SPUL_CHROME` and `SPUL_CHROME_ARGS`.
+    /// - Edge: `SPUL_EDGEDRIVER` (default: `msedgedriver` on `PATH`,
+    ///   required), `SPUL_EDGE` and `SPUL_EDGE_ARGS`.
     /// - Firefox: `SPUL_FIREFOX` (default: `firefox` on `PATH`, required),
     ///   `SPUL_GECKODRIVER` (default: `geckodriver` on `PATH`, if there is
     ///   one) and `SPUL_FIREFOX_ARGS`.
@@ -331,7 +345,7 @@ impl LaunchOptions {
         let browser = Self::kind_from(&var).ok_or_else(|| {
             let name = var("SPUL_BROWSER").unwrap_or_default();
             let name = name.to_string_lossy();
-            format!("SPUL_BROWSER is {name:?}; Spul drives \"chrome\" or \"firefox\"")
+            format!("SPUL_BROWSER is {name:?}; Spul drives \"chrome\", \"edge\" or \"firefox\"")
         })?;
         let path = |var_name: &str, program: &str| {
             var(var_name)
@@ -359,6 +373,16 @@ impl LaunchOptions {
                 args: args("SPUL_CHROME_ARGS"),
                 proxy: None,
             },
+            BrowserKind::Edge => Self {
+                browser,
+                driver: Some(path("SPUL_EDGEDRIVER", "msedgedriver").ok_or(
+                    "no msedgedriver: set SPUL_EDGEDRIVER to an msedgedriver matching your \
+                     Edge (and SPUL_EDGE to that Edge)",
+                )?),
+                binary: var("SPUL_EDGE").map(PathBuf::from),
+                args: args("SPUL_EDGE_ARGS"),
+                proxy: None,
+            },
             BrowserKind::Firefox => Self {
                 browser,
                 driver: path("SPUL_GECKODRIVER", "geckodriver"),
@@ -377,6 +401,7 @@ impl LaunchOptions {
         self.driver.as_deref().ok_or_else(|| {
             internal(match self.browser {
                 BrowserKind::Chrome => "no chromedriver: set SPUL_CHROMEDRIVER",
+                BrowserKind::Edge => "no msedgedriver: set SPUL_EDGEDRIVER",
                 BrowserKind::Firefox => {
                     "classic WebDriver sessions of Firefox need geckodriver: set SPUL_GECKODRIVER"
                 }
@@ -393,7 +418,9 @@ impl LaunchOptions {
     /// are.
     pub(crate) fn apply(&self, capabilities: &mut Value) {
         match self.browser {
-            BrowserKind::Chrome => self.add_settings(capabilities, system::BIDI_ARGS),
+            BrowserKind::Chrome | BrowserKind::Edge => {
+                self.add_settings(capabilities, system::BIDI_ARGS)
+            }
             BrowserKind::Firefox => {
                 if !capabilities.is_object() {
                     *capabilities = json!({});
@@ -834,7 +861,7 @@ impl Browser {
                 history.app_comes_next(&bidi, &context).await?;
                 Some(lane)
             }
-            BrowserKind::Chrome => None,
+            BrowserKind::Chrome | BrowserKind::Edge => None,
         };
         Ok(Some(Self {
             kind: options.browser,
@@ -890,7 +917,9 @@ impl Browser {
     /// Ends the BiDi session and closes the browser, then stops its driver.
     pub async fn close(mut self) -> ToolResult<()> {
         let ended = match self.kind {
-            BrowserKind::Chrome => self.bidi.command("session.end", json!({})).await,
+            BrowserKind::Chrome | BrowserKind::Edge => {
+                self.bidi.command("session.end", json!({})).await
+            }
             // Ending a BiDi-only session leaves Firefox running;
             // `browser.close` ends the session and closes Firefox.
             BrowserKind::Firefox => self.bidi.command("browser.close", json!({})).await,
@@ -1306,7 +1335,8 @@ pub(crate) struct BidiServer {
 impl BidiServer {
     /// See [`keep_profile_in`].
     pub(crate) fn keep_profile(&self, capabilities: &mut Value) {
-        if let (BrowserKind::Chrome, Some(profile)) = (self.kind, &self.profile) {
+        if let (BrowserKind::Chrome | BrowserKind::Edge, Some(profile)) = (self.kind, &self.profile)
+        {
             keep_profile_in(profile.path(), capabilities);
         }
     }
@@ -1331,14 +1361,14 @@ impl BidiServer {
 }
 
 /// Starts what serves BiDi-only sessions for `options.browser`:
-/// chromedriver for Chrome, Firefox itself for Firefox.
+/// the driver for Chrome and Edge, Firefox itself for Firefox.
 pub(crate) async fn start_bidi_server(options: &LaunchOptions) -> ToolResult<BidiServer> {
     match options.browser {
-        BrowserKind::Chrome => {
+        kind @ (BrowserKind::Chrome | BrowserKind::Edge) => {
             let driver = start_driver(options).await?;
             Ok(BidiServer {
                 url: format!("ws://127.0.0.1:{}/session", driver.port),
-                kind: BrowserKind::Chrome,
+                kind,
                 process: driver.process,
                 profile: Some(driver.scratch),
             })

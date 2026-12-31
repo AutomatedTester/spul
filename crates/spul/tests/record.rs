@@ -258,7 +258,7 @@ fn a_command_that_starts_geckodriver_starts_one_that_leads_to_spul() {
     let Some((out, repo)) = record(then) else {
         return;
     };
-    if LaunchOptions::from_env().unwrap().browser == BrowserKind::Chrome {
+    if LaunchOptions::from_env().unwrap().browser != BrowserKind::Firefox {
         // A suite that starts a Firefox of its own still can.
         assert_eq!(out.status.code(), Some(70), "{out:?}");
         return;

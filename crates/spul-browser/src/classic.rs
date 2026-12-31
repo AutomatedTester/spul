@@ -318,7 +318,7 @@ impl Classic {
             // pooled connection would fail the next request.
             http: Client::builder(TokioExecutor::new())
                 .pool_max_idle_per_host(match browser {
-                    BrowserKind::Chrome => usize::MAX,
+                    BrowserKind::Chrome | BrowserKind::Edge => usize::MAX,
                     BrowserKind::Firefox => 0,
                 })
                 .build_http(),
@@ -488,7 +488,7 @@ impl Classic {
         // browser on drop, and no timeline has been started.
         let driver = start_driver(&self.options).await?;
         let port = driver.port;
-        if self.options.browser == BrowserKind::Chrome {
+        if self.options.browser != BrowserKind::Firefox {
             keep_profile_in(driver.scratch.path(), &mut request["capabilities"]);
         }
         let (status, mut value) = self

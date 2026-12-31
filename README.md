@@ -16,8 +16,8 @@ npx spul test
 
 `spul init` finds your app, works out how to run it, and writes a first test of
 something on its front page. `spul test` builds the app and runs that test in
-Chrome, which Spul downloads if you have none, or in Firefox with
-`SPUL_BROWSER=firefox`. Then:
+Chrome, which Spul downloads if you have none, or in Edge or Firefox with
+`SPUL_BROWSER=edge` or `SPUL_BROWSER=firefox`. Then:
 
 - [Your first test](docs/first-test.md): what those commands did, a test that
   uses the app, and what a failure looks like.

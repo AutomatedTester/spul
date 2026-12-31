@@ -416,7 +416,7 @@ async fn an_action_whose_navigation_brings_no_page_settles_where_it_is() {
     ] {
         // Chrome would open the mail program of whoever runs the test. Spul
         // starts Firefox so that it does not.
-        if name == "Mail" && app.browser.kind() == BrowserKind::Chrome {
+        if name == "Mail" && app.browser.kind() != BrowserKind::Firefox {
             continue;
         }
         app.open().await;

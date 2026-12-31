@@ -88,7 +88,7 @@ pub async fn endpoint() -> Option<(Endpoint, Arc<FakeTimeline>)> {
 /// here does, so they have chromedriver talk to Chrome over pipes instead.
 pub async fn endpoint_with(config: EndpointConfig) -> Option<(Endpoint, Arc<FakeTimeline>)> {
     let mut options = options()?;
-    if cfg!(windows) && options.browser == BrowserKind::Chrome {
+    if cfg!(windows) && options.browser != BrowserKind::Firefox {
         options.args.push("--remote-debugging-pipe".to_owned());
     }
     Some(endpoint_of(options, config).await)
