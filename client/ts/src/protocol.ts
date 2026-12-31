@@ -127,7 +127,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "offline", "online"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
@@ -202,6 +202,10 @@ export type ProbeCommand =
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
   | { type: "chosen" }
+  /** How to type this text into this field, which has the focus, if the browser gives it parts of its own, as a date input has. locale: the browser's own language, which orders them. */
+  | { type: "fill"; node: string; text: string; locale?: string }
+  /** Ends the last fill. Says whether the field took the text. */
+  | { type: "filled" }
   /** The mouse button is held down for a drag: marks an input, and is no work. */
   | { type: "drag.held" }
   /** The button is released: marks an input, and waits for a drag of the browser's own to end. */
@@ -216,7 +220,7 @@ export type ProbeCommand =
   | { type: "clock.advance"; to_ms: number }
   | { type: "clock.now" }
   /** The navigation to url ended and brought no new page: stop waiting for one. */
-  | { type: "navigation.ended"; url: string }
+  | { type: "navigation.ended"; url: string; download?: boolean }
   /** The document asked for code that its HTML did not name; called: with import(), as far as the browser can tell. */
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
@@ -249,6 +253,14 @@ export interface ProbeChoice {
   marks: number;
 }
 
+/** The reply to a fill command. Without keys, nothing was done. */
+export interface ProbeFilling {
+  /** The keys to press and release one after the other, each as WebDriver writes it. */
+  keys?: string[];
+  /** How a text for the field is written, as this one is not. Without it and keys, no keys can set it: none do, or it does not have the focus. */
+  takes?: string;
+}
+
 /** The clock probe's reply to clock.advance and clock.now. Times are Date.now values. */
 export interface ProbeClockState {
   now_ms: number;
@@ -275,6 +287,9 @@ export interface ProbeReplies {
   wheel: ProbeWheel | null;
   choose: ProbeChoice | null;
   chosen: boolean;
+  /** Null for a field that takes a text as it is. */
+  fill: ProbeFilling | null;
+  filled: boolean;
   "drag.held": null;
   "drag.released": null;
   "drag.ended": boolean;
@@ -930,6 +945,14 @@ export interface Methods {
   "component.mount": { params: ComponentMountParams; result: ComponentMountResult };
 }
 
+/** A file the browser saved for the person. handle reads what is in it (handle.read), in base64. */
+export interface Download {
+  /** The name the browser suggested. */
+  name: string;
+  bytes: number;
+  handle: string;
+}
+
 export interface ActPerformResult {
   outcome: Outcome;
   received_by: string;
@@ -938,6 +961,8 @@ export interface ActPerformResult {
   bytes?: number;
   /** When the diff was cut to fit max_bytes: handles for the rest. */
   handles?: string[];
+  /** The files the browser saved because of the action. */
+  downloads?: Download[];
 }
 
 export interface HandleReadParams {

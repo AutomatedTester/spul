@@ -48,6 +48,7 @@ impl Engine for App {
             },
             bytes: None,
             handles: None,
+            downloads: None,
         })
     }
 
@@ -185,6 +186,14 @@ async fn checkout(daemon: &Daemon, s: &str) {
         (
             Method::ActPerform,
             json!({"session": s, "intent": "choose", "locator": {"role": "combobox", "name": "Saved card"}, "text": "Visa \\ 4242"}),
+        ),
+        (
+            Method::ActPerform,
+            json!({"session": s, "intent": "press", "locator": {"role": "textbox", "name": "CVC"}, "key": "Enter"}),
+        ),
+        (
+            Method::ActPerform,
+            json!({"session": s, "intent": "press", "key": "Shift+Tab"}),
         ),
         (
             Method::AppLifecycle,

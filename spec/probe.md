@@ -64,6 +64,8 @@ globalThis.__spulProbe = {
   | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
   | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
   | `chosen` | `true` or `false` |
+  | `fill` | `ProbeFilling`: `{ keys }`, `{ takes }` or `{}`, or `null` |
+  | `filled` | `true` or `false` |
   | `drag.held` | `null` |
   | `drag.released` | `null` |
   | `drag.ended` | `true` or `false` |
@@ -132,6 +134,24 @@ globalThis.__spulProbe = {
   the list if it is open, and replies whether the option was chosen. If it was
   not, the `<select>` is as it was before, unless the page has heard of another
   choice: that one stays.
+
+- `fill` and `filled` set a field that the browser gives parts of its own, such
+  as the day, month and year of a date input. A text typed as it is would leave
+  it empty. The daemon presses the field, asks `fill` for the keys once the page
+  has settled, and presses those. They go through the parts one by one: they
+  empty each, and then type the year first, as a day can need its month and year.
+  So all that the page hears is trusted, and it hears of dates on the way, as it
+  does when a person types one. The daemon presses the last key by itself: a page
+  that leaves before it has left with another date, as 3 is on the way to 31.
+
+  The keys go to what has the focus, so that is what `fill` asks about. If it is
+  no such field, but `node` is one, no keys can set it. A picker that the page
+  opened would take the keys, so the probe shuts it, as it does a list.
+
+  The browser shows the parts in the order of its own language. The daemon gives
+  that as `locale`, because `navigator.language` is what the test's device says.
+  An order that the probe gets wrong gives another date: `filled` compares, and
+  the daemon then says that it could not set the field.
 
 - `drag.held`, `drag.released` and `drag.ended` follow a drag. The daemon
   presses the mouse button over an element, moves the mouse to another and
@@ -236,6 +256,16 @@ waits for the next part, and no longer once the stream has sent nothing for two
 seconds or has gone on for five. With `pipeTo` only the end is seen, so only the
 five seconds count. A stream of events (`text/event-stream`, asked for with
 GET) that is read as a stream does not keep the page busy.
+
+A page that reads the body of a `fetch`'s answer as a stream is given it in
+one part if the gate had asked about the request (`answer.taken`) by then,
+because how many parts a browser delivers one in is chance. One passed on
+from outside can be a stream that goes on, so the page is given what has come
+once nothing more has for 250 ms, or a second after the first of it. The two
+seconds above count from what the browser delivers. Left as they come are the
+text of an `XMLHttpRequest` that is not over, copies made with
+`Response.clone`, a body handed to the browser itself, as in
+`new Response(response.body)`, and streams of events asked for with GET.
 
 A page is busy with `worker <url>` from when it posts a message to a `Worker`
 or a `SharedWorker` until one has come back for it. The wait ends once the
@@ -371,6 +401,18 @@ answer with no content (204 or 205), or a failure. The browser tells the
 daemon, which sends `navigation.ended` with the URL the page set off for.
 The probe then stops waiting, unless it has since set off for another URL.
 A navigation the page itself hears was aborted needs no command.
+
+A link that downloads (`NavigateEvent.downloadRequest`) is pending work too,
+`download`, and ends the same way. For every download the daemon sends
+`navigation.ended` with `download` once the browser has the whole file, or has
+given up on it, so the page settles with what it saved. Each one ends one wait,
+because a page can ask for a file twice at once. Chrome does not say where a
+redirect to a file began, so one for a URL that no wait is for ends the page's
+first wait for a file.
+
+Only the top-level document waits for the files of its own links. One that a link
+in a frame starts, or a page opened in another tab, is recorded when it comes,
+but no action waits for it.
 
 ## The clock probe
 
