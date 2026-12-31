@@ -274,18 +274,27 @@ struct Page {
     served: usize,
     /// What its world says of the device.
     device: Option<Device>,
+    /// The cookies its world gives, until its first page opens.
+    cookies: tokio::sync::Mutex<Option<BTreeMap<String, String>>>,
     /// See [`LaunchOptions::trusted`].
     trusted: Vec<String>,
 }
 
 impl Page {
-    /// Has the person answer what a page at `url` asks for as the world says.
-    async fn permit(&self, url: &str) -> ToolResult<()> {
-        let Some(device) = &self.device else {
-            return Ok(());
-        };
+    /// Gives a page at `url` what the world says of it before it opens: the
+    /// person's answers to what it asks for, and the cookies it starts with.
+    async fn expect(&self, url: &str) -> ToolResult<()> {
         let (bidi, context) = (self.tab.bidi(), self.tab.user_context());
-        spul_world::device::permit(bidi, context, device, url).await
+        if let Some(device) = &self.device {
+            spul_world::device::permit(bidi, context, device, url).await?;
+        }
+        let mut cookies = self.cookies.lock().await;
+        if let Some(given) = &*cookies {
+            if spul_world::cookies::give(bidi, context, given, url).await? {
+                *cookies = None;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1158,6 +1167,7 @@ impl Browsers {
             self.unless_stopping(self.finder.find()).await?
         };
         let device = world.as_ref().and_then(|w| w.device.clone());
+        let world_cookies = world.as_ref().and_then(|w| w.cookies.clone());
         let options = LaunchOptions {
             trusted: match &device {
                 Some(device) if spul_world::device::needs_trust(device) => {
@@ -1177,9 +1187,6 @@ impl Browsers {
             false => tapes,
         };
         let gated = world.is_some() && (services || !open);
-        if world.as_ref().is_some_and(|w| w.cookies.is_some()) {
-            return Err(ToolError::NotImplemented("a [world] with cookies").into());
-        }
         let headers = world.as_ref().and_then(|w| w.headers.as_ref());
         if !gated && headers.is_some_and(|h| !h.is_empty()) {
             let what = "headers in a world whose network is open, but in front of a slice,";
@@ -1366,6 +1373,7 @@ impl Browsers {
             gated,
             served,
             device,
+            cookies: tokio::sync::Mutex::new(world_cookies),
             trusted: options.trusted,
         };
         let live = Live {
@@ -1635,7 +1643,7 @@ impl Browsers {
         live.writer.trace(|t| t.calling("open"));
         let result = async {
             if let Place::Page(page) = &live.place {
-                page.permit(&params.url).await?;
+                page.expect(&params.url).await?;
             }
             live.place.open(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
@@ -2178,7 +2186,7 @@ async fn mount(
             .is_some_and(|m| m.component == here.component && m.hash == here.hash);
         if !same_page {
             *mounted = None;
-            page.permit(&url).await?;
+            page.expect(&url).await?;
             tab.navigate(&url).await?;
             live.settle(SettleFrom::Load, Some(&cause)).await?;
         }
