@@ -286,24 +286,34 @@ test("a retry waits for its delay on the service's clock", async (t) => {
 
 // Each part of pg-boss that does something now and then locks the same row to
 // say that it does. All of them are due at once when the clock moves, and one
-// that gave up on the row would wait for a time that does not come.
+// that gave up on the row would wait for a time that does not come. Another
+// process of the service can be first, more than once: that is no error.
 for (const own of [false, true]) {
   test(`a scheduled job is sent when the clock passes its time, though pg-boss's own row is locked just then, with pg-boss ${own ? "in the service's own files" : "installed"}`, async (t) => {
     const { database, web, rows } = await shop(t, 7, undefined, [], own ? await bundled(t, { web: "web.mjs", worker: "worker.mjs" }) : fixture);
     await web.post("/takings", {});
-    const holder = new pg.Client({ connectionString: postgres!.url(database) });
-    await holder.connect();
-    t.after(() => holder.end());
-    // The database is on real time here, where no minute has passed since.
-    await holder.query("UPDATE pgboss.version SET cron_on = NULL");
-    await holder.query("BEGIN");
-    await holder.query("SELECT 1 FROM pgboss.version FOR UPDATE");
-    await web.conn.command({ type: "clock.advance", to_ms: START + 60_000 });
+    const other = new pg.Client({ connectionString: postgres!.url(database) });
+    await other.connect();
+    t.after(() => other.end());
     const until = async (sql: string) => {
       while (!(await rows(sql)).length) await new Promise((resolve) => setTimeout(resolve, 20));
     };
-    await until("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%cron_on%'");
-    await holder.query("COMMIT");
+    /** Moves the clock to `minute` while the row is locked, and lets go of it once pg-boss waits. */
+    const pass = async (minute: number, first: string) => {
+      // The database is on real time here, where no minute has passed since.
+      await other.query("UPDATE pgboss.version SET cron_on = NULL");
+      await other.query("BEGIN");
+      await other.query(first);
+      await web.conn.command({ type: "clock.advance", to_ms: START + minute * 60_000 });
+      await until("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%cron_on%'");
+      await other.query("COMMIT");
+      // It sets its next timer by the answer, so the clock moves on once it has that.
+      await until("SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'active')");
+      await web.conn.command({ type: "clock.now" });
+    };
+    for (const minute of [1, 2, 3]) await pass(minute, "UPDATE pgboss.version SET cron_on = now()");
+    assert.deepEqual(await rows("SELECT 1 FROM pgboss.job WHERE name = 'takings'"), [], "the other process sends those");
+    await pass(4, "SELECT 1 FROM pgboss.version FOR UPDATE");
     await until("SELECT 1 FROM pgboss.job WHERE name = 'takings'");
   });
 }

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import nodeCrypto from "node:crypto";
 import vm from "node:vm";
-import { inBackground, installRandomBytes, natives, seededFloat, seededRandom, VirtualClock, virtualDate, whose, type VirtualTimer } from "../src/clock.ts";
+import { inBackground, installRandomBytes, natives, onRealTime, seededFloat, seededRandom, VirtualClock, virtualDate, whose, type VirtualTimer } from "../src/clock.ts";
 
 const START = 946684800000;
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -366,8 +366,11 @@ test("a timer runs in the async context it was set in", async () => {
   assert.deepEqual(ran, ["a request", "a request", "a request", "a request"]);
 });
 
-test("pg-boss's wait for its listening connection to answer is the runtime's, and what else it sets is in the background", () => {
-  const setBy = (file: string) => vm.runInThisContext("(set) => set()", { filename: `/app/node_modules/pg-boss/dist/${file}` })(() => whose()) as string;
-  assert.equal(setBy("db.js"), "runtime");
-  assert.equal(setBy("clock.js"), "background");
+test("a timer is whose a library says, and otherwise by the file that sets it", () => {
+  const setBy = (file: string) => vm.runInThisContext("(set) => set()", { filename: `/app/${file}` })(() => whose()) as string;
+  const all = () => ["server.js", "node_modules/pg-boss/dist/boss.js", "node_modules/pg/lib/client.js"].map(setBy);
+  assert.deepEqual(all(), ["service", "background", "runtime"]);
+  assert.deepEqual(inBackground(all), ["background", "background", "runtime"]);
+  assert.deepEqual(onRealTime(all), ["runtime", "runtime", "runtime"]);
+  assert.deepEqual(inBackground(() => [onRealTime(all)[0], all()[0]]), ["runtime", "background"]);
 });
