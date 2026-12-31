@@ -100,7 +100,12 @@ impl<B: BrowserSession> App for B {
         BrowserSession::show(self).await
     }
     async fn input(&self, input: Input) -> ToolResult<()> {
-        self.perform_input(webdriver_input(&input)).await
+        match (&input, self.touch()) {
+            // A finger is nowhere until it touches.
+            (Input::Aim { .. }, true) => Ok(()),
+            (Input::Press { at }, true) => self.perform_input(finger(*at)).await,
+            _ => self.perform_input(webdriver_input(&input)).await,
+        }
     }
     /// The web probe marks each key that goes down.
     fn marks(&self, input: &Input) -> usize {
@@ -151,6 +156,20 @@ fn webdriver_input(input: &Input) -> Value {
             }],
         }]),
     }
+}
+
+/// A finger that touches `at` and lifts.
+fn finger((x, y): (f64, f64)) -> Value {
+    json!([{
+        "type": "pointer",
+        "id": "spul-finger",
+        "parameters": {"pointerType": "touch"},
+        "actions": [
+            {"type": "pointerMove", "x": x, "y": y},
+            {"type": "pointerDown", "button": 0},
+            {"type": "pointerUp", "button": 0},
+        ],
+    }])
 }
 
 /// One payload for the mouse.

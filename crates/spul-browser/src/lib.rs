@@ -86,6 +86,10 @@ pub trait BrowserSession: Send + Sync {
     /// before aiming at it. Chrome holds each pointer move to a hidden page
     /// for 5 seconds.
     async fn show(&self) -> ToolResult<bool>;
+    /// Whether a person presses here with a finger and not with a mouse.
+    fn touch(&self) -> bool {
+        false
+    }
     /// Goes one step back or forward in the tab's history, as the browser's
     /// own buttons do. The page that is there afterwards is marked with a
     /// `lifecycle` busy, or marks itself with `load` if it is another one,

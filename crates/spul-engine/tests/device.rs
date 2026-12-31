@@ -302,9 +302,7 @@ async fn less_motion_and_a_touch_screen_are_given_or_refused() {
     let person = Person::at("http://localhost/", world, options.clone()).await;
     person.hears("Still true").await;
     person.hears("Fingers true true").await;
-    let tap = |person: &Person| {
-        json!({"session": person.session, "intent": "tap", "locator": {"role": "button", "name": "Go"}})
-    };
+    let tap = |person: &Person| json!({"session": person.session, "intent": "tap", "locator": {"role": "button", "name": "Go"}});
     let done = person.client.ok(Method::ActPerform, tap(&person)).await;
     assert_eq!(done["outcome"], "pass", "{done}");
     // The browser itself follows a finger with a mouse, for pages that know no other.

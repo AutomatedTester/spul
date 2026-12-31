@@ -283,6 +283,9 @@ pub struct LaunchOptions {
     /// The proxy that the browser of its own session goes through, if not
     /// the machine's: a proxy configuration as WebDriver has it.
     pub proxy: Option<Value>,
+    /// Hosts whose pages the browser trusts over plain `http`, as it does
+    /// `localhost`: they may ask for the location, say.
+    pub trusted: Vec<String>,
 }
 
 impl LaunchOptions {
@@ -294,6 +297,7 @@ impl LaunchOptions {
             binary: None,
             args: Vec::new(),
             proxy: None,
+            trusted: Vec::new(),
         }
     }
 
@@ -305,6 +309,7 @@ impl LaunchOptions {
             binary: Some(binary.into()),
             args: Vec::new(),
             proxy: None,
+            trusted: Vec::new(),
         }
     }
 
@@ -374,6 +379,7 @@ impl LaunchOptions {
                 binary: var("SPUL_CHROME").map(PathBuf::from),
                 args: args("SPUL_CHROME_ARGS"),
                 proxy: None,
+                trusted: Vec::new(),
             },
             BrowserKind::Edge => Self {
                 browser,
@@ -384,6 +390,7 @@ impl LaunchOptions {
                 binary: var("SPUL_EDGE").map(PathBuf::from),
                 args: args("SPUL_EDGE_ARGS"),
                 proxy: None,
+                trusted: Vec::new(),
             },
             BrowserKind::Firefox => Self {
                 browser,
@@ -394,6 +401,7 @@ impl LaunchOptions {
                 ),
                 args: args("SPUL_FIREFOX_ARGS"),
                 proxy: None,
+                trusted: Vec::new(),
             },
         })
     }
@@ -488,6 +496,13 @@ impl LaunchOptions {
             args.extend(self.browser.own_args().iter().map(|a| json!(a)));
             args.extend(more.iter().map(|a| json!(a)));
             args.extend(self.args.iter().map(|a| json!(a)));
+            if !self.trusted.is_empty() && self.browser != BrowserKind::Firefox {
+                let origins: Vec<_> = self.trusted.iter().map(|h| format!("http://{h}")).collect();
+                let origins = origins.join(",");
+                args.push(json!(format!(
+                    "--unsafely-treat-insecure-origin-as-secure={origins}"
+                )));
+            }
         }
         if self.browser == BrowserKind::Firefox {
             if !options["prefs"].is_object() {
@@ -958,6 +973,7 @@ pub struct Tab {
     input: crate::input::Router,
     history: History,
     left: Leftovers,
+    touch: std::sync::atomic::AtomicBool,
     closed: bool,
 }
 
@@ -1039,6 +1055,7 @@ impl Browser {
             user_context,
             context: String::new(),
             left: Leftovers::default(),
+            touch: false.into(),
             closed: false,
         };
         // Asked for together, as each takes the browser a while: a user
@@ -1069,6 +1086,11 @@ impl Tab {
     /// The BiDi connection, shared with the browser.
     pub fn bidi(&self) -> &BidiClient {
         self.browser.bidi()
+    }
+
+    /// Has presses in this tab be a finger's: its device has a touch screen.
+    pub fn use_fingers(&self) {
+        self.touch.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The browser this tab is in.
@@ -1136,6 +1158,7 @@ impl Tab {
             lane: self.browser.lane.as_ref(),
             kind: self.browser.kind,
             falls_silent: self.browser.falls_silent,
+            touch: self.touch.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 }
@@ -1399,10 +1422,14 @@ const FIREFOX_STARTS_NO_PROGRAMS: [&str; 2] = [
 ];
 
 /// The `user.js` of the profile that [`start_firefox`] makes.
-fn firefox_user_js() -> String {
+fn firefox_user_js(trusted: &[String]) -> String {
     let mut prefs = FIREFOX_PREFS.to_owned();
     for name in FIREFOX_STARTS_NO_PROGRAMS {
         prefs += &format!("user_pref(\"{name}\", false);\n");
+    }
+    if !trusted.is_empty() {
+        let hosts = json!(trusted.join(","));
+        prefs += &format!("user_pref(\"dom.securecontext.allowlist\", {hosts});\n");
     }
     prefs
 }
@@ -1416,8 +1443,11 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
         .ok_or_else(|| internal("no Firefox: set SPUL_FIREFOX to a Firefox binary"))?;
     let mut profile = Profile::new("spul-firefox-")
         .map_err(|e| internal(format!("cannot make a Firefox profile: {e}")))?;
-    std::fs::write(profile.path().join("user.js"), firefox_user_js())
-        .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
+    std::fs::write(
+        profile.path().join("user.js"),
+        firefox_user_js(&options.trusted),
+    )
+    .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
     let mut process = Command::new(binary)
         .arg("-headless")
         .arg("--no-remote")
@@ -1598,6 +1628,8 @@ struct Driving<'a> {
     lane: Option<&'a Lane>,
     kind: BrowserKind,
     falls_silent: bool,
+    /// Whether a press is a finger's.
+    touch: bool,
 }
 
 impl Driving<'_> {
@@ -1939,6 +1971,9 @@ macro_rules! drive_session {
     ($t:ty) => {
         #[async_trait]
         impl BrowserSession for $t {
+            fn touch(&self) -> bool {
+                self.driving().touch
+            }
             /// Waits until the new document is interactive
             /// (DOMContentLoaded). Settling beyond that is the probe's job.
             async fn navigate(&self, url: &str) -> ToolResult<()> {
@@ -2016,6 +2051,7 @@ impl Browser {
             lane: None,
             kind: self.kind,
             falls_silent: self.falls_silent,
+            touch: false,
         }
     }
 }

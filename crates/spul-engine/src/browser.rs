@@ -52,7 +52,7 @@ use spul_protocol::{
         LifecycleEvent, Origin, RunOutcome, SnapshotRestoredBody, SpulSource, Stream,
     },
     tool::{ToolError, ToolResult},
-    world::World,
+    world::{Device, World},
 };
 use spul_semantic::{web::WebTree, TreeSource};
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
@@ -272,6 +272,10 @@ struct Page {
     gated: bool,
     /// How many sessions the tab's browser has served, this one included.
     served: usize,
+    /// What its world says of the device.
+    device: Option<Device>,
+    /// See [`LaunchOptions::trusted`].
+    trusted: Vec<String>,
 }
 
 /// Where a session's app runs.
@@ -705,6 +709,9 @@ pub(crate) struct Browsers {
 /// that is opened in it for the next one.
 struct Warm {
     browser: Arc<Browser>,
+    /// See [`LaunchOptions::trusted`]: only a session that asks for the same
+    /// gets it.
+    trusted: Vec<String>,
     served: usize,
     spare: Spare,
 }
@@ -905,7 +912,11 @@ impl Browsers {
     /// included.
     async fn tab(&self, options: &LaunchOptions, gated: bool) -> ToolResult<(Blank, usize)> {
         loop {
-            let warm = self.idle.lock().expect("idle browsers lock").pop();
+            let warm = {
+                let mut idle = self.idle.lock().expect("idle browsers lock");
+                let fits = idle.iter().rposition(|w| w.trusted == options.trusted);
+                fits.map(|at| idle.remove(at))
+            };
             let Some(mut warm) = warm else {
                 break;
             };
@@ -1135,6 +1146,16 @@ impl Browsers {
             let _underway = self.underway.read().await;
             self.unless_stopping(self.finder.find()).await?
         };
+        let device = world.as_ref().and_then(|w| w.device.clone());
+        let options = LaunchOptions {
+            trusted: match (&world, &device) {
+                (Some(world), Some(device)) if spul_world::device::needs_trust(device) => {
+                    world::served(&self.root, world)?
+                }
+                _ => Vec::new(),
+            },
+            ..options
+        };
         let open_world = open;
         // What an open world's services answer is never taped.
         let services = world.as_ref().is_some_and(|w| w.slice.is_some());
@@ -1155,9 +1176,6 @@ impl Browsers {
             }
             None => None,
         };
-        if world.as_ref().is_some_and(|w| w.headers.is_some()) {
-            return Err(ToolError::NotImplemented("a [world] with headers").into());
-        }
         // Chrome first: a session that cannot start leaves no run behind,
         // since its caller never learns the run's id.
         self.starting()?;
@@ -1169,14 +1187,23 @@ impl Browsers {
             catcher,
         } = blank;
         let browser = tab.browser().clone();
-        if let Some(device) = world.as_ref().and_then(|w| w.device.as_ref()) {
-            if let Err(e) =
-                spul_world::device::emulate(tab.bidi(), tab.user_context(), device).await
-            {
-                drop((tab, tree));
-                close(browser).await;
-                return Err(e.into());
+        let set = async {
+            if let Some(device) = &device {
+                spul_world::device::emulate(tab.bidi(), tab.user_context(), device).await?;
+                if device.touch == Some(true) {
+                    tab.use_fingers();
+                }
             }
+            if let Some(headers) = world.as_ref().and_then(|w| w.headers.as_ref()) {
+                let context = tab.user_context();
+                spul_world::device::send_headers(tab.bidi(), context, headers).await?;
+            }
+            ToolResult::Ok(())
+        };
+        if let Err(e) = set.await {
+            drop((tab, tree));
+            close(browser).await;
+            return Err(e.into());
         }
         // Under a virtual clock the run clock is virtual time too (an
         // event's t is where the clock stood), so the run is not
@@ -1321,6 +1348,8 @@ impl Browsers {
             _catcher: catcher,
             gated,
             served,
+            device,
+            trusted: options.trusted,
         };
         let live = Live {
             started,
@@ -1529,6 +1558,7 @@ impl Browsers {
                 tree,
                 served,
                 gated,
+                trusted,
                 ..
             } = *page;
             drop(tree);
@@ -1548,6 +1578,7 @@ impl Browsers {
                         idle.push(Warm {
                             spare: Spare::soon(&browser, gated),
                             browser: browser.clone(),
+                            trusted,
                             served,
                         });
                     }
@@ -1576,6 +1607,12 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
+            if let Place::Page(page) = &live.place {
+                if let Some(device) = &page.device {
+                    let (bidi, context) = (page.tab.bidi(), page.tab.user_context());
+                    spul_world::device::permit(bidi, context, device, &params.url).await?;
+                }
+            }
             live.place.open(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
             // A page's own are on the run already: its recorder hears them.
