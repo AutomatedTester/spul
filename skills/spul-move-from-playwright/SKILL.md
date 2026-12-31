@@ -28,8 +28,8 @@ line: read what each test is about, and write that.
    `"msedge"` for Edge. If none has, add one in a copy of the config beside it, name it with
    `--config`, and delete it after. Without a channel, Playwright runs builds of its own. A test
    that passes in those and fails in Chrome has met a difference between browsers: tell the
-   person. So too for one that fails now, or passes only when it is retried. If it cannot run
-   here, say so and go on.
+   person. So too for one that fails now, or needs a retry: do not copy it. If it cannot run here,
+   say so and go on.
 
 3. **Let Spul start the app.** If `spul.toml` runs it already, skip this. Otherwise
    `{{command init --config}}` writes the tables for the web frameworks it knows. In a project
@@ -94,15 +94,18 @@ line: read what each test is about, and write that.
 
 ## Page objects
 
-Keep them, with their names and methods: they are how the team reads its tests. Copy each to a new
-file for the new tests, as the old suite still needs its own. It takes the `{{literal session}}`
-in place of the `page`, and a locator becomes an element:
-`this.email = session.app.textbox("Email")` looks for nothing until it is used. A class for a part
-of the page takes an element, and looks inside it. A fixture that made one, with `test.extend`,
-becomes a function that calls `{{literal test}}` and hands it over. A method that gave a text or a
-count gives the element, for the test to check. Leave out only what did nothing but wait. Write
-fields out: Node.js runs the file as it is, and does not load one with
-`constructor(private page: Page)`.
+Keep them, with their names and methods: the team reads its tests by them. Copy each to a new
+file, as the old suite needs its own. It takes the `{{literal session}}` in place of the `page`,
+and a locator becomes an element, which looks for nothing until it is used:
+`this.email = session.app.textbox("Email")`. A class for a part of the page takes an element, and
+looks inside it. A fixture that made one, with `test.extend`, becomes a function that calls
+`{{literal test}}` and hands it over. A base class moves too; its `open(path)` needs the whole
+address: ``session.open(`http://<name>${path}`)``. A method that checks something keeps its check,
+one that gave a text gives the element, and one that picked by place takes a name. Leave out only
+what did nothing but wait. Node.js runs the file as it is, without `tsconfig.json`: write fields
+out, not `constructor(private page: Page)`; end imports in `.ts`; import types with `type`; make
+an `enum` an object `as const`, and a path alias an entry `#pages/*` of `imports` in
+`package.json`. If a run says only that a file failed, it did not load: `node <file>` says why.
 
 ## Commands
 
@@ -122,12 +125,11 @@ fields out: Node.js runs the file as it is, and does not load one with
 | `clock.runFor(ms)`, or a wait for a timer of the app, longer than 300 ms | `session.caller.call("{{literal clock.advance}}", { session: session.id, ms })` |
 | `toBeVisible`, `toBeHidden`, `toBeEnabled`, `toBeDisabled`, `toHaveValue` | The same. For a `<select>`, `toHaveValue` takes what the option says, not its `value` |
 | `textContent`, `isVisible`, `count`, and an `{{literal expect}}` of what they gave | The check itself, such as `toBeVisible()` |
-| `not.toBeVisible`, `toHaveCount(0)` | `toBeHidden()` |
+| `not.toBeVisible`, `toHaveCount` | `toBeHidden()`. For a count, what must be there and what must not, by name |
 | `toHaveText(t)`, `toContainText(t)` | `toBeVisible()` on the element with the whole text, one for each part if there is markup inside |
 | `toHaveTitle(t)` | `toBeVisible()` on `role("document", t)` |
 | `toBeChecked` | No assertion yet. `session.tree()` has `checked` in the `states` of a node |
 | `toHaveURL`, `toHaveAttribute`, `toHaveClass`, `toHaveCSS`, `evaluate` | Nothing. Check what the page shows for it. If there is nothing, say so |
-| `toHaveCount(n)` | What must be there and what must not, by name |
 | `page.route` of another host | `[world.fixtures.<name>]`, with `match` and `response`. For the page's own request, with `headers = { "access-control-allow-origin" = "*" }` |
 | `page.route` of a service Spul runs | A fault of the kind `answer` in `[[world.overrides]]`, for that test. Its `tests` is `<package>::<title>`, or `<package>::<describe> > <title>`. For `route.abort`, the kind `drop` |
 | `request.get(path)` | `session.send("<service>", { method: "GET", path })` |

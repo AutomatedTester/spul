@@ -89,14 +89,18 @@ line: read what each test is about, and write that.
 
 ## Page objects
 
-Keep them, with their names and methods: they are how the team reads its tests. Copy each to a new
-file for the new tests, as the old suite still needs its own. Its constructor takes the `{{literal session}}`,
-and `$("#email")` in a getter becomes `this.session.app.textbox("Email")`. Each test makes its
-own, so `export default new LoginPage()` goes. A class for a part of the page takes an element,
-and looks inside it. A command of `browser.addCommand` becomes a function that takes the session.
-A method that gave a text or a count gives the element, for the test to check. Leave out only what
-did nothing but wait. Write fields out: Node.js runs the file as it is, and does not load one with
-`constructor(private session: Session)`.
+Keep them, with their names and methods: the team reads its tests by them. Copy each to a new
+file, as the old suite needs its own. Its constructor takes the `{{literal session}}`, and
+`$("#email")` in a getter becomes `this.session.app.textbox("Email")`. Each test makes its own, so
+`export default new LoginPage()` goes. A class for a part of the page takes an element, and looks
+inside it. A command of `browser.addCommand` becomes a function that takes the session. A base
+class moves too; its `open(path)` needs the whole address:
+``session.open(`http://<name>${path}`)``. A method that checks something keeps its check, one that
+gave a text gives the element, and one that picked by place takes a name. Leave out only what did
+nothing but wait. Node.js runs the file as it is, without `tsconfig.json`: write fields out, not
+`constructor(private root: string)`; end imports in `.ts`; import types with `type`; make an
+`enum` an object `as const`, and a path alias an entry `#pages/*` of `imports` in `package.json`.
+If a run says only that a file failed, it did not load: `node <file>` says why.
 
 ## Commands
 
