@@ -116,6 +116,35 @@ const WORDS: &str = "<!doctype html><meta charset=utf-8><title>Words</title>\
     });\
     </script>";
 
+/// Elements with parts that nobody reads as text of theirs, each with the same
+/// again around a web component.
+const UNSAID: &str = "<!doctype html><meta charset=utf-8><title>Unsaid</title>\
+    <main></main>\
+    <div style='height: 3000px'></div>\
+    <section aria-label=Far style='content-visibility: auto'><p>far <b>away</b></p></section>\
+    <div style='opacity: 0'><div role=alert>Card declined</div></div>\
+    <script>\
+    customElements.define('x-icon', class extends HTMLElement {\
+      connectedCallback() {\
+        this.attachShadow({ mode: 'open' }).innerHTML = `<svg width=9 height=9><style>.a { fill: red }</style>\
+          <title>Icon</title><text y=9>i</text></svg>`;\
+      }\
+    });\
+    const parts = {\
+      Folded: '<details><summary>More</summary><p>Secret ICON</p></details>',\
+      Unseen: '<div style=\"content-visibility: hidden\">Secret ICON</div>on',\
+      Clear: '<p style=\"opacity: 0\">Secret ICON</p>on',\
+      Field: 'Pick <select><option>One<option selected>Two</select> <textarea>Hi</textarea> end ICON',\
+      Styled: '<p style=\"text-transform: capitalize\">pay o\\'neil <i>now</i> ICON</p>',\
+      Fallback: '<video>No video</video><canvas>No canvas</canvas>on ICON',\
+    };\
+    for (const [name, html] of Object.entries(parts)) {\
+      const main = document.querySelector('main');\
+      main.innerHTML += `<section aria-label=${name}>${html.replace('ICON', '')}</section>\
+        <section aria-label='${name} with an icon'>${html.replace('ICON', '<x-icon></x-icon>')}</section>`;\
+    }\
+    </script>";
+
 /// Lists whose rows are drawn again in place, each row with what comes at its
 /// place now: what is done sinks to the end, or leaves. And ways to say that
 /// something is checked.
@@ -605,6 +634,45 @@ async fn everything_an_element_says_is_checked_whole_or_in_part() {
     .await;
     app.fails(&json!({"role": "alertdialog"}), says(""), "nothing matches")
         .await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn what_nobody_reads_as_text_of_an_element_is_not_said() {
+    let Some(app) = App::start(UNSAID).await else {
+        return;
+    };
+    for (name, says, with_icon) in [
+        ("Folded", "More", "More"),
+        ("Unseen", "on", "on"),
+        ("Clear", "on", "on"),
+        ("Field", "Pick end", "Pick end i"),
+        ("Styled", "Pay O'neil Now", "Pay O'neil Now I"),
+        ("Fallback", "on", "on i"),
+    ] {
+        let region = |name: &str| json!({"role": "region", "name": name});
+        app.holds(&region(name), json!({ "text": says })).await;
+        let with_an_icon = region(&format!("{name} with an icon"));
+        app.holds(&with_an_icon, json!({ "text": with_icon })).await;
+    }
+    // Whether the browser has drawn it yet depends on how far the page is scrolled.
+    let far = json!({"role": "region", "name": "Far"});
+    app.holds(&far, json!({"text": "far away"})).await;
+    let alert = json!({"role": "alert"});
+    app.fails(&alert, json!({"text": "Card declined"}), "found \"\"")
+        .await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_blank_part_of_a_text_is_refused() {
+    let Some(app) = App::start(WORDS).await else {
+        return;
+    };
+    let blank = json!({"text": {"contains": " "}});
+    let params = json!({"locator": {"role": "alert"}, "expect": blank});
+    let e = app.call(Method::AssertState, params).await.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::InvalidParams, "{e:?}");
     app.end().await;
 }
 
