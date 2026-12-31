@@ -189,10 +189,27 @@ test("signs in", async (session) => {
 
 - **A class for a part of the page** takes an `Element` in place of a selector, and looks
   inside it: `new Card(session.app.role("listitem", "Oak board"))`.
-- **Write fields out, as above.** Node.js runs the file as it is, and stops at
-  `constructor(private session: Session)`.
-- **A method that gave a text or a count** gives the element, and the test checks that.
+- **A base class moves too.** If its `open(path)` called `browser.url(path)`, it now needs the
+  whole address: ``session.open(`http://shop${path}`)``.
+- **A method that checks something** keeps its check, with `expect` from `@spul/test`.
+- **A method that gave a text** gives the element, and the test checks that. For a count,
+  check by name what is there and what is not.
+- **A method that picked by place**, such as the first of a list, takes a name.
 - **A method that only waited** can go.
+
+Node.js runs these files as they are, and does not read `tsconfig.json`. So a file that
+worked before may not load:
+
+| In the old file | In the new one |
+| --- | --- |
+| `constructor(private root: string)` | A field, set in the constructor, as above |
+| `from "./pages/base"` | `from "./pages/base.ts"` |
+| `import { User }`, where `User` is a type | `import { type User }` |
+| `enum Size { Small = "small" }` | `const Size = { Small: "small" } as const` |
+| `from "@pages/base"`, a path of `tsconfig.json` | `from "#pages/base.ts"`, with `"imports": { "#pages/*": "./e2e/pages/*" }` in `package.json` |
+
+A result that has the name of a file, and says only "test failed", is a file that did not
+load. `node e2e/basket.test.ts` says why.
 
 ## Command by command
 
