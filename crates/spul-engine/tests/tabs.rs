@@ -6,8 +6,9 @@
 //! These need that browser (see `LaunchOptions::from_env`). Without it a
 //! test says so and passes, unless `SPUL_REQUIRE_BROWSER` is set, as in CI.
 //!
-//! The links here have `rel=opener`: chromedriver before 160 answers nothing
-//! more once a page behind Spul's gate opens a tab without it.
+//! The links here have `rel=opener`, but for those of the tests about tabs
+//! without one: chromedriver before 160 answers nothing more once a page
+//! behind Spul's gate opens such a tab.
 
 use std::time::Duration;
 
@@ -35,6 +36,9 @@ const SHOP: &str = "<title>Shop</title><h1>Shop</h1>\
     <button onclick=\"window.open('/closes?2000')\">Two seconds</button>\
     <button onclick=\"window.open('/pin')\">Pin</button>\
     <a href='/paper' target=_blank rel=opener>Paper</a>\
+    <a href='/alone' target=_blank>Alone</a>\
+    <a href='/file' target=_blank>Receipt</a>\
+    <button onclick=\"window.open('/alone', '', 'noopener')\">Cut off</button>\
     <p id=toast></p><p id=user>Nobody</p><p id=clock></p>\
     <script>addEventListener('message', (e) => user.textContent = e.data);\
       setInterval(() => clock.textContent = 'Second ' + Math.round(performance.now() / 1000), 1000)</script>";
@@ -50,6 +54,13 @@ const SIGN_IN: &str = "<title>Sign in</title><input aria-label=Name>\
 /// Draws itself from a short timer.
 const DRAWN: &str = "<title>Drawn</title><p id=p></p>\
     <script>setTimeout(() => setTimeout(() => p.textContent = 'Drawn', 50), 50)</script>";
+
+/// Starts its work at once, and says how it was opened.
+const ALONE: &str = "<title>Alone</title><p id=p></p><script>\
+    const from = [document.referrer, `${opener}`, history.length].join(' ');\
+    setTimeout(() => fetch('/data').then((r) => r.text())\
+      .then((text) => p.textContent = `${text} from ${from}.`), 50)</script>\
+    <button onclick=\"this.textContent = 'Agreed ' + event.isTrusted\">Agree</button>";
 
 /// Opens another as it closes.
 const HANDS_OVER: &str = "<title>Hands over</title>\
@@ -104,6 +115,7 @@ impl App {
             ),
             ("in", "http://shop.test/sign-in", "", SIGN_IN),
             ("drawn", "http://shop.test/drawn", "", DRAWN),
+            ("alone", "http://shop.test/alone", "", ALONE),
             ("hands", "http://shop.test/hands-over", "", HANDS_OVER),
             ("known", "http://shop.test/known", "", KNOWN),
             ("soon", "http://shop.test/closes?100", "", CLOSES),
@@ -291,6 +303,76 @@ async fn a_tab_for_a_download_does_not_lead_anywhere() {
     if at != "Shop" {
         assert_eq!(at, "", "{tree}");
         app.close_tab().await.unwrap();
+    }
+    app.tap("button", "Tap").await;
+    assert!(app.is_at("Shop").await.contains("Tapped true"));
+    app.end().await;
+}
+
+/// Whether the browser goes on once a page opens a tab without an opener.
+/// Take this out once no Chrome before 160 runs these.
+async fn goes_on(app: &App, name: &str) -> bool {
+    let role = if name == "Cut off" { "button" } else { "link" };
+    let tap = json!({"intent": "tap", "locator": {"role": role, "name": name}});
+    match app.call(Method::ActPerform, tap).await {
+        Ok(_) => true,
+        Err(e) if e.message.contains("160 or later") => false,
+        Err(e) => panic!("{name}: {e:?}"),
+    }
+}
+
+/// Chrome often runs the scripts of such a tab before Spul's.
+#[tokio::test]
+async fn a_tab_without_an_opener_is_watched_from_the_start() {
+    let Some(app) = App::open().await else {
+        return;
+    };
+    let names = ["Alone", "Cut off"].repeat(5);
+    for name in &names {
+        if !goes_on(&app, name).await {
+            return;
+        }
+        let tree = app.is_at("Alone").await;
+        let said = "Loaded from http://shop.test/ null 1.";
+        assert!(tree.contains(said), "{name}: {tree}");
+        app.tap("button", "Agree").await;
+        assert!(app.is_at("Alone").await.contains("Agreed true"), "{name}");
+        let e = app.go("back").await.unwrap_err();
+        assert_eq!(e.data.kind, ErrorKind::NotActionable, "{name}: {e:?}");
+        app.close_tab().await.unwrap();
+        app.is_at("Shop").await;
+    }
+    // The run has what the page asked for, and nothing of Spul's.
+    let query = json!({"run": app.run, "streams": ["network"]});
+    let events = app.daemon.call(Method::TimelineQuery, query).await.unwrap();
+    let events = events["events"].as_array().unwrap();
+    let count = |phase: &str, url: &str| {
+        let of = |e: &&Value| e["body"]["phase"] == phase && e.to_string().contains(url);
+        events.iter().filter(of).count()
+    };
+    for url in ["shop.test/alone\"", "shop.test/data\""] {
+        assert_eq!(count("request", url), names.len(), "{url}: {events:?}");
+        assert_eq!(count("response", url), names.len(), "{url}: {events:?}");
+    }
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_download_in_a_tab_without_an_opener_does_not_lead_anywhere() {
+    let Some(app) = App::open().await else {
+        return;
+    };
+    for _ in 0..3 {
+        if !goes_on(&app, "Receipt").await {
+            return;
+        }
+        let (at, tree) = app.page().await;
+        // Firefox leaves the empty tab open.
+        if at != "Shop" {
+            assert_eq!(at, "", "{tree}");
+            assert_eq!(std::env::var("SPUL_BROWSER").as_deref(), Ok("firefox"));
+            app.close_tab().await.unwrap();
+        }
     }
     app.tap("button", "Tap").await;
     assert!(app.is_at("Shop").await.contains("Tapped true"));
