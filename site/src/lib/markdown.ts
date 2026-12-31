@@ -4,7 +4,7 @@
 import { parse, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
-import { linkFrom } from "./guides.ts";
+import { LIST, byPart, errorCodes, linkFrom } from "./guides.ts";
 import { DESCRIPTION, TITLE, caption, compared, errors, frameworks, install, license, recorded, recording, showing, steps, suite, suiteGuides, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
 
@@ -75,6 +75,17 @@ export const homeMarkdown = (): string =>
     `${license.says}. [Its source is on GitHub](${REPOSITORY}).`,
   ].join("\n\n")}\n`;
 
+/** What the list of error codes says before the codes. */
+export const ABOUT_ERRORS =
+  "Spul gives an error a code when there is something you can do about it, and prints it, as in `error[no-browser]`. " +
+  "Each code has a page: what went wrong, why, and how to fix it. `spul explain no-browser` prints the same page in a terminal.";
+
+/** That list. */
+export const errorsMarkdown = (): string =>
+  `# ${LIST.title}\n\n${ABOUT_ERRORS}\n\n${errorCodes()
+    .map(({ code, says, address }) => `- [${code}](${SITE}${markdownOf(address)}): ${says}`)
+    .join("\n")}\n`;
+
 export interface Listed {
   title: string;
   description: string;
@@ -88,8 +99,10 @@ export const llms = (guides: Listed[]): string =>
     `> ${DESCRIPTION}`,
     `${summary.says.slice(DESCRIPTION.length).trim()} It does not test mobile apps yet.`,
     "Each page of this site is there in Markdown: add `index.md` to its address.",
-    "## Guides",
-    guides.map(({ title, description, address }) => `- [${title}](${SITE}${markdownOf(address)}): ${description}`).join("\n"),
+    ...byPart(guides, ({ address }) => address.slice(1, -1)).flatMap(({ label, pages }) => [
+      `## ${label}`,
+      pages.map(({ title, description, address }) => `- [${title}](${SITE}${markdownOf(address)}): ${description}`).join("\n"),
+    ]),
     "## Optional",
     `- [Home page](${SITE}/index.md): what Spul is for, in one failed test\n- [Source](${REPOSITORY}): the code, and the contracts in \`spec/\``,
   ].join("\n\n")}\n`;

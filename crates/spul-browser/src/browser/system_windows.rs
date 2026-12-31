@@ -76,12 +76,11 @@ pub(super) fn still_named(_path: &Path) -> bool {
     false
 }
 
-/// Has chromedriver make Chrome's profile in `dir`, unless the
+/// Has the driver of Chrome or Edge make its profile in `dir`, unless the
 /// capabilities, with Spul's settings in them, say where it goes. Run by an
-/// administrator, chromedriver would make it in the system's own temp
+/// administrator, the driver would make it in the system's own temp
 /// directory, whatever TMP says.
 pub(crate) fn keep_profile_in(dir: &Path, capabilities: &mut Value) {
-    let key = BrowserKind::Chrome.options_key();
     let mut entries = Vec::new();
     for (name, part) in capabilities.as_object_mut().into_iter().flatten() {
         match name.as_str() {
@@ -91,11 +90,12 @@ pub(crate) fn keep_profile_in(dir: &Path, capabilities: &mut Value) {
         }
     }
     for entry in entries {
-        let Some(args) = entry
-            .get_mut(key)
-            .and_then(|options| options.get_mut("args"))
-            .and_then(Value::as_array_mut)
-        else {
+        let args = [BrowserKind::Chrome, BrowserKind::Edge]
+            .into_iter()
+            .find(|kind| entry.get(kind.options_key()).is_some())
+            .and_then(|kind| entry[kind.options_key()].get_mut("args"))
+            .and_then(Value::as_array_mut);
+        let Some(args) = args else {
             continue;
         };
         let given = |arg: &Value| {

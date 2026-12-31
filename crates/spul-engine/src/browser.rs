@@ -724,7 +724,7 @@ struct Blank {
 /// Whether the browser may ask for something without holding it for the gate.
 fn slips(kind: BrowserKind) -> bool {
     match kind {
-        BrowserKind::Chrome => true,
+        BrowserKind::Chrome | BrowserKind::Edge => true,
         BrowserKind::Firefox => false,
     }
 }
@@ -831,7 +831,7 @@ impl Warm {
 /// about two seconds to start.
 fn retire_after(kind: BrowserKind) -> usize {
     match kind {
-        BrowserKind::Chrome => 50,
+        BrowserKind::Chrome | BrowserKind::Edge => 50,
         BrowserKind::Firefox => 300,
     }
 }
