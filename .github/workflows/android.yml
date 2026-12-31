@@ -20,7 +20,7 @@ permissions:
 
 concurrency:
   group: android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checkout:
@@ -38,15 +38,20 @@ jobs:
       IMAGE: system-images;${{ matrix.image }};google_apis;x86_64
     steps:
       - uses: actions/checkout@v4
+      # Only the job that also tests on the machine saves what Gradle fetched,
+      # as it needs the most. Whichever saves first is the one that is kept.
       - uses: actions/cache@v4
-        with:
+        if: matrix.image == 'android-36'
+        with: &gradle
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('examples/checkout/android/**/*.gradle.kts', 'examples/checkout/android/gradle/wrapper/*') }}
           restore-keys: gradle-
-      # Apart from the rest: only one of the two jobs has it, and the other
-      # may be the first to save what they share.
+      - uses: actions/cache/restore@v4
+        if: matrix.image != 'android-36'
+        with: *gradle
+      # Robolectric's Android, which only the tests on the machine need.
       - uses: actions/cache@v4
         if: matrix.image == 'android-36'
         with:
