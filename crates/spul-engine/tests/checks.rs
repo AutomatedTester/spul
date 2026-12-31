@@ -147,12 +147,20 @@ const DRAWN: &str = "<!doctype html><title>Drawn</title><style>\
     <div style='position: relative'><label><input type=checkbox class=sr>Under</label>\
     <b style='position: absolute; inset: 0; background: red'></b></div>\
     <label><input type=checkbox class=sr><a href='#rules'>Rules</a></label>\
+    <label><input type=checkbox class=sr aria-label=Map>\
+    <svg width=20 height=20><a xlink:href='#map'><rect width=20 height=20 /></a></svg></label>\
+    <label><input type=checkbox class=sr aria-label=Gift>Gift\
+    <span role=button tabindex=0 aria-label=Help onclick='this.remove()'><i></i></span></label>\
+    <label style='margin-left: 60px'><input type=checkbox class=sr>\
+    <i style='position: absolute; left: -40px; pointer-events: none'></i>Aside</label>\
+    <input type=checkbox class=sr id=wide style='top: 0'>\
     <label><input type=checkbox class=sr disabled>Off</label>\
     <label onclick='event.preventDefault()'><input type=checkbox class=sr>Stuck</label>\
     <div id=rows role=group aria-label=Rows style='height: 60px; overflow: auto; position: relative'></div>\
     <p role=status></p>\
     <div style='height: 3000px'></div>\
     <label><input type=checkbox class=sr><i></i>Below</label>\
+    <label for=wide>Wide</label>\
     <script>\
     for (let n = 0; n < 10; n++) {\
       rows.innerHTML += `<div><label><input type=checkbox class=sr><i></i>Row ${n}</label></div>`;\
@@ -488,6 +496,9 @@ async fn a_box_hidden_behind_one_the_page_draws_is_pressed_where_a_person_would(
         ("checkbox", "Beta"),
         ("checkbox", "Row 9"),
         ("checkbox", "Below"),
+        ("checkbox", "Wide"),
+        ("checkbox", "Gift"),
+        ("checkbox", "Aside"),
     ] {
         let locator = json!({"role": role, "name": name});
         app.holds(&locator, json!({"checked": false, "visible": true}))
@@ -510,10 +521,18 @@ async fn a_box_hidden_behind_one_the_page_draws_is_pressed_where_a_person_would(
         .await;
     app.cannot("check", "checkbox", "Rules", "link \"Rules\"")
         .await;
+    app.cannot("check", "checkbox", "Map", "is covered by")
+        .await;
     app.cannot("check", "checkbox", "Off", "disabled").await;
     app.cannot("check", "checkbox", "Stuck", "still not checked")
         .await;
     assert_eq!(app.does("check", "radio", "List").await, heard.join(" "));
+    // The help beside it has not been opened.
+    app.holds(
+        &json!({"role": "button", "name": "Help"}),
+        json!({"visible": true}),
+    )
+    .await;
     app.end().await;
 }
 

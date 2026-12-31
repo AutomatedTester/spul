@@ -438,6 +438,9 @@ button "E" [focusable] {press}
           label { position: relative }
           i { display: inline-block; width: 16px; height: 16px; border: 1px solid }
           .off { position: absolute; left: -999px }
+          .sr { position: absolute; width: 1px; height: 1px; overflow: hidden }
+          u::before { content: ""; display: inline-block; width: 16px; height: 16px; border: 1px solid }
+          u.glyph::before { content: "\2610"; border: 0 }
         </style>
         <label><input type="checkbox"><i></i>Gift</label>
         <label><input type="radio" name="card">Visa</label>
@@ -445,7 +448,19 @@ button "E" [focusable] {press}
         <label class="off"><input type="checkbox"><i></i>Off</label>
         <label><input type="checkbox" aria-label="Bare"></label>
         <input type="checkbox" aria-label="Lone">
-        <label><input type="text" aria-label="Trap"><i></i></label>"##,
+        <label><input type="checkbox" aria-label="Told"><span class="sr">Told</span></label>
+        <label><input type="checkbox" aria-label="Clear"><span style="opacity: 0">Clear</span></label>
+        <label><input type="checkbox" aria-label="Kept"><i style="visibility: hidden; pointer-events: none"></i></label>
+        <label><input type="checkbox" aria-label="Mute"><i aria-hidden="true"></i></label>
+        <label><input type="checkbox" aria-label="Thin"><u></u></label>
+        <label><input type="checkbox" aria-label="Glyph"><u class="glyph"></u></label>
+        <label style="display: contents"><input type="checkbox">Flat</label>
+        <label><input type="checkbox" aria-label="Part"><x-box></x-box></label>
+        <label><input type="text" aria-label="Trap"><i></i></label>
+        <script>
+          customElements.define("x-box", class extends HTMLElement {
+            constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = "<div style='width:16px;height:16px;background:silver'></div>"; } });
+        </script>"##,
         tree: r##"
 checkbox "Gift" [focusable] {press}
 text "Gift"
@@ -457,6 +472,17 @@ checkbox "Off" [hidden focusable] {press}
 text "Off" [hidden]
 checkbox "Bare" [hidden focusable] {press}
 checkbox "Lone" [hidden focusable] {press}
+checkbox "Told" [hidden focusable] {press}
+text "Told"
+checkbox "Clear" [hidden focusable] {press}
+text "Clear" [hidden]
+checkbox "Kept" [hidden focusable] {press}
+checkbox "Mute" [focusable] {press}
+checkbox "Thin" [focusable] {press}
+checkbox "Glyph" [focusable] {press}
+checkbox "Flat" [focusable] {press}
+text "Flat"
+checkbox "Part" [focusable] {press}
 textbox "Trap" = "" [hidden focusable] {type}
 "##,
     },
