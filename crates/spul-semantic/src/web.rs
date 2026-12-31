@@ -5,8 +5,8 @@
 //! The probe ships as `probe/web/generated/tree.js` (see `npm run bundle -w
 //! probe/web`). [`preload_script`] wraps it in the preload function the
 //! browser runs before any page script: it starts the tree probe on the
-//! channel the browser hands it and registers `snapshot` and `hitTest`
-//! handlers on `globalThis.__spulProbe`, which
+//! channel the browser hands it and registers `snapshot`, `hitTest`,
+//! `choose` and `chosen` handlers on `globalThis.__spulProbe`, which
 //! [`BrowserSession::probe_call`] calls.
 
 use std::sync::Arc;
@@ -57,6 +57,10 @@ spul.tree = tree;
 spul.handlers.snapshot = () => tree.snapshot();
 spul.handlers.hitTest = (command) => tree.hitTest(command.x, command.y);
 spul.handlers.wheel = (command) => tree.wheel(command.node);
+// The idle probe marks the choice before the page hears of it.
+const mark = () => spul.handlers.mark?.({{type: "mark"}});
+spul.handlers.choose = (command) => tree.choose(command.node, mark);
+spul.handlers.chosen = () => tree.chosen();
 }}"#
     )
 }

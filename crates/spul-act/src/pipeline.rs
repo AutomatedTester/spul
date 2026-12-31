@@ -6,13 +6,13 @@ use spul_protocol::{
     codes::ErrorCode,
     protocol::{
         ActPerformParams, ActPerformResult, Bounds, Error, ErrorKind, Intent, Locator, Method,
-        NextCall, Node, Outcome, ProbeCommand, TreeDiff, TreeOp,
+        NextCall, Node, Outcome, ProbeChoice, ProbeCommand, TreeDiff, TreeOp,
     },
     timeline::Stream,
 };
 use spul_semantic::{Look, Resolution};
 
-use crate::{diff::diff, ActResult, Actor, Input, Settled};
+use crate::{closest, diff::diff, ActResult, Actor, Input, Settled};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
 struct Aim {
@@ -22,6 +22,9 @@ struct Aim {
     role: String,
     name: String,
     point: Option<(f64, f64)>,
+    /// Whether it is a `<select>` to choose in: the browser draws its list
+    /// outside the page, where nothing can be pressed.
+    is_select: bool,
     /// The document aimed at, if the app can tell.
     document: Option<String>,
 }
@@ -76,6 +79,10 @@ pub(crate) async fn perform(
             session,
             &mut chosen,
         )?;
+        let (target, option) = match params.intent {
+            Intent::Choose => option_of(actor, &root, target, params)?,
+            _ => (target, None),
+        };
         check_actionable(target, params.intent, session)?;
 
         let viewport = root.bounds;
@@ -163,6 +170,7 @@ pub(crate) async fn perform(
                 role: target.role.clone(),
                 name: target.name.clone(),
                 point: None,
+                is_select: false,
                 document,
             };
         }
@@ -177,6 +185,7 @@ pub(crate) async fn perform(
                 role: target.role.clone(),
                 name: target.name.clone(),
                 point: Some(point),
+                is_select: false,
                 document,
             };
         }
@@ -202,27 +211,29 @@ pub(crate) async fn perform(
                 role: target.role.clone(),
                 name: target.name.clone(),
                 point: Some(point),
+                is_select: option.is_some(),
                 document,
             };
         }
     };
 
-    let action = actor.timeline.append(
-        Stream::Action,
-        None,
-        json!({
-            "intent": params.intent,
-            "locator": params.locator,
-            "node": aim.target,
-            "role": aim.role,
-            "name": aim.name,
-            "point": aim.point.map(|(x, y)| json!({"x": x, "y": y})),
-            "ancestors": aim.ancestors,
-        }),
-    )?;
+    let mut record = json!({
+        "intent": params.intent,
+        "locator": params.locator,
+        "node": aim.target,
+        "role": aim.role,
+        "name": aim.name,
+        "point": aim.point.map(|(x, y)| json!({"x": x, "y": y})),
+        "ancestors": aim.ancestors,
+    });
+    if let (Intent::Choose, Some(text)) = (params.intent, &params.text) {
+        record["text"] = json!(text);
+    }
+    let action = actor.timeline.append(Stream::Action, None, record)?;
     let cause = action.to_string();
 
     let navigated = match params.intent {
+        Intent::Choose if aim.is_select => select(actor, &aim, params, &mut chosen, &cause).await?,
         Intent::Tap | Intent::Choose => press(actor, &aim, session, &cause).await?,
         Intent::Type => {
             press(actor, &aim, session, &cause).await?;
@@ -297,10 +308,13 @@ pub(crate) async fn perform(
 
 /// Asks the probe to mark an input it cannot see for itself.
 async fn mark(actor: &Actor<'_>) -> ActResult<()> {
-    let mark = serde_json::to_value(ProbeCommand::Mark { reason: None })
-        .expect("a probe command serialises");
-    actor.app.probe_call(mark).await?;
+    probe(actor, ProbeCommand::Mark { reason: None }).await?;
     Ok(())
+}
+
+async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
+    let command = serde_json::to_value(command).expect("a probe command serialises");
+    Ok(actor.app.probe_call(command).await?)
 }
 
 /// Presses and settles; says whether that loaded a new page. The browser
@@ -321,6 +335,94 @@ async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActR
         ));
     }
     Ok(settled.navigated)
+}
+
+/// Chooses an option of the `<select>` aimed at with real input, and settles;
+/// says whether that loaded a new page. A press opens the list, and keys that
+/// the probe names choose the option. The page can fill the list again as the
+/// `<select>` is pressed, or as the field before loses the focus, so the
+/// option is looked up after that.
+async fn select(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    params: &ActPerformParams,
+    chosen: &mut Option<Chosen>,
+    cause: &str,
+) -> ActResult<bool> {
+    let navigated = press(actor, aim, params.session.as_str(), cause).await?;
+    let done = match navigated {
+        true => Err(not_chosen(aim, params, "pressing it led to a new page")),
+        false => choose_with_keys(actor, aim, params, chosen, cause).await,
+    };
+    if done.is_err() {
+        // The list is not left open over the page. Another error came first.
+        let _ = probe(actor, ProbeCommand::Chosen).await;
+    }
+    done
+}
+
+fn not_chosen(aim: &Aim, params: &ActPerformParams, why: &str) -> Error {
+    not_actionable(
+        format!("nothing was chosen in {} \"{}\": {why}", aim.role, aim.name),
+        params.session.as_str(),
+    )
+}
+
+async fn choose_with_keys(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    params: &ActPerformParams,
+    chosen: &mut Option<Chosen>,
+    cause: &str,
+) -> ActResult<bool> {
+    let session = params.session.as_str();
+    let not_chosen = |why: &str| not_chosen(aim, params, why);
+    for _ in 0..actor.config.max_attempts {
+        let Look { document, root, .. } = actor.tree.look().await?;
+        if document != aim.document {
+            return Err(not_chosen("a new page took its page's place"));
+        }
+        let target = choose(actor, &root, &document, &params.locator, session, chosen)?;
+        let (list, option) = option_of(actor, &root, target, params)?;
+        check_actionable(list, params.intent, session)?;
+        let Some(node) = option else {
+            return Err(not_chosen("the page put another list in its place"));
+        };
+        let choice = probe(actor, ProbeCommand::Choose { node }).await?;
+        let choice: Option<ProbeChoice> = serde_json::from_value(choice).map_err(|e| {
+            Error::new(
+                ErrorKind::ToolError,
+                format!("the probe's answer to choose makes no sense: {e}"),
+            )
+        })?;
+        let Some(ProbeChoice { keys, marks }) = choice else {
+            continue; // The page changed since the look.
+        };
+        if !keys.is_empty() {
+            let pressed = actor.app.input(Input::Keys { keys }).await;
+            // An answer from another page says nothing of this one.
+            let done = probe(actor, ProbeCommand::Chosen).await;
+            let stayed = actor.app.document().await? == aim.document;
+            if stayed {
+                pressed?;
+                if done? != Value::Bool(true) {
+                    return Err(not_chosen(
+                        "the browser did not take the option, so look at which one it has now",
+                    ));
+                }
+            }
+        }
+        // The page hears nothing if the option was chosen already.
+        if marks == 0 {
+            mark(actor).await?;
+        }
+        let settled = settle_and_log(actor, marks.max(1), Some(cause)).await?;
+        if landed_elsewhere(&settled, aim) {
+            return Err(not_chosen("a new page took its page's place"));
+        }
+        return Ok(settled.navigated);
+    }
+    Err(not_chosen("the page changed the list each time"))
 }
 
 /// Whether an input landed on another page than the one aimed at.
@@ -451,6 +553,116 @@ fn resolve_one<'t>(
     }
 }
 
+/// What choosing acts on: the option itself, where it can be pressed, or the
+/// `<select>` with the id of its option.
+fn option_of<'t>(
+    actor: &Actor<'_>,
+    root: &'t Node,
+    target: &'t Node,
+    params: &ActPerformParams,
+) -> ActResult<(&'t Node, Option<String>)> {
+    let session = params.session.as_str();
+    // A field with this role that is no <select> takes text and no press.
+    let is_select = |n: &Node| n.role == "combobox" && has(&n.actions, "press");
+    let named = |name: Option<&String>, within: Option<&Locator>| Locator {
+        role: Some("option".into()),
+        name: name.cloned(),
+        within: within.cloned().map(Box::new),
+        ..Locator::default()
+    };
+    if target.role == "option" {
+        let name = params.text.as_ref().filter(|name| !name.is_empty());
+        if name.is_some() && spul_semantic::matching(target, &named(name, None))?.is_empty() {
+            return Err(Error::new(
+                ErrorKind::InvalidParams,
+                format!(
+                    "{} is not the option to choose, {}",
+                    describe(target),
+                    json!(name)
+                ),
+            ));
+        }
+        let mut around = vec![];
+        path_to(root, &target.id, &mut around);
+        return match around.into_iter().rev().find(|n| is_select(n)) {
+            Some(_) if has(&target.states, "disabled") => Err(disabled(target, session)),
+            Some(select) => Ok((select, Some(target.id.clone()))),
+            None => Ok((target, None)),
+        };
+    }
+    let Some(name) = &params.text else {
+        return Err(Error::new(
+            ErrorKind::InvalidParams,
+            format!("choose needs the option to choose in {}", describe(target)),
+        ));
+    };
+    let is_select = is_select(target);
+    let options = |name: Option<&String>| {
+        let found = spul_semantic::matching(target, &named(name, None))?;
+        let nodes = found.into_iter().map(|(node, _)| node);
+        // Those of a <select> are all hidden, as its list is closed.
+        let shown = nodes.filter(|n| is_select || !has(&n.states, "hidden"));
+        ActResult::Ok(shown.collect::<Vec<_>>())
+    };
+    if target.role == "combobox" && !is_select && options(None)?.is_empty() {
+        return Err(not_actionable(
+            format!(
+                "{} is no <select>, and the page shows its options elsewhere: tap it or \
+                 type into it, then tap the option",
+                describe(target)
+            ),
+            session,
+        ));
+    }
+    let mut found = options(Some(name))?;
+    if found.len() > 1 {
+        // One that cannot be chosen is not in the way of one that can.
+        let enabled = found.iter().filter(|n| !has(&n.states, "disabled"));
+        let enabled: Vec<_> = enabled.copied().collect();
+        if !enabled.is_empty() {
+            found = enabled;
+        }
+    }
+    match found[..] {
+        [option] if !is_select => Ok((option, None)),
+        [option] if has(&option.states, "disabled") => Err(disabled(option, session)),
+        [option] => Ok((target, Some(option.id.clone()))),
+        [] => {
+            let mut missing = Error::new(
+                ErrorKind::NotFound,
+                format!("{} has no option \"{name}\"", describe(target)),
+            )
+            .with_next(look_at_tree(session));
+            let there = options(None)?.into_iter();
+            let names = there.filter(|n| !has(&n.states, "disabled"));
+            let names = names.map(|n| n.name.clone());
+            missing.data.choices = Some(closest(name, names.collect()));
+            Err(missing)
+        }
+        // The resolver names each by a locator of its own.
+        _ => {
+            let all = named(Some(name), Some(&params.locator));
+            let mut several = Error::new(
+                ErrorKind::Ambiguous,
+                format!(
+                    "{} has {} options \"{name}\"; choose one with a candidate's locator",
+                    describe(target),
+                    found.len()
+                ),
+            )
+            .with_next(look_at_tree(session));
+            if let Resolution::Ambiguous(candidates) = (actor.resolve)(root, &all)? {
+                several = several.with_candidates(candidates);
+            }
+            Err(several)
+        }
+    }
+}
+
+fn disabled(n: &Node, session: &str) -> Error {
+    not_actionable(format!("{} is disabled", describe(n)), session)
+}
+
 fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
     if !visible(n) {
         return Err(not_actionable(
@@ -465,10 +677,7 @@ fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
     };
     if let Some(action) = needs {
         if has(&n.states, "disabled") {
-            return Err(not_actionable(
-                format!("{} is disabled", describe(n)),
-                session,
-            ));
+            return Err(disabled(n, session));
         }
         if !has(&n.actions, action) {
             return Err(not_actionable(
