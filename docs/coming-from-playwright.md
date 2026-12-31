@@ -6,9 +6,9 @@ What changes is the browser they run in, and that nothing has to wait.
 
 ## Which browsers your tests run in
 
-Spul drives the Chrome, the Edge and the Firefox that people use, through WebDriver BiDi, the
-W3C's standard for it. Playwright downloads browsers of its own. Unless you set a
-`channel`, this is what each one runs, in Playwright 1.66:
+Spul drives the Chrome, the Edge and the Firefox that people use, through WebDriver
+BiDi, the W3C's standard for it. Playwright downloads browsers of its own. Unless you
+set a `channel`, this is what each one runs, in Playwright 1.66:
 
 | Project | Playwright runs | Spul runs |
 | --- | --- | --- |
@@ -20,20 +20,19 @@ So a test can pass in Playwright and fail here because the browser is another on
 see that before you move anything, run your suite in the browsers that Spul uses:
 
 - **Chrome:** set `channel: "chrome"`.
-- **Edge:** set `channel: "msedge"`. Playwright runs the real Edge there, as Spul does with
-  `SPUL_BROWSER=edge`.
+- **Edge:** set `channel: "msedge"`. Spul runs it with `SPUL_BROWSER=edge`.
 - **Firefox:** set `channel: "moz-firefox"`. On Linux it looks for the snap, so for any
   other Firefox set `launchOptions.executablePath` too. Playwright 1.66 has this
   channel, but its docs do not mention it, so it may change.
 
-What fails then has nothing to do with Spul. In Chrome and Edge it is a difference between the
-browsers. In Firefox it can also be Playwright, whose support for this channel is not
-complete: `emulateMedia({ reducedMotion })`, for one, does nothing there.
+What fails then has nothing to do with Spul. In Chrome and Edge it is a difference
+between the browsers. In Firefox it can also be Playwright, whose support for this
+channel is not complete: `emulateMedia({ reducedMotion })`, for one, does nothing there.
 
 **Safari:** Spul does not run in it yet. That needs WebDriver BiDi in WebKit, which is
 [being built](https://bugs.webkit.org/show_bug.cgi?id=281932), and has no date. Until
 then keep your `webkit` project in Playwright. It is no Safari, but it finds problems
-that Chrome and Firefox do not have.
+that the others do not have.
 
 ## Before you start
 
