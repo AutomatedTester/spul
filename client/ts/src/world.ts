@@ -70,6 +70,23 @@ export interface Device {
   locale?: string;
   timezone?: string;
   viewport?: Viewport;
+  color_scheme?: "light" | "dark";
+  /** Whether the person prefers less motion. */
+  reduced_motion?: boolean;
+  /** What the browser says it is. */
+  user_agent?: string;
+  /** A touch screen: a tap is a finger's. */
+  touch?: boolean;
+  location?: Location;
+  /** What the person answers when the app asks, by the permission's name. */
+  permissions?: Record<string, "granted" | "denied">;
+}
+
+/** Where the device is, in degrees. accuracy is in metres, 1 when absent. */
+export interface Location {
+  latitude: number;
+  longitude: number;
+  accuracy?: number;
 }
 
 export interface SnapshotDecl {
@@ -128,6 +145,8 @@ export interface WorldSettings {
   clock?: ClockDecl;
   seed?: number;
   device?: Device;
+  /** Headers the browser sends with every request, by name. */
+  headers?: Record<string, string>;
   /** The snapshot each test starts from: a key of World.snapshots. */
   snapshot?: string;
   /** The slice whose services run for real: a key of [slices]. */
@@ -199,6 +218,14 @@ export async function snapshotInputs(
     `locale=${device.locale ?? ""}`,
     `timezone=${device.timezone ?? ""}`,
     `viewport=${viewport}`,
+    // Only where given, so that the snapshots of before keep their ids.
+    ...(["color_scheme", "reduced_motion", "user_agent", "touch"] as const).flatMap((field) =>
+      device[field] === undefined ? [] : [`${field}=${device[field]}`],
+    ),
+    ...(device.location ? [`location=${device.location.latitude},${device.location.longitude},${device.location.accuracy ?? 1}`] : []),
+    ...Object.entries(device.permissions ?? {})
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, answer]) => `permission=${name}:${answer}`),
     `clock=${world.clock?.mode ?? "virtual"}@${world.clock?.start ?? DEFAULT_CLOCK_START}+${world.clock?.soon_ms ?? SOON_MS}`,
     `seed=${world.seed ?? 0}`,
   ].join("\n");

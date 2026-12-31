@@ -536,6 +536,7 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
             height: 720,
             device_pixel_ratio: Some(1.5),
         }),
+        ..Device::default()
     };
     let clock = ClockDecl {
         mode: Some(ClockMode::Virtual),
@@ -561,6 +562,16 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
     assert_eq!(
         soon(0),
         "sha256:a62e133b3164162923a61aaa0d1004eed17ef20c343ed397d7f0274533614e30"
+    );
+    let person: Device = serde_json::from_value(serde_json::json!({
+        "color_scheme": "dark", "reduced_motion": true, "user_agent": "Spul/1.0", "touch": true,
+        "location": {"latitude": 51.5, "longitude": -0.12},
+        "permissions": {"geolocation": "granted", "camera": "denied"},
+    }))
+    .unwrap();
+    assert_eq!(
+        snapshot_inputs(&setup, Some(&person), None, None),
+        "sha256:d71c89a102f9601deb409f58e0e241a979d9f796cf9434ac65f38fdef1d4e1a8"
     );
 }
 

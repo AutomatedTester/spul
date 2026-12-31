@@ -30,7 +30,8 @@ field has a default that controls its part of the world:
 | `clock.soon_ms` | `300` | How soon a timer the page sets must fall due for an action to run it before it settles ([`probe.md`](probe.md), "Due soon"). `0` turns it off; at most `1000`. |
 | `clock.start` | `2000-01-01T00:00:00Z` | The virtual clock's first wall time. |
 | `seed` | `0` | The seed for the page's `Math.random` and `crypto.getRandomValues`, and for what the services draw at random ([`probe.md`](probe.md)). |
-| `device` | the browser's | Locale, time zone and viewport. |
+| `device` | the browser's | Locale, time zone, viewport and more (see "The device"). |
+| `headers` | none | Headers the browser sends with every request. |
 | `snapshots` | none | Named snapshots and the setup functions that build them. |
 | `snapshot` | none | The snapshot each test starts from. |
 | `slice` | none | The slice whose services run for real ([`services.md`](services.md)). |
@@ -280,7 +281,7 @@ compares nothing, and `contract.check` compares by its own rules
 `overrides` is a list of per-test changes (`WorldOverride`). Each applies to
 the tests whose names match its `tests` glob, in the order listed, on top of
 the table: a later value wins field by field, inside `tapes`, `clock` and
-`device` too, `fixtures` merge by name, and `pass_through`, `polls` and `faults` replace the list. `network`,
+`device` too, `fixtures` and `headers` merge by name, and `pass_through`, `polls` and `faults` replace the list. `network`,
 `snapshots` and `redact` hold for the whole repository and cannot be
 overridden.
 
@@ -421,6 +422,32 @@ usual, and its run lists in `nondeterminism`, once for each tape, `tape
 <path> is provisional` if it replayed a provisional entry, and `tape <path>
 is stale` if it replayed a stale one. One tape can earn both.
 
+### The device
+
+`device` (`Device`) is what the app can tell of the machine and the person at
+it. A field left out keeps the browser's own setting. Overrides replace it
+field by field, and `permissions` name by name.
+
+| Field | Means |
+| --- | --- |
+| `locale`, `timezone`, `viewport` | As the browser reports them, in script and in what it asks servers. |
+| `color_scheme` | `light` or `dark`. |
+| `reduced_motion` | Whether the person prefers less motion. |
+| `user_agent` | What the browser says it is. |
+| `touch` | A touch screen. A `tap` is then a finger's; `hover` and `scroll` stay the mouse's. |
+| `location` | Where the device is. |
+| `permissions` | What the person answers when the app asks, by name. |
+
+A setting that the browser cannot be given is a `not_implemented` tool error
+when the session starts, never a run without it: Firefox has no command for
+`touch` and `reduced_motion` yet.
+
+Permissions are of an origin. Those given hold for the origin of each address
+that `app.open` opens, from before its page loads. A page asks for some of them,
+such as the location, only on an origin that the browser trusts: `https`,
+`localhost`, or a service in the slice at its own name, which stands for the
+`https` that it has once it is deployed.
+
 ### Snapshots
 
 `snapshots` names each snapshot and its setup function: a module path
@@ -443,6 +470,12 @@ setup=<the setup module's dependency hash>
 locale=<device.locale, or empty>
 timezone=<device.timezone, or empty>
 viewport=<width>x<height>@<device_pixel_ratio>   (no @ part without a ratio; empty without a viewport)
+color_scheme=<device.color_scheme>              (this line and the next five only where given)
+reduced_motion=<device.reduced_motion>
+user_agent=<device.user_agent>
+touch=<device.touch>
+location=<latitude>,<longitude>,<accuracy>      (accuracy 1 by default)
+permission=<name>:<answer>                      (one line per permission, by name)
 clock=<clock.mode>@<clock.start>+<clock.soon_ms>
                                                 (defaults applied: virtual@2000-01-01T00:00:00Z+300)
 seed=<seed>                                     (0 by default)
@@ -458,6 +491,11 @@ with `clock.soon_ms` 0 besides,
 `sha256:a62e133b3164162923a61aaa0d1004eed17ef20c343ed397d7f0274533614e30`.
 `world::snapshot_inputs` in Rust and `snapshotInputs` in `client/ts`
 compute it.
+
+With nothing declared but a device whose `color_scheme` is `dark`,
+`reduced_motion` and `touch` are true, `user_agent` is `Spul/1.0`, `location` is
+51.5, -0.12 and `permissions` grants `geolocation` and denies `camera`, it is
+`sha256:d71c89a102f9601deb409f58e0e241a979d9f796cf9434ac65f38fdef1d4e1a8`.
 
 The snapshot's id hashes the key in turn.
 Its id is `sha256:` and the hex SHA-256 of the UTF-8 text

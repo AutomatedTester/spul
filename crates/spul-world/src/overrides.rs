@@ -40,6 +40,23 @@ pub fn for_test(world: &World, test: &str) -> World {
             replace(&mut mine.locale, &device.locale);
             replace(&mut mine.timezone, &device.timezone);
             replace(&mut mine.viewport, &device.viewport);
+            replace(&mut mine.color_scheme, &device.color_scheme);
+            replace(&mut mine.reduced_motion, &device.reduced_motion);
+            replace(&mut mine.user_agent, &device.user_agent);
+            replace(&mut mine.touch, &device.touch);
+            replace(&mut mine.location, &device.location);
+            if let Some(permissions) = &device.permissions {
+                let mine = mine.permissions.get_or_insert_with(Default::default);
+                mine.extend(
+                    permissions
+                        .iter()
+                        .map(|(name, answer)| (name.clone(), *answer)),
+                );
+            }
+        }
+        if let Some(headers) = &o.headers {
+            let mine = out.headers.get_or_insert_with(Default::default);
+            mine.extend(headers.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
         replace(&mut out.snapshot, &o.snapshot);
         replace(&mut out.slice, &o.slice);
@@ -59,8 +76,8 @@ fn replace<T: Clone>(mine: &mut Option<T>, theirs: &Option<T>) {
 mod tests {
     use super::*;
     use spul_protocol::world::{
-        ClockDecl, ClockMode, Device, Fault, Fixture, FixtureResponse, RequestMatch, TapesDecl,
-        Viewport, WorldOverride,
+        ClockDecl, ClockMode, Device, Fault, Fixture, FixtureResponse, PermissionAnswer,
+        RequestMatch, TapesDecl, Viewport, WorldOverride,
     };
     use std::collections::BTreeMap;
 
@@ -87,8 +104,13 @@ mod tests {
             device: Some(Device {
                 locale: Some("en-GB".into()),
                 timezone: Some("UTC".into()),
-                viewport: None,
+                permissions: Some(BTreeMap::from([
+                    ("camera".into(), PermissionAnswer::Granted),
+                    ("notifications".into(), PermissionAnswer::Granted),
+                ])),
+                ..Default::default()
             }),
+            headers: Some(BTreeMap::from([("x-a".into(), "1".into())])),
             seed: Some(1),
             overrides: Some(vec![
                 WorldOverride {
@@ -106,7 +128,13 @@ mod tests {
                             height: 844,
                             device_pixel_ratio: None,
                         }),
+                        permissions: Some(BTreeMap::from([(
+                            "camera".into(),
+                            PermissionAnswer::Denied,
+                        )])),
+                        ..Default::default()
                     }),
+                    headers: Some(BTreeMap::from([("x-b".into(), "2".into())])),
                     ..Default::default()
                 },
                 WorldOverride {
@@ -145,6 +173,15 @@ mod tests {
         assert_eq!(device.locale.as_deref(), Some("en-GB"));
         assert_eq!(device.timezone.as_deref(), Some("Europe/London"));
         assert_eq!(device.viewport.unwrap().width, 390);
+        let answers: Vec<_> = device.permissions.unwrap().into_iter().collect();
+        assert_eq!(
+            answers,
+            [
+                ("camera".to_owned(), PermissionAnswer::Denied),
+                ("notifications".to_owned(), PermissionAnswer::Granted),
+            ]
+        );
+        assert_eq!(w.headers.unwrap().len(), 2);
         assert_eq!(w.seed, Some(7));
         assert_eq!(w.clock.unwrap().mode, Some(ClockMode::Real));
         assert_eq!(w.overrides, None);
