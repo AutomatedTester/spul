@@ -1,0 +1,33 @@
+//! What of MySQL and MariaDB is so on Windows alone.
+
+use std::path::PathBuf;
+
+/// The options that only a server here has. MySQL's would otherwise be two
+/// processes, of which the first watches the second.
+pub(super) const OPTIONS: &[&str] = &["--loose-no-monitor"];
+
+/// Where servers are installed that are not on the `PATH`: a directory for
+/// each version, such as `MySQL\MySQL Server 8.4` or `MariaDB 11.8`, the
+/// newest first.
+pub(super) fn installed() -> Vec<PathBuf> {
+    let programs = PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default());
+    let mut found: Vec<(Vec<u32>, PathBuf)> = [programs.join("MySQL"), programs]
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let name = entry.file_name().to_str()?.to_owned();
+            let server = name.starts_with("MySQL Server ") || name.starts_with("MariaDB ");
+            let version = name.rsplit(' ').next()?;
+            let version = version.split('.').map_while(|n| n.parse().ok()).collect();
+            server.then(|| (version, entry.path().join("bin")))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().map(|(_, dir)| dir).collect()
+}
+
+/// MariaDB's program that makes a server's data finds the rest beside it, and
+/// takes none of the options that it has elsewhere.
+pub(super) fn install(_program: &mut tokio::process::Command, _base: &std::path::Path) {}
