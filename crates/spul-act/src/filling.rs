@@ -86,7 +86,7 @@ async fn check(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<()> {
     }
     Err(tool_error(format!(
         "{} \"{}\" did not take \"{text}\": the browser shows its parts in an order that Spul \
-         does not know, or the page kept the keys or set another value",
+         does not know, or the page kept the keys, drew the field again or set another value",
         aim.role, aim.name
     )))
 }

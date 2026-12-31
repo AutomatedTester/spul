@@ -1566,28 +1566,29 @@ var __spulTree = (() => {
   // src/sliders.ts
   var KEYS = { home: "", end: "", up: "", down: "", pageUp: "", pageDown: "" };
   var MOST = 1e3;
-  var same = (a, b) => Math.abs(a - b) < 1e-9 * Math.max(1, Math.abs(b));
+  var same = (a, b, step) => Math.abs(a - b) <= step * 1e-6 + Math.abs(b) * Number.EPSILON * 4;
+  var PLAIN = /^-?(\d+(\.\d+)?|\.\d+)(e[-+]?\d+)?$/i;
   function sliderKeys(range2, want, rounds) {
     const page = Math.max((range2.max - range2.min) / 10, range2.step);
     const starts = [
       [range2.from, []],
-      [rounds(range2.min), [KEYS.home]],
-      [rounds(range2.max), [KEYS.end]]
+      [range2.first, [KEYS.home]],
+      [range2.last, [KEYS.end]]
     ];
     let best = null;
     const consider = (at, keys) => {
       const steps = Math.round((want - at) / range2.step) || 0;
-      if (!same(at + steps * range2.step, want)) return;
+      if (!same(at + steps * range2.step, want, range2.step)) return;
       if (keys.length + Math.abs(steps) >= (best?.length ?? MOST + 1)) return;
       best = [...keys, ...Array(Math.abs(steps)).fill(steps < 0 ? KEYS.down : KEYS.up)];
     };
-    for (const [start, first] of starts) {
-      consider(start, first);
+    for (const [start, begin] of starts) {
+      consider(start, begin);
       for (const [key, by] of [[KEYS.pageUp, page], [KEYS.pageDown, -page]]) {
         let at = start;
         for (let n = 1; n <= 11; n++) {
           at = rounds(at + by);
-          consider(at, [...first, ...Array(n).fill(key)]);
+          consider(at, [...begin, ...Array(n).fill(key)]);
         }
       }
     }
@@ -1602,22 +1603,25 @@ var __spulTree = (() => {
     copy.defaultValue = input.defaultValue;
     return copy;
   }
+  var limit = (text, other) => PLAIN.test(text) ? Number(text) : other;
   function slide(input, text, firefox) {
     const copy = like(input);
     const rounds = (value) => {
       copy.value = String(value);
       return copy.valueAsNumber;
     };
-    const want = text.trim() === "" ? NaN : Number(text);
-    const nearest = rounds(Number.isFinite(want) ? want : input.valueAsNumber);
-    if (!same(nearest, want)) return { takes: String(nearest) };
-    const min = rounds(-Number.MAX_VALUE);
-    const most = input.max === "" ? NaN : Number(input.max);
-    const max = Math.max(min, Number.isNaN(most) ? 100 : most);
-    const free = input.step.toLowerCase() === "any" && !firefox;
-    const step = free ? (max - min) / 100 : Number(input.step) > 0 ? Number(input.step) : 1;
-    const keys = sliderKeys({ min, max, step, from: input.valueAsNumber }, nearest, rounds);
-    return keys ? { keys } : {};
+    const min = limit(input.min, 0);
+    const max = Math.max(min, limit(input.max, 100));
+    const any = input.step.toLowerCase() === "any";
+    const each = limit(input.step, 1);
+    const step = any && !firefox ? (max - min) / 100 : each > 0 ? each : 1;
+    const asked = PLAIN.test(text) ? Number(text) : NaN;
+    const want = rounds(Number.isNaN(asked) ? input.valueAsNumber : asked);
+    if (!same(want, asked, any ? 0 : step)) return { takes: String(want) };
+    const first = rounds(-Number.MAX_VALUE);
+    const last = rounds(Number.MAX_VALUE);
+    const keys = sliderKeys({ min, max, first, last, step, from: input.valueAsNumber }, want, rounds);
+    return keys ? { keys, want } : {};
   }
 
   // src/dates.ts
@@ -1693,13 +1697,13 @@ var __spulTree = (() => {
     /** `aimed` is what was pressed, and `active` what has the focus and gets the keys. */
     begin(aimed, active, text, locale) {
       this.#begun = void 0;
-      if (!special(active)) return special(aimed) ? {} : null;
+      if (!special(active) || special(aimed) && aimed !== active) return special(aimed) ? {} : null;
       const input = active;
       const firefox = "mozInnerScreenX" in this.#win;
       if (input.type === "range") {
-        const set = slide(input, text, firefox);
-        if (set.keys) this.#begun = { input, want: Number(text), has: input.valueAsNumber };
-        return set;
+        const { want: want2, ...filling } = slide(input, text, firefox);
+        if (want2 !== void 0) this.#begun = { input, want: want2, has: input.valueAsNumber };
+        return filling;
       }
       const takes = TAKES[input.type];
       if (!takes) return {};
@@ -1717,7 +1721,7 @@ var __spulTree = (() => {
     end() {
       const begun = this.#begun;
       this.#begun = void 0;
-      return begun !== void 0 && (Object.is(begun.has, begun.want) || same(begun.has, begun.want));
+      return begun !== void 0 && Object.is(begun.has, begun.want);
     }
   };
 
@@ -1922,7 +1926,7 @@ var __spulTree = (() => {
     const h = el;
     return h.isContentEditable === true && !(h.parentElement?.isContentEditable ?? false);
   }
-  var PLAIN = /* @__PURE__ */ new Set(["generic", "none", "presentation"]);
+  var PLAIN2 = /* @__PURE__ */ new Set(["generic", "none", "presentation"]);
   function unrendered(el) {
     if (["head", "script", "style", "template", "noscript", "title"].includes(tag(el))) return true;
     if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("inert")) return true;
@@ -2358,7 +2362,7 @@ var __spulTree = (() => {
       let leaf = false;
       if (isFileInput(el)) {
         role = "button";
-      } else if (PLAIN.has(role)) {
+      } else if (PLAIN2.has(role)) {
         if (isEditableRoot(el)) {
           role = "textbox";
           value = collapse(el.innerText);

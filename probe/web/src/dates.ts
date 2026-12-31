@@ -5,7 +5,7 @@
 // Each part takes digits, and the arrows go from one to the next, so real keys
 // can set them all. The parts stand in the order of the browser's own language.
 
-import { same, slide } from "./sliders.ts";
+import { slide } from "./sliders.ts";
 
 /** What `fill` replies: see spec/probe.md. */
 export interface Filling {
@@ -122,13 +122,14 @@ export class Filler {
   /** `aimed` is what was pressed, and `active` what has the focus and gets the keys. */
   begin(aimed: Element | null, active: Element | null, text: string, locale?: string): Filling | null {
     this.#begun = undefined;
-    if (!special(active)) return special(aimed) ? {} : null;
+    // Another field of the kind can have kept the focus, and is not the one meant.
+    if (!special(active) || (special(aimed) && aimed !== active)) return special(aimed) ? {} : null;
     const input = active;
     const firefox = "mozInnerScreenX" in this.#win;
     if (input.type === "range") {
-      const set = slide(input, text, firefox);
-      if (set.keys) this.#begun = { input, want: Number(text), has: input.valueAsNumber };
-      return set;
+      const { want, ...filling } = slide(input, text, firefox);
+      if (want !== undefined) this.#begun = { input, want, has: input.valueAsNumber };
+      return filling;
     }
     const takes = TAKES[input.type];
     if (!takes) return {};
@@ -148,6 +149,6 @@ export class Filler {
   end(): boolean {
     const begun = this.#begun;
     this.#begun = undefined;
-    return begun !== undefined && (Object.is(begun.has, begun.want) || same(begun.has, begun.want));
+    return begun !== undefined && Object.is(begun.has, begun.want);
   }
 }

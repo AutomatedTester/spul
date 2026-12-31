@@ -517,7 +517,7 @@
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
         },
-        "takes": { "description": "Such as 2026-12-31.", "type": "string", "minLength": 1 }
+        "takes": { "description": "Such as 2026-12-31, or 70 for a slider.", "type": "string", "minLength": 1 }
       },
       "additionalProperties": false
     },

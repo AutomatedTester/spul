@@ -10,12 +10,19 @@ const MOST = 1000;
 export type Rounds = (value: number) => number;
 
 /** Whether two values are the same: a step such as 0.1 leaves one a hair off. */
-export const same = (a: number, b: number): boolean => Math.abs(a - b) < 1e-9 * Math.max(1, Math.abs(b));
+const same = (a: number, b: number, step: number): boolean =>
+  Math.abs(a - b) <= step * 1e-6 + Math.abs(b) * Number.EPSILON * 4;
+
+/** A number as an input's value has it. `Number` takes more, such as `0x10` and a line's end. */
+const PLAIN = /^-?(\d+(\.\d+)?|\.\d+)(e[-+]?\d+)?$/i;
 
 /** What a slider's keys are told from. `step` is what an arrow moves it by. */
 export interface Range {
   min: number;
   max: number;
+  /** Where Home and End lead: the first and the last step in there. */
+  first: number;
+  last: number;
   step: number;
   from: number;
 }
@@ -29,24 +36,24 @@ export function sliderKeys(range: Range, want: number, rounds: Rounds): string[]
   const page = Math.max((range.max - range.min) / 10, range.step);
   const starts: [number, string[]][] = [
     [range.from, []],
-    [rounds(range.min), [KEYS.home]],
-    [rounds(range.max), [KEYS.end]],
+    [range.first, [KEYS.home]],
+    [range.last, [KEYS.end]],
   ];
   let best: string[] | null = null;
   const consider = (at: number, keys: string[]) => {
     const steps = Math.round((want - at) / range.step) || 0;
     // One without steps takes values that no key leads to.
-    if (!same(at + steps * range.step, want)) return;
+    if (!same(at + steps * range.step, want, range.step)) return;
     if (keys.length + Math.abs(steps) >= (best?.length ?? MOST + 1)) return;
     best = [...keys, ...Array<string>(Math.abs(steps)).fill(steps < 0 ? KEYS.down : KEYS.up)];
   };
-  for (const [start, first] of starts) {
-    consider(start, first);
+  for (const [start, begin] of starts) {
+    consider(start, begin);
     for (const [key, by] of [[KEYS.pageUp, page], [KEYS.pageDown, -page]] as const) {
       let at = start;
       for (let n = 1; n <= 11; n++) {
         at = rounds(at + by);
-        consider(at, [...first, ...Array<string>(n).fill(key)]);
+        consider(at, [...begin, ...Array<string>(n).fill(key)]);
       }
     }
   }
@@ -65,22 +72,30 @@ function like(input: HTMLInputElement): HTMLInputElement {
   return copy;
 }
 
-/** The keys that set `input` to `text`, a value it takes instead, or neither. */
-export function slide(input: HTMLInputElement, text: string, firefox: boolean): { keys?: string[]; takes?: string } {
+/** The number that an attribute has, or `other`. */
+const limit = (text: string, other: number): number => (PLAIN.test(text) ? Number(text) : other);
+
+/**
+ * The keys that set `input` to `text`, which gives it the value `want`; or a
+ * value it takes instead; or neither, if no keys do.
+ */
+export function slide(input: HTMLInputElement, text: string, firefox: boolean): { keys?: string[]; want?: number; takes?: string } {
   const copy = like(input);
   const rounds: Rounds = (value) => {
     copy.value = String(value);
     return copy.valueAsNumber;
   };
-  const want = text.trim() === "" ? NaN : Number(text);
-  const nearest = rounds(Number.isFinite(want) ? want : input.valueAsNumber);
-  if (!same(nearest, want)) return { takes: String(nearest) };
-  const min = rounds(-Number.MAX_VALUE);
-  const most = input.max === "" ? NaN : Number(input.max);
-  const max = Math.max(min, Number.isNaN(most) ? 100 : most);
+  const min = limit(input.min, 0);
+  const max = Math.max(min, limit(input.max, 100));
   // Without steps, Firefox moves by one and Chrome by a hundredth of the way.
-  const free = input.step.toLowerCase() === "any" && !firefox;
-  const step = free ? (max - min) / 100 : Number(input.step) > 0 ? Number(input.step) : 1;
-  const keys = sliderKeys({ min, max, step, from: input.valueAsNumber }, nearest, rounds);
-  return keys ? { keys } : {};
+  const any = input.step.toLowerCase() === "any";
+  const each = limit(input.step, 1);
+  const step = any && !firefox ? (max - min) / 100 : each > 0 ? each : 1;
+  const asked = PLAIN.test(text) ? Number(text) : NaN;
+  const want = rounds(Number.isNaN(asked) ? input.valueAsNumber : asked);
+  if (!same(want, asked, any ? 0 : step)) return { takes: String(want) };
+  const first = rounds(-Number.MAX_VALUE);
+  const last = rounds(Number.MAX_VALUE);
+  const keys = sliderKeys({ min, max, first, last, step, from: input.valueAsNumber }, want, rounds);
+  return keys ? { keys, want } : {};
 }

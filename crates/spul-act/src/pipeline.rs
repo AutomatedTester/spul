@@ -755,7 +755,8 @@ fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
             session,
         ));
     }
-    if intent == Intent::Press && !has(&n.actions, "type") {
+    // A press would move a slider, before the key does.
+    if intent == Intent::Press && (!has(&n.actions, "type") || n.role == "slider") {
         return Err(not_actionable(
             format!(
                 "{} does not have the focus, so the key would go elsewhere: tap it first, or \
