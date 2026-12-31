@@ -215,8 +215,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/crash":
             os._exit(3)
         if self.path == "/crumble":
-            # As Windows does it: its port last, where a connection is still
-            # taken, and closed. (There, these are no numbers of sockets.)
+            # As Windows does it by itself: its port last, where a connection
+            # is still taken, and closed.
+            if os.name == "nt":
+                os._exit(3)
             self.server.verify_request = lambda *_: False
             port = self.server.fileno()
             os.closerange(3, port)
