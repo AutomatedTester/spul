@@ -34,7 +34,7 @@ export interface Taking {
   answered: () => void;
   /** The page has given up on it. */
   dropped: () => void;
-  /** Whether the gate holds the answer, and so nearly always has it whole. */
+  /** Whether the gate has asked about it: it has the answer whole, unless it passes on one from outside. */
   isHeld: () => boolean;
 }
 

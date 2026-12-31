@@ -444,6 +444,8 @@ var __spulIdle = (() => {
 
   // src/whole.ts
   var SILENCE_MS = 250;
+  var WAIT_MS = 1e3;
+  var Stream = globalThis.ReadableStream;
   var READERS = ["getReader", "pipeThrough", "pipeTo", "tee", "cancel", "values", Symbol.asyncIterator];
   function giveWhole(stream, setTimeout, clearTimeout) {
     const native = Object.getPrototypeOf(stream);
@@ -468,36 +470,44 @@ var __spulIdle = (() => {
   function gathered(getReader, setTimeout, clearTimeout) {
     let reader;
     let asked;
-    const silence = async (next) => {
+    const after = (ms) => {
       let timer;
-      const silent = new Promise((then) => timer = setTimeout(() => then(true), SILENCE_MS));
-      try {
-        return await Promise.race([next, silent]) === true;
-      } finally {
-        clearTimeout(timer);
-      }
+      const isOver = new Promise((then) => timer = setTimeout(() => then(true), ms));
+      return { isOver, end: () => clearTimeout(timer) };
     };
-    return new ReadableStream(
+    const isLater = async (next, waited) => {
+      const silence = after(SILENCE_MS);
+      const failed = next.then(
+        () => false,
+        () => true
+      );
+      const said = await Promise.race([failed, silence.isOver, waited]);
+      silence.end();
+      return said;
+    };
+    return new Stream(
       {
         type: "bytes",
         async pull(controller) {
           reader ??= getReader();
           const parts = [];
+          let wait;
+          let isDone = false;
           for (; ; ) {
             asked ??= reader.read();
-            if (parts.length > 0 && await silence(asked)) break;
+            if (wait && await isLater(asked, wait.isOver)) break;
             const { done, value } = await asked;
+            isDone = done;
+            if (done) break;
             asked = void 0;
-            if (!done) {
-              parts.push(value);
-              continue;
-            }
-            if (parts.length > 0) controller.enqueue(joined(parts));
-            controller.close();
-            if (parts.length === 0) controller.byobRequest?.respond(0);
-            return;
+            parts.push(value);
+            wait ??= after(WAIT_MS);
           }
-          controller.enqueue(joined(parts));
+          wait?.end();
+          if (parts.length > 0) controller.enqueue(joined(parts));
+          if (!isDone) return;
+          controller.close();
+          controller.byobRequest?.respond(0);
         },
         cancel: (why) => (reader ??= getReader()).cancel(why)
       },

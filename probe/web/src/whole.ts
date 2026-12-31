@@ -8,13 +8,23 @@
 // page is given all that has come, once there is no more.
 //
 // An answer from outside that is passed on can be a stream that goes on: what
-// has come of one is given once nothing more has for SILENCE_MS. Gaps remain:
+// has come of one is given once nothing more has for SILENCE_MS, or after
+// WAIT_MS. Gaps remain:
 // the text of an XMLHttpRequest that is not over yet, a copy made with
 // `Response.clone`, and what the browser itself takes in, as for `new Response`
 // of a stream.
 
 /** How long the parts of an answer that is whole are apart at most. */
 export const SILENCE_MS = 250;
+
+/**
+ * How long a page waits for more once a part has come. It has to be shorter
+ * than STREAM_SILENCE_MS, or a stream that never pauses would seem silent.
+ */
+export const WAIT_MS = 1000;
+
+/** The browser's own: a page can put another in its place. */
+const Stream = globalThis.ReadableStream;
 
 /** What reads a stream, or gives it to something that does. */
 const READERS = ["getReader", "pipeThrough", "pipeTo", "tee", "cancel", "values", Symbol.asyncIterator];
@@ -62,37 +72,46 @@ function gathered(
   let reader: ReturnType<typeof getReader> | undefined;
   /** What the browser has been asked for, and not given in time. */
   let asked: ReturnType<ReturnType<typeof getReader>["read"]> | undefined;
-  const silence = async (next: Promise<unknown>) => {
+  const after = (ms: number) => {
     let timer: number | undefined;
-    const silent = new Promise<true>((then) => (timer = setTimeout(() => then(true), SILENCE_MS)));
-    try {
-      return (await Promise.race([next, silent])) === true;
-    } finally {
-      clearTimeout(timer);
-    }
+    const isOver = new Promise<true>((then) => (timer = setTimeout(() => then(true), ms)));
+    return { isOver, end: () => clearTimeout(timer) };
   };
-  return new ReadableStream(
+  /** Whether what comes next is for the next part: it takes a while, or is an error. */
+  const isLater = async (next: Promise<unknown>, waited: Promise<true>) => {
+    const silence = after(SILENCE_MS);
+    const failed = next.then(
+      () => false,
+      () => true,
+    );
+    const said = await Promise.race([failed, silence.isOver, waited]);
+    silence.end();
+    return said;
+  };
+  return new Stream(
     {
       type: "bytes",
       async pull(controller) {
         reader ??= getReader();
         const parts: Uint8Array<ArrayBuffer>[] = [];
+        let wait: ReturnType<typeof after> | undefined;
+        let isDone = false;
         for (;;) {
           asked ??= reader.read();
-          if (parts.length > 0 && (await silence(asked))) break;
+          if (wait && (await isLater(asked, wait.isOver))) break;
           const { done, value } = await asked;
+          isDone = done;
+          if (done) break;
           asked = undefined;
-          if (!done) {
-            parts.push(value);
-            continue;
-          }
-          if (parts.length > 0) controller.enqueue(joined(parts));
-          controller.close();
-          // A reader into the page's own memory waits for this.
-          if (parts.length === 0) controller.byobRequest?.respond(0);
-          return;
+          parts.push(value);
+          wait ??= after(WAIT_MS);
         }
-        controller.enqueue(joined(parts));
+        wait?.end();
+        if (parts.length > 0) controller.enqueue(joined(parts));
+        if (!isDone) return;
+        controller.close();
+        // Readers into the page's own memory wait for this.
+        controller.byobRequest?.respond(0);
       },
       cancel: (why) => (reader ??= getReader()).cancel(why),
     },
