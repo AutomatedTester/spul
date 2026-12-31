@@ -1,7 +1,7 @@
 import { unified } from "@astrojs/markdown-remark";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
-import { guides, guideSlugs } from "./src/lib/guides.ts";
+import { guides, menu } from "./src/lib/guides.ts";
 import { SITE } from "./src/lib/markdown.ts";
 import { BRANCH, REPOSITORY } from "./src/lib/repository.ts";
 
@@ -25,7 +25,7 @@ export default defineConfig({
         "@fontsource/spline-sans-mono",
         "./src/styles/theme.css",
       ],
-      sidebar: [{ label: "Guides", items: guideSlugs().map((slug) => ({ slug })) }],
+      sidebar: menu(),
     }),
   ],
 });
