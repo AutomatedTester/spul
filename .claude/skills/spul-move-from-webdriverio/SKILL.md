@@ -19,7 +19,7 @@ line: read what each test is about, and write that.
 
    - Safari, Edge or Appium, or a site the project does not build;
    - a file upload, a drag, or a key pressed by itself (Enter after typing works);
-   - what is inside an iframe, or a link that opens a new tab;
+   - switching between tabs that stay open;
    - a yes to the browser's own `alert`, `confirm` or `prompt`;
    - screenshots that are compared;
    - Cucumber: there is nothing that runs `.feature` files.
@@ -112,6 +112,9 @@ line: read what each test is about, and write that.
 | `keys("Enter")` after typing | `type("mug\n")` |
 | `selectByVisibleText(v)` | `choose(v)` |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
+| `switchFrame` | Nothing: what is in an iframe is found like the rest of the page |
+| `switchWindow` to a tab that a tap opened | Nothing: the test is there |
+| `closeWindow` | `session.lifecycle({ event: "close_tab" })`, which goes back |
 | `waitForDisplayed`, `waitUntil`, `pause` | Nothing if it only waited. If it checks something, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
 | `pause(ms)` for a timer of the app, longer than 300 ms | `session.caller.call("clock.advance", { session: session.id, ms })` |
 | `toBeDisplayed`, `not.toExist` | `toBeVisible()`, `toBeHidden()` |
