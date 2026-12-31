@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { bundle } from "../scripts/bundle.ts";
+import { ATOMS_FIXES, bundle, fixed } from "../scripts/bundle.ts";
 
 test("generated/tree.js is up to date (npm run bundle -w probe/web)", async () => {
   const committed = readFileSync(new URL("../generated/tree.js", import.meta.url), "utf8");
@@ -32,6 +32,13 @@ test("the bundle carries the atoms' licence notice", async () => {
   const out = await bundle();
   assert.match(out, /Software Freedom Conservancy/);
   assert.match(out, /Apache License, Version 2\.0/);
+});
+
+test("a fix for the atoms that no longer fits stops the bundle, and names the bug", () => {
+  for (const fix of ATOMS_FIXES) {
+    assert.throws(() => fixed("function computeName() {}", fix), (error: Error) => error.message.includes(fix.bug));
+    assert.throws(() => fixed(fix.from + fix.from, fix), /no longer fits/);
+  }
 });
 
 test("generated/idle.js is up to date (npm run bundle -w probe/web)", async () => {

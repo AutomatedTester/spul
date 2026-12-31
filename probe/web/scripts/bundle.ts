@@ -5,9 +5,9 @@
 // preload functions.
 // Run with `npm run bundle -w probe/web`.
 
-import { writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { build, type Plugin } from "esbuild";
 
 /** The probes the daemon injects, by source file name. */
 export const PROBES = ["tree", "idle", "clock"] as const;
@@ -23,6 +23,47 @@ const ATOMS_NOTICE = `//
 //   Copyright 2011-2026 Software Freedom Conservancy
 //   Copyright 2004-2011 Selenium committers
 `;
+
+/** A bug of the atoms that is put right as they are bundled, until a release of
+ * theirs has the fix. `file` is how the file's path ends. */
+export interface AtomsFix {
+  file: string;
+  bug: string;
+  from: string;
+  to: string;
+}
+
+export const ATOMS_FIXES: AtomsFix[] = [
+  {
+    // A child's text was trimmed before it was joined to its parent's, so
+    // `Change<span> plan</span>` was named "Changeplan". Only the finished name
+    // is trimmed.
+    file: "core/accessibility/accname.js",
+    bug: "https://github.com/SeleniumHQ/selenium/issues/18534",
+    from:
+      "const content = normalize(fromContent(element, t));\n        if (content !== '') {\n            return { text: content, source: 'content' };",
+    to:
+      "const content = fromContent(element, t);\n        if (normalize(content) !== '' || (t.recursive && content !== '' && attribute(element, 'title') === null)) {\n            return { text: t.recursive ? content : normalize(content), source: 'content' };",
+  },
+];
+
+/** `source` with the fix, which has to fit in exactly one place. */
+export function fixed(source: string, { file, bug, from, to }: AtomsFix): string {
+  if (source.split(from).length !== 2) {
+    throw new Error(`the fix for ${file} no longer fits: see whether @selenium/atoms has its own by now (${bug})`);
+  }
+  return source.replace(from, () => to);
+}
+
+const fixAtoms: Plugin = {
+  name: "fix-atoms",
+  setup({ onLoad }) {
+    onLoad({ filter: /[\\/]@selenium[\\/]atoms[\\/].*\.js$/ }, ({ path }) => {
+      const fix = ATOMS_FIXES.find(({ file }) => path.replaceAll("\\", "/").endsWith(file));
+      return fix && { contents: fixed(readFileSync(path, "utf8"), fix), loader: "js" };
+    });
+  },
+};
 
 const header = (name: Probe) =>
   `// Generated from probe/web/src/${name}.ts by \`npm run bundle -w probe/web\`. Do not edit.\n` +
@@ -42,6 +83,7 @@ export async function bundle(name: Probe = "tree"): Promise<string> {
     charset: "utf8",
     legalComments: "inline",
     logLevel: "silent",
+    plugins: [fixAtoms],
   });
   return header(name) + result.outputFiles[0]!.text;
 }

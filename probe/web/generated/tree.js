@@ -1106,9 +1106,9 @@ var __spulTree = (() => {
       return { text: normalize(native), source: "native" };
     }
     if (NAME_FROM_CONTENT.has(role) || t.recursive || t.inReference) {
-      const content = normalize(fromContent(element, t));
-      if (content !== "") {
-        return { text: content, source: "content" };
+      const content = fromContent(element, t);
+      if (normalize(content) !== "" || t.recursive && content !== "" && attribute(element, "title") === null) {
+        return { text: t.recursive ? content : normalize(content), source: "content" };
       }
     }
     const title = attribute(element, "title");
