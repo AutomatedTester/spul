@@ -197,3 +197,80 @@ each(
   },
   sqlite3,
 );
+
+each(
+  "of a closed connection nothing is left as work",
+  async (t, library) => {
+    const { conn, post, said } = await notes(t, library);
+    assert.equal(await post("/closed"), 3);
+    assert.deepEqual(said(), []);
+    await idle(conn);
+  },
+  sqlite3,
+);
+
+each(
+  "one that calls back for each row, and fails midway, is not recorded",
+  async (t, library) => {
+    const { conn, post, said } = await notes(t, library);
+    assert.equal((await post("/each-wrong")).length, 2);
+    assert.deepEqual(said(), []);
+    await idle(conn);
+  },
+  sqlite3,
+);
+
+each(
+  "each way to ask for the time that it is",
+  async (t, library) => {
+    const { post } = await notes(t, library);
+    assert.deepEqual(await post("/subsec"), [{ seconds: START / 1000, tomorrow: "2000-02-01 12:30:15.250", none: null }]);
+    assert.deepEqual(await post("/large"), [{ none: null }]);
+  },
+  clocked,
+);
+
+each(
+  "a class of the service's own is made as often as the service makes it",
+  async (t, library) => {
+    const { post } = await notes(t, library);
+    assert.deepEqual(await post("/another"), [{ text: "opened", at: "2000-01-31 12:30:15" }]);
+  },
+  clocked,
+);
+
+each(
+  "a connection that is opened again has the session's time",
+  async (t, library) => {
+    const { post } = await notes(t, library);
+    assert.deepEqual(await post("/reopen"), [{ now: "2000-01-31 12:30:15" }]);
+  },
+  (library) => library.name === "node:sqlite",
+);
+
+each(
+  "what a function of the service's own asks is recorded",
+  async (t, library) => {
+    const { post, said } = await notes(t, library);
+    assert.deepEqual(await post("/nested"), [{ notes: 0 }]);
+    assert.deepEqual(said(), [["SELECT count(*) FROM notes", 1], ["SELECT notes_now() AS notes", 1]]);
+  },
+  // better-sqlite3 lets a function ask nothing of its own connection.
+  (library) => library.name === "node:sqlite",
+);
+
+each(
+  "a row that is NULL is a row",
+  async (t, library) => {
+    const { post, said } = await notes(t, library);
+    assert.equal(await post("/null"), null);
+    assert.deepEqual(said(), [["SELECT NULL", 1]]);
+  },
+  clocked,
+);
+
+each("a statement after a comment counts what it changed", async (t, library) => {
+  const { conn, post } = await notes(t, library);
+  await post("/commented");
+  assert.equal(queries(conn).at(-1)!.body.rows, 1);
+});

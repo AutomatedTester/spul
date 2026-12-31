@@ -13,6 +13,14 @@ export const stores = {
       script: (sql) => db.exec(sql),
       some: (sql, count) => take(db.prepare(sql).iterate(), count),
       together: (work) => db.transaction(work)(),
+      one: (sql) => db.prepare(sql).pluck().get(),
+      define: (name, fn) => db.function(name, fn),
+      another: () => new (class extends Database {
+        constructor() {
+          super(path);
+          this.exec("INSERT INTO notes (text) VALUES ('opened')");
+        }
+      })(),
     };
   },
   async "node:sqlite"(path) {
@@ -28,6 +36,18 @@ export const stores = {
         db.exec("BEGIN");
         work();
         db.exec("COMMIT");
+      },
+      one: (sql) => Object.values(db.prepare(sql).get())[0],
+      define: (name, fn) => db.function(name, fn),
+      another: () => new (class extends DatabaseSync {
+        constructor(options) {
+          super(options.path);
+          this.exec("INSERT INTO notes (text) VALUES ('opened')");
+        }
+      })({ path }),
+      reopen() {
+        db.close();
+        db.open();
       },
     };
   },
@@ -51,7 +71,7 @@ export const stores = {
       each: (sql) =>
         new Promise((resolve, reject) => {
           const rows = [];
-          db.each(sql, (_, row) => rows.push(row), (error) => (error ? reject(error) : resolve(rows)));
+          db.each(sql, (error, row) => rows.push(error ? error.message : row), (error) => (error ? reject(error) : resolve(rows)));
         }),
       /** Prepared once, and asked twice. */
       async twice(sql, ...values) {
@@ -60,6 +80,21 @@ export const stores = {
         await new Promise((resolve) => statement.finalize(resolve));
       },
       /** Asked with nobody to tell of what goes wrong but who listens. */
+      /** Asked of a connection that is closed, in each way there is. */
+      async closed(sql) {
+        const other = new sqlite3.Database(path);
+        await new Promise((resolve) => other.close(resolve));
+        const errors = [];
+        other.on("error", (error) => errors.push(error.message));
+        other.run(sql);
+        await new Promise((resolve) => other.run(sql, (error) => resolve(errors.push(error.message))));
+        try {
+          other.exec(sql, 5);
+        } catch (error) {
+          errors.push(error.message);
+        }
+        return errors.length;
+      },
       unheard: (sql) => new Promise((resolve) => db.prepare(sql).on("error", (error) => resolve(error.message)).run()),
     };
   },

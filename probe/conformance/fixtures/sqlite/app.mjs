@@ -44,6 +44,29 @@ const routes = {
     await store.twice("INSERT INTO notes (text) VALUES (?)", "a", "b");
     return store.each("SELECT text FROM notes ORDER BY id");
   },
+  "POST /each-wrong": async () => store.each("SELECT json(text) FROM (SELECT '1' AS text UNION ALL SELECT '{')"),
+  "POST /closed": async () => store.closed("SELECT 1"),
+  "POST /another": async () => {
+    const other = store.another();
+    const rows = other.prepare("SELECT text, at FROM notes").all().map((row) => ({ ...row }));
+    other.close();
+    return rows;
+  },
+  "POST /reopen": async () => {
+    store.reopen();
+    return store.all("SELECT datetime('now') AS now");
+  },
+  "POST /subsec": async () => store.all("SELECT unixepoch('subsec') AS seconds, datetime('SUBSECOND', '+1 day') AS tomorrow, date(' now') AS none"),
+  "POST /large": async () => store.all("SELECT date(9223372036854775807) AS none"),
+  "POST /null": async () => store.one("SELECT NULL"),
+  "POST /commented": async () => {
+    await store.run("-- why\n/* and * how */ INSERT INTO notes (text) VALUES ('a')");
+    return null;
+  },
+  "POST /nested": async () => {
+    store.define("notes_now", () => store.one("SELECT count(*) FROM notes"));
+    return store.all("SELECT notes_now() AS notes");
+  },
   "POST /unheard": async () => store.unheard("SELECT nope FROM notes"),
   "POST /strict": async () => {
     await store.script("PRAGMA trusted_schema = OFF");
