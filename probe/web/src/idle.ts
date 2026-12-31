@@ -71,7 +71,7 @@ import { trackDrags } from "./drag.ts";
 import { trackFiles } from "./files.ts";
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
-import { Answers, registerAnswers, type Taking } from "./taken.ts";
+import { Answers, registerAnswers, trackScripts, type Taking } from "./taken.ts";
 import { trackWorkers } from "./workers.ts";
 
 /** What the probe says that is no state of the page's. */
@@ -1528,6 +1528,7 @@ export function installIdle(
   const isAtWork = () => hasTasks() || (clock.virtual && clock.reasons().length > 0);
   const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
   registerAnswers(probeGlobal(target), answers);
+  trackScripts(win, answers);
 
   const fetch = win.fetch;
   if (fetch) {
