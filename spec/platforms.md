@@ -98,7 +98,9 @@ first screen the app leaves the screen.
 Between `offline` and `online` each request that the app starts fails, also
 one that a fixture, a tape or a service of the slice would have answered, and
 none of those is used up. A page's service worker still answers from what it
-kept, as that needs no network. What was open before stays open: neither
+kept, as that needs no network. Where a browser does not take the network from
+service workers and shared workers, theirs still goes out: `docs/limits.md` says
+which do not. What was open before stays open: neither
 browser ends a stream or a WebSocket. Only the app is offline: the services
 of the slice, and `http.send`, are not. A session starts online. Before
 `app.open` there is no page to tell, and both fail with `not_actionable`.
