@@ -1713,6 +1713,15 @@ impl Browsers {
         let result = match params.expect.url.is_some() {
             true => {
                 let page = live.page("checking the address of a native app")?;
+                if !live.opened.load(Ordering::SeqCst) {
+                    // What a restored snapshot left there is not the app's.
+                    let result = Err(Error::new(
+                        ErrorKind::NotActionable,
+                        "the app has opened no page, so there is no address to check",
+                    ));
+                    live.note(&result, |r: &AssertResult| r.outcome);
+                    return result;
+                }
                 let address = page.tab.address().await;
                 address
                     .map_err(Error::from)

@@ -1877,6 +1877,21 @@ impl Driving<'_> {
         let _ = self.document().await;
         self.history
             .a_step_comes_next(&mut *self.probe.lock().await);
+        if self.kind == BrowserKind::Firefox {
+            // Firefox puts back what was typed and checked, unless it bypasses
+            // its cache: a test would pass on an app that saved nothing. BiDi's
+            // `ignoreCache` asks for that, and Firefox does not have it yet
+            // (<https://bugzilla.mozilla.org/show_bug.cgi?id=1851561>), but its
+            // own `reload(true)` does the same. Like a reload with Shift held,
+            // it bypasses a service worker too.
+            let reload = json!({
+                "expression": "location.reload(true)",
+                "target": {"context": self.context, "sandbox": "spul-reload"},
+                "awaitPromise": false,
+            });
+            self.bidi.command("script.evaluate", reload).await?;
+            return Ok(());
+        }
         self.bidi
             .command(
                 "browsingContext.reload",

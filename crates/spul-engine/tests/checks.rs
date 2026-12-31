@@ -64,9 +64,60 @@ const SETTINGS: &str = "<!doctype html><title>Settings</title>\
     });\
     </script>";
 
+/// Saves nothing, and starts from other values the second time. The status
+/// says what the page before had in the field as it went.
+const FORM: &str = "<!doctype html><title>Form</title><script>\
+    const again = 'gone' in sessionStorage;\
+    document.write(`<label>Name <input value='${again ? 'Bea' : ''}'></label>\
+      <label>Note <textarea>${again ? 'Hi' : ''}</textarea></label>\
+      <label><input type=checkbox>News</label>\
+      <label><input type=checkbox ${again && 'checked'}>Terms</label>\
+      <label>Kind <select><option>Coffee<option>Tea<option ${again && 'selected'}>Milk</select></label>\
+      <p role=status>${sessionStorage.gone}</p>`);\
+    addEventListener('pagehide', () => {\
+      sessionStorage.gone = document.querySelector('input').value;\
+    });\
+    </script>";
+
 /// Leads on without another page.
 const STEPS: &str = "<!doctype html><title>Steps</title>\
     <button onclick=\"history.pushState(null, '', '/steps/2?from=basket&n=1#pay')\">Next</button>";
+
+/// Lists whose rows are drawn again in place, each row with what comes at its
+/// place now: what is done sinks to the end, or leaves. And ways to say that
+/// something is checked, or to hide the box that does.
+const LISTS: &str = "<!doctype html><title>Lists</title>\
+    <div role=group aria-label=Sinks></div>\
+    <div role=group aria-label=Leaves></div>\
+    <div role=tree><div role=treeitem aria-checked=true tabindex=0>Docs</div>\
+    <div role=treeitem aria-checked=mixed tabindex=0>Code</div>\
+    <div role=treeitem tabindex=0>Site</div></div>\
+    <label><input type=checkbox style='opacity: 0; width: 0; height: 0'><span>Drawn</span></label>\
+    <script>\
+    const list = (group, leaves) => {\
+      const items = [['Milk', false], ['Bread', true], ['Eggs', false]];\
+      const draw = () => {\
+        items.sort((a, b) => a[1] - b[1]);\
+        const shown = leaves ? items.filter((item) => item[0] === 'Bread' || !item[1]) : items;\
+        while (group.children.length > shown.length) group.lastChild.remove();\
+        while (group.children.length < shown.length) {\
+          const box = group.appendChild(document.createElement('button'));\
+          box.role = 'checkbox';\
+          box.onclick = () => { box.item[1] = !box.item[1]; draw(); };\
+        }\
+        shown.forEach((item, at) => {\
+          const box = group.children[at];\
+          box.item = item;\
+          box.textContent = item[0];\
+          box.ariaChecked = String(item[1]);\
+        });\
+      };\
+      draw();\
+    };\
+    const [sinks, gone] = document.querySelectorAll('[role=group]');\
+    list(sinks, false);\
+    list(gone, true);\
+    </script>";
 
 async fn serve(page: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -227,6 +278,18 @@ async fn a_box_is_ticked_with_one_real_press_and_only_if_it_is_not_yet() {
     assert_eq!(app.does("uncheck", "checkbox", "News").await, twice);
     app.holds(&news, json!({"checked": false})).await;
 
+    // A press would check all of it.
+    app.cannot("uncheck", "checkbox", "All", "partly").await;
+    assert_eq!(
+        app.does("check", "checkbox", "News").await,
+        format!("{twice} click change")
+    );
+    assert_eq!(
+        app.does("uncheck", "checkbox", "News").await,
+        format!("{twice} {twice}")
+    );
+    let twice = format!("{twice} {twice}");
+
     // Disabled, but as asked.
     assert_eq!(app.does("check", "checkbox", "Terms").await, twice);
     app.cannot("uncheck", "checkbox", "Terms", "disabled").await;
@@ -324,5 +387,105 @@ async fn the_pages_address_is_checked_whole_or_from_its_path() {
         let e = check(params.clone()).await.expect_err("refused");
         assert_eq!(e.data.kind, ErrorKind::InvalidParams, "{params}: {e:?}");
     }
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_row_drawn_in_another_ones_place_is_not_taken_for_it() {
+    let Some(app) = App::start(LISTS).await else {
+        return;
+    };
+    let within = |list: &str, name: &str| {
+        let list = json!({"role": "group", "name": list});
+        json!({"role": "checkbox", "name": name, "within": list})
+    };
+    let milk = within("Sinks", "Milk");
+    let done = app.act("check", milk.clone()).await.unwrap();
+    assert_eq!(done["outcome"], "pass", "{done}");
+    app.holds(&milk, json!({"checked": true})).await;
+
+    // Eggs goes, and Bread, which is checked, comes in its place.
+    app.act("check", within("Leaves", "Milk"))
+        .await
+        .unwrap_err();
+    let e = app.act("check", within("Leaves", "Eggs")).await;
+    let e = e.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::NotActionable, "{e:?}");
+    assert!(e.message.contains("\"Eggs\" was pressed"), "{}", e.message);
+    app.end().await;
+}
+
+#[tokio::test]
+async fn an_item_of_a_tree_can_be_checked_too() {
+    let Some(app) = App::start(LISTS).await else {
+        return;
+    };
+    let item = |name: &str| json!({"role": "treeitem", "name": name});
+    app.holds(&item("Docs"), json!({"checked": true})).await;
+    app.fails(&item("Code"), json!({"checked": true}), "partly")
+        .await;
+    app.holds(&item("Site"), json!({"checked": false})).await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_box_hidden_behind_one_the_page_draws_says_so() {
+    let Some(app) = App::start(LISTS).await else {
+        return;
+    };
+    app.cannot("check", "checkbox", "Drawn", "behind its own drawing")
+        .await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn before_the_app_is_open_its_address_cannot_be_checked() {
+    let Some(app) = App::start(STEPS).await else {
+        return;
+    };
+    let new = app.daemon.call(Method::SessionNew, json!({})).await;
+    let session = new.unwrap()["session"].clone();
+    let params = json!({"session": session, "expect": {"url": "*"}});
+    let e = app.daemon.call(Method::AssertState, params).await;
+    let e = e.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::NotActionable, "{e:?}");
+    assert!(e.message.contains("no page"), "{}", e.message);
+    app.end().await;
+}
+
+/// Else a test would pass on an app that saved nothing.
+#[tokio::test]
+async fn a_reload_forgets_what_was_typed_and_checked() {
+    let Some(app) = App::start(FORM).await else {
+        return;
+    };
+    let name = json!({"role": "textbox", "name": "Name"});
+    let news = json!({"role": "checkbox", "name": "News"});
+    let kind = json!({"role": "combobox", "name": "Kind"});
+    let note = json!({"role": "textbox", "name": "Note"});
+    let terms = json!({"role": "checkbox", "name": "Terms"});
+    for (intent, locator, text) in [
+        ("type", &name, Some("Ada")),
+        ("type", &note, Some("Bye")),
+        ("check", &news, None),
+        ("choose", &kind, Some("Tea")),
+    ] {
+        let mut params = json!({"intent": intent, "locator": locator});
+        if let Some(text) = text {
+            params["text"] = json!(text);
+        }
+        app.call(Method::ActPerform, params).await.unwrap();
+    }
+    app.holds(&name, json!({"value": "Ada"})).await;
+    let reload = json!({"event": "reload"});
+    app.call(Method::AppLifecycle, reload).await.unwrap();
+    app.holds(&name, json!({"value": "Bea"})).await;
+    app.holds(&note, json!({"value": "Hi"})).await;
+    app.holds(&news, json!({"checked": false})).await;
+    app.holds(&terms, json!({"checked": true})).await;
+    app.holds(&kind, json!({"value": "Milk"})).await;
+    // The page still had it all when it went.
+    let gone = json!({"role": "text", "name": "Ada"});
+    app.holds(&gone, json!({"visible": true})).await;
     app.end().await;
 }

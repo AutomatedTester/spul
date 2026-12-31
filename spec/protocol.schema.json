@@ -853,7 +853,7 @@
       "required": ["session", "intent", "locator"],
       "properties": {
         "session": { "type": "string" },
-        "intent": { "description": "check and uncheck set a checkbox, a switch or the like: they press it only if it is not as asked, and fail with not_actionable if it is still not once the app has settled. check also picks a radio button; nothing unchecks one.", "enum": ["tap", "type", "choose", "scroll", "hover", "check", "uncheck"] },
+        "intent": { "description": "check and uncheck set a checkbox, a switch or the like: they press it only if it is not as asked, and fail with not_actionable if it is still not once the app has settled. check also picks a radio button; nothing unchecks one. A press checks a box that is partly checked, so uncheck fails on one without pressing it.", "enum": ["tap", "type", "choose", "scroll", "hover", "check", "uncheck"] },
         "locator": { "$ref": "#/$defs/Locator" },
         "text": { "description": "What to type, or the accessible name of the option to choose in the <select> or the listbox that locator finds. A name that no option there has fails with not_found, whose choices list those that could be chosen. choose can also find the option itself with locator, and then needs no text.", "type": "string" },
         "max_bytes": { "type": "integer", "minimum": 1 }
