@@ -1233,6 +1233,43 @@ async fn a_page_acts_on_one_answer_before_it_is_given_the_next() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A browser hands an answer to the page a few kilobytes at a time, and how
+/// many a page finds when it looks is chance. In Firefox a quarter of these
+/// come whole by themselves. What a page does with a part can differ from what
+/// it does with the whole: React shows the rest of a page 300 ms later.
+#[tokio::test]
+async fn a_page_reads_an_answer_in_one_part() {
+    let Some(options) = browser() else { return };
+    let html = r#"<p id="out">waiting</p><script>
+const sizes = async (stream) => {
+  const reader = stream.getReader(), parts = [];
+  for (let r; !(r = await reader.read()).done; ) parts.push(r.value.length);
+  return parts.join('+');
+};
+const ways = [
+  sizes,
+  (stream) => sizes(stream.pipeThrough(new TextDecoderStream())),
+  (stream) => sizes(stream.tee()[0]),
+];
+(async () => {
+  const seen = new Set();
+  for (let i = 0; i < 60; i++) seen.add(await ways[i % 3]((await fetch('/data')).body));
+  document.getElementById('out').textContent = `Came as ${[...seen].join(' or ')}`;
+})();
+</script>"#;
+    let world = format!(
+        "{}[world.fixtures.data]\nmatch = {{ url = \"http://app.test/data\" }}\n\
+         response = {{ body = \"{}\" }}\n",
+        page_fixture("page", "http://app.test/page", html),
+        "x".repeat(100_000),
+    );
+    let dir = repo(&world);
+    let c = Client::new(dir.path(), options, false);
+    let (s, _) = c.open("npm:@x/app::parts", "http://app.test/page").await;
+    let tree = c.ok(Method::TreeGet, json!({"session": s})).await;
+    assert!(tree.to_string().contains("Came as 100000\""), "{tree}");
+}
+
 /// The page takes the answers it only looks at the status of, those of two
 /// requests that are alike, one it copies, and those of a frame; what a worker
 /// asks for, no probe sees. There are five of each kind: if Spul waited in vain
