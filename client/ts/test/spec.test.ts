@@ -12,7 +12,7 @@ import type { BudgetResult, BudgetsConfig } from "../src/index.ts";
 import type { DivergeResult, Locator, Methods, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
 import type { ProbeClockConfig, ProbeClockState } from "../src/index.ts";
 import type { ClockBody, NetworkBody, SnapshotRestoredBody, Tape, World } from "../src/index.ts";
-import type { ProbeChoice, ProbeCommand, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
+import type { ProbeAttributes, ProbeChoice, ProbeCommand, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
 import type { Event, ServiceBody, ServiceProbeCommand, ServiceProbeMessage, ServicesConfig } from "../src/index.ts";
 
 const spec = join(import.meta.dirname, "../../../spec");
@@ -103,6 +103,10 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   assert.ok(validate("protocol", "ProbeCommand", wheel));
   const turn: ProbeWheel = { x: 10, y: 20, dx: 0, dy: 120 };
   assert.ok(validate("protocol", "ProbeWheel", turn));
+  const ask: ProbeCommand = { type: "attributes", node: "n1", names: ["href", "target"] };
+  assert.ok(validate("protocol", "ProbeCommand", ask));
+  const attributes: ProbeAttributes = { href: "/users", target: null };
+  assert.ok(validate("protocol", "ProbeAttributes", attributes));
   const choice: ProbeChoice = { keys: ["\uE015", "\uE007"], marks: 1 };
   assert.ok(validate("protocol", "ProbeChoice", choice));
 });
@@ -117,6 +121,7 @@ test("the locators, actions and checks describe schema-valid calls", () => {
   const checks: Methods["assert.state"]["params"][] = [
     { session: "s1", locator: row, expect: { visible: true, checked: false, selected: true, current: false } },
     { session: "s1", locator: row, expect: { count: 2 } },
+    { session: "s1", locator: row, expect: { attributes: { href: "/users/*", download: true, target: false } } },
     { session: "s1", expect: { url: "/users?page=*" } },
   ];
   for (const params of checks) assert.ok(validate("protocol", "AssertStateParams", params), JSON.stringify(params));

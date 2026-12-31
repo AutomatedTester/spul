@@ -201,6 +201,8 @@ export type ProbeCommand =
   | { type: "hitTest"; x: number; y: number; node?: string }
   /** How to scroll this node into view if a panel, not the page, cuts it off. */
   | { type: "wheel"; node: string }
+  /** The attributes of this element as the page wrote them. */
+  | { type: "attributes"; node: string; names: string[] }
   /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
@@ -229,6 +231,9 @@ export interface ProbeSnapshot {
 
 /** The reply to a hitTest command: the node id at the point, or null. */
 export type ProbeHitTest = string | null;
+
+/** The reply to an attributes command: each value by name, null for one that is not there. Empty for a node that is not an element. */
+export type ProbeAttributes = Record<string, string | null>;
 
 /** The reply to a wheel command: turn the wheel at x and y, viewport CSS pixels, by dx and dy, CSS pixels to the right and down. */
 export interface ProbeWheel {
@@ -270,6 +275,8 @@ export interface ProbeReplies {
   hitTest: ProbeHitTest;
   /** Null if no panel cuts the node off, or none can be reached. */
   wheel: ProbeWheel | null;
+  /** Null if there is no such node any more. */
+  attributes: ProbeAttributes | null;
   choose: ProbeChoice | null;
   chosen: boolean;
   register: null;
@@ -847,6 +854,9 @@ export interface StateExpectation {
   selected?: boolean;
   /** Whether it says it is the current one of its set (aria-current). */
   current?: boolean;
+  /** Attributes as the page wrote them, by name: the value, where * matches any run of
+   * characters, or whether it is there at all. */
+  attributes?: Record<string, string | boolean>;
 }
 
 /** What assert.state checks of the page. */

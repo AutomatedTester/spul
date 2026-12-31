@@ -1,0 +1,1 @@
+{"session":"s1","locator":{"role":"link","name":"Invoice"},"expect":{"attributes":{"href":"/invoices/*.pdf","download":true,"target":false}}}

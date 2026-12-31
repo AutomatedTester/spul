@@ -1,5 +1,7 @@
 //! JSON-RPC messages, the semantic tree and the probe channel.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -644,7 +646,7 @@ pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
 /// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeWheel`] or
-/// `null` for `wheel`, a [`ProbeChoice`] or `null`
+/// `null` for `wheel`, [`ProbeAttributes`] or `null` for `attributes`, a [`ProbeChoice`] or `null`
 /// for `choose`, `true` or `false` for `chosen`, a [`ProbeClockState`] for `clock.advance` and `clock.now`, `true`, `false` or `null` for
 /// `answer.taken`, and `null` for `register`, `mark`, `navigation.ended`,
 /// `import.started` and `import.ended`.
@@ -667,6 +669,10 @@ pub enum ProbeCommand {
     /// panel does, none can be reached or there is no such node.
     #[serde(rename = "wheel")]
     Wheel { node: String },
+    /// Asks for attributes of the element `node`, as the page wrote them.
+    /// Replies [`ProbeAttributes`], or null if there is no such node any more.
+    #[serde(rename = "attributes")]
+    Attributes { node: String, names: Vec<String> },
     /// Gets the `<select>` of the option `node` ready for the keys that choose
     /// it, once a click has opened its list. Marks an input as the browser says
     /// that it is chosen, before the page hears of it. Replies a [`ProbeChoice`] with
@@ -734,6 +740,11 @@ pub struct ProbeSnapshot {
 /// The probe's reply to [`ProbeCommand::HitTest`]: the id of the node at
 /// the point, or `None` when no node is there.
 pub type ProbeHitTest = Option<String>;
+
+/// The probe's reply to [`ProbeCommand::Attributes`]: each value by name, or
+/// `None` for an attribute that the element does not have. Empty for a node
+/// that is not an element, such as text.
+pub type ProbeAttributes = BTreeMap<String, Option<String>>;
 
 /// The probe's reply to [`ProbeCommand::Wheel`]: turn the wheel at `x` and
 /// `y`, viewport CSS pixels, by `dx` and `dy`, to the right and down.
@@ -1120,6 +1131,19 @@ pub struct StateExpectation {
     /// alone, without a locator.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Attributes of the element as the page wrote them, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<BTreeMap<String, AttributeExpectation>>,
+}
+
+/// What an attribute should be.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AttributeExpectation {
+    /// Whether the element has it, with any value.
+    There(bool),
+    /// Its value, where `*` matches any run of characters.
+    Value(String),
 }
 
 /// With a `locator`, `expect` is about what it finds. Without one it is `url`,
@@ -1548,8 +1572,8 @@ pub struct SnapshotCookie {
 #[serde(deny_unknown_fields)]
 pub struct SnapshotOrigin {
     pub origin: String,
-    pub local_storage: std::collections::BTreeMap<String, String>,
-    pub session_storage: std::collections::BTreeMap<String, String>,
+    pub local_storage: BTreeMap<String, String>,
+    pub session_storage: BTreeMap<String, String>,
     pub indexed_db: Vec<SnapshotDatabase>,
 }
 
@@ -1969,7 +1993,7 @@ pub struct HttpSendParams {
     /// The path and query, from `/`.
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub headers: Option<std::collections::BTreeMap<String, String>>,
+    pub headers: Option<BTreeMap<String, String>>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -1991,7 +2015,7 @@ pub struct HttpSendResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub headers: Option<std::collections::BTreeMap<String, String>>,
+    pub headers: Option<BTreeMap<String, String>>,
     #[serde(
         default,
         deserialize_with = "present",

@@ -30,6 +30,9 @@ pub(crate) async fn assert_state(
     if e.url.is_some() {
         return Err(ToolError::NotImplemented("checking the address of this app").into());
     }
+    if e.attributes.is_some() {
+        return Err(ToolError::NotImplemented("checking an attribute").into());
+    }
     let Some(locator) = &params.locator else {
         return Err(Error::new(
             ErrorKind::InvalidParams,

@@ -62,6 +62,7 @@ globalThis.__spulProbe = {
   | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
   | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
+  | `attributes` | `ProbeAttributes`: a value or `null` by name, or `null` |
   | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
   | `chosen` | `true` or `false` |
   | `register` | `null` |
@@ -109,6 +110,11 @@ globalThis.__spulProbe = {
   further down the page is not. A node is, if less than a pixel of it can ever
   show: `overflow: hidden` cuts it off, it lies outside what its panel scrolls
   over, or its panel is collapsed or cut off for good itself.
+
+- `attributes` reads attributes of the element `node` as the page wrote them, so
+  a link's `href` is not made into a whole address. An attribute that the element
+  does not have is `null`. For a node that is not an element, such as text, the
+  reply is empty, and for one that is not there any more it is `null`.
 
 - `choose` and `chosen` choose an option of a `<select>`, with input that the
   browser itself sends the page, so that its events are trusted
