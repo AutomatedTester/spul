@@ -114,7 +114,8 @@ pub struct Slice {
 
 /// A database Spul runs for the services that name it. A Postgres one is
 /// built by one of `migrations` and `migrate`; a Redis one starts empty and
-/// has no field but `engine` and `variable`.
+/// has no field but `engine` and `variable`; a MongoDB one can have `migrate`
+/// too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Database {
@@ -144,11 +145,13 @@ impl Database {
         self.variable.as_deref().unwrap_or(match self.engine {
             DatabaseEngine::Postgres => "DATABASE_URL",
             DatabaseEngine::Redis => "REDIS_URL",
+            DatabaseEngine::Mongodb => "MONGODB_URI",
         })
     }
 
     /// What builds it, or `None` when it names neither way or both, which
-    /// the schema rejects for Postgres. Nothing builds a Redis database.
+    /// the schema rejects for Postgres. Nothing builds a Redis database, and
+    /// a MongoDB one need not be built.
     pub fn built_by(&self) -> Option<BuiltBy<'_>> {
         match (&self.migrations, &self.migrate) {
             (Some(dir), None) => Some(BuiltBy::Files(dir)),
@@ -193,6 +196,18 @@ pub struct Migrate {
 pub enum DatabaseEngine {
     Postgres,
     Redis,
+    Mongodb,
+}
+
+impl DatabaseEngine {
+    /// Its name in `spul.toml`.
+    pub fn name(self) -> &'static str {
+        match self {
+            DatabaseEngine::Postgres => "postgres",
+            DatabaseEngine::Redis => "redis",
+            DatabaseEngine::Mongodb => "mongodb",
+        }
+    }
 }
 
 #[cfg(test)]

@@ -269,6 +269,9 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
         check_name(name)?;
     }
     for (name, database) in config.databases.iter().flatten() {
+        if database.engine == DatabaseEngine::Mongodb {
+            return Err(ToolError::NotImplemented("MongoDB databases"));
+        }
         let Database {
             engine,
             variable,
@@ -364,6 +367,12 @@ mod tests {
         plan(&config, None, Path::new("/repo"))
             .unwrap_err()
             .to_string()
+    }
+
+    #[test]
+    fn a_mongodb_database_is_said_to_be_missing_and_not_run_as_another() {
+        let mongodb = refused(json!({"engine": "mongodb"}), json!("jobs"));
+        assert!(mongodb.contains("MongoDB databases"), "{mongodb}");
     }
 
     #[test]

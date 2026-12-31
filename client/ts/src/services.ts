@@ -46,7 +46,7 @@ export interface Migrate {
 }
 
 interface DatabaseFields {
-  /** The variable that carries its URL; DATABASE_URL for postgres and REDIS_URL for redis when absent. */
+  /** The variable that carries its URL; DATABASE_URL for postgres, REDIS_URL for redis and MONGODB_URI for mongodb when absent. */
   variable?: string;
 }
 
@@ -63,6 +63,12 @@ interface RedisFields extends DatabaseFields {
   engine: "redis";
 }
 
+/** A MongoDB database, which starts empty unless the project's own command fills it. */
+interface MongodbFields extends DatabaseFields {
+  engine: "mongodb";
+  migrate?: Migrate;
+}
+
 /**
  * A database Spul runs. A Postgres one is built by a directory of files
  * applied in name order or by the project's own command.
@@ -70,7 +76,8 @@ interface RedisFields extends DatabaseFields {
 export type Database =
   | (PostgresFields &
       ({ migrations: string; migrate?: never } | { migrate: Migrate; migrations?: never }))
-  | RedisFields;
+  | RedisFields
+  | MongodbFields;
 
 /** The three tables, as they sit side by side in spul.toml. */
 export interface ServicesConfig {

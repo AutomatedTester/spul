@@ -647,7 +647,7 @@ without a probe.
   A query's `statement` is the text the driver sends, with its parameters
   as the driver's placeholders and each run of whitespace as one space;
   literals written into the text stay as they are. A command to Redis is a
-  query as well (see "Redis" below).
+  query as well (see "Redis" below), and so is one to MongoDB (see "MongoDB").
 - `escaped`: a time source, thread or native extension the probe could not
   take over, once per kind. The daemon records it on the clock stream and
   declares it as nondeterminism.
@@ -686,6 +686,37 @@ A probe that knows the service's Redis client does this for each command:
   session is busy with it. To follow a job from one process to another, the
   probe may keep marks of its own in the app's Redis, in the job's options or
   under keys that expire.
+
+### MongoDB
+
+A probe that knows the service's MongoDB driver does this for each command:
+
+- **What it records.** A `query` once the command is answered. `statement` is
+  the command, the collection, and in braces the fields that its filter
+  names, each once and in the order the filter has them:
+  `find orders {customer, lines.sku}`. A field inside `$and`, `$or` or `$nor`
+  counts as one of the filter's own, and inside an `$elemMatch` it has the
+  path to it. An operator, a value and an update's new contents are left out,
+  as a value may be a secret and often holds a time or a random id. An
+  aggregation has its stages in place of the fields, each with those of a
+  `$match`: `aggregate orders [$match {status}, $group, $sort]`. A command
+  with no filter has none, as `insert orders`; one on no collection is its
+  name alone, as `commitTransaction`.
+- **How many rows.** How many documents came in the answer, or were inserted,
+  changed or deleted. A cursor's next batch is a `getMore` of its own. A
+  command that MongoDB answers with an error is not recorded, nor is a write
+  none of whose documents were written because of errors.
+- **Which database.** The probe gives the server's `host:port` as `database`,
+  and the daemon puts the name from `[databases]` in its place.
+- **What is work.** A command is work until it is answered, and so is waiting
+  for a connection to send it on. A `getMore` that waits for something new,
+  of a change stream or a tailable cursor, is not.
+- **What the driver asks for itself** (`hello`, signing in, `ping`,
+  `endSessions`, `killCursors`) is neither recorded nor work.
+- **Time.** The driver's own timers, by which it watches the server and its
+  connections, keep to real time and are no timers of the session's clock.
+  Its ids (`ObjectId`) and the app's dates come from the session's clock and
+  seed.
 
 ### What the daemon asks
 
