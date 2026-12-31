@@ -65,6 +65,12 @@ const routes = {
   "POST /receipts/retry": async ({ job }) => boss.retry("receipt", job),
   // A route the hosting's own scheduler calls, in place of a worker.
   "POST /invoices": async ({ email }) => ({ job: await boss.send("invoice", { email }) }),
+  // The day's takings, added up each minute.
+  "POST /takings": async () => {
+    await boss.createQueue("takings");
+    await boss.schedule("takings", "* * * * *");
+    return {};
+  },
   "POST /exports": async () => ({ job: await boss.send("export", {}) }),
   "POST /exports/run": async () => {
     const jobs = await boss.fetch("export", { batchSize: 10 });

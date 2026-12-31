@@ -172,9 +172,9 @@ impl App {
         within(actor.perform(&ActPerformParams {
             session: "s".into(),
             intent,
-            locator: locator(role, name),
+            locator: Some(locator(role, name)),
             text: text.map(str::to_owned),
-            max_bytes: None,
+            ..ActPerformParams::default()
         }))
         .await
         .map(|_| ())
@@ -184,6 +184,20 @@ impl App {
         self.try_act(intent, role, name, text)
             .await
             .unwrap_or_else(|e| panic!("{intent:?} {name}: {e:?}"));
+    }
+
+    /// Presses a key, in what has the focus if nothing is named.
+    async fn press(&self, key: &str, on: Option<Locator>) {
+        let mut actor = Actor::new(self.browser.as_ref(), &self.tree, &Discard);
+        actor.config.idle_ceiling = CEILING;
+        within(actor.perform(&ActPerformParams {
+            intent: Intent::Press,
+            key: Some(key.into()),
+            locator: on,
+            ..ActPerformParams::default()
+        }))
+        .await
+        .unwrap_or_else(|e| panic!("{key}: {e:?}"));
     }
 
     async fn root(&self) -> Node {
@@ -677,5 +691,25 @@ async fn a_panel_where_the_frame_around_it_is_cut_off_is_scrolled_to() {
         return;
     };
     pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_key_goes_to_what_has_the_focus_in_a_frame() {
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <iframe src='SITE/keys'></iframe>";
+    let keys = "<!doctype html><label>Search <input></label><button>Go</button><p id=log></p>\
+        <script>addEventListener('keydown', (e) => {\
+          log.textContent += `${e.key} on ${e.target.localName} ${e.isTrusted}, `; })</script>";
+    let Some(app) = App::open(&[("page", page), ("keys", keys)]).await else {
+        return;
+    };
+    app.press("Escape", Some(locator("textbox", "Search")))
+        .await;
+    app.says("Escape on input true,").await;
+    app.press("Tab", None).await;
+    app.press("ArrowDown", None).await;
+    app.says("Escape on input true, Tab on input true, ArrowDown on button true,")
+        .await;
     app.close().await;
 }

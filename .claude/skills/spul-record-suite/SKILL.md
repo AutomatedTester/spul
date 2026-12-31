@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:9be7fbad9628ce3d3e886290ec708c36dd061363f155fe87f3e8c0169f9f0411
+# spul:generated sha256:a085dbd31b4dac614ec5b52d4b3e5e71587ea0d1b5082a76a003f693a2c7bfeb
 name: spul-record-suite
 description: "Record the WebdriverIO, Selenium or Cypress tests a project has, as they are, and read what happened in the browser. Use when a person asks to try Spul on the suite they have, or why one of its tests fails."
 license: Apache-2.0
@@ -45,8 +45,8 @@ tests written for Spul: spul-run-tests is.
    spul record -- <command>
    ```
 
-   Spul drives Chrome. For a suite in Firefox, and always for Cypress, set
-   `SPUL_BROWSER=firefox`; Cypress needs `--browser firefox` as well. It prints
+   Spul drives Chrome. For a suite in Edge, set `SPUL_BROWSER=edge`. For one in
+   Firefox, and always for Cypress, set `SPUL_BROWSER=firefox`; Cypress needs `--browser firefox` as well. It prints
    `recorded` and a run for each browser. The exit code is the suite's own, or 3
    when the suite passed and its recording is missing or not complete: then read
    what it says, and do not count the suite as recorded.
