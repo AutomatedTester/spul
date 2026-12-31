@@ -64,6 +64,11 @@ globalThis.__spulProbe = {
   | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
   | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
   | `chosen` | `true` or `false` |
+  | `fill` | `ProbeFilling`: `{ keys }`, `{ takes }` or `{}`, or `null` |
+  | `filled` | `true` or `false` |
+  | `drag.held` | `null` |
+  | `drag.released` | `null` |
+  | `drag.ended` | `true` or `false` |
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
@@ -139,6 +144,45 @@ globalThis.__spulProbe = {
   the list if it is open, and replies whether the option was chosen. If it was
   not, the `<select>` is as it was before, unless the page has heard of another
   choice: that one stays.
+
+- `fill` and `filled` set a field that the browser gives parts of its own, such
+  as the day, month and year of a date input. A text typed as it is would leave
+  it empty. The daemon presses the field, asks `fill` for the keys once the page
+  has settled, and presses those. They go through the parts one by one: they
+  empty each, and then type the year first, as a day can need its month and year.
+  So all that the page hears is trusted, and it hears of dates on the way, as it
+  does when a person types one. The daemon presses the last key by itself: a page
+  that leaves before it has left with another date, as 3 is on the way to 31.
+
+  The keys go to what has the focus, so that is what `fill` asks about. If it is
+  no such field, but `node` is one, no keys can set it. A picker that the page
+  opened would take the keys, so the probe shuts it, as it does a list.
+
+  The browser shows the parts in the order of its own language. The daemon gives
+  that as `locale`, because `navigator.language` is what the test's device says.
+  An order that the probe gets wrong gives another date: `filled` compares, and
+  the daemon then says that it could not set the field.
+
+- `drag.held`, `drag.released` and `drag.ended` follow a drag. The daemon
+  presses the mouse button over an element, moves the mouse to another and
+  releases it there, and lets the page settle after each step, so that the
+  page can lift the element and make room for it. A page hears nothing it
+  could be marked by as the mouse moves, and one whose button is down is busy
+  until it is up. So after the press and after each move the daemon sends
+  `drag.held`: the probe marks an input, and no longer counts the button that is
+  down as work.
+
+  A page moves the element itself, or leaves that to the browser
+  (`draggable`). Then the page hears `dragstart`, and no more of the mouse until
+  `drop` and `dragend`, which can come after the button is up. After the release
+  the daemon sends `drag.released`: the probe marks an input, and keeps the page
+  busy with `drag` until the `dragend` of a `dragstart` that the page did not
+  cancel, for no more than a second of real time. The element may have left the
+  page by then, so the probe listens on the element itself.
+
+  `drag.ended` then replies whether that drag is over: `true` if there was none,
+  or if a `drop` or its `dragend` came. `false` says that the browser never let
+  go, which is a tool error.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
@@ -222,6 +266,16 @@ waits for the next part, and no longer once the stream has sent nothing for two
 seconds or has gone on for five. With `pipeTo` only the end is seen, so only the
 five seconds count. A stream of events (`text/event-stream`, asked for with
 GET) that is read as a stream does not keep the page busy.
+
+A page that reads the body of a `fetch`'s answer as a stream is given it in
+one part if the gate had asked about the request (`answer.taken`) by then,
+because how many parts a browser delivers one in is chance. One passed on
+from outside can be a stream that goes on, so the page is given what has come
+once nothing more has for 250 ms, or a second after the first of it. The two
+seconds above count from what the browser delivers. Left as they come are the
+text of an `XMLHttpRequest` that is not over, copies made with
+`Response.clone`, a body handed to the browser itself, as in
+`new Response(response.body)`, and streams of events asked for with GET.
 
 A page is busy with `worker <url>` from when it posts a message to a `Worker`
 or a `SharedWorker` until one has come back for it. The wait ends once the

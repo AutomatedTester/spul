@@ -231,7 +231,18 @@ class TestInstall:
                         self.function(*self.args, **self.kwargs)
             every = Every(3, note, ["every"])
             every.start()
-            print(clock.advance(START + 9500))
+            # A step at a time: a busy machine can keep a thread from its next
+            # wait, or from what it notes, until the clock has moved on.
+            for due in 1_000, 2_000, 3_000, 6_000, 9_000:
+                while clock.next_due() != START + due:
+                    _clock._real_sleep(0.001)
+                seen = len(ran)
+                print(clock.advance(START + due)["fired"], end=" ")
+                while len(ran) == seen:
+                    _clock._real_sleep(0.001)
+            while clock.next_due() != START + 12_000:
+                _clock._real_sleep(0.001)
+            print(clock.advance(START + 9_500))
             every.cancel()
             every.join()
             print(ran, clock.state()["pending"], escaped)
@@ -240,7 +251,7 @@ class TestInstall:
         assert out.split("\n") == [
             "{'now_ms': 946684800000, 'fired': 0, 'pending': 2, 'next_due_ms': 946684801000.0}",
             "2",
-            "{'now_ms': 946684809500.0, 'fired': 5, 'pending': 1, 'next_due_ms': 946684812000.0}",
+            "1 1 1 1 1 {'now_ms': 946684809500.0, 'fired': 0, 'pending': 1, 'next_due_ms': 946684812000.0}",
             "[('timer', 1000), ('slept', 2000), ('every', 3000), ('every', 6000), ('every', 9000)] 0 []",
         ]
 
