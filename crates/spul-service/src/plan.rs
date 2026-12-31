@@ -188,10 +188,26 @@ fn reserved(name: &str) -> bool {
     RESERVED.contains(&name) || name.starts_with("SPUL_")
 }
 
+/// The databases that a MySQL or a MariaDB server keeps for itself.
+const MYSQLS_OWN: [&str; 4] = ["mysql", "sys", "information_schema", "performance_schema"];
+
+/// Whether every brace in `url` is that of one of `parts`, as in `{port}`.
+fn is_form(url: &str, parts: &[&str]) -> bool {
+    let mut rest = url;
+    while let Some(at) = rest.find(['{', '}']) {
+        let part = rest[at..].strip_prefix('{');
+        match part.and_then(|part| part.split_once('}')) {
+            Some((part, after)) if parts.contains(&part) => rest = after,
+            _ => return false,
+        }
+    }
+    true
+}
+
 /// Checks the databases: how each is built, the variables their tables set,
 /// and that no two have one name on the server.
 fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
-    let mut on_server: BTreeMap<(&str, String), &str> = BTreeMap::new();
+    let mut on_server: BTreeMap<String, &str> = BTreeMap::new();
     for (name, database) in config.databases.iter().flatten() {
         if database.engine.is_sql() && database.built_by().is_none() {
             return Err(bad(unbuilt(name)));
@@ -233,9 +249,20 @@ fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
             continue;
         }
         let others: BTreeSet<String> = also().map(|(_, other)| beside(name, other)).collect();
-        let engine = database.engine.name();
+        let mysql = matches!(
+            database.engine,
+            DatabaseEngine::Mysql | DatabaseEngine::Mariadb
+        );
+        // A name on two servers is refused as well: what a query's record
+        // says of its database is the name alone.
         for named in others.into_iter().chain([name.clone()]) {
-            if let Some(other) = on_server.insert((engine, named.clone()), name) {
+            if mysql && MYSQLS_OWN.contains(&named.as_str()) {
+                return Err(bad(format!(
+                    "database {name}: the server keeps a database of its own called {named}: \
+                     give this one another name"
+                )));
+            }
+            if let Some(other) = on_server.insert(named.clone(), name) {
                 return Err(bad(format!(
                     "databases {other} and {name} both have one called {named}"
                 )));
@@ -307,8 +334,7 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
             )));
         }
         if let Some(url) = url.as_ref().filter(|_| sqlite) {
-            let rest = url.replacen("{path}", "", 1);
-            if rest == *url || rest.contains(['{', '}']) {
+            if url.matches("{path}").count() != 1 || !is_form(url, &["path"]) {
                 return Err(bad(format!(
                     "database {name}: url needs {{path}} once, and nothing else in braces, not \
                      {url:?}"
@@ -322,24 +348,13 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
                     "database {name}: only a MySQL, a MariaDB or a SQLite database has a url"
                 )));
             }
-            let mut rest = url.clone();
-            for part in ["{host}", "{port}", "{user}", "{database}"] {
-                rest = rest.replace(part, "");
-            }
             let lacks = ["{port}", "{database}"].iter().any(|p| !url.contains(p));
-            if lacks || rest.contains(['{', '}']) {
+            if lacks || !is_form(url, &["host", "port", "user", "database"]) {
                 return Err(bad(format!(
                     "database {name}: url needs {{port}} and {{database}}, can have {{host}} and \
                      {{user}}, and nothing else in braces, not {url:?}"
                 )));
             }
-        }
-        let own = ["mysql", "sys", "information_schema", "performance_schema"];
-        if mysql && own.contains(&name.as_str()) {
-            return Err(bad(format!(
-                "database {name}: the server keeps a database of its own called {name}: give \
-                 this one another name"
-            )));
         }
         let built = migrations.is_some() || migrate.is_some() || also.is_some() || seed.is_some();
         if *engine == DatabaseEngine::Redis && built {
@@ -464,6 +479,7 @@ mod tests {
             for url in [
                 "mysql://{host}/{database}",
                 "mysql://{port}/{database}/{token}",
+                "mysql://{po{host}rt}:{port}/{database}",
             ] {
                 let url = json!({"engine": engine, "migrations": "db", "url": url});
                 let url = refused(url, json!("jobs"));
@@ -502,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mysql_database_has_no_name_of_the_servers_own_and_may_have_one_of_another_engines() {
+    fn a_mysql_database_has_no_name_of_the_servers_own_or_of_another_database() {
         let planned = |databases: serde_json::Value| {
             let config = json!({
                 "services": {"shop": {"start": ["s"], "runtime": "other", "port": 1}},
@@ -520,9 +536,15 @@ mod tests {
                 "shop_queue": {"engine": other, "migrations": "db"},
             }))
         };
-        assert!(beside("postgres").is_ok());
-        let same = beside("mysql").unwrap_err().to_string();
-        assert!(same.contains("called shop_queue"), "{same}");
+        for engine in ["mysql", "postgres"] {
+            let same = beside(engine).unwrap_err().to_string();
+            assert!(same.contains("both have one called shop_queue"), "{same}");
+        }
+        let composed = planned(json!({"information": {
+            "engine": "mariadb", "migrations": "db", "also": {"X_URL": "schema"}
+        }}));
+        let composed = composed.unwrap_err().to_string();
+        assert!(composed.contains("called information_schema"), "{composed}");
     }
 
     #[test]

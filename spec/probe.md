@@ -732,21 +732,31 @@ A probe that knows the service's MongoDB driver does this for each command:
 
 ### MySQL and MariaDB
 
-A query to one is recorded, and is work, as one to Postgres is. `statement` is
-the text the driver sends, with its `?` where it has them; a name in backticks
-is kept as it is, as other quoted text is. `rows` is how many rows came, or how
-many a statement changed. Two things differ:
+A query to one is recorded, and is work, as one to Postgres is, but for this:
 
+- **What it records.** `statement` is the text that the app gave its driver,
+  before any values are put into it: many drivers write those into the text
+  themselves, where they may be a secret, a time or a random id. So its
+  placeholders are the driver's own, `?` or `%s`. Each run of whitespace
+  outside quotes is one space. Quotes are `'`, `"` and backticks, and in the
+  first two a backslash keeps the character after it from ending them.
+  `database` is the name of the connection's database on the server.
+- **How many rows.** How many rows came, or for a statement that returns none
+  the number of affected rows in the server's answer. By that count an update
+  that changes nothing may have 0, or, if the driver asks for the rows it
+  found, 1, and an insert that turns into an update has 2.
 - **Time.** Under a virtual clock, a probe has each connection of the service
   read the session's time: before a statement, it sends
-  `SET timestamp = <seconds since 1970>` on the same connection if the clock
-  has moved since it last did, or the connection is new or was reset. So
-  nothing comes between two statements while the clock stands still, and
-  `ROW_COUNT()` and `FOUND_ROWS()` answer for the statement before them. These
-  statements of the probe's own are neither recorded nor work of their own.
-- **After 2038.** MySQL, and MariaDB before 11.5, know no current time after 19
-  January 2038, 03:14:07 UTC. For a later one, SQL gives that moment, and the
-  probe sends `escaped`.
+  `SET timestamp = <seconds since 1970, with a fraction>` on the same
+  connection if the clock has moved since it last did, or the connection is
+  new or was reset. So nothing comes between two statements while the clock
+  stands still, and `ROW_COUNT()` and `FOUND_ROWS()` answer for the statement
+  before them. These statements of the probe's own are neither recorded nor
+  work of their own.
+- **Times it cannot have.** A server takes 0 or less to mean the real time, and
+  some know no time after 2147483647, which is in January 2038. A probe sends
+  1 for an earlier time and 2147483647 for a later one, whatever the server,
+  and `escaped` once.
 
 What a driver asks for itself, such as signing in, choosing a character set or
 `COM_PING`, is neither recorded nor work, but opening a connection is work
