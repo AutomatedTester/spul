@@ -161,12 +161,11 @@ mod tests {
         let params = ActPerformParams {
             session: "s1".into(),
             intent: Intent::Tap,
-            locator: Locator {
+            locator: Some(Locator {
                 role: Some("button".into()),
                 ..Locator::default()
-            },
-            text: None,
-            max_bytes: None,
+            }),
+            ..ActPerformParams::default()
         };
         let err = actor.perform(&params).await.unwrap_err();
         assert_eq!(err.data.kind, ErrorKind::NotImplemented);

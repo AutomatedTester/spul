@@ -130,13 +130,12 @@ async fn a_tap_stays_on_the_element_it_chose_when_scrolling_reveals_another() {
     let basket = ActPerformParams {
         session: "s".into(),
         intent: Intent::Tap,
-        locator: Locator {
+        locator: Some(Locator {
             role: Some("button".into()),
             name: Some("Basket".into()),
             ..Locator::default()
-        },
-        text: None,
-        max_bytes: None,
+        }),
+        ..ActPerformParams::default()
     };
     within(actor.perform(&basket)).await.unwrap();
     let said = within(browser.bidi().command(

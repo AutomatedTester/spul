@@ -165,9 +165,9 @@ impl PhoneApp {
             .perform(&ActPerformParams {
                 session: "s1".into(),
                 intent,
-                locator,
+                locator: Some(locator),
                 text: text.map(str::to_owned),
-                max_bytes: None,
+                ..ActPerformParams::default()
             })
             .await
     }
