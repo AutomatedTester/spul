@@ -1563,6 +1563,97 @@ var __spulTree = (() => {
   }
   var snapshot_default = accessibilitySnapshot;
 
+  // src/dates.ts
+  var LEFT = "";
+  var RIGHT = "";
+  var UP = "";
+  var DOWN = "";
+  var BACKSPACE = "";
+  var TAKES = {
+    date: "2026-12-31",
+    "datetime-local": "2026-12-31T14:30",
+    month: "2026-12",
+    week: "2026-W53",
+    time: "14:30"
+  };
+  var TYPED = ["year", "month", "week", "day", "dayPeriod", "hour", "minute", "second", "fractionalSecond"];
+  var DAY = { year: "numeric", month: "2-digit", day: "2-digit" };
+  function partsOf(type, locale, seconds, millis) {
+    const time = {
+      hour: "numeric",
+      minute: "2-digit",
+      ...seconds || millis ? { second: "2-digit" } : {},
+      ...millis ? { fractionalSecondDigits: 3 } : {}
+    };
+    const options = type === "time" ? time : type === "date" ? DAY : type === "datetime-local" ? { ...DAY, ...time } : { year: "numeric", month: "long" };
+    const format = new Intl.DateTimeFormat(locale, { ...options, calendar: "gregory", numberingSystem: "latn" });
+    return format.formatToParts(0).map((p) => type === "week" && p.type === "month" ? "week" : p.type).filter((p) => TYPED.includes(p));
+  }
+  function digitsOf(value, firefox, halves) {
+    const [, year = "", week = "", month = "", day = "", hour = "", minute = "", second = "00", millis = ""] = /^(?:(\d{4,})-(?:W(\d\d)|(\d\d))(?:-(\d\d))?)?T?(?:(\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?)?$/.exec(value) ?? [];
+    const digits = { year, week, month, day, minute, second, fractionalSecond: millis.padEnd(3, "0") };
+    if (!halves || firefox) return { ...digits, hour, dayPeriod: "" };
+    return { ...digits, hour: String((Number(hour) + 11) % 12 + 1).padStart(2, "0"), dayPeriod: Number(hour) < 12 ? UP : DOWN };
+  }
+  function keysFor(parts, value, firefox) {
+    const first = parts.slice(1).map(() => LEFT);
+    const keys = [...first, ...parts.flatMap(() => [BACKSPACE, RIGHT])];
+    if (value === "") return keys;
+    const digits = digitsOf(value, firefox, parts.includes("dayPeriod"));
+    for (const part of TYPED) {
+      const at = parts.indexOf(part);
+      if (at < 0 || !digits[part]) continue;
+      keys.push(...first, ...parts.slice(0, at).map(() => RIGHT), ...digits[part]);
+    }
+    return keys;
+  }
+  function shown(input, unit) {
+    const step = input.step === "" ? 60 : Number(input.step);
+    const at = input.valueAsNumber;
+    return step > 0 && Math.round(step * 1e3) % (unit * 1e3) !== 0 || at > 0 && at % (unit * 1e3) !== 0;
+  }
+  function valueOf(input, text) {
+    const value = input.ownerDocument.createElement("input");
+    value.type = input.type;
+    value.value = text;
+    return value.value === "" && text !== "" ? null : value;
+  }
+  var Filler = class {
+    #begun;
+    #win;
+    constructor(win) {
+      this.#win = win;
+      win.addEventListener("input", (e) => {
+        const begun = this.#begun;
+        if (e.isTrusted && begun && e.composedPath()[0] === begun.input) begun.has = begun.input.valueAsNumber;
+      }, true);
+    }
+    begin(el, text, locale) {
+      this.#begun = void 0;
+      if (el?.localName !== "input") return null;
+      const input = el;
+      if (input.type === "color") return {};
+      const takes = TAKES[input.type];
+      if (!takes) return null;
+      const seconds = shown(input, 60);
+      const millis = shown(input, 1);
+      const value = valueOf(input, text);
+      const want = value?.valueAsNumber ?? NaN;
+      const least = millis ? 1 : seconds ? 1e3 : 6e4;
+      if (!value || input.type.includes("time") && want % least > 0) {
+        return { takes: seconds ? `${takes}:15` : takes };
+      }
+      const parts = partsOf(input.type, locale || this.#win.navigator.language, seconds, millis);
+      this.#begun = { input, want, has: input.valueAsNumber };
+      return { keys: keysFor(parts, value.value, "mozInnerScreenX" in this.#win) };
+    }
+    end() {
+      const begun = this.#begun;
+      this.#begun = void 0;
+      return begun !== void 0 && Object.is(begun.has, begun.want);
+    }
+  };
+
   // src/tree.ts
   var TEXTLIKE_INPUTS = /* @__PURE__ */ new Set(["date", "datetime-local", "month", "week", "time", "color"]);
   function departure(el, role, kind, hidden, browser, name) {
@@ -1874,8 +1965,8 @@ var __spulTree = (() => {
     return axis.start === "left" === upright ? style.direction === "rtl" !== (flows === "row-reverse") : /-rl$/.test(style.writingMode) !== (flows === "column-reverse");
   }
   function reach(panel, style, axis) {
-    const shown = panel[axis.shown];
-    if (!/^(auto|scroll)$/.test(style[axis.overflow]) || shown <= 1) return [0, 0];
+    const shown2 = panel[axis.shown];
+    if (!/^(auto|scroll)$/.test(style[axis.overflow]) || shown2 <= 1) return [0, 0];
     return range(panel, style, axis);
   }
   function range(panel, style, axis) {
@@ -2546,6 +2637,7 @@ var __spulTree = (() => {
       if (pending === void 0) pending = win.setTimeout(flush, 0);
     }
     const choices = new Choices(win);
+    const filler = new Filler(win);
     observer.observe(doc, options);
     const docEvents = [
       "input",
@@ -2608,6 +2700,11 @@ var __spulTree = (() => {
         return choices.begin(select, option, mark);
       },
       chosen: () => choices.end(),
+      fill(id, text, locale) {
+        const n = byId.get(id);
+        return filler.begin(n?.isConnected && isElement2(n) ? n : deepActive(doc), text, locale);
+      },
+      filled: () => filler.end(),
       stop() {
         observer.disconnect();
         for (const e of docEvents) doc.removeEventListener(e, schedule, true);

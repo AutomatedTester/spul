@@ -711,6 +711,9 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.browser.show().await
     }
+    async fn language(&self) -> ToolResult<Option<String>> {
+        self.browser.language().await
+    }
     async fn traverse_history(
         &self,
         step: spul_browser::HistoryStep,

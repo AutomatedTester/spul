@@ -25,6 +25,7 @@
 
 import accessibilitySnapshot from "@selenium/atoms/accessibility-snapshot";
 import type { AccessibilityNode } from "@selenium/atoms/accessibility-snapshot";
+import { Filler, type Filling } from "./dates.ts";
 
 export interface Bounds {
   x: number;
@@ -104,6 +105,10 @@ export interface TreeProbe {
    * told the page of the choice, or the option was chosen before.
    */
   chosen(): boolean;
+  /** The keys that type this text into the field with this id: see dates.ts. */
+  fill(id: string, text: string, locale?: string): Filling | null;
+  /** Ends what `fill` began. Says whether the field took the text. */
+  filled(): boolean;
   /** The probe's ids for elements the browser's accessibility locator found. */
   identify(elements: Element[], browser: Browser): Identified[];
   /**
@@ -1411,6 +1416,7 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
   }
 
   const choices = new Choices(win);
+  const filler = new Filler(win);
   observer.observe(doc, options);
   // Changes that mutate nothing in the DOM. Property writes from script
   // (input.value = ...) and late custom-element upgrades raise no event at
@@ -1480,6 +1486,12 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
       return choices.begin(select, option, mark);
     },
     chosen: () => choices.end(),
+    fill(id, text, locale) {
+      const n = byId.get(id);
+      // The page can have drawn it again as it was pressed.
+      return filler.begin(n?.isConnected && isElement(n) ? n : deepActive(doc), text, locale);
+    },
+    filled: () => filler.end(),
     stop() {
       observer.disconnect();
       for (const e of docEvents) doc.removeEventListener(e, schedule, true);

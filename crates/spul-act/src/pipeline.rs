@@ -12,15 +12,15 @@ use spul_protocol::{
 };
 use spul_semantic::{Look, Resolution};
 
-use crate::{closest, diff::diff, ActResult, Actor, Input, Settled};
+use crate::{closest, diff::diff, filling, ActResult, Actor, Input, Settled};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
-struct Aim {
-    target: String,
+pub(crate) struct Aim {
+    pub(crate) target: String,
     /// The nodes around the target, nearest first, as `{node, role, name}`.
     ancestors: Vec<Value>,
-    role: String,
-    name: String,
+    pub(crate) role: String,
+    pub(crate) name: String,
     point: Option<(f64, f64)>,
     /// Whether it is a `<select>` to choose in: the browser draws its list
     /// outside the page, where nothing can be pressed.
@@ -249,7 +249,8 @@ pub(crate) async fn perform(
                 ));
             }
             let text = params.text.clone().unwrap_or_default();
-            let settled = perform_and_settle(actor, Input::ReplaceText { text }, &cause).await?;
+            let (keys, in_parts) = filling::input(actor, &aim, &text).await?;
+            let settled = perform_and_settle(actor, keys, &cause).await?;
             if landed_elsewhere(&settled, &aim) {
                 return Err(not_actionable(
                     format!(
@@ -259,6 +260,10 @@ pub(crate) async fn perform(
                     ),
                     session,
                 ));
+            }
+            // Another page says nothing of this one's field.
+            if in_parts && !settled.navigated && actor.app.document().await? == aim.document {
+                filling::check(actor, &aim, &text).await?;
             }
             settled.navigated
         }
@@ -312,7 +317,7 @@ async fn mark(actor: &Actor<'_>) -> ActResult<()> {
     Ok(())
 }
 
-async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
+pub(crate) async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
     let command = serde_json::to_value(command).expect("a probe command serialises");
     Ok(actor.app.probe_call(command).await?)
 }
