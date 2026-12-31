@@ -47,6 +47,11 @@ impl Group {
 
     /// Nothing they had open outlives them.
     pub(super) async fn closed(&self) {}
+
+    /// Whether that is so by now.
+    pub(super) fn is_closed(&self) -> bool {
+        true
+    }
 }
 
 /// Whether the group has a process left. Reaps the leader first: an exited
