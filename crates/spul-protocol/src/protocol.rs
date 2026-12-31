@@ -1977,10 +1977,12 @@ pub enum Lifecycle {
     InstallOver,
     Back,
     Forward,
+    Offline,
+    Online,
 }
 
 impl Lifecycle {
-    pub const ALL: [Lifecycle; 8] = [
+    pub const ALL: [Lifecycle; 10] = [
         Lifecycle::Background,
         Lifecycle::Foreground,
         Lifecycle::Terminate,
@@ -1989,6 +1991,8 @@ impl Lifecycle {
         Lifecycle::InstallOver,
         Lifecycle::Back,
         Lifecycle::Forward,
+        Lifecycle::Offline,
+        Lifecycle::Online,
     ];
 }
 
