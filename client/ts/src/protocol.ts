@@ -220,6 +220,17 @@ export type ProbeCommand =
 export interface ProbeSnapshot {
   version: number;
   root: Node;
+  /** The frames in this document's tree, in document order; absent if there are none. */
+  frames?: ProbeFrame[];
+}
+
+/** Where a frame shows its page: a point x, y of the frame's viewport is at left + x * scale, top + y * scale of its parent's. */
+export interface ProbeFrame {
+  /** The id of the frame's own node in its parent's tree. */
+  node: string;
+  left: number;
+  top: number;
+  scale: number;
 }
 
 /** The reply to a hitTest command: the node id at the point, or null. */
@@ -279,6 +290,8 @@ export interface ProbeHook {
   call(command: ProbeCommand): unknown;
   /** The latest tree version, while the tree probe is installed. */
   version?: number;
+  /** The windows of the last snapshot's `frames`, in the same order. */
+  frames?: (Window | null)[];
 }
 
 export type Stream = "action" | "tree" | "network" | "log" | "clock" | "frame" | "service" | "span";

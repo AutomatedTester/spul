@@ -444,7 +444,25 @@
       "required": ["version", "root"],
       "properties": {
         "version": { "type": "integer", "minimum": 0 },
-        "root": { "$ref": "#/$defs/Node" }
+        "root": { "$ref": "#/$defs/Node" },
+        "frames": {
+          "description": "The frames in this document's tree, in document order; absent if there are none. globalThis.__spulProbe.frames has their windows, in the same order.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ProbeFrame" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProbeFrame": {
+      "description": "Where a frame shows its page: node is the id of the frame's own node in this document's tree. A point x, y of the frame's viewport is at left + x * scale, top + y * scale of this document's.",
+      "type": "object",
+      "required": ["node", "left", "top", "scale"],
+      "properties": {
+        "node": { "type": "string" },
+        "left": { "type": "number" },
+        "top": { "type": "number" },
+        "scale": { "type": "number", "exclusiveMinimum": 0 }
       },
       "additionalProperties": false
     },

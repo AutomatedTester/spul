@@ -711,6 +711,22 @@ pub enum ProbeCommand {
 pub struct ProbeSnapshot {
     pub version: u64,
     pub root: Node,
+    /// The frames in this document's tree, in document order.
+    /// `globalThis.__spulProbe.frames` has their windows, in the same order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<ProbeFrame>,
+}
+
+/// Where a frame shows its page. A point `x`, `y` of the frame's viewport is
+/// at `left + x * scale`, `top + y * scale` of its parent's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeFrame {
+    /// The id of the frame's own node in its parent's tree.
+    pub node: String,
+    pub left: f64,
+    pub top: f64,
+    pub scale: f64,
 }
 
 /// The probe's reply to [`ProbeCommand::HitTest`]: the id of the node at
