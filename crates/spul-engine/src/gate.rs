@@ -703,6 +703,9 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn close_tab(&self) -> ToolResult<bool> {
         self.browser.close_tab().await
     }
+    fn in_front(&self) -> Option<String> {
+        self.browser.in_front()
+    }
     async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
         self.browser.frame_document(frame).await
     }

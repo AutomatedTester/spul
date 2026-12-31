@@ -1755,13 +1755,13 @@ impl Driving<'_> {
         self.probe_call_some(&self.context, &command, 0).await
     }
 
-    /// The documents of the tabs behind this one come last.
+    /// The documents of the session's other tabs come last.
     async fn probe_call_frames(&self, command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
         let mut replies = self.probe_call_some(&self.context, &command, 1).await?;
-        for tab in self.tabs.behind() {
+        for tab in self.tabs.others() {
             // One that has just closed has nothing to say.
-            let behind = self.probe_call_some(&tab, &command, 0).await;
-            replies.extend(behind.unwrap_or_default());
+            let said = self.probe_call_some(&tab, &command, 0).await;
+            replies.extend(said.unwrap_or_default());
         }
         Ok(replies)
     }
@@ -1881,6 +1881,8 @@ impl Driving<'_> {
                     None => std::future::pending().await,
                 },
                 news = self.tabs.news() => if self.hear_of_tabs(news) {
+                    // What the tab that is gone said last does not count.
+                    imports.hold(None);
                     return Ok(None);
                 },
                 () = self.history.arrived(&self.context) => {
@@ -1958,6 +1960,9 @@ impl Driving<'_> {
             self.history.goes_on_in_a_tab_with(0);
             self.arrived_in(&self.tabs.front()).await;
         }
+        if moved {
+            self.imports.lock().await.hold(None);
+        }
         Ok(moved)
     }
 
@@ -2004,15 +2009,25 @@ impl Driving<'_> {
     }
 
     async fn close_tab(&self) -> ToolResult<bool> {
-        self.hear_of_all_tabs().await;
-        if !self.follows || !self.tabs.any_behind() {
+        if !self.follows {
             return Ok(false);
         }
-        self.history
-            .a_step_comes_next(&mut *self.probe.lock().await);
-        let front = json!({"context": self.tabs.front()});
-        self.bidi.command("browsingContext.close", front).await?;
-        Ok(self.go_back())
+        // One that has just closed itself is the one that was to close.
+        let mut gone = self.hear_of_all_tabs().await;
+        if !gone {
+            // One that has yet to come to the front is what a person sees.
+            self.tabs.bring_opened(self.history.before());
+            if !self.tabs.any_behind() {
+                return Ok(false);
+            }
+            self.history
+                .a_step_comes_next(&mut *self.probe.lock().await);
+            let front = json!({"context": self.tabs.front()});
+            self.bidi.command("browsingContext.close", front).await?;
+            gone = self.go_back();
+        }
+        self.imports.lock().await.hold(None);
+        Ok(gone)
     }
 
     /// Tells a document of code it asked for.
@@ -2024,7 +2039,10 @@ impl Driving<'_> {
     /// Reconnects the page if an event says that the context shows another.
     fn reconnect(&self, event: &BidiEvent) {
         // A sandbox shares the page, not its globals.
-        if event.params["context"] != self.context || !event.params["sandbox"].is_null() {
+        let context = event.params["context"].as_str().unwrap_or_default();
+        if !(context == self.context || self.tabs.others().iter().any(|tab| tab == context))
+            || !event.params["sandbox"].is_null()
+        {
             return;
         }
         self.bidi.send_and_forget(
@@ -2208,6 +2226,9 @@ macro_rules! drive_session {
             }
             async fn close_tab(&self) -> ToolResult<bool> {
                 self.driving().close_tab().await
+            }
+            fn in_front(&self) -> Option<String> {
+                Some(self.driving().context)
             }
             async fn show(&self) -> ToolResult<bool> {
                 self.driving().show().await

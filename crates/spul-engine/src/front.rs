@@ -313,6 +313,9 @@ impl BrowserSession for Front<'_> {
     async fn close_tab(&self) -> ToolResult<bool> {
         self.page.close_tab().await
     }
+    fn in_front(&self) -> Option<String> {
+        self.page.in_front()
+    }
     async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
         self.page.frame_document(frame).await
     }

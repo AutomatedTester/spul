@@ -336,6 +336,8 @@ interface IdleWindow {
   MessagePort?: unknown;
   IntersectionObserver?: typeof IntersectionObserver;
   top?: unknown;
+  parent?: unknown;
+  name?: string;
   open?: (...args: unknown[]) => unknown;
   closed?: boolean;
   postMessage?: (data: unknown, origin: string) => void;
@@ -1697,6 +1699,7 @@ export function installIdle(
       later,
       warn: (text) => tracker.say({ type: "log", level: "warn", text }),
       unknown: (framework, detail) => tracker.say({ type: "hydration.unknown", framework, detail }),
+      onNextPage: (then) => onNextPage(win, then),
     });
   }
   if (!isChild) hearFrames(win, tracker);
@@ -1990,8 +1993,18 @@ function opensTab(win: IdleWindow, target: unknown): boolean {
   const name = (typeof target === "string" && target) || base() || "_self";
   if (/^_(self|top|parent)$/i.test(name)) return false;
   if (/^_blank$/i.test(name)) return true;
-  const named = Array.from(win.document?.getElementsByTagName?.("iframe") ?? []) as Array<{ name?: string }>;
-  return !named.some((frame) => frame.name === name);
+  // A window or frame of that name may be there already: this page or one
+  // around it, or a frame in either. Those of another site do not say.
+  for (let w: IdleWindow | undefined = win; w; w = w.parent === w ? undefined : (w.parent as IdleWindow | undefined)) {
+    try {
+      if (w.name === name) return false;
+      const frames = Array.from(w.document?.querySelectorAll?.("iframe, frame") ?? []) as Array<{ name?: string }>;
+      if (frames.some((frame) => frame.name === name)) return false;
+    } catch {
+      continue;
+    }
+  }
+  return true;
 }
 
 /** Whether a node of a click's path is a link that opens in this window. */

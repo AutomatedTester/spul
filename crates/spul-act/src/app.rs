@@ -90,6 +90,10 @@ pub trait App: Send + Sync {
     async fn follow(&self) -> ToolResult<bool> {
         Ok(false)
     }
+    /// Names the screen in front, where an app has several.
+    fn screen(&self) -> Option<String> {
+        None
+    }
     /// Sends one input. An input the platform has not is a tool error.
     async fn input(&self, input: Input) -> ToolResult<()>;
     /// How many `input` marks the probe makes for this input, asked only of
@@ -127,6 +131,9 @@ impl<B: BrowserSession> App for B {
     }
     async fn follow(&self) -> ToolResult<bool> {
         BrowserSession::follow(self).await
+    }
+    fn screen(&self) -> Option<String> {
+        self.in_front()
     }
     async fn input(&self, input: Input) -> ToolResult<()> {
         self.perform_input(webdriver_input(&input)).await

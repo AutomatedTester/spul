@@ -138,6 +138,10 @@ pub trait BrowserSession: Send + Sync {
     async fn close_tab(&self) -> ToolResult<bool> {
         Err(ToolError::NotImplemented("close_tab"))
     }
+    /// Names the tab in front, which can change with each input.
+    fn in_front(&self) -> Option<String> {
+        None
+    }
     /// Goes one step back or forward in the tab's history, as the browser's
     /// own buttons do. The page that is there afterwards is marked with a
     /// `lifecycle` busy, or marks itself with `load` if it is another one,

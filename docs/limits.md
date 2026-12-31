@@ -58,7 +58,10 @@ and where, is in [Supported frameworks](frameworks.md).
   but an action there may not work.
 - **Tabs.** A test goes with the app into a tab or a window it opens, and back when
   that closes: `session.lifecycle({ event: "close_tab" })` closes it. It cannot
-  switch between tabs that stay open.
+  switch between tabs that stay open, or see a link lead into one that is open
+  already.
+- **PDFs in Firefox.** A link to one ends in a tool error, as Spul cannot tell that
+  Firefox's own viewer has loaded.
 - **Back and forward work, and other events around the app do not yet**, such as
   going to the background or getting a push message.
 

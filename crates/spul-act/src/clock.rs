@@ -317,7 +317,12 @@ impl VirtualClock {
             }
             let command = json!({"type": "clock.advance", "to_ms": stop});
             let (frames, gone) = frame_clocks(app, &command).await?;
-            let mut state = combine(probe_clock(app, command).await?, &frames);
+            let answer = match probe_clock(app, command.clone()).await {
+                // A timer closed the tab, and the one behind it goes on.
+                Err(_) if app.follow().await? => probe_clock(app, command).await,
+                answer => answer,
+            };
+            let mut state = combine(answer?, &frames);
             *self.now_ms.lock().expect("clock lock") = stop;
             moved.at_all = true;
             moved.lost.extend(gone);
@@ -354,17 +359,22 @@ impl VirtualClock {
     /// Settles the page where its clock stands, when something other than
     /// an input or an advance may have set it going. The probe marks a move
     /// to where it is already as it does any other, so the idle after it is
-    /// one that heard of whatever reached the page before.
+    /// one that heard of whatever reached the page before. With `all`, every
+    /// document is moved, as one that has just come may be behind.
     async fn settle_page(
         &self,
         app: &dyn App,
         timeline: &dyn TimelineWriter,
         ceiling: Duration,
         limit: f64,
+        all: bool,
     ) -> ActResult<Settled> {
         let _moving = self.moving.lock().await;
         drain(app, timeline).await?;
         let command = json!({"type": "clock.advance", "to_ms": self.now_ms()});
+        if all {
+            frame_clocks(app, &command).await?;
+        }
         probe_clock(app, command).await?;
         let within = Some((self.now_ms(), limit));
         settle_or_soon(app, SettleFrom::Clock, ceiling, timeline, within).await
@@ -422,15 +432,38 @@ impl Soon<'_> {
         timeline: &dyn TimelineWriter,
         ceiling: Duration,
     ) -> ActResult<()> {
+        self.settle_there(app, timeline, ceiling, None, false).await
+    }
+
+    /// The same, for a page that has just come to the front, which `cause`
+    /// led to: its clock may have been behind.
+    pub(crate) async fn settle_arrived(
+        &self,
+        app: &dyn App,
+        timeline: &dyn TimelineWriter,
+        ceiling: Duration,
+        cause: Option<&str>,
+    ) -> ActResult<()> {
+        self.settle_there(app, timeline, ceiling, cause, true).await
+    }
+
+    async fn settle_there(
+        &self,
+        app: &dyn App,
+        timeline: &dyn TimelineWriter,
+        ceiling: Duration,
+        cause: Option<&str>,
+        all: bool,
+    ) -> ActResult<()> {
         let limit = self.limit();
         let settled = self
             .clock
-            .settle_page(app, timeline, ceiling, limit)
+            .settle_page(app, timeline, ceiling, limit, all)
             .await?;
-        let settled = self.settle_on(app, timeline, settled, limit, ceiling, None);
+        let settled = self.settle_on(app, timeline, settled, limit, ceiling, cause);
         for (level, text) in settled.await?.logs {
             let log = json!({"level": level, "text": text});
-            timeline.append(Stream::Log, None, log)?;
+            timeline.append(Stream::Log, cause, log)?;
         }
         Ok(())
     }

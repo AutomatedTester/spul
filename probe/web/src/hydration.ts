@@ -252,6 +252,8 @@ export interface Watch {
   later: (cb: () => void) => void;
   warn: (text: string) => void;
   unknown: (framework: string, detail: string) => void;
+  /** Calls this once another page has taken the place of the window's. */
+  onNextPage: (then: () => void) => void;
 }
 
 /**
@@ -321,6 +323,13 @@ export function trackHydration(target: Window, watch: Watch): void {
     watch.recheck();
   };
 
+  // What was found in the last page says nothing of this one.
+  watch.onNextPage(() => {
+    waiting = undefined;
+    over = false;
+    last = "";
+    still = 0;
+  });
   watch.addCheck(() => {
     if (!waiting && !over && win.document.readyState === "complete") {
       if (waiting === undefined || FRAMEWORKS.some((f) => f.grows?.(win) && isOpen(f.state(win)))) {

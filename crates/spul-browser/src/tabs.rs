@@ -27,6 +27,8 @@ struct State {
     behind: Vec<Behind>,
     /// Those opened since, which have not come to the front.
     opened: Vec<String>,
+    /// Those that never came to the front, as another opened after them.
+    aside: Vec<String>,
     /// The tab that closed last while it was in front.
     closed: Option<String>,
     /// The one in front has come back, and not been heard to since: what it
@@ -113,7 +115,8 @@ impl Tabs {
         let Some(opened) = state.opened.pop() else {
             return false;
         };
-        state.opened.clear();
+        let passed_over = std::mem::take(&mut state.opened);
+        state.aside.extend(passed_over);
         let context = std::mem::replace(&mut state.front, opened);
         state.came_back = false;
         state.behind.push(Behind {
@@ -136,14 +139,15 @@ impl Tabs {
         let gone = std::mem::replace(&mut state.front, behind.context.clone());
         state.closed = Some(gone);
         state.came_back = true;
-        state.opened.clear();
         Some(behind)
     }
 
-    /// The tabs behind the one in front.
-    pub(crate) fn behind(&self) -> Vec<String> {
+    /// Every tab but the one in front.
+    pub(crate) fn others(&self) -> Vec<String> {
         let state = self.state();
-        state.behind.iter().map(|b| b.context.clone()).collect()
+        let behind = state.behind.iter().map(|b| &b.context);
+        let others = behind.chain(&state.opened).chain(&state.aside);
+        others.cloned().collect()
     }
 
     /// Whether what this probe message says goes for the session. How a page
@@ -183,6 +187,7 @@ impl State {
             });
         }
         self.opened.retain(|c| c != context);
+        self.aside.retain(|c| c != context);
         self.behind.retain(|b| b.context != context);
         (self.front == context).then_some(News::FrontGone)
     }
@@ -241,6 +246,30 @@ mod tests {
         opens(&tabs, "download", "one");
         assert_eq!(closes(&tabs, "download"), None);
         assert!(!tabs.bring_opened(0));
+    }
+
+    #[test]
+    fn what_a_tab_opened_as_it_closed_comes_next() {
+        let tabs = tabs();
+        opens(&tabs, "two", "one");
+        tabs.bring_opened(0);
+        opens(&tabs, "three", "two");
+        assert_eq!(closes(&tabs, "two"), Some(News::FrontGone));
+        tabs.go_back();
+        assert!(tabs.bring_opened(0));
+        assert_eq!(tabs.front(), "three");
+    }
+
+    #[test]
+    fn one_that_another_opened_after_stays_open() {
+        let tabs = tabs();
+        opens(&tabs, "two", "one");
+        opens(&tabs, "three", "one");
+        tabs.bring_opened(0);
+        assert_eq!(tabs.front(), "three");
+        assert_eq!(tabs.others(), ["one", "two"]);
+        closes(&tabs, "two");
+        assert_eq!(tabs.others(), ["one"]);
     }
 
     #[test]

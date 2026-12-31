@@ -420,6 +420,8 @@ impl std::ops::Deref for Held {
 /// What a session's page shows when it holds a mounted component.
 #[derive(Clone, PartialEq)]
 struct Mounted {
+    /// The tab it is in.
+    tab: String,
     component: String,
     /// The hash of the harness page it was mounted from.
     hash: String,
@@ -557,6 +559,26 @@ impl Live {
         let settled = settled.map_err(|e| explain(&front, e))?;
         self.settle_slice().await?;
         Ok(settled)
+    }
+
+    /// Goes where the app has gone since the last call, if it opened a tab or
+    /// closed the one in front, and settles there. Says whether it had.
+    /// Costs nothing if it did neither.
+    async fn follow(&self, cause: Option<&str>) -> EngineResult<bool> {
+        if !self.opened.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let front = self.front().await;
+        let documents = self.documents();
+        let soon = self.soon(&front, &documents);
+        let page = self.app(&front);
+        let writer = self.writer.as_ref();
+        let followed = spul_act::follow(page, writer, soon.as_ref(), LOAD_CEILING, cause).await;
+        let followed = followed.map_err(|e| explain(&front, e))?;
+        if followed {
+            self.settle_slice().await?;
+        }
+        Ok(followed)
     }
 
     /// Settles the page, then the services behind it, when neither an
@@ -1573,6 +1595,8 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
+            // It opens in the tab that a person sees.
+            live.place.app().follow().await?;
             live.place.open(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
             // A page's own are on the run already: its recorder hears them.
@@ -1700,7 +1724,10 @@ impl Browsers {
 
     pub(crate) async fn tree(&self, session: &Session) -> EngineResult<(u64, Node)> {
         let live = self.get(session).await?;
-        let result = live.place.tree().snapshot().await.map_err(Error::from);
+        let result = match live.follow(None).await {
+            Ok(_) => live.place.tree().snapshot().await.map_err(Error::from),
+            Err(e) => Err(e),
+        };
         live.note(&result, |_| Outcome::Pass);
         result
     }
@@ -1711,7 +1738,10 @@ impl Browsers {
         params: AssertStateParams,
     ) -> EngineResult<AssertResult> {
         let live = self.get(session).await?;
-        let result = actor(&live).assert_state(&params).await;
+        let result = match live.follow(None).await {
+            Ok(_) => actor(&live).assert_state(&params).await,
+            Err(e) => Err(e),
+        };
         let result = live.with_refusals(result).await;
         let result = live.unless_misled(result).await;
         live.note(&result, |r| r.outcome);
@@ -1773,7 +1803,11 @@ impl Browsers {
         let mut result = slice.http_send(params).await;
         if result.is_ok() {
             // A page that waits for news may have had it.
-            let settled = live.settle_here().await;
+            let settled = async {
+                live.follow(None).await?;
+                live.settle_here().await
+            }
+            .await;
             live.note(&settled, |_| Outcome::Pass);
             result = settled.and(result);
         }
@@ -1898,7 +1932,8 @@ impl Browsers {
     /// A real clock cannot be moved: that is the caller's mistake.
     ///
     /// Known gap: a document that loads during the advance (a timer that
-    /// navigates, say) starts at the clock's old position.
+    /// navigates, say) starts at the clock's old position. A tab that a timer
+    /// opened is moved to the new one once it is in front.
     pub(crate) async fn clock_advance(
         &self,
         session: &Session,
@@ -1910,6 +1945,7 @@ impl Browsers {
         };
         // What the timers that fall due lead to.
         live.writer.trace(|t| t.calling("clock"));
+        live.follow(None).await?;
         let front = live.front().await;
         let result = clock
             .advance_beside(
@@ -1937,7 +1973,8 @@ impl Browsers {
                     .append(Stream::Log, None, json!({"tool_error": why}));
                 Err(e)
             }
-            (result, Ok(())) => result,
+            (Ok(done), Ok(())) => live.follow(None).await.map(|_| done),
+            (Err(e), Ok(())) => Err(e),
         };
         live.note(&result, |_| Outcome::Pass);
         result
@@ -1947,6 +1984,7 @@ impl Browsers {
     /// real one from the system clock, with `t` since the session started.
     pub(crate) async fn clock_now(&self, session: &Session) -> EngineResult<ClockState> {
         let live = self.get(session).await?;
+        live.follow(None).await?;
         let front = live.front().await;
         let result = match &live.clock {
             Some(clock) => {
@@ -2040,7 +2078,9 @@ impl Browsers {
         let mut out = Vec::new();
         for (id, l) in live {
             if let Some(m) = l.mounted.lock().await.as_ref() {
-                if m.component == name && m.hash != hash {
+                // One in a tab behind is not what a person sees.
+                let front = l.page("component.mount").map(|p| p.tab.context());
+                if front.is_ok_and(|tab| tab == m.tab) && m.component == name && m.hash != hash {
                     out.push((id, m.props.clone()));
                 }
             }
@@ -2095,6 +2135,7 @@ async fn mount(
             // Not the app's origin: an app opened later keeps its own.
             gate.serve(built.fixtures(&origin));
         }
+        live.place.app().follow().await?;
         live.opened.store(true, Ordering::SeqCst);
         let mut mounted = live.mounted.lock().await;
         let body = ComponentMountedBody {
@@ -2107,13 +2148,16 @@ async fn mount(
         let seq = live.writer.append(Stream::Action, None, to_body(&body)?)?;
         let cause = seq.to_string();
         let here = Mounted {
+            tab: tab.context(),
             component: built.name.clone(),
             hash: built.hash.clone(),
             props: props.clone(),
         };
         let same_page = mounted
             .as_ref()
-            .is_some_and(|m| m.component == here.component && m.hash == here.hash);
+            .is_some_and(|m| {
+                m.tab == here.tab && m.component == here.component && m.hash == here.hash
+            });
         if !same_page {
             *mounted = None;
             tab.navigate(&url).await?;
@@ -2202,6 +2246,10 @@ async fn go(
         url: None,
         payload: None,
     };
+    // `close_tab` closes one that has yet to come to the front.
+    if step.is_some() {
+        live.follow(None).await?;
+    }
     live.writer.trace(Traces::acting);
     let seq = live.writer.append(Stream::Action, None, to_body(&body)?)?;
     let cause = seq.to_string();
@@ -2238,6 +2286,7 @@ async fn go(
         let log = json!({"level": level, "text": text});
         live.writer.append(Stream::Log, Some(&cause), log)?;
     }
+    live.follow(Some(&cause)).await?;
     let (version, root) = live.place.tree().snapshot().await?;
     live.writer.append(
         Stream::Tree,

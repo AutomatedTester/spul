@@ -255,6 +255,12 @@ var __spulIdle = (() => {
       over ||= !FRAMEWORKS.some((framework) => framework.grows?.(win));
       watch.recheck();
     };
+    watch.onNextPage(() => {
+      waiting = void 0;
+      over = false;
+      last = "";
+      still = 0;
+    });
     watch.addCheck(() => {
       if (!waiting && !over && win.document.readyState === "complete") {
         if (waiting === void 0 || FRAMEWORKS.some((f) => f.grows?.(win) && isOpen(f.state(win)))) {
@@ -1589,7 +1595,8 @@ var __spulIdle = (() => {
         recheck: () => tracker.recheck(),
         later,
         warn: (text) => tracker.say({ type: "log", level: "warn", text }),
-        unknown: (framework, detail) => tracker.say({ type: "hydration.unknown", framework, detail })
+        unknown: (framework, detail) => tracker.say({ type: "hydration.unknown", framework, detail }),
+        onNextPage: (then) => onNextPage(win, then)
       });
     }
     if (!isChild) hearFrames(win, tracker);
@@ -1810,8 +1817,16 @@ var __spulIdle = (() => {
     const name = typeof target === "string" && target || base() || "_self";
     if (/^_(self|top|parent)$/i.test(name)) return false;
     if (/^_blank$/i.test(name)) return true;
-    const named = Array.from(win.document?.getElementsByTagName?.("iframe") ?? []);
-    return !named.some((frame) => frame.name === name);
+    for (let w = win; w; w = w.parent === w ? void 0 : w.parent) {
+      try {
+        if (w.name === name) return false;
+        const frames = Array.from(w.document?.querySelectorAll?.("iframe, frame") ?? []);
+        if (frames.some((frame) => frame.name === name)) return false;
+      } catch {
+        continue;
+      }
+    }
+    return true;
   }
   function isLinkHere(n) {
     const link = n;

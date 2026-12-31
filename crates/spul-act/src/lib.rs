@@ -22,6 +22,7 @@ mod assert;
 mod choices;
 mod clock;
 mod diff;
+mod follow;
 mod pipeline;
 #[cfg_attr(target_os = "macos", path = "select_all_macos.rs")]
 mod select_all;
@@ -47,6 +48,7 @@ pub use assert::assert_history;
 pub use choices::closest;
 pub use clock::{record_escapes, wall_ms, Beside, NewDocuments, Soon, VirtualClock};
 pub use diff::diff;
+pub use follow::follow;
 pub use settle::{settle, settle_recording, SettleFrom, Settled};
 
 /// What every call in this crate returns: a value, or an actionable protocol
@@ -120,6 +122,12 @@ impl<'a> Actor<'a> {
     /// The same actor, with `beside` running beside its app.
     pub fn with(self, beside: Option<&'a dyn Beside>) -> Self {
         Actor { beside, ..self }
+    }
+
+    /// Goes where the app has gone, and settles there.
+    async fn follow(&self, cause: Option<&str>) -> ActResult<bool> {
+        let ceiling = self.config.idle_ceiling;
+        follow(self.app, self.timeline, self.soon, ceiling, cause).await
     }
 
     /// Settles after `inputs` marks, which `cause` led to.
