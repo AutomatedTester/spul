@@ -17,6 +17,7 @@ npm test           # reads dist, so build first
 | `src/lib/home.ts` | What the home page says, and the files that show it is true |
 | `../docs` | The guides. Each `docs/<name>.md` is the page `/docs/<name>/` |
 | `src/lib/guides.ts` | What makes a page of a guide: its title, its description and its links |
+| `src/lib/markdown.ts` | Each page in Markdown, at its address with `index.md` added, and `llms.txt`, which lists them ([the proposal](https://llmstxt.org)) |
 | `src/lib/repository.ts` | The repository's address, for every link the site has to it |
 | `src/styles/theme.css` | The colours and the type, in light and in dark |
 | `test` | What has to hold of every page: no dead link, nothing loaded from another site, text that stands out from its ground |
@@ -30,4 +31,9 @@ A guide is read on GitHub too, so write it as plain Markdown: a `# ` heading
 first, a first sentence that says what it is about, and links to files by
 their path. A link to a file that is not there stops the build.
 
-`spul ci --filter npm:spul-site` builds, checks and tests it, as CI does.
+`suite` holds what a reader does on the site, run by Spul in Chrome or Firefox on
+the built files. It is a package of the repository's, so it needs `npm ci` at the
+root. The rules for tests are in [AGENTS.md](../AGENTS.md).
+
+`spul ci --filter npm:spul-site,npm:@spul/site-suite` builds, checks and tests it
+all, as CI does.

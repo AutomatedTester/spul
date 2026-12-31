@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,7 +24,7 @@ test("a filter keeps what spul's own does", () => {
 });
 
 test("each target that is no shop's is tested by one part on each system and browser", () => {
-  const targets = ["cargo:spul", "cargo:spul-act", "cargo:spul-bench", "cargo:spul-browser", "cargo:spul-build", "cargo:spul-new", "npm:@spul/checkout", "npm:@spul/skill-scenarios", "npm:@spul/new", "py:spul-probe", CHECKS];
+  const targets = ["cargo:spul", "cargo:spul-act", "cargo:spul-bench", "cargo:spul-browser", "cargo:spul-build", "cargo:spul-new", "npm:@spul/checkout", "npm:@spul/skill-scenarios", "npm:@spul/new", CHECKS];
   // Shards and parts of one crate share a filter, so filters are what counts.
   const places = [linux.filter((p) => p.browser === "chrome"), linux.filter((p) => p.browser === "firefox"), windows];
   for (const parts of places) {
@@ -33,9 +33,18 @@ test("each target that is no shop's is tested by one part on each system and bro
   }
 });
 
+test("the service probes' own tests, which use no browser, run once on each system", () => {
+  for (const target of ["py:spul-probe", "rb:ruby", "npm:@spul/probe-node", "npm:@spul/probe-conformance"]) {
+    assert.deepEqual(linux.filter((p) => keeps(p.filter, target)).map((p) => `${p.part}, ${p.browser}`), ["spul ci, chrome"], target);
+    assert.deepEqual(windows.filter((p) => keeps(p.filter, target)).map((p) => p.part), ["spul ci"], target);
+  }
+  // The web probe's do.
+  assert.equal(linux.filter((p) => keeps(p.filter, "npm:@spul/probe-web")).length, 2);
+});
+
 test("a change to Spul itself, or to how CI runs, runs everything", () => {
   const files = [
-    "crates/spul-engine/src/lib.rs", "crates/spul-build/tests/samples/angular/package.json", "crates/spul-act/tests/common/mod.rs", "skills/agents-block.md",
+    "crates/spul-engine/src/lib.rs", "crates/spul-build/tests/samples/angular/package.json", "crates/spul-act/tests/common/mod.rs",
     "spec/protocol.schema.json", "probe/web/src/idle.ts", "spul.toml", "Cargo.lock", "package-lock.json", ".gitattributes",
     ".github/workflows/ci.yml", ".github/workflows/shops.yml", ".github/actions/setup/action.yml", ".github/plan/src/plan.ts",
   ];
@@ -59,13 +68,15 @@ test("a probe's own test file runs that probe's tests, not each service with the
 });
 
 test("a change to the website runs none of these, as it has a job of its own", () => {
-  for (const file of ["site/src/pages/new.astro", "site/README.md", "site/public/icon.svg"]) {
+  for (const file of ["site/src/pages/new.astro", "site/README.md", "site/public/icon.svg", "site/suite/site.e2e.ts"]) {
     assert.deepEqual(names([reach(file, ["npm:spul-site"], SHOPS)]), { linux: [], windows: [], shops: [] }, file);
     assert.deepEqual(reach(file, [], SHOPS), [], file);
   }
   // But for its packages, which are part of the build graph that a test reads.
   assert.ok(names([reach("site/package.json", ["npm:spul-site"], SHOPS)]).linux.includes("Rust build, gaps and bench, chrome"));
-  for (const parts of [linux, windows]) assert.ok(!parts.some(({ filter }) => keeps(filter, "npm:spul-site")));
+  for (const target of ["npm:spul-site", "npm:@spul/site-suite"]) {
+    for (const parts of [linux, windows]) assert.ok(!parts.some(({ filter }) => keeps(filter, target)), target);
+  }
 });
 
 test("a change to one shop runs that shop", () => {
@@ -177,14 +188,38 @@ test("the files Spul writes for agents run the check that they are up to date", 
   }
 });
 
+test("a skill runs its scenarios, the command line's tests and the check that the files for agents are up to date", () => {
+  for (const file of ["skills/agents-block.md", "skills/spul-run-tests/SKILL.md", "skills/subagents/spul-gap-closer.toml"]) {
+    const reached = reach(file, [], SHOPS);
+    assert.deepEqual(names([reached], needed(file, reached, [""])), {
+      linux: [
+        "spul ci, chrome", "spul ci, firefox", "skills 1, chrome", "skills 2, chrome", "skills 1, firefox", "skills 2, firefox",
+        "Rust rest, chrome", "Rust rest, firefox",
+      ],
+      windows: ["spul ci", "Rust rest"],
+      shops: [],
+    }, file);
+  }
+});
+
+test("each target that says it reads the skills is run by a change to one", () => {
+  const read = (file: string) => readFileSync(join(root, file), "utf8");
+  const declared = [...read("spul.toml").matchAll(/^\[build\.targets\."([^"]+)"\]\n(?:(?!\[).*\n)*?inputs = \[[^\]]*"skills["/]/gm)].map((m) => m[1]!);
+  // The crates that take the skills compiled into spul-skills.
+  const crates = readdirSync(join(root, "crates")).filter((crate) => /^spul-skills\b/m.test(read(`crates/${crate}/Cargo.toml`)));
+  assert.ok(declared.length >= 2 && crates.length >= 2);
+  const reached = reach("skills/agents-block.md", [], SHOPS);
+  for (const target of [...declared, ...crates.map((crate) => `cargo:${crate}`)]) assert.ok(reached.includes(target), target);
+});
+
 test("the scripts that each shop's job runs, run every shop", () => {
   assert.deepEqual(names([reach("examples/shop/scripts/gaps.ts", ["npm:@spul/shop"], SHOPS)]).shops, SHOPS);
 });
 
 test("a workflow that runs only by night or by hand runs nothing, and pull requests run no other", () => {
-  assert.deepEqual(ruled(".github/workflows/speed-nightly.yml"), []);
+  for (const name of ["speed-nightly", "skills-replays"]) assert.deepEqual(ruled(`.github/workflows/${name}.yml`), []);
   const called = [...readFileSync(join(root, ".github/workflows/ci.yml"), "utf8").matchAll(/uses: \.\/(\.github\/workflows\/\S+)/g)].map((m) => m[1]!);
-  assert.ok(called.length >= 3);
+  assert.ok(called.length >= 2);
   for (const file of called) assert.equal(ruled(file), "everything", file);
 });
 

@@ -348,7 +348,7 @@
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, true or false for focus and choose, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, navigation.ended, import.started and import.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, navigation.ended, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -364,17 +364,24 @@
           "additionalProperties": false
         },
         {
-          "description": "Gives the <select> of this node id the focus. Marks an input first and replies true. Replies false, with nothing done, if there is no such <select> any more, or it is disabled.",
+          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
           "type": "object",
           "required": ["type", "node"],
-          "properties": { "type": { "const": "focus" }, "node": { "type": "string" } },
+          "properties": { "type": { "const": "wheel" }, "node": { "type": "string" } },
           "additionalProperties": false
         },
         {
-          "description": "Selects the option of this node id in its <select>, which has the focus, and fires input and change if the choice changed. Marks an input first and replies true. Replies false, with nothing done, if there is no such option any more, or it is disabled or hidden.",
+          "description": "Gets the <select> of the option of this node id ready for the keys that choose it, once a click has opened its list. Marks an input as the browser says that it is chosen, before the page hears of it. Replies ProbeChoice, or null, with nothing done, if there is no such option any more, or it is disabled or hidden.",
           "type": "object",
           "required": ["type", "node"],
           "properties": { "type": { "const": "choose" }, "node": { "type": "string" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Ends the last choose, once its keys are pressed or will not be, and closes the list. Replies whether the option was chosen.",
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "chosen" } },
           "additionalProperties": false
         },
         {
@@ -430,7 +437,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Asks what becomes of the document's fetch or XMLHttpRequest of this method and URL (the first one, if it is redirected). Replies true once the page has taken the answer: read its body, and run the tasks that this set off. Replies false if the page gave up on the request, and null if it knows of none that it was not asked about before. See Answers the page takes in spec/probe.md.",
+          "description": "Asks what becomes of the document's fetch, XMLHttpRequest or script element that runs as soon as it comes, of this method and URL (the first one, if it is redirected). Replies true once the page has taken the answer: read its body, or run the script or heard that it failed, and run the tasks that this set off. Replies false if the page gave up on the request, and null if it knows of none that it was not asked about before. See Answers the page takes in spec/probe.md.",
           "type": "object",
           "required": ["type", "method", "url"],
           "properties": { "type": { "const": "answer.taken" }, "method": { "type": "string" }, "url": { "type": "string" } },
@@ -448,9 +455,39 @@
       },
       "additionalProperties": false
     },
+    "ProbeChoice": {
+      "description": "The reply to choose: what chooses the option.",
+      "type": "object",
+      "required": ["keys", "marks"],
+      "properties": {
+        "keys": {
+          "description": "The keys to press and release one after the other, each as WebDriver writes it. If the option is chosen already they close the list, or there are none.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "marks": {
+          "description": "How many inputs the probe marks as they are pressed: each key that the page hears, and the choice unless the option is chosen already.",
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
     "ProbeHitTest": {
       "description": "The probe's reply to a hitTest command: the id of the node at the point, or null when no node is there.",
       "type": ["string", "null"]
+    },
+    "ProbeWheel": {
+      "description": "The reply to wheel: turn the wheel at x and y, viewport CSS pixels, by dx and dy, CSS pixels to the right and down.",
+      "type": "object",
+      "required": ["x", "y", "dx", "dy"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "dx": { "type": "number" },
+        "dy": { "type": "number" }
+      },
+      "additionalProperties": false
     },
     "ProbeClockState": {
       "description": "The clock probe's reply to clock.advance and clock.now. Times are Date.now values. fired counts the timers and animation frames this command ran (0 for clock.now). next_due_ms is when the earliest pending timer is due, or null when none is.",

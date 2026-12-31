@@ -1641,6 +1641,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "percent-encoding",
  "serde_json",
  "spul-process",
  "spul-protocol",

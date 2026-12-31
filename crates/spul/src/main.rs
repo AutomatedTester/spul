@@ -88,6 +88,11 @@ enum Command {
     /// but its recording is missing or not complete. How to set up WebdriverIO:
     /// https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md
     Record {
+        /// Open the browsers on this Selenium Grid instead of on this machine,
+        /// such as http://grid.example:4444, or http://user:password@host if
+        /// it has a login.
+        #[arg(long, value_name = "ADDRESS")]
+        grid: Option<String>,
         /// The command that runs the tests, such as `npx wdio run wdio.conf.js`.
         #[arg(required = true, last = true, value_name = "COMMAND")]
         command: Vec<String>,
@@ -546,6 +551,9 @@ fn parse_ceiling(list: &str) -> Result<Ceiling, String> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if let Some(endpoint) = record::stands_in() {
+        return ExitCode::from(record::pass_on(endpoint).await);
+    }
     // Browsers, services and builds must not outlive a Spul that is killed.
     system::end_all_with_this_process();
     // The commands this runs, in other directories, write to the same file.
@@ -622,7 +630,7 @@ async fn main() -> ExitCode {
             },
             Err(code) => code,
         },
-        Command::Record { command } => record::record(&command).await,
+        Command::Record { grid, command } => record::record(grid, &command).await,
         Command::Explain { code } => explain::explain(code.as_deref()),
         Command::Timings { file } => match timings::report(&file) {
             Ok(said) => {
