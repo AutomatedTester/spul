@@ -5,12 +5,14 @@
 import { remote } from 'webdriverio';
 
 const [hostname, port, url] = process.argv.slice(2);
+const spuls = process.env.SPUL_BROWSER ?? 'chrome';
+const name = spuls === 'edge' ? 'MicrosoftEdge' : spuls;
 const browser = await remote({
   hostname,
   port: Number(port),
   logLevel: 'warn',
   // The browser Spul is configured with; Spul runs that one.
-  capabilities: { browserName: process.env.SPUL_BROWSER ?? 'chrome', webSocketUrl: true },
+  capabilities: { browserName: name, webSocketUrl: true },
 });
 if (!browser.isBidi) throw new Error('WebdriverIO did not start a BiDi session');
 

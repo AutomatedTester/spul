@@ -233,6 +233,7 @@ export class SimDaemon implements Caller {
   #act(params: Methods["act.perform"]["params"]): Methods["act.perform"]["result"] {
     const ticks = params.intent === "check" || params.intent === "uncheck";
     if (params.intent !== "tap" && !ticks) fail("not_implemented", `${params.intent} is not simulated; the live view only needs tap, check and uncheck`);
+    if (!params.locator) fail("invalid_params", `${params.intent} needs a locator`);
     const node = this.#one(params.locator);
     if (ticks && node.role !== "checkbox") fail("not_actionable", `a ${node.role} is never checked`);
     if (ticks && node.states.includes("checked") === (params.intent === "check")) {
