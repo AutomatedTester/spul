@@ -200,7 +200,7 @@ export type ProbeCommand =
   /** node: what a click there is meant for. The reply is its id if its label would hand it the click. */
   | { type: "hitTest"; x: number; y: number; node?: string }
   /** How to scroll this node into view if a panel, not the page, cuts it off. */
-  | { type: "wheel"; node: string }
+  | { type: "wheel"; node: string; bounds?: Bounds }
   /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
@@ -235,6 +235,17 @@ export type ProbeCommand =
 export interface ProbeSnapshot {
   version: number;
   root: Node;
+  /** The frames in this document's tree, in document order; absent if there are none. */
+  frames?: ProbeFrame[];
+}
+
+/** Where a frame shows its page: a point x, y of the frame's viewport is at left + x * scale, top + y * scale of its parent's. */
+export interface ProbeFrame {
+  /** The id of the frame's own node in its parent's tree. */
+  node: string;
+  left: number;
+  top: number;
+  scale: number;
 }
 
 /** The reply to a hitTest command: the node id at the point, or null. */
@@ -318,6 +329,8 @@ export interface ProbeHook {
   call(command: ProbeCommand): unknown;
   /** The latest tree version, while the tree probe is installed. */
   version?: number;
+  /** The windows of the last snapshot's `frames`, in the same order. */
+  frames?: (Window | null)[];
 }
 
 export type Stream = "action" | "tree" | "network" | "log" | "clock" | "frame" | "service" | "span";

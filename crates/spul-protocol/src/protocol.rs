@@ -668,7 +668,13 @@ pub enum ProbeCommand {
     /// cuts it off. Replies with the next turn of the wheel, or null if no
     /// panel does, none can be reached or there is no such node.
     #[serde(rename = "wheel")]
-    Wheel { node: String },
+    Wheel {
+        node: String,
+        /// The part of the node to bring into view, in viewport CSS pixels,
+        /// as when it is a frame and what matters is something in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bounds: Option<Bounds>,
+    },
     /// Gets the `<select>` of the option `node` ready for the keys that choose
     /// it, once a click has opened its list. Marks an input as the browser says
     /// that it is chosen, before the page hears of it. Replies a [`ProbeChoice`] with
@@ -767,6 +773,22 @@ pub enum ProbeCommand {
 pub struct ProbeSnapshot {
     pub version: u64,
     pub root: Node,
+    /// The frames in this document's tree, in document order.
+    /// `globalThis.__spulProbe.frames` has their windows, in the same order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<ProbeFrame>,
+}
+
+/// Where a frame shows its page. A point `x`, `y` of the frame's viewport is
+/// at `left + x * scale`, `top + y * scale` of its parent's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeFrame {
+    /// The id of the frame's own node in its parent's tree.
+    pub node: String,
+    pub left: f64,
+    pub top: f64,
+    pub scale: f64,
 }
 
 /// The probe's reply to [`ProbeCommand::HitTest`]: the id of the node at

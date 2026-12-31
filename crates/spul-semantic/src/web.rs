@@ -122,8 +122,11 @@ impl TreeSource for WebTree {
     }
 
     async fn wheel(&self, node: &str) -> ToolResult<Option<ProbeWheel>> {
-        let node = node.to_owned();
-        let reply = self.call(ProbeCommand::Wheel { node }).await?;
+        let command = ProbeCommand::Wheel {
+            node: node.to_owned(),
+            bounds: None,
+        };
+        let reply = self.call(command).await?;
         serde_json::from_value(reply.clone())
             .map_err(|e| internal(format!("the probe's turn of the wheel {reply}: {e}")))
     }
