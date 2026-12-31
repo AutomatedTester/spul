@@ -602,6 +602,72 @@ mod tests {
         assert_eq!(err.data.candidates.len(), 2);
     }
 
+    /// The words of the failed check, or none if it passes.
+    async fn state(role: &str, states: &[&str], expect: StateExpectation) -> Option<String> {
+        let mut it = node("n", role, "It", (0.0, 0.0, 10.0, 10.0));
+        it.states = states.iter().map(|s| (*s).to_owned()).collect();
+        let p = FakePage::new(page(vec![it]));
+        let params = self::expect(by_role_name(role, "It"), expect);
+        let r = check(&p, params).await.unwrap();
+        (r.outcome == Outcome::Fail).then_some(r.detail)
+    }
+
+    #[tokio::test]
+    async fn a_box_is_ticked_or_not_or_neither() {
+        let checked = |want| StateExpectation {
+            checked: Some(want),
+            ..StateExpectation::default()
+        };
+        assert_eq!(state("checkbox", &["checked"], checked(true)).await, None);
+        assert_eq!(state("radio", &[], checked(false)).await, None);
+        for (role, states, want, says) in [
+            (
+                "checkbox",
+                &[][..],
+                true,
+                "expected checked, but it is not checked",
+            ),
+            (
+                "switch",
+                &["checked"],
+                false,
+                "expected not checked, but it is checked",
+            ),
+            ("checkbox", &["mixed"], true, "partly checked"),
+            ("checkbox", &["mixed"], false, "partly checked"),
+            ("heading", &[], false, "a heading is never checked"),
+        ] {
+            let found = state(role, states, checked(want)).await.expect(says);
+            assert!(found.contains(says), "{says} in {found}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_element_is_selected_or_current_or_not() {
+        let selected = |want| StateExpectation {
+            selected: Some(want),
+            ..StateExpectation::default()
+        };
+        assert_eq!(state("tab", &["selected"], selected(true)).await, None);
+        assert_eq!(state("option", &[], selected(false)).await, None);
+        let found = state("tab", &[], selected(true)).await.unwrap();
+        assert!(found.contains("but it is not selected"), "{found}");
+        let found = state("checkbox", &[], selected(false)).await.unwrap();
+        assert!(found.contains("a checkbox is never selected"), "{found}");
+
+        let current = |want| StateExpectation {
+            current: Some(want),
+            ..StateExpectation::default()
+        };
+        assert_eq!(state("link", &["current"], current(true)).await, None);
+        assert_eq!(state("link", &[], current(false)).await, None);
+        let found = state("link", &["current"], current(false)).await.unwrap();
+        assert!(
+            found.contains("expected not current, but it is current"),
+            "{found}"
+        );
+    }
+
     /// A basket of three, one of them hidden, and one with no area.
     async fn counted(contains: Option<&str>, count: u64) -> AssertResult {
         let item =
