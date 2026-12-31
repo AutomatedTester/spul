@@ -6,7 +6,7 @@ What changes is the browser they run in, and that nothing has to wait.
 
 ## Which browsers your tests run in
 
-Spul drives the Chrome and the Firefox that people use, through WebDriver BiDi, the
+Spul drives the Chrome, the Edge and the Firefox that people use, through WebDriver BiDi, the
 W3C's standard for it. Playwright downloads browsers of its own. Unless you set a
 `channel`, this is what each one runs, in Playwright 1.66:
 
@@ -20,11 +20,13 @@ So a test can pass in Playwright and fail here because the browser is another on
 see that before you move anything, run your suite in the browsers that Spul uses:
 
 - **Chrome:** set `channel: "chrome"`.
+- **Edge:** set `channel: "msedge"`. Playwright runs the real Edge there, as Spul does with
+  `SPUL_BROWSER=edge`.
 - **Firefox:** set `channel: "moz-firefox"`. On Linux it looks for the snap, so for any
   other Firefox set `launchOptions.executablePath` too. Playwright 1.66 has this
   channel, but its docs do not mention it, so it may change.
 
-What fails then has nothing to do with Spul. In Chrome it is a difference between the
+What fails then has nothing to do with Spul. In Chrome and Edge it is a difference between the
 browsers. In Firefox it can also be Playwright, whose support for this channel is not
 complete: `emulateMedia({ reducedMotion })`, for one, does nothing there.
 
@@ -39,7 +41,7 @@ Keep these tests in Playwright. Spul has nothing for them yet:
 
 | The test | Why it stays |
 | --- | --- |
-| Runs in WebKit or Edge | Spul runs in Chrome and Firefox |
+| Runs in WebKit | Spul runs in Chrome, Edge and Firefox |
 | Needs a phone's touch or user agent, as `devices["iPhone 15"]` gives | Spul sets the size of the page, the locale and the time zone |
 | Uploads or downloads a file, drags something, clicks twice or with the right button, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
 | Fills in a date, or moves a slider | `type()` does not set these yet. On a date it passes, and the field stays empty |
