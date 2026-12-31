@@ -364,10 +364,10 @@
           "additionalProperties": false
         },
         {
-          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
+          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. bounds is the part of it to bring into view, in viewport CSS pixels, as when it is a frame and what matters is something in it; left out, it is the whole node. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
           "type": "object",
           "required": ["type", "node"],
-          "properties": { "type": { "const": "wheel" }, "node": { "type": "string" } },
+          "properties": { "type": { "const": "wheel" }, "node": { "type": "string" }, "bounds": { "$ref": "#/$defs/Bounds" } },
           "additionalProperties": false
         },
         {
