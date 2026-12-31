@@ -1730,6 +1730,29 @@ async fn a_service_has_databases_on_postgres_and_redis_at_once() {
 }
 
 #[tokio::test]
+async fn a_service_has_two_mongodb_databases_on_a_virtual_clock_or_in_real_time() {
+    let databases = "database = [\"shop\", \"stock\"]\n\n\
+                     [databases.shop]\nengine = \"mongodb\"\nvariable = \"SHOP_DATABASE_URL\"\n\n\
+                     [databases.stock]\nengine = \"mongodb\"\nvariable = \"STOCK_DATABASE_URL\"";
+    for clock in ["", "\nclock = { mode = \"real\" }"] {
+        let dir = repo(&format!("{BOTH}{clock}"), databases);
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => {
+                let required = std::env::var("SPUL_REQUIRE_MONGODB").as_deref() == Ok("1");
+                let cannot = e.message.contains("no MongoDB found");
+                assert!(cannot && !required, "{}", e.message);
+                return eprintln!("skipped: {}", e.message);
+            }
+        };
+        let reply = api.send("pricing", "GET", "/databases").await;
+        let wanted = json!({"SHOP_DATABASE_URL": "shop", "STOCK_DATABASE_URL": "stock"});
+        assert_eq!(reply["body"], wanted);
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
+#[tokio::test]
 async fn two_runs_with_bullmq_jobs_record_the_same_timeline() {
     let dir = shop_on_bullmq();
     let mut runs = Vec::new();
