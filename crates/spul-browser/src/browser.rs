@@ -815,6 +815,9 @@ where
 impl Browser {
     /// Starts the browser (and, for Chrome, chromedriver) and opens a BiDi
     /// session.
+    ///
+    /// Each step has a limit of its own, and its error names the step. A test
+    /// that limits the whole start only learns that it was slow.
     pub async fn launch(options: &LaunchOptions) -> ToolResult<Self> {
         with_a_named_tab(options.browser, || Self::start(options)).await
     }
