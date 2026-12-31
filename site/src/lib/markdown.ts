@@ -64,6 +64,7 @@ export const homeMarkdown = (): string =>
     // The picture's colours are not here to be read.
     caption.says.replace(/^.*? They match/, "Two runs, the last that passed and one that failed. They match"),
     steps.map(({ who, says, differs }, at) => `${at + 1}. ${who}: ${says}. ${differs ?? "Same in both runs"}.`).join("\n"),
+    `[See this failure, event by event](${SITE}${markdownOf(demo.ADDRESS)}).`,
     `## ${install.says}`,
     block(install.commands.join("\n")),
     `${frameworks.says} See [each version](${SITE}${markdownOf("/docs/frameworks/")}), and [how fast Spul is](${SITE}${markdownOf("/numbers/")}).`,
