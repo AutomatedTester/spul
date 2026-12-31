@@ -26,7 +26,7 @@ import {
   type ProbeHandlers,
   type IdleMessage,
 } from "../src/idle.ts";
-import { taskQueue } from "../src/probe.ts";
+import { probeGlobal, taskQueue } from "../src/probe.ts";
 
 /** Lets queued microtasks (the tracker's re-check) run. */
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -186,6 +186,19 @@ function installed() {
   installIdle(w.win as never, t);
   return { ...w, t, sent };
 }
+
+test("a probe that comes after the page's scripts says that it was late", () => {
+  for (const [scripts, late] of [
+    [undefined, false],
+    [[], false],
+    [[{}], true],
+  ] as const) {
+    const { win } = fakeWindow();
+    Object.assign(win, { document: { readyState: "loading", scripts } });
+    installIdle(win as never, tracker().t);
+    assert.equal(probeGlobal(win).late, late);
+  }
+});
 
 test("a pending fetch is busy until it settles, named by method and URL", async () => {
   const p = installed();

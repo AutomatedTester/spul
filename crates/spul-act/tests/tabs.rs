@@ -1,7 +1,7 @@
 //! Following the app into the tabs it opens, in a real browser (Chrome, or
 //! Firefox with `SPUL_BROWSER=firefox`), through the whole action pipeline.
-//! No gate answers these pages' requests, so links here can be without
-//! `rel=opener` in every version of Chrome: see `spul-engine`'s `tabs.rs`.
+//! Most links here have `rel=opener`, as Chrome can run the scripts of a tab
+//! without an opener before Spul's: `Tab::follow` and the last test say more.
 //! The page is on `127.0.0.1`, and `SITE` stands for the same server on
 //! `localhost`, which browsers treat as another site.
 //!
@@ -18,7 +18,7 @@ use spul_browser::{
     BrowserSession,
 };
 use spul_protocol::{
-    protocol::{ActPerformParams, Intent, Locator},
+    protocol::{ActPerformParams, Error, ErrorKind, Intent, Locator},
     timeline::{Origin, RunOutcome, Stream},
     tool::ToolResult,
 };
@@ -69,18 +69,20 @@ async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
 }
 
 const HOME: &str = "<title>Home</title>\
-    <a href=/next target=_blank>Plain</a>\
-    <a href=/slow target=_blank>Slow</a>\
-    <a href=SITE/next target=_blank>Elsewhere</a>\
+    <a href=/next target=_blank rel=opener>Plain</a>\
+    <a href=/slow target=_blank rel=opener>Slow</a>\
+    <a href=SITE/next target=_blank rel=opener>Elsewhere</a>\
+    <a href=/next target=_blank>Alone</a>\
     <a href=/next target=help>Named</a>\
     <a href=/next target=_blank onclick='event.preventDefault()'>Kept</a>\
-    <form action=/next target=_blank><button>Send</button></form>\
+    <form action=/next target=_blank rel=opener><button>Send</button></form>\
     <button onclick=\"window.open('/next', '', 'noopener')\">Cut off</button>\
     <button onclick=\"window.open('/next').close()\">Brief</button>\
     <button onclick=\"this.textContent = 'Pressed ' + event.isTrusted\">Press</button>\
     <iframe src=/card title=Here></iframe><iframe src=SITE/card title=There></iframe>";
 
-const CARD: &str = "<title>Card</title><a target=_blank id=a>x</a><button id=b>x</button>\
+const CARD: &str =
+    "<title>Card</title><a target=_blank rel=opener id=a>x</a><button id=b>x</button>\
     <script>const at = location.hostname; a.href = '/next'; a.textContent = `Link ${at}`;\
       b.textContent = `Script ${at}`; b.onclick = () => { window.open('/next') }</script>";
 
@@ -161,6 +163,11 @@ impl App {
     }
 
     async fn tap(&self, role: &str, name: &str) {
+        let tapped = self.try_tap(role, name).await;
+        tapped.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    }
+
+    async fn try_tap(&self, role: &str, name: &str) -> Result<(), Error> {
         let mut actor = Actor::new(self.tab.as_ref(), &self.tree, &Discard);
         actor.config.idle_ceiling = CEILING;
         within(actor.perform(&ActPerformParams {
@@ -175,7 +182,7 @@ impl App {
             ..ActPerformParams::default()
         }))
         .await
-        .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        .map(|_| ())
     }
 
     /// The page in front, and all it shows.
@@ -251,7 +258,6 @@ async fn whatever_opens_a_tab_leads_into_it() {
         ("link", "Elsewhere"),
         ("link", "Named"),
         ("button", "Send"),
-        ("button", "Cut off"),
     ] {
         app.goes_and_comes_back(role, name).await;
     }
@@ -300,6 +306,34 @@ async fn the_document_that_opened_a_tab_is_told_that_it_is_there() {
     ] {
         app.goes_and_comes_back(role, name).await;
         assert_eq!(app.told().await, told, "{name}");
+    }
+    app.close().await;
+}
+
+/// Chrome can run the scripts of a tab without an opener before Spul's. What
+/// they set off is then unseen, and that is an error of Spul's, never a page
+/// taken as settled.
+#[tokio::test]
+async fn a_tab_without_an_opener_is_never_taken_as_settled_unwatched() {
+    let Some(app) = App::open().await else {
+        return;
+    };
+    let firefox = std::env::var("SPUL_BROWSER").is_ok_and(|b| b == "firefox");
+    for (role, name) in [("link", "Alone"), ("button", "Cut off")].repeat(5) {
+        match app.try_tap(role, name).await {
+            Ok(()) => {
+                let (at, tree) = app.page().await;
+                assert_eq!(at, "Next", "{name}: {tree}");
+                assert!(tree.contains("Ready"), "{name}: {tree}");
+            }
+            Err(e) => {
+                assert!(!firefox, "{name}: {e:?}");
+                assert_eq!(e.data.kind, ErrorKind::ToolError, "{name}: {e:?}");
+                assert!(e.message.contains("rel=opener"), "{name}: {e:?}");
+            }
+        }
+        app.close_tab().await;
+        assert_eq!(app.page().await.0, "Home", "{name}");
     }
     app.close().await;
 }
