@@ -1,5 +1,6 @@
 // @live spul-daemon: a real Spul daemon serves the website's built files and drives them in a browser.
 import { expect } from "../../client/ts/src/index.ts";
+import { steps } from "../src/lib/demo.ts";
 import { open, test } from "./harness.ts";
 
 test("the home page leads to the guides, and a guide leads home", async (session) => {
@@ -89,4 +90,25 @@ test("the numbers page is in the menu, and shows the earlier runs of a number", 
   await app.button("Earlier runs of One tap in Chrome").tap();
   await expect(app.role("list", "Earlier runs of One tap in Chrome")).toBeVisible();
   await expect(app.link("This page in Markdown")).toBeVisible();
+});
+
+test("the demo follows a failed test to its cause", async (session) => {
+  const { app } = session;
+  await open(session, "/demo/");
+  await expect(app.heading("One failed test, followed to its cause")).toBeVisible();
+  // Spul's tree does not go into frames, so this looks at the live view on a
+  // page of its own.
+  await expect(app.role("iframe", "Spul live view")).toBeVisible();
+  await app.link("Open the live view on a page of its own").tap();
+  await expect(app.heading("Run discount-failed")).toBeVisible();
+  const { event } = steps.at(-1)!;
+  await app.region("First divergence from discount-passed").button(`Show event ${event}`).tap();
+  await expect(app.heading(`Event ${event}`)).toBeVisible();
+});
+
+test("the demo has the run that passed too", async (session) => {
+  const { app } = session;
+  await open(session, "/demo/live/view.html");
+  await app.navigation("Runs").button("discount-passed").tap();
+  await expect(app.heading("Run discount-passed")).toBeVisible();
 });
