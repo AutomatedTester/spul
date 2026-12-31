@@ -412,6 +412,18 @@ daemon, which sends `navigation.ended` with the URL the page set off for.
 The probe then stops waiting, unless it has since set off for another URL.
 A navigation the page itself hears was aborted needs no command.
 
+A link that downloads (`NavigateEvent.downloadRequest`) is pending work too,
+`download`, and ends the same way. For every download the daemon sends
+`navigation.ended` with `download` once the browser has the whole file, or has
+given up on it, so the page settles with what it saved. Each one ends one wait,
+because a page can ask for a file twice at once. Chrome does not say where a
+redirect to a file began, so one for a URL that no wait is for ends the page's
+first wait for a file.
+
+Only the top-level document waits for the files of its own links. One that a link
+in a frame starts, or a page opened in another tab, is recorded when it comes,
+but no action waits for it.
+
 ## The clock probe
 
 Under a virtual clock (`clock.mode = "virtual"` in `[world]`, see
