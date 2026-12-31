@@ -119,13 +119,13 @@ async fn type_into(browser: &Chromium, tree: &WebTree, role: &str, name: &str, t
     within(actor.perform(&ActPerformParams {
         session: "s".into(),
         intent: Intent::Type,
-        locator: Locator {
+        locator: Some(Locator {
             role: Some(role.into()),
             name: Some(name.into()),
             ..Locator::default()
-        },
+        }),
         text: Some(text.into()),
-        max_bytes: None,
+        ..ActPerformParams::default()
     }))
     .await
     .unwrap();

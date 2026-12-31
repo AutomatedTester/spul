@@ -33,7 +33,7 @@ impl Engine for App {
     }
 
     async fn act(&self, _: &Session, p: ActPerformParams) -> EngineResult<ActPerformResult> {
-        let outcome = if p.locator.name.as_deref() == Some("Broken") {
+        let outcome = if p.locator.as_ref().and_then(|l| l.name.as_deref()) == Some("Broken") {
             Outcome::Fail
         } else {
             Outcome::Pass

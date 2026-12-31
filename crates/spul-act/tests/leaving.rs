@@ -230,13 +230,13 @@ impl<S: BrowserSession + 'static> App<S> {
         within(actor.perform(&ActPerformParams {
             session: "s".into(),
             intent,
-            locator: Locator {
+            locator: Some(Locator {
                 role: Some(role.into()),
                 name: Some(name.into()),
                 ..Locator::default()
-            },
+            }),
             text: text.map(str::to_owned),
-            max_bytes: None,
+            ..ActPerformParams::default()
         }))
         .await
         .unwrap_or_else(|e| panic!("{intent:?} {name}: {e:?}"));
