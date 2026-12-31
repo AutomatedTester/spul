@@ -122,3 +122,21 @@ test("a request that the browser never told of is not taken for the next", async
   await run();
   assert.deepEqual(told, [true]);
 });
+
+test("a request that the page only may make is forgotten if the gate does not ask", async () => {
+  const { answers, told, ask, run, wait } = page();
+  answers.asks("GET", "a.js", true);
+  wait();
+  ask("http://shop.test/cart/a.js");
+  await run();
+  assert.deepEqual(told, [null]);
+  // One it has asked about is waited for.
+  const made = answers.asks("GET", "b.js", true);
+  ask("http://shop.test/cart/b.js");
+  wait();
+  await run();
+  assert.deepEqual(told, [null]);
+  made.answered();
+  await run();
+  assert.deepEqual(told, [null, true]);
+});
