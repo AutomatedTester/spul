@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:59eedb780bb9536f07ab059bc73f33c5969a0e72cbc6c80963f34f9a682e3f9e
+# spul:generated sha256:79743548cd62334f143d56bca1bf151112d03e333ec527dc5dd8bef35df81b3f
 name: spul-move-from-playwright
 description: "Move a project's Playwright tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace Playwright tests."
 license: Apache-2.0
@@ -16,7 +16,7 @@ line: read what each test is about, and write that.
 1. **Sort the specs.** Read `playwright.config.*`, then the specs, fixtures and page
    objects. Some tests stay in Playwright, as Spul has nothing for them. They need:
 
-   - WebKit or Edge, a phone's touch or user agent, or a site the project does not build;
+   - WebKit, a phone's touch or user agent, or a site the project does not build;
    - a file upload or download, a drag, a double or right click, or a key pressed by itself
      (Enter after typing works);
    - a date field or a slider: `type` leaves a date empty, and passes;
@@ -28,12 +28,13 @@ line: read what each test is about, and write that.
    spec that needs the least set up, unless they named one.
 
 2. **See the old spec pass.** Run it alone, in the browser that Spul uses:
-   `npx playwright test <file> --project <name>`, where that project has `channel: "chrome"`. If none has, add one
-   in a copy of the config beside it, name it with `--config`, and delete it after. Without a
-   channel, Playwright runs browsers of its own: Chrome Headless Shell, and a Firefox and a
-   WebKit with its patches. A test that passes there and fails in Chrome has met a difference
-   between browsers: tell the person. So too for one that fails now, or passes only when it is
-   retried: it is not one to copy. If it cannot run here, say so and go on.
+   `npx playwright test <file> --project <name>`, where that project has
+   `channel: "chrome"`, or `"msedge"` for Edge. If none has, add one in a copy of the
+   config beside it, name it with `--config`, and delete it after. Without a channel,
+   Playwright runs browsers of its own: Chrome Headless Shell, and a Firefox and a WebKit
+   with its patches. A test that passes there and fails in Chrome has met a difference
+   between browsers: tell the person. So too for one that fails now, or passes only when
+   it is retried: it is not one to copy. If it cannot run here, say so and go on.
 
 3. **Let Spul start the app.** If `spul.toml` runs it already, skip this. Otherwise
    `spul init --config` writes the tables for the web frameworks it knows. In
