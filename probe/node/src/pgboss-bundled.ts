@@ -48,7 +48,10 @@ export function findPgBoss(probe: BossProbe, known: WeakSet<object>): void {
     if (!proto) return;
     if (found.has(proto)) setUp(made as Manager);
     if (making && !seen.has(proto) && names(proto) === REGISTRAR) startApart(proto);
-    if (making && DATABASE.every((name) => own(proto, name))) setUpDatabase(made, probe.own);
+    if (making && DATABASE.every((name) => own(proto, name))) {
+      if (probe.clock) waitForTurn(made as Database);
+      setUpDatabase(made, probe.own);
+    }
     // Each kind once, and what it extends: the service can extend `PgBoss`.
     for (let at: object | null = proto; at && at !== EventEmitter.prototype && !seen.has(at); at = Object.getPrototypeOf(at) as object | null) {
       if (isBoss(at) && own(at, "schedule")) {
@@ -147,6 +150,23 @@ function setUpDatabase(db: { clock?: PgBossClock }, real: BossProbe["own"]): voi
       clearInterval: (handle) => real.clearInterval(handle as NodeJS.Timeout),
     };
   });
+}
+
+/** A claim of the row where the parts of pg-boss say when each last did its work, unless it is locked. */
+const CLAIM = /(\.version\s+WHERE\s[^;]*?\sFOR NO KEY UPDATE) SKIP LOCKED/;
+
+/**
+ * Has each part of pg-boss wait for the others at the row where they say when
+ * they last did their work, as before 12.44.0. All that are due are so at once
+ * when the clock moves, and one that finds the row locked would come back a
+ * second later: by a clock that stands still again. Schedules look back a
+ * minute only, so their jobs would be lost.
+ */
+function waitForTurn(db: Database): void {
+  const { executeSql } = db;
+  db.executeSql = function (this: Database, text, ...rest) {
+    return executeSql.call(this, text.replace(CLAIM, "$1"), ...rest);
+  };
 }
 
 type Call = (this: unknown, ...args: unknown[]) => unknown;
