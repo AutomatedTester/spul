@@ -453,10 +453,10 @@
           "additionalProperties": false
         },
         {
-          "description": "The page's navigation to url ended and brought no new page: a download, an answer with no content, or a failure. The probe stops waiting for that page. Does nothing if the probe is not waiting for url. Replies null.",
+          "description": "The page's navigation to url ended and brought no new page: a download that is complete or was given up, an answer with no content, or a failure. The probe stops waiting for that page. Does nothing if the probe is not waiting for url. Replies null.",
           "type": "object",
           "required": ["type", "url"],
-          "properties": { "type": { "const": "navigation.ended" }, "url": { "type": "string" } },
+          "properties": { "type": { "const": "navigation.ended" }, "url": { "type": "string" }, "download": { "description": "True for a file, which the browser has or gave up on. That ends one wait, not all for url, and the first one for any file if none is for url. Absent for anything else.", "type": "boolean" } },
           "additionalProperties": false
         },
         {
@@ -759,8 +759,8 @@
       "additionalProperties": false
     },
     "Lifecycle": {
-      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. back and forward: the person goes one step back or forward in the app's history, with the browser's own button or the platform's, not one the app shows; on web, with no step to go to, it fails as the app's failure (not_actionable). reload: the person loads the page again with the browser's own button; there is none in a native app. An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
-      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "reload"]
+      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. back and forward: the person goes one step back or forward in the app's history, with the browser's own button or the platform's, not one the app shows; on web, with no step to go to, it fails as the app's failure (not_actionable). reload: the person loads the page again with the browser's own button; there is none in a native app. offline: the app loses its network, and each request it makes from then on fails, whatever would have answered it, until online gives it back. An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
+      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "reload", "offline", "online"]
     },
     "AppLifecycleParams": {
       "description": "Sends the session's app a lifecycle event, then answers once the app has settled after the event's lifecycle busy mark, as act.perform does after an input's, or, when the event shows another page in place of the marked one, once that page has. url is required for open_link and payload for push, and neither is allowed otherwise. Spul records it on the action stream (timeline LifecycleBody).",
@@ -916,6 +916,17 @@
       ],
       "additionalProperties": false
     },
+    "Download": {
+      "description": "A file the browser saved for the person. name is the one it suggested, bytes its size, and handle reads what is in it (handle.read), for as long as the run lasts. Spul records it on the log stream as {level, text, source, bytes, file}: source is download, text the name and file the blob that holds it. One that failed has level warn, and an error in place of bytes and file. The file itself is not left on disk.",
+      "type": "object",
+      "required": ["name", "bytes", "handle"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "handle": { "$ref": "#/$defs/Handle" }
+      },
+      "additionalProperties": false
+    },
     "ActPerformResult": {
       "type": "object",
       "required": ["outcome", "received_by", "diff"],
@@ -924,7 +935,8 @@
         "received_by": { "type": "string" },
         "diff": { "description": "Cut like tree.get when it would pass max_bytes: a replaced subtree keeps its smaller form and the rest is in handles.", "$ref": "#/$defs/TreeDiff" },
         "bytes": { "type": "integer", "minimum": 0 },
-        "handles": { "type": "array", "items": { "$ref": "#/$defs/Handle" } }
+        "handles": { "type": "array", "items": { "$ref": "#/$defs/Handle" } },
+        "downloads": { "description": "The files that the browser saved because of the action, in the order they were complete. Absent if there were none. The action waits for a file that a link of the page or a navigation started to download, but not for one of a link in a frame or of another tab. One that failed is not here.", "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Download" } }
       },
       "additionalProperties": false
     },
@@ -1403,7 +1415,7 @@
       "additionalProperties": false
     },
     "HandleReadResult": {
-      "description": "The part: value is what the cut reply left out at that place, in the shape it would have had there (a Node for a subtree, an array of events, of run items or of findings). Cut again to fit max_bytes, it lists handles of its own. A handle to stored bytes, such as a frame's image, reads them whole: value is the bytes in base64 and media_type is their format (image/png for a frame). Bytes are never cut; ones that do not fit max_bytes fail with invalid_params, whose next call has room for them.",
+      "description": "The part: value is what the cut reply left out at that place, in the shape it would have had there (a Node for a subtree, an array of events, of run items or of findings). Cut again to fit max_bytes, it lists handles of its own. A handle to stored bytes, such as a frame's image or a download, reads them whole: value is the bytes in base64 and media_type is their format (image/png for a frame, application/octet-stream for a download). Bytes are never cut; ones that do not fit max_bytes fail with invalid_params, whose next call has room for them.",
       "type": "object",
       "required": ["value", "bytes", "handles"],
       "properties": {

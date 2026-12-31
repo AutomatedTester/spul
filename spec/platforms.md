@@ -72,6 +72,8 @@ because it acts on the app, beside `app.open`; the client calls it as
 | `back` | one step back in the tab's history, as with the browser's button | Android: the system's back button or gesture; iOS: none |
 | `forward` | one step forward in the tab's history | none |
 | `reload` | the page is loaded again, as with the browser's button | none |
+| `offline` | the browser has no network: `navigator.onLine` is false, and the page gets an `offline` event | the app has no network, as in airplane mode |
+| `online` | the network is back, and the page gets an `online` event | the network is back |
 
 `url` goes with `open_link` and `payload` with `push`, and with nothing
 else. The payload is delivered as its JSON text, so `event.data.json()`
@@ -98,6 +100,16 @@ first screen the app leaves the screen.
 kept in memory is gone, and what it stored is still there. On web it is
 WebDriver BiDi's `browsingContext.reload`. Before the app has opened a page it
 fails with `not_actionable`.
+
+Between `offline` and `online` each request that the app starts fails, also
+one that a fixture, a tape or a service of the slice would have answered, and
+none of those is used up. A page's service worker still answers from what it
+kept, as that needs no network. Where a browser does not take the network from
+service workers and shared workers, theirs still goes out: `docs/limits.md` says
+which do not. What was open before stays open: neither
+browser ends a stream or a WebSocket. Only the app is offline: the services
+of the slice, and `http.send`, are not. A session starts online. Before
+`app.open` there is no page to tell, and both fail with `not_actionable`.
 
 An event the platform has none of fails with `invalid_params`, whose
 `choices` list the events it has. An event the platform has but Spul
