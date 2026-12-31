@@ -177,6 +177,11 @@ nav a {
   max-width: 760px;
 }
 
+.story .demo {
+  margin-top: 28px;
+  font-weight: 700;
+}
+
 ol {
   display: flex;
   flex-wrap: wrap;
