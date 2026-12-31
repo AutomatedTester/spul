@@ -108,7 +108,7 @@ line: read what each test is about, and write that.
 | `addValue(v)` | `type(old + v)` |
 | `keys("Enter")` after typing | `type("mug\n")` |
 | `selectByVisibleText(v)` | `choose(v)` |
-| `click` on a checkbox to set it | `check()`, `uncheck()`: they press only if they have to. A box that the page hides is pressed on its label. If that has none a person can see, or the box has `display: none`, leave that test where it is, and say so |
+| `click` on a checkbox to set it | `check()`, `uncheck()`: they press only if they have to. A box that the page hides is pressed on its label. If that has none a person can see, or the box has `display: none` or `visibility: hidden`, leave that test where it is, and say so |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
 | `browser.refresh()` | `session.reload()` |
 | `waitForDisplayed`, `waitUntil`, `pause` | Nothing if it only waited. If it checks something, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
