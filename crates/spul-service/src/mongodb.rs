@@ -22,7 +22,7 @@ use tokio::time::{sleep, timeout, Instant};
 
 use crate::directory::{copy, free_port, Directory};
 use crate::engine::{self, Server};
-use crate::run::{failed, Process};
+use crate::run::{failed_saying, Process};
 use crate::system;
 
 mod wire;
@@ -140,9 +140,9 @@ impl Mongodb {
     pub async fn ask(&self, database: &str, command: Document) -> ToolResult<Document> {
         let what = command.keys().next().cloned().unwrap_or_default();
         let why = match timeout(ANSWER, wire::ask(self.port, database, command)).await {
-            Ok(Ok(answer)) => match answer.get_str("errmsg") {
-                Ok(why) => why.to_owned(),
-                Err(_) => return Ok(answer),
+            Ok(Ok(answer)) => match refused(&answer) {
+                Some(why) => why,
+                None => return Ok(answer),
             },
             Ok(Err(e)) => e.to_string(),
             Err(_) => format!("no answer in {} s", ANSWER.as_secs()),
@@ -283,11 +283,37 @@ impl engine::Template for Template {
     }
 }
 
+/// Why the server did not do all that a command asks. A write that fails is
+/// in a list of its own, in an answer that says that all is well.
+fn refused(answer: &Document) -> Option<String> {
+    let writes = answer.get_array("writeErrors").ok();
+    let write = writes.and_then(|writes| writes.first()?.as_document());
+    let concern = answer.get_document("writeConcernError").ok();
+    let why = [Some(answer), write, concern].into_iter().flatten();
+    let mut why = why.filter_map(|of| of.get_str("errmsg").ok());
+    why.next().map(str::to_owned)
+}
+
 /// Why there is no server.
 enum Failed {
     /// It ended, as it does when its port is taken: another may do.
     Exited(ToolError),
     Otherwise(ToolError),
+}
+
+/// That `server` failed, quoting what it said was wrong.
+fn failed(server: &Process, what: &str) -> ToolError {
+    failed_saying(server, what, tells)
+}
+
+/// Whether a line of the server's output says what is wrong: one that is no
+/// part of its log, or an error there. Its log is JSON, most of it on what
+/// goes well.
+fn tells(line: &str) -> bool {
+    !line.starts_with('{')
+        || [r#""s":"E""#, r#""s":"F""#]
+            .iter()
+            .any(|s| line.contains(s))
 }
 
 /// Starts `program` on `port` and the data in `dir`. No document expires
@@ -365,4 +391,17 @@ fn program() -> ToolResult<PathBuf> {
     }
     std::path::absolute(&program)
         .map_err(|e| internal(format!("SPUL_MONGOD {}: {e}", program.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_quotes_what_went_wrong_and_not_the_rest_of_the_log() {
+        assert!(tells("mongod: error while loading shared libraries"));
+        assert!(tells(r#"{"s":"E",  "msg":"Address already in use"}"#));
+        assert!(tells(r#"{"s":"F",  "msg":"aborting"}"#));
+        assert!(!tells(r#"{"s":"I",  "msg":"Shutting down"}"#));
+    }
 }

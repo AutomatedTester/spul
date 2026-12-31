@@ -76,6 +76,9 @@ async fn each_server_starts_empty_shares_nothing_and_has_transactions() {
 
     let order = doc! {"insert": "orders", "documents": [{"n": 1}]};
     one.ask("shop", order.clone()).await.unwrap();
+    let twice = doc! {"insert": "orders", "documents": [{"_id": 1}, {"_id": 1}]};
+    let twice = two.ask("other", twice).await.unwrap_err().to_string();
+    assert!(twice.contains("duplicate key"), "{twice}");
     assert_eq!((orders(&one).await, orders(&two).await), (1, 0));
 
     for (end, left) in [("abortTransaction", 0), ("commitTransaction", 1)] {

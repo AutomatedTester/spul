@@ -25,7 +25,7 @@ mod common;
 /// A service of the standard library alone. The shop asks pricing for each
 /// quote; pricing's `/slow` answers a second later on its own clock.
 const APP: &str = r#"
-import asyncio, http.client, http.server, json, os, signal, socket, subprocess, sys, threading, time, urllib.parse, urllib.request
+import asyncio, http.client, http.server, json, os, signal, socket, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
 
 # The first request would build this, which takes most of a second on
 # Windows. Spul cannot see a request that a thread has yet to send, so it
@@ -169,6 +169,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/databases":
             named = {k: v.rsplit("/", 1)[1] for k, v in os.environ.items() if k.endswith("DATABASE_URL")}
             return self.answer(200, named)
+        if self.path == "/expires":
+            # Whether MongoDB deletes, by its own clock, what has expired.
+            ask = b"\x10getParameter\0\1\0\0\0\x10ttlMonitorEnabled\0\1\0\0\0\x02$db\0\6\0\0\0admin\0\0"
+            ask = bytes(5) + struct.pack("<i", len(ask) + 4) + ask
+            to = urllib.parse.urlsplit(os.environ["SHOP_DATABASE_URL"])
+            with socket.create_connection((to.hostname, to.port)) as mongo:
+                mongo.sendall(struct.pack("<4i", len(ask) + 16, 1, 0, 2013) + ask)
+                said = mongo.recv(4096).split(b"ttlMonitorEnabled\0")[1]
+                return self.answer(200, {"expires": said[0] == 1})
         if self.path == "/ping":
             # Whether each of its databases answers: Postgres, then Redis.
             read = subprocess.run([os.environ["PSQL"], "-XAt", "-c", "SELECT 1", os.environ["DATABASE_URL"]], capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -1734,7 +1743,7 @@ async fn a_service_has_two_mongodb_databases_on_a_virtual_clock_or_in_real_time(
     let databases = "database = [\"shop\", \"stock\"]\n\n\
                      [databases.shop]\nengine = \"mongodb\"\nvariable = \"SHOP_DATABASE_URL\"\n\n\
                      [databases.stock]\nengine = \"mongodb\"\nvariable = \"STOCK_DATABASE_URL\"";
-    for clock in ["", "\nclock = { mode = \"real\" }"] {
+    for (clock, expires) in [("", false), ("\nclock = { mode = \"real\" }", true)] {
         let dir = repo(&format!("{BOTH}{clock}"), databases);
         let api = match start(dir.path()).await {
             Ok(api) => api,
@@ -1748,6 +1757,8 @@ async fn a_service_has_two_mongodb_databases_on_a_virtual_clock_or_in_real_time(
         let reply = api.send("pricing", "GET", "/databases").await;
         let wanted = json!({"SHOP_DATABASE_URL": "shop", "STOCK_DATABASE_URL": "stock"});
         assert_eq!(reply["body"], wanted);
+        let reply = api.send("pricing", "GET", "/expires").await;
+        assert_eq!(reply["body"], json!({"expires": expires}));
         assert_eq!(api.end().await.outcome, RunOutcome::Pass);
     }
 }

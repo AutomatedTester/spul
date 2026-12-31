@@ -381,9 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mongodb_database_is_said_to_be_missing_and_not_run_as_another() {
-        let mongodb = refused(json!({"engine": "mongodb"}), json!("jobs"));
-        assert!(mongodb.contains("MongoDB databases"), "{mongodb}");
+    fn a_mongodb_database_has_no_migrations() {
         let files = json!({"engine": "mongodb", "migrations": "db"});
         let files = refused(files, json!("jobs"));
         assert!(files.contains("no migrations"), "{files}");

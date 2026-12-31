@@ -63,8 +63,8 @@ pub trait Server: Debug + Send + Sync {
     async fn keep(self: Box<Self>) -> ToolResult<Arc<dyn Template>>;
 
     /// Says that the session has no clock of its own, before its services
-    /// start. Until then, or until the clock is set, a server does nothing by
-    /// the machine's time that a session at another time would notice.
+    /// start. Until then a server does nothing of its own accord by the
+    /// machine's time, such as deleting what has expired.
     async fn time_is_real(&self) -> ToolResult<()> {
         Ok(())
     }

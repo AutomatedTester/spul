@@ -331,7 +331,20 @@ impl Process {
 }
 
 pub(crate) fn failed(process: &Process, what: &str) -> ToolError {
-    let lines = lines(&process.output);
+    failed_saying(process, what, |_| true)
+}
+
+/// The same, quoting only the lines that `tells` picks, or all of them if it
+/// picks none.
+pub(crate) fn failed_saying(
+    process: &Process,
+    what: &str,
+    tells: impl Fn(&str) -> bool,
+) -> ToolError {
+    let mut lines = lines(&process.output);
+    if lines.iter().any(|line| tells(line)) {
+        lines.retain(|line| tells(line));
+    }
     let tail = if lines.is_empty() {
         "(no output)".to_string()
     } else {
