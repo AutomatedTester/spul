@@ -4,8 +4,9 @@
 import { parse, postprocess, preprocess } from "micromark";
 import { gfm } from "micromark-extension-gfm";
 import { decodeString } from "micromark-util-decode-string";
+import * as demo from "./demo.ts";
 import { LIST, byPart, errorCodes, linkFrom } from "./guides.ts";
-import { DESCRIPTION, TITLE, caption, compared, errors, frameworks, install, license, recorded, recording, showing, steps, suite, suiteGuides, summary } from "./home.ts";
+import { DESCRIPTION, TITLE, caption, compared, errors, frameworks, grid, install, license, moving, movingGuides, recorded, recording, showing, staying, steps, suite, suiteGuides, summary } from "./home.ts";
 import { REPOSITORY } from "./repository.ts";
 
 export const SITE = "https://spul.dev";
@@ -65,11 +66,14 @@ export const homeMarkdown = (): string =>
     steps.map(({ who, says, differs }, at) => `${at + 1}. ${who}: ${says}. ${differs ?? "Same in both runs"}.`).join("\n"),
     `## ${install.says}`,
     block(install.commands.join("\n")),
-    `${frameworks.says} See [each version](${SITE}${markdownOf("/docs/frameworks/")}).`,
+    `${frameworks.says} See [each version](${SITE}${markdownOf("/docs/frameworks/")}), and [how fast Spul is](${SITE}${markdownOf("/numbers/")}).`,
     `## ${suite.says}`,
     block(suite.commands.join("\n")),
-    `${recording.says} ${recorded.says} ${compared.says}`,
+    `${recording.says} ${recorded.says} ${grid.says}`,
     suiteGuides.map(({ tool, address, part }) => `- [Record a ${tool} suite](${SITE}${markdownOf(address)}${part})`).join("\n"),
+    `## ${moving.says}`,
+    `${compared.says} ${staying.says}`,
+    movingGuides.map(({ tool, address }) => `- [Move a ${tool} suite](${SITE}${markdownOf(address)})`).join("\n"),
     `## ${errors.says}`,
     block(errors.output),
     `${license.says}. [Its source is on GitHub](${REPOSITORY}).`,
@@ -86,14 +90,35 @@ export const errorsMarkdown = (): string =>
     .map(({ code, says, address }) => `- [${code}](${SITE}${markdownOf(address)}): ${says}`)
     .join("\n")}\n`;
 
+/** What llms.txt says of the demo. */
+export const listedDemo = `- [${demo.TITLE}](${SITE}${markdownOf(demo.ADDRESS)}): ${demo.DESCRIPTION}`;
+
+/** The demo, with the events that its live view shows as text. */
+export const demoMarkdown = (): string =>
+  `${[
+    `# ${demo.TITLE}`,
+    ...demo.INTRO.map((says) => says.replace("Below is its live view on those recordings", `[The live view shows those recordings](${SITE}${demo.viewOf(demo.FAILED, demo.PARTS)})`)),
+    `## ${demo.HEADINGS.parts}`,
+    demo.PARTING,
+    demo.steps.map(({ who, says, event }, at) => `${at + 1}. ${who} ${says} Event ${event}.`).join("\n"),
+    "Spul says so in one line:",
+    block(demo.LINE),
+    `## ${demo.HEADINGS.view}`,
+    "What happened from the last tap to where the runs part, as the live view lists it:",
+    block(demo.lastTap().join("\n")),
+    `## ${demo.HEADINGS.test}`,
+    block(demo.TEST),
+  ].join("\n\n")}\n`;
+
 export interface Listed {
   title: string;
   description: string;
   address: string;
 }
 
-/** The list of what there is to read, for agents. */
-export const llms = (guides: Listed[]): string =>
+/** The list of what there is to read, for agents. `more` is a line for each
+ * page that is no guide. */
+export const llms = (guides: Listed[], more: string[]): string =>
   `${[
     "# Spul",
     `> ${DESCRIPTION}`,
@@ -103,6 +128,8 @@ export const llms = (guides: Listed[]): string =>
       `## ${label}`,
       pages.map(({ title, description, address }) => `- [${title}](${SITE}${markdownOf(address)}): ${description}`).join("\n"),
     ]),
+    "## More",
+    more.join("\n"),
     "## Optional",
     `- [Home page](${SITE}/index.md): what Spul is for, in one failed test\n- [Source](${REPOSITORY}): the code, and the contracts in \`spec/\``,
   ].join("\n\n")}\n`;

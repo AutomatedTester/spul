@@ -87,9 +87,9 @@ both the same queue, kind and id. It then runs in the worker's own trace, since
 nothing carries the first one's to it.
 
 Jobs that go through [pg-boss](https://github.com/timgit/pg-boss) (12.43 and
-12.44 are what it is tested with) need none of this. The probe reports each job sent
-with `send` and its kin, `insert`, `update` or `upsert`, and cancelled,
-deleted, resumed or retried:
+12.44 are what it is tested with) need none of this. The probe reports each
+job sent with `send` and its kin, `insert`, `update` or `upsert`, and
+cancelled, deleted, resumed or retried:
 
 - A job is queued once it can be seen: when the transaction it was sent in
   (`{ db }`) commits, or not at all. One that `send` answers `null` for was
@@ -103,9 +103,11 @@ deleted, resumed or retried:
   for good is followed to its dead letter queue.
 - Workers look for jobs every 50 ms of real time, whatever `pollingInterval`
   says. pg-boss's maintenance and heartbeats run as the clock passes them, but
-  no session waits for them, and a move of hours runs each at the first and the
-  last of its times only. What it asks of the database for itself is not
-  recorded, through a pool of its own or the application's.
+  no session waits for them, and a move of hours runs each at the first and
+  the last of its times only. With a database of the application's own (`db`),
+  12.44 may skip one of them, and with it a schedule's jobs. What it asks of
+  the database for itself is not recorded, through a pool of its own or the
+  application's.
 - Job ids are seeded, except those `upsert`, `flow` and schedules make.
 
 pg-boss bundled into the application's own files, as a build of Next.js or

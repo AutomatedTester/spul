@@ -183,6 +183,101 @@ apart. An icon with no text needs a name too: `<button aria-label="Empty basket"
 A `data-testid` tells a person nothing. A name also makes the app work for people who
 use a screen reader.
 
+### Page objects
+
+Keep them. A class keeps its name and its methods, and takes the `session` where it took
+the `page`. Copy it to a new file for the new tests, as the old suite still needs its own:
+
+```ts
+// e2e/pages/shop.ts
+import { test, type Element, type Session } from "@spul/test";
+
+export class ShopPage {
+  readonly session: Session;
+  readonly email: Element;
+
+  constructor(session: Session) {
+    this.session = session;
+    this.email = session.app.textbox("Email");
+  }
+
+  async signIn() {
+    await this.session.open("http://shop/");
+    await this.email.type("ada@example.com");
+    await this.session.app.textbox("Password").type("secret");
+    await this.session.app.button("Sign in").tap();
+  }
+
+  card(product: string) {
+    return new Card(this.session.app.role("listitem", product));
+  }
+
+  total(amount: string) {
+    return this.session.app.role("text", `Total: ${amount}`);
+  }
+}
+
+class Card {
+  readonly root: Element;
+
+  constructor(root: Element) {
+    this.root = root;
+  }
+
+  async add() {
+    await this.root.button("Add to basket").tap();
+  }
+}
+```
+
+- **An `Element` is what a `Locator` was.** It looks for nothing until it is used, so it
+  can be a field. A class for a part of the page takes one, and looks inside it.
+- **A base class moves too.** If its `open(path)` called `page.goto(path)`, it now needs the
+  whole address: ``session.open(`http://shop${path}`)``.
+- **A method that checks something** keeps its check, with `expect` from `@spul/test`.
+- **A method that gave a text** gives the element, and the test checks that. For a count,
+  check by name what is there and what is not.
+- **A method that picked by place**, such as the first of a list, takes a name.
+- **A method that only waited** can go.
+
+Node.js runs these files as they are, and does not read `tsconfig.json`. So a file that
+worked before may not load:
+
+| In the old file | In the new one |
+| --- | --- |
+| `constructor(private page: Page)` | A field, set in the constructor, as above |
+| `from "./pages/base"` | `from "./pages/base.ts"` |
+| `import { User }`, where `User` is a type | `import { type User }` |
+| `enum Size { Small = "small" }` | `const Size = { Small: "small" } as const` |
+| `from "@pages/base"`, a path of `tsconfig.json` | `from "#pages/base.ts"`, with `"imports": { "#pages/*": "./e2e/pages/*" }` in `package.json` |
+
+A result that has the name of a file, and says only "test failed", is a file that did not
+load. `node e2e/basket.test.ts` says why.
+
+A fixture that made a page object, with `test.extend`, becomes a function:
+
+```ts
+// also in e2e/pages/shop.ts
+export function shopTest(name: string, body: (shop: ShopPage) => Promise<unknown>) {
+  test(name, async (session) => {
+    const shop = new ShopPage(session);
+    await shop.signIn();
+    await body(shop);
+  });
+}
+```
+
+```ts
+// e2e/basket.test.ts
+import { expect } from "@spul/test";
+import { shopTest } from "./pages/shop.ts";
+
+shopTest("adds to the basket", async (shop) => {
+  await shop.card("Oak board").add();
+  await expect(shop.total("£30")).toBeVisible();
+});
+```
+
 ## Command by command
 
 | Playwright | Spul |
@@ -227,7 +322,7 @@ use a screen reader.
 | `viewport`, `locale`, `timezoneId` | `device = { viewport = { width = 390, height = 844 } }` in `[world]`, with `locale` and `timezone` |
 | `playwright show-trace` | `npx spul view` |
 | `page.screenshot()` | Nothing. Every step has one, in `spul view` |
-| Page objects | Functions that take the session. Many are no longer worth having |
+| Page objects | [Page objects](#page-objects), made from the session |
 
 ### Text
 
