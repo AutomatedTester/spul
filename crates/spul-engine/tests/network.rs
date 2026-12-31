@@ -1072,6 +1072,8 @@ async fn a_link_that_opens_a_new_tab_never_hangs() {
     let answers = match tapped {
         Ok(tapped) => {
             assert_eq!(tapped["outcome"], "pass", "{tapped}");
+            let tree = c.ok(Method::TreeGet, json!({"session": s})).await;
+            assert!(tree.to_string().contains("Opened"), "{tree}");
             true
         }
         // Take this out once no Chrome before 160 runs these.
