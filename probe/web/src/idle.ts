@@ -67,7 +67,7 @@
 // a timer due now waits or runs, or clock.advance runs what fell due. When
 // the next soon timer falls due goes with each report but the marks.
 
-import { trackFiles } from "./files.ts";
+import { trackDialogs, trackFiles } from "./files.ts";
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
 import { Answers, registerAnswers, trackScripts, type Taking } from "./taken.ts";
@@ -1523,6 +1523,7 @@ export function installIdle(
   const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
   const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
   const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
+  trackDialogs(target, tracker, setTimeout);
   // Under a real clock nothing tells a timer due now from one due later.
   const isAtWork = () => hasTasks() || (clock.virtual && clock.reasons().length > 0);
   const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);

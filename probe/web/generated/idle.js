@@ -54,6 +54,7 @@ var __spulIdle = (() => {
   // src/files.ts
   var READERS = ["readAsArrayBuffer", "readAsBinaryString", "readAsDataURL", "readAsText"];
   var BLOB_READERS = ["arrayBuffer", "bytes", "text"];
+  var CLOSED_MS = 2e3;
   function wrap(of, name, by) {
     const native = of[name];
     if (typeof native !== "function") return;
@@ -80,6 +81,32 @@ var __spulIdle = (() => {
     }
     for (const name of BLOB_READERS) if (Blob) wrap(Blob.prototype, name, (native) => until(tracker, native));
     if (createImageBitmap) wrap(win, "createImageBitmap", (native) => until(tracker, native));
+  }
+  var takesFiles = (el) => el?.localName === "input" && el.type === "file";
+  function trackDialogs(win, tracker, setTimeout) {
+    const opens = (input) => {
+      if (win.navigator?.userActivation?.isActive === false) return void 0;
+      const end = tracker.begin("pick file");
+      for (const type of ["cancel", "change"]) input.addEventListener(type, end, { once: true });
+      setTimeout(end, CLOSED_MS);
+      return end;
+    };
+    win.addEventListener?.("click", (e) => {
+      const input = e.composedPath()[0];
+      if (!takesFiles(input)) return;
+      const end = opens(input);
+      setTimeout(() => e.defaultPrevented && end?.(), 0);
+    }, true);
+    const { HTMLElement, HTMLInputElement } = win;
+    if (HTMLElement) wrap(HTMLElement.prototype, "click", (native) => function(...args) {
+      if (takesFiles(this) && !this.isConnected) opens(this);
+      return Reflect.apply(native, this, args);
+    });
+    if (HTMLInputElement) wrap(HTMLInputElement.prototype, "showPicker", (native) => function(...args) {
+      const result = Reflect.apply(native, this, args);
+      if (takesFiles(this)) opens(this);
+      return result;
+    });
   }
 
   // src/hydration.ts
@@ -1517,6 +1544,7 @@ var __spulIdle = (() => {
     const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
     const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
     const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
+    trackDialogs(target, tracker, setTimeout);
     const isAtWork = () => hasTasks() || clock.virtual && clock.reasons().length > 0;
     const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
     registerAnswers(probeGlobal(target), answers);
