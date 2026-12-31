@@ -63,6 +63,9 @@ globalThis.__spulProbe = {
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
   | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
   | `chosen` | `true` or `false` |
+  | `drag.held` | `null` |
+  | `drag.released` | `null` |
+  | `drag.ended` | `true` or `false` |
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
@@ -108,6 +111,27 @@ globalThis.__spulProbe = {
   the list if it is open, and replies whether the option was chosen. If it was
   not, the `<select>` is as it was before, unless the page has heard of another
   choice: that one stays.
+
+- `drag.held`, `drag.released` and `drag.ended` follow a drag. The daemon
+  presses the mouse button over an element, moves the mouse to another and
+  releases it there, and lets the page settle after each step, so that the
+  page can lift the element and make room for it. A page hears nothing it
+  could be marked by as the mouse moves, and one whose button is down is busy
+  until it is up. So after the press and after each move the daemon sends
+  `drag.held`: the probe marks an input, and no longer counts the button that is
+  down as work.
+
+  A page moves the element itself, or leaves that to the browser
+  (`draggable`). Then the page hears `dragstart`, and no more of the mouse until
+  `drop` and `dragend`, which can come after the button is up. After the release
+  the daemon sends `drag.released`: the probe marks an input, and keeps the page
+  busy with `drag` until the `dragend` of a `dragstart` that the page did not
+  cancel, for no more than a second of real time. The element may have left the
+  page by then, so the probe listens on the element itself.
+
+  `drag.ended` then replies whether that drag is over: `true` if there was none,
+  or if a `drop` or its `dragend` came. `false` says that the browser never let
+  go, which is a tool error.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
