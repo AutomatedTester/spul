@@ -558,6 +558,8 @@ class Builder {
   /** Elements that are nodes of the snapshot; text under any other element belongs to its nearest one. */
   private nodes = new Set<Element>();
   emitted = new Map<Node, string>();
+  /** The last text node of each text in `emitted`, which can be several. */
+  textEnds = new Map<Node, Text>();
   shadowRoots: ShadowRoot[] = [];
 
   constructor(doc: Document, ids: WeakMap<Node, string>, next: { n: number }) {
@@ -769,7 +771,10 @@ class Builder {
       bounds: boundsOf(r),
       children: [],
     };
-    if (t) this.emitted.set(t, node.id);
+    if (t && end) {
+      this.emitted.set(t, node.id);
+      this.textEnds.set(t, end);
+    }
     return node;
   }
 
@@ -1117,6 +1122,7 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
   const options: MutationObserverInit = { subtree: true, childList: true, attributes: true, characterData: true };
 
   let emitted = new Map<Node, string>();
+  let textEnds = new Map<Node, Text>();
   let byId = new Map<string, Node>();
   let version = 1;
   let current = build();
@@ -1126,6 +1132,7 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
     const b = new Builder(doc, ids, counter);
     const root = b.build();
     emitted = b.emitted;
+    textEnds = b.textEnds;
     byId = new Map([...emitted].map(([n, id]) => [id, n]));
     for (const sr of b.shadowRoots) {
       if (!observed.has(sr)) {
@@ -1180,6 +1187,28 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
   win.addEventListener("resize", schedule);
   doc.fonts?.addEventListener("loadingdone", schedule);
 
+  /**
+   * The id of the text at this point that this element holds, or that a slot
+   * in it does: such a text is in the element whose shadow root has the slot.
+   */
+  const textAt = (el: Element, x: number, y: number): string | undefined => {
+    const held = [...el.childNodes];
+    for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
+      const slotted = [...root.host.childNodes].filter((t) => el.contains((t as Text).assignedSlot));
+      held.push(...slotted);
+    }
+    for (const t of held) {
+      const end = textEnds.get(t);
+      if (!end) continue;
+      const range = doc.createRange();
+      range.setStart(t, 0);
+      range.setEnd(end, end.length);
+      const at = (r: DOMRect) => x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+      if ([...range.getClientRects()].some(at)) return emitted.get(t);
+    }
+    return undefined;
+  };
+
   return {
     identify(elements, browser) {
       return elements.map((el) => ({
@@ -1200,9 +1229,12 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
     },
     hitTest(x, y) {
       flush();
-      let n: Node | null = deepElementFromPoint(doc, x, y);
-      if (!n) return null;
-      for (; n; n = flatParent(n)) {
+      const el = deepElementFromPoint(doc, x, y);
+      if (!el) return null;
+      // Text is no element, so the browser names the one that it is in.
+      const text = textAt(el, x, y);
+      if (text) return text;
+      for (let n: Node | null = el; n; n = flatParent(n)) {
         const id = emitted.get(n);
         if (id) return id;
       }
