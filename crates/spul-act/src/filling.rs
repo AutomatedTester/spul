@@ -5,13 +5,46 @@ use serde_json::Value;
 use spul_protocol::protocol::{Error, ErrorKind, ProbeCommand, ProbeFilling};
 
 use crate::{
-    pipeline::{not_actionable, probe, Aim},
+    pipeline::{not_actionable, perform_and_settle, probe, type_keys, Aim},
     ActResult, Actor, Input,
 };
 
+/// Types `text` into the field aimed at, which has been pressed, and settles;
+/// says whether that loaded a new page.
+pub(crate) async fn type_into(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    text: String,
+    session: &str,
+    cause: &str,
+) -> ActResult<bool> {
+    let keys = match input(actor, aim, &text).await? {
+        (Input::Keys { keys }, true) => keys,
+        (whole, _) => return type_keys(actor, aim, whole, session, cause).await,
+    };
+    let (begin, last) = match keys.split_last() {
+        // On the way to a date there are others, as 3 is to 31. A page that
+        // leaves with one of those did not get this one.
+        Some((last, begin)) if !text.is_empty() => (begin.to_vec(), vec![last.clone()]),
+        _ => (Vec::new(), keys),
+    };
+    if !begin.is_empty() {
+        let begun = perform_and_settle(actor, Input::Keys { keys: begin }, cause).await?;
+        if begun.navigated || actor.app.document().await? != aim.document {
+            return Err(left_too_soon(aim, &text, session));
+        }
+    }
+    let navigated = type_keys(actor, aim, Input::Keys { keys: last }, session, cause).await?;
+    // Another page says nothing of this one's field.
+    if !navigated && actor.app.document().await? == aim.document {
+        check(actor, aim, &text).await?;
+    }
+    Ok(navigated)
+}
+
 /// How to type `text` into the field aimed at, which has the focus, and whether
 /// it is one with parts.
-pub(crate) async fn input(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<(Input, bool)> {
+async fn input(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<(Input, bool)> {
     let as_it_is = Input::ReplaceText { text: text.into() };
     let Some(language) = actor.app.language().await? else {
         return Ok((as_it_is, false));
@@ -44,7 +77,7 @@ pub(crate) async fn input(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult
 }
 
 /// An error if the field did not take the text, once its keys are pressed.
-pub(crate) async fn check(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<()> {
+async fn check(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<()> {
     if probe(actor, ProbeCommand::Filled).await? == Value::Bool(true) {
         return Ok(());
     }
@@ -56,7 +89,7 @@ pub(crate) async fn check(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult
 }
 
 /// The page went away with a part of the text only.
-pub(crate) fn left_too_soon(aim: &Aim, text: &str, session: &str) -> Error {
+fn left_too_soon(aim: &Aim, text: &str, session: &str) -> Error {
     not_actionable(
         format!(
             "\"{text}\" was not all typed into {} \"{}\": the page left as soon as the field \

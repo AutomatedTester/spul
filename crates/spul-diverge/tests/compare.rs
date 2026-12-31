@@ -182,6 +182,25 @@ fn an_event_only_this_run_has_is_extra_and_the_walk_resyncs_after_it() {
 }
 
 #[test]
+fn a_line_says_which_key_was_pressed() {
+    let (r, b) = pair();
+    let mut a = Log::new("r9", 0);
+    a.action("Save");
+    let mut z = Log::new("r7", 0);
+    z.action("Save").push(
+        Stream::Action,
+        json!({"intent": "press", "key": "Enter", "role": "textbox", "name": "Search"}),
+    );
+    let (x, y) = sides(&r, &a, &b, &z);
+    let first = compare(x, y).first.expect("a divergence");
+    assert!(
+        first.line.ends_with("press Enter on textbox \"Search\""),
+        "{}",
+        first.line
+    );
+}
+
+#[test]
 fn an_event_only_the_baseline_has_is_missing() {
     let (r, b) = pair();
     let mut a = Log::new("r9", 0);
