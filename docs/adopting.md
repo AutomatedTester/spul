@@ -56,6 +56,9 @@ complete.
 - **A recording holds what the tests typed**, passwords included. It stays in
   `target/spul/timelines` on your machine until you delete it.
 
+A Playwright suite cannot be recorded. [Coming from
+Playwright](coming-from-playwright.md) says how to move its tests.
+
 ## Service addresses come from the environment
 
 **A rule of rung 5:** the app and its tests read the address of each service
