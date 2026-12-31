@@ -33,13 +33,13 @@ var __spulTree = (() => {
     diffTrees: () => diffTrees
   });
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/attribute.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/attribute.js
   var SPLIT_STYLE_ATTRIBUTE_ON_SEMICOLONS = new RegExp(`[;]+(?=(?:(?:[^"]*"){2})*[^"]*$)(?=(?:(?:[^']*'){2})*[^']*$)(?=(?:[^()]*\\([^()]*\\))*[^()]*$)`);
   function getProperty(element, propertyName) {
     return element[propertyName];
   }
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/element.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/element.js
   var tagNameDescriptor = null;
   function getTagNameDescriptor() {
     if (tagNameDescriptor === null) {
@@ -65,7 +65,7 @@ var __spulTree = (() => {
     return !!upperTagName && (!normalizedTagName || upperTagName === normalizedTagName);
   }
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/roles.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/roles.js
   var CONCRETE_ROLES = /* @__PURE__ */ new Set([
     "alert",
     "alertdialog",
@@ -461,7 +461,7 @@ var __spulTree = (() => {
     return explicit;
   }
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/context.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/context.js
   function createContext(options) {
     return {
       interestingOnly: options === void 0 || options === null || options.interestingOnly !== false,
@@ -504,7 +504,7 @@ var __spulTree = (() => {
     return style;
   }
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/hidden.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/hidden.js
   var DOCUMENT_NODE = 9;
   var DOCUMENT_FRAGMENT_NODE = 11;
   var NOT_RENDERED = /* @__PURE__ */ Symbol("not rendered");
@@ -646,7 +646,7 @@ var __spulTree = (() => {
     return isHiddenByAncestor(element, context);
   }
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/value.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/value.js
   var TEXT_ROLES = /* @__PURE__ */ new Set(["textbox", "searchbox"]);
   var SELECTION_ROLES = /* @__PURE__ */ new Set(["combobox", "listbox"]);
   var RANGE_ROLES = /* @__PURE__ */ new Set(["meter", "progressbar", "scrollbar", "slider", "spinbutton"]);
@@ -703,7 +703,7 @@ var __spulTree = (() => {
     return null;
   }
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/accname.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/accname.js
   var TEXT_NODE = 3;
   var ELEMENT_NODE = 1;
   var NAME_FROM_CONTENT = /* @__PURE__ */ new Set([
@@ -1150,7 +1150,7 @@ var __spulTree = (() => {
     return description;
   }
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/enabled.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/enabled.js
   var DISABLED_ATTRIBUTE_SUPPORTED = ["BUTTON", "INPUT", "OPTGROUP", "OPTION", "SELECT", "TEXTAREA"];
   function getPreviousElementSibling(node) {
     let sibling = node.previousSibling;
@@ -1194,7 +1194,7 @@ var __spulTree = (() => {
     return !isInsideDisabledFieldset(element);
   }
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/states.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/states.js
   var CHECKED_ROLES = /* @__PURE__ */ new Set(["checkbox", "menuitemcheckbox", "menuitemradio", "radio", "switch"]);
   var MIXED_ALLOWED = /* @__PURE__ */ new Set(["checkbox", "menuitemcheckbox"]);
   var ALWAYS_SELECTED_ROLES = /* @__PURE__ */ new Set(["option", "tab", "treeitem"]);
@@ -1352,7 +1352,7 @@ var __spulTree = (() => {
     return VALUE_ROLES.has(role) ? embeddedValue(element, role) : null;
   }
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/tree.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/tree.js
   var ELEMENT_NODE2 = 1;
   var TEXT_NODE2 = 3;
   var CHILDREN_PRESENTATIONAL = /* @__PURE__ */ new Set([
@@ -1538,7 +1538,7 @@ var __spulTree = (() => {
     return node;
   }
 
-  // ../../../../../home/user/spul/node_modules/@selenium/atoms/dist/typescript/core/accessibility/snapshot.js
+  // ../../node_modules/@selenium/atoms/dist/typescript/core/accessibility/snapshot.js
   var DOCUMENT_NODE2 = 9;
   function isDocument(node) {
     return !!node && typeof node === "object" && node.nodeType === DOCUMENT_NODE2;
