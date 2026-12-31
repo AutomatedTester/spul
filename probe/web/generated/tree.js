@@ -1565,37 +1565,63 @@ var __spulTree = (() => {
 
   // src/said.ts
   var INLINE = /^(inline|contents|ruby)/;
+  var NOT_TEXT = /* @__PURE__ */ new Set([
+    "script",
+    "style",
+    "template",
+    "noscript",
+    "title",
+    "desc",
+    "metadata",
+    "defs",
+    "select",
+    "textarea",
+    "progress",
+    "meter",
+    "video",
+    "audio",
+    "canvas",
+    "iframe"
+  ]);
   var isElement2 = (n) => n.nodeType === 1;
-  function isComposed(el) {
-    return [el, ...el.querySelectorAll("*")].some((e) => e.shadowRoot || e.localName === "slot");
-  }
   function said(n) {
     if (n.nodeType === 9) return said(n.body ?? n.documentElement);
     if (!isElement2(n)) return n.nodeValue ?? "";
-    if (!isComposed(n)) return n.innerText ?? n.textContent ?? "";
-    const st = getComputedStyle(n);
+    for (let el = n; el; el = el.assignedSlot ?? el.parentNode ?? el.host ?? null) {
+      if (isElement2(el) && getComputedStyle(el).opacity === "0") return "";
+    }
+    return NOT_TEXT.has(n.localName) ? "" : inside(n);
+  }
+  function inside(el) {
+    const st = getComputedStyle(el);
+    if (st.contentVisibility === "hidden") return "";
     let text = "";
-    for (const child of childrenOf(n)) {
+    for (const child of childrenOf(el)) {
       if (!isElement2(child)) {
         if (child.nodeType === 3 && st.visibility === "visible") text += inCase(child.nodeValue ?? "", st.textTransform);
         continue;
       }
-      const { display } = getComputedStyle(child);
-      if (display === "none") continue;
-      text += INLINE.test(display) ? said(child) : `
-${said(child)}
+      const { display, opacity } = getComputedStyle(child);
+      if (display === "none" || opacity === "0" || NOT_TEXT.has(child.localName)) continue;
+      if (child.localName === "br") text += "\n";
+      else text += INLINE.test(display) ? inside(child) : `
+${inside(child)}
 `;
     }
     return text;
   }
   function childrenOf(el) {
     if (el.shadowRoot) return [...el.shadowRoot.childNodes];
+    if (el.localName === "details" && !el.open) {
+      return [...el.children].filter((c) => c.localName === "summary").slice(0, 1);
+    }
     const assigned = el.localName === "slot" ? el.assignedNodes() : [];
     return assigned.length ? assigned : [...el.childNodes];
   }
   function inCase(text, transform) {
     if (transform === "uppercase") return text.toUpperCase();
-    return transform === "lowercase" ? text.toLowerCase() : text;
+    if (transform === "lowercase") return text.toLowerCase();
+    return transform === "capitalize" ? text.replace(/(?<![\p{L}\p{N}\p{M}_'’])\p{L}/gu, (c) => c.toUpperCase()) : text;
   }
 
   // src/tree.ts
@@ -1975,13 +2001,13 @@ ${said(child)}
     }
     return isMoved ? box : r;
   }
-  function seenOf(doc, panel, inside) {
+  function seenOf(doc, panel, inside2) {
     const { width, height } = viewportSize(doc);
     return uncut(doc, panel, {
-      left: Math.max(0, inside.left),
-      top: Math.max(0, inside.top),
-      right: Math.min(width, inside.right),
-      bottom: Math.min(height, inside.bottom)
+      left: Math.max(0, inside2.left),
+      top: Math.max(0, inside2.top),
+      right: Math.min(width, inside2.right),
+      bottom: Math.min(height, inside2.bottom)
     });
   }
   var isEmpty = (e) => e.right - e.left < 1 || e.bottom - e.top < 1;
@@ -2503,12 +2529,12 @@ ${said(child)}
      * clicks. Undefined when `there`, topmost first, has nothing that settles it.
      */
     showsThrough(there, x, y, self, within = []) {
-      const inside = /* @__PURE__ */ new Map();
+      const inside2 = /* @__PURE__ */ new Map();
       for (const [i, e] of there.entries()) {
         const shadow = e.shadowRoot;
         if (shadow && !within.includes(shadow)) {
-          let left = inside.get(shadow);
-          if (!left) inside.set(shadow, left = shadow.elementsFromPoint(x, y));
+          let left = inside2.get(shadow);
+          if (!left) inside2.set(shadow, left = shadow.elementsFromPoint(x, y));
           const more = left.every((l) => l.getRootNode() === shadow) && there.includes(e, i + 1);
           const run = left.splice(0, more ? 1 : left.length);
           const inner = this.showsThrough(run, x, y, self, [...within, shadow]);
