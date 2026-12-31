@@ -161,6 +161,18 @@ test("an attribute has a value, or is there, or is not", async () => {
   );
 });
 
+test("what an element says is checked whole or in part", async () => {
+  const { daemon, session } = await started();
+  const it = expect(session.app.role("alert"));
+  daemon.answers.push(pass, pass);
+  await it.toHaveText("Card declined");
+  await it.toHaveText({ contains: "declined" });
+  assert.deepEqual(
+    daemon.calls.map((c) => (c.params as { expect: unknown }).expect),
+    [{ text: "Card declined" }, { text: { contains: "declined" } }],
+  );
+});
+
 test("what is checked, selected or current is asked for either way", async () => {
   const { daemon, session } = await started();
   const it = expect(session.app.role("switch", "Dark"));

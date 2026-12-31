@@ -92,6 +92,30 @@ const LINKS: &str = "<!doctype html><title>Links</title>\
     <button data-state=closed onclick=\"this.dataset.state = 'open'\">Menu</button>\
     <p>Loose words</p>";
 
+/// Text the way pages put it together: with markup in it, on lines and in cells
+/// of their own, partly hidden, and in web components.
+const WORDS: &str = "<!doctype html><title>Words</title>\
+    <p>Total: <b>£30</b>\n   <i>today</i></p>\
+    <div role=alert>Card <strong>declined</strong><p>Try another</p><ul><li>Visa</li><li>Amex</li></ul></div>\
+    <main><h1>Basket</h1><p>Two<span hidden> hundred</span> items\
+    <span style='visibility: hidden'>or none</span></p>\
+    <button style='text-transform: uppercase'>Pay now</button>\
+    <details><summary>Terms</summary>Small print</details>\
+    <script>'code'</script><style>.none {}</style></main>\
+    <table><tr><td>Oak board</td><td>£30</td></tr></table>\
+    <label>Note <input value=Fragile></label>\
+    <section aria-label=Card><x-card>Oak <b>board</b><em slot=price>£30</em><i slot=none>Lost</i></x-card> only</section>\
+    <div role=status></div>\
+    <script>\
+    customElements.define('x-card', class extends HTMLElement {\
+      connectedCallback() {\
+        this.attachShadow({ mode: 'open' }).innerHTML = `<style>p { color: red }</style>\
+          <p>Product</p><slot></slot><p style='text-transform: uppercase'>price <slot name=price></slot></p>\
+          <p hidden>Sold out</p>`;\
+      }\
+    });\
+    </script>";
+
 /// Lists whose rows are drawn again in place, each row with what comes at its
 /// place now: what is done sinks to the end, or leaves. And ways to say that
 /// something is checked.
@@ -525,6 +549,62 @@ async fn what_has_no_attributes_fails_a_check_that_one_is_not_there() {
     let params = json!({"locator": {"role": "link"}, "expect": with_count});
     let e = app.call(Method::AssertState, params).await.unwrap_err();
     assert_eq!(e.data.kind, ErrorKind::InvalidParams, "{e:?}");
+    app.end().await;
+}
+
+#[tokio::test]
+async fn everything_an_element_says_is_checked_whole_or_in_part() {
+    let Some(app) = App::start(WORDS).await else {
+        return;
+    };
+    let says = |text: &str| json!({ "text": text });
+    let has = |part: &str| json!({"text": {"contains": part}});
+    let alert = json!({"role": "alert"});
+    let main = json!({"role": "main"});
+    let within = |role: &str, name: &str, inside: Value| json!({"role": role, "within": inside, "name": name});
+    app.holds(&alert, says("Card declined Try another Visa Amex"))
+        .await;
+    app.holds(&alert, says(" Card declined\n Try another Visa  Amex "))
+        .await;
+    app.holds(
+        &alert,
+        json!({"visible": true, "text": {"contains": "declined Try"}}),
+    )
+    .await;
+    // What is hidden, folded away or not text is not said.
+    app.holds(&main, says("Basket Two items PAY NOW Terms"))
+        .await;
+    let row = json!({"role": "row"});
+    app.holds(&row, says("Oak board £30")).await;
+    let words = within("text", "Card", alert.clone());
+    app.holds(&words, says("Card")).await;
+    let component = json!({"role": "region", "name": "Card"});
+    app.holds(&component, says("Product Oak board PRICE £30 only"))
+        .await;
+    app.holds(&json!({"role": "status"}), says("")).await;
+    app.holds(&json!({"role": "document"}), has("Total: £30 today Card"))
+        .await;
+
+    app.fails(
+        &alert,
+        says("Card declined"),
+        "expected text \"Card declined\", found \"Card declined Try another Visa Amex\"",
+    )
+    .await;
+    app.fails(
+        &alert,
+        has("card"),
+        "expected text with \"card\" in it, found \"Card declined",
+    )
+    .await;
+    app.fails(
+        &json!({"role": "textbox", "name": "Note"}),
+        says("Fragile"),
+        "found \"\" (its value is \"Fragile\")",
+    )
+    .await;
+    app.fails(&json!({"role": "alertdialog"}), says(""), "nothing matches")
+        .await;
     app.end().await;
 }
 
