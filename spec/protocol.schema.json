@@ -881,6 +881,7 @@
         "times": { "description": "How many times tap presses and releases: 2 is a double click. 1 if left out.", "enum": [1, 2] },
         "button": { "description": "The mouse button that tap presses: right is the one that opens a menu. left if left out.", "enum": ["left", "right"] },
         "holding": { "description": "The keys that tap holds down as it presses, by the names that press has for its modifiers. They go down first, in this order, and come up last.", "type": "array", "items": { "enum": ["Shift", "Control", "Alt", "Meta", "ControlOrMeta"] }, "minItems": 1, "uniqueItems": true },
+        "answers": { "description": "What the person answers the browser's own dialogs that ask something, confirm and prompt, as the action opens them, in order: true is OK, false is Cancel, and a string is typed into a prompt before OK. A dialog that has no answer here is cancelled, as is any that opens at another time. An answer that no dialog asked for, or a string for a confirm, fails the action with not_actionable once it has settled. An alert asks nothing: it is closed.", "type": "array", "items": { "type": ["boolean", "string"] }, "minItems": 1 },
         "max_bytes": { "type": "integer", "minimum": 1 }
       },
       "allOf": [
