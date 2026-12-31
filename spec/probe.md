@@ -165,9 +165,18 @@ payment form does. A person sees one page, so the daemon makes one tree:
   in its own viewport.
 - A frame whose document has no probe (an error page or a PDF, say), or goes
   while it is asked, is a node with nothing under it.
+- A frame whose document has a probe that fails, or that does not answer in
+  time, has the state `unread` and nothing under it. A locator that matches
+  nothing in a tree with such a frame is a tool error, not `not_found`: what it
+  names may be there.
+- An action waits for its target to hold still, and so for the documents around
+  it, whose `version`s must stay as they are. Another frame may change all the
+  time, as an advert does.
 
 A locator looks through frames as it does through anything else: `within` the
-`iframe` of a name is one way to say which one.
+`iframe` of a name is one way to say which one. The role `document` alone
+matches the page and each frame's page, so it needs the page's title as its name
+once there is a frame.
 
 ## Busy reasons
 
