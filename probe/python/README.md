@@ -199,6 +199,7 @@ Django, SQLAlchemy (2.1 is tested) and aiosqlite (0.22):
 - Under the virtual clock, `CURRENT_TIMESTAMP`, `datetime('now')`, `unixepoch()` and
   SQLite's other functions for the time give the session's time, in a column's default, a
   trigger and a view too. The probe keeps `PRAGMA trusted_schema` on for this.
+  SQLite refuses `date('now')` in an index, but not under this clock.
 - `sqlite3.Connection` and `sqlite3.Cursor` are subclasses of Python's own.
 - Not recorded: the `BEGIN` and `COMMIT` that `sqlite3` sends by itself, or for `commit()`.
 - Not followed: a second copy of SQLite, such as `pysqlite3` or `sqlcipher3`.

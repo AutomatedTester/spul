@@ -166,7 +166,7 @@ def test_rows_read_in_blocks_are_counted_to_the_last():
         rows = db.execute("SELECT value FROM json_each('[1, 2, 3, 4, 5]')")
         while rows.fetchmany(2):
             db.execute("SELECT 1").fetchall()
-        print(json.dumps(probe.records[-1]))
+        print(json.dumps(probe.records[-2]))
         """
     )
     assert records == ["SELECT value FROM json_each('[1, 2, 3, 4, 5]')", 5]
