@@ -384,3 +384,90 @@ async fn the_worlds_headers_reach_the_service() {
     let person = at_service(with_service(world, options)).await;
     person.hears("Sent acme").await;
 }
+
+/// Answers `/` with a page that asks for `/api`, and `/api` with the
+/// `x-tenant` it was sent, on two ports of this machine. The page asks the
+/// other's too, and `/go`, which sends it there.
+async fn two_origins() -> (u16, u16) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn answer(mut stream: tokio::net::TcpStream, other: u16) {
+        let mut asked = Vec::new();
+        let mut part = [0; 4096];
+        while !asked.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut part).await {
+                Ok(0) | Err(_) => return,
+                Ok(n) => asked.extend(&part[..n]),
+            }
+        }
+        let asked = String::from_utf8_lossy(&asked).to_lowercase();
+        let tenant = asked.lines().find_map(|l| l.strip_prefix("x-tenant: "));
+        let there = format!("http://127.0.0.1:{other}/api");
+        let (status, more, body) = if asked.starts_with("get /api") {
+            let tenant = tenant.unwrap_or("nobody").to_owned();
+            ("200 OK", String::new(), tenant)
+        } else if asked.starts_with("get /go") {
+            ("302 Found", format!("location: {there}\r\n"), String::new())
+        } else if asked.starts_with("get / ") {
+            let page = format!(
+                "<!doctype html><title>Two</title><main></main><script>\
+                 for (const [what, url] of [['Here', '/api'], ['There', '{there}'], ['Sent on', '/go']])\
+                   fetch(url).then((r) => r.text(), (e) => String(e)).then((text) => {{\
+                     document.querySelector('main').appendChild(document.createElement('p'))\
+                       .textContent = what + ' ' + text;\
+                   }});</script>"
+            );
+            ("200 OK", "content-type: text/html\r\n".into(), page)
+        } else {
+            // Nor does it know what to say of a preflight.
+            ("404 Not Found", String::new(), String::new())
+        };
+        let allowed = match status {
+            "404 Not Found" => "",
+            _ => "access-control-allow-origin: *\r\n",
+        };
+        let head = format!(
+            "HTTP/1.1 {status}\r\n{allowed}{more}content-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all((head + &body).as_bytes()).await;
+        let _ = stream.shutdown().await;
+    }
+    let a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ports = [&a, &b].map(|l| l.local_addr().unwrap().port());
+    for (listener, other) in [(a, ports[1]), (b, ports[0])] {
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(answer(stream, other));
+            }
+        });
+    }
+    (ports[0], ports[1])
+}
+
+#[tokio::test]
+async fn the_worlds_headers_reach_the_apps_own_origin_and_no_other() {
+    let Some(options) = browser() else { return };
+    let (app, _) = two_origins().await;
+    let world = "[world]\npass_through = [\"127.0.0.1:*\"]\nheaders = { X-Tenant = \"acme\" }\n";
+    let client = Client::new(world, options);
+    let new = client.ok(Method::SessionNew, json!({})).await;
+    let session = new["session"].as_str().unwrap().to_owned();
+    let url = format!("http://127.0.0.1:{app}/");
+    let params = json!({"session": session, "url": url});
+    client.ok(Method::AppOpen, params).await;
+    let person = Person { client, session };
+    person.hears("Here acme").await;
+    person.hears("There nobody").await;
+    person.hears("Sent on nobody").await;
+}
+
+#[tokio::test]
+async fn headers_that_nothing_could_add_are_a_tool_error() {
+    let Some(options) = browser() else { return };
+    let toml = "[world]\nnetwork = \"open\"\nheaders = { x-tenant = \"acme\" }\n";
+    let c = Client::new(toml, options);
+    let err = c.call(Method::SessionNew, json!({})).await.unwrap_err();
+    let kind = spul_protocol::protocol::ErrorKind::NotImplemented;
+    assert_eq!(err.data.kind, kind, "{err:?}");
+}
