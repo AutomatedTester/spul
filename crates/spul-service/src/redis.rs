@@ -16,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout, Instant};
 
-use crate::postgres::{free_port, Directory};
+use crate::directory::{free_port, Directory};
 use crate::run::{failed, Process};
 use crate::system;
 
