@@ -111,7 +111,7 @@ async fn a_tap_makes_no_more_round_trips_than_it_needs() {
             return;
         }
     };
-    let browser = Arc::new(within(Browser::launch(&options)).await.unwrap());
+    let browser = Arc::new(Browser::launch(&options).await.unwrap());
     let tree = within(WebTree::install(browser.clone())).await.unwrap();
     within(browser.add_preload_script(&format!(
         "(send) => {{\n{IDLE_PROBE}\n\

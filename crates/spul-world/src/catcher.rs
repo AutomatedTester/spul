@@ -18,8 +18,14 @@
 //! (seen up to 162) then lets the request go on by itself:
 //! <https://issues.chromium.org/issues/600788949>. Once it keeps such a
 //! request for the client, nothing reaches this proxy that the gate did not let
-//! go on, `caught_redirects` in the timings file stays 0, and the proxy, `Told`
-//! and [`Interceptor::catch`] can go.
+//! go on, `caught_redirects` in the timings file stays 0, and `Told` and
+//! [`Interceptor::catch`] can go.
+//!
+//! The proxy itself has one more use. Chrome does not tell the body of a form
+//! with a file while it holds the request that loads the next page
+//! (<https://issues.chromium.org/issues/600808126>). So the gate has Chrome
+//! send it, and it stops here, where all of it is there to pass on to the
+//! service that it names. Once Chrome tells it, the proxy can go too.
 //!
 //! [`Interceptor::catch`]: crate::network::Interceptor::catch
 //!
