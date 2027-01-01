@@ -26,6 +26,7 @@
 import accessibilitySnapshot from "@selenium/atoms/accessibility-snapshot";
 import type { AccessibilityNode } from "@selenium/atoms/accessibility-snapshot";
 import { Filler, type Filling } from "./dates.ts";
+import { said } from "./said.ts";
 
 export interface Bounds {
   x: number;
@@ -109,6 +110,8 @@ export interface TreeProbe {
   wheel(id: string, part?: Bounds): Wheel | null;
   /** The element's attributes of these names as the page wrote them; none for a node that is no element, null for one that is gone. */
   attributes(id: string, names: string[]): Record<string, string | null> | null;
+  /** Everything that each of these nodes says, or null for one that is gone. */
+  texts(ids: string[]): (string | null)[];
   /**
    * Gets the `<select>` of the option with this id ready for the keys that
    * choose it, and gives those. `mark` is called as the browser says that it
@@ -1701,6 +1704,12 @@ export function createTreeProbe(doc: Document, send?: (m: ProbeMessage) => void,
       const n = byId.get(id);
       if (!n?.isConnected) return null;
       return isElement(n) ? Object.fromEntries(names.map((name) => [name, n.getAttribute(name)])) : {};
+    },
+    texts(ids) {
+      return ids.map((id) => {
+        const n = byId.get(id);
+        return n?.isConnected ? said(n) : null;
+      });
     },
     choose(id, mark) {
       const option = byId.get(id) as HTMLOptionElement | undefined;

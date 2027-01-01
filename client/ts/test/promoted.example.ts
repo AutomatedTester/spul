@@ -28,6 +28,8 @@ promoted(
     await expect(session.app.role("link", "Receipt")).toHaveAttribute("download");
     await expect(session.app.role("link", "Receipt")).toHaveAttribute("href", { contains: "/receipts/" });
     await expect(session.app.role("link", "Receipt")).toHaveAttribute("target", false);
+    await expect(session.app.role("alert")).toHaveText("Paid £30 today");
+    await expect(session.app.role("main")).toHaveText({ contains: "£30" });
     await session.reload();
     await expect(session).toHaveURL("/checkout?step=*");
     await session.history.once({ method: "POST", stream: "network", url: "/api/pay" });

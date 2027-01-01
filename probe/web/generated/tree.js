@@ -1658,6 +1658,67 @@ var __spulTree = (() => {
     }
   };
 
+  // src/said.ts
+  var INLINE = /^(inline|contents|ruby)/;
+  var NOT_TEXT = /* @__PURE__ */ new Set([
+    "script",
+    "style",
+    "template",
+    "noscript",
+    "title",
+    "desc",
+    "metadata",
+    "defs",
+    "select",
+    "textarea",
+    "progress",
+    "meter",
+    "video",
+    "audio",
+    "canvas",
+    "iframe"
+  ]);
+  var isElement2 = (n) => n.nodeType === 1;
+  function said(n) {
+    if (n.nodeType === 9) return said(n.body ?? n.documentElement);
+    if (!isElement2(n)) return n.nodeValue ?? "";
+    for (let el = n; el; el = el.assignedSlot ?? el.parentNode ?? el.host ?? null) {
+      if (isElement2(el) && getComputedStyle(el).opacity === "0") return "";
+    }
+    return NOT_TEXT.has(n.localName) ? "" : inside(n);
+  }
+  function inside(el) {
+    const st = getComputedStyle(el);
+    if (st.contentVisibility === "hidden") return "";
+    let text = "";
+    for (const child of childrenOf(el)) {
+      if (!isElement2(child)) {
+        if (child.nodeType === 3 && st.visibility === "visible") text += inCase(child.nodeValue ?? "", st.textTransform);
+        continue;
+      }
+      const { display, opacity } = getComputedStyle(child);
+      if (display === "none" || opacity === "0" || NOT_TEXT.has(child.localName)) continue;
+      if (child.localName === "br") text += "\n";
+      else text += INLINE.test(display) ? inside(child) : `
+${inside(child)}
+`;
+    }
+    return text;
+  }
+  function childrenOf(el) {
+    if (el.shadowRoot) return [...el.shadowRoot.childNodes];
+    if (el.localName === "details" && !el.open) {
+      return [...el.children].filter((c) => c.localName === "summary").slice(0, 1);
+    }
+    const assigned = el.localName === "slot" ? el.assignedNodes() : [];
+    return assigned.length ? assigned : [...el.childNodes];
+  }
+  function inCase(text, transform) {
+    if (transform === "uppercase") return text.toUpperCase();
+    if (transform === "lowercase") return text.toLowerCase();
+    return transform === "capitalize" ? text.replace(/(?<![\p{L}\p{N}\p{M}_'’])\p{L}/gu, (c) => c.toUpperCase()) : text;
+  }
+
   // src/tree.ts
   var TEXTLIKE_INPUTS = /* @__PURE__ */ new Set(["date", "datetime-local", "month", "week", "time", "color"]);
   function departure(el, role, kind, hidden, browser, name) {
@@ -1753,7 +1814,7 @@ var __spulTree = (() => {
       return "ARIA gives a form without a name no role; the browser still calls it form";
     }
     for (let n = el; n; n = flatParent(n)) {
-      if (!isElement2(n)) continue;
+      if (!isElement3(n)) continue;
       if (browser === "chrome" && n.getAttribute("aria-hidden") === "true") {
         return "the browser's accessibility locator still matches aria-hidden content";
       }
@@ -1814,7 +1875,7 @@ var __spulTree = (() => {
   function collapse(s) {
     return s.replace(/\s+/g, " ").trim();
   }
-  function isElement2(n) {
+  function isElement3(n) {
     return n.nodeType === 1;
   }
   function isText(n) {
@@ -1824,12 +1885,12 @@ var __spulTree = (() => {
     return el.localName;
   }
   function flatChildren(n) {
-    if (isElement2(n) && n.shadowRoot) return [...n.shadowRoot.childNodes];
-    if (isElement2(n) && tag(n) === "details" && !n.open) {
+    if (isElement3(n) && n.shadowRoot) return [...n.shadowRoot.childNodes];
+    if (isElement3(n) && tag(n) === "details" && !n.open) {
       const summary = [...n.children].find((c) => tag(c) === "summary");
       return summary ? [summary] : [];
     }
-    if (isElement2(n) && tag(n) === "slot") {
+    if (isElement3(n) && tag(n) === "slot") {
       const assigned = n.assignedNodes();
       return assigned.length ? assigned : [...n.childNodes];
     }
@@ -1865,7 +1926,7 @@ var __spulTree = (() => {
   function clickReaches(el, box) {
     for (let n = el; n; n = flatParent(n)) {
       if (n === box) return true;
-      if (!isElement2(n)) continue;
+      if (!isElement3(n)) continue;
       if (tag(n) === "label") return n.control === box;
       if (n.matches(TAKES_CLICKS)) return false;
     }
@@ -1967,8 +2028,8 @@ var __spulTree = (() => {
     return [style.transform, style.translate, style.scale, style.rotate, style.perspective, style.filter].some(isSet) || isSet(style.getPropertyValue("backdrop-filter")) || /transform|translate|scale|rotate|perspective|filter/.test(style.willChange) || /paint|layout|strict|content/.test(style.contain);
   }
   function* cutters(doc, n, withBody = false) {
-    let out = isElement2(n) ? getComputedStyle(n).position : "";
-    for (let p = flatParent(n); p && isElement2(p); p = flatParent(p)) {
+    let out = isElement3(n) ? getComputedStyle(n).position : "";
+    for (let p = flatParent(n); p && isElement3(p); p = flatParent(p)) {
       if (p === doc.scrollingElement) continue;
       const style = getComputedStyle(p);
       const isOut = out === "fixed" || out === "absolute";
@@ -2048,13 +2109,13 @@ var __spulTree = (() => {
     }
     return isMoved ? box : r;
   }
-  function seenOf(doc, panel, inside) {
+  function seenOf(doc, panel, inside2) {
     const { width, height } = viewportSize(doc);
     return uncut(doc, panel, {
-      left: Math.max(0, inside.left),
-      top: Math.max(0, inside.top),
-      right: Math.min(width, inside.right),
-      bottom: Math.min(height, inside.bottom)
+      left: Math.max(0, inside2.left),
+      top: Math.max(0, inside2.top),
+      right: Math.min(width, inside2.right),
+      bottom: Math.min(height, inside2.bottom)
     });
   }
   var isEmpty = (e) => e.right - e.left < 1 || e.bottom - e.top < 1;
@@ -2077,7 +2138,7 @@ var __spulTree = (() => {
     const { width, height } = viewportSize(doc);
     const [mx, my] = [middle(r, AXES[0]), middle(r, AXES[1])];
     const inSight = mx >= 0 && my >= 0 && mx < width && my < height && deepElementFromPoint(doc, mx, my);
-    if (inSight && contains(isElement2(n) ? n : flatParent(n), inSight)) return null;
+    if (inSight && contains(isElement3(n) ? n : flatParent(n), inSight)) return null;
     let target = r;
     let lacks = [];
     let atLeast = null;
@@ -2132,7 +2193,7 @@ var __spulTree = (() => {
   }
   function isTakenInside(doc, panel, hit, by) {
     for (let n = hit; n && n !== panel; n = flatParent(n)) {
-      if (!isElement2(n) || n === doc.body) continue;
+      if (!isElement3(n) || n === doc.body) continue;
       const el = n;
       const style = getComputedStyle(el);
       if (AXES.some((axis) => by[axis.start] !== 0 && reach(el, style, axis).some((far) => far !== 0))) return true;
@@ -2157,17 +2218,17 @@ var __spulTree = (() => {
     return { x: r.x, y: r.y, width: r.width, height: r.height };
   }
   function textAfter(from, to) {
-    let said = "";
+    let said2 = "";
     for (let n = from.nextSibling; n; n = n.nextSibling) {
       if (isText(n)) {
         if (n.assignedSlot !== from.assignedSlot) return;
-        said += n.data;
+        said2 += n.data;
       } else if (n.nodeType !== 8) return;
       if (n === to) break;
     }
-    const newline = /\n\s*$/.test(from.data) || /^\s*\n/.test(said);
+    const newline = /\n\s*$/.test(from.data) || /^\s*\n/.test(said2);
     const keepsLines = newline && /^(pre|break)/.test(getComputedStyle(flatParent(from)).whiteSpace);
-    return keepsLines ? void 0 : said;
+    return keepsLines ? void 0 : said2;
   }
   function deepElementFromPoint(doc, x, y) {
     let e = doc.elementFromPoint(x, y);
@@ -2284,7 +2345,7 @@ var __spulTree = (() => {
       for (const c of flatChildren(el)) {
         if (isText(c)) {
           if (collapse(c.data) && this.renderedText(c)) out.push(c);
-        } else if (isElement2(c) && !this.nodes.has(c) && !unrendered(c)) {
+        } else if (isElement3(c) && !this.nodes.has(c) && !unrendered(c)) {
           this.texts(c, out);
         }
       }
@@ -2320,18 +2381,18 @@ var __spulTree = (() => {
         const key = `${parentId}.t.${c.name}`;
         const k = fallbacks.get(key) ?? 0;
         if (!text) fallbacks.set(key, k + 1);
-        let said = text?.data ?? c.name;
+        let said2 = text?.data ?? c.name;
         let end = text;
         while (end) {
           const next = candidates[0];
           const more = next && textAfter(end, next);
           if (!more || rest[0]?.element || rest[0]?.name !== collapse(next.data)) break;
-          said += more;
+          said2 += more;
           end = next;
           candidates.shift();
           rest.shift();
         }
-        out.push(this.text(collapse(said), text, end, el, `${key}.${k}`));
+        out.push(this.text(collapse(said2), text, end, el, `${key}.${k}`));
       }
       return out;
     }
@@ -2401,7 +2462,7 @@ var __spulTree = (() => {
         boxes = [...range2.getClientRects()];
         r = range2.getBoundingClientRect();
         const parent = flatParent(t);
-        const owner = parent && isElement2(parent) ? parent : holder;
+        const owner = parent && isElement3(parent) ? parent : holder;
         const self = t.parentElement && t.parentElement !== owner ? [owner, t.parentElement] : [owner];
         hidden = this.hiddenAt(owner, boxes, self, t);
       } else {
@@ -2427,7 +2488,7 @@ var __spulTree = (() => {
     /** Whether a flat-tree ancestor of the element is fully transparent. */
     inTransparent(el) {
       const parent = flatParent(el);
-      return parent !== null && isElement2(parent) && this.transparent(parent);
+      return parent !== null && isElement3(parent) && this.transparent(parent);
     }
     /** Whether the element or a flat-tree ancestor is fully transparent. */
     transparent(el) {
@@ -2472,7 +2533,7 @@ var __spulTree = (() => {
       let covered;
       for (const label of el.labels ?? []) {
         const parts = this.partsOf(label, el);
-        for (const part of [...parts.filter((p) => isElement2(p.node)), ...parts.filter((p) => isText(p.node))]) {
+        for (const part of [...parts.filter((p) => isElement3(p.node)), ...parts.filter((p) => isText(p.node))]) {
           if (this.canClick(part.box, el)) return part;
           covered ??= part;
         }
@@ -2484,7 +2545,7 @@ var __spulTree = (() => {
       if (n === el) return out;
       if (isText(n)) {
         const parent = flatParent(n);
-        if (!collapse(n.data) || !parent || !isElement2(parent) || !this.renderedText(n)) return out;
+        if (!collapse(n.data) || !parent || !isElement3(parent) || !this.renderedText(n)) return out;
         const st2 = getComputedStyle(parent);
         if (st2.visibility !== "visible" || CLEAR.test(st2.color)) return out;
         const range2 = this.doc.createRange();
@@ -2493,7 +2554,7 @@ var __spulTree = (() => {
         if (!this.hiddenAt(parent, [...range2.getClientRects()], self, n)) out.push({ node: n, box: range2.getBoundingClientRect() });
         return out;
       }
-      if (!isElement2(n) || /^(script|style|template)$/.test(tag(n))) return out;
+      if (!isElement3(n) || /^(script|style|template)$/.test(tag(n))) return out;
       const st = getComputedStyle(n);
       if (st.display === "none" || st.contentVisibility === "hidden") return out;
       const boxes = [...n.getClientRects()];
@@ -2582,12 +2643,12 @@ var __spulTree = (() => {
      * clicks. Undefined when `there`, topmost first, has nothing that settles it.
      */
     showsThrough(there, x, y, self, within = []) {
-      const inside = /* @__PURE__ */ new Map();
+      const inside2 = /* @__PURE__ */ new Map();
       for (const [i, e] of there.entries()) {
         const shadow = e.shadowRoot;
         if (shadow && !within.includes(shadow)) {
-          let left = inside.get(shadow);
-          if (!left) inside.set(shadow, left = shadow.elementsFromPoint(x, y));
+          let left = inside2.get(shadow);
+          if (!left) inside2.set(shadow, left = shadow.elementsFromPoint(x, y));
           const more = left.every((l) => l.getRootNode() === shadow) && there.includes(e, i + 1);
           const run = left.splice(0, more ? 1 : left.length);
           const inner = this.showsThrough(run, x, y, self, [...within, shadow]);
@@ -2815,7 +2876,7 @@ var __spulTree = (() => {
       },
       explain(id, role, kind, hidden, browser, name) {
         const n = byId.get(id);
-        return n && isElement2(n) ? departure(n, role, kind, hidden, browser, name) : null;
+        return n && isElement3(n) ? departure(n, role, kind, hidden, browser, name) : null;
       },
       snapshot() {
         flush();
@@ -2831,7 +2892,7 @@ var __spulTree = (() => {
         const el = deepElementFromPoint(doc, x, y);
         if (!el) return null;
         const aim = node === void 0 ? void 0 : byId.get(node);
-        if (aim && isElement2(aim) && mayBeDrawnByPage(aim) && clickReaches(el, aim)) return node;
+        if (aim && isElement3(aim) && mayBeDrawnByPage(aim) && clickReaches(el, aim)) return node;
         const text = textAt(el, x, y);
         if (text) return text;
         for (let n = el; n; n = flatParent(n)) {
@@ -2846,7 +2907,7 @@ var __spulTree = (() => {
         if (!n) return null;
         n = standIns.get(n) ?? n;
         if (part) return wheelTowards(doc, n, new DOMRect(part.x, part.y, part.width, part.height));
-        if (isElement2(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
+        if (isElement3(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
         const range2 = doc.createRange();
         range2.selectNodeContents(n);
         return wheelTowards(doc, n, range2.getBoundingClientRect());
@@ -2854,11 +2915,17 @@ var __spulTree = (() => {
       attributes(id, names) {
         const n = byId.get(id);
         if (!n?.isConnected) return null;
-        return isElement2(n) ? Object.fromEntries(names.map((name) => [name, n.getAttribute(name)])) : {};
+        return isElement3(n) ? Object.fromEntries(names.map((name) => [name, n.getAttribute(name)])) : {};
+      },
+      texts(ids2) {
+        return ids2.map((id) => {
+          const n = byId.get(id);
+          return n?.isConnected ? said(n) : null;
+        });
       },
       choose(id, mark) {
         const option = byId.get(id);
-        if (!option?.isConnected || !isElement2(option) || tag(option) !== "option") return null;
+        if (!option?.isConnected || !isElement3(option) || tag(option) !== "option") return null;
         const select = option.closest("select");
         if (!select || !canChoose(option, select)) return null;
         return choices.begin(select, option, mark);
@@ -2866,7 +2933,7 @@ var __spulTree = (() => {
       chosen: () => choices.end(),
       fill(id, text, locale) {
         const n = byId.get(id);
-        return filler.begin(n && isElement2(n) ? n : null, deepActive(doc), text, locale);
+        return filler.begin(n && isElement3(n) ? n : null, deepActive(doc), text, locale);
       },
       filled: () => filler.end(),
       stop() {

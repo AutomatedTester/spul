@@ -12,12 +12,12 @@ use spul_protocol::{
     protocol::{
         AssertHistoryParams, AssertResult, AssertStateParams, AttributeExpectation, Error,
         ErrorKind, EventMatcher, HistoryPredicate, Locator, Node, Outcome, ServiceEventKind,
-        ServiceEventPhase, StateExpectation,
+        ServiceEventPhase, StateExpectation, TextExpectation,
     },
     timeline::{Event, Stream},
     tool::ToolError,
 };
-use spul_semantic::{Look, Resolution};
+use spul_semantic::{normalize, Look, Resolution};
 use spul_timeline::{Query, TimelineReader};
 
 use crate::{
@@ -35,8 +35,8 @@ pub(crate) async fn assert_state(
     if e.url.is_some() {
         return Err(ToolError::NotImplemented("checking the address of this app").into());
     }
-    if e.text.is_some() || e.texts.is_some() || e.before.is_some() {
-        return Err(ToolError::NotImplemented("checking text or order").into());
+    if e.texts.is_some() || e.before.is_some() {
+        return Err(ToolError::NotImplemented("checking the order of elements").into());
     }
     let Some(locator) = &params.locator else {
         return Err(Error::new(
@@ -44,6 +44,17 @@ pub(crate) async fn assert_state(
             "a check of an element needs a locator",
         ));
     };
+    let blank = |want: &TextExpectation| match want {
+        TextExpectation::Whole(_) => false,
+        TextExpectation::Part(part) => part.contains.trim().is_empty(),
+    };
+    if e.text.iter().chain(e.texts.iter().flatten()).any(blank) {
+        // Every text would have it.
+        return Err(Error::new(
+            ErrorKind::InvalidParams,
+            "a part of a text cannot be blank",
+        ));
+    }
     let Look { document, root, .. } = actor.tree.look().await?;
     let wanted = describe_locator(locator);
     let result = |outcome, detail: String| AssertResult {
@@ -95,18 +106,17 @@ pub(crate) async fn assert_state(
                     format!("the resolver chose {id}, which is not in the tree"),
                 )
             })?;
-            let mut misses = mismatches(node, &params.expect);
-            if let Some(want) = &params.expect.attributes {
-                let frame = InFrame::of(&actor.tree.place(&node.id));
+            let mut misses = mismatches(node, e);
+            if let Some(want) = &e.attributes {
+                let shown = Shown::around(actor, &document, &[node]);
                 misses.extend(attributes(actor, node, want).await?);
-                // Another page counts its nodes from the start again, so its
-                // node of this id is another one.
-                if !still_shown(actor, document.as_ref(), frame.as_ref()).await? {
-                    return Err(Error::new(
-                        ErrorKind::ToolError,
-                        format!("another page loaded as {} was read", describe(node)),
-                    ));
-                }
+                shown.still(actor, locator).await?;
+            }
+            if let Some(want) = &e.text {
+                let shown = Shown::around(actor, &document, &[node]);
+                let said = &texts(actor, &[node]).await?[0];
+                shown.still(actor, locator).await?;
+                misses.extend(text_mismatch(node, want, said));
             }
             Ok(if misses.is_empty() {
                 result(Outcome::Pass, format!("{} is as expected", describe(node)))
@@ -147,6 +157,97 @@ fn count(root: &Node, locator: &Locator, want: u64) -> ActResult<(Outcome, Strin
         detail.push_str(&format!("; {hidden} more hidden"));
     }
     Ok((Outcome::Fail, detail))
+}
+
+/// The page that some nodes are on, and the frames that show them, as they
+/// were looked at.
+struct Shown<'a> {
+    document: &'a Option<String>,
+    frames: Vec<InFrame>,
+}
+
+impl<'a> Shown<'a> {
+    fn around(actor: &Actor<'_>, document: &'a Option<String>, nodes: &[&Node]) -> Shown<'a> {
+        let mut frames: Vec<InFrame> = Vec::new();
+        for n in nodes {
+            let frame = InFrame::of(&actor.tree.place(&n.id));
+            frames.extend(frame.filter(|f| !frames.contains(f)));
+        }
+        Shown { document, frames }
+    }
+
+    /// Refuses what was read of them if another page is there by now: that
+    /// one counts its nodes from the start again, so its node of an id is
+    /// another.
+    async fn still(&self, actor: &Actor<'_>, locator: &Locator) -> ActResult<()> {
+        let mut same = still_shown(actor, self.document.as_ref(), None).await?;
+        for frame in &self.frames {
+            same = same && still_shown(actor, self.document.as_ref(), Some(frame)).await?;
+        }
+        if same {
+            return Ok(());
+        }
+        let wanted = describe_locator(locator);
+        Err(Error::new(
+            ErrorKind::ToolError,
+            format!("another page loaded as {wanted} was read"),
+        ))
+    }
+}
+
+/// Everything that each node says, white space collapsed.
+async fn texts(actor: &Actor<'_>, nodes: &[&Node]) -> ActResult<Vec<String>> {
+    let ids = nodes.iter().map(|n| n.id.clone()).collect();
+    let said = actor.tree.texts(ids).await?;
+    let gone = |n: &Node| {
+        Error::new(
+            ErrorKind::ToolError,
+            format!("the page took {} away as it was read", describe(n)),
+        )
+    };
+    let mut said = said.into_iter();
+    let text = |n: &&Node| match (n.role.as_str(), said.next().flatten()) {
+        // Texts side by side are one node here and several in the page.
+        ("text", _) => Ok(normalize(&n.name)),
+        (_, Some(text)) => Ok(normalize(&text)),
+        (_, None) => Err(gone(n)),
+    };
+    nodes.iter().map(text).collect()
+}
+
+/// How what `n` says differs from what it should say.
+fn text_mismatch(n: &Node, want: &TextExpectation, said: &str) -> Option<String> {
+    if text_agrees(want, said) {
+        return None;
+    }
+    // A person reads what is in a field, but it is not text of the page's.
+    let value = n.value.as_ref().filter(|v| !v.is_empty());
+    let value = value.map_or(String::new(), |v| format!(" (its value is {v:?})"));
+    let (want, found) = (describe_text(want), shortened(said));
+    Some(format!("expected text {want}, found {found:?}{value}"))
+}
+
+fn text_agrees(want: &TextExpectation, said: &str) -> bool {
+    match want {
+        TextExpectation::Whole(text) => normalize(text) == said,
+        TextExpectation::Part(part) => said.contains(&normalize(&part.contains)),
+    }
+}
+
+fn describe_text(want: &TextExpectation) -> String {
+    match want {
+        TextExpectation::Whole(text) => format!("{:?}", normalize(text)),
+        TextExpectation::Part(part) => format!("with {:?} in it", normalize(&part.contains)),
+    }
+}
+
+/// Enough of a text to see what it is about: a page can say a lot.
+fn shortened(text: &str) -> String {
+    const ENOUGH: usize = 400;
+    match text.char_indices().nth(ENOUGH) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
 }
 
 /// Reads the attributes that are asked about, and says which differ.

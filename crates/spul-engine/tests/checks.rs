@@ -97,6 +97,64 @@ const LINKS: &str = "<!doctype html><title>Links</title>\
     <button data-state=closed onclick=\"this.dataset.state = 'open'\">Menu</button>\
     <p>Loose words</p>";
 
+/// Text the way pages put it together: with markup in it, on lines and in cells
+/// of their own, partly hidden, and in web components.
+const WORDS: &str = "<!doctype html><meta charset=utf-8><title>Words</title>\
+    <p>Total: <b>£30</b>\n   <i>today</i></p>\
+    <div role=alert>Card <strong>declined</strong><p>Try another</p><ul><li>Visa</li><li>Amex</li></ul></div>\
+    <main><h1>Basket</h1><p>Two<span hidden> hundred</span> items\
+    <span style='visibility: hidden'>or none</span></p>\
+    <button style='text-transform: uppercase'>Pay now</button>\
+    <details><summary>Terms</summary>Small print</details>\
+    <script>'code'</script><style>.none {}</style></main>\
+    <table><tr><td>Oak board</td><td>£30</td></tr></table>\
+    <label>Note <input value=Fragile></label>\
+    <section aria-label=Card><x-card>Oak <b>board</b><em slot=price>£30</em><i slot=none>Lost</i></x-card> only</section>\
+    <div role=status></div>\
+    <script>\
+    customElements.define('x-card', class extends HTMLElement {\
+      connectedCallback() {\
+        this.attachShadow({ mode: 'open' }).innerHTML = `<style>p { color: red }</style>\
+          <p>Product</p><slot></slot><p style='text-transform: uppercase'>price <slot name=price></slot></p>\
+          <p hidden>Sold out</p>`;\
+      }\
+    });\
+    </script>";
+
+/// A page with items of its own and some in a frame.
+const PARTED: &str = "<!doctype html><meta charset=utf-8><title>Framed</title>\
+    <main><h1>Pay here</h1><iframe title=Card srcdoc='<p role=alert>Card <b>declined</b> today</p>\
+    <ul><li>Two</li></ul>'></iframe><ul><li>One</li></ul></main>";
+
+/// Elements with parts that nobody reads as text of theirs, each with the same
+/// again around a web component.
+const UNSAID: &str = "<!doctype html><meta charset=utf-8><title>Unsaid</title>\
+    <main></main>\
+    <div style='height: 3000px'></div>\
+    <section aria-label=Far style='content-visibility: auto'><p>far <b>away</b></p></section>\
+    <div style='opacity: 0'><div role=alert>Card declined</div></div>\
+    <script>\
+    customElements.define('x-icon', class extends HTMLElement {\
+      connectedCallback() {\
+        this.attachShadow({ mode: 'open' }).innerHTML = `<svg width=9 height=9><style>.a { fill: red }</style>\
+          <title>Icon</title><text y=9>i</text></svg>`;\
+      }\
+    });\
+    const parts = {\
+      Folded: '<details><summary>More</summary><p>Secret ICON</p></details>',\
+      Unseen: '<div style=\"content-visibility: hidden\">Secret ICON</div>on',\
+      Clear: '<p style=\"opacity: 0\">Secret ICON</p>on',\
+      Field: 'Pick <select><option>One<option selected>Two</select> <textarea>Hi</textarea> end ICON',\
+      Styled: '<p style=\"text-transform: capitalize\">pay o\\'neil <i>now</i> ICON</p>',\
+      Fallback: '<video>No video</video><canvas>No canvas</canvas>on ICON',\
+    };\
+    for (const [name, html] of Object.entries(parts)) {\
+      const main = document.querySelector('main');\
+      main.innerHTML += `<section aria-label=${name}>${html.replace('ICON', '')}</section>\
+        <section aria-label='${name} with an icon'>${html.replace('ICON', '<x-icon></x-icon>')}</section>`;\
+    }\
+    </script>";
+
 /// Lists whose rows are drawn again in place, each row with what comes at its
 /// place now: what is done sinks to the end, or leaves. And ways to say that
 /// something is checked.
@@ -546,6 +604,115 @@ async fn what_has_no_attributes_fails_a_check_that_one_is_not_there() {
     app.fails(&nobody, none, "nothing matches").await;
     let with_count = json!({"count": 2, "attributes": {"href": true}});
     let params = json!({"locator": {"role": "link"}, "expect": with_count});
+    let e = app.call(Method::AssertState, params).await.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::InvalidParams, "{e:?}");
+    app.end().await;
+}
+
+#[tokio::test]
+async fn everything_an_element_says_is_checked_whole_or_in_part() {
+    let Some(app) = App::start(WORDS).await else {
+        return;
+    };
+    let says = |text: &str| json!({ "text": text });
+    let has = |part: &str| json!({"text": {"contains": part}});
+    let alert = json!({"role": "alert"});
+    let main = json!({"role": "main"});
+    let within = |role: &str, name: &str, inside: Value| json!({"role": role, "within": inside, "name": name});
+    app.holds(&alert, says("Card declined Try another Visa Amex"))
+        .await;
+    app.holds(&alert, says(" Card declined\n Try another Visa  Amex "))
+        .await;
+    app.holds(
+        &alert,
+        json!({"visible": true, "text": {"contains": "declined Try"}}),
+    )
+    .await;
+    // What is hidden, folded away or not text is not said.
+    app.holds(&main, says("Basket Two items PAY NOW Terms"))
+        .await;
+    let row = json!({"role": "row"});
+    app.holds(&row, says("Oak board £30")).await;
+    let words = within("text", "Card", alert.clone());
+    app.holds(&words, says("Card")).await;
+    let component = json!({"role": "region", "name": "Card"});
+    app.holds(&component, says("Product Oak board PRICE £30 only"))
+        .await;
+    app.holds(&json!({"role": "status"}), says("")).await;
+    app.holds(&json!({"role": "document"}), has("Total: £30 today Card"))
+        .await;
+
+    app.fails(
+        &alert,
+        says("Card declined"),
+        "expected text \"Card declined\", found \"Card declined Try another Visa Amex\"",
+    )
+    .await;
+    app.fails(
+        &alert,
+        has("card"),
+        "expected text with \"card\" in it, found \"Card declined",
+    )
+    .await;
+    app.fails(
+        &json!({"role": "textbox", "name": "Note"}),
+        says("Fragile"),
+        "found \"\" (its value is \"Fragile\")",
+    )
+    .await;
+    app.fails(&json!({"role": "alertdialog"}), says(""), "nothing matches")
+        .await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn what_nobody_reads_as_text_of_an_element_is_not_said() {
+    let Some(app) = App::start(UNSAID).await else {
+        return;
+    };
+    for (name, says, with_icon) in [
+        ("Folded", "More", "More"),
+        ("Unseen", "on", "on"),
+        ("Clear", "on", "on"),
+        ("Field", "Pick end", "Pick end i"),
+        ("Styled", "Pay O'neil Now", "Pay O'neil Now I"),
+        ("Fallback", "on", "on i"),
+    ] {
+        let region = |name: &str| json!({"role": "region", "name": name});
+        app.holds(&region(name), json!({ "text": says })).await;
+        let with_an_icon = region(&format!("{name} with an icon"));
+        app.holds(&with_an_icon, json!({ "text": with_icon })).await;
+    }
+    // Whether the browser has drawn it yet depends on how far the page is scrolled.
+    let far = json!({"role": "region", "name": "Far"});
+    app.holds(&far, json!({"text": "far away"})).await;
+    let alert = json!({"role": "alert"});
+    app.fails(&alert, json!({"text": "Card declined"}), "found \"\"")
+        .await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn what_a_frame_shows_is_read_in_the_frame() {
+    let Some(app) = App::start(PARTED).await else {
+        return;
+    };
+    let alert = json!({"role": "alert"});
+    app.holds(&alert, json!({"text": "Card declined today"}))
+        .await;
+    // Frames have documents of their own, which the text around them leaves out.
+    app.holds(&json!({"role": "main"}), json!({"text": "Pay here One"}))
+        .await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_blank_part_of_a_text_is_refused() {
+    let Some(app) = App::start(WORDS).await else {
+        return;
+    };
+    let blank = json!({"text": {"contains": " "}});
+    let params = json!({"locator": {"role": "alert"}, "expect": blank});
     let e = app.call(Method::AssertState, params).await.unwrap_err();
     assert_eq!(e.data.kind, ErrorKind::InvalidParams, "{e:?}");
     app.end().await;

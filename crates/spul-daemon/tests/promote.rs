@@ -269,6 +269,14 @@ async fn checkout(daemon: &Daemon, s: &str) {
             json!({"session": s, "locator": {"role": "link", "name": "Receipt"}, "expect": {"attributes": {"download": true, "href": {"contains": "/receipts/"}, "target": false}}}),
         ),
         (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "alert"}, "expect": {"text": "Paid £30 today"}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "main"}, "expect": {"text": {"contains": "£30"}}}),
+        ),
+        (
             Method::AppLifecycle,
             json!({"session": s, "event": "reload"}),
         ),

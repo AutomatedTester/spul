@@ -21,6 +21,7 @@ import type {
   SnapshotInfo,
   StateExpectation,
   Stream,
+  TextExpectation,
 } from "./protocol.ts";
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -193,6 +194,9 @@ export class Expectation {
   toHaveAttribute(name: string, value: AttributeExpectation = true): Promise<AssertResult> {
     return this.#check({ attributes: { [name]: value } });
   }
+  /** Everything it says, with all that is in it, as the page draws it: the
+   * whole, or a part of it as { contains: "..." }. */
+  toHaveText(text: TextExpectation): Promise<AssertResult> { return this.#check({ text }); }
   /** How many elements match, of those a person can see. */
   async toHaveCount(count: number): Promise<AssertResult> {
     const { session, locator } = this.#element;

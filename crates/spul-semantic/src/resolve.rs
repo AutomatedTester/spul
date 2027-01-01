@@ -161,7 +161,8 @@ pub fn name_matches(locator: &Locator, name: &str) -> bool {
     locator.name.as_ref().map_or(true, is) && locator.contains.as_ref().map_or(true, has)
 }
 
-pub(crate) fn normalize(s: &str) -> String {
+/// `s` with each run of white space as one space, and none at the ends.
+pub fn normalize(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

@@ -5,7 +5,7 @@
 //! The probe ships as `probe/web/generated/tree.js` (see `npm run bundle -w
 //! probe/web`). [`preload_script`] wraps it in the preload function the
 //! browser runs before any page script: it starts the tree probe on the
-//! channel the browser hands it and registers `snapshot`, `hitTest`, `attributes`,
+//! channel the browser hands it and registers `snapshot`, `hitTest`, `attributes`, `texts`,
 //! `choose`, `chosen`, `fill` and `filled` handlers on `globalThis.__spulProbe`, which
 //! [`BrowserSession::probe_call`] calls.
 
@@ -21,7 +21,9 @@ use async_trait::async_trait;
 use serde_json::Value;
 use spul_browser::{browser::BrowserKind, BrowserSession, Snapshot};
 use spul_protocol::{
-    protocol::{Bounds, Node, ProbeAttributes, ProbeCommand, ProbeSnapshot, ProbeWheel},
+    protocol::{
+        Bounds, Node, ProbeAttributes, ProbeCommand, ProbeSnapshot, ProbeTexts, ProbeWheel,
+    },
     tool::{ToolError, ToolResult},
 };
 
@@ -83,6 +85,7 @@ spul.handlers.snapshot = () => {{
 spul.handlers.hitTest = (command) => tree().hitTest(command.x, command.y, command.node);
 spul.handlers.wheel = (command) => tree().wheel(command.node, command.bounds);
 spul.handlers.attributes = (command) => tree().attributes(command.node, command.names);
+spul.handlers.texts = (command) => tree().texts(command.nodes);
 // The idle probe marks the choice before the page hears of it.
 const mark = () => spul.handlers.mark?.({{type: "mark"}});
 spul.handlers.choose = (command) => tree().choose(command.node, mark);
@@ -307,6 +310,38 @@ impl TreeSource for WebTree {
         };
         serde_json::from_value(reply.clone())
             .map_err(|e| internal(format!("the probe's attributes {reply}: {e}")))
+    }
+
+    /// Each document's probe is asked once, for all its nodes.
+    async fn texts(&self, nodes: Vec<String>) -> ToolResult<ProbeTexts> {
+        let mut asked: Vec<(Option<String>, Vec<usize>, Vec<String>)> = Vec::new();
+        for (at, node) in nodes.iter().enumerate() {
+            let Place { frame, node, .. } = self.frames().place(node);
+            match asked.iter_mut().find(|(of, ..)| *of == frame) {
+                Some((_, places, nodes)) => {
+                    places.push(at);
+                    nodes.push(node);
+                }
+                None => asked.push((frame, vec![at], vec![node])),
+            }
+        }
+        let mut out = vec![None; nodes.len()];
+        for (frame, places, nodes) in asked {
+            let command = ProbeCommand::Texts { nodes };
+            let command = serde_json::to_value(command).map_err(internal)?;
+            let reply = match &frame {
+                None => Some(self.browser.probe_call(command).await?),
+                Some(frame) => self.browser.probe_call_frame(frame, command).await?,
+            };
+            // A frame that is gone says nothing.
+            let Some(reply) = reply else { continue };
+            let texts: ProbeTexts = serde_json::from_value(reply.clone())
+                .map_err(|e| internal(format!("the probe's texts {reply}: {e}")))?;
+            for (at, text) in places.into_iter().zip(texts) {
+                out[at] = text;
+            }
+        }
+        Ok(out)
     }
 }
 
