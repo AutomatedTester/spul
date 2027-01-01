@@ -112,7 +112,7 @@ const NEXT_PAGE_LIMIT_MS: f64 = 60_000.0;
 /// how many timers it stops at, at most. A stop costs a few of the page's
 /// real frames, about 50 ms, so an animation at 60 frames a second advances
 /// some 40 s of its clock in this time.
-const BESIDE_CEILING: Duration = Duration::from_secs(120);
+const BESIDE_CEILING: Duration = Duration::from_secs(300);
 const MAX_STEPS: usize = 100_000;
 
 /// The latest time `Date` can hold, in ms.

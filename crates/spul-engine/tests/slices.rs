@@ -4387,3 +4387,77 @@ async fn a_contract_holds_whatever_values_a_call_has() {
     let checked = check(dir.path(), shop()).await.unwrap();
     assert_eq!(checked["outcome"], "pass", "{checked}");
 }
+
+/// A service that asks two queues for messages, over and over. Each holds the
+/// request for 20 seconds when it has none, as SQS does.
+const QUEUES: &str = r#"
+import http from "node:http";
+
+http.createServer((req, res) => {
+  if (req.url.startsWith("/queue/")) return setTimeout(() => res.end("[]"), 20_000);
+  res.end("{}");
+}).listen(Number(process.env.PORT));
+
+const pricing = process.env.SPUL_SERVICE_PRICING_URL;
+async function poll(queue) {
+  // The two start together.
+  while (!(await fetch(`${pricing}/healthz`).catch(() => {}))) await new Promise(setImmediate);
+  for (;;) {
+    const answer = await fetch(`${pricing}/queue/${queue}`);
+    await answer.json();
+  }
+}
+if (process.env.SPUL_SERVICE === "shop") for (const queue of ["orders", "returns"]) poll(queue);
+"#;
+
+/// [`repo`] with both services in Node.js, running this.
+fn repo_in_node(world: &str, app: &str) -> tempfile::TempDir {
+    let dir = repo(world, "");
+    let config = dir.path().join("spul.toml");
+    let python = std::fs::read_to_string(&config).unwrap();
+    let node = python
+        .replace("\"python3\", \"app.py\"", "\"node\", \"app.mjs\"")
+        .replace("runtime = \"python\"", "runtime = \"node\"");
+    std::fs::write(config, node).unwrap();
+    std::fs::write(dir.path().join("app.mjs"), app).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
+    let dir = repo_in_node(TIMED, QUEUES);
+    let api = start(dir.path()).await.unwrap();
+    let hours = 7;
+    let params = json!({"ms": hours * 3_600_000});
+    let moved = api.call(Method::ClockAdvance, params).await.unwrap();
+    assert_eq!(moved["fired"], json!(hours * 3600 / 20 * 2), "{moved}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// A service that tries something five times, a second apart, and then does
+/// 40 ms of work that no probe sees, which it gives ten seconds.
+const TRIES_AGAIN: &str = r#"
+import http from "node:http";
+
+http.createServer(async (req, res) => {
+  if (req.url !== "/work") return res.end("{}");
+  for (let i = 0; i < 5; i++) await new Promise((next) => setTimeout(next, 1000));
+  const guard = setTimeout(() => res.end("gave up"), 10_000);
+  // The real time, whatever the clock says.
+  await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40).value;
+  clearTimeout(guard);
+  res.end("done");
+}).listen(Number(process.env.PORT));
+"#;
+
+#[tokio::test]
+async fn work_that_follows_the_same_wait_again_and_again_is_not_taken_for_one_more() {
+    let dir = repo_in_node(TIMED, TRIES_AGAIN);
+    let api = start(dir.path()).await.unwrap();
+    api.send("shop", "GET", "/work").await;
+    let params = json!({"ms": 20_000});
+    api.call(Method::ClockAdvance, params).await.unwrap();
+    let answered = api.events(Stream::Service).pop().unwrap();
+    assert_eq!(answered.t, 5_000_000_000, "{answered:?}");
+    api.end().await;
+}
