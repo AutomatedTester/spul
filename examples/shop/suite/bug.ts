@@ -1,20 +1,22 @@
 // @live spul-daemon: the copy it makes is served by a real Spul daemon.
-// A copy of the repository in which one stack's shop has a bug, for tests of
-// what Spul says about it. Only the shop is copied. The rest, what was
+// A copy of the repository in which one stack's shop, or another app, has a bug,
+// for tests of what Spul says about it. Only the app is copied. The rest, what was
 // installed and what was built included, is a link to the real thing.
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative, sep } from "node:path";
 
-/** One edit to a shop, as a mistake would make it. */
+/** One edit to an app, as a mistake would make it. */
 export interface Bug {
+  /** The app's directory, from the root of the repository, if it is not a shop's. */
+  app?: string;
   /** The file it is in, from the root of the repository. */
   file: string;
   was: string;
   now: string;
 }
 
-/** What tools wrote: large, and the same with the bug. */
+/** What tools wrote: large, and the same with the bug, if that is not in there. */
 const LINKED = new Set(["node_modules", ".venv", ".next", ".output", "dist"]);
 /** What a running shop writes. */
 const LEFT_OUT = new Set(["tmp", "log", "__pycache__", "coverage"]);
@@ -46,18 +48,19 @@ export function copyWith(repo: string, bug: Bug): string {
 }
 
 function copy(repo: string, bug: Bug, dir: string): void {
-  const [examples, shop] = bug.file.split("/") as [string, string];
-  linkAll(repo, dir, examples);
-  linkAll(join(repo, examples), join(dir, examples), shop);
-  const from = join(repo, examples, shop);
-  const to = join(dir, examples, shop);
+  const app = bug.app?.split("/") ?? bug.file.split("/").slice(0, 2);
+  app.forEach((name, depth) => linkAll(join(repo, ...app.slice(0, depth)), join(dir, ...app.slice(0, depth)), name));
+  const from = join(repo, ...app);
+  const to = join(dir, ...app);
+  const inside = bug.file.split("/").slice(app.length);
+  const linked = (name: string): boolean => LINKED.has(name) && !inside.includes(name);
   const links: string[] = [];
   cpSync(from, to, {
     recursive: true,
     filter(source) {
       const name = basename(source);
-      if (source !== from && LINKED.has(name)) links.push(relative(from, source));
-      return source === from || (!LINKED.has(name) && !LEFT_OUT.has(name));
+      if (source !== from && linked(name)) links.push(relative(from, source));
+      return source === from || (!linked(name) && !LEFT_OUT.has(name));
     },
   });
   for (const each of links) link(join(from, each), join(to, each));
