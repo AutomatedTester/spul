@@ -207,9 +207,10 @@ from, and tries them on machines with no browser and none of this repository
 ([packaging](packaging/README.md)): on Linux and Windows for a pull request that
 changes them, and on every system each night.
 `.github/workflows/android.yml` tests the checkout's Android app
-(`examples/checkout/android`) on the machine and in emulators, when the app or
-the tapes that answer it change. It runs Gradle, as Spul does not build Android
-apps yet.
+(`examples/checkout/android`) on the machine and in an emulator, when the app or
+the tapes that answer it change: on Android 16, which most people have, for a
+pull request, and on 17 too on `trunk` and each night. It runs Gradle, as Spul
+does not build Android apps yet.
 `.github/workflows/shops.yml` gives each `examples/shop-<stack>` jobs of its
 own, on Linux in both browsers and on Windows in Chrome, with Windows in
 Firefox each night. It finds the shops by their directories, and keeps to the
