@@ -3,6 +3,7 @@
 // resolves nothing, waits for nothing and retries nothing: the daemon does
 // all of that, so every language behaves the same.
 import type {
+  AttributeExpectation,
   AppLifecycleParams,
   AssertResult,
   Capability,
@@ -187,6 +188,11 @@ export class Expectation {
   toBeCurrent(current = true): Promise<AssertResult> { return this.#check({ current }); }
   toHaveValue(value: string): Promise<AssertResult> { return this.#check({ value }); }
   toHaveName(name: string): Promise<AssertResult> { return this.#check({ name }); }
+  /** An attribute as the page wrote it, such as a link's href: its whole
+   * value, a part of it as { contains: "..." }, or whether it is there at all. */
+  toHaveAttribute(name: string, value: AttributeExpectation = true): Promise<AssertResult> {
+    return this.#check({ attributes: { [name]: value } });
+  }
   /** How many elements match, of those a person can see. */
   async toHaveCount(count: number): Promise<AssertResult> {
     const { session, locator } = this.#element;

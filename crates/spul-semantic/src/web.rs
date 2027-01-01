@@ -5,7 +5,7 @@
 //! The probe ships as `probe/web/generated/tree.js` (see `npm run bundle -w
 //! probe/web`). [`preload_script`] wraps it in the preload function the
 //! browser runs before any page script: it starts the tree probe on the
-//! channel the browser hands it and registers `snapshot`, `hitTest`,
+//! channel the browser hands it and registers `snapshot`, `hitTest`, `attributes`,
 //! `choose`, `chosen`, `fill` and `filled` handlers on `globalThis.__spulProbe`, which
 //! [`BrowserSession::probe_call`] calls.
 
@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use spul_browser::{browser::BrowserKind, BrowserSession, Snapshot};
 use spul_protocol::{
-    protocol::{Bounds, Node, ProbeCommand, ProbeSnapshot, ProbeWheel},
+    protocol::{Bounds, Node, ProbeAttributes, ProbeCommand, ProbeSnapshot, ProbeWheel},
     tool::{ToolError, ToolResult},
 };
 
@@ -82,6 +82,7 @@ spul.handlers.snapshot = () => {{
 }};
 spul.handlers.hitTest = (command) => tree().hitTest(command.x, command.y, command.node);
 spul.handlers.wheel = (command) => tree().wheel(command.node, command.bounds);
+spul.handlers.attributes = (command) => tree().attributes(command.node, command.names);
 // The idle probe marks the choice before the page hears of it.
 const mark = () => spul.handlers.mark?.({{type: "mark"}});
 spul.handlers.choose = (command) => tree().choose(command.node, mark);
@@ -287,6 +288,25 @@ impl TreeSource for WebTree {
             Some(frame) => turn.map(|turn| frame.turn(turn)),
             None => turn,
         })
+    }
+
+    async fn attributes(
+        &self,
+        node: &str,
+        names: Vec<String>,
+    ) -> ToolResult<Option<ProbeAttributes>> {
+        let Place { frame, node, .. } = self.frames().place(node);
+        let command = ProbeCommand::Attributes { node, names };
+        let command = serde_json::to_value(command).map_err(internal)?;
+        let reply = match &frame {
+            None => self.browser.probe_call(command).await?,
+            Some(frame) => {
+                let reply = self.browser.probe_call_frame(frame, command).await?;
+                reply.unwrap_or(Value::Null)
+            }
+        };
+        serde_json::from_value(reply.clone())
+            .map_err(|e| internal(format!("the probe's attributes {reply}: {e}")))
     }
 }
 

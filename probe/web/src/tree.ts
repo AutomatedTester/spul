@@ -107,6 +107,8 @@ export interface TreeProbe {
   hitTest(x: number, y: number, node?: string): string | null;
   /** The next turn of the wheel towards a node, or a part of it, that a panel cuts off, or null. */
   wheel(id: string, part?: Bounds): Wheel | null;
+  /** The element's attributes of these names as the page wrote them; none for a node that is no element, null for one that is gone. */
+  attributes(id: string, names: string[]): Record<string, string | null> | null;
   /**
    * Gets the `<select>` of the option with this id ready for the keys that
    * choose it, and gives those. `mark` is called as the browser says that it
@@ -1694,6 +1696,11 @@ export function createTreeProbe(doc: Document, send?: (m: ProbeMessage) => void,
       const range = doc.createRange();
       range.selectNodeContents(n);
       return wheelTowards(doc, n, range.getBoundingClientRect());
+    },
+    attributes(id, names) {
+      const n = byId.get(id);
+      if (!n?.isConnected) return null;
+      return isElement(n) ? Object.fromEntries(names.map((name) => [name, n.getAttribute(name)])) : {};
     },
     choose(id, mark) {
       const option = byId.get(id) as HTMLOptionElement | undefined;

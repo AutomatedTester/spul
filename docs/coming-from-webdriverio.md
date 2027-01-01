@@ -242,7 +242,7 @@ load. `node e2e/basket.test.ts` says why.
 | `toBeSelected()` on an option | `toBeSelected()` |
 | `toHaveUrl("http://shop/basket")` | `expect(session).toHaveURL("/basket")`, where `*` matches any run of characters. Write it as the browser does: `/caf%C3%A9` |
 | `toHaveAttribute("aria-current", "page")` | `toBeCurrent()` |
-| `toHaveAttribute()` of another | Nothing. Check what the page shows for it |
+| `toHaveAttribute()` of another | `toHaveAttribute(name, value)`, or `{ contains: "part" }` for the value; `toHaveAttribute(name, false)` when it is not there |
 | `toBeElementsArrayOfSize(3)`, `$$(".product").length` | `expect(session.app.role("listitem")).toHaveCount(3)`, of those a person can see. The options of a closed `<select>` are not among them |
 | `browser.execute()`, `getCSSProperty()` | Nothing. Check what a person would see |
 | `browser.mock(url)` | An answer in `spul.toml`: see below |

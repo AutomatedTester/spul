@@ -127,7 +127,7 @@ If a run says only that a file failed, it did not load: `node <file>` says why.
 | `toBeSelected` on an option | `toBeSelected()`, `toBeSelected(false)` |
 | `toHaveUrl(u)` | `expect(session).toHaveURL(u)`. `*` matches any run of characters, and a `u` that starts with `/` leaves out the origin. Write it as the browser does: `/caf%C3%A9` |
 | `toHaveAttribute("aria-current", v)` | `toBeCurrent()` |
-| `toHaveAttribute` of another | Nothing. Check what the page shows for it |
+| `toHaveAttribute` of another | The same, or `{ contains: part }` for the value. `(name, false)` when it is not there |
 | `toBeElementsArrayOfSize(n)` | `toHaveCount(n)`, of the matches a person can see, so not the options of a closed `<select>`. Prefer what must be there, by name, where the test is about that |
 | `browser.mock` of another host | `[world.fixtures.<name>]`, with `match` and `response`. For the page's own request, with `headers = { "access-control-allow-origin" = "*" }` |
 | `browser.mock` of a service Spul runs | A fault of the kind `answer` in `[[world.overrides]]`, for that test. Its `tests` is `<package>::<title>`, or `<package>::<describe> > <title>` |

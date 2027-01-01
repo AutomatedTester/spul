@@ -48,7 +48,7 @@ pub(crate) struct InFrame {
 }
 
 impl InFrame {
-    fn of(place: &Place) -> Option<InFrame> {
+    pub(crate) fn of(place: &Place) -> Option<InFrame> {
         Some(InFrame {
             frame: place.frame.clone()?,
             document: place.around.last()?.document.clone(),
@@ -449,10 +449,19 @@ async fn mark(actor: &Actor<'_>) -> ActResult<()> {
 /// Whether the page aimed at is there, and the frame aimed at in it still
 /// shows what it did.
 pub(crate) async fn stands(actor: &Actor<'_>, aim: &Aim) -> ActResult<bool> {
-    if actor.app.document().await? != aim.document {
+    still_shown(actor, aim.document.as_ref(), aim.frame.as_ref()).await
+}
+
+/// Whether the app still shows this document, and the frame in it its own.
+pub(crate) async fn still_shown(
+    actor: &Actor<'_>,
+    document: Option<&String>,
+    frame: Option<&InFrame>,
+) -> ActResult<bool> {
+    if actor.app.document().await?.as_ref() != document {
         return Ok(false);
     }
-    Ok(match &aim.frame {
+    Ok(match frame {
         None => true,
         Some(InFrame { frame, document }) => actor.app.frame_document(frame).await? == *document,
     })

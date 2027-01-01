@@ -148,6 +148,19 @@ test("a locator can name a part of a name", async () => {
   assert.deepEqual((daemon.calls[2]!.params as { expect: unknown }).expect, { count: 3 });
 });
 
+test("an attribute has a value, or is there, or is not", async () => {
+  const { daemon, session } = await started();
+  const it = expect(session.app.link("Invoice"));
+  daemon.answers.push(pass, pass, pass);
+  await it.toHaveAttribute("href", { contains: "/invoices/" });
+  await it.toHaveAttribute("download");
+  await it.toHaveAttribute("target", false);
+  assert.deepEqual(
+    daemon.calls.map((c) => (c.params as { expect: unknown }).expect),
+    [{ attributes: { href: { contains: "/invoices/" } } }, { attributes: { download: true } }, { attributes: { target: false } }],
+  );
+});
+
 test("what is checked, selected or current is asked for either way", async () => {
   const { daemon, session } = await started();
   const it = expect(session.app.role("switch", "Dark"));

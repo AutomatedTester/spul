@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use spul_browser::BrowserSession;
 use spul_protocol::{
-    protocol::{Bounds, Candidate, HistoryPredicate, Locator, Node, ProbeMessage},
+    protocol::{Bounds, Candidate, HistoryPredicate, Locator, Node, ProbeAttributes, ProbeMessage},
     timeline::{Event, Origin, RunOutcome, Stream},
     tool::{ToolError, ToolResult},
 };
@@ -106,6 +106,8 @@ pub struct PageState {
     /// Run on every snapshot, in order, one per call (to change the tree
     /// between aiming and pressing).
     pub on_snapshot: VecDeque<Reaction>,
+    /// Run before attributes are read.
+    pub on_attributes: Option<Reaction>,
     /// When set, the probe reports busy with these reasons and never idle.
     pub stuck: Option<Vec<String>>,
     /// Work a `mark` probe call finds pending before the page goes idle.
@@ -196,6 +198,7 @@ impl FakePage {
                 inputs: vec![],
                 reactions: VecDeque::new(),
                 on_snapshot: VecDeque::new(),
+                on_attributes: None,
                 stuck: None,
                 after_mark: None,
                 probe_calls: vec![],
@@ -488,6 +491,19 @@ impl TreeSource for FakePage {
     }
     async fn hit_test(&self, x: f64, y: f64) -> ToolResult<Option<String>> {
         Ok(hit(&self.state.lock().unwrap().root, x, y))
+    }
+    /// Each one is there and empty.
+    async fn attributes(
+        &self,
+        _node: &str,
+        names: Vec<String>,
+    ) -> ToolResult<Option<ProbeAttributes>> {
+        let mut s = self.state.lock().unwrap();
+        if let Some(r) = s.on_attributes.take() {
+            r(&mut s);
+        }
+        let empty = |name| (name, Some(String::new()));
+        Ok(Some(names.into_iter().map(empty).collect()))
     }
 }
 

@@ -2851,6 +2851,11 @@ var __spulTree = (() => {
         range2.selectNodeContents(n);
         return wheelTowards(doc, n, range2.getBoundingClientRect());
       },
+      attributes(id, names) {
+        const n = byId.get(id);
+        if (!n?.isConnected) return null;
+        return isElement2(n) ? Object.fromEntries(names.map((name) => [name, n.getAttribute(name)])) : {};
+      },
       choose(id, mark) {
         const option = byId.get(id);
         if (!option?.isConnected || !isElement2(option) || tag(option) !== "option") return null;

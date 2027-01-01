@@ -272,6 +272,7 @@ export class SimDaemon implements Caller {
     else if (expect.checked !== undefined && expect.checked !== node.states.includes("checked")) problems.push(expect.checked ? "is not checked" : "is checked");
     if (expect.selected !== undefined) problems.push("is never selected in the live view");
     if (expect.current !== undefined && expect.current !== node.states.includes("current")) problems.push(expect.current ? "is not current" : "is current");
+    if (expect.attributes !== undefined) fail("not_implemented", "attributes are not simulated");
     if (expect.name !== undefined && node.name !== expect.name) problems.push(`is named ${JSON.stringify(node.name)}`);
     if (expect.value !== undefined) problems.push("has no value in the live view");
     return problems.length === 0

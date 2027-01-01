@@ -243,6 +243,20 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
                     None => {}
                 }
             }
+            let attributes = expect.get("attributes").and_then(Value::as_object);
+            for (name, want) in attributes.into_iter().flatten() {
+                let name = lit(name);
+                lines.push(check(match want {
+                    Value::String(value) => format!("toHaveAttribute({name}, {})", lit(value)),
+                    Value::Bool(false) => format!("toHaveAttribute({name}, false)"),
+                    Value::Object(part) => {
+                        let part = part.get("contains").and_then(Value::as_str);
+                        let part = lit(part.unwrap_or_default());
+                        format!("toHaveAttribute({name}, {{ contains: {part} }})")
+                    }
+                    _ => format!("toHaveAttribute({name})"),
+                }));
+            }
             if let Some(count) = expect.get("count").and_then(Value::as_u64) {
                 lines.push(check(format!("toHaveCount({count})")));
             }
