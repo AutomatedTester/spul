@@ -38,14 +38,21 @@ const PAGE: &str = "<!doctype html><title>Stock</title>\
 async fn serve() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    let other = origin.clone();
     tokio::spawn(async move {
         while let Ok((mut tcp, _)) = listener.accept().await {
+            let other = other.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let n = tcp.read(&mut buf).await.unwrap_or(0);
                 let asked = String::from_utf8_lossy(&buf[..n]).into_owned();
                 let path = asked.split(' ').nth(1).unwrap_or("/");
+                let framed = format!(
+                    "<!doctype html><h1>Around</h1><iframe title=Files src='{}/'></iframe>",
+                    other.replace("127.0.0.1", "localhost")
+                );
                 let (status, head, body) = match path {
+                    "/framed" => ("200 OK", "content-type: text/html\r\n", framed.as_str()),
                     "/slow.csv" => (
                         "200 OK",
                         "content-type: text/csv\r\ncontent-disposition: attachment; filename=stock.csv\r\n",
@@ -198,6 +205,31 @@ async fn an_action_says_what_it_saved() {
     assert_eq!(saved.len(), 12, "{saved:?}");
     assert_eq!(saved[0]["body"]["text"], "stock.csv");
     assert!(saved.iter().all(|e| e["cause"].is_string()), "{saved:?}");
+}
+
+/// The frame is of another site, which has a process of its own in Chrome.
+#[tokio::test]
+async fn an_action_in_a_frame_says_what_it_saved() {
+    let origin = serve().await;
+    let Some(app) = App::open("", &format!("{origin}/framed")).await else {
+        return;
+    };
+    for _ in 0..2 {
+        assert_eq!(
+            app.saves("link", "Page").await,
+            file("stock.csv", "oak,3\npine,4\n")
+        );
+        assert_eq!(
+            app.saves("link", "Attribute").await,
+            file("mine.txt", "plain")
+        );
+        assert_eq!(
+            app.saves("button", "Made").await,
+            file("blob.txt", "made here")
+        );
+        assert_eq!(app.saves("button", "Late").await, file("late.txt", "plain"));
+        assert_eq!(app.saves("link", "Nothing").await, []);
+    }
 }
 
 fn in_firefox() -> bool {
