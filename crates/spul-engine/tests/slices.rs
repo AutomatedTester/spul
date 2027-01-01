@@ -4485,7 +4485,7 @@ const pages = {
   "/beats": () => void setInterval(() => {}, 20_000),
   "/left": () => [499, 20_000].forEach((ms) => void setTimeout(() => {}, ms)),
   "/ticks": tick,
-  "/all": () => (noise(), tick(), void setTimeout(() => {}, 700)),
+  "/all": () => (noise(), tick(), void setTimeout(() => {}, 400)),
   "/later": () => time(1000),
   "/late": () => time(8000),
   "/tries": async () => {
