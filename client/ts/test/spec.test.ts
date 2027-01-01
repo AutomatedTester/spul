@@ -14,6 +14,7 @@ import type { ProbeClockConfig, ProbeClockState } from "../src/index.ts";
 import type { ClockBody, NetworkBody, SnapshotRestoredBody, Tape, World } from "../src/index.ts";
 import type { ProbeChoice, ProbeCommand, ProbeFilling, ProbeFrame, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
 import type { Event, ServiceBody, ServiceProbeCommand, ServiceProbeMessage, ServicesConfig } from "../src/index.ts";
+import type { Device } from "../src/index.ts";
 
 const spec = join(import.meta.dirname, "../../../spec");
 const read = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
@@ -299,6 +300,16 @@ test("snapshot inputs fold in the device, clock and seed, as in Rust", async () 
   assert.equal(await snapshotInputs(setup, { clock: { start, soon_ms: 300 } }), await snapshotInputs(setup, { clock: { start } }));
   const device = { locale: "en-GB", timezone: "Europe/London", viewport: { width: 1280, height: 720, device_pixel_ratio: 1.5 } };
   assert.equal(await snapshotInputs(setup, { device, clock: { start, soon_ms: 0 }, seed: 1234 }), "sha256:a62e133b3164162923a61aaa0d1004eed17ef20c343ed397d7f0274533614e30");
+  const person: Device = {
+    color_scheme: "dark",
+    reduced_motion: true,
+    user_agent: "Spul/1.0",
+    touch: true,
+    location: { latitude: 51.5, longitude: -0.12 },
+    permissions: { geolocation: "granted", camera: "denied" },
+  };
+  assert.ok(validate("world", "Device", person));
+  assert.equal(await snapshotInputs(setup, { device: person, headers: { "X-Tenant": "acme" } }), "sha256:d9753b7bd9dea50be6b91bf1932259ea882085551e06162f1e393549be54210c");
 });
 
 test("trace ids derive from the seed and the cause, as in Rust", async () => {
