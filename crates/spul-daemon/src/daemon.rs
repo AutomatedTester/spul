@@ -1240,6 +1240,7 @@ impl Daemon {
                         ),
                     ));
                 }
+                engine.redact(session, &mut steps)?;
                 let code = promote::typescript(
                     &Header {
                         name: &params.name,
