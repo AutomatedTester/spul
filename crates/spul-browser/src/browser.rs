@@ -55,6 +55,7 @@ use tokio::{
 
 use crate::{
     bidi::{Awaited, BidiClient, BidiError, BidiEvent},
+    files::{self, FileDialog, FileDialogs, FILE_DIALOG_OPENED},
     history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
     on_demand::{self, Imports, Lane, News, Round},
@@ -563,6 +564,7 @@ pub struct Browser {
     opened: Opened,
     /// Which frame input goes to.
     input: crate::input::Router,
+    dialogs: FileDialogs,
     history: History,
     /// Its own language, once asked for.
     language: std::sync::OnceLock<String>,
@@ -944,9 +946,14 @@ impl Browser {
         let imports = Mutex::new(Imports::of(&bidi, options.browser, DEFAULT_USER_CONTEXT));
         let opened = Opened::of(&bidi, DEFAULT_USER_CONTEXT);
         let input = crate::input::Router::of(&bidi, DEFAULT_USER_CONTEXT);
+        let dialogs = FileDialogs::of(&bidi, DEFAULT_USER_CONTEXT);
 
         let mut capabilities = json!({});
         options.apply(&mut capabilities);
+        // Chrome never shows the dialog for picking files. Firefox would.
+        if options.browser == BrowserKind::Firefox {
+            capabilities["alwaysMatch"]["unhandledPromptBehavior"] = json!({"file": "dismiss"});
+        }
         server.keep_profile(&mut capabilities);
         let session = bidi
             .command_within(
@@ -991,6 +998,7 @@ impl Browser {
             imports,
             opened,
             input,
+            dialogs,
             history,
             language: std::sync::OnceLock::new(),
             lane,
@@ -1071,6 +1079,7 @@ pub struct Tab {
     imports: Mutex<Imports>,
     opened: Opened,
     input: crate::input::Router,
+    dialogs: FileDialogs,
     history: History,
     left: Leftovers,
     closed: bool,
@@ -1150,6 +1159,7 @@ impl Browser {
             imports: Mutex::new(Imports::of(&self.bidi, self.kind, &user_context)),
             opened: Opened::of(&self.bidi, &user_context),
             input: crate::input::Router::of(&self.bidi, &user_context),
+            dialogs: FileDialogs::of(&self.bidi, &user_context),
             history: History::of(self.kind),
             user_context,
             context: String::new(),
@@ -1251,6 +1261,7 @@ impl Tab {
             imports: &self.imports,
             opened: &self.opened,
             input: &self.input,
+            dialogs: &self.dialogs,
             history: &self.history,
             lane: self.browser.lane.as_ref(),
             kind: self.browser.kind,
@@ -1331,10 +1342,10 @@ fn remove_profile_dir(path: &Path) {
 const DEFAULT_USER_CONTEXT: &str = "default";
 
 /// The events a session listens to: its probe's messages, what tells that a
-/// page is staying or loads code, and [`REALM_CREATED`].
+/// page is staying or loads code, [`REALM_CREATED`] and [`FILE_DIALOG_OPENED`].
 fn session_events(kind: BrowserKind) -> Vec<&'static str> {
     let mut events = [
-        &["script.message", REALM_CREATED],
+        &["script.message", REALM_CREATED, FILE_DIALOG_OPENED],
         &on_demand::events(kind)[..],
         leaving::events(kind),
     ]
@@ -1744,6 +1755,7 @@ struct Driving<'a> {
     opened: &'a Opened,
     /// Which frame input goes to.
     input: &'a crate::input::Router,
+    dialogs: &'a FileDialogs,
     history: &'a History,
     /// The browser's lane, unless this is the tab that uses it: that one
     /// asks the cookie store, as in Chrome.
@@ -2150,6 +2162,12 @@ macro_rules! drive_session {
             async fn perform_input(&self, actions: Value) -> ToolResult<()> {
                 self.driving().perform_input(actions).await
             }
+            async fn file_dialog(&self, within: Duration) -> ToolResult<Option<FileDialog>> {
+                self.driving().dialogs.next(within).await
+            }
+            async fn pick_files(&self, dialog: &FileDialog, files: &[PathBuf]) -> ToolResult<()> {
+                files::pick(self.driving().bidi, dialog, files).await
+            }
             async fn capture_frame(&self) -> ToolResult<Vec<u8>> {
                 self.driving().capture_frame().await
             }
@@ -2198,6 +2216,7 @@ impl Browser {
             imports: &self.imports,
             opened: &self.opened,
             input: &self.input,
+            dialogs: &self.dialogs,
             history: &self.history,
             lane: None,
             kind: self.kind,

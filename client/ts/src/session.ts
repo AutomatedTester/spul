@@ -136,6 +136,9 @@ export class Element extends Scope {
   /** Presses a key, such as "Enter", "a" or "Shift+Tab", on this element: one
    * that has the focus, or that text is typed into. */
   press(key: string): Promise<ActResult> { return act(this.session, { intent: "press", locator: this.locator, key }); }
+  /** Presses this, picks these files in the dialog that opens, by their paths
+   * from the root of the repository. */
+  upload(...files: string[]): Promise<ActResult> { return act(this.session, { intent: "upload", locator: this.locator, files }); }
 
   #act(intent: Intent, text?: string): Promise<ActResult> {
     return act(this.session, { intent, locator: this.locator, ...(text === undefined ? {} : { text }) });

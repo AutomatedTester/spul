@@ -1675,6 +1675,7 @@ impl Browsers {
             let done = Actor::new(app, live.place.tree(), live.writer.as_ref())
                 .on_clock(soon.as_ref())
                 .with(front.as_ref().map(|f| f as &dyn Beside))
+                .in_repository(&self.root)
                 .perform(&params)
                 .await;
             match done {

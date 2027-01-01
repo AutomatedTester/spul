@@ -118,6 +118,15 @@ test("a key goes to an element, or wherever the focus is", async () => {
   );
 });
 
+test("an upload names each file", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push(actPass);
+  await session.app.button("Add photos").upload("photos/oak.png", "photos/ash.png");
+  assert.deepEqual(daemon.calls.map((c) => c.params), [
+    { session: session.id, intent: "upload", locator: { role: "button", name: "Add photos" }, files: ["photos/oak.png", "photos/ash.png"] },
+  ]);
+});
+
 test("a role without a name and a test handle are valid locators", async () => {
   const { daemon, session } = await started();
   daemon.answers.push(actPass, actPass);
