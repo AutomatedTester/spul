@@ -154,6 +154,9 @@ pub struct Step {
     /// The request's body on its request step and the response's on its
     /// response step, when not empty, without what the world redacts.
     pub body: Option<Bytes>,
+    /// On its request step, the request's body as it was sent, when `body` is
+    /// without a part of it. No run may keep it.
+    pub sent: Option<Bytes>,
 }
 
 /// Hears what the gate does. A closure that takes each [`Step`] is one.
@@ -444,8 +447,10 @@ impl State {
 
 struct Shared {
     options: Options,
-    /// For the bodies the sink hears: a run keeps them.
+    /// For the bodies of answers that the sink hears: a run keeps them.
     redactor: Redactor,
+    /// For those of requests.
+    sent: Redactor,
     state: Mutex<State>,
     sink: Sink,
     changed: watch::Sender<u64>,
@@ -466,9 +471,9 @@ impl Shared {
     }
 
     /// A body as a run keeps it, when it is not empty.
-    fn kept(&self, body: &Bytes, headers: &HeaderMap) -> Option<Bytes> {
+    fn kept(redactor: &Redactor, body: &Bytes, headers: &HeaderMap) -> Option<Bytes> {
         let kind = headers.get("content-type").and_then(|v| v.to_str().ok());
-        (!body.is_empty()).then(|| self.redactor.bytes(body, kind))
+        (!body.is_empty()).then(|| redactor.bytes(body, kind))
     }
 
     fn notify(&self) {
@@ -522,6 +527,7 @@ impl ServiceGate {
                 rounds: 0,
             }),
             redactor: Redactor::of(Some(&options.world)),
+            sent: Redactor::of_sent(Some(&options.world)),
             options,
             sink,
             changed,
@@ -1473,6 +1479,7 @@ impl<'a> Call<'a> {
             periodic: state.gate.is_poll(method, &url),
             faults: Vec::new(),
             body: None,
+            sent: None,
         };
         let open = OpenCall {
             request: base.request.clone(),
@@ -1522,8 +1529,11 @@ impl<'a> Call<'a> {
             self.faults = state.faults.apply(&from, &self.to, method, &[url]);
             self.base.faults.clone_from(&self.faults.refs);
         }
+        let body = Shared::kept(&self.shared.sent, &asked.body, &asked.headers);
+        let redacted = body.as_ref().is_some_and(|body| *body != asked.body);
         self.shared.tell(Step {
-            body: self.shared.kept(&asked.body, &asked.headers),
+            body,
+            sent: redacted.then(|| asked.body.clone()),
             ..self.base.clone()
         });
         if self.faults.ending.is_some() || self.faults.answer.is_some() {
@@ -1600,7 +1610,7 @@ impl<'a> Call<'a> {
                 .map(|v| v.split(';').next().unwrap_or_default().trim().to_owned()),
             answered_by: by,
             differs: self.differs.take().map(|(_, how)| how),
-            body: self.shared.kept(&answer.body, &answer.headers),
+            body: Shared::kept(&self.shared.redactor, &answer.body, &answer.headers),
             ..self.base.clone()
         };
         // Only the slice's code is known: an answer from a service outside

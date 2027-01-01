@@ -839,12 +839,13 @@ impl Engine for Wired {
             max_bytes: None,
         };
         // Before the events: a session that ends in between has written it all.
-        let page = self.browsers.page_sent(&params.run);
+        let mut sent = self.browsers.sent(&params.run);
+        sent.extend(self.slices.bodies(&params.run));
         let events = self.events(&query).await?;
         let (blobs, params) = (self.store.blobs().clone(), params.clone());
         tokio::task::spawn_blocking(move || {
             let read = |hash: &str| blobs.get(&Hash(hash.to_owned()));
-            Ok(requests::list(events, &params, page, read)?)
+            Ok(requests::list(events, &params, sent, read)?)
         })
         .await
         .unwrap_or_else(|e| Err(ToolError::Internal(format!("listing requests: {e}")).into()))
