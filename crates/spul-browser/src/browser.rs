@@ -58,6 +58,7 @@ use crate::{
     history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
     on_demand::{self, Imports, Lane, News, Round},
+    stand_in,
     tabs::{self, Tabs, CONTEXT_DESTROYED},
     BrowserSession, Snapshot,
 };
@@ -840,7 +841,8 @@ const LATE: &str = " late";
 
 /// Why a page in a tab that the app opened cannot be settled. Chrome gives a
 /// tab without an opener its preload scripts without holding its page, so
-/// either can be first.
+/// either can be first: see `stand_in` for the bug, and for what is done where
+/// there is a gate.
 const RAN_UNWATCHED: &str = "the browser may have run scripts of the page in the new tab \
     before Spul's, so Spul cannot tell what they set off, or when the page has settled. \
     Chrome does this at times in a tab that is opened without an opener. Spul can test the \
@@ -1165,6 +1167,14 @@ impl Browser {
             .to_owned();
         // From here on, dropping the tab removes the user context.
         let owned = user_context.clone();
+        let mut tabs = Tabs::of(&self.bidi, &user_context);
+        let mut events = session_events(self.kind);
+        events.extend([CONTEXT_CREATED, CONTEXT_DESTROYED]);
+        // One that falls silent then has no tab to put right.
+        if self.kind != BrowserKind::Firefox && !self.falls_silent {
+            tabs = tabs.with_stand_ins(&self.bidi, &user_context);
+            events.extend(stand_in::EVENTS);
+        }
         let tab = Tab {
             browser: Arc::clone(self),
             probe: Mutex::new(
@@ -1175,7 +1185,7 @@ impl Browser {
             realms: realms(&self.bidi, &user_context),
             imports: Mutex::new(Imports::of(&self.bidi, self.kind, &user_context)),
             opened: Opened::of(&self.bidi, &user_context),
-            tabs: Tabs::of(&self.bidi, &user_context),
+            tabs,
             input: crate::input::Router::of(&self.bidi, &user_context),
             history: History::of(self.kind),
             user_context,
@@ -1189,8 +1199,6 @@ impl Browser {
             json!({"type": "tab", "userContext": tab.user_context}),
         );
         // One command, not two: Firefox takes about 10 ms over each.
-        let mut events = session_events(self.kind);
-        events.extend([CONTEXT_CREATED, CONTEXT_DESTROYED]);
         let subscribe = self.bidi.command(
             "session.subscribe",
             json!({"events": events, "userContexts": [tab.user_context]}),
@@ -2109,6 +2117,10 @@ impl Driving<'_> {
             self.hear_of_all_tabs().await;
             if self.tabs.front() != tab {
                 return;
+            }
+            if self.tabs.awaits_page(tab) {
+                tokio::time::sleep(TAB_ASKED_AFTER).await;
+                continue;
             }
             let page = self.page_in(tab).await;
             if page.ends_with(LATE) {
