@@ -2401,7 +2401,7 @@ impl Prepared {
         };
         let load = ProbeLoad { url, ..load };
         let environment = environment.with_probe(load, hub.key().clone(), session);
-        let mut starting = JoinSet::new();
+        let mut starts = Vec::new();
         for (order, planned) in planned.iter().cloned().enumerate() {
             let callees = config.services.iter().flatten().map(|(name, _)| name);
             let environment = Environment {
@@ -2422,11 +2422,14 @@ impl Prepared {
             let workers = 0..planned.workers().len();
             let workers = workers.map(|n| environment.for_worker(&planned, n).map(with_shared));
             let workers = workers.collect::<ToolResult<Vec<_>>>()?;
-            starting.spawn(async move {
+            starts.push(async move {
                 let service = start(&planned, &vars, READY_TIMEOUT).await;
                 (order, service, planned, workers)
             });
         }
+        // Only now: what one's variables refer to and is not there is an error
+        // before any of them starts.
+        let mut starting: JoinSet<_> = starts.into_iter().collect();
         let mut ready = Vec::new();
         let mut failed = None;
         while let Some(started) = starting.join_next().await {
