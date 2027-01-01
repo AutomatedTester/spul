@@ -15,6 +15,7 @@ pub mod otlp;
 pub mod plan;
 pub mod postgres;
 pub mod redis;
+mod refs;
 pub mod run;
 #[cfg_attr(windows, path = "system_windows.rs")]
 #[cfg_attr(not(windows), path = "system_unix.rs")]

@@ -267,7 +267,7 @@ fn a_worker_gets_its_services_variables_but_the_port_and_a_token_of_its_own() {
 fn cart_with(var: &str, value: &str) -> ServicesConfig {
     let mut config = checkout();
     let cart = config.services.as_mut().unwrap().get_mut("cart").unwrap();
-    let env = cart.env.get_or_insert_default();
+    let env = cart.env.get_or_insert_with(BTreeMap::new);
     env.insert(var.into(), value.into());
     config
 }

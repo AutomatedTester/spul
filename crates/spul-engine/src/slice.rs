@@ -2349,6 +2349,15 @@ impl Prepared {
             _ => None,
         };
         let environment = Environment {
+            database_urls: {
+                let postgres = postgres.iter().flat_map(|postgres| {
+                    let url = |name: &String| (name.clone(), postgres.url(name));
+                    recipes.keys().map(url)
+                });
+                let redis = redis.iter();
+                let redis = redis.map(|(name, (_, redis))| (name.clone(), redis.url()));
+                postgres.chain(redis).collect()
+            },
             databases: {
                 let postgres = postgres.iter().flat_map(|postgres| {
                     let urls = |(name, recipe): (&String, &Recipe)| {

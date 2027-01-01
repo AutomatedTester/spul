@@ -12,6 +12,7 @@ use spul_protocol::services::Runtime;
 use spul_protocol::tool::{ToolError, ToolResult};
 
 use crate::plan::{Member, Planned};
+use crate::refs::{self, Kind};
 use crate::system;
 use crate::token::TokenKey;
 
@@ -63,6 +64,8 @@ pub struct Environment {
     /// For each database, the variables that carry its URL and those of the
     /// databases beside it.
     pub databases: BTreeMap<String, BTreeMap<String, String>>,
+    /// The URL of each database.
+    pub database_urls: BTreeMap<String, String>,
     /// The variables that send the service's requests to other hosts
     /// through the world.
     pub outside: BTreeMap<String, String>,
@@ -112,7 +115,18 @@ impl Environment {
     /// What everything `planned` runs is given, with `member`'s token.
     fn shared(&self, planned: &Planned, member: &Member) -> ToolResult<BTreeMap<String, String>> {
         let service = &planned.service;
-        let mut vars: BTreeMap<String, String> = service.env.clone().unwrap_or_default();
+        let of = format!("service {}", planned.name);
+        let mut vars = refs::expand_all(
+            &of,
+            service.env.as_ref().unwrap_or(&BTreeMap::new()),
+            |kind, name, part| {
+                let urls = match kind {
+                    Kind::Service => &self.service_urls,
+                    Kind::Database => &self.database_urls,
+                };
+                refs::part(urls.get(name).ok_or("it has no URL")?, part)
+            },
+        )?;
         for db in service.databases() {
             let urls = self.databases.get(db).ok_or_else(|| {
                 ToolError::Internal(format!(
