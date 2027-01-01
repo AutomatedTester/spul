@@ -86,6 +86,82 @@ fn names_match_exactly_after_collapsing_whitespace() {
 }
 
 #[test]
+fn a_part_of_a_name_finds_it_with_whitespace_collapsed() {
+    let tree = node(
+        "n0",
+        "document",
+        "",
+        vec![
+            leaf("n1", "row", "Ada\n  Lovelace ada@example.com Admin"),
+            leaf("n2", "row", "Grace Hopper grace@example.com Admin"),
+        ],
+    );
+    for contains in ["Ada", "ada@example.com", "Lovelace  ada@", " Ada Lovelace "] {
+        assert_eq!(resolve(&tree, &part("row", contains)), Ok(one("n1")));
+    }
+    for contains in ["ADA", "Ada Hopper", "Ada Lovelace ada@example.com Admin 2"] {
+        assert_eq!(
+            resolve(&tree, &part("row", contains)),
+            Ok(Resolution::None),
+            "{contains}"
+        );
+    }
+    assert_eq!(resolve(&tree, &part("cell", "Ada")), Ok(Resolution::None));
+}
+
+#[test]
+fn a_part_that_several_names_have_is_ambiguous_even_if_it_is_all_of_one() {
+    let tree = node(
+        "n0",
+        "document",
+        "",
+        vec![
+            leaf("n1", "button", "Pay"),
+            leaf("n2", "button", "Pay later"),
+        ],
+    );
+    let candidate = |id: &str, name: &str| Candidate {
+        node: id.into(),
+        locator: by("button", name),
+    };
+    assert_eq!(
+        resolve(&tree, &part("button", "Pay")),
+        Ok(Resolution::Ambiguous(vec![
+            candidate("n1", "Pay"),
+            candidate("n2", "Pay later"),
+        ]))
+    );
+}
+
+#[test]
+fn a_part_of_a_name_says_what_an_element_is_inside() {
+    let row = |id: &str, name: &str| {
+        let button = leaf(&format!("{id}b"), "button", "Delete");
+        node(id, "row", name, vec![button])
+    };
+    let tree = node(
+        "n0",
+        "document",
+        "",
+        vec![row("n1", "Ada Admin"), row("n2", "Grace Admin")],
+    );
+    let locator = inside(by("button", "Delete"), part("row", "Grace"));
+    assert_eq!(resolve(&tree, &locator), Ok(one("n2b")));
+}
+
+#[test]
+fn a_part_of_a_name_that_makes_no_sense_is_refused() {
+    let mut both = part("button", "Pay");
+    both.name = Some("Pay".into());
+    let mut with_handle = handle("n1");
+    with_handle.contains = Some("Pay".into());
+    let blank = part("button", " \n");
+    for locator in [both, with_handle, blank] {
+        assert!(resolve(&checkout(), &locator).is_err(), "{locator:?}");
+    }
+}
+
+#[test]
 fn an_empty_name_matches_only_unnamed_nodes() {
     assert_eq!(resolve(&checkout(), &by("list", "")), Ok(one("n31")));
 }

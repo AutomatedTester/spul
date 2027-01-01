@@ -656,7 +656,7 @@ pub const BUSY_HYDRATION: &str = "hydration";
 /// `filled` and `drag.ended`, a [`ProbeClockState`] for `clock.advance` and
 /// `clock.now`, `true`, `false` or `null` for `answer.taken`, and `null` for
 /// `register`, `mark`, `drag.held`, `drag.released`, `navigation.ended`,
-/// `import.started` and `import.ended`.
+/// `tab.opened`, `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum ProbeCommand {
@@ -745,6 +745,10 @@ pub enum ProbeCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         download: Option<bool>,
     },
+    /// The page has opened a tab, which the daemon knows of now: the probe
+    /// stops waiting for it. Replies null.
+    #[serde(rename = "tab.opened")]
+    TabOpened,
     /// The document asked for `url`, a script, a style sheet or a preload
     /// that its HTML did not name: the probe reports the page busy until
     /// [`ImportEnded`](Self::ImportEnded), and then until the code has run.
@@ -2093,12 +2097,13 @@ pub enum Lifecycle {
     Back,
     Forward,
     Reload,
+    CloseTab,
     Offline,
     Online,
 }
 
 impl Lifecycle {
-    pub const ALL: [Lifecycle; 11] = [
+    pub const ALL: [Lifecycle; 12] = [
         Lifecycle::Background,
         Lifecycle::Foreground,
         Lifecycle::Terminate,
@@ -2108,6 +2113,7 @@ impl Lifecycle {
         Lifecycle::Back,
         Lifecycle::Forward,
         Lifecycle::Reload,
+        Lifecycle::CloseTab,
         Lifecycle::Offline,
         Lifecycle::Online,
     ];

@@ -11,14 +11,17 @@
     "test": "node --test --test-timeout=400000 \"test/**/*.test.ts\""
   },
   "devDependencies": {
+    "@libsql/client": "^0.18.0",
     "@spul/probe-node": "0.1.0",
     "@types/ws": "^8.18.2",
+    "better-sqlite3": "^13.2.0",
     "bullmq": "^6.9.1",
     "esbuild": "0.28.2",
     "ioredis": "^6.2.0",
     "pg": "^8.23.1",
     "pg-boss": "^12.44.0",
     "redis": "^6.4.0",
+    "sqlite3": "^6.0.1",
     "tsx": "^4.23.16",
     "undici": "^8.12.3",
     "ws": "^8.21.0"
