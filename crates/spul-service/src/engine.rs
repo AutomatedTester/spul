@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use spul_protocol::services::DatabaseEngine;
 use spul_protocol::tool::{ToolError, ToolResult};
 
-use crate::postgres;
+use crate::{mysql, postgres};
 
 /// A kind of database server.
 #[async_trait]
@@ -44,6 +44,12 @@ pub trait Engine: Debug + Send + Sync {
 pub trait Server: Debug + Send + Sync {
     /// What the variable of `database` carries.
     fn url(&self, database: &str) -> String;
+
+    /// The same in the form that the database gives (`Database::url_form`).
+    /// An engine whose databases cannot give one has but the usual.
+    fn url_in(&self, _form: &str, database: &str) -> String {
+        self.url(database)
+    }
 
     /// Creates `database` afresh, replacing one of that name, with nothing
     /// in it.
@@ -97,10 +103,10 @@ pub trait Clock: Debug + Send + Sync {
 pub(crate) fn of(engine: DatabaseEngine) -> ToolResult<&'static dyn Engine> {
     match engine {
         DatabaseEngine::Postgres => Ok(&postgres::Engine),
-        DatabaseEngine::Mongodb => Err(ToolError::NotImplemented("MongoDB databases")),
-        DatabaseEngine::Mysql => Err(ToolError::NotImplemented("MySQL databases")),
-        DatabaseEngine::Mariadb => Err(ToolError::NotImplemented("MariaDB databases")),
         DatabaseEngine::Sqlite => Err(ToolError::NotImplemented("SQLite databases")),
+        DatabaseEngine::Mysql => Ok(&mysql::Engine(mysql::Flavour::Mysql)),
+        DatabaseEngine::Mariadb => Ok(&mysql::Engine(mysql::Flavour::Mariadb)),
+        DatabaseEngine::Mongodb => Err(ToolError::NotImplemented("MongoDB databases")),
         DatabaseEngine::Redis => Err(ToolError::Internal(
             "a Redis database starts empty: nothing builds it".into(),
         )),
