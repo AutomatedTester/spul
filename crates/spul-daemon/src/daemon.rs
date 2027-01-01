@@ -1501,20 +1501,27 @@ impl Daemon {
     }
 }
 
-/// A request as `request.list` gives it, with a body of up to `longest`
-/// bytes in it.
+/// A request as `request.list` gives it, with a body that takes up to
+/// `longest` bytes of the reply in it.
 fn listed(sent: Sent, run: &str, longest: u64) -> SentRequest {
     let (mut json, mut text, mut handle) = (None, None, None);
-    match sent.body.map(String::from_utf8) {
-        Some(Ok(body)) if body.len() as u64 <= longest => match serde_json::from_str(&body) {
-            Ok(value @ (Value::Object(_) | Value::Array(_))) => json = Some(value),
-            _ => text = Some(body),
-        },
-        Some(_) => {
-            let run = run.to_owned();
-            handle = Some(Handle::Body { run, seq: sent.seq }.render());
+    if let Some(body) = sent.body {
+        // No body is shorter as text in a reply than it was.
+        let short = Some(body).filter(|body| body.len() as u64 <= longest);
+        let body = short.and_then(|body| String::from_utf8(body).ok());
+        let value = body.map(|body| match serde_json::from_str(&body) {
+            Ok(value @ (Value::Object(_) | Value::Array(_))) => value,
+            _ => Value::String(body),
+        });
+        // It can be longer: a control character takes six bytes.
+        match value.filter(|value| value.to_string().len() as u64 <= longest) {
+            Some(Value::String(body)) => text = Some(body),
+            Some(value) => json = Some(value),
+            None => {
+                let run = run.to_owned();
+                handle = Some(Handle::Body { run, seq: sent.seq }.render());
+            }
         }
-        None => {}
     }
     SentRequest {
         seq: sent.seq,
