@@ -12,7 +12,7 @@ import timers from "node:timers";
 import timersPromises from "node:timers/promises";
 import workerThreads from "node:worker_threads";
 import nodeCrypto from "node:crypto";
-import { bytesRandom, installClock, installRandom, installRandomBytes, natives, seededRandom, uuidFrom, VirtualClock, whose, type ClockState, type Natives } from "./clock.ts";
+import { bytesRandom, installClock, installRandom, installRandomBytes, isMongodbs, natives, seededRandom, uuidFrom, VirtualClock, whose, type ClockState, type Natives } from "./clock.ts";
 import { instrumentClient, instrumentFetch, instrumentServer, type HttpProbe, type RequestBody, type Trace } from "./http.ts";
 import { onModule } from "./modules.ts";
 import { instrumentMongodb, instrumentMongoose, type Mongoose } from "./mongodb.ts";
@@ -219,10 +219,14 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     send(detail === undefined ? { type: "escaped", api } : { type: "escaped", api, detail });
   };
 
-  /** A database driver's wait before it tries again is work, as what it tries is. */
+  /**
+   * The wait of MongoDB's driver before it tries again is work, as what it
+   * tries is. It gives up at some point, unlike a client of Redis that waits
+   * for its server to come back.
+   */
   const busyWaiting = <T>(waited: Promise<T>): Promise<T> => {
     const trace = httpProbe.trace.getStore();
-    const end = work.add({ kind: "message", id: "a database driver's wait", ...(trace && { trace_id: trace.trace_id }) });
+    const end = work.add({ kind: "message", id: "MongoDB: trying again", ...(trace && { trace_id: trace.trace_id }) });
     return waited.finally(() => own.setImmediate(end));
   };
   const unseeded = nodeCrypto.randomUUID;
@@ -321,7 +325,7 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     if (clock) return;
     const target = timersPromises as unknown as Record<string, unknown>;
     const wait = target.setTimeout as <T>(...args: unknown[]) => Promise<T>;
-    target.setTimeout = (...args: unknown[]) => (whose() === "runtime" ? busyWaiting(wait(...args)) : wait(...args));
+    target.setTimeout = (...args: unknown[]) => (isMongodbs() ? busyWaiting(wait(...args)) : wait(...args));
   });
   if (clock) onModule("mongoose", (mongoose: Mongoose) => instrumentMongoose(mongoose));
   followSandbox(httpProbe.trace);
@@ -416,7 +420,7 @@ type Options = { signal?: AbortSignal; ref?: boolean };
 /**
  * `timers/promises`'s `setTimeout`, `setImmediate` and `scheduler.wait` on
  * the virtual clock. Its `setInterval` reports itself as escaped. `busy` is
- * told of each wait of a database driver.
+ * told of each wait of MongoDB's driver.
  */
 function installTimerPromises(clock: VirtualClock, escaped: (api: string, detail?: string) => void, busy: <T>(waited: Promise<T>) => Promise<T>): void {
   const target = timersPromises as unknown as Record<string, unknown>;
@@ -444,7 +448,7 @@ function installTimerPromises(clock: VirtualClock, escaped: (api: string, detail
   target.setTimeout = <T>(ms?: number, value?: T, options?: Options) => {
     const setBy = whose();
     if (setBy === "service") return later((cb) => clock.setTimeout(cb, ms), value, options);
-    return setBy === "runtime" ? busy(wait(ms, value, options)) : wait(ms, value, options);
+    return isMongodbs() ? busy(wait(ms, value, options)) : wait(ms, value, options);
   };
   target.setImmediate = <T>(value?: T, options?: Options) => later((cb) => clock.setImmediate(cb), value, options);
   const scheduler = target.scheduler as { wait?: unknown } | undefined;

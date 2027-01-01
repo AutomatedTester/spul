@@ -479,6 +479,7 @@ export class VirtualClock {
 // BullMQ keeps its hold on a job so too, which Redis lets go of on real time,
 // and pg-boss gives its listening connection a time to answer in.
 const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:(?:pg|pg-pool|ioredis|@redis[\\/]client|bullmq|mongodb)[\\/]|pg-boss[\\/]dist[\\/]db\.js:)/;
+const MONGODB_DRIVER = /[\\/]node_modules[\\/]mongodb[\\/]/;
 // A library that does things in the background: maintenance, heartbeats.
 const IN_THE_BACKGROUND = /[\\/]node_modules[\\/]pg-boss[\\/]/;
 
@@ -513,17 +514,25 @@ export const onRealTime = <T>(fn: () => T): T => setBy("runtime", fn);
  * - `service`: the service, or a library on its behalf.
  */
 export function whose(): "runtime" | "background" | "service" {
-  const limit = Error.stackTraceLimit;
-  Error.stackTraceLimit = 4;
-  const stack = new Error().stack ?? "";
-  Error.stackTraceLimit = limit;
+  const { stack, caller } = asking();
   if (stack.includes("node:internal/deps/")) return "runtime";
-  // The error's own line, this function, the one that sets the timer, and
-  // then the one that asked for it. A library further up only called the
-  // service's code.
-  const caller = stack.split("\n")[3] ?? "";
   if (DATABASE_DRIVER.test(caller)) return "runtime";
   return by ?? (IN_THE_BACKGROUND.test(caller) ? "background" : "service");
+}
+
+/** Whether MongoDB's driver asked for the timer that the function calling this was called to set. */
+export const isMongodbs = (): boolean => MONGODB_DRIVER.test(asking().caller);
+
+/** Who asked the function that called the one calling this. */
+function asking(): { stack: string; caller: string } {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 5;
+  const stack = new Error().stack ?? "";
+  Error.stackTraceLimit = limit;
+  // The error's own line, this function, the one that calls it, the one that
+  // sets the timer, and then the one that asked for it. A library further up
+  // only called the service's code.
+  return { stack, caller: stack.split("\n")[4] ?? "" };
 }
 
 /** Node.js's delays: whole milliseconds, out-of-range ones read as `min`. */
