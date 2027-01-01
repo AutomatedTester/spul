@@ -4254,20 +4254,19 @@ async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
-/// A service that tries something five times, a second apart, and then starts
-/// a program, which it gives ten seconds.
+/// A service that tries something five times, a second apart, and then does
+/// 40 ms of work that no probe sees, which it gives ten seconds.
 const TRIES_AGAIN: &str = r#"
 import http from "node:http";
-import { execFile } from "node:child_process";
 
 http.createServer(async (req, res) => {
   if (req.url !== "/work") return res.end("{}");
   for (let i = 0; i < 5; i++) await new Promise((next) => setTimeout(next, 1000));
   const guard = setTimeout(() => res.end("gave up"), 10_000);
-  execFile(process.execPath, ["-e", ""], () => {
-    clearTimeout(guard);
-    res.end("done");
-  });
+  // The real time, whatever the clock says.
+  await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40).value;
+  clearTimeout(guard);
+  res.end("done");
 }).listen(Number(process.env.PORT));
 "#;
 
