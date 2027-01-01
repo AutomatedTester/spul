@@ -371,6 +371,11 @@ impl SessionGate {
         self.interceptor.set_app_origin(url);
     }
 
+    /// Whether the app has no network, and so no answer.
+    pub(crate) fn set_offline(&self, offline: bool) {
+        self.interceptor.set_offline(offline);
+    }
+
     /// Serves `fixtures` from now on, each replacing the fixture of its
     /// name: Spul's own pages, such as a component's harness page.
     pub(crate) fn serve(&self, fixtures: Vec<(String, spul_protocol::world::Fixture)>) {

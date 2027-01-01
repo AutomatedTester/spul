@@ -787,6 +787,7 @@ var __spulIdle = (() => {
   // src/idle.ts
   var INPUT = "input";
   var LOAD = "load";
+  var BROWSERS_OWN = /^(about:neterror|chrome-error:)/;
   var ONLY_LOADING = JSON.stringify([LOAD]);
   var TIMER_HORIZON_MS = 5e3;
   var IdleTracker = class {
@@ -808,6 +809,7 @@ var __spulIdle = (() => {
     /** Where the page has set off for, and what ends each wait. */
     #leaving = /* @__PURE__ */ new Set();
     #stayed = [];
+    #ignoring = false;
     /** What was last reported: "idle", the busy reasons, or nothing yet. */
     #last = "idle";
     /**
@@ -892,6 +894,11 @@ var __spulIdle = (() => {
         this.#leaving.delete(leaving);
       }
     }
+    /** Waits for nothing from now on, whatever is pending. */
+    ignore() {
+      this.#ignoring = true;
+      this.#schedule();
+    }
     /** Says something that is no state of the page's. */
     say(message) {
       this.#send(message);
@@ -944,7 +951,7 @@ var __spulIdle = (() => {
       this.#schedule();
     }
     #reasons() {
-      return [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
+      return this.#ignoring ? [] : [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
     }
     #schedule() {
       if (this.#begun) this.#late = true;
@@ -1644,7 +1651,14 @@ var __spulIdle = (() => {
         end();
         if (isChild) tracker.report();
       };
-      if (win.document.readyState !== "complete") {
+      if (BROWSERS_OWN.test(win.document.documentURI ?? "")) {
+        const shown = () => {
+          loaded();
+          tracker.ignore();
+        };
+        if (win.document.readyState === "loading") win.addEventListener("DOMContentLoaded", shown, { once: true });
+        else shown();
+      } else if (win.document.readyState !== "complete") {
         win.addEventListener("load", loaded, { once: true });
         if (isChild) {
           win.document.addEventListener?.("readystatechange", () => {

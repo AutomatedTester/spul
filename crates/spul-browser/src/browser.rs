@@ -58,6 +58,7 @@ use crate::{
     files::{self, FileDialog, FileDialogs, FILE_DIALOG_OPENED},
     history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
+    offline,
     on_demand::{self, Imports, Lane, News, Round},
     tabs::{self, Tabs, CONTEXT_DESTROYED},
     BrowserSession, Snapshot,
@@ -1251,6 +1252,25 @@ impl Tab {
     /// The browser this tab is in.
     pub fn browser(&self) -> &Arc<Browser> {
         &self.browser
+    }
+
+    /// Takes the network away from the tab's session, or gives it back, and
+    /// marks the page with a `lifecycle` busy once it has heard of it. A page
+    /// that leaves for another at that has the other's `load` instead. So
+    /// settle from either.
+    pub async fn set_offline(&self, offline: bool) -> ToolResult<()> {
+        let tab = self.driving();
+        // As before a step in the history: what the page has said so far is
+        // not about this.
+        let _ = tab.document().await;
+        self.history
+            .a_step_comes_next(&mut *self.probe.lock().await);
+        offline::set_offline(self.bidi(), &self.user_context, &tab.context, offline).await?;
+        let mark = json!(ProbeCommand::Mark {
+            reason: Some(MarkReason::Lifecycle),
+        });
+        let _ = tab.probe_call(mark).await;
+        Ok(())
     }
 
     /// The user context this tab owns.

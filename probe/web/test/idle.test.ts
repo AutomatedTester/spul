@@ -869,6 +869,25 @@ test("a page that has already loaded still sends its load mark, then idle", asyn
   assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
 });
 
+test("what a browser shows for a page that did not load is not waited for", async () => {
+  for (const documentURI of ["about:neterror?e=netOffline", "chrome-error://chromewebdata/"]) {
+    const w = fakeWindow();
+    Object.assign(w.win.document as object, { readyState: "loading", documentURI });
+    const { t, sent } = tracker();
+    installIdle(w.win as never, t);
+    t.begin("render");
+    await tick();
+    assert.deepEqual(sent.at(-1), { type: "busy", reasons: ["load", "render"] });
+    w.fire("DOMContentLoaded");
+    await tick();
+    assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+    // It says what it hears of, as any page does.
+    t.mark("input");
+    await tick();
+    assert.deepEqual(sent.slice(-2), [{ type: "busy", reasons: ["input"] }, { type: "idle", version: 1 }]);
+  }
+});
+
 test("the blank page Firefox shows between two pages never says it is idle", async () => {
   const w = fakeWindow();
   (w.win.document as Record<string, unknown>)["readyState"] = "complete";

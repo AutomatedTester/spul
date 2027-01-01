@@ -90,6 +90,13 @@ export const INPUT = "input";
 /** The busy reason a fresh page starts with, until its load event. */
 export const LOAD = "load";
 
+/**
+ * What a browser shows in place of a page or a frame that did not load. There
+ * is nothing of the app's to wait for in it. Firefox's has no load event, and
+ * Chrome's draws a game without end.
+ */
+const BROWSERS_OWN = /^(about:neterror|chrome-error:)/;
+
 /** What `loading` reports, as the tracker compares it. */
 const ONLY_LOADING = JSON.stringify([LOAD]);
 
@@ -119,6 +126,7 @@ export class IdleTracker {
   /** Where the page has set off for, and what ends each wait. */
   readonly #leaving = new Set<{ url: string; end: () => void }>();
   readonly #stayed: Array<(url: string) => void> = [];
+  #ignoring = false;
   /** What was last reported: "idle", the busy reasons, or nothing yet. */
   #last: string | undefined = "idle";
 
@@ -219,6 +227,12 @@ export class IdleTracker {
     }
   }
 
+  /** Waits for nothing from now on, whatever is pending. */
+  ignore(): void {
+    this.#ignoring = true;
+    this.#schedule();
+  }
+
   /** Says something that is no state of the page's. */
   say(message: Said): void {
     this.#send(message);
@@ -280,7 +294,7 @@ export class IdleTracker {
   }
 
   #reasons(): string[] {
-    return [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
+    return this.#ignoring ? [] : [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
   }
 
   #schedule(): void {
@@ -367,6 +381,7 @@ interface IdleWindow {
     querySelectorAll?: (selector: string) => ArrayLike<{ src?: unknown; href?: unknown }>;
     readyState?: string;
     querySelector?: (selector: string) => object | null;
+    documentURI?: string;
     getElementsByTagName?: (name: "iframe") => ArrayLike<AddedFrame>;
     images?: ArrayLike<HTMLImageElement>;
     scripts?: ArrayLike<unknown>;
@@ -1547,7 +1562,14 @@ export function installIdle(
       // that it was leaving.
       if (isChild) tracker.report();
     };
-    if (win.document.readyState !== "complete") {
+    if (BROWSERS_OWN.test(win.document.documentURI ?? "")) {
+      const shown = () => {
+        loaded();
+        tracker.ignore();
+      };
+      if (win.document.readyState === "loading") win.addEventListener("DOMContentLoaded", shown, { once: true });
+      else shown();
+    } else if (win.document.readyState !== "complete") {
       win.addEventListener("load", loaded, { once: true });
       // A page that was stopped is complete, but no load event follows.
       if (isChild) {

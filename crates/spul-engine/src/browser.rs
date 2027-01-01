@@ -362,6 +362,8 @@ struct Live {
     /// Whether `app.open` has been called: a snapshot is restored only
     /// before it.
     opened: std::sync::atomic::AtomicBool,
+    /// Whether the app has no network.
+    offline: std::sync::atomic::AtomicBool,
     /// The session's virtual clock; `None` when time is real.
     clock: Option<Arc<VirtualClock>>,
     /// The session's gated network; `None` without a `[world]`.
@@ -482,6 +484,7 @@ impl Live {
             verdict: Verdict::default(),
             started: Instant::now(),
             opened: std::sync::atomic::AtomicBool::new(false),
+            offline: std::sync::atomic::AtomicBool::new(false),
             clock: None,
             gate: tokio::sync::Mutex::new(None),
             slice: Mutex::new(None),
@@ -1661,7 +1664,8 @@ impl Browsers {
         let result = async {
             // It opens in the tab that a person sees.
             live.place.app().follow().await?;
-            live.place.open(&params.url).await?;
+            let open = live.place.open(&params.url).await;
+            open.map_err(|e| live.did_not_load(&params.url, e))?;
             let settled = live.settle(SettleFrom::Load, None).await?;
             // A page's own are on the run already: its recorder hears them.
             if let Place::Native(_) = live.place {
@@ -1740,8 +1744,8 @@ impl Browsers {
         result
     }
 
-    /// `app.lifecycle`: what a person does to the app from outside it. Only
-    /// the browser's back and forward so far.
+    /// `app.lifecycle`: what happens to the app from outside it. Only the
+    /// browser's back and forward, and its network, so far.
     pub(crate) async fn lifecycle(
         &self,
         session: &Session,
@@ -1749,28 +1753,28 @@ impl Browsers {
     ) -> EngineResult<AppLifecycleResult> {
         let live = self.get(session).await?;
         live.page("app.lifecycle for a native app")?;
-        let (step, name) = match params.event {
-            Lifecycle::Back => (Some(HistoryStep::Back), "back"),
-            Lifecycle::Forward => (Some(HistoryStep::Forward), "forward"),
-            Lifecycle::CloseTab => (None, "close_tab"),
+        let sent = match params.event {
+            Lifecycle::Back => Sent::Step(HistoryStep::Back, "back"),
+            Lifecycle::Forward => Sent::Step(HistoryStep::Forward, "forward"),
+            Lifecycle::Offline => Sent::Offline(true),
+            Lifecycle::Online => Sent::Offline(false),
+            Lifecycle::CloseTab => Sent::CloseTab,
             Lifecycle::InstallOver => return Err(not_on_web()),
             Lifecycle::Background
             | Lifecycle::Foreground
             | Lifecycle::Terminate
             | Lifecycle::OpenLink
             | Lifecycle::Push
-            | Lifecycle::Reload
-            | Lifecycle::Offline
-            | Lifecycle::Online => {
+            | Lifecycle::Reload => {
                 let missing = ToolError::NotImplemented(
-                    "app.lifecycle, but for back, forward and close_tab,",
+                    "app.lifecycle, but for back, forward, close_tab, offline and online,",
                 );
                 let result = Err(missing.into());
                 live.note(&result, |_: &AppLifecycleResult| Outcome::Pass);
                 return result;
             }
         };
-        let result = go(&live, params.event, step, name).await;
+        let result = send(&live, params.event, sent).await;
         let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |_| Outcome::Pass);
@@ -2227,7 +2231,8 @@ async fn mount(
             });
         if !same_page {
             *mounted = None;
-            tab.navigate(&url).await?;
+            let there = tab.navigate(&url).await;
+            there.map_err(|e| live.did_not_load(&url, e))?;
             live.settle(SettleFrom::Load, Some(&cause)).await?;
         }
         // The page holds it whether or not the harness takes the props,
@@ -2297,14 +2302,18 @@ async fn mount(
     result
 }
 
-/// Goes one step in the browser's history, or with no step to the tab that the
-/// one in front was opened from, and settles where that leads.
-async fn go(
-    live: &Live,
-    kind: Lifecycle,
-    step: Option<HistoryStep>,
-    name: &str,
-) -> EngineResult<AppLifecycleResult> {
+/// A lifecycle event that Spul can send a page.
+enum Sent {
+    /// One step in the browser's history, and what it is called.
+    Step(HistoryStep, &'static str),
+    /// The tab in front closes, and the one it was opened from is in front.
+    CloseTab,
+    /// Whether the app has no network from now on.
+    Offline(bool),
+}
+
+/// Sends the page a lifecycle event, and settles.
+async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifecycleResult> {
     let tab = &live.page("app.lifecycle for a native app")?.tab;
     let body = LifecycleBody {
         source: SpulSource::Spul,
@@ -2314,33 +2323,49 @@ async fn go(
         payload: None,
     };
     // `close_tab` closes one that has yet to come to the front.
-    if step.is_some() {
+    if !matches!(sent, Sent::CloseTab) {
         live.follow(None).await?;
     }
     live.writer.trace(Traces::acting);
     let seq = live.writer.append(Stream::Action, None, to_body(&body)?)?;
     let cause = seq.to_string();
-    let nowhere = || {
-        let what = match step {
-            Some(_) => format!("there is no page to go {name} to in the app's history"),
-            None => "the app has opened no tab that is still there to close".to_owned(),
-        };
-        Error::new(ErrorKind::NotActionable, what)
+    let failed = |why: String| Error::new(ErrorKind::NotActionable, why);
+    let nowhere = |name| {
+        failed(format!(
+            "there is no page to go {name} to in the app's history"
+        ))
     };
+    let no_tab = || failed("the app has opened no tab that is still there to close".into());
     // What a restored snapshot left in the tab is not the app's.
-    if !live.opened.load(Ordering::SeqCst) {
-        return Err(nowhere());
-    }
-    let traversed = match step {
-        Some(step) => tab.traverse_history(step).await?,
-        None if tab.close_tab().await? => Traversed::Went,
-        None => Traversed::NoStep,
-    };
-    if traversed == Traversed::NoStep {
-        return Err(nowhere());
+    let opened = live.opened.load(Ordering::SeqCst);
+    let mut before_the_app = None;
+    match sent {
+        Sent::Step(_, name) if !opened => return Err(nowhere(name)),
+        Sent::Offline(_) if !opened => {
+            let why = "there is no app yet to lose or get back its network: open it first";
+            return Err(failed(why.into()));
+        }
+        Sent::CloseTab if !opened => return Err(no_tab()),
+        Sent::CloseTab => {
+            if !tab.close_tab().await? {
+                return Err(no_tab());
+            }
+        }
+        Sent::Step(step, name) => match tab.traverse_history(step).await? {
+            Traversed::NoStep => return Err(nowhere(name)),
+            Traversed::BeforeTheApp => before_the_app = Some(name),
+            _ => {}
+        },
+        Sent::Offline(offline) => {
+            if let Some(gate) = live.gate.lock().await.as_ref() {
+                gate.set_offline(offline);
+            }
+            tab.set_offline(offline).await?;
+            live.offline.store(offline, Ordering::SeqCst);
+        }
     }
     let mut settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
-    if traversed == Traversed::BeforeTheApp {
+    if before_the_app.is_some() {
         tab.traverse_history(HistoryStep::Forward).await?;
         settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
     }
@@ -2360,8 +2385,8 @@ async fn go(
         Some(&cause),
         json!({"root": root, "version": version}),
     )?;
-    if traversed == Traversed::BeforeTheApp {
-        return Err(nowhere());
+    if let Some(name) = before_the_app {
+        return Err(nowhere(name));
     }
     Ok(AppLifecycleResult { version, seq })
 }
@@ -2557,6 +2582,18 @@ impl Live {
             Some(silent) => silent.into(),
             None => error,
         }
+    }
+
+    /// Why the page at `url` did not load. For want of an answer, as each
+    /// browser says it, that is the app's failure if it is offline.
+    fn did_not_load(&self, url: &str, why: ToolError) -> Error {
+        let said = why.to_string();
+        let unanswered = said.contains("net::ERR_") || said.contains("NS_ERROR_");
+        if !unanswered || !self.offline.load(Ordering::SeqCst) {
+            return why.into();
+        }
+        let why = format!("the app is offline, and {url} did not load");
+        Error::new(ErrorKind::NotActionable, why)
     }
 
     /// Spul's error in the place of any answer once a request got past the

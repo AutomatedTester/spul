@@ -92,8 +92,12 @@ and where, is in [Supported frameworks](frameworks.md).
   tool error. Firefox does not do this.
 - **PDFs in Firefox.** A link to one ends in a tool error, as Spul cannot tell that
   Firefox's own viewer has loaded.
-- **Back and forward work, and other events around the app do not yet**, such as
-  going to the background or getting a push message.
+- **Going back and forward, and being offline, work. Other events around the app
+  do not yet**, such as going to the background or getting a push message.
+- **A service worker or shared worker may still reach the network** of an app that
+  is offline. Chrome stops theirs only in a test with a `[world]`, and Firefox
+  not at all. In Firefox, a request that another worker makes in such a test never
+  ends while the app is offline, if the app is at an `http:` address.
 
 ## Runs that repeat
 
