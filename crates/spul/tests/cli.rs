@@ -578,7 +578,7 @@ fn a_run_cut_to_the_bytes_asked_for_says_that_there_is_more() {
     let said = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(
-        said.ends_with("\n  not all of it is listed: --max-bytes cut the rest\n"),
+        said.ends_with("\n  not all of it is listed: the daemon cut the rest\n"),
         "{said}"
     );
 }
