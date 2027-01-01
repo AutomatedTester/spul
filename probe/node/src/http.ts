@@ -6,6 +6,7 @@
 // `https` forms and `fetch`), each of which is work until it is answered.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { errorMonitor } from "node:events";
 import type { IncomingMessage, ServerResponse, ClientRequest } from "node:http";
 import type { Work } from "./work.ts";
 
@@ -124,6 +125,8 @@ export function instrumentClient(mod: { request: RequestFn; get: RequestFn }, sc
     const end = probe.work.add(item);
     req.once("response", end);
     req.once("close", end);
+    // An agent can fail it before it has a connection to close. The monitor leaves an error that nobody hears uncaught.
+    req.once(errorMonitor, end);
     return req;
   };
   mod.request = function (this: unknown, ...args: unknown[]) {
