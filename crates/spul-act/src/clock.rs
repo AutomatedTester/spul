@@ -38,7 +38,10 @@ use spul_protocol::{
 };
 use spul_timeline::TimelineWriter;
 
-use crate::{settle::settle_or_soon, ActResult, App, SettleFrom, Settled};
+use crate::{
+    settle::{settle_or_soon, Moves},
+    ActResult, App, SettleFrom, Settled,
+};
 
 /// One session's virtual clock: where it started, where it is, and the
 /// seed for random numbers.
@@ -54,6 +57,8 @@ pub struct VirtualClock {
     /// Whether a new document would start at an earlier time than this: the
     /// clock moved while the browser could not be told.
     behind: AtomicBool,
+    /// When it last moved for a page on its way.
+    moves: Moves,
 }
 
 /// Something else that runs on the page's clock, such as the services
@@ -128,6 +133,7 @@ impl VirtualClock {
             now_ms: Mutex::new(start_ms),
             moving: tokio::sync::Mutex::new(()),
             behind: AtomicBool::new(false),
+            moves: Moves::default(),
         }
     }
 
@@ -364,7 +370,7 @@ impl VirtualClock {
             moved.fired += state.fired;
             let within = limit.map(|limit| (stop, limit));
             let from = SettleFrom::Clock;
-            let settling = settle_or_soon(app, from, ceiling, timeline, within);
+            let settling = settle_or_soon(app, from, ceiling, timeline, within, Some(&self.moves));
             let settled = self.following(beside, moved, settling).await?;
             let came = settled.navigated;
             moved.settled.follow(settled);
@@ -425,6 +431,7 @@ impl VirtualClock {
             *self.now_ms.lock().expect("clock lock") = due;
             moved.at_all = true;
             moved.fired += beside.step_ahead(due).await?;
+            self.moves.note();
         }
     }
 
@@ -459,7 +466,14 @@ impl VirtualClock {
         moved.lost.extend(gone);
         moved.fired += state.fired;
         let within = along.limit.map(|limit| (now, limit));
-        let settling = settle_or_soon(app, SettleFrom::Clock, ceiling, timeline, within);
+        let settling = settle_or_soon(
+            app,
+            SettleFrom::Clock,
+            ceiling,
+            timeline,
+            within,
+            Some(&self.moves),
+        );
         moved.settled.follow(settling.await?);
         Ok(())
     }
@@ -480,7 +494,15 @@ impl VirtualClock {
         let command = json!({"type": "clock.advance", "to_ms": self.now_ms()});
         probe_clock(app, command).await?;
         let within = Some((self.now_ms(), limit));
-        settle_or_soon(app, SettleFrom::Clock, ceiling, timeline, within).await
+        settle_or_soon(
+            app,
+            SettleFrom::Clock,
+            ceiling,
+            timeline,
+            within,
+            Some(&self.moves),
+        )
+        .await
     }
 
     /// When the next soon timer of a page that has `settled` falls due, if
@@ -522,7 +544,14 @@ impl Soon<'_> {
         let limit = self.limit();
         let began = self.clock.now_ms();
         let within = Some((began, limit));
-        let settling = settle_or_soon(app, from, ceiling, timeline, within);
+        let settling = settle_or_soon(
+            app,
+            from,
+            ceiling,
+            timeline,
+            within,
+            Some(&self.clock.moves),
+        );
         let mut moved = Moved::default();
         let following = self.clock.following(self.beside, &mut moved, settling);
         match following.await {

@@ -3621,11 +3621,13 @@ class Web(http.server.BaseHTTPRequestHandler):
             work(0.5)
             guard.cancel()
         if self.path == "/broken": return self.connection.close()
-        # Chrome asks for a page again on the way back unless it got a 200.
+        # Chrome asks for a page again on the way back unless it got a 200,
+        # and Firefox when it may not store it.
         status = 203 if self.path == "/again" else 200
         self.rfile.read(int(self.headers.get("content-length", 0)))
         self.send_response(status)
         self.send_header("content-type", "text/html")
+        if status == 203: self.send_header("cache-control", "no-store")
         self.send_header("content-length", str(len(PAGE)))
         self.end_headers()
         self.wfile.write(PAGE.encode())
@@ -3698,7 +3700,7 @@ async fn going_back_to_a_page_that_waits_ends_once_it_is_there() {
     let back = json!({"event": "back"});
     api.call(Method::AppLifecycle, back).await.unwrap();
     assert_eq!(api.time().await, "/again at 3000");
-    // A page that Chrome kept stood still meanwhile, and so did its timers.
+    // A page that the browser kept stood still meanwhile, and so did its timers.
     api.open("/kept").await.unwrap();
     api.advance(1000).await;
     api.follow("Go").await.unwrap();
@@ -4923,4 +4925,118 @@ async fn a_broken_contract_is_shown_without_a_password_that_was_sent() {
         let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
         assert_eq!(body["password"], "spul:redacted", "{body}");
     }
+}
+
+/// A shop like a web server with a library or two, whose pages come late.
+const COMES_LATE: &str = r#"
+import http from "node:http";
+
+const time = (ms) => new Promise((next) => setTimeout(next, ms));
+// The real time, whatever the clock says. No probe sees it.
+const unseen = (ms) => Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms).value;
+let noisy = false;
+let gaveUp = "";
+const noise = async () => {
+  // As a client does that cannot reach its server, and logs that.
+  for (noisy = true; ; await unseen(400)) setImmediate(() => {});
+};
+const tick = () => setTimeout(tick, 499);
+
+const pages = {
+  "/": () => {},
+  "/healthz": () => {},
+  // What they leave behind for the next page.
+  "/noisy": () => void (noisy || noise()),
+  "/beats": () => void setInterval(() => {}, 20_000),
+  "/left": () => [499, 20_000].forEach((ms) => void setTimeout(() => {}, ms)),
+  "/ticks": tick,
+  "/all": () => (noise(), tick(), void setTimeout(() => {}, 400)),
+  "/later": () => time(1000),
+  "/late": () => time(8000),
+  "/tries": async () => {
+    for (const s of [1, 2, 3]) await time(s * 1000);
+  },
+  "/works": async () => {
+    await time(1000);
+    await unseen(4500);
+  },
+  // Work of the length that each wait had, with a timer that gives up on it.
+  "/guards": async () => {
+    for (let i = 0; i < 3; i++) await time(1000);
+    const guard = setTimeout(() => (gaveUp = " gave up"), 1000);
+    await unseen(300);
+    clearTimeout(guard);
+  },
+};
+http.createServer(async (req, res) => {
+  await pages[req.url]?.();
+  res.setHeader("content-type", "text/html");
+  res.end(`<!doctype html><meta charset=utf-8><body><a href=/later>Later</a>
+<a href=/late>Late</a><a href=/tries>Tries</a><a href=/works>Works</a>
+<a href=/guards>Guards</a>
+<button id=time>Time</button><h1></h1><script>
+document.querySelector('#time').onclick = () =>
+  document.querySelector('h1').textContent =
+    location.pathname + '${gaveUp} at ' + (Date.now() - Date.parse('2026-01-01T00:00:00Z'));
+</script>`);
+}).listen(Number(process.env.PORT));
+"#;
+
+/// Where the link leads from a page that left something behind, and when.
+async fn came_late(from: &str, link: &str) -> Option<String> {
+    let dir = repo_in_node(TIMED, COMES_LATE);
+    let api = behind(dir.path()).await?;
+    api.open(from).await.unwrap();
+    api.follow(link).await.unwrap();
+    let time = api.time().await;
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    Some(time)
+}
+
+#[tokio::test]
+async fn a_page_that_waits_is_waited_for_beside_a_service_that_is_never_quiet() {
+    let Some(time) = came_late("/noisy", "Later").await else {
+        return;
+    };
+    assert_eq!(time, "/later at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_waits_is_waited_for_past_a_timer_from_before() {
+    let Some(time) = came_late("/left", "Later").await else {
+        return;
+    };
+    assert_eq!(time, "/later at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_waits_long_is_waited_for_past_a_timer_that_ticks() {
+    let Some(time) = came_late("/ticks", "Late").await else {
+        return;
+    };
+    assert_eq!(time, "/late at 8000");
+}
+
+#[tokio::test]
+async fn a_page_that_waits_again_and_again_is_waited_for_beside_all_of_that() {
+    let Some(time) = came_late("/all", "Tries").await else {
+        return;
+    };
+    assert_eq!(time, "/tries at 6000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_after_its_wait_comes_when_that_ended() {
+    let Some(time) = came_late("/beats", "Works").await else {
+        return;
+    };
+    assert_eq!(time, "/works at 1000");
+}
+
+#[tokio::test]
+async fn work_after_waits_of_the_same_length_is_not_taken_for_one_more_by_a_page() {
+    let Some(time) = came_late("/", "Guards").await else {
+        return;
+    };
+    assert_eq!(time, "/guards at 3000");
 }
