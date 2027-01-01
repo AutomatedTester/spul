@@ -16,8 +16,8 @@ Keep these tests in WebdriverIO. Spul has nothing for them yet:
 | --- | --- |
 | Runs in Safari, or on a phone through Appium | Spul runs web apps in Chrome, Edge and Firefox |
 | Uploads a file, drags something, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
-| Works inside an iframe | Spul sees the frame, and not what is in it |
-| Follows a link that opens a new tab | Spul does not follow it, and in Chrome 159 the test ends with a tool error |
+| Follows a link into a new tab in Chrome 159, unless the link has `rel="opener"` | The test ends with a tool error there. It works from Chrome 160 where a `[world]` answers the page, and in Firefox: [what Spul does not do](limits.md) says more |
+| Switches between tabs that stay open | A test goes into the tab the app opens, and back when that closes, and to no other |
 | Says yes to `alert`, `confirm` or `prompt` | The browser's own dialogs are dismissed. A dialog that your page draws works |
 | Compares screenshots | Spul records them, and compares what the page says |
 | Is written for Cucumber | Nothing runs `.feature` files. Mocha and Jasmine tests can move |

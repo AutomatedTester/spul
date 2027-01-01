@@ -16,7 +16,8 @@ line: read what each test is about, and write that.
 
    - Safari or Appium, or a site the project does not build;
    - a file upload, a drag, or a key pressed by itself (Enter after typing works);
-   - what is inside an iframe, or a link that opens a new tab;
+   - a link into a new tab in Chrome before 160, unless it has `rel="opener"`: the tap ends in a tool error;
+   - switching between tabs that stay open;
    - a yes to the browser's own `alert`, `confirm` or `prompt`;
    - screenshots that are compared;
    - Cucumber: there is nothing that runs `.feature` files.
@@ -115,6 +116,9 @@ If a run says only that a file failed, it did not load: `node <file>` says why.
 | `keys("Enter")` after typing | `type("mug\n")` |
 | `selectByVisibleText(v)` | `choose(v)` |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
+| `switchFrame` | Nothing: what is in an iframe is found like the rest of the page |
+| `switchWindow` to a tab that a tap opened | Nothing: the test is there. |
+| `closeWindow` | `session.lifecycle({ event: "close_tab" })`, which goes back |
 | `waitForDisplayed`, `waitUntil`, `pause`, `retries`, `specFileRetries` | Nothing if it only waited. If it checks something, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
 | `pause(ms)` for a timer of the app, longer than 300 ms | `session.caller.call("{{literal clock.advance}}", { session: session.id, ms })` |
 | `toBeDisplayed`, `not.toExist` | `toBeVisible()`, `toBeHidden()` |

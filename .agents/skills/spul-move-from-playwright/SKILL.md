@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:2289df6edd8f014c692c7a1b752328a25f789b548dc53d20027180798fdbe2cd
+# spul:generated sha256:3b71d74e3aacbd525a9f34c825f9cfc537e53d9b794f66fb676dee58959995c6
 name: spul-move-from-playwright
 description: "Move a project's Playwright tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace Playwright tests."
 license: Apache-2.0
@@ -20,8 +20,8 @@ line: read what each test is about, and write that.
    - a file upload or download, a drag, a double or right click, or a key by itself, but for Enter;
    - a slider or a colour field: `type` does not set these;
    - a location, a permission, dark mode, cookies, headers or being offline;
-   - an iframe, a new tab, two pages at once, a yes to the browser's own `confirm`, compared
-     screenshots, or Python, Java or C#: Spul's client is in TypeScript.
+   - a link into a new tab in Chrome before 160 without `rel="opener"`, two pages at once, a yes to the
+     browser's own `confirm`, compared screenshots, or Python, Java or C#: the client is TypeScript.
 
    Tell the person which these are, with the reason. Of the rest, start with the
    spec that needs the least set up, unless they named one.
@@ -122,7 +122,7 @@ an `enum` an object `as const`, and a path alias an entry `#pages/*` of `imports
 | `hover`, `scrollIntoViewIfNeeded` | `hover()`, `scroll()` |
 | `fill(v)`, `clear()`, `press("Enter")` after typing | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")`. A date is `type("2026-12-31")` |
 | `selectOption(v)` | `choose(text)`: what the option says, not its `value` |
-| `goBack`, `reload` | `session.lifecycle({ event: "back" })`; `session.open()` with the same address |
+| `frameLocator`, `waitForEvent("popup")`; `goBack`, `reload` | Nothing: an iframe is part of the page, and a tap that opens a tab leads into it, until `session.lifecycle({ event: "close_tab" })`; `session.lifecycle({ event: "back" })`, `session.open()` with the same address |
 | `waitFor...`, `expect.poll`, `toPass`, `retries`, a longer timeout | Nothing if it only waited. If it checks something, write the check |
 | `waitForRequest` as a check | `session.history.once({ stream: "network", method: "GET", url })`. Sent once in the whole test; `url` is all of the address, no patterns |
 | `clock.runFor(ms)`, or a wait for a timer of the app, longer than 300 ms | `session.caller.call("clock.advance", { session: session.id, ms })` |

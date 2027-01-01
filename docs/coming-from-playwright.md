@@ -45,8 +45,8 @@ Keep these tests in Playwright. Spul has nothing for them yet:
 | Uploads or downloads a file, drags something, clicks twice or with the right button, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
 | Moves a slider, or picks a colour | `type()` does not set these |
 | Sets a location, a permission, dark mode, cookies or headers, or goes offline | Spul has no setting for it |
-| Works inside an iframe | Spul sees the frame, and not what is in it |
-| Follows a link that opens a new tab, or uses two pages at once | A test has one page |
+| Follows a link into a new tab in Chrome 159, unless the link has `rel="opener"` | The test ends with a tool error there. It works from Chrome 160 where a `[world]` answers the page, and in Firefox: [what Spul does not do](limits.md) says more |
+| Uses two pages at once | A test goes into the tab the app opens, and back when that closes, and to no other |
 | Says yes to `alert`, `confirm` or `prompt` | The browser's own dialogs are dismissed, as Playwright does when nothing handles them. A dialog that your page draws works |
 | Compares screenshots | Spul records them, and compares what the page says |
 | Is written in Python, Java or C# | Tests with Spul's client are in TypeScript or JavaScript |
@@ -296,6 +296,8 @@ shopTest("adds to the basket", async (shop) => {
 | `press("Enter")` after typing | `type("mug\n")` |
 | `check()`, `uncheck()` | `tap()`, which turns it to the other |
 | `selectOption("Next day")` | `choose("Next day")`: what it says, and not its `value` |
+| `page.frameLocator()` | Nothing: what is in an iframe is found like the rest of the page |
+| `page.waitForEvent("popup")` | Nothing: after the tap the test is in the new tab. `session.lifecycle({ event: "close_tab" })` closes it and goes back |
 | `page.goBack()`, `page.goForward()` | `session.lifecycle({ event: "back" })`, or `"forward"` |
 | `page.reload()` | `session.open()` with the same address |
 | `waitForTimeout()`, `waitForLoadState()`, `waitForURL()`, `waitForResponse()`, `waitFor()` | Nothing, if it only waited. If it is what the test is about, write the check |
