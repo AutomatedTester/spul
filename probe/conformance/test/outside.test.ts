@@ -196,9 +196,13 @@ describe("the clients that Node.js libraries bring", () => {
       ["local-dispatcher", "https://api.mail.invalid/email", "api.mail.invalid:443"],
       ["local-proxy", "http://api.mail.invalid/email", "api.mail.invalid:80"],
       ["local-proxy", "http://api.mail.invalid:8025/email", "api.mail.invalid:8025"],
+      ["local-proxy", "https://api.mail.invalid/email", "api.mail.invalid:443"],
+      ["local-ended", "http://api.mail.invalid/email", "api.mail.invalid:80"],
+      ["local-callback", "http://api.mail.invalid/email", "api.mail.invalid:80"],
+      ["local-kept", "http://api.mail.invalid/email", "api.mail.invalid:80"],
     ] as const) {
       const answer = await service.get(`/${client}?url=${encodeURIComponent(url)}`);
-      assert.deepEqual([local.tunnels, local.asked], [[], []], client);
+      assert.deepEqual([local.tunnels, local.asked.filter((asked) => !asked.endsWith("/kept"))], [[], []], client);
       assert.equal(answer.status, 502, client);
       assert.match(answer.body, /Spul refused a connection to api\.mail\.invalid/, client);
       refused.push(host);
@@ -214,6 +218,8 @@ describe("the clients that Node.js libraries bring", () => {
     const url = "http://localhost:4001/stock";
     const answer = await service.get(`/local-proxy?url=${encodeURIComponent(url)}`);
     assert.deepEqual([answer.status, answer.body], [200, `GET ${url}`]);
+    // And a socket's `write` stays what the service made it.
+    assert.equal((await service.get("/local-wrapped")).body, "3");
     assert.deepEqual(blocked(conn), []);
   });
 

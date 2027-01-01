@@ -152,6 +152,42 @@ const clients = {
     const { hostname, port } = new URL(process.env.LOCAL_PROXY);
     return body(http.get, process.env.LOCAL_PROXY, { hostname, port, path: url, agent: plain });
   },
+  /** On a connection that has already asked for this machine. */
+  "local-kept": async (url) => {
+    const { hostname, port } = new URL(process.env.LOCAL_PROXY);
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+    await body(http.get, process.env.LOCAL_PROXY, { hostname, port, path: "http://localhost:4001/kept", agent });
+    return body(http.get, process.env.LOCAL_PROXY, { hostname, port, path: url, agent });
+  },
+  /** All it has to say, at once. Says whether its callback was told too. */
+  "local-ended": (url) =>
+    new Promise((resolve, reject) => {
+      const { hostname, port } = new URL(process.env.LOCAL_PROXY);
+      const socket = net.connect(Number(port), hostname);
+      socket.on("error", reject).on("data", (answer) => resolve(String(answer)));
+      socket.end(`GET ${url} HTTP/1.1\r\nHost: x\r\n\r\n`);
+    }),
+  "local-callback": (url) =>
+    new Promise((resolve, reject) => {
+      const { hostname, port } = new URL(process.env.LOCAL_PROXY);
+      const socket = net.connect(Number(port), hostname).on("error", () => {});
+      socket.write(`GET ${url} HTTP/1.1\r\nHost: x\r\n\r\n`, (error) => (error ? reject(error) : resolve("written")));
+    }),
+  /** How many of three writes a wrapper put on a socket hears, as one that counts bytes does. */
+  "local-wrapped": () =>
+    new Promise((resolve, reject) => {
+      const { hostname, port } = new URL(process.env.LOCAL_PROXY);
+      const socket = net.connect(Number(port), hostname).on("error", reject);
+      const { write } = socket;
+      let heard = 0;
+      socket.write = function (...args) {
+        heard++;
+        return write.apply(this, args);
+      };
+      for (const text of ["GET /a HTTP/1.1\r\n", "Host: x\r\n", "\r\n"]) socket.write(text);
+      resolve(String(heard));
+      socket.destroy();
+    }),
   "local-dispatcher": async (url) => (await request(url, { dispatcher: new ProxyAgent(process.env.LOCAL_PROXY) })).body.text(),
 };
 
