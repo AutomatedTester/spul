@@ -114,8 +114,8 @@ pub struct Slice {
     pub services: Vec<String>,
 }
 
-/// A database Spul runs for the services that name it. A Postgres one is
-/// built by one of `migrations` and `migrate`; a Redis one starts empty and
+/// A database Spul runs for the services that name it. A Postgres, a MySQL or
+/// a MariaDB one is built by one of `migrations` and `migrate`; a Redis one starts empty and
 /// has no field but `engine` and `variable`; a MongoDB one can have `migrate`
 /// too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +125,9 @@ pub struct Database {
     /// The variable that carries its URL; see [`Database::url_variable`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variable: Option<String>,
+    /// The form of its URL, for MySQL and MariaDB; see [`Database::url_form`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     /// A directory of files applied in name order, relative to `spul.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrations: Option<String>,
@@ -145,14 +148,28 @@ impl Database {
     /// The variable that carries its URL to the services that name it.
     pub fn url_variable(&self) -> &str {
         self.variable.as_deref().unwrap_or(match self.engine {
-            DatabaseEngine::Postgres => "DATABASE_URL",
+            DatabaseEngine::Postgres | DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
+                "DATABASE_URL"
+            }
             DatabaseEngine::Redis => "REDIS_URL",
             DatabaseEngine::Mongodb => "MONGODB_URI",
         })
     }
 
+    /// The form of its URL, with `{host}`, `{port}`, `{user}` and
+    /// `{database}` where those go, or `None` for an engine that has but one.
+    pub fn url_form(&self) -> Option<&str> {
+        match self.engine {
+            DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
+                let usual = "mysql://{user}@{host}:{port}/{database}";
+                Some(self.url.as_deref().unwrap_or(usual))
+            }
+            DatabaseEngine::Postgres | DatabaseEngine::Redis | DatabaseEngine::Mongodb => None,
+        }
+    }
+
     /// What builds it, or `None` when it names neither way or both, which
-    /// the schema rejects for Postgres. Nothing builds a Redis database, and
+    /// the schema rejects for an engine that [`DatabaseEngine::is_sql`]. Nothing builds a Redis database, and
     /// a MongoDB one need not be built.
     pub fn built_by(&self) -> Option<BuiltBy<'_>> {
         match (&self.migrations, &self.migrate) {
@@ -199,6 +216,8 @@ pub enum DatabaseEngine {
     Postgres,
     Redis,
     Mongodb,
+    Mysql,
+    Mariadb,
 }
 
 impl DatabaseEngine {
@@ -208,7 +227,16 @@ impl DatabaseEngine {
             DatabaseEngine::Postgres => "postgres",
             DatabaseEngine::Redis => "redis",
             DatabaseEngine::Mongodb => "mongodb",
+            DatabaseEngine::Mysql => "mysql",
+            DatabaseEngine::Mariadb => "mariadb",
         }
+    }
+
+    /// Whether its databases are built by `migrations` or `migrate`, one of
+    /// which each needs, and can have others beside them.
+    pub fn is_sql(self) -> bool {
+        use DatabaseEngine::{Mariadb, Mysql, Postgres};
+        matches!(self, Postgres | Mysql | Mariadb)
     }
 }
 
@@ -265,10 +293,26 @@ mod tests {
         assert_eq!(variable(r#"{"engine":"postgres"}"#), "DATABASE_URL");
         assert_eq!(variable(r#"{"engine":"redis"}"#), "REDIS_URL");
         assert_eq!(variable(r#"{"engine":"mongodb"}"#), "MONGODB_URI");
+        assert_eq!(variable(r#"{"engine":"mysql"}"#), "DATABASE_URL");
+        assert_eq!(variable(r#"{"engine":"mariadb"}"#), "DATABASE_URL");
         assert_eq!(
             variable(r#"{"engine":"redis","variable":"CACHE_URL"}"#),
             "CACHE_URL"
         );
+    }
+
+    #[test]
+    fn a_mysql_or_mariadb_database_has_the_usual_url_unless_it_gives_a_form() {
+        let form = |fields: &str| {
+            let database: Database = serde_json::from_str(fields).unwrap();
+            database.url_form().map(str::to_owned)
+        };
+        let usual = Some("mysql://{user}@{host}:{port}/{database}".to_owned());
+        assert_eq!(form(r#"{"engine":"mysql"}"#), usual);
+        assert_eq!(form(r#"{"engine":"mariadb"}"#), usual);
+        let own = r#"{"engine":"mysql","url":"mysql2://{host}:{port}/{database}"}"#;
+        assert_eq!(form(own).unwrap(), "mysql2://{host}:{port}/{database}");
+        assert_eq!(form(r#"{"engine":"postgres"}"#), None);
     }
 
     #[test]
@@ -282,6 +326,7 @@ mod tests {
         let mut database = Database {
             engine: DatabaseEngine::Postgres,
             variable: None,
+            url: None,
             migrations: Some("db".into()),
             migrate: None,
             also: None,
