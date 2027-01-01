@@ -295,10 +295,16 @@ impl TreeSource for WebTree {
         node: &str,
         names: Vec<String>,
     ) -> ToolResult<Option<ProbeAttributes>> {
-        let node = node.to_owned();
+        let Place { frame, node, .. } = self.frames().place(node);
         let command = ProbeCommand::Attributes { node, names };
         let command = serde_json::to_value(command).map_err(internal)?;
-        let reply = self.browser.probe_call(command).await?;
+        let reply = match &frame {
+            None => self.browser.probe_call(command).await?,
+            Some(frame) => {
+                let reply = self.browser.probe_call_frame(frame, command).await?;
+                reply.unwrap_or(Value::Null)
+            }
+        };
         serde_json::from_value(reply.clone())
             .map_err(|e| internal(format!("the probe's attributes {reply}: {e}")))
     }

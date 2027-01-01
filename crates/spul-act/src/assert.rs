@@ -21,7 +21,9 @@ use spul_semantic::{Look, Resolution};
 use spul_timeline::{Query, TimelineReader};
 
 use crate::{
-    pipeline::{describe, describe_locator, find, has_state, look_at_tree, visible},
+    pipeline::{
+        describe, describe_locator, find, has_state, look_at_tree, still_shown, visible, InFrame,
+    },
     tick, ActResult, Actor,
 };
 
@@ -92,10 +94,11 @@ pub(crate) async fn assert_state(
             })?;
             let mut misses = mismatches(node, &params.expect);
             if let Some(want) = &params.expect.attributes {
+                let frame = InFrame::of(&actor.tree.place(&node.id));
                 misses.extend(attributes(actor, node, want).await?);
                 // Another page counts its nodes from the start again, so its
                 // node of this id is another one.
-                if actor.app.document().await? != document {
+                if !still_shown(actor, document.as_ref(), frame.as_ref()).await? {
                     return Err(Error::new(
                         ErrorKind::ToolError,
                         format!("another page loaded as {} was read", describe(node)),
