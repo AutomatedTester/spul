@@ -46,6 +46,9 @@ slice = "shop-rails"
 - **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
   own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
   directory.
+  An app on SQLite, as `rails new` makes one, needs no server. `spul init` writes
+  `engine = "sqlite"` and `url = "sqlite3:{path}"` for it, and each test gets a copy
+  of every file.
 - **The assets.** In production, Rails serves what is in `public/assets`, and Spul
   does not put it there. Before you test, and after a change to them:
 
@@ -68,7 +71,7 @@ slice = "shop-rails"
 
 ## What Spul follows
 
-- **Requests** that Puma serves, and **queries** through `pg`.
+- **Requests** that Puma serves, and **queries** through `pg` and `sqlite3`.
 - **Active Job**, on Solid Queue and other queues, and **Sidekiq** 7 and 8. Sidekiq
   needs a Redis database in `[databases]` and its command in `workers`.
 - **Retries.** A job that is to be tried again in ten minutes runs as soon as the

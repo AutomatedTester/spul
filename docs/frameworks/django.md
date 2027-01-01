@@ -41,6 +41,34 @@ slice = "shop-django"
 - **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
   own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
   directory.
+- **Or SQLite**, which needs no server. A new project has its file's path in the
+  settings, so all tests would share one file. Have the settings read the path from a
+  variable:
+
+  ```python
+  DATABASES = {
+      "default": {
+          "ENGINE": "django.db.backends.sqlite3",
+          "NAME": os.environ.get("DATABASE_FILE", BASE_DIR / "db.sqlite3"),
+      }
+  }
+  ```
+
+  Then name that variable in `spul.toml`, and add `database = "shop"` to the service.
+  Each test gets a copy of the file that `migrate` makes:
+
+  ```toml
+  [databases.shop]
+  engine = "sqlite"
+  variable = "DATABASE_FILE"
+  url = "{path}"
+
+  [databases.shop.migrate]
+  command = [".venv/bin/python", "manage.py", "migrate"]
+  inputs = ["config/settings.py", "orders/migrations"]
+  ```
+
+  If the settings read `DATABASE_URL` already, `spul init` writes this for you.
 - **Settings for tests.** With `DEBUG` off, `ALLOWED_HOSTS` has to hold the service's
   name and `localhost`, and the project must not send HTTP to HTTPS. The shop reads
   its settings from variables:
@@ -75,7 +103,7 @@ slice = "shop-django"
 
 - **Requests** behind Gunicorn, Uvicorn, Waitress and `runserver`. Daphne, Hypercorn
   and uWSGI are not followed yet.
-- **Queries** through psycopg 3. Those through psycopg 2 are not followed yet.
+- **Queries** through psycopg 3 and to SQLite. Those through psycopg 2 are not followed yet.
 - **Tasks**: Django's own with `django-tasks-db`, and those of Celery 5.4 or later
   and Procrastinate. Give the command that starts a worker in `workers`. Celery is
   tested with Redis, as a Redis database in `[databases]`.
