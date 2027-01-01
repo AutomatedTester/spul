@@ -885,3 +885,15 @@ async fn what_a_frame_does_on_a_hover_is_waited_for() {
         app.close().await;
     }
 }
+
+/// Its probe can look at nothing later, such as what it has pending.
+#[tokio::test]
+async fn a_hover_in_a_frame_without_scripts_settles() {
+    let page = "<!doctype html><h1>Shop</h1>\
+        <iframe sandbox srcdoc='<style>a:hover{color:red}</style><a href=x>Offer</a>'></iframe>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    app.act(Intent::Hover, "link", "Offer", None).await;
+    app.close().await;
+}
