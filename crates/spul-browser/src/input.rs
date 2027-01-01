@@ -19,8 +19,12 @@
 //! the page around the frame instead.
 //!
 //! While the button is down, pointer input stays with the frame that got the
-//! press, wherever its points are: the page that a person drags in hears the
-//! moves and the release over any frame. So does a batch with several points,
+//! press, wherever its points are. From a frame, that page hears the moves and
+//! the release wherever they are, but Firefox takes no point outside the frame
+//! and Chrome none above or left of it. From
+//! the top, over a frame, the browser says who hears them: as with a person's
+//! mouse that can be the frame alone, unless the page captured the pointer. So
+//! does a batch with several points,
 //! as each is moved by the same offset, and scaled alike, as its first. A frame
 //! that a transform or `zoom` makes larger or smaller is supported; one that is
 //! turned or skewed is not.
@@ -319,6 +323,19 @@ impl Router {
         if leaves_down(actions) == Some(true) {
             *lock(&self.held) = Some(lock(&self.pointer).clone());
         }
+    }
+
+    /// Whether a point of the viewport is neither above nor left of the frame
+    /// that the pointer is in.
+    pub(crate) fn below_start(&self, point: (f64, f64)) -> bool {
+        let (x, y) = lock(&self.pointer).1.enter(point);
+        x >= 0.0 && y >= 0.0
+    }
+
+    /// Whether these actions were to release a button that a frame holds.
+    pub(crate) fn left_held(&self, actions: &Value) -> bool {
+        let held = lock(&self.held);
+        leaves_down(actions) == Some(false) && matches!(&*held, Some((Some(_), _)))
     }
 
     /// Notes that these actions are over. One that failed to release the

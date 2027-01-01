@@ -6,6 +6,8 @@ use spul_protocol::protocol::{
     ActPerformParams, Bounds, Error, ErrorKind, Locator, Node, ProbeCommand, ProbeWheel,
 };
 
+use spul_semantic::Place;
+
 use crate::{
     pipeline::{
         choose, describe, landed_elsewhere, not_actionable, probe, probe_in, settle_and_log,
@@ -23,6 +25,8 @@ const LIFT: f64 = 10.0;
 pub(crate) struct Landing {
     /// The element, as it was before the drag.
     pub node: Node,
+    /// Where it is, among the frames.
+    pub place: Place,
     /// The point in it.
     pub at: (f64, f64),
 }
@@ -144,6 +148,18 @@ pub(crate) async fn drag(
     }
     let frame = aim.frame.as_ref().map(|f| f.frame.as_str());
     if probe_in(actor, frame, ProbeCommand::DragEnded).await? != Value::Bool(true) {
+        let elsewhere = aim.drop.as_ref().and_then(|d| d.place.frame.as_deref()) != frame;
+        if elsewhere {
+            return Err(Error::new(
+                ErrorKind::ToolError,
+                format!(
+                    "Spul cannot tell whether {} \"{}\" was dropped: the browser drags it by \
+                     itself, and its page heard of no drop. Where to drop it is in another frame, \
+                     which may have",
+                    aim.role, aim.name
+                ),
+            ));
+        }
         return Err(Error::new(
             ErrorKind::ToolError,
             format!(
@@ -180,6 +196,18 @@ async fn carry(
     let (Some(from), Some(drop), Some(to)) = (aim.point, &aim.drop, &params.to) else {
         return Err(nowhere());
     };
+    let leaves = aim.frame.as_ref().is_some_and(|f| !f.holds(&drop.place));
+    if leaves && !actor.app.drags_out_to(drop.at) {
+        return Err(Error::new(
+            ErrorKind::ToolError,
+            format!(
+                "{} \"{}\" was not dragged: where to drop it is out of a frame that it is in, and \
+                 a tool that drives the browser cannot move the mouse there. Firefox takes no \
+                 point outside the frame, and Chrome none above or left of it",
+                aim.role, aim.name
+            ),
+        ));
+    }
     let not_dragged = |why: &str| {
         not_actionable(
             format!("{} \"{}\" was not dragged: {why}", aim.role, aim.name),

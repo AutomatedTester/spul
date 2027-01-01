@@ -60,6 +60,11 @@ impl InFrame {
             document: place.around.last()?.document.clone(),
         })
     }
+
+    /// Whether what is at that place is in this frame, or in one in it.
+    pub(crate) fn holds(&self, place: &Place) -> bool {
+        place.around.iter().any(|s| s.document == self.document)
+    }
 }
 
 pub(crate) async fn perform(
@@ -277,6 +282,7 @@ pub(crate) async fn perform(
         let point = aimed.expect("only a scroll does not aim");
         let drop = to.zip(land).map(|(to, at)| Landing {
             node: to.clone(),
+            place: actor.tree.place(&to.id),
             at,
         });
         if params.intent == Intent::Hover {

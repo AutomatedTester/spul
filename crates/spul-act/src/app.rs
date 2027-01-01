@@ -108,6 +108,11 @@ pub trait App: Send + Sync {
     fn button_down(&self) -> bool {
         false
     }
+    /// Whether what is pressed in a frame, where the mouse is, can be dragged
+    /// out of it to this point.
+    fn drags_out_to(&self, _to: (f64, f64)) -> bool {
+        true
+    }
     /// The next dialog for picking files that the app opened, one it opened
     /// before this was asked too, or `None` if none does `within` that time.
     async fn file_dialog(&self, _within: Duration) -> ToolResult<Option<FileDialog>> {
@@ -153,6 +158,9 @@ impl<B: BrowserSession> App for B {
     }
     fn button_down(&self) -> bool {
         BrowserSession::button_down(self)
+    }
+    fn drags_out_to(&self, to: (f64, f64)) -> bool {
+        BrowserSession::drags_out_to(self, to)
     }
     async fn language(&self) -> ToolResult<Option<String>> {
         BrowserSession::language(self).await
