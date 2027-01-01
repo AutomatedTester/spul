@@ -90,6 +90,28 @@ class SqliteTest < Minitest::Test
     assert_equal ["INSERT INTO a VALUES (1)", 1], seen.last
   end
 
+  def test_one_that_fails_after_some_rows_is_not_recorded
+    _, seen = queries(<<~'RUBY')
+      rows = db.prepare("SELECT abs(value) FROM json_each('[1, -9223372036854775808]')")
+      rows.step
+      begin
+        rows.step
+      rescue SQLite3::Exception
+        db.execute("SELECT 1")
+      end
+    RUBY
+    assert_equal [["SELECT 1", 1]], seen
+  end
+
+  def test_a_connection_can_close_while_its_rows_are_read
+    _, seen = queries(<<~'RUBY')
+      rows = db.prepare("SELECT 1 UNION SELECT 2")
+      rows.each { db.close; break }
+      rows.close
+    RUBY
+    assert_equal [["SELECT 1 UNION SELECT 2", 1]], seen
+  end
+
   def test_a_script_has_the_time_after_it_turns_trust_in_the_schema_off
     out, = queries(<<~'RUBY')
       db.execute_batch("CREATE TABLE a (b, at DEFAULT CURRENT_TIMESTAMP); PRAGMA trusted_schema = OFF; INSERT INTO a (b) VALUES (1);")
