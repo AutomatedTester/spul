@@ -66,7 +66,7 @@ use crate::{
 mod system;
 
 pub(crate) use system::keep_profile_in;
-use system::{end_processes_naming, is_alive, signal, still_named, Users};
+use system::{end_processes_naming, is_alive, signal, still_named, Users, PROFILE_FREE};
 
 /// The BiDi channel the in-page probe sends on. Matches `CHANNEL` in
 /// `probe/web`.
@@ -537,6 +537,8 @@ pub struct Browser {
     /// Which frame input goes to.
     input: crate::input::Router,
     history: History,
+    /// Its own language, once asked for.
+    language: std::sync::OnceLock<String>,
     /// Tells when the requests that its tabs have made are known. Firefox's
     /// alone.
     lane: Option<Lane>,
@@ -878,6 +880,7 @@ impl Browser {
             opened,
             input,
             history,
+            language: std::sync::OnceLock::new(),
             lane,
             browser,
             server,
@@ -1066,6 +1069,10 @@ impl Browser {
 }
 
 impl Tab {
+    fn whole(&self) -> &Browser {
+        &self.browser
+    }
+
     /// The BiDi connection, shared with the browser.
     pub fn bidi(&self) -> &BidiClient {
         self.browser.bidi()
@@ -1174,8 +1181,8 @@ impl Drop for Browser {
 
 /// Removes a browser's profile directory. Blocking. The browser's helper
 /// processes (renderers, the GPU process) can outlive it for a moment and
-/// still write there, so a removal that fails is tried again, for at most
-/// [`BROWSER_EXIT`].
+/// still write there, so a removal that fails is tried again, for about
+/// [`PROFILE_FREE`].
 pub(crate) fn remove_profile(mut profile: Profile) {
     profile.users.end();
     profile.dir.disable_cleanup(true);
@@ -1184,18 +1191,21 @@ pub(crate) fn remove_profile(mut profile: Profile) {
 
 fn remove_profile_dir(path: &Path) {
     end_processes_naming(path);
-    let deadline = std::time::Instant::now() + BROWSER_EXIT;
+    let deadline = std::time::Instant::now() + PROFILE_FREE;
     loop {
+        // Read before the try: one can take seconds, and what blocked it may
+        // be gone by its end.
+        let last = std::time::Instant::now() >= deadline;
         match std::fs::remove_dir_all(path) {
             // A process caught mid-exec (its command line briefly empty)
             // can be missed by the scan and write the profile back; look
             // again, and remove again if anything still names it.
-            Ok(()) if still_named(path) && std::time::Instant::now() < deadline => {
+            Ok(()) if !last && still_named(path) => {
                 end_processes_naming(path);
             }
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(e) if std::time::Instant::now() >= deadline => {
+            Err(e) if last => {
                 eprintln!("spul: could not remove {}: {e}", path.display());
                 return;
             }
@@ -1983,6 +1993,9 @@ macro_rules! drive_session {
             async fn show(&self) -> ToolResult<bool> {
                 self.driving().show().await
             }
+            async fn language(&self) -> ToolResult<Option<String>> {
+                Ok(Some(self.whole().own_language().await))
+            }
             async fn traverse_history(&self, step: HistoryStep) -> ToolResult<Traversed> {
                 self.driving().traverse_history(step).await
             }
@@ -2000,6 +2013,31 @@ drive_session!(Browser);
 drive_session!(Tab);
 
 impl Browser {
+    fn whole(&self) -> &Browser {
+        self
+    }
+
+    /// The language of the browser itself, as its first tab has it: no session
+    /// sets another there. Empty if the tab does not say.
+    async fn own_language(&self) -> String {
+        if let Some(known) = self.language.get() {
+            return known.clone();
+        }
+        let asked = json!({
+            "expression": "Intl.DateTimeFormat().resolvedOptions().locale",
+            "target": {"context": self.context, "sandbox": "spul-language"},
+            "awaitPromise": false,
+        });
+        let said = self.bidi.command("script.evaluate", asked).await;
+        let said = said
+            .ok()
+            .and_then(|s| Some(s["result"]["value"].as_str()?.to_owned()));
+        match said {
+            Some(language) => self.language.get_or_init(|| language).clone(),
+            None => String::new(),
+        }
+    }
+
     fn driving(&self) -> Driving<'_> {
         Driving {
             bidi: &self.bidi,
