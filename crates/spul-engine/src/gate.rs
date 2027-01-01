@@ -680,6 +680,29 @@ pub(crate) struct HeldInput<'a> {
     pub(crate) gate: Option<&'a dyn Holds>,
 }
 
+impl HeldInput<'_> {
+    /// Runs an input with the gate's responses held.
+    async fn held(
+        &self,
+        input: impl std::future::Future<Output = ToolResult<()>>,
+    ) -> ToolResult<()> {
+        let Some(gate) = self.gate else {
+            return input.await;
+        };
+        // Before holding: a cancel while holding waits must resume too.
+        let _resume = Resume(gate);
+        gate.hold_responses(true).await;
+        tokio::pin!(input);
+        tokio::select! {
+            result = &mut input => result,
+            () = tokio::time::sleep(INPUT_HOLD) => {
+                gate.resume_responses();
+                input.await
+            }
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn navigate(&self, url: &str) -> ToolResult<()> {
@@ -739,21 +762,17 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
         self.browser.traverse_history(step).await
     }
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
-        let Some(gate) = self.gate else {
-            return self.browser.perform_input(actions).await;
-        };
-        // Before holding: a cancel while holding waits must resume too.
-        let _resume = Resume(gate);
-        gate.hold_responses(true).await;
-        let input = self.browser.perform_input(actions);
-        tokio::pin!(input);
-        tokio::select! {
-            result = &mut input => result,
-            () = tokio::time::sleep(INPUT_HOLD) => {
-                gate.resume_responses();
-                input.await
-            }
-        }
+        self.held(self.browser.perform_input(actions)).await
+    }
+    async fn file_dialog(&self, within: Duration) -> ToolResult<Option<spul_browser::FileDialog>> {
+        self.browser.file_dialog(within).await
+    }
+    async fn pick_files(
+        &self,
+        dialog: &spul_browser::FileDialog,
+        files: &[std::path::PathBuf],
+    ) -> ToolResult<()> {
+        self.held(self.browser.pick_files(dialog, files)).await
     }
     async fn capture_frame(&self) -> ToolResult<Vec<u8>> {
         self.browser.capture_frame().await

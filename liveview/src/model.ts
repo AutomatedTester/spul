@@ -389,6 +389,7 @@ function summarizeAction(body: Record<string, unknown>): string {
   if (intent === "open") what = `open ${String(body["url"])}`;
   else if (intent === "type") what = `type ${JSON.stringify(body["text"])} into ${locator}`;
   else if (intent === "press") what = `press ${String(body["key"])}${locator ? ` on ${locator}` : ""}`;
+  else if (intent === "upload") what = `upload ${(body["files"] as { path: string }[]).map((f) => f.path).join(", ")} to ${locator}`;
   else if (intent === "choose") what = `choose ${JSON.stringify(body["text"])} in ${locator}`;
   else if (intent === "assert") what = `assert ${locator} ${describeExpect((body["expect"] as Record<string, unknown>) ?? {})}`;
   else what = `${intent} ${locator}`;
