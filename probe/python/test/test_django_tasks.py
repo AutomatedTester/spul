@@ -188,7 +188,7 @@ def test_a_task_is_a_job_in_the_trace_of_the_request_that_queued_it(tmp_path):
             queued = next(i for m in web.messages if m["type"] == "work" for i in m["items"] if i["kind"] == "job")
             ran = next(i for m in worker.messages if m["type"] == "work" for i in m["items"] if i["kind"] == "job")
             assert queued == {**ran, "queued": True}
-            id = next(m["body"]["id"] for m in worker.messages if m["type"] == "record")
+            id = next(m["body"]["id"] for m in worker.messages if m["type"] == "record" and m["body"]["kind"] == "job")
             assert ran == {"kind": "job", "id": "default " + id, "detail": "send_receipt", "trace_id": TRACE_ID}
             await until(lambda: worker.work() == [], "the worker to be idle")
             # Looking for tasks is the worker's own, on time of its own.
@@ -213,7 +213,7 @@ def test_a_task_is_work_before_a_worker_can_have_it(tmp_path, name):
                 assert [j for j in shop.jobs() if j[0] == "web"] == [], "it is not said to be queued yet"
             finally:
                 (tmp_path / "held").unlink()
-            id = next(m["body"]["id"] for m in worker.messages if m["type"] == "record")
+            id = next(m["body"]["id"] for m in worker.messages if m["type"] == "record" and m["body"]["kind"] == "job")
             assert "default " + id in work
             await ordering
             await until(lambda: len(shop.jobs()) == 3, "the records")
@@ -230,7 +230,7 @@ def test_a_task_for_later_says_when_it_is_due_and_is_not_work(tmp_path):
             web, worker = shop.daemon.processes
             # Which process runs it is only for the daemon to know, so it is
             # the record that says when it falls due.
-            records = [m["body"] for p in (web, worker) for m in p.messages if m["type"] == "record"]
+            records = [m["body"] for p in (web, worker) for m in p.messages if m["type"] == "record" and m["body"]["kind"] == "job"]
             due = [b.get("due_ms") for b in records if b["kind"] == "job" and b["phase"] == "queued"]
             assert due == [None, START + 10 * MINUTES]
             await until(lambda: worker.work() == [], "the worker to be idle")

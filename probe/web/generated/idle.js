@@ -23,6 +23,7 @@ var __spulIdle = (() => {
   var idle_exports = {};
   __export(idle_exports, {
     AWAIT_FRAMES: () => AWAIT_FRAMES,
+    CLICK_AFTER_TOUCH_MS: () => CLICK_AFTER_TOUCH_MS,
     FRAME_ANSWER_MS: () => FRAME_ANSWER_MS,
     FRAME_LOAD_MS: () => FRAME_LOAD_MS,
     INPUT: () => INPUT,
@@ -50,6 +51,64 @@ var __spulIdle = (() => {
     startIdle: () => startIdle,
     viewReports: () => viewReports
   });
+
+  // src/files.ts
+  var READERS = ["readAsArrayBuffer", "readAsBinaryString", "readAsDataURL", "readAsText"];
+  var BLOB_READERS = ["arrayBuffer", "bytes", "text"];
+  var CLOSED_MS = 2e3;
+  function wrap(of, name, by) {
+    const native = of[name];
+    if (typeof native !== "function") return;
+    const value = by(native);
+    Object.defineProperty(of, name, { value, configurable: true, writable: true });
+  }
+  function until(tracker, native) {
+    return function(...args) {
+      const reading = Reflect.apply(native, this, args);
+      const end = tracker.begin("read file");
+      reading.then(end, end);
+      return reading;
+    };
+  }
+  function trackFiles(win, tracker) {
+    const { FileReader, Blob, createImageBitmap } = win;
+    for (const name of READERS) {
+      if (!FileReader) break;
+      wrap(FileReader.prototype, name, (native) => function(...args) {
+        Reflect.apply(native, this, args);
+        const end = tracker.begin("read file");
+        this.addEventListener("loadend", end, { once: true });
+      });
+    }
+    for (const name of BLOB_READERS) if (Blob) wrap(Blob.prototype, name, (native) => until(tracker, native));
+    if (createImageBitmap) wrap(win, "createImageBitmap", (native) => until(tracker, native));
+  }
+  var takesFiles = (el) => el?.localName === "input" && el.type === "file";
+  function trackDialogs(win, tracker, setTimeout) {
+    const opens = (input) => {
+      if (win.navigator?.userActivation?.isActive === false) return void 0;
+      const end = tracker.begin("pick file");
+      for (const type of ["cancel", "change"]) input.addEventListener(type, end, { once: true });
+      setTimeout(end, CLOSED_MS);
+      return end;
+    };
+    win.addEventListener?.("click", (e) => {
+      const input = e.composedPath()[0];
+      if (!takesFiles(input)) return;
+      const end = opens(input);
+      setTimeout(() => e.defaultPrevented && end?.(), 0);
+    }, true);
+    const { HTMLElement, HTMLInputElement } = win;
+    if (HTMLElement) wrap(HTMLElement.prototype, "click", (native) => function(...args) {
+      if (takesFiles(this) && !this.isConnected) opens(this);
+      return Reflect.apply(native, this, args);
+    });
+    if (HTMLInputElement) wrap(HTMLInputElement.prototype, "showPicker", (native) => function(...args) {
+      const result = Reflect.apply(native, this, args);
+      if (takesFiles(this)) opens(this);
+      return result;
+    });
+  }
 
   // src/hydration.ts
   var HYDRATION = "hydration";
@@ -446,13 +505,13 @@ var __spulIdle = (() => {
   var SILENCE_MS = 250;
   var WAIT_MS = 1e3;
   var Stream = globalThis.ReadableStream;
-  var READERS = ["getReader", "pipeThrough", "pipeTo", "tee", "cancel", "values", Symbol.asyncIterator];
+  var READERS2 = ["getReader", "pipeThrough", "pipeTo", "tee", "cancel", "values", Symbol.asyncIterator];
   function giveWhole(stream, setTimeout, clearTimeout, heard) {
     const native = Object.getPrototypeOf(stream);
     const isLocked = () => Reflect.get(native, "locked", stream);
     const getReader = stream.getReader.bind(stream);
     let whole;
-    for (const name of READERS) {
+    for (const name of READERS2) {
       const method = Reflect.get(native, name);
       if (!method) continue;
       const value = (...args) => {
@@ -721,6 +780,7 @@ var __spulIdle = (() => {
   // src/idle.ts
   var INPUT = "input";
   var LOAD = "load";
+  var BROWSERS_OWN = /^(about:neterror|chrome-error:)/;
   var ONLY_LOADING = JSON.stringify([LOAD]);
   var TIMER_HORIZON_MS = 5e3;
   var IdleTracker = class {
@@ -742,6 +802,7 @@ var __spulIdle = (() => {
     /** Where the page has set off for, and what ends each wait. */
     #leaving = /* @__PURE__ */ new Set();
     #stayed = [];
+    #ignoring = false;
     /** What was last reported: "idle", the busy reasons, or nothing yet. */
     #last = "idle";
     /**
@@ -826,6 +887,11 @@ var __spulIdle = (() => {
         this.#leaving.delete(leaving);
       }
     }
+    /** Waits for nothing from now on, whatever is pending. */
+    ignore() {
+      this.#ignoring = true;
+      this.#schedule();
+    }
     /** Says something that is no state of the page's. */
     say(message) {
       this.#send(message);
@@ -873,7 +939,7 @@ var __spulIdle = (() => {
       this.#schedule();
     }
     #reasons() {
-      return [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
+      return this.#ignoring ? [] : [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
     }
     #schedule() {
       if (this.#begun) this.#late = true;
@@ -1405,6 +1471,7 @@ var __spulIdle = (() => {
   var MOVING_MS = 1e3;
   var BRINGS_A_PAGE = /^(https?|file|blob|about):/i;
   var WHEEL_FRAMES = 2;
+  var CLICK_AFTER_TOUCH_MS = 1e3;
   var WHEEL_SCROLL_FRAMES = 60;
   var SCROLL_QUIET_FRAMES = 5;
   function isGecko(win) {
@@ -1552,6 +1619,7 @@ var __spulIdle = (() => {
     tracker.addSoon(() => clock.soonDue());
     const virtual = clock.virtual;
     const raf = clock.native?.requestAnimationFrame ?? win.requestAnimationFrame.bind(win);
+    trackFiles(target, tracker);
     if (win.document?.readyState !== void 0) {
       const end = isChild ? tracker.begin(LOAD) : tracker.loading();
       const passing = !isChild && win.location?.href === "";
@@ -1559,7 +1627,14 @@ var __spulIdle = (() => {
         end();
         if (isChild) tracker.report();
       };
-      if (win.document.readyState !== "complete") {
+      if (BROWSERS_OWN.test(win.document.documentURI ?? "")) {
+        const shown = () => {
+          loaded();
+          tracker.ignore();
+        };
+        if (win.document.readyState === "loading") win.addEventListener("DOMContentLoaded", shown, { once: true });
+        else shown();
+      } else if (win.document.readyState !== "complete") {
         win.addEventListener("load", loaded, { once: true });
         if (isChild) {
           win.document.addEventListener?.("readystatechange", () => {
@@ -1571,6 +1646,7 @@ var __spulIdle = (() => {
     const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
     const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
     const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
+    trackDialogs(target, tracker, setTimeout);
     const isAtWork = () => hasTasks() || clock.virtual && clock.reasons().length > 0;
     const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
     registerAnswers(probeGlobal(target), answers);
@@ -1853,6 +1929,10 @@ var __spulIdle = (() => {
     if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
     return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
   }
+  function byFinger(e) {
+    const pointer = e;
+    return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
+  }
   function installInputs(win, tracker, isChild, later, setTimeout) {
     const capture = { capture: true, passive: true };
     for (const type of COMMITTING_INPUTS) {
@@ -1897,6 +1977,45 @@ var __spulIdle = (() => {
         );
       }
     };
+    let finger;
+    const lift = () => {
+      finger?.end();
+      finger = void 0;
+    };
+    win.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (byFinger(e)) finger ??= { end: tracker.begin("touch"), clicks: true };
+      },
+      capture
+    );
+    for (const type of ["touchstart", "touchend"]) {
+      win.addEventListener(
+        type,
+        (e) => {
+          const touched = finger;
+          if (!touched) return;
+          setTimeout(() => {
+            if (cancelled(e)) touched.clicks = false;
+            if (type === "touchend" && !touched.clicks && finger === touched) lift();
+          }, 0);
+          if (type === "touchend") {
+            setTimeout(() => {
+              if (finger === touched) lift();
+            }, CLICK_AFTER_TOUCH_MS);
+          }
+        },
+        capture
+      );
+    }
+    win.addEventListener(
+      "click",
+      (e) => {
+        if (e?.isTrusted !== false) lift();
+      },
+      capture
+    );
+    for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
     held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed");
     held("keydown", ["keyup", "pagehide"], "key pressed");
     const quietEnds = isGecko(win);

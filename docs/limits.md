@@ -7,7 +7,8 @@ and where, is in [Supported frameworks](frameworks.md).
 ## Your app
 
 - **Mobile apps: not available yet.** Spul does not test apps for iOS or
-  Android. A web app can be tested at a phone's size, in a desktop browser.
+  Android. A web app can be tested in a desktop browser at a phone's size, with
+  its user agent and, in Chrome and Edge, its touch screen.
 - **Sites you do not build.** Spul can open and record any page. It gets its
   best results from what only an app's own team can give it: the build, to know
   which tests a change reaches, and the services, to run them on the test's own
@@ -26,9 +27,11 @@ and where, is in [Supported frameworks](frameworks.md).
   inside. One in another language runs too, but Spul sees only its traffic. It
   cannot tell when that service's background work is done, its clock is the real
   one, and each run says so.
-- **Databases.** Spul starts the Postgres (13 or later) and the Redis that are
-  installed on your machine, and gives each test its own data. It does neither
-  for MySQL, SQLite, MongoDB or any other.
+- **Databases.** Spul starts the Postgres (13 or later), MySQL (8.0 or later),
+  MariaDB (10.11 or later) and Redis that are installed on your machine, and
+  gives each test its own data. It does neither for SQLite, MongoDB or any
+  other. Queries to MySQL and MariaDB are not recorded yet, and these two keep
+  the real time.
 - **Queues.** It follows jobs on pg-boss, BullMQ, Celery, Procrastinate,
   Django's own tasks, Active Job and Sidekiq without a change to your app. For
   another queue, your app says when a job is queued and when it runs.
@@ -66,6 +69,11 @@ and where, is in [Supported frameworks](frameworks.md).
   such as Arabic and Persian, it does not know that order, and says that it could
   not tell. No key sets a colour input, so nothing can yet. Nor can a date be typed
   whole into a page that leaves as soon as the field changes: that fails.
+- **A slider is typed as its value** too: `role("slider", "Volume").type("70")`. Spul
+  presses the slider, then the keys that take it there, and the page hears of each
+  value on the way. A value more than a thousand key presses away is a tool error, and
+  so is one that no key leads to when `step` is `any`. One that the page draws itself has no value to type: press its
+  keys.
 - **Closed shadow roots.** Spul sees into frames, those of another site too,
   and into open shadow roots, but not into a closed one.
 - **Frames that a script writes into** with `document.write`, as some older text
@@ -74,8 +82,12 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Scaled frames of a sibling subdomain**, such as one of `pay.shop.com` in a
   page of `www.shop.com`, when a transform or `zoom` changes its size or that of
   a frame around it. A tap, a hover or a scroll there is a tool error.
-- **Back and forward work, and other events around the app do not yet**, such as
-  going to the background or getting a push message.
+- **Going back and forward, and being offline, work. Other events around the app
+  do not yet**, such as going to the background or getting a push message.
+- **A service worker or shared worker may still reach the network** of an app that
+  is offline. Chrome stops theirs only in a test with a `[world]`, and Firefox
+  not at all. In Firefox, a request that another worker makes in such a test never
+  ends while the app is offline, if the app is at an `http:` address.
 
 ## Runs that repeat
 

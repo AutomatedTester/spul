@@ -484,7 +484,8 @@ function matchesSafe(el: Element, selector: string): boolean {
 function actionsOf(el: Element, role: string): string[] {
   if (role === "combobox") return tag(el) === "select" ? ["press"] : ["type"];
   if (PRESS.has(role)) return ["press"];
-  if (TYPE.has(role)) return ["type"];
+  // Only the page knows the keys of a slider that it draws itself.
+  if (TYPE.has(role) || (role === "slider" && tag(el) === "input")) return ["type"];
   return [];
 }
 

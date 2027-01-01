@@ -2287,6 +2287,80 @@ async fn what_a_service_does_as_it_is_stopped_is_no_part_of_the_run() {
     assert_eq!(calls.len(), 2, "{calls:#?}");
 }
 
+/// A service that asks two queues for messages, over and over. Each holds the
+/// request for 20 seconds when it has none, as SQS does.
+const QUEUES: &str = r#"
+import http from "node:http";
+
+http.createServer((req, res) => {
+  if (req.url.startsWith("/queue/")) return setTimeout(() => res.end("[]"), 20_000);
+  res.end("{}");
+}).listen(Number(process.env.PORT));
+
+const pricing = process.env.SPUL_SERVICE_PRICING_URL;
+async function poll(queue) {
+  // The two start together.
+  while (!(await fetch(`${pricing}/healthz`).catch(() => {}))) await new Promise(setImmediate);
+  for (;;) {
+    const answer = await fetch(`${pricing}/queue/${queue}`);
+    await answer.json();
+  }
+}
+if (process.env.SPUL_SERVICE === "shop") for (const queue of ["orders", "returns"]) poll(queue);
+"#;
+
+/// [`repo`] with both services in Node.js, running this.
+fn repo_in_node(world: &str, app: &str) -> tempfile::TempDir {
+    let dir = repo(world, "");
+    let config = dir.path().join("spul.toml");
+    let python = std::fs::read_to_string(&config).unwrap();
+    let node = python
+        .replace("\"python3\", \"app.py\"", "\"node\", \"app.mjs\"")
+        .replace("runtime = \"python\"", "runtime = \"node\"");
+    std::fs::write(config, node).unwrap();
+    std::fs::write(dir.path().join("app.mjs"), app).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
+    let dir = repo_in_node(TIMED, QUEUES);
+    let api = start(dir.path()).await.unwrap();
+    let hours = 7;
+    let params = json!({"ms": hours * 3_600_000});
+    let moved = api.call(Method::ClockAdvance, params).await.unwrap();
+    assert_eq!(moved["fired"], json!(hours * 3600 / 20 * 2), "{moved}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// A service that tries something five times, a second apart, and then does
+/// 40 ms of work that no probe sees, which it gives ten seconds.
+const TRIES_AGAIN: &str = r#"
+import http from "node:http";
+
+http.createServer(async (req, res) => {
+  if (req.url !== "/work") return res.end("{}");
+  for (let i = 0; i < 5; i++) await new Promise((next) => setTimeout(next, 1000));
+  const guard = setTimeout(() => res.end("gave up"), 10_000);
+  // The real time, whatever the clock says.
+  await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40).value;
+  clearTimeout(guard);
+  res.end("done");
+}).listen(Number(process.env.PORT));
+"#;
+
+#[tokio::test]
+async fn work_that_follows_the_same_wait_again_and_again_is_not_taken_for_one_more() {
+    let dir = repo_in_node(TIMED, TRIES_AGAIN);
+    let api = start(dir.path()).await.unwrap();
+    api.send("shop", "GET", "/work").await;
+    let params = json!({"ms": 20_000});
+    api.call(Method::ClockAdvance, params).await.unwrap();
+    let answered = api.events(Stream::Service).pop().unwrap();
+    assert_eq!(answered.t, 5_000_000_000, "{answered:?}");
+    api.end().await;
+}
+
 #[tokio::test]
 async fn on_real_time_the_clock_reads_what_events_are_stamped_with() {
     let dir = repo(&format!("{BOTH}\nclock = {{ mode = \"real\" }}"), "");
@@ -2576,6 +2650,104 @@ async fn a_poll_whose_answer_is_held_hides_no_other_work() {
     assert_eq!(reply["outcome"], "pending");
     // Ended with an answer still held.
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// A shop that asks pricing for something as it starts, `ASK` at a time, and is
+/// ready once it has the answers, whatever they are. It tells them at `/`, and
+/// asks again at `/again`.
+const ASKS_AS_IT_STARTS: &str = r#"
+import http.server, json, os, threading, urllib.error, urllib.request
+
+AT_ONCE = 1
+said = []
+pricing = os.environ.get("SPUL_SERVICE_PRICING_URL")
+def up():
+    try:
+        return urllib.request.urlopen(pricing + "/healthz")
+    except OSError:
+        return None
+def ask():
+    try:
+        said.append(urllib.request.urlopen(pricing + "/rate", timeout=5).status)
+    except urllib.error.HTTPError as e:
+        said.append(e.code)
+    except OSError:
+        os._exit(1)
+
+class Web(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        if self.path == "/again": ask()
+        body = json.dumps(said).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+if os.environ["SPUL_SERVICE"] == "shop":
+    while not up(): pass
+    for _ in range(2 // AT_ONCE):
+        asking = [threading.Thread(target=ask) for _ in range(AT_ONCE)]
+        for one in asking: one.start()
+        for one in asking: one.join()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web).serve_forever()
+"#;
+
+#[tokio::test]
+async fn a_fault_meets_what_a_service_asks_as_it_starts_if_it_says_so() {
+    // One count covers the start and the test.
+    for (from_start, heard) in [
+        ("", [200, 200, 503, 503, 503, 200]),
+        (", from_start = true", [503, 503, 503, 200, 200, 200]),
+    ] {
+        let fault = format!(
+            r#"{{ kind = "answer", status = 503, times = 3,
+                 match = {{ url = "http://pricing/rate" }}{from_start} }}"#
+        )
+        .replace('\n', " ");
+        let dir = repo(&format!("{TIMED}\nfaults = [{fault}]"), "");
+        std::fs::write(dir.path().join("app.py"), ASKS_AS_IT_STARTS).unwrap();
+        let api = start(dir.path()).await.unwrap();
+        let reply = api.send("shop", "GET", "/").await;
+        assert_eq!(reply["body"], json!(heard[..2]), "{reply}");
+        for asked in 3..=heard.len() {
+            let reply = api.send("shop", "GET", "/again").await;
+            assert_eq!(reply["body"], json!(heard[..asked]), "{reply}");
+        }
+        let met = |e: &&Event| e.body["faults"][0]["kind"] == "answer" && e.body["status"] == 503;
+        let events = api.events(Stream::Network);
+        assert_eq!(events.iter().filter(met).count(), 3);
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
+/// A `reorder` of the calls [`ASKS_AS_IT_STARTS`] makes, from the start.
+fn reordering_from_the_start(window: u64) -> tempfile::TempDir {
+    let fault = format!(
+        r#"faults = [{{ kind = "reorder", window = {window}, from_start = true, match = {{ url = "http://pricing/rate" }} }}]"#
+    );
+    let dir = repo(&format!("{TIMED}\n{fault}"), "");
+    let app = ASKS_AS_IT_STARTS.replace("AT_ONCE = 1", "AT_ONCE = 2");
+    std::fs::write(dir.path().join("app.py"), app).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_reorder_lets_a_full_window_go_while_the_services_start() {
+    let dir = reordering_from_the_start(2);
+    let api = start(dir.path()).await.unwrap();
+    let reply = api.send("shop", "GET", "/").await;
+    assert_eq!(reply["body"], json!([200, 200]), "{reply}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_service_that_waits_for_an_answer_a_fault_holds_says_so_as_it_fails_to_start() {
+    let dir = reordering_from_the_start(3);
+    let error = start(dir.path()).await.err().unwrap();
+    let wanted = "a fault holds the answer to GET http://pricing/rate";
+    assert!(error.message.contains(wanted), "{error:?}");
 }
 
 #[tokio::test]

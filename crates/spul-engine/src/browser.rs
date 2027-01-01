@@ -52,7 +52,7 @@ use spul_protocol::{
         LifecycleEvent, Origin, RunOutcome, SnapshotRestoredBody, SpulSource, Stream,
     },
     tool::{ToolError, ToolResult},
-    world::World,
+    world::{Device, World},
 };
 use spul_semantic::{web::WebTree, TreeSource};
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
@@ -276,6 +276,21 @@ struct Page {
     gated: bool,
     /// How many sessions the tab's browser has served, this one included.
     served: usize,
+    /// What its world says of the device.
+    device: Option<Device>,
+    /// See [`LaunchOptions::trusted`].
+    trusted: Vec<String>,
+}
+
+impl Page {
+    /// Has the person answer what a page at `url` asks for as the world says.
+    async fn permit(&self, url: &str) -> ToolResult<()> {
+        let Some(device) = &self.device else {
+            return Ok(());
+        };
+        let (bidi, context) = (self.tab.bidi(), self.tab.user_context());
+        spul_world::device::permit(bidi, context, device, url).await
+    }
 }
 
 /// Where a session's app runs.
@@ -304,7 +319,10 @@ impl Place {
 
     async fn open(&self, url: &str) -> ToolResult<()> {
         match self {
-            Place::Page(page) => page.tab.navigate(url).await,
+            Place::Page(page) => {
+                page.permit(url).await?;
+                page.tab.navigate(url).await
+            }
             Place::Native(native) => {
                 within(LOAD_CEILING, "opening the native app", native.open(url)).await
             }
@@ -347,6 +365,8 @@ struct Live {
     /// Whether `app.open` has been called: a snapshot is restored only
     /// before it.
     opened: std::sync::atomic::AtomicBool,
+    /// Whether the app has no network.
+    offline: std::sync::atomic::AtomicBool,
     /// The session's virtual clock; `None` when time is real.
     clock: Option<Arc<VirtualClock>>,
     /// The session's gated network; `None` without a `[world]`.
@@ -465,6 +485,7 @@ impl Live {
             verdict: Verdict::default(),
             started: Instant::now(),
             opened: std::sync::atomic::AtomicBool::new(false),
+            offline: std::sync::atomic::AtomicBool::new(false),
             clock: None,
             gate: tokio::sync::Mutex::new(None),
             slice: Mutex::new(None),
@@ -709,6 +730,9 @@ pub(crate) struct Browsers {
 /// that is opened in it for the next one.
 struct Warm {
     browser: Arc<Browser>,
+    /// See [`LaunchOptions::trusted`]: only a session that asks for the same
+    /// gets it.
+    trusted: Vec<String>,
     served: usize,
     spare: Spare,
 }
@@ -909,7 +933,11 @@ impl Browsers {
     /// included.
     async fn tab(&self, options: &LaunchOptions, gated: bool) -> ToolResult<(Blank, usize)> {
         loop {
-            let warm = self.idle.lock().expect("idle browsers lock").pop();
+            let warm = {
+                let mut idle = self.idle.lock().expect("idle browsers lock");
+                let fits = idle.iter().rposition(|w| w.trusted == options.trusted);
+                fits.map(|at| idle.remove(at))
+            };
             let Some(mut warm) = warm else {
                 break;
             };
@@ -1154,6 +1182,18 @@ impl Browsers {
             let _underway = self.underway.read().await;
             self.unless_stopping(self.finder.find()).await?
         };
+        let device = world.as_ref().and_then(|w| w.device.clone());
+        let options = LaunchOptions {
+            trusted: match &device {
+                Some(device) if spul_world::device::needs_trust(device) => {
+                    let mut hosts = world::declared(&self.root)?;
+                    hosts.extend(COMPONENT_ORIGIN.strip_prefix("http://").map(Into::into));
+                    hosts
+                }
+                _ => Vec::new(),
+            },
+            ..options
+        };
         let open_world = open;
         // What an open world's services answer is never taped.
         let services = world.as_ref().is_some_and(|w| w.slice.is_some());
@@ -1162,6 +1202,11 @@ impl Browsers {
             false => tapes,
         };
         let gated = world.is_some() && (services || !open);
+        let headers = world.as_ref().and_then(|w| w.headers.as_ref());
+        if !gated && headers.is_some_and(|h| !h.is_empty()) {
+            let what = "headers in a world whose network is open, but in front of a slice,";
+            return Err(ToolError::NotImplemented(what).into());
+        }
         let slice = match world.as_ref().and_then(|w| Some((w, w.slice.as_deref()?))) {
             Some((w, _)) if w.snapshot.is_some() => return Err(slice::SNAPSHOTS.into()),
             Some((world, name)) => {
@@ -1174,9 +1219,6 @@ impl Browsers {
             }
             None => None,
         };
-        if world.as_ref().is_some_and(|w| w.headers.is_some()) {
-            return Err(ToolError::NotImplemented("a [world] with headers").into());
-        }
         // Chrome first: a session that cannot start leaves no run behind,
         // since its caller never learns the run's id.
         self.starting()?;
@@ -1188,14 +1230,19 @@ impl Browsers {
             catcher,
         } = blank;
         let browser = tab.browser().clone();
-        if let Some(device) = world.as_ref().and_then(|w| w.device.as_ref()) {
-            if let Err(e) =
-                spul_world::device::emulate(tab.bidi(), tab.user_context(), device).await
-            {
-                drop((tab, tree));
-                close(browser).await;
-                return Err(e.into());
+        let set = async {
+            if let Some(device) = &device {
+                spul_world::device::emulate(tab.bidi(), tab.user_context(), device).await?;
+                if device.touch == Some(true) {
+                    tab.use_fingers();
+                }
             }
+            ToolResult::Ok(())
+        };
+        if let Err(e) = set.await {
+            drop((tab, tree));
+            close(browser).await;
+            return Err(e.into());
         }
         // Under a virtual clock the run clock is virtual time too (an
         // event's t is where the clock stood), so the run is not
@@ -1341,6 +1388,8 @@ impl Browsers {
             _catcher: catcher,
             gated,
             served,
+            device,
+            trusted: options.trusted,
         };
         let live = Live {
             started,
@@ -1549,6 +1598,7 @@ impl Browsers {
                 tree,
                 served,
                 gated,
+                trusted,
                 ..
             } = *page;
             drop(tree);
@@ -1560,19 +1610,30 @@ impl Browsers {
                     && closed.is_ok()
                     && served < retire_after(browser.kind())
                     && !gone(&browser).await;
+                let mut instead = None;
                 let kept = reusable && {
                     // Under the lock that shutdown takes the idle list with.
                     let mut idle = self.idle.lock().expect("idle browsers lock");
-                    let keep = !*self.stopping.borrow() && idle.len() < MAX_IDLE;
+                    let stopping = *self.stopping.borrow();
+                    if !stopping && idle.len() == MAX_IDLE {
+                        // One of another kind, which these sessions cannot use.
+                        let other = idle.iter().position(|w| w.trusted != trusted);
+                        instead = other.map(|at| idle.remove(at));
+                    }
+                    let keep = !stopping && idle.len() < MAX_IDLE;
                     if keep {
                         idle.push(Warm {
                             spare: Spare::soon(&browser, gated),
                             browser: browser.clone(),
+                            trusted,
                             served,
                         });
                     }
                     keep
                 };
+                if let Some(other) = instead {
+                    other.close().await;
+                }
                 if !kept {
                     close(browser).await;
                 }
@@ -1596,7 +1657,8 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
-            live.place.open(&params.url).await?;
+            let open = live.place.open(&params.url).await;
+            open.map_err(|e| live.did_not_load(&params.url, e))?;
             let settled = live.settle(SettleFrom::Load, None).await?;
             // A page's own are on the run already: its recorder hears them.
             if let Place::Native(_) = live.place {
@@ -1648,6 +1710,7 @@ impl Browsers {
             let done = Actor::new(app, live.place.tree(), live.writer.as_ref())
                 .on_clock(soon.as_ref())
                 .with(front.as_ref().map(|f| f as &dyn Beside))
+                .in_repository(&self.root)
                 .perform(&params)
                 .await;
             match done {
@@ -1674,8 +1737,8 @@ impl Browsers {
         result
     }
 
-    /// `app.lifecycle`: what a person does to the app from outside it. Only
-    /// the browser's back and forward so far.
+    /// `app.lifecycle`: what happens to the app from outside it. Only the
+    /// browser's back and forward, and its network, so far.
     pub(crate) async fn lifecycle(
         &self,
         session: &Session,
@@ -1683,9 +1746,11 @@ impl Browsers {
     ) -> EngineResult<AppLifecycleResult> {
         let live = self.get(session).await?;
         live.page("app.lifecycle for a native app")?;
-        let (step, name) = match params.event {
-            Lifecycle::Back => (HistoryStep::Back, "back"),
-            Lifecycle::Forward => (HistoryStep::Forward, "forward"),
+        let sent = match params.event {
+            Lifecycle::Back => Sent::Step(HistoryStep::Back, "back"),
+            Lifecycle::Forward => Sent::Step(HistoryStep::Forward, "forward"),
+            Lifecycle::Offline => Sent::Offline(true),
+            Lifecycle::Online => Sent::Offline(false),
             Lifecycle::InstallOver => return Err(not_on_web()),
             Lifecycle::Background
             | Lifecycle::Foreground
@@ -1693,16 +1758,16 @@ impl Browsers {
             | Lifecycle::OpenLink
             | Lifecycle::CloseTab
             | Lifecycle::Push
-            | Lifecycle::Reload
-            | Lifecycle::Offline
-            | Lifecycle::Online => {
-                let missing = ToolError::NotImplemented("app.lifecycle, but for back and forward,");
+            | Lifecycle::Reload => {
+                let missing = ToolError::NotImplemented(
+                    "app.lifecycle, but for back, forward, offline and online,",
+                );
                 let result = Err(missing.into());
                 live.note(&result, |_: &AppLifecycleResult| Outcome::Pass);
                 return result;
             }
         };
-        let result = go(&live, params.event, step, name).await;
+        let result = send(&live, params.event, sent).await;
         let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |_| Outcome::Pass);
@@ -1920,9 +1985,6 @@ impl Browsers {
     /// documents start where the clock is. That is done whether or not the
     /// advance succeeded, since a page that did not settle has still moved.
     /// A real clock cannot be moved: that is the caller's mistake.
-    ///
-    /// Known gap: a document that loads during the advance (a timer that
-    /// navigates, say) starts at the clock's old position.
     pub(crate) async fn clock_advance(
         &self,
         session: &Session,
@@ -1942,6 +2004,7 @@ impl Browsers {
                 &params,
                 LOAD_CEILING,
                 front.as_ref().map(|f| f as &dyn Beside),
+                Some(documents.as_ref()),
             )
             .await
             .map_err(|e| explain(&front, e));
@@ -2097,7 +2160,8 @@ async fn mount(
     props: serde_json::Map<String, Value>,
     built: &Built,
 ) -> EngineResult<ComponentMountResult> {
-    let tab = &live.page("component.mount for a native app")?.tab;
+    let page = live.page("component.mount for a native app")?;
+    let tab = &page.tab;
     let origin = live
         .app_url
         .lock()
@@ -2119,6 +2183,7 @@ async fn mount(
             // Not the app's origin: an app opened later keeps its own.
             gate.serve(built.fixtures(&origin));
         }
+        page.permit(&url).await?;
         live.opened.store(true, Ordering::SeqCst);
         let mut mounted = live.mounted.lock().await;
         let body = ComponentMountedBody {
@@ -2140,7 +2205,8 @@ async fn mount(
             .is_some_and(|m| m.component == here.component && m.hash == here.hash);
         if !same_page {
             *mounted = None;
-            tab.navigate(&url).await?;
+            let there = tab.navigate(&url).await;
+            there.map_err(|e| live.did_not_load(&url, e))?;
             live.settle(SettleFrom::Load, Some(&cause)).await?;
         }
         // The page holds it whether or not the harness takes the props,
@@ -2210,13 +2276,16 @@ async fn mount(
     result
 }
 
-/// Goes one step in the browser's history, and settles where that leads.
-async fn go(
-    live: &Live,
-    kind: Lifecycle,
-    step: HistoryStep,
-    name: &str,
-) -> EngineResult<AppLifecycleResult> {
+/// A lifecycle event that Spul can send a page.
+enum Sent {
+    /// One step in the browser's history, and what it is called.
+    Step(HistoryStep, &'static str),
+    /// Whether the app has no network from now on.
+    Offline(bool),
+}
+
+/// Sends the page a lifecycle event, and settles.
+async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifecycleResult> {
     let tab = &live.page("app.lifecycle for a native app")?.tab;
     let body = LifecycleBody {
         source: SpulSource::Spul,
@@ -2228,22 +2297,36 @@ async fn go(
     live.writer.trace(Traces::acting);
     let seq = live.writer.append(Stream::Action, None, to_body(&body)?)?;
     let cause = seq.to_string();
-    let nowhere = || {
-        Error::new(
-            ErrorKind::NotActionable,
-            format!("there is no page to go {name} to in the app's history"),
-        )
+    let failed = |why: String| Error::new(ErrorKind::NotActionable, why);
+    let nowhere = |name| {
+        failed(format!(
+            "there is no page to go {name} to in the app's history"
+        ))
     };
     // What a restored snapshot left in the tab is not the app's.
-    if !live.opened.load(Ordering::SeqCst) {
-        return Err(nowhere());
-    }
-    let traversed = tab.traverse_history(step).await?;
-    if traversed == Traversed::NoStep {
-        return Err(nowhere());
+    let opened = live.opened.load(Ordering::SeqCst);
+    let mut before_the_app = None;
+    match sent {
+        Sent::Step(_, name) if !opened => return Err(nowhere(name)),
+        Sent::Offline(_) if !opened => {
+            let why = "there is no app yet to lose or get back its network: open it first";
+            return Err(failed(why.into()));
+        }
+        Sent::Step(step, name) => match tab.traverse_history(step).await? {
+            Traversed::NoStep => return Err(nowhere(name)),
+            Traversed::BeforeTheApp => before_the_app = Some(name),
+            _ => {}
+        },
+        Sent::Offline(offline) => {
+            if let Some(gate) = live.gate.lock().await.as_ref() {
+                gate.set_offline(offline);
+            }
+            tab.set_offline(offline).await?;
+            live.offline.store(offline, Ordering::SeqCst);
+        }
     }
     let mut settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
-    if traversed == Traversed::BeforeTheApp {
+    if before_the_app.is_some() {
         tab.traverse_history(HistoryStep::Forward).await?;
         settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
     }
@@ -2262,8 +2345,8 @@ async fn go(
         Some(&cause),
         json!({"root": root, "version": version}),
     )?;
-    if traversed == Traversed::BeforeTheApp {
-        return Err(nowhere());
+    if let Some(name) = before_the_app {
+        return Err(nowhere(name));
     }
     Ok(AppLifecycleResult { version, seq })
 }
@@ -2459,6 +2542,18 @@ impl Live {
             Some(silent) => silent.into(),
             None => error,
         }
+    }
+
+    /// Why the page at `url` did not load. For want of an answer, as each
+    /// browser says it, that is the app's failure if it is offline.
+    fn did_not_load(&self, url: &str, why: ToolError) -> Error {
+        let said = why.to_string();
+        let unanswered = said.contains("net::ERR_") || said.contains("NS_ERROR_");
+        if !unanswered || !self.offline.load(Ordering::SeqCst) {
+            return why.into();
+        }
+        let why = format!("the app is offline, and {url} did not load");
+        Error::new(ErrorKind::NotActionable, why)
     }
 
     /// Spul's error in the place of any answer once a request got past the
