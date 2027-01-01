@@ -718,7 +718,8 @@ A probe that knows the service's MongoDB driver does this for each command:
 - **Which database.** The probe gives the server's `host:port` as `database`,
   and the daemon puts the name from `[databases]` in its place.
 - **What is work.** A command is work until it is answered, and so is waiting
-  for a connection to send it on. A `getMore` that waits for something new,
+  for a connection to send it on, and the driver's wait before it tries
+  something again. A `getMore` that waits for something new,
   of a change stream or a tailable cursor, is not.
 - **What the driver asks for itself** (`hello`, signing in, `ping`,
   `endSessions`, `killCursors`) is neither recorded nor work.
@@ -728,6 +729,8 @@ A probe that knows the service's MongoDB driver does this for each command:
   what is random in an id from the session's seed: where the driver draws that
   from a source the probe does not take over, as PyMongo does, the probe seeds
   the driver's own generator.
+  The ids by which MongoDB knows the driver's sessions (`lsid`) are never
+  seeded: it refuses a write from a session that seems to go back.
 
 ### MySQL and MariaDB
 
