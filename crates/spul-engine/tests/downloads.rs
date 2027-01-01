@@ -28,6 +28,7 @@ const PAGE: &str = "<!doctype html><title>Stock</title>\
     <button onclick=\"fetch('/plain.txt').then((r) => r.blob()).then((b) => save('late.txt', window.URL.createObjectURL(b)))\">Late</button>\
     <a href=/moved.csv>Moved</a> <a href=/moved.csv download>Moved too</a>\
     <a href=/nothing download>Nothing too</a>\
+    <a href=/slow.csv target=_blank rel=opener>New tab</a>\
     <button onclick=\"save('a.txt', '/plain.txt'); save('b.txt', '/plain.txt')\">Twice</button>\
     <button onclick=\"for (const text of 'xyz') save('same.txt', 'data:,' + text)\">Same</button>\
     <button onclick=\"for (let i = 0; i < 12; i++) save(i + '.txt', 'data:,' + i)\">Many</button>\
@@ -205,6 +206,21 @@ async fn an_action_says_what_it_saved() {
     assert_eq!(saved.len(), 12, "{saved:?}");
     assert_eq!(saved[0]["body"]["text"], "stock.csv");
     assert!(saved.iter().all(|e| e["cause"].is_string()), "{saved:?}");
+}
+
+/// The browser closes the tab before the file is all there.
+#[tokio::test]
+async fn a_link_to_a_new_tab_says_what_it_saved() {
+    let origin = serve().await;
+    let Some(app) = App::open("", &origin).await else {
+        return;
+    };
+    for _ in 0..3 {
+        assert_eq!(
+            app.saves("link", "New tab").await,
+            file("stock.csv", "oak,3\npine,4\n")
+        );
+    }
 }
 
 /// The frame is of another site, which has a process of its own in Chrome.
