@@ -76,6 +76,31 @@ Stored bytes are read by handle too: a divergence's frames
 base64, with its `media_type` (`image/png`). Bytes are never cut; ones
 over `max_bytes` fail with `invalid_params` as above.
 
+## What the app sent
+
+`request.list` (`RequestListParams`, `RequestListResult`) gives the HTTP
+requests of a run, with what each one sent: the order a page posted, or the
+link in the email a service handed to its mail provider. It reads the run, so
+it works on a session's run so far as on a finished one, and it waits for
+nothing: an action has already settled when it answers, and its requests and
+what they sent are known by then. A page's request can still say `request` for
+a moment after the page has its answer, until the browser has said so too.
+
+While the session lasts, each body is as it was sent. Once it has ended, they
+are as the run has them: without passwords, and without what `redact` names
+([world.md](world.md), "Redaction").
+
+A request is listed once, however many steps the run has of it. A `handle`
+reads a body that is not text, or is too long to be in the list. One whose body
+the run does not have says so with `unread`, so that a test never takes it for
+one that sent none. That is so for a page whose network no world gates, for a
+body the browser would not hand over, and for runs of a Spul older than this
+method. A body that a page sends as a stream is the exception: Chrome does not
+tell it from none, so it is listed as none.
+
+A service's requests to ask whether another is ready are not in the run, and
+not in the list. Nor are those a service with no probe sends past the world.
+
 ## Actionable errors
 
 Every error (`Error`) says what kind of failure it is and lists the valid

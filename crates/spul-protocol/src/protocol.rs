@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::codes::ErrorCode;
-use crate::timeline::{ClockMode, Event, Origin, ServiceBody, Stream};
+use crate::timeline::{AnsweredBy, ClockMode, Event, NetworkPhase, Origin, ServiceBody, Stream};
 
 /// A field that must be present but may be `null`: unlike a plain
 /// `Option`, a missing field is an error, as in the schema.
@@ -79,10 +79,12 @@ pub enum Method {
     HttpSend,
     #[serde(rename = "component.mount")]
     ComponentMount,
+    #[serde(rename = "request.list")]
+    RequestList,
 }
 
 impl Method {
-    pub const ALL: [Method; 23] = [
+    pub const ALL: [Method; 24] = [
         Method::SessionNew,
         Method::SessionEnd,
         Method::AppOpen,
@@ -106,6 +108,7 @@ impl Method {
         Method::AppLifecycle,
         Method::HttpSend,
         Method::ComponentMount,
+        Method::RequestList,
     ];
 
     /// The `$defs` entry in `protocol.schema.json` that describes this
@@ -135,6 +138,7 @@ impl Method {
             Method::AppLifecycle => Some("AppLifecycleParams"),
             Method::HttpSend => Some("HttpSendParams"),
             Method::ComponentMount => Some("ComponentMountParams"),
+            Method::RequestList => Some("RequestListParams"),
         }
     }
 
@@ -162,6 +166,7 @@ impl Method {
             Method::AppLifecycle => Some("AppLifecycleResult"),
             Method::HttpSend => Some("HttpSendResult"),
             Method::ComponentMount => Some("ComponentMountResult"),
+            Method::RequestList => Some("RequestListResult"),
         }
     }
 
@@ -191,6 +196,7 @@ impl Method {
             Method::AppLifecycle => "app.lifecycle",
             Method::HttpSend => "http.send",
             Method::ComponentMount => "component.mount",
+            Method::RequestList => "request.list",
         }
     }
 
@@ -230,6 +236,7 @@ impl Method {
                 | Method::TestRun
                 | Method::HandleRead
                 | Method::GraphGaps
+                | Method::RequestList
         )
     }
 }
@@ -649,7 +656,7 @@ pub const BUSY_HYDRATION: &str = "hydration";
 /// `filled` and `drag.ended`, a [`ProbeClockState`] for `clock.advance`,
 /// `clock.set` and `clock.now`, `true`, `false` or `null` for `answer.taken`, and `null` for
 /// `register`, `mark`, `drag.held`, `drag.released`, `navigation.ended`,
-/// `import.started` and `import.ended`.
+/// `tab.opened`, `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub enum ProbeCommand {
@@ -743,6 +750,10 @@ pub enum ProbeCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         download: Option<bool>,
     },
+    /// The page has opened a tab, which the daemon knows of now: the probe
+    /// stops waiting for it. Replies null.
+    #[serde(rename = "tab.opened")]
+    TabOpened,
     /// The document asked for `url`, a script, a style sheet or a preload
     /// that its HTML did not name: the probe reports the page busy until
     /// [`ImportEnded`](Self::ImportEnded), and then until the code has run.
@@ -1358,6 +1369,63 @@ pub struct TimelineQueryResult {
     pub next_seq: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handles: Option<Vec<String>>,
+}
+
+/// Which of a run's HTTP requests to list: those that match both `url` and
+/// `method`, where given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestListParams {
+    pub run: String,
+    /// The whole URL, where `*` matches any run of characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Compared without regard to case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestListResult {
+    pub requests: Vec<SentRequest>,
+    pub bytes: u64,
+    pub handles: Vec<String>,
+}
+
+/// One request the app sent, and how it ended. At most one of `json`, `text`
+/// and `handle` is there; with none, it sent no body, unless it is `unread`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SentRequest {
+    /// The seq of its first event.
+    pub seq: u64,
+    /// Where it came from, such as `service:orders` or `browser`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    pub method: String,
+    pub url: String,
+    /// The last step the run has of it.
+    pub phase: NetworkPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answered_by: Option<AnsweredBy>,
+    /// What it sent, when that is a JSON object or array.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<Value>,
+    /// What it sent, when that is other text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Reads what it sent (`handle.read`), when that is not text or is too long
+    /// to be here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle: Option<String>,
+    /// `true` when it may have sent a body that the run does not have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -2034,12 +2102,13 @@ pub enum Lifecycle {
     Back,
     Forward,
     Reload,
+    CloseTab,
     Offline,
     Online,
 }
 
 impl Lifecycle {
-    pub const ALL: [Lifecycle; 11] = [
+    pub const ALL: [Lifecycle; 12] = [
         Lifecycle::Background,
         Lifecycle::Foreground,
         Lifecycle::Terminate,
@@ -2049,6 +2118,7 @@ impl Lifecycle {
         Lifecycle::Back,
         Lifecycle::Forward,
         Lifecycle::Reload,
+        Lifecycle::CloseTab,
         Lifecycle::Offline,
         Lifecycle::Online,
     ];

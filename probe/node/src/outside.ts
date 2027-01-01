@@ -204,17 +204,72 @@ export function installOutside(outside: Outside, blocked: Blocked): void {
   net.Socket.prototype.connect = function (this: net.Socket, ...args: unknown[]): net.Socket {
     const to = destination(args);
     const host = to && named(to.host ?? "localhost");
-    if (!to || !host || isHere(host) || !isPort(to.port)) return connect.apply(this, args);
+    if (!to || !host || !isPort(to.port)) return connect.apply(this, args);
     const port = Number(to.port);
+    if (isHere(host)) {
+      // Not before it connects, as that puts a socket's own `write` back.
+      connect.apply(this, args);
+      if (port !== outside.proxy.port) watchProxy(this, blocked);
+      return this;
+    }
     const listener = (Array.isArray(args[0]) ? args[0] : args).findLast((arg) => typeof arg === "function") as Listener | undefined;
     if (isUndicis(to)) return throughTunnel(this, outside, { host, port }, connect, listener);
     blocked(host, port);
-    const message = `Spul refused a connection to ${host}:${port}: a test reaches other machines only by HTTP, which its world answers`;
-    const error = Object.assign(new Error(message), { code: "ECONNREFUSED", syscall: "connect", address: host, port });
+    const error = refusal(host, port, "a test reaches other machines only by HTTP, which its world answers");
     // As one whose name nobody knows, so that Node.js itself fails it.
     const lookup = (_host: string, _options: unknown, done: (error: Error) => void) => later(() => done(error));
     return connect.call(this, { ...to, host: "refused.invalid", port, lookup }, listener);
   } as typeof net.Socket.prototype.connect;
+}
+
+const refusal = (host: string, port: number, why: string) =>
+  Object.assign(new Error(`Spul refused a connection to ${host}:${port}: ${why}`), { code: "ECONNREFUSED", syscall: "connect", address: host, port });
+
+/** The first line of what is asked of a proxy: a tunnel to a host, or a whole URL. */
+const TO_PROXY = /^(?:CONNECT ([^\s/]+)|[A-Z]+ (https?:\/\/[^\s/?#]+)\S*) HTTP\/1\.[01]\r\n/;
+
+/** The other machine that `chunk` asks a proxy for, if it does. */
+function askedOfProxy(chunk: unknown): { host: string; port: number } | undefined {
+  if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) return undefined;
+  const text = typeof chunk === "string" ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString("latin1", 0, 8192);
+  const [, tunnel, url] = TO_PROXY.exec(text) ?? [];
+  const at = tunnel ? `http://${tunnel}` : url;
+  if (!at || !URL.canParse(at)) return undefined;
+  const { protocol, hostname, port } = new URL(at);
+  const host = named(hostname.replace(/^\[|\]$/g, ""));
+  return isHere(host) ? undefined : { host, port: Number(port || (protocol === "https:" ? 443 : 80)) };
+}
+
+/**
+ * Refuses what `socket`, which connects to this machine, asks for when that
+ * is another machine: something here is then a proxy that is not Spul's, as
+ * a machine's own is, and would pass the request on unseen. Clients such as
+ * the `global-agent` package have variables of their own that name one.
+ */
+function watchProxy(socket: net.Socket, blocked: Blocked): void {
+  const { write, end } = socket as unknown as Record<"write" | "end", (...args: unknown[]) => unknown>;
+  let first = true;
+  /** Whether `args`, as `write` takes them, are refused. A body may say anything, so only what starts a request is read. */
+  const refuses = (socket: net.Socket, args: unknown[]): boolean => {
+    // On a connection that was kept: what an `http` client sends for a whole URL, and the encoding undici gives a request's head.
+    const asking = (socket as unknown as { _httpMessage?: { path?: unknown } })._httpMessage?.path;
+    const starts = first || args[1] === "latin1" || (typeof asking === "string" && /^https?:/i.test(asking));
+    first = false;
+    const to = starts ? askedOfProxy(args[0]) : undefined;
+    if (!to) return false;
+    blocked(to.host, to.port);
+    const error = refusal(to.host, to.port, "it was asked of a proxy on this machine that is not Spul's");
+    socket.destroy(error);
+    const done = args.find((arg) => typeof arg === "function") as ((error: Error) => void) | undefined;
+    if (done) later(() => done(error));
+    return true;
+  };
+  socket.write = function (this: net.Socket, ...args: unknown[]) {
+    return !refuses(this, args) && write.apply(this, args);
+  } as typeof socket.write;
+  socket.end = function (this: net.Socket, ...args: unknown[]) {
+    return refuses(this, args) ? this : end.apply(this, args);
+  } as typeof socket.end;
 }
 
 const isPort = (port: unknown) => port !== "" && Number.isInteger(Number(port)) && Number(port) >= 0 && Number(port) < 65536;

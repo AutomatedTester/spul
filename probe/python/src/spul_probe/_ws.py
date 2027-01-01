@@ -7,6 +7,7 @@ handshake's, then the probe's reader thread.
 """
 
 import base64
+import collections
 import hashlib
 import os
 import socket
@@ -26,19 +27,28 @@ class Socket:
     def __init__(self, sock, rest=b""):
         self._sock = sock
         self._buffer = rest
-        self._send_lock = threading.Lock()
+        # Reentrant, as the collector can drop a cursor, whose query is then
+        # recorded, while this thread sends something else.
+        self._send_lock = threading.RLock()
+        self._waiting = collections.deque()
+        self._sending = False
         self.closed = False
         self.reason = ""
 
     def send(self, text):
         data = _frame(0x1, text.encode("utf-8"))
         with self._send_lock:
-            if self.closed:
+            self._waiting.append(data)
+            if self._sending:
                 return
+            self._sending = True
             try:
-                self._sock.sendall(data)
+                while self._waiting and not self.closed:
+                    self._sock.sendall(self._waiting.popleft())
             except OSError as e:
                 self._finish(str(e))
+            finally:
+                self._sending = False
 
     def close(self, reason="closed by the probe"):
         with self._send_lock:

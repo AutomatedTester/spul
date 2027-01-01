@@ -135,7 +135,10 @@ suite through it.
 CI runs for a pull request against `trunk`. One on top of another waits its
 turn, since GitHub runs only so many jobs at once: it is tested when it is
 retargeted to `trunk` with `trunk` merged in, or when someone runs CI by hand
-on its branch (`gh workflow run ci.yml --ref <branch>`).
+on its branch (`gh workflow run ci.yml --ref <branch>`). A run by hand leaves
+out Windows, which would double it, as the run against `trunk` has what the
+change needs there. Add `-f windows=true` for a change that is about Windows.
+For a stack, run the top branch: it has the changes of all those below it.
 
 A pull request that changes only files in `spec/` skips nearly all of it. If
 it changes a schema or an example, one job runs the tests that read them; if
@@ -207,9 +210,10 @@ from, and tries them on machines with no browser and none of this repository
 ([packaging](packaging/README.md)): on Linux and Windows for a pull request that
 changes them, and on every system each night.
 `.github/workflows/android.yml` tests the checkout's Android app
-(`examples/checkout/android`) on the machine and in emulators, when the app or
-the tapes that answer it change. It runs Gradle, as Spul does not build Android
-apps yet.
+(`examples/checkout/android`) on the machine and in an emulator. A pull request
+that changes the app or the tapes that answer it is tested on Android 16, the
+most used version. `trunk` is tested on 17 too, after such a change and each
+night. It runs Gradle, as Spul does not build Android apps yet.
 `.github/workflows/shops.yml` gives each `examples/shop-<stack>` jobs of its
 own, on Linux in both browsers and on Windows in Chrome, with Windows in
 Firefox each night. It finds the shops by their directories, and keeps to the
