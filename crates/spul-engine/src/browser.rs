@@ -1042,6 +1042,15 @@ impl Browsers {
         }
     }
 
+    /// What the page of `run` sent so far, if a session still has it: see
+    /// [`gate::Annotator::sent`].
+    pub(crate) fn page_sent(&self, run: &str) -> HashMap<(String, u64), bytes::Bytes> {
+        let live = self.live.lock().expect("session map lock");
+        let of_run = live.values().find(|l| l.writer.run() == run);
+        let annotator = of_run.and_then(|l| l.writer.annotator.get());
+        annotator.map(|a| a.sent()).unwrap_or_default()
+    }
+
     /// Whether a pass-through host answered any of the session's requests
     /// so far; `false` for a session with no browser.
     pub(crate) fn passed_through(&self, session: &Session) -> bool {

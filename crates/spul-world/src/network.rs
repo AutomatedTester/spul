@@ -390,6 +390,19 @@ impl Verdicts {
             .cloned()
     }
 
+    /// What each request so far sent, by its id and redirect count, empty for
+    /// nothing: those the gate does not know it of are left out. The gate has
+    /// it before the page is answered, and the run only once the browser has
+    /// said that it was.
+    pub fn sent(&self) -> HashMap<(String, u64), Bytes> {
+        let state = lock(&self.0);
+        let sent = state.handled.iter().filter_map(|h| {
+            let body = h.body.clone()?;
+            has_request_body(&h.method).then(|| ((h.request.clone(), h.redirect_count), body))
+        });
+        sent.collect()
+    }
+
     /// Whether a request whose error the browser has sent may still get a
     /// verdict. The page can give up on a request while the gate reads its
     /// body, or before the gate has taken it up at all, so its error can come

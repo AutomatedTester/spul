@@ -6,7 +6,7 @@
 //! package of that name owns it, at `<package>/<tapes.dir>/<title>.json`.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -520,6 +520,11 @@ impl Annotator {
                 .expect("announced lock")
                 .contains(&key)
             && self.verdicts.deciding(request, redirect_count)
+    }
+
+    /// See [`Verdicts::sent`].
+    pub(crate) fn sent(&self) -> HashMap<(String, u64), Bytes> {
+        self.verdicts.sent()
     }
 
     /// The session's requests so far that its tape did not record, each named
