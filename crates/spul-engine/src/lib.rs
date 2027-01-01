@@ -31,6 +31,7 @@ mod native;
 mod promote;
 mod quiet;
 pub mod record;
+mod redact;
 mod requests;
 mod shared;
 mod slice;
@@ -45,7 +46,7 @@ pub use browser::{clock_preload_script, idle_preload_script, Launches, CLOCK_PRO
 pub use native::{NativeApp, NativeApps};
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, RwLock},
     time::{SystemTime, UNIX_EPOCH},
@@ -56,6 +57,7 @@ use serde_json::json;
 use spul_browser::finder::Finder;
 use spul_build::driver::{Driver, Report};
 use spul_daemon::engine::{Engine, EngineResult, KeptRun, PromoteTarget, Sent, Session, Written};
+use spul_daemon::promote::Step;
 use spul_diverge::baseline::CheckedOut;
 use spul_protocol::protocol::{GraphGapsParams, GraphGapsResult};
 use spul_protocol::{
@@ -75,6 +77,9 @@ use spul_protocol::{
     world::World,
 };
 use spul_timeline::{Hash, Query, RunOptions, Store, TimelineWriter};
+use spul_world::redact::Redactor;
+
+use crate::redact::Redacted;
 
 /// How long a passing run that divergence no longer needs is kept, so a
 /// recent run can still be read back or compared by name.
@@ -108,6 +113,9 @@ pub struct Wired {
     root: PathBuf,
     /// `spul.toml`'s `[world]` table.
     world: world::Table,
+    /// What each run that is not kept yet has to leave out, by its id: the
+    /// table can change before its session ends.
+    redactors: Mutex<HashMap<String, Redactor>>,
     /// The inputs the tests that open sessions run on, when the build
     /// driver said (see [`Wired::with_dep_hash`]).
     dep_hash: Option<Hash>,
@@ -219,6 +227,7 @@ impl Wired {
             slices: Arc::new(slice::Slices::new(root.clone(), led, shared.clone())),
             shared,
             world,
+            redactors: Mutex::default(),
             dep_hash: None,
             pages: Arc::new(components::Pages::new(&root)),
             fresh: None,
@@ -367,6 +376,26 @@ impl Wired {
     }
 
     /// Starts a browserless session's slice.
+    /// Notes what `session`'s run leaves out.
+    fn redacting(&self, session: &Session, world: Option<&World>) {
+        let mut redactors = self.redactors.lock().expect("redactors lock");
+        redactors.insert(session.run.clone(), Redactor::of(world));
+    }
+
+    /// What `run` leaves out.
+    fn redactor(&self, run: &str) -> ToolResult<Redactor> {
+        let noted = self
+            .redactors
+            .lock()
+            .expect("redactors lock")
+            .get(run)
+            .cloned();
+        match noted {
+            Some(redactor) => Ok(redactor),
+            None => Ok(Redactor::of(self.world.now()?.as_ref())),
+        }
+    }
+
     async fn slice_started(&self, session: &Session) -> EngineResult<()> {
         let run = RunOptions {
             test: session.test.clone(),
@@ -374,6 +403,7 @@ impl Wired {
             ..self.run_options().await
         };
         let world = self.world.now()?;
+        self.redacting(session, world.as_ref());
         self.slices.start(&self.store, session, run, world).await
     }
 
@@ -403,7 +433,13 @@ impl Wired {
         F: FnOnce(&Driver) -> ToolResult<Report> + Send + 'static,
     {
         let (driver, turn) = (self.driver.clone(), self.turn.clone());
-        let writer = self.store.create_run(run, self.run_options().await)?;
+        // Without a world that can be read there is no session, and so no
+        // request that an item's reason could name.
+        let world = self.world.now().ok().flatten();
+        let writer = Redacted::new(
+            self.store.create_run(run, self.run_options().await)?,
+            Redactor::of(world.as_ref()),
+        );
         let (store, root) = (self.store.clone(), self.root.clone());
         let report = tokio::task::spawn_blocking(move || {
             let turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -547,6 +583,7 @@ impl Engine for Wired {
             return self.slice_started(session).await.map(|()| None);
         }
         let world = self.world.now()?;
+        self.redacting(session, world.as_ref());
         let forked = session.fork.is_some();
         let key = if forked {
             None
@@ -724,12 +761,19 @@ impl Engine for Wired {
     }
 
     async fn keep_run(&self, run: &str, kept: &KeptRun) -> EngineResult<()> {
-        let (store, run, kept) = (self.store.clone(), run.to_owned(), kept.clone());
+        let (store, run, mut kept) = (self.store.clone(), run.to_owned(), kept.clone());
+        kept::redact(&mut kept.steps, &self.redactor(&run)?);
+        self.redactors.lock().expect("redactors lock").remove(&run);
         tokio::task::spawn_blocking(move || kept::keep(&store, &run, &kept))
             .await
             .unwrap_or_else(|e| {
                 Err(ToolError::Internal(format!("keeping a run panicked: {e}")).into())
             })
+    }
+
+    fn redact(&self, session: &Session, steps: &mut [Step]) -> EngineResult<()> {
+        kept::redact(steps, &self.redactor(&session.run)?);
+        Ok(())
     }
 
     async fn kept_run(&self, run: &str) -> EngineResult<Option<KeptRun>> {

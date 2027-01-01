@@ -30,6 +30,7 @@ use spul_world::{
     gate::{fits, Mode},
     host::HostPattern,
     network::{has_request_body, Holder, Interceptor, Options, Verdict, Verdicts},
+    redact::Redactor,
     services::{Recorded, ServiceGate},
     tape,
 };
@@ -49,6 +50,7 @@ pub(crate) struct Recording {
     tape: Option<TapeFile>,
     recorded_at: String,
     test: Option<String>,
+    redactor: Redactor,
 }
 
 impl Recording {
@@ -68,13 +70,14 @@ impl Recording {
             tape,
             recorded_at: started_at.to_owned(),
             test: test.map(str::to_owned),
+            redactor: Redactor::of(Some(world)),
         })
     }
 
     /// Writes the tape. Gives Spul's failures.
     pub(crate) fn write(
         &self,
-        mut entries: Vec<TapeEntry>,
+        entries: Vec<TapeEntry>,
         incomplete: &[(String, String)],
     ) -> Vec<String> {
         let mut tool_errors = unanswered(incomplete);
@@ -90,16 +93,19 @@ impl Recording {
             });
             return tool_errors;
         };
-        // One that cannot be read is written over, as it always was.
-        if let Ok(Some(before)) = tape::read(&file.path) {
-            tape::keep_accepted(&before, &mut entries);
-        }
-        let tape = Tape {
+        let mut tape = Tape {
             version: 1,
             test: file.test.clone(),
             recorded_at: self.recorded_at.clone(),
             entries,
         };
+        self.redactor.tape(&mut tape);
+        // One that cannot be read is written over, as it always was.
+        if let Ok(Some(mut before)) = tape::read(&file.path) {
+            // As it would be written now, so that what is accepted stays so.
+            self.redactor.tape(&mut before);
+            tape::keep_accepted(&before, &mut tape.entries);
+        }
         if let Err(e) = tape::write(&file.path, &tape) {
             tool_errors.push(e.to_string());
         }
