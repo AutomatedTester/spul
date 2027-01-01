@@ -114,7 +114,11 @@ fn a_compared_size_fails_past_its_margin_and_its_limit_is_for_the_night() {
     let any = Path::new(env!("CARGO_BIN_EXE_spul-bench"));
     for (probe, code, answer) in [
         ("12345678901", 0, "| size | pass | 11 bytes | margin 50% |"),
-        ("1234567890123", 1, "| size | FAIL | 13 bytes | margin 50% |"),
+        (
+            "1234567890123",
+            1,
+            "| size | FAIL | 13 bytes | margin 50% |",
+        ),
         ("1234", 0, "| size | pass | 4 bytes | margin 50% |"),
     ] {
         let (ours, base) = (checkout(7), checkout(7));
