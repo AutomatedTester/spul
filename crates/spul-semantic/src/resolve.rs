@@ -70,6 +70,9 @@ fn hidden(node: &Node) -> bool {
 
 /// A locator names a role or a handle, never both, and a name needs a role.
 fn check(locator: &Locator) -> ToolResult<()> {
+    if locator.contains.is_some() {
+        return Err(ToolError::NotImplemented("finding by a part of a name"));
+    }
     match (&locator.role, &locator.handle) {
         (Some(_), Some(_)) => return Err(invalid("a locator takes a role or a handle, not both")),
         (None, None) => return Err(invalid("a locator needs a role or a handle")),
