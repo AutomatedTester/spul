@@ -624,11 +624,12 @@ pub(crate) struct Live {
 }
 
 /// What is under way in a slice, but for the names each run of it has: the
-/// work, the calls, and how many timers each process has.
+/// work, the calls, how many timers each process has, and in how many ms the
+/// next one is due. A timer of another length is not the same wait again.
 type Shape = (
     Vec<(String, String, Option<String>)>,
     Vec<(String, String, String)>,
-    Vec<(String, u64, u64)>,
+    Vec<(String, u64, u64, Option<i64>)>,
 );
 
 impl Live {
@@ -802,7 +803,7 @@ impl Live {
         whys.collect::<Vec<_>>().join("\n")
     }
 
-    /// What is under way now, and how many timers each process has.
+    /// What is under way now, and the timers of each process.
     fn shape(&self, states: &[(String, u64, ProbeClockState)]) -> Shape {
         let (busy, calls) = self.under_way(false);
         let busy = busy.into_iter();
@@ -813,7 +814,10 @@ impl Live {
         let mut calls: Vec<_> = calls.map(|c| (c.from, c.method, c.url)).collect();
         let timers = states.iter();
         let mut timers: Vec<_> = timers
-            .map(|(s, pid, c)| (s.clone(), *pid, c.pending))
+            .map(|(s, pid, c)| {
+                let next = c.next_due_ms.map(|due| (due - c.now_ms).round() as i64);
+                (s.clone(), *pid, c.pending, next)
+            })
             .collect();
         busy.sort();
         calls.sort();
@@ -1021,6 +1025,8 @@ impl Live {
     /// Lets go of the services' databases once the clock has moved, so that
     /// an app may drop or copy one.
     pub(crate) fn clock_rests(&self) {
+        // The next advance finds out for itself what waits for the clock.
+        self.stood.lock().expect("stood lock").clear();
         // One that is being set is in use, and rests after that.
         if let Ok(mut databases) = self.database_clock.try_lock() {
             databases.iter_mut().for_each(DatabaseClock::rest);
