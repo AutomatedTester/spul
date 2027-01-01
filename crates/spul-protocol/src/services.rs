@@ -37,6 +37,8 @@ pub struct Service {
     /// without a probe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready: Option<String>,
+    /// Extra variables. A value can hold where Spul runs a service or a
+    /// database, as `${services.pricing.url}` or `${databases.shop.host}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
     /// The databases it uses; see [`Service::databases`].
