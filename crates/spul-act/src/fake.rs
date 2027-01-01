@@ -62,7 +62,7 @@ pub fn by_role_name(role: &str, name: &str) -> Locator {
 pub fn resolve(tree: &Node, locator: &Locator) -> ToolResult<Resolution> {
     fn walk<'a>(n: &'a Node, l: &Locator, out: &mut Vec<&'a Node>) {
         let role_ok = l.role.as_deref().map_or(true, |r| r == n.role);
-        let name_ok = l.name.as_deref().map_or(true, |r| r == n.name);
+        let name_ok = spul_semantic::name_matches(l, &n.name);
         let handle_ok = l.handle.as_deref().map_or(true, |h| h == n.id);
         if role_ok && name_ok && handle_ok {
             out.push(n);

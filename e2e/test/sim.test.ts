@@ -56,6 +56,13 @@ test("state assertions check name and fail with a reason", async () => {
   await assert.rejects(expect(s.app.heading("Missing")).toBeVisible(), /no heading "Missing"/);
 });
 
+test("a count is of every match, found by a part of its name", async () => {
+  const s = await start();
+  const runs = s.app.navigation("Runs").button({ contains: "checkout-" });
+  await expect(s.app.button("Nope")).toHaveCount(0);
+  await assert.rejects(expect(runs).toHaveCount(0), /expected 0 of button containing "checkout-" in navigation "Runs", found \d+/);
+});
+
 test("history assertions see the session's actions", async () => {
   const s = await start();
   const run = s.app.navigation("Runs").button("checkout-fail");
