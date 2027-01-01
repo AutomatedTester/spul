@@ -230,23 +230,54 @@ class _Watch:
     def __init__(self, ident, native_id, used=None):
         self.ident = ident
         self.native_id = native_id
+        self._moved(None, used)
+
+    def _moved(self, place, used):
+        self.place = place
         self.used = used
-        self.place = None
         self.looks = 0
         self.since = _real_monotonic()
+        #: Whether it waits for sure, as the system says so or it has ended.
+        self.sure = False
+        #: Whether it did nothing only for want of a processor.
+        self.starved = False
 
-    def waits(self, frames):
+    def _rests(self, frames):
         """Whether it has ended, or done nothing for ``BLOCKED_S``."""
         frame = frames.get(self.ident)
         used = _system.processor_time(self.native_id)
         if frame is None or used is None:
+            self.sure = True
             return True
         place = (id(frame), frame.f_lasti)
-        now = _real_monotonic()
         if place != self.place or used - (self.used or 0.0) > _IDLE_CPU_S:
-            self.place, self.used, self.looks, self.since = place, used, 0, now
+            self._moved(place, used)
         self.looks += 1
-        return self.looks > _BLOCKED_LOOKS and now - self.since >= BLOCKED_S
+        self.seen = used
+        return self.looks > _BLOCKED_LOOKS and _real_monotonic() - self.since >= BLOCKED_S
+
+    def waits(self, frames):
+        return bool(_waiting([self], frames))
+
+
+def _waiting(watches, frames):
+    """Those of these watches whose thread waits, or has ended. One that did
+    nothing for a while may have had no processor in that time, on a busy
+    machine: the system says which it is."""
+    resting = [watch for watch in watches if watch._rests(frames)]
+    unsure = [watch.native_id for watch in resting if not watch.sure]
+    runnable = _system.runnable(unsure) if unsure else ()
+    for watch in list(resting):
+        if watch.sure:
+            continue
+        watch.starved = watch.native_id in runnable
+        # It may have run, and begun to wait, while the system was asked.
+        if watch.starved or _system.processor_time(watch.native_id) != watch.seen:
+            watch.looks, watch.since = 0, _real_monotonic()
+            resting.remove(watch)
+        else:
+            watch.sure = True
+    return resting
 
 
 class _Sleeper:
@@ -510,22 +541,32 @@ class VirtualClock:
         with self._lock:
             while not self.released:
                 others = {n: t for n, t in self._look().items() if t[0] not in seen and n not in self._restless}
+                still = []
                 for native_id, (ident, used) in others.items():
                     if native_id in watched or used is None:
                         continue
-                    if native_id not in before or used != before[native_id][1] or _system.QUICK and _system.runnable([native_id]):
+                    if native_id not in before or used != before[native_id][1]:
                         watched[native_id] = _Watch(ident, native_id, used)
+                    else:
+                        still.append(native_id)
                 frames = sys._current_frames() if watched else {}
-                busy = [
-                    n for n, watch in watched.items() if watch.ident not in self._sleeping and not watch.waits(frames)
-                ]
+                awake = [watch for watch in watched.values() if watch.ident not in self._sleeping]
+                waiting = _waiting(awake, frames)
+                busy = [watch for watch in awake if watch not in waiting]
                 looks += 1
                 # One that was just handed something may not show it at once.
-                if not busy and (looks > _HANDED_LOOKS or not others):
+                done = not busy and (looks > _HANDED_LOOKS or not others)
+                if still and (done or _system.QUICK):
+                    # It may have had no processor since.
+                    for native_id in _system.runnable(still):
+                        ident, used = others[native_id]
+                        watched[native_id] = _Watch(ident, native_id, used)
+                        done = False
+                if done:
                     return
                 if _real_monotonic() - began > _OTHERS_S:
                     # They have work of their own, not what they were handed.
-                    self._restless.update(busy)
+                    self._restless.update(watch.native_id for watch in busy if not watch.starved)
                     return
                 self._turned.wait(0.001)
 
