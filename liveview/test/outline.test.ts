@@ -64,6 +64,8 @@ test("find matches role, exact name and within, and reports every candidate", ()
   assert.equal(find(ax, { role: "button", name: "one" }).length, 2);
   assert.equal(find(ax, { role: "button", name: "one", within: { role: "region", name: "Details" } }).length, 1);
   assert.equal(find(ax, { role: "button" }).length, 4);
+  assert.equal(find(ax, { role: "button", contains: "o", within: { role: "navigation", contains: "un" } }).length, 2);
+  assert.equal(find(ax, { role: "button", contains: "One" }).length, 0);
   assert.equal(find(ax, { role: "button", name: "hidden" }).length, 0);
   assert.equal(find(ax, { handle: "anything" }).length, 0);
 });
