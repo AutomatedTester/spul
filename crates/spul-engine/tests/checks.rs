@@ -30,6 +30,11 @@ const PEOPLE: &str = "<!doctype html><title>People</title>\
     }\
     </script>";
 
+/// A box in a frame.
+const FRAMED: &str = "<!doctype html><title>Pay</title><h1>Pay</h1>\
+    <iframe title=Card srcdoc='<label><input type=checkbox>Save card</label>\
+    <label><input type=checkbox style=\"opacity: 0; width: 0; height: 0\">Keep me signed in</label>'></iframe>";
+
 /// Settings. The log says each click and change, and whether a script sent it.
 const SETTINGS: &str = "<!doctype html><title>Settings</title>\
     <nav><a href='#a' aria-current=page>Home</a> <a href='#b'>Help</a></nav>\
@@ -365,6 +370,24 @@ async fn a_box_is_ticked_with_one_real_press_and_only_if_it_is_not_yet() {
     app.does("check", "switch", "Dark").await;
     let dark = json!({"role": "switch", "name": "Dark"});
     app.holds(&dark, json!({"checked": true})).await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_box_in_a_frame_is_ticked_and_checked() {
+    let Some(app) = App::start(FRAMED).await else {
+        return;
+    };
+    let save = json!({"role": "checkbox", "name": "Save card"});
+    app.holds(&save, json!({"checked": false})).await;
+    app.does("check", "checkbox", "Save card").await;
+    app.does("check", "checkbox", "Save card").await;
+    app.holds(&save, json!({"checked": true})).await;
+    app.does("uncheck", "checkbox", "Save card").await;
+    app.holds(&save, json!({"checked": false})).await;
+    let hidden = json!({"role": "checkbox", "name": "Keep me signed in"});
+    app.does("check", "checkbox", "Keep me signed in").await;
+    app.holds(&hidden, json!({"checked": true})).await;
     app.end().await;
 }
 

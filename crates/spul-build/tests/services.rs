@@ -323,7 +323,8 @@ fn the_hash_of_migrations_alone_is_what_tapes_were_recorded_from() {
 }
 
 /// The hash of a service depends on the variables that carry its databases,
-/// and a Redis database, which starts empty, on nothing.
+/// and a Redis database, which starts empty, on nothing, as a MongoDB one does
+/// that no command fills.
 #[test]
 fn the_variable_of_a_database_reaches_the_services_on_it() {
     let hashes = |more: &str, databases: &str| {
@@ -337,7 +338,7 @@ fn the_variable_of_a_database_reaches_the_services_on_it() {
         write(
             dir.path(),
             "spul.toml",
-            &format!("{toml}\n[databases.jobs]\nengine = \"redis\"\n"),
+            &format!("{toml}\n[databases.jobs]\nengine = \"redis\"\n[databases.orders]\nengine = \"mongodb\"\n"),
         );
         let graph = graph(dir.path()).unwrap();
         ["database:cart", "database:jobs", "service:cart"]

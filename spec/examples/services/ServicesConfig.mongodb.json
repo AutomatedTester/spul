@@ -1,0 +1,43 @@
+{
+  "services": {
+    "shop": {
+      "start": [
+        "node",
+        "dist/server.js"
+      ],
+      "runtime": "node",
+      "port": 3000,
+      "database": [
+        "shop",
+        "sessions"
+      ]
+    }
+  },
+  "slices": {
+    "shop": {
+      "services": [
+        "shop"
+      ]
+    }
+  },
+  "databases": {
+    "shop": {
+      "engine": "mongodb",
+      "migrate": {
+        "command": [
+          "npm",
+          "run",
+          "seed"
+        ],
+        "inputs": [
+          "scripts/seed.js",
+          "data"
+        ]
+      }
+    },
+    "sessions": {
+      "engine": "mongodb",
+      "variable": "SESSIONS_URL"
+    }
+  }
+}
