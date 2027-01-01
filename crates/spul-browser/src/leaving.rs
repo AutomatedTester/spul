@@ -238,8 +238,12 @@ impl Navigations {
         while let Ok(event) = self.events.try_recv() {
             self.read(&event);
         }
-        let begins = |(_, until): &(String, Instant)| closed && *until > Instant::now();
+        let now = Instant::now();
+        let begins = |(_, until): &(String, Instant)| closed && *until > now;
+        let failed =
+            |(of, .., until): &(String, String, String, Instant)| of == tab && *until > now;
         self.under_way.values().any(|from| from == tab)
+            || self.aborted.iter().any(failed)
             || self.may_begin.get(tab).is_some_and(begins)
     }
 
@@ -248,7 +252,7 @@ impl Navigations {
         let Some((_, url)) = self.latest.get(context) else {
             return;
         };
-        let within = match is_attached(event) {
+        let within = match is_attached(event) || !is_shown(event) {
             true => FILE_BEGINS_WITHIN,
             false => DOWNLOAD_BEGINS_WITHIN,
         };
@@ -423,6 +427,27 @@ fn is_a_file(event: &BidiEvent, in_frame: bool) -> bool {
 /// Whether an answer says that it is a file to keep, not a page.
 fn is_attached(event: &BidiEvent) -> bool {
     has_header(event, "content-disposition", "attachment")
+}
+
+/// Whether an answer is of a kind that browsers show, or does not say.
+fn is_shown(event: &BidiEvent) -> bool {
+    let shown = [
+        "text/html",
+        "text/plain",
+        "text/css",
+        "text/javascript",
+        "text/xml",
+        "application/xhtml",
+        "application/xml",
+        "application/json",
+        "application/javascript",
+        "application/pdf",
+        "image/",
+        "audio/",
+        "video/",
+    ];
+    let has = |kind: &str| has_header(event, "content-type", kind);
+    !has("") || shown.into_iter().any(has)
 }
 
 /// Whether an answer has a header whose value starts with `value`.
@@ -756,7 +781,8 @@ mod tests {
             });
             of("tab", event(ANSWERED, "1", more))
         };
-        let attached = json!([{"name": "Content-Disposition", "value": {"value": "attachment"}}]);
+        let header = |name: &str, value: &str| json!([{"name": name, "value": {"value": value}}]);
+        let attached = header("Content-Disposition", "attachment");
 
         tx.send(of("tab", started("1", url))).unwrap();
         assert!(!navigations.file_comes("tab", true), "no answer");
@@ -765,6 +791,18 @@ mod tests {
         assert!(navigations.file_comes("tab", true));
         tokio::time::advance(DOWNLOAD_BEGINS_WITHIN).await;
         assert!(!navigations.file_comes("tab", true), "it was a page");
+
+        // Chrome says that no page came for it.
+        tx.send(answer(json!([]))).unwrap();
+        tx.send(of("tab", failed("1"))).unwrap();
+        tokio::time::advance(DOWNLOAD_BEGINS_WITHIN).await;
+        assert!(navigations.file_comes("tab", false));
+
+        tx.send(of("tab", started("1", url))).unwrap();
+        tx.send(answer(header("content-type", "application/zip")))
+            .unwrap();
+        tokio::time::advance(DOWNLOAD_BEGINS_WITHIN).await;
+        assert!(navigations.file_comes("tab", true), "no page is a zip");
 
         tx.send(answer(attached)).unwrap();
         tokio::time::advance(DOWNLOAD_BEGINS_WITHIN).await;

@@ -2160,7 +2160,7 @@ impl Driving<'_> {
             self.history.goes_on_in_a_tab_with(0);
             self.arrived_in(&self.tabs.front()).await;
         }
-        self.files_come().await;
+        self.files_come().await?;
         if moved {
             self.imports.lock().await.hold(None);
         }
@@ -2241,17 +2241,21 @@ impl Driving<'_> {
 
     /// Waits until the browser has the files that came in new tabs in place of
     /// a page. No page waits for those.
-    async fn files_come(&self) {
+    async fn files_come(&self) -> ToolResult<()> {
         let start = Instant::now();
         let gone = self.tabs.take_gone();
         while start.elapsed() < TAB_LOADS {
             let mut navigations = self.navigations.lock().await;
             if !gone.iter().any(|tab| navigations.file_comes(tab, true)) {
-                return;
+                return Ok(());
             }
             drop(navigations);
             tokio::time::sleep(TAB_ASKED_AFTER).await;
         }
+        Err(internal(format!(
+            "a file that the app asked for in a new tab is not all there after {} s",
+            TAB_LOADS.as_secs()
+        )))
     }
 
     async fn close_tab(&self) -> ToolResult<bool> {

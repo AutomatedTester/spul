@@ -67,9 +67,10 @@ and where, is in [Supported frameworks](frameworks.md).
   anyone. In a test with a `[world]`, a fixture or a tape cannot answer that, and
   the action is a tool error; a service of the slice can. A file that the page
   makes, or that the server sends as an attachment, works in both browsers.
-- **A download from a new tab** is recorded, and no action waits for it. An
-  action that saves several files of one name at once is a tool error in Chrome,
-  which writes each over the last.
+- **Several files at once.** An action that opens several new tabs, each for a
+  file, waits for the last one's alone; the others are recorded. One that saves
+  several files of one name is a tool error in Chrome, which writes each over the
+  last.
 - **A date is typed as its value**, such as `type("2026-12-31")` or
   `type("14:30")`, however the browser shows it. Spul presses the keys that a
   person would, in the order that the browser's language has. In some languages,
