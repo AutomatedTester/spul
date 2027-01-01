@@ -179,7 +179,12 @@ impl Client {
         let mut run: RunResult = serde_json::from_value(reply).map_err(unreadable)?;
         while let Some(handle) = run.handles.iter().flatten().next().filter(|_| !bounded) {
             let params = json!({ "handle": handle });
-            let reply = self.call(Method::HandleRead, params).await?;
+            let reply = match self.call(Method::HandleRead, params).await {
+                // A busy daemon may have let go of the rest. The outcome
+                // stands, and the handle that is left says that items are missing.
+                Err(Failure::Rpc(_)) => break,
+                reply => reply?,
+            };
             let part: HandleReadResult = serde_json::from_value(reply).map_err(unreadable)?;
             let items: Vec<RunItem> = serde_json::from_value(part.value).map_err(unreadable)?;
             run.items.extend(items);

@@ -985,7 +985,7 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
         println!("{told}");
     }
     if result.handles.iter().flatten().next().is_some() {
-        println!("  not all of it is listed: --max-bytes cut the rest");
+        println!("  not all of it is listed: the daemon cut the rest");
     }
     let codes = result.items.iter().map(|item| &item.error_code);
     // A newer daemon's code may be one this spul cannot explain.
