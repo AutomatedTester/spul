@@ -44,7 +44,11 @@ const routes = {
     await store.twice("INSERT INTO notes (text) VALUES (?)", "a", "b");
     return store.each("SELECT text FROM notes ORDER BY id");
   },
-  "POST /each-wrong": async () => store.each("SELECT json(text) FROM (SELECT '1' AS text UNION ALL SELECT '{')"),
+  // It fails some ms after its first row.
+  "POST /each-wrong": async () => {
+    const count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) SELECT count(*) FROM n";
+    return store.each(`SELECT json(text) FROM (SELECT '1' AS text UNION ALL SELECT substr('{', 1, (${count})))`);
+  },
   "POST /closed": async () => store.closed("SELECT 1"),
   "POST /another": async () => {
     const other = store.another();
