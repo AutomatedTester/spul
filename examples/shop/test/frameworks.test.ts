@@ -89,6 +89,24 @@ test("a run that left some frameworks out says nothing of those", () => {
   );
 });
 
+test("each job can check its own row alone", () => {
+  const all = [next("linux chrome"), next("linux firefox"), django("linux chrome"), django("windows chrome")];
+  const doc = update(EMPTY, all, "change");
+  for (const one of all) assert.equal(update(doc, [one], "change", undefined, true), doc);
+  // A place the table does not claim yet.
+  assert.notEqual(update(doc, [next("windows chrome")], "change", undefined, true), doc);
+  for (const place of ["linux chrome", "linux firefox"] as const)
+    assert.throws(() => update(doc, [next(place, "16.6.0")], "change", undefined, true), /docs\/frameworks\.md says Next\.js 16\.5, and 16\.6 was tested \(linux/);
+});
+
+test("a pull request waits for no job that only reads the table, as each job that tests a framework checks its row", () => {
+  const read = (file: string) => readFileSync(join(root, file), "utf8").replaceAll("\r\n", "\n");
+  const own = read(".github/actions/frameworks-ran/action.yml");
+  assert.match(own, /- if: github\.event_name == 'pull_request'\n(.*\n)*? +run: node examples\/shop\/scripts\/frameworks\.ts check --results frameworks-ran --when change --partial\n/);
+  const table = read(".github/workflows/ci.yml").split(/^  (?=\w[\w-]*:$)/m).find((job) => job.startsWith("frameworks:"))!;
+  assert.match(table, /^    if: .*github\.event_name != 'pull_request'/m);
+});
+
 test("a table that says what ran stays as it is, whatever the order of the records", () => {
   const ran = [django("windows chrome"), next("linux chrome"), django("linux chrome")];
   const doc = update(EMPTY, ran, "change");
