@@ -4832,6 +4832,9 @@ async fn a_broken_contract_is_shown_without_what_the_world_redacts() {
         let body = String::from_utf8(body).unwrap();
         assert!(body.contains(r#""total": "spul:redacted""#), "{body}");
     }
+}
+
+#[tokio::test]
 async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
     let dir = repo_in_node(TIMED, QUEUES);
     let api = start(dir.path()).await.unwrap();
