@@ -109,8 +109,8 @@ and keeps the recording of a run that failed.
 | `package.json` only in a directory such as `web/` | `npm ci --prefix web`, `cache-dependency-path: web/package-lock.json`, `./web/node_modules/.bin/{{command ci}}` |
 | Python | `actions/setup-python` with its version. Spul makes each `.venv` and installs into it. `uv.lock`: `pipx install uv` |
 | Ruby | `ruby/setup-ruby` with its version. Spul runs `bundle install` |
-| Postgres in `[databases]` | Nothing on `ubuntu-latest`: Spul starts its own from the one installed there |
-| `engine = "redis"` in `[databases]` | `sudo apt-get update && sudo apt-get install -y redis-server` |
+| Postgres or MySQL in `[databases]` | Nothing on `ubuntu-latest`: Spul starts its own from the one installed there |
+| `engine = "redis"` or `"mariadb"` in `[databases]` | `sudo apt-get update && sudo apt-get install -y redis-server` or `mariadb-server-core mariadb-client-core`, which take the place of the runner's MySQL |
 | Tests that need a server Spul does not start | A service container, with its address in `env` |
 | Tapes | Nothing. They are committed, and CI replays them |
 | Tests in Firefox | `SPUL_BROWSER: firefox` in `env`, and the browser's name in the cache keys |

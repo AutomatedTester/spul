@@ -48,6 +48,8 @@ slice = "shop-next"
 - **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
   own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
   directory.
+- **Or MySQL or MariaDB**, as [An app on MySQL or
+  MariaDB](../adopting.md#an-app-on-mysql-or-mariadb) says.
 - **Variables the app needs.** `spul init` lists the names in `.env.example`. Give
   each one the app cannot start without a value for tests alone, in the service's
   `env`:
@@ -74,8 +76,8 @@ slice = "shop-next"
 
 - **Hydration.** The first tap on a page waits until React has taken it over, on
   both routers. You add nothing to the app.
-- **Queries** through `pg`, which Drizzle uses here. Those through another driver,
-  such as postgres.js, are not recorded.
+- **Queries** through `pg`, which Drizzle uses here, `mysql2` and `mariadb`. Those
+  through another driver, such as postgres.js, are not recorded.
 - **Jobs** on pg-boss, also when the build bundles it. With BullMQ, or a Redis
   client, keep the package out of the bundle, with Next.js's
   `serverExternalPackages`: Spul does not see one that is bundled.

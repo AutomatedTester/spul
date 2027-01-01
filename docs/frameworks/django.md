@@ -41,6 +41,10 @@ slice = "shop-django"
 - **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
   own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
   directory.
+- **Or MySQL or MariaDB.** For a project that requires `mysqlclient` or PyMySQL,
+  `spul init` writes `engine = "mysql"`. [An app on MySQL or
+  MariaDB](../adopting.md#an-app-on-mysql-or-mariadb) has the rest. CI
+  tests the shop [on MySQL](../../examples/shop/mysql/django.patch) each night.
 - **Settings for tests.** With `DEBUG` off, `ALLOWED_HOSTS` has to hold the service's
   name and `localhost`, and the project must not send HTTP to HTTPS. The shop reads
   its settings from variables:
@@ -75,7 +79,8 @@ slice = "shop-django"
 
 - **Requests** behind Gunicorn, Uvicorn, Waitress and `runserver`. Daphne, Hypercorn
   and uWSGI are not followed yet.
-- **Queries** through psycopg 3. Those through psycopg 2 are not followed yet.
+- **Queries** through psycopg 3, `mysqlclient` and PyMySQL. Those through
+  psycopg 2 are not followed yet.
 - **Tasks**: Django's own with `django-tasks-db`, and those of Celery 5.4 or later
   and Procrastinate. Give the command that starts a worker in `workers`. Celery is
   tested with Redis, as a Redis database in `[databases]`.

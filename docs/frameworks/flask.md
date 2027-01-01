@@ -47,6 +47,8 @@ response = { status = 201, json = { label_url = "https://labels.parcels.example/
 - **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
   own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
   directory.
+- **Or MySQL or MariaDB**, as [An app on MySQL or
+  MariaDB](../adopting.md#an-app-on-mysql-or-mariadb) says.
 - **The fixture** answers for another company's API, as a test reaches no other host.
 
 ## Test it
@@ -59,8 +61,8 @@ unchanged on Express, NestJS and Flask.
 ## What Spul follows
 
 - **Requests** behind Waitress, Gunicorn and Uvicorn. uWSGI is not followed yet.
-- **Queries** through psycopg 3, also under SQLAlchemy. Those through psycopg 2 are not
-  followed yet.
+- **Queries** through psycopg 3, `mysqlclient` and PyMySQL, also under SQLAlchemy.
+  Those through psycopg 2 are not followed yet.
 - **Jobs** of Celery 5.4 or later and of Procrastinate. For another queue, the app
   [says so itself](../../probe/python/README.md).
 

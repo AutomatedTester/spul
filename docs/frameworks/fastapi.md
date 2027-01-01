@@ -41,6 +41,8 @@ slice = "shop-fastapi"
 - **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
   own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
   directory.
+- **Or MySQL or MariaDB**, as [An app on MySQL or
+  MariaDB](../adopting.md#an-app-on-mysql-or-mariadb) says.
 - **The worker.** `spul init` says that the shop has Procrastinate jobs, and leaves
   the command to you:
 
@@ -64,7 +66,7 @@ slice = "shop-fastapi"
 
 - **Requests** behind Uvicorn, with the background tasks that run after a response.
 - **Queries** through asyncpg, also under SQLAlchemy and SQLModel, and through
-  psycopg 3. Those through psycopg 2 are not followed yet.
+  psycopg 3, `mysqlclient`, PyMySQL and aiomysql. Those through psycopg 2 are not followed yet.
 - **Jobs** of Procrastinate, and of Celery 5.4 or later.
 - **Time**: `asyncio.sleep`, timeouts and `datetime.now()` are on the test's clock.
 
