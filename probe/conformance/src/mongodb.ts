@@ -23,8 +23,8 @@ export interface Mongodb {
   address: string;
   /** The URL of one of its databases. */
   url(database: string): string;
-  /** Asks its `admin` database something. */
-  admin(command: object): Promise<Record<string, unknown>>;
+  /** Asks `database` something, or else its `admin` one. */
+  admin(command: object, database?: string): Promise<Record<string, unknown>>;
   stop(): Promise<void>;
 }
 
@@ -40,7 +40,7 @@ export async function startMongodb(program: string): Promise<Mongodb> {
   child.stdout.on("data", (chunk: Buffer) => (said = (said + String(chunk)).slice(-10_000)));
   const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   const client = new MongoClient(`mongodb://${address}/?directConnection=true`, { serverSelectionTimeoutMS: 30_000 });
-  const admin = (command: object) => client.db("admin").command(command);
+  const admin = (command: object, database = "admin") => client.db(database).command(command);
   try {
     await Promise.race([client.connect(), exited.then(() => Promise.reject(new Error(`MongoDB did not start:\n${said}`)))]);
     await admin({ replSetInitiate: { _id: "spul", members: [{ _id: 0, host: address }] } });

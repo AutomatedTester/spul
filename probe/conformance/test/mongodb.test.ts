@@ -175,6 +175,46 @@ test("a command is work until it is answered, and so is waiting for a connection
   assert.deepEqual(queries(conn).map((r) => [r.body.statement, r.origin.trace_id]), [["find c1 {n}", TRACE_ID], ["find c2 {n}", OTHER_ID]]);
 });
 
+test("who gives up, or closes the client, leaves no work behind", async (t) => {
+  const { conn, post } = await shop(t);
+  await slow(t, 200);
+  assert.equal(await post("/gives-up"), "AbortError");
+  await idle(conn);
+  await post("/closes");
+  await idle(conn);
+});
+
+test("a client that cannot connect fails as unheard as ever", async (t) => {
+  const { conn, post } = await shop(t);
+  await post("/nowhere");
+  await idle(conn);
+  assert.deepEqual(await post("/unhandled"), ["MongoServerSelectionError"]);
+});
+
+test("a transaction that is tried again is work in between", async (t) => {
+  const { conn, post } = await shop(t);
+  t.after(() => mongodb.admin({ configureFailPoint: "failCommand", mode: "off" }));
+  const data = { failCommands: ["insert"], errorCode: 112, errorLabels: ["TransientTransactionError"] };
+  await mongodb.admin({ configureFailPoint: "failCommand", mode: { times: 6 }, data });
+  await post("/pays-later");
+  await busyWith(conn, "insert orders");
+  const committed = (m: Message) => m.type === "record" && (m as RecordMessage).body.statement === "commitTransaction";
+  const began = conn.messages.findIndex((m) => JSON.stringify(m).includes("MongoDB: insert orders"));
+  await conn.waitFor(committed, "the commit");
+  const meanwhile = conn.messages.slice(began, conn.messages.findIndex(committed));
+  const work = meanwhile.filter((m) => m.type === "work") as Array<Message & { items: unknown[] }>;
+  assert.ok(work.length > 6);
+  assert.deepEqual(work.filter((m) => m.items.length === 0), []);
+  await idle(conn);
+});
+
+test("a command that is on no collection is its name alone", async (t) => {
+  const { conn, post } = await shop(t);
+  await mongodb.admin({ createUser: "ada", pwd: "x", roles: [] }, "shop" + (shops - 1));
+  assert.equal((await post("/user")).ok, 1);
+  assert.deepEqual(said(conn), [["dropUser", 0]]);
+});
+
 test("a change stream that waits is not work", async (t) => {
   const { conn, post } = await shop(t);
   await post("/watch");
@@ -220,6 +260,9 @@ test("Mongoose's commands are recorded too", async (t) => {
   assert.deepEqual(await post("/mongoose"), { placed: new Date(START).toISOString(), found: "ada" });
   const its = said(conn).filter(([statement]) => /^(insert|find)/.test(String(statement)));
   assert.deepEqual(its, [["insert orders", 1], ["find orders {customer}", 1]]);
+  // The driver hears from MongoDB twice a second.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
   await conn.command({ type: "clock.advance", to_ms: START + 24 * HOUR });
   await idle(conn);
+  assert.deepEqual(await post("/mongoose/pay"), { readyState: 1, orders: 2 });
 });

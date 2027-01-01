@@ -12,8 +12,12 @@ const [orders, lines] = [db.collection("orders"), db.collection("lines")];
 const narrow = new MongoClient(process.env.MONGODB_URI, { maxPoolSize: 1 });
 
 const Order = mongoose.model("Order", new mongoose.Schema({ customer: String, placed: { type: Date, default: () => new Date() } }));
-if (process.env.MONGOOSE) await mongoose.connect(process.env.MONGODB_URI);
+if (process.env.MONGOOSE) {
+  await mongoose.connect(process.env.MONGODB_URI, { heartbeatFrequencyMS: 500 });
+}
 
+const unhandled = [];
+process.on("unhandledRejection", (error) => unhandled.push(error.name));
 const seen = [];
 let changes;
 
@@ -59,6 +63,35 @@ const routes = {
       }),
     ).then(() => orders.countDocuments()),
   "/narrow": async ({ n }) => narrow.db().collection(`c${n}`).findOne({ n }),
+  // One gives up before there is a connection for it.
+  "/gives-up": async () => {
+    const stop = new AbortController();
+    let asked = 0;
+    narrow.on("connectionCheckOutStarted", () => ++asked === 2 && setImmediate(() => stop.abort()));
+    const c = narrow.db().collection("c");
+    const first = c.findOne({ n: 1 });
+    const second = c.findOne({ n: 2 }, { signal: stop.signal }).catch((error) => error.name);
+    await first;
+    return second;
+  },
+  // A client is closed while it opens its connections.
+  "/closes": async () => {
+    const brief = new MongoClient(process.env.MONGODB_URI);
+    await brief.connect();
+    const opens = new Promise((resolve) => brief.once("connectionCreated", resolve));
+    const asked = Promise.allSettled([1, 2, 3].map((n) => brief.db().collection("c").findOne({ n })));
+    await opens;
+    await brief.close(true);
+    await asked;
+  },
+  // Nobody hears that this fails.
+  "/nowhere": async () => void new MongoClient("mongodb://127.0.0.1:1", { serverSelectionTimeoutMS: 50 }).connect(),
+  "/unhandled": async () => unhandled,
+  "/user": async () => db.command({ dropUser: "ada" }).catch((error) => error.code),
+  // Nobody waits for it either.
+  "/pays-later": async () => {
+    void client.withSession((session) => session.withTransaction(() => orders.insertOne({ total: 1 }, { session })));
+  },
   "/watch": async () => {
     changes = orders.watch([], { maxAwaitTimeMS: 100 });
     changes.on("change", (change) => seen.push(change.operationType));
@@ -68,6 +101,11 @@ const routes = {
   "/mongoose": async () => {
     const { placed } = await Order.create({ customer: "ada" });
     return { placed, found: (await Order.findOne({ customer: "ada" })).customer };
+  },
+  "/mongoose/pay": async () => {
+    const { readyState } = mongoose.connection;
+    await mongoose.connection.transaction((session) => Order.create([{ customer: "bo" }], { session }));
+    return { readyState, orders: await Order.countDocuments() };
   },
   // A job of the service's own, which nobody waits for.
   "/later": async () => {
