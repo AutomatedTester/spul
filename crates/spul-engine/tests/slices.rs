@@ -4207,3 +4207,46 @@ async fn a_contract_holds_whatever_values_a_call_has() {
     let checked = check(dir.path(), shop()).await.unwrap();
     assert_eq!(checked["outcome"], "pass", "{checked}");
 }
+
+/// A service that asks two queues for messages, over and over. Each holds the
+/// request for 20 seconds when it has none, as SQS does.
+const QUEUES: &str = r#"
+import http from "node:http";
+
+http.createServer((req, res) => {
+  if (req.url.startsWith("/queue/")) return setTimeout(() => res.end("[]"), 20_000);
+  res.end("{}");
+}).listen(Number(process.env.PORT));
+
+async function poll(queue) {
+  for (;;) {
+    const answer = await fetch(`${process.env.SPUL_SERVICE_PRICING_URL}/queue/${queue}`);
+    await answer.json();
+  }
+}
+if (process.env.SPUL_SERVICE === "shop") for (const queue of ["orders", "returns"]) poll(queue);
+"#;
+
+/// [`repo`] with both services in Node.js, running this.
+fn repo_in_node(world: &str, app: &str) -> tempfile::TempDir {
+    let dir = repo(world, "");
+    let config = dir.path().join("spul.toml");
+    let python = std::fs::read_to_string(&config).unwrap();
+    let node = python
+        .replace("\"python3\", \"app.py\"", "\"node\", \"app.mjs\"")
+        .replace("runtime = \"python\"", "runtime = \"node\"");
+    std::fs::write(config, node).unwrap();
+    std::fs::write(dir.path().join("app.mjs"), app).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
+    let dir = repo_in_node(TIMED, QUEUES);
+    let api = start(dir.path()).await.unwrap();
+    let hours = 6;
+    let params = json!({"ms": hours * 3_600_000});
+    let moved = api.call(Method::ClockAdvance, params).await.unwrap();
+    assert_eq!(moved["fired"], json!(hours * 3600 / 20 * 2), "{moved}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
