@@ -264,7 +264,44 @@ def procedure(conn, body):
     return conn.call("twice", [4])
 
 
+kept = {}
+
+
+def idle(body):
+    """A connection that the server ends while nobody uses it."""
+    if body["then"] == "kill":
+        kept["conn"] = open_()
+        id = kept["conn"].query("SELECT CONNECTION_ID() AS id")[0]["id"]
+        return on_one(lambda other: (other.query("KILL %d" % id), other.query("SELECT SLEEP(0.1)"))) and None
+    try:
+        return kept["conn"].query("SELECT 1")
+    except Exception as error:  # noqa: BLE001
+        return "%s %s" % (type(error).__name__, error.args[0])
+
+
+def with_options(body):
+    with open(body["file"], "w") as file:
+        file.write("[client]\ndatabase=%s\n" % database)
+    conn = Kind.__new__(Kind)
+    conn.conn = driver.connect(**options, read_default_file=body["file"])
+    conn.cursors = driver.cursors
+    conn.query("SELECT 1")
+    conn.conn.change_user(options["user"], "")
+    conn.query("SELECT 2")
+    conn.close()
+
+
+def warned(body):
+    kept["conn"] = open_()
+    kept["conn"].conn.query(query="DROP TABLE IF EXISTS nothing")
+    return kept["conn"].conn.warning_count()
+
+
 routes = {
+    "/idle": idle,
+    "/options": with_options,
+    "/warned": warned,
+    "/warnings": lambda body: len(kept["conn"].conn.show_warnings()),
     "/orders": lambda body: on_one(lambda conn: orders(conn, body)),
     "/none": lambda body: on_one(lambda conn: conn.query("UPDATE orders SET item = 'x' WHERE item = 'nobody'")),
     "/wrong": lambda body: on_one(lambda conn: wrong(conn, body)),

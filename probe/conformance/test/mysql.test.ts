@@ -5,7 +5,8 @@
 
 import { after, before, test as nodeTest, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -64,14 +65,17 @@ const drivers = {
 };
 type Driver = keyof typeof drivers;
 // Made by `spul build py:mysql-shop`, which takes a C library.
-const without = process.env["SPUL_REQUIRE_MYSQL"] !== "1" && !existsSync(interpreter) && `no ${interpreter}`;
+const imports = (module: string) => process.env["SPUL_REQUIRE_MYSQL"] === "1" || spawnSync(interpreter, ["-c", `import ${module}`]).status === 0;
+const [pure, built] = [imports("pymysql"), imports("MySQLdb")];
+const without = (driver: Driver) =>
+  drivers[driver].probe === python && !(["MySQLdb", "django"].includes(driver) ? built : pure) && `no ${driver} for ${interpreter}`;
 type Start = { clock?: "virtual" | "real"; now_ms?: number; bundled?: boolean };
 
 /** A test of the shop on these drivers, with each server. */
 const on = (those: Driver[], name: string, fn: (t: TestContext, start: (options?: Start) => Promise<Shop>, driver: Driver) => Promise<void>) => {
   for (const { engine, skip } of engines)
     for (const driver of those)
-      nodeTest(`${driver} on ${engine}: ${name}`, { timeout: 20_000, skip: skip || (drivers[driver].probe === python && without) }, (t) => fn(t, (options) => shop(t, engine, driver, options), driver));
+      nodeTest(`${driver} on ${engine}: ${name}`, { timeout: 20_000, skip: skip || without(driver) }, (t) => fn(t, (options) => shop(t, engine, driver, options), driver));
 };
 const ofNode: Driver[] = ["mysql2", "mariadb"];
 const inPython: Driver[] = ["MySQLdb", "pymysql", "aiomysql"];
@@ -402,4 +406,33 @@ on(["django"], "Django's statements are recorded, and not what it asks for itsel
   ]);
   assert.ok(queries(conn).every((r) => r.body.database === database && r.origin.trace_id === TRACE_ID), driver);
   await idle(conn);
+});
+
+on(inPython, "a connection that was lost is the same error as without the clock", async (_, start) => {
+  const { conn, post, ask } = await start();
+  await ask("/idle", { then: "kill" });
+  await conn.command({ type: "clock.advance", to_ms: START + 1000 });
+  assert.equal(await post("/idle", { then: "ask" }).catch(() => "not recorded"), "OperationalError 2013");
+  await idle(conn);
+});
+
+on(inPython, "opening a connection is work", async (_, start) => {
+  const { conn, database, post } = await start();
+  await post("/none");
+  assert.ok(conn.messages.some((m) => m.type === "work" && JSON.stringify(m).includes(`"id":"connect ${database}"`)));
+});
+
+on(["MySQLdb"], "a connection whose database is in an option file, or is gone", async (t, start) => {
+  const { conn, database, post } = await start();
+  const dir = mkdtempSync(join(tmpdir(), "options-"));
+  t.after(() => remove(dir));
+  await post("/options", { file: join(dir, "my.cnf") });
+  assert.deepEqual(queries(conn).map((r) => [r.body.statement, r.body.database]), [["SELECT 1", database], ["SELECT 2", "(none)"]]);
+});
+
+on(["MySQLdb"], "warnings are still there once the clock has moved, and a statement can be given by name", async (_, start) => {
+  const { conn, post } = await start();
+  assert.equal(await post("/warned"), 1);
+  await conn.command({ type: "clock.advance", to_ms: START + 1000 });
+  assert.equal(await post("/warnings"), 1);
 });
