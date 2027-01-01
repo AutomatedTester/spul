@@ -271,6 +271,29 @@ console.log(JSON.stringify({ run: [{ target: "npm:@spul/" + files[0].split("/")[
   assert.equal(taken["windows-shops"], '["vue"]');
 });
 
+test("a run started by hand leaves out Windows, unless it is asked for", () => {
+  const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
+  const { GITHUB_STEP_SUMMARY: _, ...env } = process.env;
+  const run = (...args: string[]) => {
+    const out = execFileSync(process.execPath, [main, "--everything", ...args], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return Object.fromEntries(out.trim().split("\n").map((line) => line.split(/=(.*)/s).slice(0, 2)));
+  };
+  const all = run();
+  assert.notEqual(all.windows, "[]");
+  assert.notEqual(all["windows-shops"], "[]");
+  // What is left out, the table of supported frameworks must not be read from.
+  assert.deepEqual(run("--no-windows"), { ...all, everything: "false", windows: "[]", "windows-shops": "[]" });
+
+  const ci = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
+  const what = /WHAT: \$\{\{ (.*) \}\}/.exec(ci)![1]!;
+  const when = (event_name: string, ref: string, windows?: boolean) =>
+    new Function("github", "inputs", `return ${what}`)({ event_name, ref }, { windows }) as string;
+  assert.equal(when("pull_request", "refs/pull/1/merge"), "--base=HEAD^1");
+  assert.equal(when("push", "refs/heads/trunk"), "--everything");
+  assert.equal(when("workflow_dispatch", "refs/heads/one", false), "--everything --no-windows");
+  assert.equal(when("workflow_dispatch", "refs/heads/one", true), "--everything");
+});
+
 test("everything runs when the graph cannot be asked", { skip }, () => {
   for (const spul of [`${NODE}process.exit(3);\n`, `${NODE}console.log("{}");\n`]) {
     const out = outputs({ "examples/shop-vue/a.ts": "2" }, spul);
