@@ -188,7 +188,7 @@ impl Programs {
                         "--auto-generate-certs=OFF",
                         "--loose-innodb-redo-log-capacity=64M",
                     ])
-                    .args(system::OPTIONS)
+                    .args(system::options(self.flavour))
                     .arg(option("tmpdir", scratch));
                 server
             }
