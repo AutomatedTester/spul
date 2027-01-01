@@ -129,7 +129,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "reload", "offline", "online"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "reload", "close_tab", "offline", "online"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
@@ -224,6 +224,8 @@ export type ProbeCommand =
   | { type: "clock.now" }
   /** The navigation to url ended and brought no new page: stop waiting for one. */
   | { type: "navigation.ended"; url: string; download?: boolean }
+  /** The daemon knows of the tab that the page has opened: stop waiting for it. */
+  | { type: "tab.opened" }
   /** The document asked for code that its HTML did not name; called: with import(), as far as the browser can tell. */
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
@@ -310,6 +312,7 @@ export interface ProbeReplies {
   register: null;
   mark: null;
   "navigation.ended": null;
+  "tab.opened": null;
   "import.started": null;
   "import.ended": null;
   "answer.taken": boolean | null;

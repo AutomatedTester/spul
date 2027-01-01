@@ -11,7 +11,7 @@ use spul_protocol::performance::{Budget, BudgetsConfig, Gate, Machine};
 
 use crate::{
     checkout, machine,
-    measure::{Dirs, Kept, Measure},
+    measure::{self, Dirs, Kept, Measure},
     report::{self, Row},
     spul::Spul,
     turns::Turns,
@@ -164,6 +164,7 @@ pub async fn run(args: Args) -> Result<u8, String> {
     };
     let (config, measures) = crate::read(&ours.repo)?;
     let base_has = budgets_of(&base.repo);
+    let base_measures = measure::read(&base.repo).unwrap_or_default();
     crate::known(&config, &args.budgets)?;
     let machine = machine::here()?;
     let run = Run {
@@ -188,6 +189,11 @@ pub async fn run(args: Args) -> Result<u8, String> {
                 id,
                 budget,
                 how: &measures[id],
+                // The files that make up a size may be others there.
+                how_base: match base_measures.get(id) {
+                    Some(theirs @ Measure::Size { .. }) => theirs,
+                    _ => &measures[id],
+                },
                 place: place.as_deref(),
                 new: new(&base_has, id, place.as_deref()),
             };
@@ -247,13 +253,21 @@ struct One<'a> {
     id: &'a str,
     budget: &'a Budget,
     how: &'a Measure,
+    how_base: &'a Measure,
     place: Option<&'a str>,
     /// Whether the base has no such budget, and so may have no such number.
     new: bool,
 }
 
 impl One<'_> {
-    async fn take(&self, ours: &Path, side: &mut Side, n: u32, turns: &Turns) -> Taken {
+    async fn take(
+        &self,
+        how: &Measure,
+        ours: &Path,
+        side: &mut Side,
+        n: u32,
+        turns: &Turns,
+    ) -> Taken {
         let spul = Spul {
             binary: side.binary.clone(),
             checkout: side.repo.clone(),
@@ -263,8 +277,7 @@ impl One<'_> {
             ours,
             tested: &side.repo,
         };
-        self.how
-            .take(&spul, dirs, &mut side.kept, self.budget.unit, n, turns)
+        how.take(&spul, dirs, &mut side.kept, self.budget.unit, n, turns)
             .await
     }
 
@@ -273,7 +286,7 @@ impl One<'_> {
         let n = self.how.usual_samples();
         let repo = ours.repo.clone();
         let judged = self
-            .take(&repo, ours, n, &Turns::default())
+            .take(self.how, &repo, ours, n, &Turns::default())
             .await
             .and_then(|samples| crate::result(self.id, self.budget, &samples, run));
         match judged {
@@ -302,8 +315,8 @@ impl One<'_> {
             let so_far = our_values.len().min(base_values.len());
             for start in 0..starts {
                 let (our_turns, base_turns) = Turns::shared();
-                let our = self.take(&repo, ours, n, &our_turns);
-                let their = self.take(&repo, base, n, &base_turns);
+                let our = self.take(self.how, &repo, ours, n, &our_turns);
+                let their = self.take(self.how_base, &repo, base, n, &base_turns);
                 // Each goes first in turn, in case that is worth something.
                 let (our, their) = if (sets * starts + start) % 2 == 0 {
                     tokio::join!(our, their)

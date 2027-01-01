@@ -1,14 +1,16 @@
 //! Spul's services (`spec/services.md`): which services a slice runs
 //! ([`plan`]), the environment Spul gives each ([`env`]), the tokens that
 //! admit their probes ([`token`]), and starting them until they are ready,
-//! then stopping them ([`run`]), the Postgres server their databases live
-//! on ([`postgres`]), built once and copied for each slice
-//! ([`databases`]), the hub their probes connect to ([`hub`]), and the
+//! then stopping them ([`run`]), their databases, built once and copied for
+//! each slice ([`databases`]), on what each engine ([`engine`]) starts, such
+//! as a Postgres server ([`postgres`]), the hub their probes connect to ([`hub`]), and the
 //! receiver of their OpenTelemetry spans ([`otlp`]).
 //!
 //! Not yet: keeping a service running from one session to the next.
 
 pub mod databases;
+mod directory;
+pub mod engine;
 pub mod env;
 pub mod hub;
 pub mod otlp;
@@ -21,7 +23,7 @@ pub mod run;
 mod system;
 pub mod token;
 
-pub use databases::{Databases, Recipe};
+pub use databases::{Clocks, Databases, Recipe, Servers};
 pub use env::{env_name, Environment, ProbeLoad, Probes, INHERITED};
 pub use hub::{Admits, Hub, HubEvent, SessionClock};
 pub use plan::{plan, Member, Planned};

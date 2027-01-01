@@ -354,6 +354,18 @@ by `browser` or one service):
   cannot reach each other, and every call between them fails as
   unreachable before it reaches the receiver.
 
+A fault begins once the slice is ready. Until then its services start as they
+do without it, and use up none of its `times`. With `from_start = true` it
+meets the calls they make as they start as well, such as a queue that refuses
+the first time a service asks it for messages, or a rates service that is slow
+to answer as its caller fills a cache. The clock stands still while the
+services start, and a `reorder` lets go only of a full window. So a service
+that is ready only after an answer that a `latency` holds, or a `reorder` short
+of its window, or after a timer of its own, such as the wait before it tries a
+dropped call again, never is. The session fails to start, and names the answers
+that a fault held. Spul's own requests to see whether a service is `ready` meet no
+fault.
+
 Several faults can apply to one call, in list order: the first `partition`
 or `drop` that applies ends it, wherever an `answer` is in the list.
 Otherwise the first `answer` that applies answers it, each `latency` adds its
@@ -583,7 +595,7 @@ the hash of
 
 ```
 spul.database-inputs.v1
-engine=<the engine's name, such as mongodb>
+engine=<the engine's name, such as mongodb or mysql>
 migrations=<the hash of what builds it, as above, or empty>
 seed=<the seed module's dependency hash, or empty>
 ```
@@ -611,7 +623,10 @@ budget of under a second on Postgres 15 and later with
 database the template is a file with each key, its value and the time it had
 left, which a restore puts into the emptied database. For a MongoDB database
 it is a file with every database on its server but MongoDB's own: their
-collections and views, the options and indexes of each, and the documents. A
+collections and views, the options and indexes of each, and the documents. For
+a MySQL or MariaDB database it is a file with the statements that make it again,
+as the server's own dump program writes them, with its triggers, routines and
+events. A
 snapshot without `databases` holds browser state only, and server state comes from tapes.
 
 The `[world]` table's `snapshot`, after the test's overrides, names the
