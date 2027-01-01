@@ -8,7 +8,8 @@ import { MongoReturns } from "./returns/repository.ts";
 const config = loadConfig();
 const logger = createLogger(config.LOG_LEVEL);
 mongoose.connection.on("error", (error) => logger.error(error, "the database connection failed"));
-await mongoose.connect(config.MONGODB_URI);
+// A request fails in a few seconds when the database is away, not in half a minute.
+await mongoose.connect(config.MONGODB_URI, { serverSelectionTimeoutMS: 5_000 });
 
 const app = createApp({
   returns: new MongoReturns(),
