@@ -29,6 +29,7 @@ use std::fs::File;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -156,7 +157,13 @@ pub(crate) struct Log {
     file: File,
     /// The command line, which the file starts with.
     command: String,
+    /// How much was added while it runs.
+    added: AtomicUsize,
 }
+
+/// The most a log takes while its command runs: broken code can print without
+/// end, and nothing shortens the log of a command that is stopped for that.
+const MOST_ADDED: usize = 32 << 20;
 
 impl Log {
     /// A new file in `dir`, named after the command and numbered so a rerun
@@ -191,7 +198,11 @@ impl Log {
             match File::options().write(true).create_new(true).open(&path) {
                 Ok(mut file) => {
                     file.write_all(command.as_bytes())?;
-                    return Ok(Log { file, command });
+                    return Ok(Log {
+                        file,
+                        command,
+                        added: AtomicUsize::new(0),
+                    });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
@@ -203,7 +214,13 @@ impl Log {
     /// Adds what the command said on either output. Should that fail, so does
     /// [`Log::done`], which says it.
     pub(crate) fn add(&self, part: &[u8]) {
-        let _ = (&self.file).write_all(part);
+        let before = self.added.fetch_add(part.len(), Ordering::Relaxed);
+        if before < MOST_ADDED {
+            let _ = (&self.file).write_all(part);
+            if before + part.len() >= MOST_ADDED {
+                let _ = (&self.file).write_all(b"\n[Spul left out what came after this]\n");
+            }
+        }
     }
 
     /// Puts all it said there instead, now that it has ended: its stdout,
@@ -265,15 +282,27 @@ mod tests {
     #[test]
     fn a_log_has_what_a_command_said_while_it_still_runs() {
         let dir = tempfile::tempdir().unwrap();
-        // It ends once its log has both lines. They are not in the script as
-        // they are printed, for the log starts with that.
+        // It ends once its log has both lines. The script never has them in one
+        // piece, as the log starts with the script.
         let script = "printf 'on %s\\n' stdout; printf 'on %s\\n' stderr >&2
-            until grep -q 'on stdout' *.log && grep -q 'on stderr' *.log; do :; done";
+            until grep -q 'on std''out' *.log && grep -q 'on std''err' *.log; do :; done";
         let mut cmd = Command::new("sh");
         cmd.args(["-c", script]).current_dir(dir.path());
         let commands = Commands::default();
         let _limit = commands.limit(Duration::from_secs(20));
         logged(&commands, "sh", &mut cmd, None, Some(dir.path())).unwrap();
+    }
+
+    #[test]
+    fn a_log_of_a_command_that_prints_without_end_stops_growing() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = Log::new(dir.path(), "yes", []).unwrap();
+        let part = vec![b'y'; 1 << 20];
+        for _ in 0..40 {
+            log.add(&part);
+        }
+        let size = log.file.metadata().unwrap().len();
+        assert!((32 << 20..33 << 20).contains(&size), "{size}");
     }
 
     #[test]

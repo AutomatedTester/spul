@@ -86,7 +86,7 @@ jobs:
           git diff --cached --exit-code -- AGENTS.md CLAUDE.md .agents .claude
       # As in ci.yml. A test that hangs is stopped after five minutes and
       # named, where the job's own limit would stop it without a result. The
-      # slowest takes a minute and a half in Chrome.
+      # slowest takes a minute and a half in Chrome, and three in Firefox.
       - name: Keep to this part's test files
         if: matrix.tests
         env:
