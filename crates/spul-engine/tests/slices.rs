@@ -2323,9 +2323,10 @@ const pages = {
     await time(1000);
     rest();
   },
-  "/brief": async () => {
+  // For longer than a page is watched when nothing else happens.
+  "/ponders": async () => {
     const guard = setTimeout(() => (gaveUp = " gave up"), 1000);
-    await unseen(1000);
+    await unseen(3500);
     clearTimeout(guard);
   },
   // Work of the length that each wait had, with a timer that gives up on it.
@@ -2341,7 +2342,7 @@ http.createServer(async (req, res) => {
   res.setHeader("content-type", "text/html");
   res.end(`<!doctype html><meta charset=utf-8><body><a href=/later>Later</a>
 <a href=/late>Late</a><a href=/tries>Tries</a><a href=/works>Works</a>
-<a href=/guards>Guards</a><a href=/pooled>Pooled</a><a href=/brief>Brief</a>
+<a href=/guards>Guards</a><a href=/pooled>Pooled</a><a href=/ponders>Ponders</a>
 <button onclick="fetch('/late', { keepalive: true })">Ask</button>
 <button id=time>Time</button><h1></h1><script>
 document.querySelector('#time').onclick = () =>
@@ -2464,10 +2465,10 @@ async fn a_page_that_waits_is_waited_for_when_it_put_an_earlier_timer_off() {
 
 #[tokio::test]
 async fn a_page_that_is_worked_on_beside_a_service_that_is_never_quiet_is_watched_for_longer() {
-    let Some(time) = came_late("/noisy", "Brief").await else {
+    let Some(time) = came_late("/noisy", "Ponders").await else {
         return;
     };
-    assert_eq!(time, "/brief at 0");
+    assert_eq!(time, "/ponders at 0");
 }
 
 #[tokio::test]
