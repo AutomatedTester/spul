@@ -26,9 +26,15 @@ and where, is in [Supported frameworks](frameworks.md).
   inside. One in another language runs too, but Spul sees only its traffic. It
   cannot tell when that service's background work is done, its clock is the real
   one, and each run says so.
-- **Databases.** Spul starts the Postgres (13 or later) and the Redis that are
-  installed on your machine, and gives each test its own data. It does neither
-  for MySQL, SQLite, MongoDB or any other.
+- **Databases.** Spul starts the Postgres (13 or later), MySQL (8.0 or later),
+  MariaDB (10.11 or later) and Redis that are installed on your machine, and
+  gives each test its own data. For SQLite it gives each test a copy of the
+  file. It does neither for MongoDB or any other. Queries to MySQL and MariaDB are not recorded yet, and these two keep
+  the real time.
+- **The time in SQLite.** `CURRENT_TIMESTAMP` and `datetime('now')` follow the
+  test's clock, but not under the npm packages `sqlite3` and `@libsql/client`, where
+  a run says so. SQLite refuses `date('now')` in an index, and under Spul it does
+  not, so a test will not find that mistake.
 - **Queues.** It follows jobs on pg-boss, BullMQ, Celery, Procrastinate,
   Django's own tasks, Active Job and Sidekiq without a change to your app. For
   another queue, your app says when a job is queued and when it runs.

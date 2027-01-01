@@ -36,7 +36,7 @@ export interface Slice {
 
 /** The command that builds a database, as the project itself runs it. */
 export interface Migrate {
-  /** The program and its arguments, run without a shell in dir, with DATABASE_URL naming an empty database. */
+  /** The program and its arguments, run without a shell in dir, with DATABASE_URL, or the variable of its database, naming an empty database. */
   command: string[];
   /** Relative to spul.toml; its directory when absent. */
   dir?: string;
@@ -46,16 +46,34 @@ export interface Migrate {
 }
 
 interface DatabaseFields {
-  /** The variable that carries its URL; DATABASE_URL for postgres and REDIS_URL for redis when absent. */
+  /** The variable that carries its URL; DATABASE_URL for postgres, mysql, mariadb and sqlite, REDIS_URL for redis and MONGODB_URI for mongodb when absent. */
   variable?: string;
 }
 
-interface PostgresFields extends DatabaseFields {
-  engine: "postgres";
+interface SqlFields extends DatabaseFields {
   /** Further databases that belong to this one: each a name, by the variable that carries its URL. */
   also?: Record<string, string>;
   /** The function that fills it after the migrations: a module path relative to spul.toml, optionally #name. */
   seed?: string;
+}
+
+interface PostgresFields extends SqlFields {
+  engine: "postgres";
+}
+
+interface MysqlFields extends SqlFields {
+  engine: "mysql" | "mariadb";
+  /** The form of its URL; mysql://{user}@{host}:{port}/{database} when absent. */
+  url?: string;
+}
+
+/** A SQLite database: a file, which each session has a copy of. With nothing to build it, there is no file until the service makes one. */
+interface SqliteFields extends DatabaseFields {
+  engine: "sqlite";
+  /** What its variable holds, with {path} where the path of the file goes; sqlite:///{path} when absent. */
+  url?: string;
+  /** Further databases that belong to this one: each a name, by the variable that carries its URL. */
+  also?: Record<string, string>;
 }
 
 /** A Redis database, which starts empty. */
@@ -63,14 +81,22 @@ interface RedisFields extends DatabaseFields {
   engine: "redis";
 }
 
+/** A MongoDB database, which starts empty unless the project's own command fills it. */
+interface MongodbFields extends DatabaseFields {
+  engine: "mongodb";
+  migrate?: Migrate;
+}
+
 /**
- * A database Spul runs. A Postgres one is built by a directory of files
+ * A database Spul runs. A Postgres, a MySQL or a MariaDB one is built by a directory of files
  * applied in name order or by the project's own command.
  */
 export type Database =
-  | (PostgresFields &
+  | ((PostgresFields | MysqlFields) &
       ({ migrations: string; migrate?: never } | { migrate: Migrate; migrations?: never }))
-  | RedisFields;
+  | (SqliteFields & ({ migrations?: string; migrate?: never } | { migrate: Migrate; migrations?: never }))
+  | RedisFields
+  | MongodbFields;
 
 /** The three tables, as they sit side by side in spul.toml. */
 export interface ServicesConfig {

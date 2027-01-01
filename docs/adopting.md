@@ -111,7 +111,7 @@ Change these where they are set:
 - **A script that sets the variable itself**, such as
   `"test": "API_URL=http://live node --test"`.
 - **A service in `spul.toml`.** Its `env` table wins. `DATABASE_URL` is set
-  only by its `database`, to a Postgres that Spul starts for the run.
+  only by its `database`, to a server or a file that Spul makes for the run.
 - **A `.env` file whose loader is told to override.** Otherwise a variable
   that is already set wins: so it is with Node's `--env-file` and
   `process.loadEnvFile`, and with `python-dotenv`. The file is copied with the
@@ -142,10 +142,46 @@ misspelt on the command, the tests would use that address without a word. A
 `.env` file is such a fallback too, so name only services there that broken
 code may reach.
 
+## An app on SQLite
+
+SQLite has no server to start. Spul builds the file once, and each test gets a copy
+of its own. Your app has to read the file's path from a variable:
+
+```js
+const db = new Database(process.env.NOTES_DB ?? "notes.db");
+```
+
+Say in `spul.toml` which variable that is, the form the app reads the path in, and
+what makes the tables. That is a directory of `.sql` files, or a command:
+
+```toml
+[services.notes]
+start = ["node", "server.js"]
+runtime = "node"
+port = 4001
+database = "notes"
+
+[databases.notes]
+engine = "sqlite"
+variable = "NOTES_DB"
+url = "{path}"
+migrations = "db/migrations"
+```
+
+- **`variable`** is `DATABASE_URL` if you leave it out, and **`url`** is
+  `sqlite:///{path}`, which SQLAlchemy and most readers of such a URL take. Prisma
+  reads `file:{path}`, Rails `sqlite3:{path}`, and SQLAlchemy with aiosqlite
+  `sqlite+aiosqlite:///{path}`.
+- **With a command**, put `[databases.notes.migrate]` in the place of `migrations`,
+  with the `command` and its `inputs`. It gets the same variable.
+- **If the app makes its tables itself** as it starts, leave both out.
+- **A second file**, such as one for jobs, goes in `also`, with the variable it is
+  read from: `also = { QUEUE_DATABASE_URL = "queue" }`.
+
 ## Setting up an app in a web framework
 
 `spul init` looks for the web apps in your repository and works out what each one
-needs in `spul.toml`: how its server and workers start, its Postgres database
+needs in `spul.toml`: how its server and workers start, its Postgres or SQLite database
 and the command that migrates it, or the directory its build is served from. It
 knows Next.js, Nuxt, React, Vue and Svelte with Vite, Angular, NestJS, Express,
 Django, FastAPI, Flask and Rails.

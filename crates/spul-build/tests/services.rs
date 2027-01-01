@@ -323,7 +323,8 @@ fn the_hash_of_migrations_alone_is_what_tapes_were_recorded_from() {
 }
 
 /// The hash of a service depends on the variables that carry its databases,
-/// and a Redis database, which starts empty, on nothing.
+/// and a Redis database, which starts empty, on nothing, as a MongoDB one does
+/// that no command fills.
 #[test]
 fn the_variable_of_a_database_reaches_the_services_on_it() {
     let hashes = |more: &str, databases: &str| {
@@ -337,7 +338,7 @@ fn the_variable_of_a_database_reaches_the_services_on_it() {
         write(
             dir.path(),
             "spul.toml",
-            &format!("{toml}\n[databases.jobs]\nengine = \"redis\"\n"),
+            &format!("{toml}\n[databases.jobs]\nengine = \"redis\"\n[databases.orders]\nengine = \"mongodb\"\n[databases.notes]\nengine = \"sqlite\"\n"),
         );
         let graph = graph(dir.path()).unwrap();
         ["database:cart", "database:jobs", "service:cart"]
@@ -353,6 +354,43 @@ fn the_variable_of_a_database_reaches_the_services_on_it() {
     assert_ne!(before[2], queued[2]);
 }
 
+/// The databases beside one reach the service, whether or not it is built.
+#[test]
+fn a_database_beside_an_unbuilt_one_reaches_the_service() {
+    let hash = |more: &str| {
+        let dir = repo();
+        let toml = TOML
+            .replace("database = \"cart\"", "database = \"notes\"")
+            .replace(
+                "[slices.all]",
+                &format!("[databases.notes]\nengine = \"sqlite\"\n{more}\n[slices.all]"),
+            );
+        write(dir.path(), "spul.toml", &toml);
+        let graph = graph(dir.path()).unwrap();
+        graph.node_of("database:notes").unwrap().hash.clone()
+    };
+    let alone = hash("");
+    let queued = hash("also = { QUEUE_URL = \"queue\" }");
+    assert_ne!(alone, queued);
+    assert_ne!(queued, hash("also = { JOBS_URL = \"queue\" }"));
+}
+
+/// So does the form of its URL, which the service and the command read.
+#[test]
+fn the_form_of_a_databases_url_reaches_what_reads_it() {
+    let hashes = |more: &str| {
+        let dir = repo();
+        let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\"] }";
+        let toml = TOML.replace("migrations = \"app/db\"", &format!("{built}{more}"));
+        write(dir.path(), "spul.toml", &toml);
+        let graph = graph(dir.path()).unwrap();
+        ["database:cart", "service:cart"].map(|id| graph.node_of(id).unwrap().hash.clone())
+    };
+    let (before, after) = (hashes(""), hashes("\nurl = \"file:{path}\""));
+    assert_ne!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
+}
+
 #[test]
 fn the_variable_of_a_database_reaches_the_command_that_builds_it() {
     let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\"] }";
@@ -365,6 +403,30 @@ fn the_variable_of_a_database_reaches_the_command_that_builds_it() {
     };
     assert_eq!(hash(""), hash(""));
     assert_ne!(hash(""), hash("\nvariable = \"SHOP_URL\""));
+}
+
+/// Both read the form of a MySQL database's URL, and files do not.
+#[test]
+fn the_form_of_a_url_reaches_the_services_and_the_command_that_read_it() {
+    let hashes = |built: &str, url: &str| {
+        let dir = repo();
+        let toml = TOML
+            .replace("engine = \"postgres\"", "engine = \"mysql\"")
+            .replace("migrations = \"app/db\"", &format!("{built}{url}"));
+        assert!(toml.contains("mysql"), "{toml}");
+        write(dir.path(), "spul.toml", &toml);
+        let graph = graph(dir.path()).unwrap();
+        ["database:cart", "service:cart"].map(|id| graph.node_of(id).unwrap().hash.clone())
+    };
+    let url = "\nurl = \"mysql+pymysql://{host}:{port}/{database}\"";
+    let files = "migrations = \"app/db\"";
+    let (before, after) = (hashes(files, ""), hashes(files, url));
+    assert_eq!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
+    let command = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\"] }";
+    let (before, after) = (hashes(command, ""), hashes(command, url));
+    assert_ne!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
 }
 
 #[test]

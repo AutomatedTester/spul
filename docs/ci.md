@@ -130,6 +130,7 @@ accounts, and leave out what must not be kept with
 | Ruby | `ruby/setup-ruby` with your version. `spul ci` runs `bundle install` |
 | Postgres in `[databases]` of `spul.toml` | Nothing on `ubuntu-latest`, which has Postgres. Spul starts one of its own for the tests |
 | Redis in `[databases]` | `sudo apt-get update && sudo apt-get install -y redis-server` as a step. Spul starts one of its own from it |
+| SQLite in `[databases]` | Nothing |
 | Tests that use a database you start yourself | A [service container](https://docs.github.com/en/actions/tutorials/use-containerized-services), with its address in the step's `env` |
 | A variable the app cannot start without | A made-up value in the service's `env` in `spul.toml`, not a secret |
 | Tapes | Nothing: commit them. CI replays them and never records |

@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::services::DatabaseEngine;
+
 pub use crate::timeline::ClockMode;
 
 /// The `[world]` table of `spul.toml`. Every field is optional.
@@ -512,6 +514,32 @@ pub fn database_inputs(migrations_hash: &str, seed_hash: Option<&str>) -> String
 /// `spec/world.md`.
 pub fn redis_inputs() -> String {
     sha256_of("spul.database-inputs.v1\nengine=redis")
+}
+
+/// The inputs of a database of `engine`. Those of Postgres and Redis are
+/// [`database_inputs`] and [`redis_inputs`]. Any other's: `sha256:<hex>` of
+/// `spul.database-inputs.v1`, `engine=<name>`, `migrations=<hash, or empty>`
+/// and `seed=<hash, or empty>`, joined by newlines. See `spec/world.md`.
+pub fn engine_inputs(
+    engine: DatabaseEngine,
+    migrations_hash: Option<&str>,
+    seed_hash: Option<&str>,
+) -> String {
+    let built = migrations_hash.unwrap_or_default();
+    match engine {
+        DatabaseEngine::Postgres => return database_inputs(built, seed_hash),
+        DatabaseEngine::Redis => return redis_inputs(),
+        DatabaseEngine::Mongodb
+        | DatabaseEngine::Mysql
+        | DatabaseEngine::Mariadb
+        | DatabaseEngine::Sqlite => {}
+    }
+    sha256_of(&format!(
+        "spul.database-inputs.v1\nengine={}\nmigrations={}\nseed={}",
+        engine.name(),
+        built,
+        seed_hash.unwrap_or_default()
+    ))
 }
 
 /// A snapshot's inputs with the databases it captures folded in:

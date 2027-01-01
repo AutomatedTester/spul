@@ -700,7 +700,8 @@ without a probe.
   A query's `statement` is the text the driver sends, with its parameters
   as the driver's placeholders and each run of whitespace as one space;
   literals written into the text stay as they are. A command to Redis is a
-  query as well (see "Redis" below).
+  query as well (see "Redis" below), and so is one to MongoDB (see "MongoDB"). SQLite runs
+  inside the service, which changes what is work (see "SQLite").
 - `escaped`: a time source, thread or native extension the probe could not
   take over, once per kind. The daemon records it on the clock stream and
   declares it as nondeterminism.
@@ -739,6 +740,115 @@ A probe that knows the service's Redis client does this for each command:
   session is busy with it. To follow a job from one process to another, the
   probe may keep marks of its own in the app's Redis, in the job's options or
   under keys that expire.
+
+### MongoDB
+
+A probe that knows the service's MongoDB driver does this for each command:
+
+- **What it records.** A `query` once the command is answered. `statement` is
+  the command, the collection, and in braces the fields that its filter
+  names, each once and in the order the filter has them:
+  `find orders {customer, lines.sku}`. A field inside `$and`, `$or` or `$nor`
+  counts as one of the filter's own, and inside an `$elemMatch` it has the
+  path to it. An operator, a value and an update's new contents are left out,
+  as a value may be a secret and often holds a time or a random id. An
+  aggregation has its stages in place of the fields, each with those of a
+  `$match`: `aggregate orders [$match {status}, $group, $sort]`. A command
+  with no filter has none, as `insert orders`; one on no collection is its
+  name alone, as `commitTransaction`. A command with several filters, as an
+  `update` of several, has the fields of them all, each once. A `bulkWrite`,
+  which can be on several collections, names each once and no fields:
+  `bulkWrite orders, lines`.
+- **How many rows.** For a read, how many documents came in the answer, or how
+  many values for a `distinct`; a `count` has 1. For a write, the `n` of the
+  answer: how many it inserted, matched or deleted, those an upsert added
+  included. For a `findAndModify`, 1 or 0. A write that asks for no
+  acknowledgement has 0, and is over once it is sent. A cursor's next batch is
+  a `getMore` of its own.
+- **What it does not record.** A command that MongoDB answers with an error, a
+  write with errors whose `n` is 0, and an empty answer to a `getMore` that
+  waited for something new, as how many of those there are depends on real
+  time.
+- **Which database.** The probe gives the server's `host:port` as `database`,
+  and the daemon puts the name from `[databases]` in its place.
+- **What is work.** A command is work until it is answered, and so is waiting
+  for a connection to send it on. A `getMore` that waits for something new,
+  of a change stream or a tailable cursor, is not.
+- **What the driver asks for itself** (`hello`, signing in, `ping`,
+  `endSessions`, `killCursors`) is neither recorded nor work.
+- **Time.** The driver's own timers, by which it watches the server and its
+  connections, keep to real time and are no timers of the session's clock.
+  Its ids (`ObjectId`) and the app's dates come from the session's clock, and
+  what is random in an id from the session's seed: where the driver draws that
+  from a source the probe does not take over, as PyMongo does, the probe seeds
+  the driver's own generator.
+
+### MySQL and MariaDB
+
+A query to one is recorded, and is work, as one to Postgres is, but for this:
+
+- **What it records.** `statement` is the text that the app gave its driver,
+  before any values are put into it: many drivers write those into the text
+  themselves, where they may be a secret, a time or a random id. So its
+  placeholders are the driver's own, `?` or `%s`. Each run of whitespace
+  outside quotes is one space. Quotes are `'`, `"` and backticks, and in the
+  first two a backslash keeps the character after it from ending them.
+  `database` is the name of the connection's database on the server, or `(none)`
+  if it has none.
+- **How many rows.** How many rows came, or for a statement that returns none
+  the number of affected rows in the server's answer. By that count an update
+  that changes nothing may have 0, or, if the driver asks for the rows it
+  found, 1, and an insert that turns into an update has 2.
+- **Time.** Under a virtual clock, a probe has each connection of the service
+  read the session's time: before a statement, it sends
+  `SET timestamp = <seconds since 1970, with a fraction>` on the same
+  connection if the clock has moved since it last did, or the connection is
+  new or was reset. So nothing comes between two statements while the clock
+  stands still, and `ROW_COUNT()` and `FOUND_ROWS()` answer for the statement
+  before them. These statements of the probe's own are neither recorded nor
+  work of their own.
+- **Times it cannot have.** A server takes 0 or less to mean the real time, and
+  some know no time after 2147483647, which is in January 2038. A probe sends
+  1 for an earlier time and 2147483647 for a later one, whatever the server,
+  and `escaped` once.
+
+What a driver asks for itself, such as signing in, choosing a character set or
+`COM_PING`, is neither recorded nor work, but opening a connection is work
+until it is open.
+
+### SQLite
+
+SQLite is a library in the service's own process. A probe that knows the
+library through which the service uses it does this for each connection:
+
+- **What it records.** A `query` for each statement that ran, as for any
+  other database. A statement that answers rows gives them one at a time, so
+  it is recorded once it has given the last, or once the service is done with
+  it: it closes, resets or drops it, or runs another statement after it took
+  single rows of this one. `rows` is how many it gave by then, or how many it
+  changed. A text of several statements that is run in one call is one record,
+  with `rows` 0. A statement that failed is not recorded, and neither is a
+  `PRAGMA`, as how many there are depends on how many connections a pool
+  opened.
+- **Which database.** The probe gives the file's absolute path, with its links
+  followed, as `database`; of a file that is not made yet, with those of its
+  directory followed. The daemon puts the name from `[databases]` in its place,
+  and for another file inside the service's working directory its path from
+  there, with `/` between its parts. A database in memory is `:memory:`.
+- **What is work.** A statement that the service's own thread runs is none: the
+  service does nothing else meanwhile, and what it was asked for is work
+  already. One that a library runs on another thread is work until it is
+  answered, and so is opening such a connection.
+- **Time.** In a session with a virtual clock the probe puts functions of its
+  own in the place of SQLite's functions for the time, and of the ones behind
+  `CURRENT_TIMESTAMP`, `CURRENT_DATE` and `CURRENT_TIME`, before the service's
+  first statement on the connection. They give what SQLite's own give for the
+  session's time wherever those read the clock: for `'now'`, for no time at
+  all, and for `'subsec'` or `'subsecond'` in the time's place. The probe keeps `trusted_schema` on, as SQLite otherwise
+  refuses such a function in a default or a trigger. A function of the same
+  name that the service defines itself comes first. A library that takes no
+  functions keeps the real time, which the probe reports as `escaped`. The
+  time SQLite waits for a lock is real.
 
 ### What the daemon asks
 
