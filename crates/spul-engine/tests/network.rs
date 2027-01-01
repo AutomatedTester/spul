@@ -451,6 +451,39 @@ async fn a_warm_browser_keeps_nothing_of_the_session_before() {
     c.daemon.shutdown().await;
 }
 
+/// The page can show its answer before the browser says that the request has
+/// one.
+#[tokio::test]
+async fn what_a_page_sent_is_there_as_soon_as_the_action_answers() {
+    let Some(options) = browser() else { return };
+    let html = r#"<button>Send</button><p id="out">waiting</p><script>
+let n = 0;
+document.querySelector('button').onclick = async () => {
+  const body = new URLSearchParams({ n: ++n, filler: 'x'.repeat(200000) });
+  await fetch('/api/order', { method: 'POST', body });
+  out.textContent = 'Sent';
+};</script>"#;
+    let dir = repo(&format!(
+        "{}[world.fixtures.order]\nmatch = {{ url = \"http://app.test/api/order\" }}\n\
+         response = {{ body = \"ok\" }}\n",
+        page_fixture("page", "http://app.test/", html),
+    ));
+    let c = Client::new(dir.path(), options, false);
+    let (s, run) = c.open("@x/app::sends", "http://app.test/").await;
+    let locator = json!({"role": "button", "name": "Send"});
+    for n in 1..=10 {
+        let tap = json!({"session": s, "intent": "tap", "locator": locator});
+        c.ok(Method::ActPerform, tap).await;
+        let posts = json!({"run": run, "method": "POST"});
+        let listed = c.ok(Method::RequestList, posts).await;
+        let sent = listed["requests"].as_array().unwrap();
+        assert_eq!(sent.len(), n);
+        let last = &sent[n - 1];
+        assert!(last["handle"].is_string(), "{n}: {last}");
+    }
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+}
+
 #[tokio::test]
 async fn a_test_reads_what_its_page_sent() {
     let Some(options) = browser() else { return };
