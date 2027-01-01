@@ -238,7 +238,9 @@ class TestVirtualClock:
         began = time.monotonic()
         self.clock.advance(START + 2000)
         assert ran == [START + ms for ms in range(1000, 1020)]
-        assert time.monotonic() - began < 5
+        # A second for each of them, were the loop not known by then. Windows,
+        # whose clock ticks each 16 ms, takes about 6 in all.
+        assert time.monotonic() - began < 15
 
     def test_released_the_clock_runs_on_and_waiting_timers_go_back_to_their_loop(self):
         self.lt.loop.time = self.clock.monotonic  # what install does for every loop
