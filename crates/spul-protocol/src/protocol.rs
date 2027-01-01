@@ -656,7 +656,13 @@ pub enum ProbeCommand {
     /// cuts it off. Replies with the next turn of the wheel, or null if no
     /// panel does, none can be reached or there is no such node.
     #[serde(rename = "wheel")]
-    Wheel { node: String },
+    Wheel {
+        node: String,
+        /// The part of the node to bring into view, in viewport CSS pixels,
+        /// as when it is a frame and what matters is something in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bounds: Option<Bounds>,
+    },
     /// Gets the `<select>` of the option `node` ready for the keys that choose
     /// it, once a click has opened its list. Marks an input as the browser says
     /// that it is chosen, before the page hears of it. Replies a [`ProbeChoice`] with
@@ -718,9 +724,15 @@ pub enum ProbeCommand {
     ClockNow,
     /// The page's navigation to `url` ended and brought no new page (a
     /// download, an answer with no content, a failure): the probe stops
-    /// waiting for one. Replies null.
+    /// waiting for one. `download` says that it was for a file, which the
+    /// browser has or gave up on: that ends one wait, not all for `url`, and
+    /// the first one for any file if none is for `url`. Replies null.
     #[serde(rename = "navigation.ended")]
-    NavigationEnded { url: String },
+    NavigationEnded {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        download: Option<bool>,
+    },
     /// The document asked for `url`, a script, a style sheet or a preload
     /// that its HTML did not name: the probe reports the page busy until
     /// [`ImportEnded`](Self::ImportEnded), and then until the code has run.
@@ -749,6 +761,22 @@ pub enum ProbeCommand {
 pub struct ProbeSnapshot {
     pub version: u64,
     pub root: Node,
+    /// The frames in this document's tree, in document order.
+    /// `globalThis.__spulProbe.frames` has their windows, in the same order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<ProbeFrame>,
+}
+
+/// Where a frame shows its page. A point `x`, `y` of the frame's viewport is
+/// at `left + x * scale`, `top + y * scale` of its parent's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeFrame {
+    /// The id of the frame's own node in its parent's tree.
+    pub node: String,
+    pub left: f64,
+    pub top: f64,
+    pub scale: f64,
 }
 
 /// The probe's reply to [`ProbeCommand::HitTest`]: the id of the node at
@@ -1134,6 +1162,20 @@ pub struct ActPerformResult {
     /// When the diff was cut to fit `max_bytes`: handles for the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handles: Option<Vec<String>>,
+    /// The files the browser saved because of the action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<Vec<Download>>,
+}
+
+/// A file the browser saved for the person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Download {
+    /// The name the browser suggested.
+    pub name: String,
+    pub bytes: u64,
+    /// Reads what is in it (`handle.read`).
+    pub handle: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1957,10 +1999,12 @@ pub enum Lifecycle {
     InstallOver,
     Back,
     Forward,
+    Offline,
+    Online,
 }
 
 impl Lifecycle {
-    pub const ALL: [Lifecycle; 8] = [
+    pub const ALL: [Lifecycle; 10] = [
         Lifecycle::Background,
         Lifecycle::Foreground,
         Lifecycle::Terminate,
@@ -1969,6 +2013,8 @@ impl Lifecycle {
         Lifecycle::InstallOver,
         Lifecycle::Back,
         Lifecycle::Forward,
+        Lifecycle::Offline,
+        Lifecycle::Online,
     ];
 }
 

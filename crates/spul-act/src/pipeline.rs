@@ -13,21 +13,21 @@ use spul_protocol::{
 };
 use spul_semantic::{Look, Resolution};
 
-use crate::{closest, diff::diff, keys, ActResult, Actor, Input, Settled};
+use crate::{closest, diff::diff, filling, keys, ActResult, Actor, Input, Settled};
 
 /// Where the pipeline will press, once it has aimed on a still tree.
-struct Aim {
-    target: String,
+pub(crate) struct Aim {
+    pub(crate) target: String,
     /// The nodes around the target, nearest first, as `{node, role, name}`.
     ancestors: Vec<Value>,
-    role: String,
-    name: String,
+    pub(crate) role: String,
+    pub(crate) name: String,
     point: Option<(f64, f64)>,
     /// Whether it is a `<select>` to choose in: the browser draws its list
     /// outside the page, where nothing can be pressed.
     is_select: bool,
     /// The document aimed at, if the app can tell.
-    document: Option<String>,
+    pub(crate) document: Option<String>,
 }
 
 pub(crate) async fn perform(
@@ -262,7 +262,7 @@ pub(crate) async fn perform(
         Intent::Type => {
             press_for_keys(actor, &aim, session, &cause).await?;
             let text = params.text.clone().unwrap_or_default();
-            type_keys(actor, &aim, Input::ReplaceText { text }, session, &cause).await?
+            filling::type_into(actor, &aim, text, session, &cause).await?
         }
         Intent::Press => {
             // Pressed only if it has yet to get the focus.
@@ -314,6 +314,7 @@ pub(crate) async fn perform(
         diff,
         bytes: None,
         handles: None,
+        downloads: None,
     })
 }
 
@@ -323,7 +324,7 @@ async fn mark(actor: &Actor<'_>) -> ActResult<()> {
     Ok(())
 }
 
-async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
+pub(crate) async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
     let command = serde_json::to_value(command).expect("a probe command serialises");
     Ok(actor.app.probe_call(command).await?)
 }
@@ -393,7 +394,7 @@ async fn has_focus(
 
 /// Sends keys to what has the focus, and settles; says whether that loaded a
 /// new page.
-async fn type_keys(
+pub(crate) async fn type_keys(
     actor: &Actor<'_>,
     aim: &Aim,
     keys: Input,
@@ -518,7 +519,11 @@ fn landed_elsewhere(settled: &Settled, aim: &Aim) -> bool {
 /// that the whole input failed. If the page saw every press and another page
 /// came, the action goes on. That page may have come by itself and not from
 /// the press, which no browser tells apart.
-async fn perform_and_settle(actor: &Actor<'_>, input: Input, cause: &str) -> ActResult<Settled> {
+pub(crate) async fn perform_and_settle(
+    actor: &Actor<'_>,
+    input: Input,
+    cause: &str,
+) -> ActResult<Settled> {
     let marks = actor.app.marks(&input);
     let performed = actor.app.input(input).await;
     let settled = settle_and_log(actor, marks, Some(cause)).await;
@@ -986,7 +991,7 @@ pub(crate) fn look_at_tree(session: &str) -> Vec<NextCall> {
     }]
 }
 
-fn not_actionable(message: String, session: &str) -> Error {
+pub(crate) fn not_actionable(message: String, session: &str) -> Error {
     Error::new(ErrorKind::NotActionable, message).with_next(look_at_tree(session))
 }
 
