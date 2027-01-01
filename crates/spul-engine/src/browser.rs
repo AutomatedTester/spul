@@ -315,7 +315,10 @@ impl Place {
 
     async fn open(&self, url: &str) -> ToolResult<()> {
         match self {
-            Place::Page(page) => page.tab.navigate(url).await,
+            Place::Page(page) => {
+                page.permit(url).await?;
+                page.tab.navigate(url).await
+            }
             Place::Native(native) => {
                 within(LOAD_CEILING, "opening the native app", native.open(url)).await
             }
@@ -1631,9 +1634,6 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
-            if let Place::Page(page) = &live.place {
-                page.permit(&params.url).await?;
-            }
             live.place.open(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
             // A page's own are on the run already: its recorder hears them.
@@ -2157,6 +2157,7 @@ async fn mount(
             // Not the app's origin: an app opened later keeps its own.
             gate.serve(built.fixtures(&origin));
         }
+        page.permit(&url).await?;
         live.opened.store(true, Ordering::SeqCst);
         let mut mounted = live.mounted.lock().await;
         let body = ComponentMountedBody {
@@ -2178,7 +2179,6 @@ async fn mount(
             .is_some_and(|m| m.component == here.component && m.hash == here.hash);
         if !same_page {
             *mounted = None;
-            page.permit(&url).await?;
             tab.navigate(&url).await?;
             live.settle(SettleFrom::Load, Some(&cause)).await?;
         }

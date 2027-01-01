@@ -1878,18 +1878,18 @@ function trackLeaving(
   );
 }
 
-/** Whether a pointer event is of a person's finger. */
-function byFinger(e: unknown): boolean {
-  const pointer = e as { pointerType?: string; isTrusted?: boolean } | undefined;
-  return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
-}
-
 /** Whether a node of a click's path is a link that opens in this window. */
 function isLinkHere(n: unknown): boolean {
   const link = n as { localName?: string; target?: unknown; hasAttribute?: (name: string) => boolean };
   if (link.localName !== "a" && link.localName !== "area") return false;
   if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
   return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
+}
+
+/** Whether a pointer event is of a person's finger. */
+function byFinger(e: unknown): boolean {
+  const pointer = e as { pointerType?: string; isTrusted?: boolean } | undefined;
+  return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
 }
 
 /**

@@ -1849,15 +1849,15 @@ var __spulIdle = (() => {
       capture
     );
   }
-  function byFinger(e) {
-    const pointer = e;
-    return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
-  }
   function isLinkHere(n) {
     const link = n;
     if (link.localName !== "a" && link.localName !== "area") return false;
     if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
     return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
+  }
+  function byFinger(e) {
+    const pointer = e;
+    return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
   }
   function installInputs(win, tracker, isChild, later, setTimeout) {
     const capture = { capture: true, passive: true };
