@@ -1871,6 +1871,19 @@ var __spulTree = (() => {
   function isFileInput(el) {
     return tag(el) === "input" && el.type === "file";
   }
+  function isFrame(el) {
+    return tag(el) === "iframe" || tag(el) === "frame";
+  }
+  function placeOf(el) {
+    const box = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const scale2 = Math.abs(box.width - el.offsetWidth) < 1 ? 1 : box.width / el.offsetWidth || 1;
+    return {
+      left: box.left + (el.clientLeft + parseFloat(style.paddingLeft)) * scale2,
+      top: box.top + (el.clientTop + parseFloat(style.paddingTop)) * scale2,
+      scale: scale2
+    };
+  }
   function deepActive(doc) {
     let a = doc.activeElement;
     while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
@@ -2185,6 +2198,8 @@ var __spulTree = (() => {
     /** The last text node of each text in `emitted`, which can be several. */
     textEnds = /* @__PURE__ */ new Map();
     shadowRoots = [];
+    /** The frames of the tree, in document order. */
+    frames = [];
     constructor(doc, ids, next) {
       this.doc = doc;
       this.ids = ids;
@@ -2300,6 +2315,10 @@ var __spulTree = (() => {
       let leaf = false;
       if (isFileInput(el)) {
         role = "button";
+      } else if (isFrame(el)) {
+        if (PLAIN.has(role)) role = "iframe";
+        this.frames.push(el);
+        leaf = true;
       } else if (PLAIN.has(role)) {
         if (isEditableRoot(el)) {
           role = "textbox";
@@ -2608,26 +2627,28 @@ var __spulTree = (() => {
       return false;
     }
   }
-  function createTreeProbe(doc, send) {
+  function createTreeProbe(doc, send, from) {
     const win = doc.defaultView;
     const ids = /* @__PURE__ */ new WeakMap();
-    const counter = { n: 1 };
+    const counter = { n: from?.n ?? 1 };
     const observed = /* @__PURE__ */ new WeakSet();
     const observer = new win.MutationObserver(schedule);
     const options = { subtree: true, childList: true, attributes: true, characterData: true };
     let emitted = /* @__PURE__ */ new Map();
     let textEnds = /* @__PURE__ */ new Map();
     let byId = /* @__PURE__ */ new Map();
-    let version = 1;
+    let frames = [];
+    let version = (from?.version ?? 0) + 1;
     let current = build();
     let pending;
     function build() {
       const b = new Builder(doc, ids, counter);
       const root = b.build();
       emitted = b.emitted;
+      frames = b.frames;
       textEnds = b.textEnds;
       byId = new Map([...emitted].map(([n, id]) => [id, n]));
-      for (const sr of b.shadowRoots) {
+      for (const sr of send ? b.shadowRoots : []) {
         if (!observed.has(sr)) {
           observed.add(sr);
           observer.observe(sr, options);
@@ -2646,7 +2667,7 @@ var __spulTree = (() => {
       current = next;
       if (diff.ops.length) {
         version += 1;
-        send({ type: "tree.diff", diff });
+        send?.({ type: "tree.diff", diff });
       }
     }
     function schedule() {
@@ -2654,7 +2675,7 @@ var __spulTree = (() => {
     }
     const choices = new Choices(win);
     const filler = new Filler(win, (input) => isOpen(input) && choices.shut(input));
-    observer.observe(doc, options);
+    if (send) observer.observe(doc, options);
     const docEvents = [
       "input",
       "change",
@@ -2670,9 +2691,11 @@ var __spulTree = (() => {
       "animationend",
       "load"
     ];
-    for (const e of docEvents) doc.addEventListener(e, schedule, true);
-    win.addEventListener("resize", schedule);
-    doc.fonts?.addEventListener("loadingdone", schedule);
+    if (send) {
+      for (const e of docEvents) doc.addEventListener(e, schedule, true);
+      win.addEventListener("resize", schedule);
+      doc.fonts?.addEventListener("loadingdone", schedule);
+    }
     const textAt = (el, x, y) => {
       const held = [...el.childNodes];
       for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
@@ -2704,8 +2727,13 @@ var __spulTree = (() => {
       },
       snapshot() {
         flush();
-        return { version, root: structuredClone(current) };
+        const root = structuredClone(current);
+        if (frames.length === 0) return { version, root };
+        return { version, root, frames: frames.map((el) => ({ node: emitted.get(el), ...placeOf(el) })) };
       },
+      windows: () => frames.map((el) => el.contentWindow),
+      doc,
+      reached: () => ({ n: counter.n, version }),
       hitTest(x, y) {
         flush();
         const el = deepElementFromPoint(doc, x, y);
@@ -2718,10 +2746,11 @@ var __spulTree = (() => {
         }
         return current.id;
       },
-      wheel(id) {
+      wheel(id, part) {
         flush();
         const n = byId.get(id);
         if (!n) return null;
+        if (part) return wheelTowards(doc, n, new DOMRect(part.x, part.y, part.width, part.height));
         if (isElement2(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
         const range2 = doc.createRange();
         range2.selectNodeContents(n);
