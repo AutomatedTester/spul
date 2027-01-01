@@ -6,14 +6,11 @@
 //! clock moves, so the page has settled as far as it can: [`Front`] tells
 //! the settle it is idle then. The probe goes on saying what it waits for,
 //! so the next settle finds out the same way.
-<<<<<<< Updated upstream
-=======
 //!
 //! A page on its way to the next one is the exception. Until the answer
 //! comes, Chrome runs no script in its tab, so nothing can be asked of it and
 //! its clock cannot be moved. Whoever waits for it moves the clock of the
 //! services until they answer ([`Beside::next_page_due`]).
->>>>>>> Stashed changes
 
 use std::{
     sync::{
@@ -65,6 +62,8 @@ enum At {
 
 /// A session's page, with the slice it is in front of.
 pub(crate) struct Front<'a> {
+    /// The page's tab, by the browser's name for it.
+    context: &'a str,
     page: &'a dyn BrowserSession,
     slice: Arc<slice::Live>,
     holder: Holder,
@@ -87,12 +86,14 @@ struct Seen {
 
 impl<'a> Front<'a> {
     pub(crate) fn new(
+        context: &'a str,
         page: &'a dyn BrowserSession,
         slice: Arc<slice::Live>,
         holder: Holder,
         recorder: &'a Recorder,
     ) -> Front<'a> {
         Front {
+            context,
             page,
             slice,
             holder,
@@ -147,15 +148,12 @@ impl<'a> Front<'a> {
         }
     }
 
-<<<<<<< Updated upstream
-=======
     /// Whether the tab has asked for its next page and has no answer.
     fn is_asking(&self) -> bool {
         let mut asked = self.slice.asked_by_page().into_iter();
         asked.any(|c| c.document.as_deref() == Some(self.context) && !c.given_up)
     }
 
->>>>>>> Stashed changes
     /// Names what the services were at when the page did not settle.
     pub(crate) fn explain(&self, mut error: Error) -> Error {
         if let (ErrorKind::NotIdle, Standing::Busy(what)) = (error.data.kind, self.slice.standing())
@@ -413,8 +411,6 @@ impl Beside for Front<'_> {
         self.holder.hold_responses(true).await;
         self.slice.step_to(to_ms).await
     }
-<<<<<<< Updated upstream
-=======
     async fn next_page_due(&self, by_ms: f64) -> ActResult<f64> {
         let (mut work, mut calls) = self.slice.changes();
         loop {
@@ -441,7 +437,6 @@ impl Beside for Front<'_> {
         self.ahead.store(true, Ordering::SeqCst);
         self.slice.step_to(to_ms).await
     }
->>>>>>> Stashed changes
 }
 
 impl Drop for Front<'_> {

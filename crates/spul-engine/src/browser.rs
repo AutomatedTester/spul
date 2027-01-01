@@ -506,7 +506,13 @@ impl Live {
         };
         let slice = self.slice()?;
         let holder = self.gate.lock().await.as_ref().map(SessionGate::holder)?;
-        Some(Front::new(page.tab.as_ref(), slice, holder, &page.recorder))
+        Some(Front::new(
+            page.tab.context(),
+            page.tab.as_ref(),
+            slice,
+            holder,
+            &page.recorder,
+        ))
     }
 
     /// The app as settling and the clock take it: `front`, if there is one.
@@ -577,8 +583,6 @@ impl Live {
         self.settle_slice().await
     }
 
-<<<<<<< Updated upstream
-=======
     /// Opens `url`, and says whether its page may have begun at an earlier
     /// time than the clock's: a service may wait for a timer before it
     /// answers.
@@ -603,7 +607,6 @@ impl Live {
         self.settle_slice().await
     }
 
->>>>>>> Stashed changes
     async fn settle_slice(&self) -> EngineResult<()> {
         match self.slice() {
             Some(slice) => slice.settle().await,
@@ -1603,8 +1606,11 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
-            live.place.open(&params.url).await?;
+            let late = live.load(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
+            if late {
+                live.catch_up().await?;
+            }
             // A page's own are on the run already: its recorder hears them.
             if let Place::Native(_) = live.place {
                 for (level, text) in settled.logs {

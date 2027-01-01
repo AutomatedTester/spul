@@ -34,7 +34,7 @@ use spul_protocol::{
         LogLevel, ProbeClockConfig, ProbeClockState, ProbeMessage,
     },
     timeline::{AdvanceReason, ClockBody, ClockMode, Stream},
-    tool::ToolError,
+    tool::{ToolError, ToolResult},
 };
 use spul_timeline::TimelineWriter;
 
@@ -69,8 +69,6 @@ pub trait Beside: Send + Sync {
     /// timers ran. The clock already reads `to_ms`; the page has yet to
     /// hear it.
     async fn step_to(&self, to_ms: f64) -> ActResult<u64>;
-<<<<<<< Updated upstream
-=======
     /// Ends once the page is on its way to another that waits for a timer of
     /// this, due by `by_ms`, and gives when that is due. Nothing can be asked
     /// of the page then: Chrome runs no script in a tab until its next page
@@ -83,7 +81,6 @@ pub trait Beside: Send + Sync {
     async fn step_ahead(&self, to_ms: f64) -> ActResult<u64> {
         self.step_to(to_ms).await
     }
->>>>>>> Stashed changes
 }
 
 /// Where new documents get their clock from.
@@ -107,13 +104,10 @@ pub struct Soon<'a> {
 /// page whose answers set new timers cannot keep it going.
 const SOON_LIMIT_MS: f64 = 1000.0;
 
-<<<<<<< Updated upstream
-=======
 /// How far a wait moves the clock, at most, for the page's next page to come,
 /// in ms. Most services have given up on what they try again by then.
 const NEXT_PAGE_LIMIT_MS: f64 = 60_000.0;
 
->>>>>>> Stashed changes
 /// How long an advance beside something else may take, on real time, and
 /// how many timers it stops at, at most. A stop costs a few of the page's
 /// real frames, about 50 ms, so an animation at 60 frames a second advances
@@ -324,21 +318,19 @@ impl VirtualClock {
         timeline: &dyn TimelineWriter,
         to_ms: f64,
         ceiling: Duration,
-        Along {
+        along: Along<'_>,
+        moved: &mut Moved,
+    ) -> ActResult<ProbeClockState> {
+        let Along {
             beside,
             documents,
             limit,
-        }: Along<'_>,
-        moved: &mut Moved,
-    ) -> ActResult<ProbeClockState> {
+        } = along;
         let begun = std::time::Instant::now();
         let mut steps = 0;
         loop {
-<<<<<<< Updated upstream
-=======
             // A page on its way may have taken the clock further.
             let to_ms = to_ms.max(self.now_ms());
->>>>>>> Stashed changes
             let mut stop = to_ms;
             if let Some(beside) = beside {
                 let page = clock_now(app).await?.next_due_ms;
@@ -399,8 +391,6 @@ impl VirtualClock {
         }
     }
 
-<<<<<<< Updated upstream
-=======
     /// Waits for `work`, which waits for the page, and moves the clock while
     /// that is on its way to another that waits for what runs beside it. The
     /// next page may have loaded at the time before: see
@@ -464,7 +454,6 @@ impl VirtualClock {
         Ok(())
     }
 
->>>>>>> Stashed changes
     /// Settles the page where its clock stands, when something other than
     /// an input or an advance may have set it going. The probe marks a move
     /// to where it is already as it does any other, so the idle after it is
@@ -639,18 +628,6 @@ impl Soon<'_> {
         cause: Option<&str>,
     ) -> ActResult<Settled> {
         let clock = self.clock;
-<<<<<<< Updated upstream
-        if clock.due_by(&settled, limit).is_none() {
-            return Ok(settled);
-        }
-        let _moving = clock.moving.lock().await;
-        let from = clock.run_ns(clock.now_ms())?;
-        let mut moved = Moved {
-            settled,
-            ..Moved::default()
-        };
-        let mut result = Ok(());
-=======
         if clock.due_by(&moved.settled, limit).is_none() && !moved.at_all {
             return Ok(moved.settled);
         }
@@ -668,7 +645,6 @@ impl Soon<'_> {
                 .catch_up(app, timeline, ceiling, along, &mut moved)
                 .await;
         }
->>>>>>> Stashed changes
         while let (Ok(()), Some(to_ms)) = (&result, clock.due_by(&moved.settled, limit)) {
             result = self
                 .step(app, timeline, (to_ms, limit), ceiling, &mut moved)
@@ -744,6 +720,7 @@ fn record_move(
 }
 
 /// What a move takes along with the page.
+#[derive(Clone, Copy)]
 struct Along<'a> {
     beside: Option<&'a dyn Beside>,
     /// Told of every stop, unless the caller does that after the move.
