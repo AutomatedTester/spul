@@ -187,10 +187,11 @@ env = [
 
 # The service probe conformance suite runs its aiohttp, FastAPI and Django
 # services in the Python probe's environment (probe/python/.venv), the samples
-# as built, and its Ruby service with the gems of the Ruby probe's tests.
+# as built, its shop on Python's drivers for MySQL in an environment of its
+# own, and its Ruby service with the gems of the Ruby probe's tests.
 [build.targets."npm:@spul/probe-conformance"]
 inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
-deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:sample-flask"]
+deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:sample-flask", "py:mysql-shop"]
 env = [
   "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
   "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_MARIADB_BIN", "SPUL_REQUIRE_MARIADB",

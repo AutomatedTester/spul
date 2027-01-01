@@ -34,6 +34,14 @@ requests to other machines to Spul's proxy and refuses the rest.
 `test/outside.test.ts` then checks it, with a stand-in for the proxy
 (`src/outside.ts`).
 
+`test/mysql.test.ts` runs a small shop (`fixtures/mysql`) on each driver for
+MySQL and MariaDB, with a server of each, which it starts and which will not run
+as root. `SPUL_MYSQL_BIN` and `SPUL_MARIADB_BIN` are the directories of their
+programs, where those are not on the `PATH`. Python's drivers are in an
+environment of their own, which `spul build py:mysql-shop` makes:
+`fixtures/mysql/pyproject.toml` says what that takes. What is missing is skipped,
+or fails with `SPUL_REQUIRE_MYSQL=1` and `SPUL_REQUIRE_MARIADB=1`.
+
 `test/celery.test.ts` checks the Python probe with a web server and a worker on
 Celery (`fixtures/celery`), in the Python probe's environment. It needs a
 Redis server, as the BullMQ checks do, and does not run on Windows, which

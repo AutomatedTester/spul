@@ -134,6 +134,10 @@ runs:
         sudo apt-get install -y -qq --no-install-recommends redis-server
         sudo systemctl stop redis-server
         redis-server --version
+    # What mysqlclient, a driver for Python, is built with.
+    - name: Install MySQL's client library
+      shell: bash
+      run: sudo apt-get install -y -qq --no-install-recommends libmysqlclient-dev pkg-config
     # The runner has MySQL, which MariaDB's package would take the place of. So
     # its programs are unpacked beside it, with the one library they lack.
     - name: Install MariaDB
