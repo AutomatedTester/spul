@@ -2383,7 +2383,7 @@ test("window.open is waited for if it opens a tab", async () => {
     w.win.open = () => answer(tab);
     const { t, sent } = tracker();
     installIdle(w.win as never, t);
-    w.win.open!(...args);
+    (w.win.open as (...args: unknown[]) => unknown)(...args);
     return { w, sent };
   };
   const busy = async (p: ReturnType<typeof opened>) => {
