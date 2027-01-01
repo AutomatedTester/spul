@@ -180,7 +180,7 @@ async fn launch() -> Option<Arc<Browser>> {
             return None;
         }
     };
-    Some(Arc::new(within(Browser::launch(&options)).await.unwrap()))
+    Some(Arc::new(Browser::launch(&options).await.unwrap()))
 }
 
 /// A browser, or a tab in a user context of its own, with both probes in

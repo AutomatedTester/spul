@@ -6,7 +6,7 @@ use std::{path::Path, time::Duration};
 
 use common::free_port;
 use serde_json::{json, Value};
-use spul_browser::browser::LaunchOptions;
+use spul_browser::browser::{BrowserKind, LaunchOptions};
 use spul_build::driver::Driver;
 use spul_daemon::{
     engine::{Engine, ForkPoint, Session},
@@ -3297,6 +3297,131 @@ async fn a_tap_reaches_every_service_behind_the_page_in_one_trace() {
     let run = api.end().await;
     assert_eq!(run.outcome, RunOutcome::Pass);
     assert!(run.nondeterminism.is_empty(), "{:?}", run.nondeterminism);
+}
+
+/// A form without JavaScript sends its file as it loads the next page. Chrome
+/// does not tell a file's bytes of a request that it holds.
+#[tokio::test]
+async fn a_form_the_page_posts_itself_brings_its_file_to_the_service() {
+    let dir = repo(TIMED, "");
+    let page = APP
+        .replace(
+            "<button onclick=\"load('/asks.js')\">Data</button>",
+            "<form method=post enctype=multipart/form-data><input type=file name=photo aria-label=Photo>
+<button formaction=/sent#top>Send</button> <button formaction=/moved>Move</button> <button formaction=/kept>Keep</button>
+<button formaction=/broken>Break</button></form><script>
+const photo = new DataTransfer();
+photo.items.add(new File([new Uint8Array(300000).map((_, i) => i * 7)], 'mug.png'));
+document.querySelector('input').files = photo.files;
+</script>",
+        )
+        .replace(
+            "        if self.path == \"/orders\":
+            try:",
+            "        if self.path == \"/broken\":
+            return self.connection.shutdown(socket.SHUT_RDWR)
+        if self.path == \"/moved\":
+            self.send_response(307)
+            self.send_header(\"location\", \"/sent\")
+            self.send_header(\"content-length\", \"0\")
+            return self.end_headers()
+        if self.path in (\"/sent\", \"/kept\"):
+            photo = bytes(i * 7 % 256 for i in range(300000))
+            whole = b'filename=\"mug.png\"' in body and photo in body
+            if self.path == \"/sent\":
+                return self.answer(200, b\"<h1>Sent whole at 0</h1>\" if whole else b\"Cut\", \"text/html\")
+            self.send_response(303)
+            self.send_header(\"location\", \"/done\" if whole else \"/cut\")
+            self.send_header(\"content-length\", \"0\")
+            return self.end_headers()
+        if self.path == \"/orders\":
+            try:",
+        )
+        .replace(
+            "        if self.path == \"/next\":",
+            "        if self.path == \"/done\":
+            return self.answer(200, b\"<h1>Kept whole at 0</h1>\", \"text/html\")
+        if self.path == \"/next\":",
+        );
+    assert_eq!(page.matches("/done").count(), 2);
+    assert_eq!(page.matches("formaction").count(), 4);
+    std::fs::write(dir.path().join("app.py"), page).unwrap();
+    for (button, says, steps) in [
+        (
+            "Send",
+            "Sent whole at 0",
+            &[
+                ("POST", "/sent", Value::Null),
+                ("POST", "/sent", json!(200)),
+            ][..],
+        ),
+        (
+            "Move",
+            "Sent whole at 0",
+            &[
+                ("POST", "/moved", Value::Null),
+                ("POST", "/moved", json!(307)),
+                ("POST", "/sent", Value::Null),
+                ("POST", "/sent", json!(200)),
+            ],
+        ),
+        (
+            "Keep",
+            "Kept whole at 0",
+            &[
+                ("POST", "/kept", Value::Null),
+                ("POST", "/kept", json!(303)),
+                ("GET", "/done", Value::Null),
+                ("GET", "/done", json!(200)),
+            ],
+        ),
+    ] {
+        let Some(api) = behind(dir.path()).await else {
+            return;
+        };
+        let done = api.tap(button).await;
+        assert_eq!(done["outcome"], "pass", "{done:#}");
+        assert_eq!(api.says().await, [says]);
+        let tapped = api.events(Stream::Action).pop().unwrap().seq.to_string();
+        let calls = api.events(Stream::Network);
+        let calls: Vec<_> = calls
+            .iter()
+            .filter(|e| e.cause.as_deref() == Some(&*tapped))
+            .map(|e| {
+                let url = e.body["url"].as_str().unwrap();
+                let path = url.strip_prefix("http://shop").unwrap();
+                let path = path.trim_end_matches("#top");
+                (
+                    e.body["method"].as_str().unwrap(),
+                    path,
+                    e.body["status"].clone(),
+                )
+            })
+            .collect();
+        // Firefox does not tell of a redirect it was given:
+        // <https://bugzilla.mozilla.org/show_bug.cgi?id=2087477>.
+        let firefox = browser().is_some_and(|b| b.browser == BrowserKind::Firefox);
+        let steps = steps
+            .iter()
+            .filter(|s| !firefox || (s.2 != 303 && s.2 != 307));
+        assert_eq!(calls, steps.cloned().collect::<Vec<_>>());
+        let run = api.end().await;
+        assert_eq!(run.outcome, RunOutcome::Pass);
+        assert!(run.nondeterminism.is_empty(), "{:?}", run.nondeterminism);
+    }
+    // A service that hangs up fails the request, as it does any other.
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Break").await;
+    let calls = api.events(Stream::Network);
+    let failed = calls.iter().find(|e| e.body["phase"] == "error").unwrap();
+    assert_eq!(failed.body["url"], "http://shop/broken");
+    assert!(
+        ["net::ERR_FAILED", "NS_ERROR_ABORT"].contains(&failed.body["error"].as_str().unwrap()),
+        "{failed:?}"
+    );
+    api.end().await;
 }
 
 /// The page's gate has no say over a call between services, so its error is
