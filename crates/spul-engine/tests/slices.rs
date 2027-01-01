@@ -1746,8 +1746,8 @@ fn cannot_run_mongodb(e: &Error) {
     eprintln!("skipped: {}", e.message);
 }
 
-#[tokio::test]
-async fn a_request_settles_once_mongodb_has_what_it_wrote() {
+/// A shop that keeps its orders and who is signed in in MongoDB.
+fn shop_on_mongodb() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let shop = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../probe/conformance/fixtures/mongodb/shop.mjs");
@@ -1773,6 +1773,32 @@ slice = "shop"
         free_port(),
     );
     std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_mongodb_document_expires_once_the_sessions_clock_says_so() {
+    let dir = shop_on_mongodb();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_mongodb(&e),
+    };
+    let ask = async |path: &str| api.post(path, json!({"customer": "ada"})).await;
+    let advance = |minutes: u64| {
+        let params = json!({"ms": minutes * 60_000});
+        api.call(Method::ClockAdvance, params)
+    };
+    ask("/sign-in").await;
+    advance(59).await.unwrap();
+    assert_eq!(ask("/signed-in").await, json!(["ada"]));
+    advance(61).await.unwrap();
+    assert_eq!(ask("/signed-in").await, json!([]));
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_request_settles_once_mongodb_has_what_it_wrote() {
+    let dir = shop_on_mongodb();
     let api = match start(dir.path()).await {
         Ok(api) => api,
         Err(e) => return cannot_run_mongodb(&e),

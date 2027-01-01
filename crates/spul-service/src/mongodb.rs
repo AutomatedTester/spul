@@ -9,7 +9,7 @@
 //! has its replica set taken out, and each copy starts one anew.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,11 +21,14 @@ use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::time::{sleep, timeout, Instant};
 
 use crate::directory::{copy, free_port, Directory};
-use crate::engine::{self, Server};
+use crate::engine::{self, Clock, Server};
 use crate::run::{failed_saying, Process};
 use crate::system;
 
+mod expiry;
 mod wire;
+
+use expiry::Expiry;
 
 /// How often a start is tried again on another port, when something else
 /// took the free one first.
@@ -138,18 +141,7 @@ impl Mongodb {
     /// Runs one command about `database`, and returns what it answered. One
     /// that fails is a tool error.
     pub async fn ask(&self, database: &str, command: Document) -> ToolResult<Document> {
-        let what = command.keys().next().cloned().unwrap_or_default();
-        let why = match timeout(ANSWER, wire::ask(self.port, database, command)).await {
-            Ok(Ok(answer)) => match refused(&answer) {
-                Some(why) => why,
-                None => return Ok(answer),
-            },
-            Ok(Err(e)) => e.to_string(),
-            Err(_) => format!("no answer in {} s", ANSWER.as_secs()),
-        };
-        Err(internal(format!(
-            "MongoDB database {database}: {what} failed: {why}"
-        )))
+        ask(self.port, database, command).await
     }
 
     /// Stops it once it has written all its data.
@@ -260,6 +252,11 @@ impl Server for Mongodb {
         self.ask("admin", expire).await.map(drop)
     }
 
+    /// Of all its databases, as an app may make others.
+    fn clock(&self, _databases: BTreeSet<String>) -> Option<Box<dyn Clock>> {
+        Some(Box::new(Expiry::of(self.port)))
+    }
+
     async fn stop(self: Box<Self>) -> ToolResult<()> {
         Mongodb::stop(*self).await
     }
@@ -285,6 +282,34 @@ impl engine::Template for Template {
             .unwrap_or_else(|e| Err(internal(format!("copying MongoDB's data: {e}"))))?;
         Ok(Box::new(Mongodb::on(program, dir, true).await?))
     }
+}
+
+/// Runs one command about `database` on the server on `port`, and returns
+/// what it answered. One that fails is a tool error.
+async fn ask(port: u16, database: &str, command: Document) -> ToolResult<Document> {
+    ask_unless(port, database, command, |_| false).await
+}
+
+/// As `ask`, but for an answer that is `fine` though it says that the
+/// command failed.
+async fn ask_unless(
+    port: u16,
+    database: &str,
+    command: Document,
+    fine: fn(&Document) -> bool,
+) -> ToolResult<Document> {
+    let what = command.keys().next().cloned().unwrap_or_default();
+    let why = match timeout(ANSWER, wire::ask(port, database, command)).await {
+        Ok(Ok(answer)) => match refused(&answer) {
+            Some(why) if !fine(&answer) => why,
+            _ => return Ok(answer),
+        },
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => format!("no answer in {} s", ANSWER.as_secs()),
+    };
+    Err(internal(format!(
+        "MongoDB database {database}: {what} failed: {why}"
+    )))
 }
 
 /// Why the server did not do all that a command asks. A write that fails is
