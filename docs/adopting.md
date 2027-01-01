@@ -166,9 +166,9 @@ inputs = ["migrations", "migrate.js"]
 - **`engine`** is `"mysql"` or `"mariadb"`. Most drivers are for both, so check which
   one `spul init` wrote.
 - **`url`** is for a library that takes its driver from the address. It is
-  `mysql://{user}@{host}:{port}/{database}` if you leave it out. SQLAlchemy with PyMySQL
-  needs `mysql+pymysql://{user}@{host}:{port}/{database}`, and Rails with the gem
-  `trilogy` needs `trilogy://{user}@{host}:{port}/{database}`.
+  `mysql://{user}@{host}:{port}/{database}` if you leave it out. Others need
+  another scheme with the same rest: `mysql+pymysql` for SQLAlchemy with PyMySQL,
+  `mariadb` for the npm package of that name, and `trilogy` for Rails with that gem.
 - **If Spul does not find the server**, set `SPUL_MYSQL_BIN` or `SPUL_MARIADB_BIN` to
   the directory its programs are in.
 - **The user has no password**, so an app that refuses to start without one needs a

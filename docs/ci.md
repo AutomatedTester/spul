@@ -130,7 +130,7 @@ accounts, and leave out what must not be kept with
 | Ruby | `ruby/setup-ruby` with your version. `spul ci` runs `bundle install` |
 | Postgres in `[databases]` of `spul.toml` | Nothing on `ubuntu-latest`, which has Postgres. Spul starts one of its own for the tests |
 | MySQL in `[databases]` | Nothing on `ubuntu-latest`, which has MySQL |
-| MariaDB in `[databases]` | `sudo apt-get update && sudo apt-get install -y mariadb-server-core` as a step. It takes the place of the runner's MySQL |
+| MariaDB in `[databases]` | `sudo apt-get update && sudo apt-get install -y mariadb-server-core mariadb-client-core` as a step. They take the place of the runner's MySQL |
 | Redis in `[databases]` | `sudo apt-get update && sudo apt-get install -y redis-server` as a step. Spul starts one of its own from it |
 | Tests that use a database you start yourself | A [service container](https://docs.github.com/en/actions/tutorials/use-containerized-services), with its address in the step's `env` |
 | A variable the app cannot start without | A made-up value in the service's `env` in `spul.toml`, not a secret |
