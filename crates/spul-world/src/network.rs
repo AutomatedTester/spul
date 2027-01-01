@@ -70,6 +70,7 @@ use crate::{
     faults::Applied,
     gate::{Decision, Gate, Mode},
     paused::{Paused, PAUSED},
+    redact::Redactor,
     services::{self, Answer, PageRequest, SendError, ServiceGate, BROWSER},
     tape,
 };
@@ -191,7 +192,7 @@ pub struct Handled {
     /// two were not compared.
     pub unread: bool,
     /// What it sent, empty for nothing: `None` while that is not known, or
-    /// when the browser would not say.
+    /// when the browser would not say. Without what the world redacts.
     pub body: Option<Bytes>,
     /// The faults it met.
     pub faults: Vec<FaultRef>,
@@ -746,6 +747,7 @@ impl Interceptor {
         let (caught, catches) = mpsc::unbounded_channel();
         me.caught = Some(caught.clone());
         let task = Task {
+            redactor: Redactor::of(Some(&options.world)),
             owner,
             services: services.clone(),
             answers,
@@ -1849,6 +1851,8 @@ enum Taken {
 }
 
 struct Task {
+    /// For the bodies that the run keeps.
+    redactor: Redactor,
     owner: Arc<dyn HasBidi>,
     /// The slice the page is in front of.
     services: Option<Arc<ServiceGate>>,
@@ -2369,6 +2373,7 @@ impl Task {
             .insert((id.clone(), redirect_count), params.clone());
         let what = format!("{method} {url}");
         let asked = (method.clone(), url.clone());
+        let kind = header(&request["headers"], "content-type");
         let handled = Handled {
             request: id.clone(),
             redirect_count,
@@ -2378,7 +2383,7 @@ impl Task {
             periodic,
             differs,
             unread,
-            body,
+            body: body.map(|b| self.redactor.bytes(&b, kind)),
             faults: faults.refs.clone(),
         };
         // In place before the browser hears it, so a recorder that sees the
@@ -2492,7 +2497,8 @@ impl Task {
         let body = self.request_body(params, &asked.method, kind);
         match body.await {
             Ok(body) => {
-                lock(&self.state).handled[index].body = Some(body.clone());
+                let kept = self.redactor.bytes(&body, Some(kind));
+                lock(&self.state).handled[index].body = Some(kept);
                 asked.body = body;
             }
             Err(why) => {
@@ -2577,7 +2583,10 @@ impl Task {
             index,
         }) = self.files.insert(key.clone(), held)
         {
-            lock(&self.state).handled[index].body = Some(missed.body.clone());
+            let kind = asked.headers.get("content-type");
+            let kind = kind.and_then(|k| k.to_str().ok());
+            let kept = self.redactor.bytes(&missed.body, kind);
+            lock(&self.state).handled[index].body = Some(kept);
             asked.body = missed.body;
             self.ask(services, *asked, key, index);
         }
