@@ -1,0 +1,18 @@
+# The shop's drivers for Python, and Django on one of them. It has no build
+# system, so `spul build py:mysql-shop` installs them into .venv. mysqlclient
+# has a wheel for Windows alone. On Linux it is built, which takes a C
+# compiler, pkg-config and the client library of MySQL or MariaDB with its
+# headers (libmysqlclient-dev or libmariadb-dev on Debian and Ubuntu). On a Mac
+# the checks of it are skipped unless it is installed there by hand.
+[project]
+name = "mysql-shop"
+version = "0.1.0"
+description = "A small shop on MySQL or MariaDB, with each of Python's drivers"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+  "aiomysql==0.3.2",
+  "django==6.1.4",
+  "mysqlclient==2.3.2; sys_platform != 'darwin'",
+  "pymysql==1.2.4",
+]

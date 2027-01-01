@@ -14,7 +14,7 @@ import threading
 import time
 import warnings
 
-from . import _celery, _celery_beat, _clock, _db, _django_tasks, _http, _jobs, _outside, _procrastinate, _servers, _ws
+from . import _celery, _celery_beat, _clock, _db, _django_tasks, _http, _jobs, _mysql, _outside, _procrastinate, _servers, _ws
 
 PROBE_NAME = "spul-probe-python"
 PROBE_VERSION = "0.1.0"
@@ -296,6 +296,7 @@ def _install(probe):
     _db.instrument_asyncpg(delegate)
     _db.instrument_psycopg(delegate)
     _db.instrument_django(delegate)
+    _mysql.instrument(delegate)
     _django_tasks.instrument(delegate)
     _procrastinate.instrument(delegate)
     _celery.instrument(delegate)
