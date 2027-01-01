@@ -335,6 +335,15 @@ impl Engine for Big {
             body: body.map(<[u8]>::to_vec),
             unread: false,
         };
+        // Each a little under 2,000 bytes, and longer as a reply writes it.
+        let longer = match p.run.as_str() {
+            "r-escapes" => Some("\u{1}".repeat(1900)),
+            "r-numbers" => Some(format!("[{}1e15]", "1e15,".repeat(380))),
+            _ => None,
+        };
+        if let Some(body) = longer {
+            return Ok(vec![sent(0, Some(body.as_bytes()))]);
+        }
         if p.run == "r-bodies" {
             let all = bodies();
             let all = all.iter().enumerate();
@@ -927,6 +936,17 @@ async fn a_body_is_given_as_json_or_text_or_behind_a_handle() {
     assert_eq!(said(7, "text"), None);
     let r = ok(rpc(&daemon, "request.list", list(20_000)).await);
     assert_eq!(r["requests"][5]["text"], json!("é".repeat(1500)));
+}
+
+#[tokio::test]
+async fn a_body_that_a_reply_writes_longer_than_it_was_stays_in_budget() {
+    let daemon = Daemon::new(Big::default());
+    for run in ["r-escapes", "r-numbers"] {
+        let params = json!({"run": run, "max_bytes": 4000});
+        let r = ok(rpc(&daemon, "request.list", params).await);
+        bounded("RequestListResult", &r, 4000);
+        assert!(r["requests"][0]["handle"].is_string(), "{r}");
+    }
 }
 
 #[test]
