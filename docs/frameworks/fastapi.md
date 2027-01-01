@@ -41,8 +41,8 @@ slice = "shop-fastapi"
 - **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
   own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
   directory.
-- **Or MongoDB**, 7.0 or later. For a project that requires PyMongo, Beanie or
-  MongoEngine, `spul init` writes `engine = "mongodb"`. The app gets its URL as
+- **Or MongoDB**, 7.0 or later. For a project that requires PyMongo, Motor,
+  Beanie or MongoEngine, `spul init` writes `engine = "mongodb"`. The app gets its URL as
   `MONGODB_URI`, or as the name in `variable`. If Spul does not find `mongod`, set
   `SPUL_MONGOD` to it. CI tests PyMongo alone.
 - **The worker.** `spul init` says that the shop has Procrastinate jobs, and leaves

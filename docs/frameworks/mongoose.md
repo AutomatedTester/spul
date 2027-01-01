@@ -29,8 +29,8 @@ slice = "sample-mongoose"
 ```
 
 **The variable** that the app reads its URL from is `MONGODB_URI`, unless your
-`.env.example` has another one with a `mongodb://` URL. Then `spul init` adds it as
-`variable`.
+`.env.example` or your Prisma schema has another one for it. Then `spul init` adds it
+as `variable`.
 
 ## What to add
 
@@ -54,9 +54,22 @@ slice = "sample-mongoose"
 ## Test it
 
 A test sends requests with `session.send`, and Spul answers once the API has settled.
-`session.history` then has each command as a query, such as
-`find returns {order, status}`: the collection and the fields of the filter, and never
-a value. [The suite of this API](../../probe/conformance/samples/suite/) is the one
+`client: "none"` says that it needs no browser:
+
+```ts
+import assert from "node:assert/strict";
+import { test } from "@spul/test";
+
+test("an order's returns are found by the order", { client: "none" }, async (session) => {
+  await session.send("sample-mongoose", { method: "GET", path: "/returns?order=1001" });
+  const { events } = await session.timeline({ streams: ["service"] });
+  const statements = events.map((event) => (event.body as { statement?: string }).statement);
+  assert.ok(statements.includes("find returns {order}"));
+});
+```
+
+The timeline has each command as a statement: the collection and the fields of the
+filter, and never a value. [The suite of this API](../../probe/conformance/samples/suite/) is the one
 that runs on Postgres too.
 
 ## What Spul follows
