@@ -765,6 +765,7 @@ impl Interceptor {
             redirected: HashMap::new(),
             caught: HashMap::new(),
             catches: caught,
+            files: HashMap::new(),
         };
         lock(&me.state).failed = Some(HashSet::new());
         let (stop, stopped) = oneshot::channel();
@@ -1712,7 +1713,9 @@ fn page_body(bytes: &Value, size: usize, content_type: &str) -> Option<Bytes> {
 /// is enough: <https://issues.chromium.org/issues/600808126>.
 ///
 /// `None` when the event does not have all of it, as for a form with a file,
-/// and in other browsers.
+/// and in other browsers. The catcher reads a form with a file for a
+/// service instead, for the same bug, unless the page names the service by its
+/// port on this machine, which takes no proxy: see [`Task::fetch_file`].
 fn told_body(request: &Value) -> Option<Bytes> {
     let size = request["bodySize"].as_u64()?;
     if size > MAX_RECORDED_BODY {
@@ -1911,6 +1914,9 @@ struct Task {
     /// The requests caught, until the browser is done with them.
     caught: HashMap<Hop, CaughtHop>,
     catches: mpsc::UnboundedSender<Caught>,
+    /// The forms with a file that the browser sends to the catcher, until
+    /// they are answered: see [`Task::fetch_file`].
+    files: HashMap<Hop, WithFile>,
     /// The method and URL of each image that nothing held, by its request's
     /// id: an escape, unless its response says that the page had it already.
     at_hand: HashMap<String, String>,
@@ -1939,6 +1945,25 @@ struct CaughtHop {
     /// Whether the browser may refuse the page the answer. It then says that
     /// the request failed.
     refusable: bool,
+}
+
+/// Whether the browser refused a command because the page that made the request
+/// has gone. Chrome has a word of its own for one held as the page left.
+fn is_gone(e: &BidiError) -> bool {
+    matches!(e, BidiError::Command { error, message, .. }
+        if error == "no such request" || message.contains("Invalid InterceptionId"))
+}
+
+/// A form with a file, which the gate let the browser send to the catcher.
+enum WithFile {
+    /// Its service is asked once the catcher has its body.
+    OnItsWay {
+        services: Arc<ServiceGate>,
+        asked: Box<PageRequest>,
+        index: usize,
+    },
+    /// The catcher holds it for its service's answer.
+    Held(oneshot::Sender<Reply>),
 }
 
 /// Marks the task ended when dropped, even by a panic, and wakes whoever
@@ -2485,6 +2510,13 @@ impl Task {
         index: usize,
     ) {
         self.asked.insert(key.clone());
+        let request = &params["request"];
+        let url = request["url"].as_str().unwrap_or_default();
+        let catching = lock(&self.state).catching && !self.caught.contains_key(&key);
+        if catching && posts_file(request) && catcher::is_catchable(url) {
+            self.fetch_file(services, asked, key, index).await;
+            return;
+        }
         let kind = asked.headers.get("content-type");
         let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
         let body = self.request_body(params, &asked.method, kind);
@@ -2492,7 +2524,6 @@ impl Task {
             Ok(body) => asked.body = body,
             Err(why) => {
                 let method = &asked.method;
-                let url = params["request"]["url"].as_str().unwrap_or_default();
                 let e = format!("{method} {url}: {why}");
                 {
                     let mut state = lock(&self.state);
@@ -2504,13 +2535,91 @@ impl Task {
                 return;
             }
         }
+        self.ask(services, asked, key, index);
+    }
+
+    /// Has the browser send a form with a file, whose body it does not tell
+    /// while it holds it (see [`told_body`]). It goes no further than the
+    /// catcher, which has all of it, and holds it until its service answers.
+    async fn fetch_file(
+        &mut self,
+        services: Arc<ServiceGate>,
+        asked: PageRequest,
+        key: Hop,
+        index: usize,
+    ) {
+        let asked = Box::new(asked);
+        let on_its_way = WithFile::OnItsWay {
+            services,
+            asked,
+            index,
+        };
+        self.files.insert(key.clone(), on_its_way);
+        let go = json!({"request": key.0});
+        match self.answer("network.continueRequest", go).await {
+            Ok(_) => {}
+            // The page went away: nothing waits for it.
+            Err(e) if is_gone(&e) => {
+                // Or Chrome takes no answer for it: see `send`.
+                if self.told.is_mixed_up(&key) {
+                    let mut state = lock(&self.state);
+                    let handled = &state.handled[index];
+                    let what = format!("{} {}", handled.method, handled.url);
+                    state.lost(&what);
+                }
+                self.give_up(&key);
+            }
+            Err(e) => {
+                self.files.remove(&key);
+                let why = format!("its file could not be read: {e}");
+                let answer = Err(SendError::Spul(why));
+                let _ = self.answers.send(Answered { key, answer, index });
+            }
+        }
+    }
+
+    /// Passes `missed` on to its service if it is a form with a file that is
+    /// on its way here. Gives it back if it is not.
+    fn file_came(&mut self, missed: Missed) -> Option<Missed> {
+        // Its type names what parts its fields, which is another for each
+        // form sent.
+        let kind = missed.headers.get("content-type");
+        let is_it = |index: usize, asked: &PageRequest| {
+            let state = lock(&self.state);
+            let handled = &state.handled[index];
+            kind == asked.headers.get("content-type")
+                && handled.method == missed.method
+                // Only the browser knows of a fragment.
+                && handled.url.split('#').next() == Some(&*missed.url)
+        };
+        let key = self.files.iter().find_map(|(key, file)| match file {
+            WithFile::OnItsWay { asked, index, .. } => is_it(*index, asked).then(|| key.clone()),
+            WithFile::Held(_) => None,
+        });
+        let Some(key) = key else { return Some(missed) };
+        let held = WithFile::Held(missed.reply);
+        if let Some(WithFile::OnItsWay {
+            services,
+            mut asked,
+            index,
+        }) = self.files.insert(key.clone(), held)
+        {
+            asked.body = missed.body;
+            self.ask(services, *asked, key, index);
+        }
+        None
+    }
+
+    /// Asks the service. Its answer comes back as [`Answered`].
+    fn ask(&mut self, services: Arc<ServiceGate>, asked: PageRequest, key: Hop, index: usize) {
         let answers = self.answers.clone();
         let mut asking = Box::pin(async move {
             if let Some(answer) = services.ask(asked).await {
                 let _ = answers.send(Answered { key, answer, index });
             }
         });
-        // Begun here, so services are asked in the order the page asked.
+        // Begun here, so services are asked in the order the page asked. Only a
+        // form with a file is asked later, once it is here.
         if asking.as_mut().now_or_never().is_none() {
             self.asking.spawn(asking);
         }
@@ -2605,6 +2714,7 @@ impl Task {
     fn give_up(&mut self, key: &(String, u64)) {
         self.documents.remove(key);
         self.asked_by.remove(key);
+        self.files.remove(key);
         if let (true, Some(services)) = (self.asked.remove(key), &self.services) {
             services.give_up(key);
         }
@@ -2792,6 +2902,14 @@ impl Task {
         if self.caught.contains_key(&hop) {
             return self.answer_caught(hop, command, &args, redirect);
         }
+        if let Some(WithFile::Held(reply)) = self.files.remove(&hop) {
+            let answer = self.reply(&hop, command, &args);
+            if matches!(answer, Reply::Drop) {
+                self.told.refused(hop.clone());
+            }
+            self.redirected.extend(redirect.map(|r| (hop, r)));
+            return reply.send(answer).is_ok();
+        }
         match self.answer(command, args).await {
             Ok(_) => {
                 self.redirected.extend(redirect.map(|r| (hop.clone(), r)));
@@ -2856,6 +2974,9 @@ impl Task {
                 self.settled(&hop);
                 return;
             }
+        };
+        let Some(missed) = self.file_came(missed) else {
+            return;
         };
         let Missed {
             method,
@@ -2931,22 +3052,10 @@ impl Task {
         }
     }
 
-    /// Gives the browser the answer to a caught request. Gives whether it is
-    /// still there to take it.
-    fn answer_caught(
-        &mut self,
-        hop: Hop,
-        command: &str,
-        args: &Value,
-        redirect: Option<Redirect>,
-    ) -> bool {
-        let Some(caught) = self.caught.get_mut(&hop) else {
-            return false;
-        };
-        let Some(reply) = caught.reply.take() else {
-            return false;
-        };
-        let answer = match command {
+    /// What the catcher does with a request it holds, as `command` and its
+    /// `args` tell the browser of one that the browser holds.
+    fn reply(&self, hop: &Hop, command: &str, args: &Value) -> Reply {
+        match command {
             "network.provideResponse" => match response(args) {
                 Some(response) => {
                     let delivered = Delivered {
@@ -2959,6 +3068,24 @@ impl Task {
             },
             "network.continueRequest" => Reply::Forward,
             _ => Reply::Drop,
+        }
+    }
+
+    /// Gives the browser the answer to a caught request. Gives whether it is
+    /// still there to take it.
+    fn answer_caught(
+        &mut self,
+        hop: Hop,
+        command: &str,
+        args: &Value,
+        redirect: Option<Redirect>,
+    ) -> bool {
+        let answer = self.reply(&hop, command, args);
+        let Some(caught) = self.caught.get_mut(&hop) else {
+            return false;
+        };
+        let Some(reply) = caught.reply.take() else {
+            return false;
         };
         if let Reply::Answer(response, _) = &answer {
             let status = response.status().as_u16();

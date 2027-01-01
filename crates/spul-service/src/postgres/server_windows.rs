@@ -22,10 +22,6 @@ const DROP_GRACE: u32 = 1;
 /// How long dropping one waits for a `pg_ctl` that is starting it.
 const STARTED_WITHIN: Duration = Duration::from_secs(10);
 
-/// How long a stopped server's directory has to be deleted. Windows deletes
-/// no file that a process of the server's still has open as it ends.
-pub(super) const DELETE_GRACE: Duration = Duration::from_secs(5);
-
 /// Where each version of Postgres is installed, by its number.
 pub(super) fn installed() -> PathBuf {
     PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default()).join("PostgreSQL")
