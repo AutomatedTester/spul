@@ -2286,6 +2286,7 @@ const noise = async () => {
   for (noisy = true; ; await unseen(400)) setImmediate(() => {});
 };
 const tick = () => setTimeout(tick, 499);
+const ask = async () => (await fetch(process.env.SPUL_SERVICE_PRICING_URL + "/queue")).text();
 // As a pool does with a connection nobody uses.
 let resting;
 const rest = () => (resting = setTimeout(() => {}, 10_000));
@@ -2305,6 +2306,10 @@ const pages = {
     }
   })(),
   "/once": () => void setTimeout(() => {}, 500),
+  // Asks the other service for what the page after it asks for too.
+  "/queue": () => time(900),
+  "/warms": () => void ask(),
+  "/reads": () => time(500).then(ask),
   "/pool": () => void rest(),
   "/left": () => [499, 20_000].forEach((ms) => void setTimeout(() => {}, ms)),
   "/ticks": tick,
@@ -2343,6 +2348,7 @@ http.createServer(async (req, res) => {
   res.end(`<!doctype html><meta charset=utf-8><body><a href=/later>Later</a>
 <a href=/late>Late</a><a href=/tries>Tries</a><a href=/works>Works</a>
 <a href=/guards>Guards</a><a href=/pooled>Pooled</a><a href=/ponders>Ponders</a>
+<a href=/reads>Reads</a>
 <button onclick="fetch('/late', { keepalive: true })">Ask</button>
 <button id=time>Time</button><h1></h1><script>
 document.querySelector('#time').onclick = () =>
@@ -2424,13 +2430,12 @@ async fn a_page_that_is_worked_on_stays_while_its_service_asks_another_again_and
     let asks = r#"if (process.env.SPUL_SERVICE === "shop") (async () => {
   const queue = process.env.SPUL_SERVICE_PRICING_URL;
   while (!(await fetch(`${queue}/healthz`).catch(() => {}))) await new Promise(setImmediate);
-  for (;;) await (await fetch(`${queue}/queue`)).text();
+  for (let n = 0; ; n++) await (await fetch(`${queue}/queue?after=${n}`)).text();
 })();
 http.createServer("#;
-    let app = COMES_LATE.replace("http.createServer(", asks).replace(
-        "  \"/healthz\"",
-        "  \"/queue\": () => time(900),\n  \"/healthz\"",
-    );
+    let app = COMES_LATE
+        .replace("http.createServer(", asks)
+        .replace("pages[req.url]", "pages[req.url.split('?')[0]]");
     let dir = repo_in_node(TIMED, &app);
     let Some(api) = behind(dir.path()).await else {
         return;
@@ -2438,6 +2443,14 @@ http.createServer("#;
     api.follow("Works").await.unwrap();
     assert_eq!(api.time().await, "/works at 1000");
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_page_that_waits_for_what_an_earlier_one_asked_for_is_waited_for() {
+    let Some(time) = came_late("/warms", "Reads").await else {
+        return;
+    };
+    assert_eq!(time, "/reads at 1400");
 }
 
 #[tokio::test]
