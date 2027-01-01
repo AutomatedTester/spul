@@ -1,12 +1,13 @@
 //! Settling: waiting for the probe's idle signal, never for a timer.
 
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
 
 use spul_protocol::protocol::{
     Error, ErrorKind, LogLevel, Method, NextCall, ProbeMessage, BUSY_CLOCK, BUSY_LIFECYCLE,
 };
 
 use spul_timeline::TimelineWriter;
+use tokio::time::Instant;
 
 use crate::{ActResult, App};
 
@@ -74,7 +75,7 @@ impl Settled {
 /// future is dropped (a `tokio::sync::mpsc` receiver is safe).
 pub async fn settle(app: &dyn App, from: SettleFrom, ceiling: Duration) -> ActResult<Settled> {
     let mut escaped = Vec::new();
-    let mut settled = settle_with(app, from, ceiling, None, &mut |unsure| {
+    let mut settled = settle_with(app, from, ceiling, None, None, &mut |unsure| {
         if let Unsure::Clock(api, detail) = unsure {
             escaped.push((api, detail));
         }
@@ -95,27 +96,54 @@ pub async fn settle_recording(
     ceiling: Duration,
     timeline: &dyn TimelineWriter,
 ) -> ActResult<Settled> {
-    settle_or_soon(app, from, ceiling, timeline, None).await
+    settle_or_soon(app, from, ceiling, timeline, None, None).await
 }
 
 /// Like [`settle_recording`], but also ends once the page waits for its
 /// hydration alone and a soon timer that falls due `within` these times,
 /// after the first and up to the second: that timer may be what the
-/// hydration waits for.
+/// hydration waits for. Each time the clock moves for a page on its way, by
+/// `moves`, the ceiling counts from there.
 pub(crate) async fn settle_or_soon(
     app: &dyn App,
     from: SettleFrom,
     ceiling: Duration,
     timeline: &dyn TimelineWriter,
     within: Option<(f64, f64)>,
+    moves: Option<&Moves>,
 ) -> ActResult<Settled> {
-    settle_with(app, from, ceiling, within, &mut |unsure| match unsure {
-        Unsure::Clock(api, detail) => crate::record_escapes(timeline, &[(api, detail)]),
-        Unsure::Hydration(framework) => {
-            Ok(timeline.declare_nondeterminism(&format!("hydration: {framework}"))?)
-        }
-    })
+    settle_with(
+        app,
+        from,
+        ceiling,
+        within,
+        moves,
+        &mut |unsure| match unsure {
+            Unsure::Clock(api, detail) => crate::record_escapes(timeline, &[(api, detail)]),
+            Unsure::Hydration(framework) => {
+                Ok(timeline.declare_nondeterminism(&format!("hydration: {framework}"))?)
+            }
+        },
+    )
     .await
+}
+
+/// How long the clock can go on moving for one page on its way, on real time.
+/// A timer that is due again and again takes a while to get past.
+const MOVES_CEILING: Duration = Duration::from_secs(60);
+
+/// When the clock last moved for a page on its way, if it did.
+#[derive(Debug, Default)]
+pub(crate) struct Moves(Mutex<Option<Instant>>);
+
+impl Moves {
+    pub(crate) fn note(&self) {
+        *self.0.lock().expect("moves lock") = Some(Instant::now());
+    }
+
+    fn last(&self) -> Option<Instant> {
+        *self.0.lock().expect("moves lock")
+    }
 }
 
 /// What the probe could not follow in the page, so that runs may differ.
@@ -131,9 +159,11 @@ async fn settle_with(
     from: SettleFrom,
     ceiling: Duration,
     within: Option<(f64, f64)>,
+    moves: Option<&Moves>,
     on_unsure: &mut (dyn FnMut(Unsure) -> ActResult<()> + Send),
 ) -> ActResult<Settled> {
-    let deadline = tokio::time::Instant::now() + ceiling;
+    let began = Instant::now();
+    let mut deadline = began + ceiling;
     // Marks still to see before an idle counts: the inputs sent, or the
     // new page's load.
     let mut marks_left = match from {
@@ -149,7 +179,16 @@ async fn settle_with(
         let (document, message) =
             match tokio::time::timeout_at(deadline, app.next_probe_message_from()).await {
                 Ok(message) => message?,
-                Err(_) => return Err(not_idle(ceiling, &pending)),
+                Err(_) => {
+                    // No earlier than it was, and never past the other ceiling.
+                    let moved = moves.and_then(Moves::last).map(|at| at + ceiling);
+                    let later = moved.map(|at| at.min(began + MOVES_CEILING));
+                    match later.filter(|at| *at > deadline) {
+                        Some(later) => deadline = later,
+                        None => return Err(not_idle(deadline - began, &pending)),
+                    }
+                    continue;
+                }
             };
         match message {
             ProbeMessage::Busy {
@@ -581,5 +620,27 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.data.kind, ErrorKind::NotIdle);
         assert!(err.message.contains("no signal"), "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn the_ceiling_counts_from_when_the_clock_last_moved_for_the_page() {
+        let (p, t) = (page_saying(vec![]), crate::fake::FakeTimeline::default());
+        let (moves, ceiling) = (Moves::default(), Duration::from_secs(1));
+        let settled = || async {
+            let began = Instant::now();
+            let moves = Some(&moves);
+            let settling = settle_or_soon(&p, SettleFrom::Load, ceiling, &t, None, moves);
+            assert_eq!(settling.await.unwrap_err().data.kind, ErrorKind::NotIdle);
+            began.elapsed()
+        };
+        let moving = async {
+            tokio::time::sleep(ceiling / 2).await;
+            moves.note();
+        };
+        let (took, ()) = tokio::join!(settled(), moving);
+        assert!(took >= ceiling * 3 / 2, "{took:?}");
+        // A move from before this wait changes nothing.
+        let took = settled().await;
+        assert!(took < ceiling * 3 / 2, "{took:?}");
     }
 }

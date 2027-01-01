@@ -4481,7 +4481,7 @@ const pages = {
   "/healthz": () => {},
   // What they leave behind for the next page.
   "/noisy": () => void (noisy || noise()),
-  "/left": () => void setTimeout(() => {}, 499),
+  "/left": () => [499, 20_000].forEach((ms) => void setTimeout(() => {}, ms)),
   "/ticks": tick,
   "/all": () => (noise(), tick(), void setTimeout(() => {}, 700)),
   "/later": () => time(1000),

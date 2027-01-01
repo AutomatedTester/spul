@@ -435,7 +435,7 @@ impl Beside for Front<'_> {
     }
     async fn step_ahead(&self, to_ms: f64) -> ActResult<u64> {
         self.ahead.store(true, Ordering::SeqCst);
-        self.slice.step_to(to_ms).await
+        self.slice.step_ahead(to_ms).await
     }
 }
 
