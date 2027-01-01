@@ -1760,6 +1760,53 @@ async fn two_runs_with_bullmq_jobs_record_the_same_timeline() {
     assert!(result.first.is_none(), "{result:?}");
 }
 
+/// A shop that asks a queue of pricing's for messages all the while, which
+/// holds each request for 20 seconds, and does work that no probe reports.
+const ASKS_A_QUEUE: &str = r#"
+import { execFile } from "node:child_process";
+import http from "node:http";
+
+http.createServer((req, res) => {
+  if (req.url === "/queue") return setTimeout(() => res.end("[]"), 20_000);
+  if (req.url === "/work") return execFile("sleep", ["0.5"], () => res.end("done"));
+  if (req.url === "/wait") return setTimeout(() => res.end("waited"), 1_000);
+  res.end("{}");
+}).listen(Number(process.env.PORT));
+
+const pricing = process.env.SPUL_SERVICE_PRICING_URL;
+if (process.env.SPUL_SERVICE === "shop") {
+  // The two start together.
+  while (!(await fetch(`${pricing}/healthz`).catch(() => {}))) await new Promise(setImmediate);
+  for (;;) await (await fetch(`${pricing}/queue`)).text();
+}
+"#;
+
+#[tokio::test]
+async fn a_request_is_waited_for_beside_one_that_waits_for_the_clock_all_the_while() {
+    let polls = "[[world.polls]]\nurl = \"http://pricing/queue\"";
+    for declared in ["", polls] {
+        let dir = repo(&format!("{TIMED}\n{declared}"), "");
+        let config = dir.path().join("spul.toml");
+        let node = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("\"python3\", \"app.py\"", "\"node\", \"app.mjs\"")
+            .replace("runtime = \"python\"", "runtime = \"node\"");
+        std::fs::write(config, node).unwrap();
+        std::fs::write(dir.path().join("app.mjs"), ASKS_A_QUEUE).unwrap();
+        let api = start(dir.path()).await.unwrap();
+        for _ in 0..2 {
+            let reply = api.send("shop", "GET", "/work").await;
+            assert_eq!(reply["outcome"], "answered", "{declared}: {reply}");
+            api.call(Method::ClockAdvance, json!({"ms": 30_000}))
+                .await
+                .unwrap();
+        }
+        let waits = api.send("shop", "GET", "/wait").await;
+        assert_eq!(waits["outcome"], "pending", "{declared}: {waits}");
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
 /// What pricing's worker does: tells the shop that it is up, then asks it
 /// something a second later on its own clock, or ends if it is told to.
 const WORKER: &str = r#"
@@ -2149,6 +2196,80 @@ async fn what_a_service_does_as_it_is_stopped_is_no_part_of_the_run() {
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
     let calls = api.events(Stream::Network);
     assert_eq!(calls.len(), 2, "{calls:#?}");
+}
+
+/// A service that asks two queues for messages, over and over. Each holds the
+/// request for 20 seconds when it has none, as SQS does.
+const QUEUES: &str = r#"
+import http from "node:http";
+
+http.createServer((req, res) => {
+  if (req.url.startsWith("/queue/")) return setTimeout(() => res.end("[]"), 20_000);
+  res.end("{}");
+}).listen(Number(process.env.PORT));
+
+const pricing = process.env.SPUL_SERVICE_PRICING_URL;
+async function poll(queue) {
+  // The two start together.
+  while (!(await fetch(`${pricing}/healthz`).catch(() => {}))) await new Promise(setImmediate);
+  for (;;) {
+    const answer = await fetch(`${pricing}/queue/${queue}`);
+    await answer.json();
+  }
+}
+if (process.env.SPUL_SERVICE === "shop") for (const queue of ["orders", "returns"]) poll(queue);
+"#;
+
+/// [`repo`] with both services in Node.js, running this.
+fn repo_in_node(world: &str, app: &str) -> tempfile::TempDir {
+    let dir = repo(world, "");
+    let config = dir.path().join("spul.toml");
+    let python = std::fs::read_to_string(&config).unwrap();
+    let node = python
+        .replace("\"python3\", \"app.py\"", "\"node\", \"app.mjs\"")
+        .replace("runtime = \"python\"", "runtime = \"node\"");
+    std::fs::write(config, node).unwrap();
+    std::fs::write(dir.path().join("app.mjs"), app).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
+    let dir = repo_in_node(TIMED, QUEUES);
+    let api = start(dir.path()).await.unwrap();
+    let hours = 7;
+    let params = json!({"ms": hours * 3_600_000});
+    let moved = api.call(Method::ClockAdvance, params).await.unwrap();
+    assert_eq!(moved["fired"], json!(hours * 3600 / 20 * 2), "{moved}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// A service that tries something five times, a second apart, and then does
+/// 40 ms of work that no probe sees, which it gives ten seconds.
+const TRIES_AGAIN: &str = r#"
+import http from "node:http";
+
+http.createServer(async (req, res) => {
+  if (req.url !== "/work") return res.end("{}");
+  for (let i = 0; i < 5; i++) await new Promise((next) => setTimeout(next, 1000));
+  const guard = setTimeout(() => res.end("gave up"), 10_000);
+  // The real time, whatever the clock says.
+  await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40).value;
+  clearTimeout(guard);
+  res.end("done");
+}).listen(Number(process.env.PORT));
+"#;
+
+#[tokio::test]
+async fn work_that_follows_the_same_wait_again_and_again_is_not_taken_for_one_more() {
+    let dir = repo_in_node(TIMED, TRIES_AGAIN);
+    let api = start(dir.path()).await.unwrap();
+    api.send("shop", "GET", "/work").await;
+    let params = json!({"ms": 20_000});
+    api.call(Method::ClockAdvance, params).await.unwrap();
+    let answered = api.events(Stream::Service).pop().unwrap();
+    assert_eq!(answered.t, 5_000_000_000, "{answered:?}");
+    api.end().await;
 }
 
 #[tokio::test]
@@ -4208,76 +4329,139 @@ async fn a_contract_holds_whatever_values_a_call_has() {
     assert_eq!(checked["outcome"], "pass", "{checked}");
 }
 
-/// A service that asks two queues for messages, over and over. Each holds the
-/// request for 20 seconds when it has none, as SQS does.
-const QUEUES: &str = r#"
-import http from "node:http";
-
-http.createServer((req, res) => {
-  if (req.url.startsWith("/queue/")) return setTimeout(() => res.end("[]"), 20_000);
-  res.end("{}");
-}).listen(Number(process.env.PORT));
-
-const pricing = process.env.SPUL_SERVICE_PRICING_URL;
-async function poll(queue) {
-  // The two start together.
-  while (!(await fetch(`${pricing}/healthz`).catch(() => {}))) await new Promise(setImmediate);
-  for (;;) {
-    const answer = await fetch(`${pricing}/queue/${queue}`);
-    await answer.json();
-  }
+/// Every file under `dir`, as text.
+fn files(dir: &Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.extend(files(&path));
+        } else {
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            all.push((path, text));
+        }
+    }
+    all
 }
-if (process.env.SPUL_SERVICE === "shop") for (const queue of ["orders", "returns"]) poll(queue);
+
+const SECRETS: &str = r#"
+[world.redact]
+headers = ["x-key"]
+query = ["token"]
+fields = ["password", "total"]
 "#;
 
-/// [`repo`] with both services in Node.js, running this.
-fn repo_in_node(world: &str, app: &str) -> tempfile::TempDir {
-    let dir = repo(world, "");
+#[tokio::test]
+async fn what_the_world_redacts_is_in_no_run_and_on_no_tape() {
+    let dir = repo(&format!("{BOTH}\n{SECRETS}"), "");
+    let (tape, daemon) = recording(dir.path());
+    let api = start_on(daemon, dir.path()).await.unwrap();
+    let ask = |method: &str, path: &str, body: Value| {
+        let headers = json!({"x-key": "hidden-key"});
+        let mut params =
+            json!({"service": "shop", "method": method, "path": path, "headers": headers});
+        if !body.is_null() {
+            params["body"] = body;
+        }
+        api.call(Method::HttpSend, params)
+    };
+    let body = json!({"lines": [1], "user": {"password": "hidden-word"}});
+    // The services and the test see what was sent.
+    let reply = ask("POST", "/orders", body).await.unwrap();
+    assert_eq!(reply["body"], json!({"total": 40}), "{reply:#}");
+    ask("GET", "/slow?token=hidden-token", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+
+    let kept = files(&dir.path().join(".spul/timelines"));
+    let all = kept.iter().map(|(path, text)| (path.clone(), text.clone()));
+    let taped = std::fs::read_to_string(&tape).unwrap();
+    for (path, text) in all.chain([(tape, taped.clone())]) {
+        for secret in ["hidden", r#""total":40"#, r#""total": 40"#] {
+            assert!(!text.contains(secret), "{}: {text}", path.display());
+        }
+    }
+    // What is not named is there.
+    let asked = r#"{"lines":[1],"user":{"password":"spul:redacted"}}"#;
+    assert!(kept.iter().any(|(_, text)| text == asked), "{kept:?}");
+    let sent = api.events(Stream::Action);
+    assert_eq!(sent[0].body["headers"]["x-key"], "spul:redacted");
+    assert_eq!(sent[0].body["body"]["user"]["password"], "spul:redacted");
+    assert_eq!(sent[1].body["path"], "/slow?token=spul:redacted");
+    let taped: Value = serde_json::from_str(&taped).unwrap();
+    assert_eq!(taped["entries"][0]["request"]["body"], asked);
+}
+
+/// A shop and a tape for it, recorded with secrets on it, in a repository
+/// whose world now redacts them.
+async fn redacting() -> tempfile::TempDir {
+    let dir = repo(BOTH, "");
+    record(dir.path(), "/orders").await;
     let config = dir.path().join("spul.toml");
-    let python = std::fs::read_to_string(&config).unwrap();
-    let node = python
-        .replace("\"python3\", \"app.py\"", "\"node\", \"app.mjs\"")
-        .replace("runtime = \"python\"", "runtime = \"node\"");
-    std::fs::write(config, node).unwrap();
-    std::fs::write(dir.path().join("app.mjs"), app).unwrap();
+    let toml = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{toml}\n{SECRETS}")).unwrap();
     dir
 }
 
 #[tokio::test]
-async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
-    let dir = repo_in_node(TIMED, QUEUES);
+async fn a_promoted_test_has_nothing_the_world_redacts() {
+    let dir = redacting().await;
     let api = start(dir.path()).await.unwrap();
-    let hours = 7;
-    let params = json!({"ms": hours * 3_600_000});
-    let moved = api.call(Method::ClockAdvance, params).await.unwrap();
-    assert_eq!(moved["fired"], json!(hours * 3600 / 20 * 2), "{moved}");
-    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    let send = json!({"service": "shop", "method": "POST", "path": "/orders?token=hidden",
+        "headers": {"x-key": "hidden"}, "body": {"password": "hidden", "lines": [1]}});
+    api.call(Method::HttpSend, send).await.unwrap();
+    let promote = json!({"name": "orders again", "language": "typescript"});
+    let promoted = api.call(Method::SessionPromote, promote).await.unwrap();
+    api.end().await;
+    let code = promoted["code"].as_str().unwrap();
+    assert!(!code.contains("hidden"), "{code}");
+    assert!(code.contains("spul:redacted"), "{code}");
 }
 
-/// A service that tries something five times, a second apart, and then does
-/// 40 ms of work that no probe sees, which it gives ten seconds.
-const TRIES_AGAIN: &str = r#"
-import http from "node:http";
-
-http.createServer(async (req, res) => {
-  if (req.url !== "/work") return res.end("{}");
-  for (let i = 0; i < 5; i++) await new Promise((next) => setTimeout(next, 1000));
-  const guard = setTimeout(() => res.end("gave up"), 10_000);
-  // The real time, whatever the clock says.
-  await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40).value;
-  clearTimeout(guard);
-  res.end("done");
-}).listen(Number(process.env.PORT));
-"#;
+#[tokio::test]
+async fn an_answer_stays_accepted_when_the_world_starts_to_redact() {
+    let dir = redacting().await;
+    let path = dir.path().join("web/tapes/orders.json");
+    let mut tape: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    tape["entries"][0]["provenance"]["status"] = json!("accepted");
+    tape["entries"][0]["provenance"]["accepted_by"] = json!("sam");
+    std::fs::write(&path, tape.to_string()).unwrap();
+    let again = record(dir.path(), "/orders").await;
+    let entry = &again["entries"][0];
+    assert_eq!(entry["provenance"]["accepted_by"], "sam", "{entry:#}");
+    assert_eq!(entry["response"]["body"], r#"{"total": "spul:redacted"}"#);
+}
 
 #[tokio::test]
-async fn work_that_follows_the_same_wait_again_and_again_is_not_taken_for_one_more() {
-    let dir = repo_in_node(TIMED, TRIES_AGAIN);
+async fn a_run_is_kept_as_its_session_s_world_says() {
+    let dir = redacting().await;
     let api = start(dir.path()).await.unwrap();
-    api.send("shop", "GET", "/work").await;
-    let params = json!({"ms": 20_000});
-    api.call(Method::ClockAdvance, params).await.unwrap();
-    let answered = api.events(Stream::Service).pop().unwrap();
-    assert_eq!(answered.t, 5_000_000_000, "{answered:?}");
+    let send = json!({"service": "shop", "method": "GET", "path": "/up?token=hidden?token=b"});
+    api.call(Method::HttpSend, send).await.unwrap();
+    // An editor is half way through saving it.
+    std::fs::write(dir.path().join("spul.toml"), "[world").unwrap();
     api.end().await;
+    let kept = dir.path().join(".spul/timelines/forks");
+    let kept = std::fs::read_to_string(kept.join(format!("{}.json", api.run))).unwrap();
+    assert!(kept.contains("/up?token=spul:redacted"), "{kept}");
+}
+
+#[tokio::test]
+async fn a_broken_contract_is_shown_without_what_the_world_redacts() {
+    let dir = redacting().await;
+    let gone = r#"{\"total\""#;
+    let with = r#"{\"gone\": 1, \"total\""#;
+    rewrite(dir.path(), "web/tapes/orders.json", gone, with);
+    let result = check(dir.path(), pricing()).await.unwrap();
+    let store = Store::open(dir.path().join(".spul/timelines")).unwrap();
+    for side in ["recorded", "actual"] {
+        let hash = result["findings"][0][side].as_str().unwrap();
+        let body = store
+            .blobs()
+            .get(&spul_timeline::Hash(hash.into()))
+            .unwrap();
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains(r#""total": "spul:redacted""#), "{body}");
+    }
 }

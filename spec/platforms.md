@@ -72,6 +72,7 @@ because it acts on the app, beside `app.open`; the client calls it as
 | `back` | one step back in the tab's history, as with the browser's button | Android: the system's back button or gesture; iOS: none |
 | `forward` | one step forward in the tab's history | none |
 | `reload` | the page is loaded again, as with the browser's button | none |
+| `close_tab` | the tab the app opened last is closed | none |
 | `offline` | the browser has no network: `navigator.onLine` is false, and the page gets an `offline` event | the app has no network, as in airplane mode |
 | `online` | the network is back, and the page gets an `online` event | the network is back |
 
@@ -119,6 +120,29 @@ push today, so on web Spul sends `background` and `foreground` by
 switching the active browsing context, and `push` only where the browser
 offers a way to deliver one; elsewhere they fail with `not_implemented`.
 
+### Tabs
+
+A person who follows a link into a new tab looks at the new tab, and Spul does
+too. On web a session has one tab in front:
+
+- A tab or window that a page of the session opens comes to the front once the
+  action, the lifecycle event or the `clock.advance` that led to it has settled.
+  Spul then settles the new tab's page, and the action's tree is that page's. One
+  that opens later comes to the front as the next call that looks at the app
+  begins. Of several that open at once, the one opened last does, and the others
+  stay behind for good.
+- `close_tab` closes the tab in front, and the one it was opened from is in front
+  again, as it was left. When the app closes the tab itself, as a sign-in window
+  does, the same happens, and the action settles on the page that is there then.
+  A `close_tab` that comes just after finds its tab closed, and closes no other.
+- The app's first tab stays open: `close_tab` there fails with `not_actionable`,
+  as the app's failure, since a test that closes a tab expects the app to have
+  opened one.
+- `tree.get`, `act.perform`, `assert.state`, `back`, `forward` and `app.open` are
+  for the tab in front. Those behind it stay open, on the same clock and in the
+  same world. A page that loads while the clock moves is moved up to it before it
+  is looked at. There is no event to bring one of them to the front.
+
 ### Settling, the clock and the timeline
 
 Spul records each event on the action stream before the app reacts
@@ -130,18 +154,18 @@ action. Replay and `session.fork` send it again at the same point, and
 
 The top-level document's probe marks the event with a `lifecycle` busy
 ([probe.md](probe.md)), and Spul settles on the idle after it. An event can
-bring another page, as `reload` does, and `open_link`, `back` and `forward`
-unless they stay in the one there is. When that takes the mark away, Spul settles on the page
+bring another page, as `reload` does, and `open_link`, `back`, `forward` and
+`close_tab` unless they stay in the one there is. When that takes the mark away, Spul settles on the page
 that is there then, as after `app.open`. A push runs in a service worker,
 which has no probe: Spul answers once the worker's handler has finished and
 the page is idle. While the page is hidden the virtual clock stands still as at any other time,
 but for the page's soon timers ("Due soon" there).
 
 After `terminate` the app has no tree: `app.lifecycle` returns the last
-tree version, and `tree.get`, `act.perform`, `back`, `forward` and `reload` fail with
+tree version, and `tree.get`, `act.perform`, `back`, `forward`, `reload` and `close_tab` fail with
 `not_actionable` until `foreground` starts the app again.
 
-A `back` or `forward` that failed stays on the action stream, where nothing
+A `back`, `forward` or `close_tab` that failed stays on the action stream, where nothing
 follows from it. `session.fork` sends it again and goes on whether or not it
 fails again, as it does with a `component.mount`. `session.promote` leaves it
 out: it changed nothing.

@@ -338,6 +338,8 @@ test("the services types describe schema-valid tables, probe messages and events
       cache: { engine: "redis", variable: "CACHE_URL" },
       orders: { engine: "mongodb", migrate: { command: ["npm", "run", "seed"], inputs: ["scripts/seed.js"] } },
       sessions: { engine: "mongodb", variable: "SESSIONS_URL" },
+      stock: { engine: "mysql", url: "mysql+pymysql://{user}@{host}:{port}/{database}", migrations: "stock/migrations" },
+      billing: { engine: "mariadb", migrate: { command: ["bin/rails", "db:prepare"], inputs: ["db"] } },
     },
   };
   assert.ok(validate("services", "ServicesConfig", config));
@@ -388,6 +390,8 @@ test("database inputs fold into a snapshot's inputs, as in Rust", async () => {
   assert.equal(await redisInputs(), "sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956");
   assert.equal(await engineInputs("mongodb", migrations), "sha256:39d2324d568155bc02031232f89f5c6ae6ccfa5814672ad3042d5311412f4b1c");
   assert.equal(await engineInputs("mongodb"), "sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4");
+  assert.equal(await engineInputs("mysql", migrations), "sha256:cd6c9a91e916e79edfa5e36c6d9b734d4bf4c58bea50b29be75f40f21e0541d8");
+  assert.equal(await engineInputs("mariadb", migrations), "sha256:f5f5a6f8df477cb289f421f5ef5889c89cd0bfcbfd3d64b0c2f474d9cf661203");
   const audit = await databaseInputs(migrations);
   assert.equal(audit, "sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b");
   const inputs = "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115";

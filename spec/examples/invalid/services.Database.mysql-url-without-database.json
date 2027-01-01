@@ -1,0 +1,1 @@
+{"engine": "mysql", "migrations": "db", "url": "mysql://{host}:{port}/shop"}

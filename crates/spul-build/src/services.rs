@@ -317,6 +317,9 @@ fn service_node(
         if let Some(variable) = declared.and_then(|d| d.variable.as_ref()) {
             stamps.push(format!("variable {db} {variable}"));
         }
+        if let Some(url) = declared.and_then(|d| d.url.as_ref()) {
+            stamps.push(format!("url {db} {url}"));
+        }
     }
     Ok(node(format!("{SERVICE}{name}"), inputs, deps, stamps))
 }
@@ -357,6 +360,9 @@ fn database_node(repo: &Repo, name: &str, database: &Database) -> ToolResult<Tar
             // The command finds the database in it.
             if let Some(variable) = &database.variable {
                 stamps.push(format!("variable {variable}"));
+            }
+            if let Some(url) = &database.url {
+                stamps.push(format!("url {url}"));
             }
         }
         None => return Err(internal(format!("spul.toml: {}", unbuilt(name)))),
