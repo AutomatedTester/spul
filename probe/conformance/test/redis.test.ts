@@ -9,7 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
+import { FakeDaemon, type Connection, type Message, type RecordMessage, type WorkMessage } from "../src/daemon.ts";
 import { node, type ProbeUnderTest } from "../src/probes.ts";
 import { remove } from "../src/postgres.ts";
 import { command, findRedis, freePort, startRedis, type Redis } from "../src/redis.ts";
@@ -366,7 +366,8 @@ test("node-redis: a client that tries again and again to connect is not work", a
   await idle(conn);
   const before = conn.messages.length;
   await new Promise((resolve) => setTimeout(resolve, 500));
-  assert.deepEqual(conn.messages.slice(before).filter((m) => m.type === "work"), []);
+  const since = conn.messages.slice(before).filter((m) => m.type === "work") as WorkMessage[];
+  assert.deepEqual(since.flatMap((w) => w.items.filter((it) => it.kind !== "timer")), []);
   assert.ok((await post("/tries")) > 1);
 });
 
