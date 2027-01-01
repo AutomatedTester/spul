@@ -217,10 +217,15 @@ fn begins(sql: &str) -> bool {
                 words.next(),
                 None | Some("transaction" | "deferred" | "immediate" | "exclusive")
             ),
-            Some("vacuum") => true,
-            Some("pragma") => ["journal_mode", "synchronous", "temp_store"]
-                .iter()
-                .any(|setting| statement.contains(setting)),
+            Some("vacuum" | "attach" | "detach") => true,
+            Some("pragma") => [
+                "journal_mode",
+                "synchronous",
+                "temp_store",
+                "wal_checkpoint",
+            ]
+            .iter()
+            .any(|setting| statement.contains(setting)),
             _ => false,
         }
     })
@@ -283,11 +288,13 @@ fn reads_elsewhere(sql: &str) -> bool {
 /// is drawn at random. A default, or a trigger or view it only defines, does
 /// not.
 fn writes_what_changes(sql: &str) -> bool {
-    const CHANGES: [&str; 9] = [
+    const CHANGES: [&str; 11] = [
         "'now'",
         "\"now\"",
         "'subsec",
-        "current_",
+        "current_timestamp",
+        "current_date",
+        "current_time",
         "random",
         "date()",
         "time()",
@@ -305,7 +312,8 @@ fn writes_what_changes(sql: &str) -> bool {
             return false;
         }
         let selects = || {
-            let mut words = statement.split(|c: char| !c.is_alphanumeric() && c != '_');
+            let named = unquoted(&statement);
+            let mut words = named.split(|c: char| !c.is_alphanumeric() && c != '_');
             words.any(|word| word == "select" || word == "values")
         };
         let defines = match words.first() {
@@ -316,6 +324,28 @@ fn writes_what_changes(sql: &str) -> bool {
         let packed = words.concat();
         !defines && (CHANGES.iter().any(|c| packed.contains(c)) || formats_now(&packed))
     })
+}
+
+/// A statement without its texts and its names in quotes.
+fn unquoted(statement: &str) -> String {
+    let mut inside = None;
+    let bare = statement.chars().filter(|&c| match inside {
+        Some(end) => {
+            if c == end {
+                inside = None;
+            }
+            false
+        }
+        None => {
+            inside = match c {
+                '\'' | '"' | '`' => Some(c),
+                '[' => Some(']'),
+                _ => None,
+            };
+            inside.is_none()
+        }
+    });
+    bare.collect()
 }
 
 /// Whether a statement without its spaces has a `strftime` of no time.
