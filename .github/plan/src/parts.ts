@@ -27,7 +27,7 @@ export interface LinuxPart extends Part {
  */
 const REST = "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site,!npm:@spul/site-suite";
 /** The service probes' own tests. They use no browser, so on Linux only Chrome's rest has them. */
-const PROBES = "py:spul-probe,rb:ruby,npm:@spul/probe-node,npm:@spul/probe-conformance";
+export const PROBES = "py:spul-probe,rb:ruby,npm:@spul/probe-node,npm:@spul/probe-conformance";
 const CHECKOUT = "npm:@spul/checkout";
 const SKILLS = "npm:@spul/skill-scenarios";
 const BUILD = "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench";
@@ -62,7 +62,10 @@ export const linux: LinuxPart[] = [
 ];
 
 export const windows: Part[] = [
-  { part: "spul ci", filter: REST },
+  // The probes' tests take seven minutes side by side: with the rest, up to 19
+  // of the 20 minutes a job has.
+  { part: "spul ci", filter: `${REST},${without(PROBES)}` },
+  { part: "probes", filter: PROBES },
   { part: "checkout", filter: CHECKOUT },
   // The scenarios play one at a time, so three machines share the files.
   { part: "skills 1", filter: SKILLS, node: "--test-shard=1/3" },
