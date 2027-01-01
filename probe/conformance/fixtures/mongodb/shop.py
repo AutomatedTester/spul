@@ -4,7 +4,9 @@ knows nothing of Spul."""
 
 import asyncio
 import contextvars
+import multiprocessing
 import os
+import random
 import select
 import socket
 import sys
@@ -15,7 +17,7 @@ import uvicorn
 from bson import ObjectId
 from fastapi import Body, FastAPI
 from pymongo import AsyncMongoClient, InsertOne, MongoClient, UpdateOne, WriteConcern
-from pymongo.errors import BulkWriteError, OperationFailure
+from pymongo.errors import BulkWriteError, OperationFailure, ServerSelectionTimeoutError
 
 URI = os.environ["MONGODB_URI"]
 app = FastAPI()
@@ -24,6 +26,25 @@ app = FastAPI()
 def wait_for(seconds):
     """Waits for real, as no timer of a service under Spul does."""
     select.select([], [], [], seconds)
+
+
+def put_id(ids):
+    ids.put(str(ObjectId()))
+
+
+@app.post("/spawned")
+def spawned():
+    """The ids that two processes of the service's own make."""
+    spawn = multiprocessing.get_context("spawn")
+    ids = spawn.Queue()
+    for _ in range(2):
+        spawn.Process(target=put_id, args=[ids]).start()
+    return [ids.get(), ids.get()]
+
+
+@app.post("/random")
+def drawn():
+    return random.random()
 
 
 def shown(id):
@@ -124,7 +145,10 @@ def on_async():
         await asyncio.to_thread(wait_for, 0.05)
         for task in (second, first):
             task.cancel()
-        return [type(error).__name__ for error in await asyncio.gather(first, second, return_exceptions=True)]
+        third = background(db.command("dbStats"))
+        await asyncio.to_thread(wait_for, 0.05)
+        third.cancel()
+        return [type(error).__name__ for error in await asyncio.gather(first, second, third, return_exceptions=True)]
 
     @app.post("/closes")
     async def closes():
@@ -133,6 +157,22 @@ def on_async():
         await asyncio.to_thread(wait_for, 0.02)
         await brief.close()
         await asyncio.gather(*asked, return_exceptions=True)
+
+    @app.post("/raw")
+    async def raw():
+        return len([batch async for batch in orders.find_raw_batches({}, batch_size=2)])
+
+    @app.post("/nowhere")
+    async def nowhere():
+        away = AsyncMongoClient("mongodb://127.0.0.1:1", serverSelectionTimeoutMS=300, heartbeatFrequencyMS=500)
+
+        async def work():
+            try:
+                await away.shop.orders.find_one({"n": 1})
+            except ServerSelectionTimeoutError:
+                kept.add(away)
+
+        background(work())
 
     @app.post("/user")
     async def user():

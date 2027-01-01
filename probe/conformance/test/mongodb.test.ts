@@ -30,6 +30,7 @@ after(() => mongodb?.stop());
 const test = (name: string, fn: (t: TestContext) => Promise<void>) => nodeTest(name, { timeout: 30_000, skip }, fn);
 
 interface Shop {
+  daemon: FakeDaemon;
   conn: Connection;
   /** Asks for something, and waits until the probe has said all about it. */
   post(path: string, body?: object): Promise<any>;
@@ -37,7 +38,7 @@ interface Shop {
   ask(path: string, body?: object, trace?: string): Promise<any>;
 }
 
-type On = "Node.js" | "PyMongo" | "PyMongo on threads";
+type On = "Node.js" | "PyMongo" | "PyMongo on threads" | "PyMongo on gevent";
 const on = (clients: On[]) => (name: string, fn: (t: TestContext, on: On) => Promise<void>) => {
   for (const client of clients) test(`${client}: ${name}`, (t) => fn(t, client));
 };
@@ -50,6 +51,7 @@ const shopsOn: Record<On, () => ProbeUnderTest> = {
   "Node.js": () => ({ ...node, start: [process.execPath, fixture("shop.mjs")] }),
   PyMongo: () => ({ ...pythonFastapi, start: [venvPython, fixture("shop.py")] }),
   "PyMongo on threads": () => ({ ...pythonFastapi, start: [venvPython, fixture("shop.py"), "threads"] }),
+  "PyMongo on gevent": () => ({ ...pythonFastapi, start: [venvPython, fixture("green.py")] }),
 };
 
 async function shop(t: TestContext, client: On = "Node.js", more: Record<string, string> = {}, seed = 7): Promise<Shop> {
@@ -78,7 +80,7 @@ async function shop(t: TestContext, client: On = "Node.js", more: Record<string,
     await conn.waitFor((m) => answered(m) && conn.messages.filter(answered).indexOf(m) === nth, `the answer to ${route}`);
     return answer;
   };
-  return { conn, post, ask };
+  return { daemon, conn, post, ask };
 }
 
 const queries = (conn: Connection) => conn.records().filter((r) => r.body.kind === "query");
@@ -172,7 +174,7 @@ both("a transaction's end is a command of its own", async (t, client) => {
 /** Has MongoDB take so long to answer each `find`. */
 const slow = (t: TestContext, ms: number) => {
   t.after(() => mongodb.admin({ configureFailPoint: "failCommand", mode: "off" }));
-  return mongodb.admin({ configureFailPoint: "failCommand", mode: "alwaysOn", data: { failCommands: ["find"], blockConnection: true, blockTimeMS: ms } });
+  return mongodb.admin({ configureFailPoint: "failCommand", mode: "alwaysOn", data: { failCommands: ["find", "dbStats"], blockConnection: true, blockTimeMS: ms } });
 };
 const busyWith = (conn: Connection, id: string, trace = TRACE_ID) => conn.waitForWork((w) => w.items.some((it) => it.id === `MongoDB: ${id}` && it.trace_id === trace), id);
 
@@ -192,7 +194,7 @@ each("a command is work until it is answered, and so is waiting for a connection
 both("who gives up, or closes the client, leaves no work behind", async (t, client) => {
   const { conn, post } = await shop(t, client);
   await slow(t, 200);
-  assert.deepEqual(await post("/gives-up"), client === "Node.js" ? "AbortError" : ["CancelledError", "CancelledError"]);
+  assert.deepEqual(await post("/gives-up"), client === "Node.js" ? "AbortError" : Array(3).fill("CancelledError"));
   await idle(conn);
   await post("/closes");
   await idle(conn);
@@ -260,6 +262,7 @@ each("a day goes by at once, and the driver works on", async (t, client) => {
 each("what nobody waits for is work from its first command to its last", async (t, client) => {
   const { conn, post } = await shop(t, client);
   await post("/later");
+  await conn.waitForWork((w) => w.next_due_ms === START + 1000, "its timer");
   await conn.command({ type: "clock.advance", to_ms: START + 1000 });
   // A thread has no work for an instant between two commands.
   if (client === "PyMongo on threads") await conn.waitFor(() => queries(conn).length === 5, "its commands");
@@ -271,6 +274,52 @@ each("the ids it makes are the same in each run with one seed", async (t, client
   const ids = await Promise.all([7, 7, 8].map(async (seed) => (await shop(t, client, {}, seed)).post("/id")));
   assert.equal(ids[0], ids[1]);
   assert.notEqual(ids[0], ids[2]);
+});
+
+test("PyMongo: choosing a server is work, and watching one is not", async (t) => {
+  const { conn, post } = await shop(t, "PyMongo");
+  await post("/nowhere");
+  await busyWith(conn, "find");
+  await idle(conn);
+  const before = conn.messages.length;
+  // It looks for that server twice a second, as long as the client is there.
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.deepEqual(conn.messages.slice(before), []);
+});
+
+test("PyMongo: a raw batch has as many rows as it has documents", async (t) => {
+  const { conn, post } = await shop(t, "PyMongo");
+  for (const customer of ["ada", "bo", "cy"]) await post("/orders", { customer });
+  assert.equal(await post("/raw"), 2);
+  assert.deepEqual(said(conn).slice(3), [["find orders", 2], ["getMore orders", 1]]);
+});
+
+test("PyMongo: what it draws for itself is none of the service's random numbers", async (t) => {
+  const drawn = await Promise.all([0, 3].map(async (n) => {
+    const { post } = await shop(t, "PyMongo");
+    for (let i = 0; i < n; i++) await post("/orders", { customer: "ada" });
+    return post("/random");
+  }));
+  assert.equal(drawn[0], drawn[1]);
+});
+
+test("PyMongo: two processes of a service make ids of their own", async (t) => {
+  const { daemon, post } = await shop(t, "PyMongo");
+  const asked = post("/spawned");
+  for (const nth of [1, 2]) {
+    const conn = await daemon.connection(nth);
+    await conn.waitFor((m) => m.type === "hello", "hello");
+    conn.welcome({ now_ms: START, seed: 7, clock: "virtual" });
+  }
+  const [one, other] = await asked;
+  assert.notEqual(one, other);
+});
+
+test("PyMongo: a service on gevent's threads works on", async (t) => {
+  const { conn, ask } = await shop(t, "PyMongo on gevent");
+  assert.deepEqual([await ask("/"), await ask("/")], [1, 2]);
+  await idle(conn);
+  assert.deepEqual(said(conn).slice(0, 2), [["insert orders", 1], ["aggregate orders [$match, $group]", 1]]);
 });
 
 test("Mongoose's commands are recorded too", async (t) => {
