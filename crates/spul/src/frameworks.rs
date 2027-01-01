@@ -80,8 +80,57 @@ struct Service {
     base: Option<String>,
 }
 
+/// The server a database is on.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum Engine {
+    #[default]
+    Postgres,
+    /// Or MariaDB, where the app's driver is one for both.
+    Mysql,
+    Mariadb,
+}
+
+impl Engine {
+    fn name(self) -> &'static str {
+        match self {
+            Engine::Postgres => "postgres",
+            Engine::Mysql => "mysql",
+            Engine::Mariadb => "mariadb",
+        }
+    }
+
+    /// The note for an app that has a driver for it, and no command found
+    /// that builds its tables.
+    fn no_migrate(self) -> String {
+        let uses = match self {
+            Engine::Postgres => "Postgres",
+            Engine::Mysql => "MySQL or MariaDB",
+            Engine::Mariadb => "MariaDB",
+        };
+        format!("It uses {uses}, and nothing found says how its tables are made. Declare it in [databases] with the command that makes them.")
+    }
+
+    /// Says what its name below leaves open.
+    fn note(self, notes: &mut Vec<String>) {
+        if self == Engine::Mysql {
+            notes.push(
+                "Its database driver is for MySQL and MariaDB. For MariaDB, write engine = \"mariadb\"."
+                    .into(),
+            );
+        }
+    }
+}
+
+/// The form of the URL for a library that takes the driver from its scheme.
+fn url(scheme: &str) -> String {
+    format!("{scheme}://{{user}}@{{host}}:{{port}}/{{database}}")
+}
+
 #[derive(Debug, Default)]
 struct Database {
+    engine: Engine,
+    /// The form of its URL, when that is not the usual one.
+    url: Option<String>,
     /// Its further databases: variable and name.
     also: Vec<(String, String)>,
     migrate: Vec<String>,
@@ -352,7 +401,11 @@ fn write_service(out: &mut String, name: &str, dir: &str, port: i64, service: &S
         return;
     };
     out.push_str(&format!("database = {}\n\n", quoted(name)));
-    out.push_str(&format!("[databases.{name}]\nengine = \"postgres\"\n"));
+    let engine = database.engine.name();
+    out.push_str(&format!("[databases.{name}]\nengine = \"{engine}\"\n"));
+    if let Some(url) = &database.url {
+        out.push_str(&format!("url = {}\n", quoted(url)));
+    }
     if !database.also.is_empty() {
         out.push_str(&format!("also = {}\n", table(&database.also)));
     }
@@ -669,10 +722,6 @@ impl Project {
     }
 }
 
-/// The note for an app with a Postgres driver and no command found that
-/// builds its tables.
-const NO_MIGRATE: &str = "It uses Postgres, and nothing found says how its tables are made. Declare it in [databases] with the command that makes them.";
-
 // JavaScript.
 
 /// What is read of a `package.json`.
@@ -963,6 +1012,7 @@ fn node_service(
 ) -> Runs {
     let drivers = ["pg", "postgres", "@neondatabase/serverless"];
     let mut postgres = drivers.iter().any(|name| package.needs(name));
+    let mut mysql = package.needs("mysql2");
     if package.needs("@prisma/client") {
         // Prisma speaks to other databases too, and its schema says to which.
         let schema: String = ["prisma", "prisma/schema"]
@@ -976,15 +1026,25 @@ fn node_service(
             .map(|path| project.read(&path))
             .collect();
         postgres |= schema.contains("\"postgresql\"");
-        if schema.is_empty() && !postgres {
-            notes.push("It uses Prisma, whose schema is not in its directory. If its database is Postgres, declare it in [databases] with the command that migrates it.".into());
+        mysql |= schema.contains("\"mysql\"");
+        if schema.is_empty() && !postgres && !mysql {
+            notes.push("It uses Prisma, whose schema is not in its directory. If its database is Postgres, MySQL or MariaDB, declare it in [databases] with the command that migrates it.".into());
         }
     }
+    let engine = match (postgres, mysql) {
+        (true, _) => Some(Engine::Postgres),
+        (_, true) => Some(Engine::Mysql),
+        _ => package.needs("mariadb").then_some(Engine::Mariadb),
+    };
     let mut database = None;
-    if postgres {
+    if let Some(engine) = engine {
         database = node_migrate(project, package, notes);
-        if database.is_none() {
-            notes.push(NO_MIGRATE.into());
+        match &mut database {
+            Some(database) => {
+                database.engine = engine;
+                engine.note(notes);
+            }
+            None => notes.push(engine.no_migrate()),
         }
     }
     notes.extend(project.service_asks_for());
@@ -1356,10 +1416,21 @@ fn run(words: &[&str]) -> Vec<String> {
     words.map(|word| word.to_string()).collect()
 }
 
-fn postgres(needs: &dyn Fn(&str) -> bool) -> bool {
-    ["psycopg", "psycopg2", "psycopg2-binary", "asyncpg"]
-        .iter()
-        .any(|name| needs(name))
+/// The engine that a Python project has a driver for, and the driver in the
+/// scheme of SQLAlchemy's URL for it, where that is not what it takes itself.
+fn driver(needs: &dyn Fn(&str) -> bool) -> Option<(Engine, Option<&'static str>)> {
+    let postgres = ["psycopg", "psycopg2", "psycopg2-binary", "asyncpg"];
+    if postgres.iter().any(|name| needs(name)) {
+        return Some((Engine::Postgres, None));
+    }
+    // aiomysql is built on PyMySQL, so a project may name both.
+    let mysql = [
+        ("aiomysql", Some("mysql+aiomysql")),
+        ("mysqlclient", None),
+        ("pymysql", Some("mysql+pymysql")),
+    ];
+    let (_, scheme) = mysql.iter().find(|(name, _)| needs(name))?;
+    Some((Engine::Mysql, *scheme))
 }
 
 fn django(
@@ -1410,7 +1481,8 @@ fn django(
     if needs("django-tasks-db") {
         service.workers.push(run(&[&script, "db_worker"]));
     }
-    if postgres(needs) {
+    if let Some((engine, _)) = driver(needs) {
+        engine.note(notes);
         let mut inputs = project.python_inputs();
         // The settings are a module or a package of them.
         let path = inside(&settings.replace('.', "/"));
@@ -1425,6 +1497,7 @@ fn django(
         migrations(&project.at(dir), dir, &mut found);
         inputs.extend(found.iter().filter_map(|path| project.path(path)));
         service.database = Some(Database {
+            engine,
             migrate: run(&[&script, "migrate"]),
             inputs,
             ..Database::default()
@@ -1487,9 +1560,9 @@ fn fastapi(
         start,
         ..Service::default()
     };
-    if !postgres(&needs) {
+    let Some((engine, scheme)) = driver(&needs) else {
         return Some(service);
-    }
+    };
     let text = project.read("alembic.ini");
     let ini = text.lines().find_map(|line| {
         let value = line
@@ -1511,13 +1584,16 @@ fn fastapi(
         } else {
             notes.push(format!("Its migrations are said to be in {scripts}, which is not here. Add where they are to inputs."));
         }
+        engine.note(notes);
         service.database = Some(Database {
+            engine,
+            url: scheme.map(url),
             migrate: run(&["-m", "alembic", "upgrade", "heads"]),
             inputs,
             ..Database::default()
         });
     } else {
-        notes.push(NO_MIGRATE.into());
+        notes.push(engine.no_migrate());
     }
     Some(service)
 }
@@ -1594,7 +1670,15 @@ fn rails(project: &Project) -> Option<App> {
             "Its Sidekiq jobs need a Redis database in [databases], and Sidekiq in workers.".into(),
         );
     }
-    if gem("pg") {
+    // Rails takes the adapter from the URL's scheme.
+    let on = if gem("pg") {
+        Some((Engine::Postgres, None))
+    } else {
+        let adapter = ["mysql2", "trilogy"].into_iter().find(|name| gem(name));
+        adapter.map(|adapter| (Engine::Mysql, Some(url(adapter))))
+    };
+    if let Some((engine, url)) = on {
+        engine.note(&mut notes);
         let mut inputs: BTreeSet<String> = ["config", "db"]
             .iter()
             .filter(|path| project.has(path))
@@ -1602,6 +1686,8 @@ fn rails(project: &Project) -> Option<App> {
             .collect();
         inputs.extend(project.nearest(&["Gemfile.lock"]));
         service.database = Some(Database {
+            engine,
+            url,
             also: databases(&project.read("config/database.yml")),
             migrate: run(["ruby", "bin/rails", "db:prepare"]),
             env,
