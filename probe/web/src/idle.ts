@@ -124,7 +124,7 @@ export class IdleTracker {
   #marks = 0;
   #waits = 0;
   /** Where the page has set off for, and what ends each wait. */
-  readonly #leaving = new Set<{ url: string; end: () => void }>();
+  readonly #leaving = new Set<{ url: string; reason: string; end: () => void }>();
   readonly #stayed: Array<(url: string) => void> = [];
   #ignoring = false;
   /** What was last reported: "idle", the busy reasons, or nothing yet. */
@@ -200,11 +200,11 @@ export class IdleTracker {
   }
 
   /**
-   * Marks the page as on its way to `url`. Call the returned function if
-   * the page hears that this navigation is over.
+   * Marks the page as on its way to `url`, or as waiting for a file from
+   * there. Call the returned function if the page hears that it is over.
    */
   leaving(url: string, reason = "navigation"): () => void {
-    const leaving = { url, end: this.begin(reason) };
+    const leaving = { url, reason, end: this.begin(reason) };
     this.#leaving.add(leaving);
     return () => {
       leaving.end();
@@ -215,6 +215,19 @@ export class IdleTracker {
   /** Calls `then` with each URL that turns out to bring no page. */
   onStaying(then: (url: string) => void): void {
     this.#stayed.push(then);
+  }
+
+  /**
+   * A file from `url` is complete or given up: ends the first wait for it. A
+   * redirect can have led there, so with none it ends the first for any file.
+   */
+  downloaded(url: string): void {
+    const waits = [...this.#leaving];
+    const wait = waits.find((w) => w.url === url) ?? waits.find((w) => w.reason === DOWNLOAD);
+    this.#stayed.forEach((then) => then(url));
+    if (!wait) return;
+    wait.end();
+    this.#leaving.delete(wait);
   }
 
   /** Ends the wait for `url`, or for every URL. */
@@ -339,6 +352,7 @@ export const LATE_CHECKS = 10;
 
 /** The parts of a window the instrumentation touches. */
 interface IdleWindow {
+  console?: { warn: (message: string) => void };
   fetch?: (input: unknown, init?: RequestInit) => Promise<unknown>;
   XMLHttpRequest?: { prototype: XMLHttpRequest };
   setTimeout: (cb: unknown, ms?: number, ...args: unknown[]) => number;
@@ -442,8 +456,10 @@ interface NavigateLike {
   destination: { url: string; sameDocument: boolean };
   hashChange?: boolean;
   navigationType?: string;
+  timeStamp: number;
   /** The file name a download link asks for; null if it is not one. */
   downloadRequest?: string | null;
+  defaultPrevented?: boolean;
   signal: { addEventListener: (type: string, cb: () => void) => void };
 }
 
@@ -1302,6 +1318,9 @@ export const WHEEL_SCROLL_FRAMES = 60;
 /** In Gecko, how many frames without a scroll event end a scroll. */
 export const SCROLL_QUIET_FRAMES = 5;
 
+/** The pending work of waiting for a file. */
+const DOWNLOAD = "download";
+
 /** Whether the page runs in Gecko (Firefox), which knows -moz- properties. */
 function isGecko(win: IdleWindow): boolean {
   return win.CSS?.supports?.("-moz-appearance", "none") === true;
@@ -1831,11 +1850,33 @@ function trackTimers(
   };
 }
 
+/** How many downloads Chrome starts for a page before it looks at the time. */
+const BURST = 10;
+
+/**
+ * Says of each file that a page downloads whether Chrome leaves it out, which
+ * it tells nobody. It counts as `LocalFrame::ShouldThrottleDownload` does:
+ * after ten, no more until a second has passed since the first.
+ */
+function downloadLimit(): (at: number) => boolean {
+  let count = 0;
+  let first = 0;
+  return (at) => {
+    if (count >= BURST) {
+      if (at - first <= 1000) return true;
+      count = 0;
+    }
+    if (count++ === 0) first = at;
+    return false;
+  };
+}
+
 /**
  * The page is busy from the moment it sets off for another one: it goes on
  * running until the server answers, with nothing else pending. It hears of
  * a navigation that was aborted or that it handles itself, but not of one
- * that brings no page (a download, a 204), which the daemon passes on.
+ * that brings no page (a download, a 204), which the daemon passes on, for
+ * a download once the browser has the file.
  *
  * `setTimeout` must not be tracked work, and must run in a hidden page: a
  * form that opens a tab hides this one.
@@ -1854,6 +1895,7 @@ function trackLeaving(
   if (!navigation) return;
   let settingOff: (() => void) | undefined;
   const leaving = new WeakMap<object, () => void>();
+  const leftOut = isGecko(win) ? () => false : downloadLimit();
   navigation.addEventListener("navigate", (e) => {
     if (e.destination.sameDocument) {
       // A link to a fragment has arrived; a script's `pushState` says
@@ -1866,11 +1908,22 @@ function trackLeaving(
       return;
     }
     settingOff?.();
-    if (typeof e.downloadRequest === "string" || !BRINGS_A_PAGE.test(e.destination.url)) return;
+    const downloads = typeof e.downloadRequest === "string";
+    if (!downloads && !BRINGS_A_PAGE.test(e.destination.url)) return;
+    if (downloads && leftOut(e.timeStamp)) {
+      win.console?.warn(
+        `Chrome saves at most ${BURST} files that a page downloads within a second. It left out ${e.destination.url}`,
+      );
+      return;
+    }
     // One that this one replaces hears that it was aborted.
-    const over = tracker.leaving(e.destination.url, isChild ? "leaving" : "navigation");
+    const away = isChild ? "leaving" : "navigation";
+    const over = tracker.leaving(e.destination.url, downloads ? DOWNLOAD : away);
     leaving.set(e, over);
-    e.signal.addEventListener("abort", over);
+    e.signal.addEventListener("abort", () => {
+      // Firefox says so of every download, and saves it all the same.
+      if (!downloads || e.defaultPrevented) over();
+    });
   });
   // A page that takes the navigation over is not leaving. What its handler
   // starts is tracked like any other work.
@@ -2044,11 +2097,11 @@ function opensTab(win: IdleWindow, target: unknown): boolean {
   return true;
 }
 
-/** Whether a node of a click's path is a link that opens in this window. */
+/** Whether a node of a click's path is a link that opens, or downloads, in this window. */
 function isLinkHere(n: unknown): boolean {
   const link = n as { localName?: string; target?: unknown; hasAttribute?: (name: string) => boolean };
   if (link.localName !== "a" && link.localName !== "area") return false;
-  if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
+  if (!link.hasAttribute?.("href")) return false;
   return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
 }
 
@@ -2691,7 +2744,9 @@ export function registerIdleHandlers(
     return null;
   };
   probe.handlers["navigation.ended"] = (command) => {
-    tracker.staying((command as { url: string }).url);
+    const { url, download } = command as { url: string; download?: boolean };
+    if (download) tracker.downloaded(url);
+    else tracker.staying(url);
     return null;
   };
 }

@@ -6,6 +6,7 @@ import type {
   AppLifecycleParams,
   AssertResult,
   Capability,
+  Download,
   EventMatcher,
   HttpSendParams,
   Locator,
@@ -71,7 +72,35 @@ function assertion(result: AssertResult): AssertResult {
   return result;
 }
 
-type ActResult = Methods["act.perform"]["result"];
+/** What an action did. downloads are the files the browser saved because of it. */
+type ActResult = Omit<Methods["act.perform"]["result"], "downloads"> & { downloads: SavedFile[] };
+
+/** A file the app let the person download. Spul keeps it with the run. */
+export class SavedFile {
+  readonly #caller: Caller;
+  readonly #handle: string;
+  /** The name the browser suggested. */
+  readonly name: string;
+  /** How many bytes it has. */
+  readonly bytes: number;
+
+  constructor(caller: Caller, { name, bytes, handle }: Download) {
+    this.#caller = caller;
+    this.#handle = handle;
+    this.name = name;
+    this.bytes = bytes;
+  }
+
+  async content(): Promise<Uint8Array> {
+    // In base64, with room for the rest of the reply.
+    const max_bytes = Math.ceil(this.bytes / 3) * 4 + 1024;
+    const { value } = await this.#caller.call("handle.read", { handle: this.#handle, max_bytes });
+    return Uint8Array.from(atob(value as string), (c) => c.charCodeAt(0));
+  }
+
+  /** What is in it, as UTF-8 text. */
+  async text(): Promise<string> { return new TextDecoder().decode(await this.content()); }
+}
 
 /** An accessible name in full, or a part of one. Upper and lower case differ. */
 export type Name = string | { contains: string };
@@ -160,7 +189,8 @@ async function act(session: Session, params: Omit<ActParams, "session">): Promis
   const result = await session.caller.call("act.perform", { session: session.id, ...params });
   const on = params.locator ? ` on ${describe(params.locator)}` : "";
   verdict(result.outcome, `${params.intent}${on}: ${result.outcome}`);
-  return result;
+  const { caller } = session;
+  return { ...result, downloads: (result.downloads ?? []).map((file) => new SavedFile(caller, file)) };
 }
 
 function describe(locator: Locator): string {
