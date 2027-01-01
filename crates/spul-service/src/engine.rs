@@ -98,6 +98,8 @@ pub(crate) fn of(engine: DatabaseEngine) -> ToolResult<&'static dyn Engine> {
     match engine {
         DatabaseEngine::Postgres => Ok(&postgres::Engine),
         DatabaseEngine::Mongodb => Err(ToolError::NotImplemented("MongoDB databases")),
+        DatabaseEngine::Mysql => Err(ToolError::NotImplemented("MySQL databases")),
+        DatabaseEngine::Mariadb => Err(ToolError::NotImplemented("MariaDB databases")),
         DatabaseEngine::Redis => Err(ToolError::Internal(
             "a Redis database starts empty: nothing builds it".into(),
         )),
