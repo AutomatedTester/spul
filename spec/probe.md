@@ -169,6 +169,10 @@ globalThis.__spulProbe = {
   An order that the probe gets wrong gives another date: `filled` compares, and
   the daemon then says that it could not set the field.
 
+  A slider (`<input type=range>`) is set the same way, by the fewest keys: Home,
+  End, a page up or down, and the arrows. The press before them moves it to its
+  middle, and the page hears of each value on the way.
+
 - `drag.held`, `drag.released` and `drag.ended` follow a drag. The daemon
   presses the mouse button over an element, moves the mouse to another and
   releases it there, and lets the page settle after each step, so that the
@@ -576,6 +580,14 @@ the animations the page drives, `Math.random` and
   - A wait that moved the clock writes one `advance` event with the reason
     `settle` when it ends, also when it ends in `not_idle`: from where to
     where, how many timers fired in all, and the action as its cause.
+- **A page's own refresh.** A page with `<meta http-equiv="refresh">` loads
+  itself or another again by the browser's own timer, as a page without
+  scripts does that waits for work to be done. The probe puts it on the clock:
+  it is a timer set as the page has loaded, and the navigation that the
+  browser would begin on real time is cancelled. One due in 0 seconds is due
+  now, so the page it leads to is the one that settles. A `Refresh` header
+  stays on real time, since no script can read it, and so does an element in
+  a browser without the Navigation API, or one added after the page loaded.
 - **Moving.** `clock.advance` with `to_ms` runs every timer and animation
   frame due at or before `to_ms`, in due order (ties in the order they were
   scheduled), with the clock set to each one's due time while it runs, then
