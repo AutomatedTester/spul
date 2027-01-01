@@ -88,11 +88,25 @@ export interface ProbeChoice {
 /** The browser whose accessibility tree the probe is compared with. */
 export type Browser = "chrome" | "firefox";
 
+/** Where a frame shows its page; mirrors ProbeFrame in spec/protocol.schema.json. */
+export interface ProbeFrame {
+  node: string;
+  left: number;
+  top: number;
+  scale: number;
+}
+
 export interface TreeProbe {
-  snapshot(): { version: number; root: TreeNode };
+  snapshot(): { version: number; root: TreeNode; frames?: ProbeFrame[] };
+  /** The windows of the last snapshot's frames, in the same order. */
+  windows(): (Window | null)[];
+  /** The document whose tree this is. */
+  doc: Document;
+  /** What the probe that takes its place goes on from: a node keeps its id to itself. */
+  reached(): Reached;
   hitTest(x: number, y: number): string | null;
-  /** The next turn of the wheel towards a node that a panel cuts off, or null. */
-  wheel(id: string): Wheel | null;
+  /** The next turn of the wheel towards a node, or a part of it, that a panel cuts off, or null. */
+  wheel(id: string, part?: Bounds): Wheel | null;
   /**
    * Gets the `<select>` of the option with this id ready for the keys that
    * choose it, and gives those. `mark` is called as the browser says that it
@@ -127,6 +141,12 @@ export interface TreeProbe {
     name: string,
   ): string | null;
   stop(): void;
+}
+
+/** The number the next node gets, and the version of the last tree. */
+export interface Reached {
+  n: number;
+  version: number;
 }
 
 /** Input types Spul reports as textboxes although ARIA gives them no role. */
@@ -397,6 +417,23 @@ function unrendered(el: Element): boolean {
 
 function isFileInput(el: Element): boolean {
   return tag(el) === "input" && (el as HTMLInputElement).type === "file";
+}
+
+function isFrame(el: Element): el is HTMLIFrameElement {
+  return tag(el) === "iframe" || tag(el) === "frame";
+}
+
+/** Where a frame shows its page: inside its border and padding. */
+function placeOf(el: HTMLIFrameElement): Omit<ProbeFrame, "node"> {
+  const box = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  // offsetWidth is rounded.
+  const scale = Math.abs(box.width - el.offsetWidth) < 1 ? 1 : box.width / el.offsetWidth || 1;
+  return {
+    left: box.left + (el.clientLeft + parseFloat(style.paddingLeft)) * scale,
+    top: box.top + (el.clientTop + parseFloat(style.paddingTop)) * scale,
+    scale,
+  };
 }
 
 function deepActive(doc: Document): Element | null {
@@ -837,6 +874,8 @@ class Builder {
   /** The last text node of each text in `emitted`, which can be several. */
   textEnds = new Map<Node, Text>();
   shadowRoots: ShadowRoot[] = [];
+  /** The frames of the tree, in document order. */
+  frames: HTMLIFrameElement[] = [];
 
   constructor(doc: Document, ids: WeakMap<Node, string>, next: { n: number }) {
     this.doc = doc;
@@ -969,6 +1008,11 @@ class Builder {
     let leaf = false;
     if (isFileInput(el)) {
       role = "button";
+    } else if (isFrame(el)) {
+      // What it shows needs a node to be in.
+      if (PLAIN.has(role)) role = "iframe";
+      this.frames.push(el);
+      leaf = true;
     } else if (PLAIN.has(role)) {
       if (isEditableRoot(el)) {
         role = "textbox";
@@ -1370,12 +1414,13 @@ function isOpen(select: Element): boolean {
 /**
  * Starts the tree probe on a document: builds the tree (version 1), watches
  * for changes, and sends a versioned diff whenever what a user can perceive
- * changes.
+ * changes. With no `send` it watches nothing, and builds the tree when it is
+ * asked for it. `from` is where the probe of the window's last document got to.
  */
-export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void): TreeProbe {
+export function createTreeProbe(doc: Document, send?: (m: ProbeMessage) => void, from?: Reached): TreeProbe {
   const win = doc.defaultView!;
   const ids = new WeakMap<Node, string>();
-  const counter = { n: 1 };
+  const counter = { n: from?.n ?? 1 };
   const observed = new WeakSet<Node>();
   const observer = new win.MutationObserver(schedule);
   const options: MutationObserverInit = { subtree: true, childList: true, attributes: true, characterData: true };
@@ -1383,7 +1428,8 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
   let emitted = new Map<Node, string>();
   let textEnds = new Map<Node, Text>();
   let byId = new Map<string, Node>();
-  let version = 1;
+  let frames: HTMLIFrameElement[] = [];
+  let version = (from?.version ?? 0) + 1;
   let current = build();
   let pending: number | undefined;
 
@@ -1391,9 +1437,10 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
     const b = new Builder(doc, ids, counter);
     const root = b.build();
     emitted = b.emitted;
+    frames = b.frames;
     textEnds = b.textEnds;
     byId = new Map([...emitted].map(([n, id]) => [id, n]));
-    for (const sr of b.shadowRoots) {
+    for (const sr of send ? b.shadowRoots : []) {
       if (!observed.has(sr)) {
         observed.add(sr);
         observer.observe(sr, options);
@@ -1414,7 +1461,7 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
     current = next;
     if (diff.ops.length) {
       version += 1;
-      send({ type: "tree.diff", diff });
+      send?.({ type: "tree.diff", diff });
     }
   }
 
@@ -1424,7 +1471,7 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
 
   const choices = new Choices(win);
   const filler = new Filler(win, (input) => isOpen(input) && choices.shut(input));
-  observer.observe(doc, options);
+  if (send) observer.observe(doc, options);
   // Changes that mutate nothing in the DOM. Property writes from script
   // (input.value = ...) and late custom-element upgrades raise no event at
   // all; snapshot() and hitTest() always rebuild, so they still see them.
@@ -1443,9 +1490,11 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
     "animationend",
     "load",
   ];
-  for (const e of docEvents) doc.addEventListener(e, schedule, true);
-  win.addEventListener("resize", schedule);
-  doc.fonts?.addEventListener("loadingdone", schedule);
+  if (send) {
+    for (const e of docEvents) doc.addEventListener(e, schedule, true);
+    win.addEventListener("resize", schedule);
+    doc.fonts?.addEventListener("loadingdone", schedule);
+  }
 
   /**
    * The id of the text at this point that this element holds, or that a slot
@@ -1485,8 +1534,13 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
     },
     snapshot() {
       flush();
-      return { version, root: structuredClone(current) };
+      const root = structuredClone(current);
+      if (frames.length === 0) return { version, root };
+      return { version, root, frames: frames.map((el) => ({ node: emitted.get(el)!, ...placeOf(el) })) };
     },
+    windows: () => frames.map((el) => el.contentWindow),
+    doc,
+    reached: () => ({ n: counter.n, version }),
     hitTest(x, y) {
       flush();
       const el = deepElementFromPoint(doc, x, y);
@@ -1500,10 +1554,11 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
       }
       return current.id;
     },
-    wheel(id) {
+    wheel(id, part) {
       flush();
       const n = byId.get(id);
       if (!n) return null;
+      if (part) return wheelTowards(doc, n, new DOMRect(part.x, part.y, part.width, part.height));
       // One that has no box of its own has that of what it holds.
       if (isElement(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
       const range = doc.createRange();
