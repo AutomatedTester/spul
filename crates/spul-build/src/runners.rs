@@ -42,11 +42,16 @@ const has = (args, ...flags) => args.some((a) => flags.some((f) => a === f || a.
 // given as flags.
 const reporters = async (args, program) => {
   let config;
+  // Vite sets NODE_ENV to "development" as it reads the configuration, and
+  // Vitest sets it to "test" only where it is not set.
+  const env = { ...process.env };
   try {
     const { parseCLI, resolveConfig } = await import(pathToFileURL(join(dirname(program), "dist", "node.js")).href);
     const resolved = await resolveConfig(parseCLI(["vitest", ...args]).options);
     config = resolved.vitestConfig ?? resolved.test;
   } catch {}
+  for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
+  Object.assign(process.env, env);
   if (!config) {
     // An older Vitest does not say, so any word of one is too much.
     const files = readdirSync(".").filter((f) => /^vite(st)?\.config\./.test(f));
