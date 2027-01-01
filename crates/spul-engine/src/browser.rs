@@ -219,7 +219,9 @@ impl TimelineWriter for Tracked {
                     return Ok(0);
                 }
                 drop(undecided);
-                annotator.annotate(&mut body);
+                if let Some(sent) = annotator.annotate(&mut body) {
+                    body["request_body"] = json!(self.inner.put_blob(&sent)?.0);
+                }
             }
         }
         let mut traces = self.traces.lock().expect("traces lock");

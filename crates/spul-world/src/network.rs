@@ -190,6 +190,9 @@ pub struct Handled {
     /// Whether a tape answered it though its body could not be read, so the
     /// two were not compared.
     pub unread: bool,
+    /// What it sent, empty for nothing: `None` while that is not known, or
+    /// when the browser would not say.
+    pub body: Option<Bytes>,
     /// The faults it met.
     pub faults: Vec<FaultRef>,
 }
@@ -671,9 +674,10 @@ impl Interceptor {
                 Err(_) => collect(json!(["response"])).await?,
             };
             me.collector = collector["collector"].as_str().map(str::to_owned);
-        } else if services.is_some() || sends_bodies(options.tape.as_ref()) {
-            // What a page sends to a service has to be handed on, and what a
-            // tape answers is compared with what the tape recorded.
+        } else {
+            // What a page sends to a service has to be handed on, what a tape
+            // answers is compared with what the tape recorded, and the run
+            // says what the page sent.
             let collector = bidi
                 .command(
                     "network.addDataCollector",
@@ -1264,12 +1268,6 @@ fn has_no_body(e: &BidiError) -> bool {
         if error == "no such network data" || message.contains("No post data available"))
 }
 
-/// Whether a replay of `tape` can be asked for something with a body.
-fn sends_bodies(tape: Option<&Tape>) -> bool {
-    let mut entries = tape.iter().flat_map(|t| &t.entries);
-    entries.any(|e| has_request_body(&e.request.method))
-}
-
 /// The value of a BiDi header list's first header named `name`, as text.
 fn header<'a>(headers: &'a Value, name: &str) -> Option<&'a str> {
     headers.as_array()?.iter().find_map(|h| {
@@ -1676,6 +1674,18 @@ fn page_body(bytes: &Value, size: usize, content_type: &str) -> Option<Bytes> {
         }
     } else {
         None
+    }
+}
+
+/// A page's request as a tape would keep it, for the gate to compare.
+fn taped(request: &Value, method: &str, url: &str, body: &Bytes) -> TapeRequest {
+    let (body, encoding) = services::tape_body(body);
+    TapeRequest {
+        method: method.to_owned(),
+        url: url.to_owned(),
+        headers: recorded_request_headers(&request["headers"]),
+        body,
+        encoding,
     }
 }
 
@@ -2211,15 +2221,22 @@ impl Task {
             }
             (Some(_), _) => None,
         };
+        // One for a service is read as it is passed on.
+        let body = match &service {
+            Some(_) => None,
+            None => {
+                let key = (id.clone(), redirect_count);
+                lock(&self.state).reading.insert(key);
+                self.page_sent(params, &method).await
+            }
+        };
         let (mut differs, mut unread) = (None, false);
         let decision = match &service {
             // Nothing else answers for it.
             Some(_) => Ok(Decision::Open),
             None if by_fault.is_some() => Ok(Decision::Open),
             None if self.gate.asks_tape(&method, &url, navigation) => {
-                let key = (id.clone(), redirect_count);
-                lock(&self.state).reading.insert(key);
-                let sent = self.sent(params, &method, &url).await;
+                let sent = body.as_ref().map(|b| taped(request, &method, &url, b));
                 unread = sent.is_none();
                 self.gate
                     .decide_sent(&method, &url, navigation, sent.as_ref())
@@ -2348,6 +2365,7 @@ impl Task {
             periodic,
             differs,
             unread,
+            body,
             faults: faults.refs.clone(),
         };
         // In place before the browser hears it, so a recorder that sees the
@@ -2460,7 +2478,10 @@ impl Task {
         let kind = kind.and_then(|k| k.to_str().ok()).unwrap_or_default();
         let body = self.request_body(params, &asked.method, kind);
         match body.await {
-            Ok(body) => asked.body = body,
+            Ok(body) => {
+                lock(&self.state).handled[index].body = Some(body.clone());
+                asked.body = body;
+            }
             Err(why) => {
                 let method = &asked.method;
                 let e = format!("{method} {url}: {why}");
@@ -2543,6 +2564,7 @@ impl Task {
             index,
         }) = self.files.insert(key.clone(), held)
         {
+            lock(&self.state).handled[index].body = Some(missed.body.clone());
             asked.body = missed.body;
             self.ask(services, *asked, key, index);
         }
@@ -2564,24 +2586,20 @@ impl Task {
         }
     }
 
-    /// A request the browser holds as a tape would keep it, for the gate to
-    /// compare: `None` when its body cannot be read.
-    async fn sent(&self, params: &Value, method: &str, url: &str) -> Option<TapeRequest> {
+    /// The body of a request the browser holds and no service answers: `None`
+    /// when it cannot be read.
+    async fn page_sent(&self, params: &Value, method: &str) -> Option<Bytes> {
+        let request = &params["request"];
         let caught = self.caught.contains_key(&catcher::hop(params));
-        if has_request_body(method) && !self.request_bodies && !caught {
+        // Asked for a form's file, Chrome would not answer while it holds the
+        // form: see `told_body`.
+        let kept = self.request_bodies && !posts_file(request);
+        if has_request_body(method) && !kept && !caught {
             return None;
         }
-        let request = &params["request"];
         let kind = header(&request["headers"], "content-type");
         let body = self.request_body(params, method, kind.unwrap_or_default());
-        let (body, encoding) = services::tape_body(&body.await.ok()?);
-        Some(TapeRequest {
-            method: method.to_owned(),
-            url: url.to_owned(),
-            headers: recorded_request_headers(&request["headers"]),
-            body,
-            encoding,
-        })
+        body.await.ok()
     }
 
     /// The body of a request the browser holds, or why it cannot be had.

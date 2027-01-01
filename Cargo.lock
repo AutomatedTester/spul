@@ -1697,6 +1697,7 @@ name = "spul-engine"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "serde",
  "serde_json",
  "spul-act",

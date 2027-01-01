@@ -300,6 +300,7 @@ shopTest("adds to the basket", async (shop) => {
 | `page.reload()` | `session.open()` with the same address |
 | `waitForTimeout()`, `waitForLoadState()`, `waitForURL()`, `waitForResponse()`, `waitFor()` | Nothing, if it only waited. If it is what the test is about, write the check |
 | `waitForRequest(url)`, to check that it was sent | `session.history.once({ stream: "network", method: "GET", url: "http://shop/api/products" })`. It must have been sent once in the whole test, and `url` is all of the address, with no patterns |
+| `request.postDataJSON()`, `request.postData()` | `(await session.requests({ url: "http://shop/api/orders" }))[0].json`, or `.text`. `url` can have `*` in it. It lists what your services sent too, such as an email with a link in it |
 | `page.clock.runFor(3000)` | `session.caller.call("clock.advance", { session: session.id, ms: 3000 })` |
 | `page.clock.setFixedTime(...)` | `clock = { start = "2026-12-31T09:00:00Z" }` in `[world]`, for all tests or in an override for one |
 | `toBeVisible()`, `toBeHidden()`, `toBeEnabled()`, `toBeDisabled()` | The same |

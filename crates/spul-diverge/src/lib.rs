@@ -75,6 +75,11 @@ fn takes_part(e: &Event, options: &Options) -> bool {
 /// that is not the client or Spul, and its body.
 pub(crate) type Key = (Stream, Option<String>, Value);
 
+/// Whether an event is Spul's own, such as a request it sent in.
+fn by_spul(e: &Event) -> bool {
+    e.origin.as_ref().is_some_and(|o| o.process == "spul")
+}
+
 /// The process an event compares by. The client's events and Spul's own
 /// read as events with no origin: their stream tells them apart, and runs
 /// recorded before they had one still compare.
@@ -90,11 +95,18 @@ fn process(e: &Event) -> Option<String> {
 /// [`APP`]. `seq`, `t`, `run`, `cause` and trace ids are never part of it.
 pub(crate) fn key(e: &Event, origin: Option<&str>) -> Key {
     let mut body = e.body.clone();
+    // The browser writes a form its own way in each run (a new boundary between
+    // its parts), and runs recorded before had no body to compare. What came of
+    // one that differs is among the events after it.
+    let of_page = causes::service(e).is_none() && !by_spul(e);
     if let Some(obj) = body.as_object_mut() {
         match e.stream {
             Stream::Network => {
                 for field in NETWORK_NOISE {
                     obj.remove(field);
+                }
+                if of_page {
+                    obj.remove("request_body");
                 }
                 if let (Some(origin), Some(Value::String(url))) = (origin, obj.get_mut("url")) {
                     if let Some((own, rest)) = web_origin(url) {
