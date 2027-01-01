@@ -37,7 +37,7 @@ module SpulProbe
     # space, with none at either end.
     def statement(text)
       text = text.to_s
-      text = text.dup.force_encoding(Encoding::UTF_8) if text.encoding == Encoding::BINARY
+      text = text.encoding == Encoding::BINARY ? text.dup.force_encoding(Encoding::UTF_8) : text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
       text.scrub.gsub(TOKENS) { |token| token.start_with?("'", '"', "`") ? token : " " }.strip
     end
 
@@ -76,12 +76,14 @@ module SpulProbe
     end
 
     # Runs a statement, which is what the block does, and returns its result.
-    # `rows` says how many it returned or changed.
-    def query(connection, text, rows)
+    # `rows` says how many it returned or changed, and `telling` tells the
+    # connection the time first.
+    def query(connection, text, rows, telling)
       probe = Service.current
-      text = statement(text)
+      text = recorded(text)
       session = session(connection)
       if Thread.current[Postgres::QUIET] || text.delete("; ").empty? || !probe&.connected? || Postgres.bookkeeping?
+        telling.call
         return yield.tap { used(session, text) }
       end
 
@@ -89,6 +91,7 @@ module SpulProbe
       database = session.database || NONE
       began = probe.now
       probe.work.during("message", "query #{database}: #{text}", trace_id: trace&.trace_id) do
+        telling.call
         result = Postgres.quietly { yield }
         used(session, text)
         next result if Thread.current[Postgres::SCHEMA]
@@ -99,30 +102,55 @@ module SpulProbe
       end
     end
 
+    # What is recorded never stops the statement: a long one can take longer
+    # than the application lets an expression take.
+    def recorded(text)
+      statement(text)
+    rescue StandardError
+      text.to_s.b.force_encoding(Encoding::UTF_8).scrub
+    end
+
     # A connection that changes its database with a statement does not say so.
     def used(session, text)
       name = USE.match(text) or return
       session.database = (name[1] || name[2]).gsub("``", "`")
     end
 
+    # Asks a Mysql2::Client something of the probe's own, past what the
+    # application or a library has made of its `query`.
+    def ask(client, sql)
+      Thread.handle_interrupt(::Mysql2::Util::TIMEOUT_ERROR_NEVER) do
+        client.send(:_query, sql, client.query_options.merge(as: :array, async: false, stream: false))
+      end
+    end
+
+    # Tells one the time, if it has to be. One that is closed says so itself.
+    def tell_client(client)
+      tell(client, client.thread_id) { |time| ask(client, time) } unless client.closed?
+    end
+
     # Mysql2::Client's methods that run a statement.
     module Mysql2Client
       def initialize(options = {}, *)
         named = options.is_a?(Hash) ? options.transform_keys(&:to_s) : {}
-        Mysql.opening(self, named["database"] || named["dbname"] || named["db"]) { super }
-        # An option file can name it, which the C library alone reads.
-        return unless Mysql.session(self).database.nil? && (named["default_file"] || named["default_group"])
-
-        found = Postgres.quietly { query("SELECT DATABASE()", as: :array, async: false, stream: false).first&.first }
-        Mysql.session(self).database = found
+        Mysql.opening(self, named["database"] || named["dbname"] || named["db"]) do
+          super
+          # An option file can name it, which the C library alone reads.
+          if Mysql.session(self).database.nil? && (named["default_file"] || named["default_group"])
+            Mysql.session(self).database = Mysql.ask(self, "SELECT DATABASE()").first&.first
+          end
+        end
       end
 
       def query(sql, options = {})
-        Mysql.tell(self, thread_id) { |tell| super(tell, { async: false }) }
-        # Its answer is fetched later, and may never be.
-        return super if options[:async] || (query_options[:async] && options[:async].nil?)
+        telling = -> { Mysql.tell_client(self) }
+        if options.fetch(:async) { query_options[:async] }
+          # Its answer is fetched later, and may never be.
+          telling.call
+          return super.tap { Mysql.used(Mysql.session(self), Mysql.recorded(sql)) }
+        end
 
-        Mysql.query(self, sql, ->(result) { result ? result.count : affected_rows }) { super }
+        Mysql.query(self, sql, ->(result) { result ? result.count : affected_rows }, telling) { super }
       end
 
       def prepare(sql)
@@ -140,8 +168,8 @@ module SpulProbe
         client, sql = @spul_prepared
         return super unless client
 
-        Mysql.tell(client, client.thread_id) { |tell| Postgres.quietly { client.query(tell, async: false) } }
-        Mysql.query(client, sql, ->(result) { result ? result.count : affected_rows }) { super }
+        telling = -> { Mysql.tell_client(client) }
+        Mysql.query(client, sql, ->(result) { result ? result.count : affected_rows }, telling) { super }
       end
     end
 
@@ -152,13 +180,30 @@ module SpulProbe
       end
 
       def query(sql)
-        Mysql.tell(self) { |tell| super(tell) }
-        Mysql.query(self, sql, ->(result) { result.fields.empty? ? result.affected_rows : result.rows.size }) { super }
+        telling = -> { Mysql.tell(self) { |time| super(time) } }
+        Mysql.query(self, sql, ->(result) { Mysql.count(result) }, telling) { super }
       end
+
+      # The driver asks for it.
+      def connected_host = Postgres.quietly { super }
 
       def change_db(name)
         super.tap { Mysql.session(self).database = name.to_s }
       end
+
+      def select_db(name)
+        super.tap { Mysql.session(self).database = name.to_s }
+      end
+    end
+
+    # How many rows a result of trilogy's has, or has changed.
+    def count(result)
+      columns = result.fields.size
+      return result.affected_rows if columns.zero?
+
+      # With QUERY_FLAGS_FLATTEN_ROWS, all there is in them is in one list.
+      rows = result.rows
+      rows.first.is_a?(Array) ? rows.size : rows.size / columns
     end
 
     def self.install

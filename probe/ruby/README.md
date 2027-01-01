@@ -153,6 +153,10 @@ with Active Record, are recorded as they are given to the driver.
 - A statement whose rows are read one by one (`stream: true`) is recorded with
   none, as nobody knows yet how many there are. One of mysql2's that is asked
   for with `async: true` is not recorded.
+- `SHOW WARNINGS` finds none once the clock has moved, as the time was told
+  after the statement that had them. And the first statement after mysql2 has
+  opened a lost connection again by itself (`reconnect: true`) can read the real
+  time.
 - Neither driver has been tried on Windows.
 
 Not yet: a job that failed for good and is put back on Solid Queue by hand
