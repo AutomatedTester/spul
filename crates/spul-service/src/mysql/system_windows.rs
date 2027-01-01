@@ -2,9 +2,18 @@
 
 use std::path::{Path, PathBuf};
 
+use super::Flavour;
+
 /// The options that only a server here has. MySQL's would otherwise be two
-/// processes, of which the first watches the second.
-pub(super) const OPTIONS: &[&str] = &["--loose-no-monitor"];
+/// processes, of which the first watches the second and is the only one that
+/// Spul can end. MySQL looks for this option before it reads any, so it does
+/// not know it with `loose-` in front, and MariaDB has none such.
+pub(super) fn options(flavour: Flavour) -> &'static [&'static str] {
+    match flavour {
+        Flavour::Mysql => &["--no-monitor"],
+        Flavour::Mariadb => &[],
+    }
+}
 
 /// Where servers are installed that are not on the `PATH`: a directory for
 /// each version, such as `MySQL\MySQL Server 8.4` or `MariaDB 11.8`, the
