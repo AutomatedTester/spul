@@ -3339,11 +3339,13 @@ class Web(http.server.BaseHTTPRequestHandler):
             work(0.5)
             guard.cancel()
         if self.path == "/broken": return self.connection.close()
-        # Chrome asks for a page again on the way back unless it got a 200.
+        # Chrome asks for a page again on the way back unless it got a 200,
+        # and Firefox when it may not store it.
         status = 203 if self.path == "/again" else 200
         self.rfile.read(int(self.headers.get("content-length", 0)))
         self.send_response(status)
         self.send_header("content-type", "text/html")
+        if status == 203: self.send_header("cache-control", "no-store")
         self.send_header("content-length", str(len(PAGE)))
         self.end_headers()
         self.wfile.write(PAGE.encode())
@@ -3416,7 +3418,7 @@ async fn going_back_to_a_page_that_waits_ends_once_it_is_there() {
     let back = json!({"event": "back"});
     api.call(Method::AppLifecycle, back).await.unwrap();
     assert_eq!(api.time().await, "/again at 3000");
-    // A page that Chrome kept stood still meanwhile, and so did its timers.
+    // A page that the browser kept stood still meanwhile, and so did its timers.
     api.open("/kept").await.unwrap();
     api.advance(1000).await;
     api.follow("Go").await.unwrap();
