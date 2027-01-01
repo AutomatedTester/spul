@@ -13,7 +13,7 @@
 //! the virtual clock.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
@@ -633,7 +633,7 @@ pub(crate) struct Live {
     /// ask a queue for messages all the while.
     idle_timers: Mutex<BTreeMap<(String, u64), IdleTimers>>,
     /// The calls each service had open then.
-    idle_calls: Mutex<Vec<Question>>,
+    idle_calls: Mutex<IdleCalls>,
     /// What the hub's and the gate's changes read when the slice was last
     /// sure to stand still. Until one moves on, or a timer runs, it still
     /// does.
@@ -653,20 +653,75 @@ struct IdleTimers {
 
 impl IdleTimers {
     /// How many of those it has now were set since. One that is due before
-    /// any it had then is, even when it put another of them off.
+    /// any it had then is, even when it put another of them off. One that is
+    /// due later, and put another off, is not counted: an idle timer that was
+    /// only put off looks the same.
     fn set_since(&self, now: &ProbeClockState) -> u64 {
         let sooner = matches!((now.next_due_ms, self.next_due_ms), (Some(a), Some(b)) if a < b);
         now.pending.saturating_sub(self.set).max(sooner.into())
     }
 }
 
-/// A call by what it asks for: who asks, the method and the URL. A service
-/// that asks another again and again has a new call each time, which is the
-/// same as the one before.
-type Question = (String, String, String);
+/// The calls that services had open when they last stood idle. One that asks
+/// another service again and again has a new call each time: that one takes the
+/// place of the one before it, so that it is not taken for a request's.
+#[derive(Default)]
+struct IdleCalls {
+    places: Vec<Place>,
+    /// Every call that was open when this last looked.
+    seen: HashSet<String>,
+}
 
-fn question(call: &OpenCall) -> Question {
-    (call.from.clone(), call.method.clone(), call.url.clone())
+struct Place {
+    from: String,
+    method: String,
+    /// The URL without its query, where a poll says what it has already.
+    url: String,
+    /// The call, by request, and `None` from when it ends until the next.
+    request: Option<String>,
+}
+
+impl Place {
+    fn of(call: &OpenCall) -> Place {
+        Place {
+            from: call.from.clone(),
+            method: call.method.clone(),
+            url: address(call).to_owned(),
+            request: Some(call.request.clone()),
+        }
+    }
+}
+
+fn address(call: &OpenCall) -> &str {
+    call.url.split('?').next().unwrap_or_default()
+}
+
+impl IdleCalls {
+    /// Gives the place of each call that ended to one that began since. One
+    /// that was open beside it is another's.
+    fn follow(&mut self, open: &[OpenCall]) {
+        for place in &mut self.places {
+            let ended = |request: &String| !open.iter().any(|c| c.request == *request);
+            place.request.take_if(|request| ended(request));
+        }
+        for call in open.iter().filter(|c| !self.seen.contains(&c.request)) {
+            let next = self.places.iter_mut().find(|place| {
+                place.request.is_none()
+                    && place.from == call.from
+                    && place.method == call.method
+                    && place.url == address(call)
+            });
+            if let Some(place) = next {
+                place.request = Some(call.request.clone());
+            }
+        }
+        self.seen = open.iter().map(|c| c.request.clone()).collect();
+    }
+
+    fn has(&self, call: &OpenCall) -> bool {
+        let mut requests = self.places.iter().filter_map(|p| p.request.as_ref());
+        requests.any(|request| *request == call.request)
+    }
 }
 
 /// What is under way in a slice, by the names this run of it has: the work
@@ -689,8 +744,10 @@ impl Live {
     /// next to go (`turn`) wait for itself and those behind it.
     fn under_way(&self, turn: bool) -> (Vec<(String, ServiceWork)>, Vec<OpenCall>) {
         let mut busy = self.hub.busy(&self.session);
-        let open = self.gate.open_calls().into_iter();
+        let open = self.gate.open_calls();
+        self.idle_calls.lock().expect("calls lock").follow(&open);
         let (polls, calls): (Vec<_>, Vec<_>) = open
+            .into_iter()
             .filter(|c| !(turn && c.queued))
             .partition(|c| c.periodic);
         for poll in &polls {
@@ -727,13 +784,11 @@ impl Live {
             let its = sets.iter().filter(|((name, _), _)| name == service);
             its.map(|(_, set)| set).sum::<usize>()
         };
-        let mut since: Vec<Question> = calls.iter().map(question).collect();
-        for idle in self.idle_calls.lock().expect("calls lock").iter() {
-            if let Some(at) = since.iter().position(|call| call == idle) {
-                since.swap_remove(at);
-            }
-        }
-        let asking = |service: &str| since.iter().filter(|(from, ..)| from == service).count();
+        let idle_calls = self.idle_calls.lock().expect("calls lock");
+        let asking = |service: &str| {
+            let its = calls.iter().filter(|c| c.from == service);
+            its.filter(|c| !idle_calls.has(c)).count()
+        };
         let mut work: BTreeMap<&str, usize> = BTreeMap::new();
         for (service, w) in &busy {
             if is_work(w) {
@@ -762,8 +817,9 @@ impl Live {
             }
         }
         let mut idle = self.idle_calls.lock().expect("calls lock");
-        idle.retain(|(from, ..)| works(from));
-        idle.extend(calls.iter().filter(|c| !works(&c.from)).map(question));
+        idle.places.retain(|place| works(&place.from));
+        let its = calls.iter().filter(|c| !works(&c.from));
+        idle.places.extend(its.map(Place::of));
     }
 
     pub(crate) fn standing(&self) -> Standing {
@@ -1211,7 +1267,10 @@ impl Live {
         self.gate.set_now(stop);
         let mut had = self.idle_timers_due(stop).await?;
         let states = self.hub.advance(&self.session, stop).await?;
-        // Of two that ran, nothing says which was set again.
+        // Of two that ran, nothing says which was set again. So one that ran
+        // for good beside the request's own stays counted, and a page that
+        // waits again after that ends in `not_idle`, rather than be moved past
+        // real work beside a heartbeat.
         let alone = states.iter().filter(|(.., state)| state.fired == 1);
         let alone: BTreeSet<_> = alone.map(|(s, pid, _)| (s.clone(), *pid)).collect();
         had.retain(|process, _| alone.contains(process));
