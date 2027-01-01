@@ -64,6 +64,7 @@ globalThis.__spulProbe = {
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
   | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
   | `attributes` | `ProbeAttributes`: a value or `null` by name, or `null` |
+  | `texts` | `ProbeTexts`: a text or `null` for each node |
   | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
   | `chosen` | `true` or `false` |
   | `fill` | `ProbeFilling`: `{ keys }`, `{ takes }` or `{}`, or `null` |
@@ -125,6 +126,13 @@ globalThis.__spulProbe = {
   a link's `href` is not made into a whole address. An attribute that the element
   does not have is `null`. For a node that is not an element, such as text, the
   reply is empty, and for one that is not there any more it is `null`.
+
+- `texts` reads everything that each of `nodes` says, as a person reads it: the
+  text of all that is in it, in one string, with white space between what the
+  page draws on lines or in cells of their own. What is not drawn is left out,
+  and what CSS writes in capitals is in capitals. In the tree, text with markup
+  in it is several nodes, and nothing says how the page puts them together. A
+  node that is not there any more has `null`.
 
 - `choose` and `chosen` choose an option of a `<select>`, with input that the
   browser itself sends the page, so that its events are trusted

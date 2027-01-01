@@ -350,7 +350,7 @@
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeAttributes or null for attributes, ProbeChoice or null for choose, true or false for chosen, filled and drag.ended, ProbeFilling or null for fill, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, import.started and import.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeAttributes or null for attributes, ProbeTexts for texts, ProbeChoice or null for choose, true or false for chosen, filled and drag.ended, ProbeFilling or null for fill, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -377,6 +377,13 @@
           "type": "object",
           "required": ["type", "node", "names"],
           "properties": { "type": { "const": "attributes" }, "node": { "type": "string" }, "names": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Asks for everything that each of the elements of these node ids says. Replies ProbeTexts.",
+          "type": "object",
+          "required": ["type", "nodes"],
+          "properties": { "type": { "const": "texts" }, "nodes": { "type": "array", "items": { "type": "string" }, "minItems": 1 } },
           "additionalProperties": false
         },
         {
@@ -539,6 +546,18 @@
       "description": "The probe's reply to an attributes command: the value of each attribute asked for, by name, or null for one that the element does not have. Empty if the node is not an element, as text is not.",
       "type": "object",
       "additionalProperties": { "type": ["string", "null"] }
+    },
+    "ProbeTexts": {
+      "description": "The probe's reply to a texts command: what each node says as a person reads it, with all that is in it, in the order they were asked for, or null in place of a node that is not there any more. White space is as the page draws it.",
+      "type": "array",
+      "items": { "type": ["string", "null"] }
+    },
+    "TextExpectation": {
+      "description": "Everything that an element says, with all that is in it, as the page draws it. A string is the whole of it, and contains a part. Runs of white space count as one space, and those at the ends do not count. Upper and lower case differ.",
+      "type": ["string", "object"],
+      "properties": { "contains": { "type": "string", "pattern": "\\S" } },
+      "required": ["contains"],
+      "additionalProperties": false
     },
     "ProbeFilling": {
       "description": "The reply to fill. keys set the field. Without them nothing was done: takes shows how a text for this field is written, as the text is not, and without it no keys can set it: the field is of a kind that none set, such as a color input, or does not have the focus.",
@@ -993,7 +1012,7 @@
       "additionalProperties": false
     },
     "AssertStateParams": {
-      "description": "Reads the settled app once and checks it. With a locator, expect is about the one element it finds, or, with count, about how many it finds. Without one, expect is url, about the page.",
+      "description": "Reads the settled app once and checks it. With a locator, expect is about the one element it finds, or, with count or texts, about all it finds. Without one, expect is url, about the page.",
       "type": "object",
       "required": ["session", "expect"],
       "properties": {
@@ -1022,9 +1041,20 @@
                 "required": ["contains"],
                 "additionalProperties": false
               }
+            },
+            "text": { "$ref": "#/$defs/TextExpectation" },
+            "texts": {
+              "description": "What each element that the locator finds and that is not hidden says, in the order of the tree: one for each, and no others. Several are not ambiguous here. It goes alone.",
+              "type": "array",
+              "items": { "$ref": "#/$defs/TextExpectation" },
+              "minItems": 1
+            },
+            "before": {
+              "description": "The element comes before the one that this finds, in the order of the tree, and neither is in the other.",
+              "$ref": "#/$defs/Locator"
             }
           },
-          "dependentSchemas": { "count": { "maxProperties": 1 }, "url": { "maxProperties": 1 } },
+          "dependentSchemas": { "count": { "maxProperties": 1 }, "texts": { "maxProperties": 1 }, "url": { "maxProperties": 1 } },
           "additionalProperties": false
         }
       },

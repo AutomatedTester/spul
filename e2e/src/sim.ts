@@ -250,7 +250,7 @@ export class SimDaemon implements Caller {
   }
 
   #assertState({ locator, expect }: Methods["assert.state"]["params"]): AssertResult {
-    if (locator === undefined || "url" in expect) return fail("not_implemented", "only an element's state is simulated");
+    if (locator === undefined || "url" in expect || "texts" in expect) return fail("not_implemented", "only an element's state is simulated");
     const found = find(this.#tree(), locator);
     if ("count" in expect) {
       return found.length === expect.count
@@ -273,6 +273,7 @@ export class SimDaemon implements Caller {
     if (expect.selected !== undefined) problems.push("is never selected in the live view");
     if (expect.current !== undefined && expect.current !== node.states.includes("current")) problems.push(expect.current ? "is not current" : "is current");
     if (expect.attributes !== undefined) fail("not_implemented", "attributes are not simulated");
+    if (expect.text !== undefined || expect.before !== undefined) fail("not_implemented", "texts and their order are not simulated");
     if (expect.name !== undefined && node.name !== expect.name) problems.push(`is named ${JSON.stringify(node.name)}`);
     if (expect.value !== undefined) problems.push("has no value in the live view");
     return problems.length === 0

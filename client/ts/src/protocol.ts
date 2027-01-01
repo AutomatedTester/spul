@@ -203,6 +203,8 @@ export type ProbeCommand =
   | { type: "wheel"; node: string; bounds?: Bounds }
   /** The attributes of this element as the page wrote them. */
   | { type: "attributes"; node: string; names: string[] }
+  /** Everything that each of these nodes says. */
+  | { type: "texts"; nodes: string[] }
   /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
@@ -256,6 +258,9 @@ export type ProbeHitTest = string | null;
 /** The reply to an attributes command: each value by name, null for one that is not there. Empty for a node that is not an element. */
 export type ProbeAttributes = Record<string, string | null>;
 
+/** The reply to a texts command: what each node says, null for one that is gone. */
+export type ProbeTexts = (string | null)[];
+
 /** The reply to a wheel command: turn the wheel at x and y, viewport CSS pixels, by dx and dy, CSS pixels to the right and down. */
 export interface ProbeWheel {
   x: number;
@@ -306,6 +311,7 @@ export interface ProbeReplies {
   wheel: ProbeWheel | null;
   /** Null if there is no such node any more. */
   attributes: ProbeAttributes | null;
+  texts: ProbeTexts;
   choose: ProbeChoice | null;
   chosen: boolean;
   /** Null for a field that takes a text as it is. */
@@ -893,7 +899,14 @@ export interface StateExpectation {
   current?: boolean;
   /** Attributes as the page wrote them, by name. */
   attributes?: Record<string, AttributeExpectation>;
+  /** Everything that it says, with all that is in it. */
+  text?: TextExpectation;
+  /** It comes before the one that this finds, in the order of the tree, and neither is in the other. */
+  before?: Locator;
 }
+
+/** The whole of a text, or a part of it. White space is collapsed. */
+export type TextExpectation = string | { contains: string };
 
 /** An attribute's whole value, a part of it, or whether it is there at all. */
 export type AttributeExpectation = string | boolean | { contains: string };
@@ -952,6 +965,8 @@ export interface Methods {
       | { session: string; locator: Locator; expect: StateExpectation }
       /** How many the locator finds that are not hidden. */
       | { session: string; locator: Locator; expect: { count: number } }
+      /** What each that it finds and that is not hidden says, in the order of the tree. */
+      | { session: string; locator: Locator; expect: { texts: TextExpectation[] } }
       /** The page's address; see PageExpectation. */
       | { session: string; locator?: never; expect: PageExpectation };
     result: AssertResult;

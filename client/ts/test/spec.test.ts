@@ -13,7 +13,7 @@ import type { DivergeResult, Locator, Methods, Run, SnapshotKey, SnapshotState }
 import type { ProbeClockConfig, ProbeClockState } from "../src/index.ts";
 import type { ClockBody, NetworkBody, SnapshotRestoredBody, Tape, World } from "../src/index.ts";
 import type { ProbeChoice, ProbeCommand, ProbeFilling, ProbeFrame, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
-import type { ProbeAttributes } from "../src/index.ts";
+import type { ProbeAttributes, ProbeTexts } from "../src/index.ts";
 import type { Event, ServiceBody, ServiceProbeCommand, ServiceProbeMessage, ServicesConfig } from "../src/index.ts";
 import type { Device } from "../src/index.ts";
 
@@ -124,6 +124,10 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   assert.ok(validate("protocol", "ProbeCommand", ask));
   const attributes: ProbeAttributes = { href: "/users", target: null };
   assert.ok(validate("protocol", "ProbeAttributes", attributes));
+  const read: ProbeCommand = { type: "texts", nodes: ["n1", "n2"] };
+  assert.ok(validate("protocol", "ProbeCommand", read));
+  const texts: ProbeTexts = ["Total: £30", null];
+  assert.ok(validate("protocol", "ProbeTexts", texts));
   const choice: ProbeChoice = { keys: ["\uE015", "\uE007"], marks: 1 };
   assert.ok(validate("protocol", "ProbeChoice", choice));
   const fill: ProbeCommand = { type: "fill", node: "n1", text: "14:30", locale: "en-GB" };
@@ -143,6 +147,8 @@ test("the locators, actions and checks describe schema-valid calls", () => {
     { session: "s1", locator: row, expect: { visible: true, checked: false, selected: true, current: false } },
     { session: "s1", locator: row, expect: { count: 2 } },
     { session: "s1", locator: row, expect: { attributes: { href: { contains: "/users/" }, rel: "next", download: true, target: false } } },
+    { session: "s1", locator: row, expect: { text: { contains: "Ada" }, before: { role: "row", name: "Bob" } } },
+    { session: "s1", locator: { role: "listitem" }, expect: { texts: ["Oak board £30", { contains: "Ash" }] } },
     { session: "s1", expect: { url: "/users?page=*" } },
   ];
   for (const params of checks) assert.ok(validate("protocol", "AssertStateParams", params), JSON.stringify(params));

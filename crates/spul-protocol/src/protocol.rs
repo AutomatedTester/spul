@@ -646,7 +646,7 @@ pub const BUSY_HYDRATION: &str = "hydration";
 
 /// From the daemon to the in-page probe. The reply is a [`ProbeSnapshot`]
 /// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeWheel`] or
-/// `null` for `wheel`, [`ProbeAttributes`] or `null` for `attributes`, a [`ProbeChoice`] or `null` for `choose`, a
+/// `null` for `wheel`, [`ProbeAttributes`] or `null` for `attributes`, [`ProbeTexts`] for `texts`, a [`ProbeChoice`] or `null` for `choose`, a
 /// [`ProbeFilling`] or `null` for `fill`, `true` or `false` for `chosen`,
 /// `filled` and `drag.ended`, a [`ProbeClockState`] for `clock.advance` and
 /// `clock.now`, `true`, `false` or `null` for `answer.taken`, and `null` for
@@ -681,6 +681,9 @@ pub enum ProbeCommand {
     /// Replies [`ProbeAttributes`], or null if there is no such node any more.
     #[serde(rename = "attributes")]
     Attributes { node: String, names: Vec<String> },
+    /// Asks for everything that each of `nodes` says. Replies [`ProbeTexts`].
+    #[serde(rename = "texts")]
+    Texts { nodes: Vec<String> },
     /// Gets the `<select>` of the option `node` ready for the keys that choose
     /// it, once a click has opened its list. Marks an input as the browser says
     /// that it is chosen, before the page hears of it. Replies a [`ProbeChoice`] with
@@ -805,6 +808,10 @@ pub type ProbeHitTest = Option<String>;
 /// `None` for an attribute that the element does not have. Empty for a node
 /// that is not an element, such as text.
 pub type ProbeAttributes = BTreeMap<String, Option<String>>;
+
+/// The probe's reply to [`ProbeCommand::Texts`]: what each node says, or
+/// `None` for one that is not there any more.
+pub type ProbeTexts = Vec<Option<String>>;
 
 /// The probe's reply to [`ProbeCommand::Wheel`]: turn the wheel at `x` and
 /// `y`, viewport CSS pixels, by `dx` and `dy`, to the right and down.
@@ -1257,6 +1264,28 @@ pub struct StateExpectation {
     /// Attributes of the element as the page wrote them, by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attributes: Option<BTreeMap<String, AttributeExpectation>>,
+    /// Everything that the element says, with all that is in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<TextExpectation>,
+    /// What each element that the locator finds and that is not hidden says,
+    /// in the order of the tree. It goes alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texts: Option<Vec<TextExpectation>>,
+    /// The element comes before the one that this finds, in the order of the
+    /// tree, and neither is in the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Locator>,
+}
+
+/// What an element should say. White space is collapsed, and upper and lower
+/// case differ.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TextExpectation {
+    /// The whole of it.
+    Whole(String),
+    /// Part of it.
+    Part(ValuePart),
 }
 
 /// What an attribute should be.
@@ -1271,7 +1300,7 @@ pub enum AttributeExpectation {
     Part(ValuePart),
 }
 
-/// Part of an attribute's value, in the same case.
+/// Part of an attribute's value or of a text, in the same case.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ValuePart {
