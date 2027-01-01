@@ -1903,9 +1903,6 @@ impl Browsers {
     /// documents start where the clock is. That is done whether or not the
     /// advance succeeded, since a page that did not settle has still moved.
     /// A real clock cannot be moved: that is the caller's mistake.
-    ///
-    /// Known gap: a document that loads during the advance (a timer that
-    /// navigates, say) starts at the clock's old position.
     pub(crate) async fn clock_advance(
         &self,
         session: &Session,
@@ -1925,6 +1922,7 @@ impl Browsers {
                 &params,
                 LOAD_CEILING,
                 front.as_ref().map(|f| f as &dyn Beside),
+                Some(documents.as_ref()),
             )
             .await
             .map_err(|e| explain(&front, e));
