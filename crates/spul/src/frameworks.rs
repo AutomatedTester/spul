@@ -82,6 +82,10 @@ struct Service {
 
 #[derive(Debug, Default)]
 struct Database {
+    /// Whether it is SQLite, and not Postgres.
+    sqlite: bool,
+    /// The form of its variable, when that is not the engine's usual one.
+    url: Option<&'static str>,
     /// Its further databases: variable and name.
     also: Vec<(String, String)>,
     migrate: Vec<String>,
@@ -352,7 +356,15 @@ fn write_service(out: &mut String, name: &str, dir: &str, port: i64, service: &S
         return;
     };
     out.push_str(&format!("database = {}\n\n", quoted(name)));
-    out.push_str(&format!("[databases.{name}]\nengine = \"postgres\"\n"));
+    let engine = if database.sqlite {
+        "sqlite"
+    } else {
+        "postgres"
+    };
+    out.push_str(&format!("[databases.{name}]\nengine = \"{engine}\"\n"));
+    if let Some(url) = database.url {
+        out.push_str(&format!("url = {}\n", quoted(url)));
+    }
     if !database.also.is_empty() {
         out.push_str(&format!("also = {}\n", table(&database.also)));
     }
@@ -673,6 +685,10 @@ impl Project {
 /// builds its tables.
 const NO_MIGRATE: &str = "It uses Postgres, and nothing found says how its tables are made. Declare it in [databases] with the command that makes them.";
 
+/// The note for an app that has SQLite, and reads its file's path in a form
+/// that nothing found says.
+const OWN_FILE: &str = "It uses SQLite. For a file of its own in each test, have it read the file's path from a variable, and declare it in [databases] with engine = \"sqlite\" and the url in the form that it reads, such as \"{path}\" or \"file:{path}\".";
+
 // JavaScript.
 
 /// What is read of a `package.json`.
@@ -963,6 +979,8 @@ fn node_service(
 ) -> Runs {
     let drivers = ["pg", "postgres", "@neondatabase/serverless"];
     let mut postgres = drivers.iter().any(|name| package.needs(name));
+    let drivers = ["better-sqlite3", "@libsql/client", "sqlite3"];
+    let mut sqlite = drivers.iter().any(|name| package.needs(name));
     if package.needs("@prisma/client") {
         // Prisma speaks to other databases too, and its schema says to which.
         let schema: String = ["prisma", "prisma/schema"]
@@ -976,6 +994,7 @@ fn node_service(
             .map(|path| project.read(&path))
             .collect();
         postgres |= schema.contains("\"postgresql\"");
+        sqlite |= schema.contains("\"sqlite\"");
         if schema.is_empty() && !postgres {
             notes.push("It uses Prisma, whose schema is not in its directory. If its database is Postgres, declare it in [databases] with the command that migrates it.".into());
         }
@@ -986,6 +1005,8 @@ fn node_service(
         if database.is_none() {
             notes.push(NO_MIGRATE.into());
         }
+    } else if sqlite {
+        notes.push(OWN_FILE.into());
     }
     notes.extend(project.service_asks_for());
     Runs::Service(Service {
@@ -1410,11 +1431,18 @@ fn django(
     if needs("django-tasks-db") {
         service.workers.push(run(&[&script, "db_worker"]));
     }
-    if postgres(needs) {
+    // The settings are a module or a package of them.
+    let path = inside(&settings.replace('.', "/"));
+    let module = [format!("{path}.py"), path];
+    let text = project.read(&module[0]) + &project.read(&format!("{}/__init__.py", module[1]));
+    let text = uncommented(&text, "#");
+    let sqlite = !postgres(needs) && text.contains("sqlite");
+    // django-environ and dj-database-url read a URL.
+    let reads_url = ["DATABASE_URL", "dj_database_url", "env.db("]
+        .iter()
+        .any(|reads| text.contains(reads));
+    if postgres(needs) || sqlite && reads_url {
         let mut inputs = project.python_inputs();
-        // The settings are a module or a package of them.
-        let path = inside(&settings.replace('.', "/"));
-        let module = [format!("{path}.py"), path];
         inputs.extend(
             module
                 .iter()
@@ -1425,10 +1453,15 @@ fn django(
         migrations(&project.at(dir), dir, &mut found);
         inputs.extend(found.iter().filter_map(|path| project.path(path)));
         service.database = Some(Database {
+            sqlite,
             migrate: run(&[&script, "migrate"]),
             inputs,
             ..Database::default()
         });
+    } else if sqlite {
+        notes.push(
+            "It keeps its data in one SQLite file for all tests. For one in each, have its settings read the path from a variable, such as \"NAME\": os.environ.get(\"DATABASE_FILE\", BASE_DIR / \"db.sqlite3\"), and declare it in [databases] as the Django guide of Spul says.".into(),
+        );
     }
     Some(service)
 }
@@ -1488,6 +1521,9 @@ fn fastapi(
         ..Service::default()
     };
     if !postgres(&needs) {
+        if needs("aiosqlite") {
+            notes.push(OWN_FILE.into());
+        }
         return Some(service);
     }
     let text = project.read("alembic.ini");
@@ -1594,7 +1630,8 @@ fn rails(project: &Project) -> Option<App> {
             "Its Sidekiq jobs need a Redis database in [databases], and Sidekiq in workers.".into(),
         );
     }
-    if gem("pg") {
+    let sqlite = gem("sqlite3") && !gem("pg");
+    if gem("pg") || sqlite {
         let mut inputs: BTreeSet<String> = ["config", "db"]
             .iter()
             .filter(|path| project.has(path))
@@ -1602,6 +1639,9 @@ fn rails(project: &Project) -> Option<App> {
             .collect();
         inputs.extend(project.nearest(&["Gemfile.lock"]));
         service.database = Some(Database {
+            sqlite,
+            // Rails takes the engine from the URL's scheme.
+            url: sqlite.then_some("sqlite3:{path}"),
             also: databases(&project.read("config/database.yml")),
             migrate: run(["ruby", "bin/rails", "db:prepare"]),
             env,
