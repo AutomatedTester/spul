@@ -335,6 +335,17 @@ async fn a_press_after_a_separate_move_reaches_the_frame_the_pointer_is_in() {
 
 #[tokio::test]
 async fn a_wheel_over_a_frame_that_cannot_scroll_scrolls_the_page() {
+    a_wheel_over_a_frame_scrolls_the_page("<p>ad</p>").await;
+}
+
+/// As a frame has none for a moment, while its page is on its way.
+#[tokio::test]
+async fn a_wheel_over_a_frame_with_no_root_element_scrolls_the_page() {
+    a_wheel_over_a_frame_scrolls_the_page("<script>document.documentElement.remove()</script>")
+        .await;
+}
+
+async fn a_wheel_over_a_frame_scrolls_the_page(frame: &'static str) {
     let Some(browser) = launch().await else {
         return;
     };
@@ -347,7 +358,7 @@ async fn a_wheel_over_a_frame_that_cannot_scroll_scrolls_the_page() {
     ))
     .await
     .unwrap();
-    let frame = serve("<p>ad</p>").await.replace("127.0.0.1", "localhost");
+    let frame = serve(frame).await.replace("127.0.0.1", "localhost");
     let page = format!(
         "<body style='margin:0;height:5000px'><iframe style='width:300px;height:200px;border:0' \
          src='{frame}'></iframe></body>"
@@ -367,38 +378,6 @@ async fn a_wheel_over_a_frame_that_cannot_scroll_scrolls_the_page() {
         scrolled.as_f64().is_some_and(|y| y > 0.0),
         "the page did not scroll: scrollY {scrolled}"
     );
-    within(browser.close()).await.unwrap();
-}
-
-/// As a frame is while it loads, for a moment.
-#[tokio::test]
-async fn a_wheel_over_a_frame_with_nothing_in_it_yet_scrolls_the_page() {
-    let Some(browser) = launch().await else {
-        return;
-    };
-    within(browser.add_preload_script(
-        "(send) => { globalThis.__spulProbe = { call: () => scrollY > 0 ? scrollY : \
-         new Promise((r) => { addEventListener('scroll', () => r(scrollY), {once: true}); \
-         setTimeout(() => r(scrollY), 2000); }) } }",
-    ))
-    .await
-    .unwrap();
-    let url = serve(
-        "<body style='margin:0;height:5000px'><iframe style='width:300px;height:200px;border:0' \
-         srcdoc='<script>document.documentElement.remove()</script>'></iframe></body>",
-    )
-    .await;
-    within(browser.navigate(&url)).await.unwrap();
-    within(browser.perform_input(json!([{
-        "type": "wheel", "id": "wheel",
-        "actions": [{"type": "scroll", "x": 100, "y": 100, "deltaX": 0, "deltaY": 300}]
-    }])))
-    .await
-    .unwrap();
-    let scrolled = within(browser.probe_call(json!({"type": "scrollY"})))
-        .await
-        .unwrap();
-    assert!(scrolled.as_f64().is_some_and(|y| y > 0.0), "{scrolled}");
     within(browser.close()).await.unwrap();
 }
 
