@@ -207,29 +207,29 @@ def _instrument_connection(probe, Connection, is_async, answered=lambda conn: No
         text = args[0] if args else kwargs.get("sql", kwargs.get("query"))
         return None if _db._internal.get() or text is None else _asking(probe, self, text, self.affected_rows)
 
-    run = _around(query, asking, is_async)
     if is_async:
 
         @functools.wraps(query)
-        async def query_(self, *args, **kwargs):
+        async def told(self, *args, **kwargs):
             tell = _to_tell(probe, self)
             if tell:
                 with _telling(self):
                     await query(self, tell)
-            return await run(self, *args, **kwargs)
+            return await query(self, *args, **kwargs)
 
     else:
 
         @functools.wraps(query)
-        def query_(self, *args, **kwargs):
+        def told(self, *args, **kwargs):
             tell = _to_tell(probe, self)
             if tell:
                 with _telling(self):
                     query(self, tell)
                     answered(self)
-            return run(self, *args, **kwargs)
+            return query(self, *args, **kwargs)
 
-    Connection.query = query_
+    # To tell it is a part of the statement's work.
+    Connection.query = _around(told, asking, is_async)
 
     @contextlib.contextmanager
     def select_db(self, db):
