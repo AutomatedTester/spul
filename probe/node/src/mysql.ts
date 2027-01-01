@@ -17,7 +17,7 @@
 
 import { AsyncResource } from "node:async_hooks";
 import { EventEmitter, errorMonitor } from "node:events";
-import type { Natives, VirtualClock } from "./clock.ts";
+import { onRealTime, type Natives, type VirtualClock } from "./clock.ts";
 import type { QueryProbe } from "./pg.ts";
 
 /** What the instrumentation needs from the rest of the probe. */
@@ -35,13 +35,40 @@ const LAST_SECOND = 2 ** 31 - 1;
 /** The database of a connection that has none. */
 const NONE = "(none)";
 
-// A quoted text or name, which is kept as it is, or a run of whitespace. In
-// text, a backslash takes the character after it with it.
-const TOKENS = /'(?:[^'\\]|\\[^]|'')*'|"(?:[^"\\]|\\[^]|"")*"|`[^`]*`|[ \t\n\r\f\v]+/g;
+/** What is not copied as it is: the start of a quoted text or name, or a run of whitespace. */
+const MARK = /['"`]|[ \t\n\r\f\v]+/g;
+/** What matters inside quotes. In text, a backslash takes the character after it with it. */
+const INSIDE: Record<string, RegExp> = { "'": /['\\]/g, '"': /["\\]/g, "`": /`/g };
 
-/** A statement as the record keeps it: each run of whitespace outside quotes as one space, with none at either end. */
+/** Where what starts with the quote at `start` ends, or just after the quote if it never does. */
+function quoted(text: string, start: number): number {
+  const quote = text[start]!;
+  const inside = INSIDE[quote]!;
+  for (let at = start + 1; ; ) {
+    inside.lastIndex = at;
+    const found = inside.exec(text);
+    if (!found) return start + 1;
+    at = found.index + 1;
+    if (found[0] === "\\" || text[at] === quote) at++;
+    else return at;
+  }
+}
+
+/**
+ * A statement as the record keeps it: each run of whitespace outside quotes as
+ * one space, with none at either end. One expression for all of it would run
+ * out of stack on a quoted text of some megabytes.
+ */
 export function statementOf(text: string): string {
-  return text.replace(TOKENS, (token) => (/^['"`]/.test(token) ? token : " ")).replace(/^ | $/g, "");
+  let kept = "";
+  let from = 0;
+  for (let found; (MARK.lastIndex = from), (found = MARK.exec(text)); ) {
+    const space = /\s/.test(found[0][0]!);
+    const end = space ? MARK.lastIndex : quoted(text, found.index);
+    kept += text.slice(from, space ? found.index : end) + (space ? " " : "");
+    from = end;
+  }
+  return (kept + text.slice(from)).replace(/^ | $/g, "");
 }
 
 /** What a server says of a statement that returns no rows. */
@@ -67,7 +94,7 @@ export function findMysql(probe: MysqlProbe): void {
     for (let at = Object.getPrototypeOf(made) as object | null; at && at !== EventEmitter.prototype && !seen.has(at); at = Object.getPrototypeOf(at) as object | null) {
       seen.add(at);
       if (own(at, "addCommand", "_addCommandClosedState", "query", "execute")) instrumentMysql2(at as Proto, follow);
-      else if (own(at, "getConnection", "releaseConnection", "query", "execute") || own(at, "getConnection", "_processNextPendingRequest")) instrumentPool(at as Proto);
+      else if (own(at, "getConnection", "releaseConnection", "query", "execute") || own(at, "getConnection", "_processNextPendingRequest") || own(at, "getConnection", "_doAcquire")) instrumentPool(at as Proto, follow);
       else if (own(at, "addCommandQueue", "addCommandEnable", "addCommandEnablePipeline", "query")) instrumentMariadb(at as Proto, probe, follow);
     }
   };
@@ -83,7 +110,8 @@ export function findMysql(probe: MysqlProbe): void {
 
 /** What becomes of one statement: whichever is called first counts. */
 interface Running {
-  done(rows: number): void;
+  /** `database` is the connection's as the statement ran, where that can be another than as it was asked for. */
+  done(rows: number, database?: string): void;
   failed(): void;
 }
 
@@ -92,8 +120,8 @@ interface Follower {
   opening(database: string): () => void;
   /** Counts a statement as work, and records it once it is done. */
   running(database: string, text: string): Running;
-  /** Counts what `text` waits for, without a record. */
-  waiting(database: string, text: string): () => void;
+  /** Counts as work what a statement waits for, without a record, until just after what this returns is called. */
+  waiting(what: string): () => void;
   /** Tells a connection the time with `send`, if it has to be. */
   tell(connection: object, send: (sql: string, failed: () => void) => void): void;
   /** The connection's session starts anew: it knows no time. */
@@ -108,7 +136,11 @@ function follower(probe: MysqlProbe): Follower {
   };
   return {
     opening: (database) => add(`connect ${database}`),
-    waiting: (database, text) => add(`query ${database}: ${statementOf(text)}`),
+    waiting(what) {
+      const end = add(what);
+      // What waited has asked for its statement by then.
+      return () => void probe.own.setImmediate(end);
+    },
     running(database, text) {
       const trace = probe.trace.getStore();
       const started = probe.now();
@@ -116,12 +148,12 @@ function follower(probe: MysqlProbe): Follower {
       const end = add(`query ${database}: ${statement}`);
       let over = false;
       return {
-        done(rows) {
+        done(rows, at = database) {
           if (over) return;
           over = true;
           end();
           try {
-            probe.record({ kind: "query", database, statement, rows, duration_ms: Math.max(0, probe.now() - started) }, trace);
+            probe.record({ kind: "query", database: at, statement, rows, duration_ms: Math.max(0, probe.now() - started) }, trace);
           } catch {
             // Recording never breaks the service.
           }
@@ -150,12 +182,36 @@ function follower(probe: MysqlProbe): Follower {
 /** Has a callback go on where it was given, and not where the connection was opened. */
 const here = <T>(callback: T): T => (typeof callback === "function" ? (AsyncResource.bind(callback as () => void) as T) : callback);
 
+/** Has the callbacks among `args` go on where they were given, and counts what they wait for as work. */
+function until(follow: Follower, what: string, args: unknown[]): unknown[] {
+  if (!args.some((it) => typeof it === "function")) return args;
+  const end = follow.waiting(what);
+  return args.map((it) => {
+    if (typeof it !== "function") return it;
+    return here(function (this: unknown, ...answer: unknown[]) {
+      end();
+      return it.apply(this, answer);
+    });
+  });
+}
+
+/** The timers that these methods set are the driver's own. Where it is bundled, no path of its files says so. */
+function keepsRealTime(proto: Proto, ...names: string[]): void {
+  for (const name of names) {
+    const method = proto[name];
+    if (method) proto[name] = function (...args) {
+      return onRealTime(() => method.apply(this, args));
+    };
+  }
+}
+
 // mysql2 --------------------------------------------------------------------
 
 interface Command extends EventEmitter {
   sql?: string;
+  query?: string;
   statement?: { query?: string };
-  onResult?: (error: unknown, ...rest: unknown[]) => unknown;
+  onResult?: ((error: unknown, ...rest: unknown[]) => unknown) | undefined;
   _rows?: unknown[];
 }
 
@@ -167,13 +223,20 @@ interface Connection extends EventEmitter {
 
 /**
  * Has whoever waits for one of a pool's connections go on where it asked, and
- * not where another gave one back. A pool's own `query` waits so too.
+ * not where another gave one back. A pool's own `query` waits so too. The wait
+ * is work: the pool may first ask whether the connection still answers.
  */
-function instrumentPool(proto: Proto): void {
+function instrumentPool(proto: Proto, follow: Follower): void {
   const getConnection = proto.getConnection!;
   proto.getConnection = function (...args) {
-    return getConnection.apply(this, args.map(here));
+    if (args.some((it) => typeof it === "function")) return getConnection.apply(this, until(follow, "connect (pool)", args));
+    // MariaDB's driver before 3.5 answers with a promise, whose waiters go on where they asked.
+    const end = follow.waiting("connect (pool)");
+    const given = getConnection.apply(this, args);
+    Promise.resolve(given).then(end, end);
+    return given;
   };
+  keepsRealTime(proto, "_removeIdleTimeoutConnections", "_startConnectionReaping", "_startReaping", "_scheduleNextTimeoutCheck", "_scheduleRetryWithBackoff", "_handleConnectionCreationError", "_startLeakDetection", "_checkLeak");
 }
 
 function instrumentMysql2(proto: Proto, follow: Follower): void {
@@ -183,6 +246,8 @@ function instrumentMysql2(proto: Proto, follow: Follower): void {
   const open = new WeakMap<object, Set<() => void>>();
   /** The text a call was given, until its command is added. */
   let given: string | undefined;
+
+  const databaseOf = (connection: Connection) => databases.get(connection) ?? (connection.config.database || NONE);
 
   const opens = (connection: Connection) => {
     const waiting = new Set<() => void>();
@@ -203,7 +268,7 @@ function instrumentMysql2(proto: Proto, follow: Follower): void {
       addCommand.call(connection, set);
     });
     const waiting = open.get(connection)!;
-    const running = follow.running(databases.get(connection) ?? (connection.config.database || NONE), text);
+    const running = follow.running(databaseOf(connection), text);
     const failed = () => {
       waiting.delete(failed);
       running.failed();
@@ -228,12 +293,28 @@ function instrumentMysql2(proto: Proto, follow: Follower): void {
       const results = command._rows ?? [];
       // It has ended without an answer if it could not be prepared.
       if (results.length === 0) return running.failed();
+      // Those before it have run by now, and one can have been a USE.
+      const database = databaseOf(connection);
       for (const it of results) {
         const schema = (it as { stateChanges?: { schema?: unknown } } | undefined)?.stateChanges?.schema;
         if (typeof schema === "string") databases.set(connection, schema);
       }
-      running.done(rowsOf(results) + streamed);
+      running.done(rowsOf(results) + streamed, database);
     });
+  };
+
+  /** It is only prepared. What runs it is asked for once that has been told. */
+  const prepares = (connection: Connection, command: Command) => {
+    const waiting = open.get(connection)!;
+    const end = follow.waiting(`query ${databaseOf(connection)}: ${statementOf(command.query ?? "")}`);
+    const over = () => {
+      waiting.delete(over);
+      end();
+    };
+    waiting.add(over);
+    command.onResult = here(command.onResult);
+    command.once("end", over);
+    command.once(errorMonitor, over);
   };
 
   proto.addCommand = function (this: Connection, command: Command, ...rest) {
@@ -243,7 +324,10 @@ function instrumentMysql2(proto: Proto, follow: Follower): void {
       if (!open.has(this)) opens(this);
       else if ("_queryOptions" in command || "_executeOptions" in command) runs(this, command, text ?? command.sql ?? command.statement?.query ?? "");
       // The statement is prepared first, and then the same text is run.
-      else given = text;
+      else {
+        given = text;
+        if (text === undefined && "options" in command && "query" in command) prepares(this, command);
+      }
     }
     return addCommand.call(this, command, ...rest);
   };
@@ -261,7 +345,7 @@ function instrumentMysql2(proto: Proto, follow: Follower): void {
   proto.execute = withText(execute);
   proto.reset = function (...args) {
     follow.forget(this);
-    return reset.apply(this, args);
+    return reset.apply(this, until(follow, "reset", args));
   };
   proto.changeUser = function (...args) {
     follow.forget(this);
@@ -278,29 +362,73 @@ interface Parser extends EventEmitter {
   reject: Any | null;
   opts?: { metaAsArray?: boolean };
   inStream?: object;
+  /** Of one that is only prepared, and of one that runs such a one. */
+  placeHolderIndex?: object;
+  prepare?: { _placeHolderIndex?: object } | null;
   handleNewRows?: Any;
   _responseIndex?: number;
 }
 
+interface MariadbConnection {
+  addCommand: Any;
+  info?: { database?: string };
+}
+
 function instrumentMariadb(proto: Proto, probe: MysqlProbe, follow: Follower): void {
-  const { connect, query } = proto as Record<"connect" | "query", Any>;
+  const { connect, query, destroy, clear, importFile } = proto as Record<"connect" | "query" | "destroy" | "clear" | "importFile", Any>;
   /** The connections that are open: until then, the driver asks for things itself. */
   const open = new WeakSet<object>();
+  /** The connections that the driver makes for itself, to end a statement of another. */
+  const its = new WeakSet<object>();
   /** The commands that have been seen: one can wait to be added again. */
   const seen = new WeakSet<object>();
+  /** Has a command that waits for an import go on where it was asked for. */
+  const asked = new WeakMap<object, (fn: () => void) => void>();
+  /** What each connection has yet to answer. */
+  const waiting = new WeakMap<object, Set<() => void>>();
+  /** The text of a prepared statement with named placeholders, which the driver replaces, by where those are. */
+  const texts = new WeakMap<object, string>();
+  /** Whether the driver, or this, asks for something itself. */
   let ours = false;
-  const databaseOf = (connection: { info?: { database?: string } }) => connection.info?.database || NONE;
+  let destroying = false;
+  const databaseOf = (connection: Pick<MariadbConnection, "info">) => connection.info?.database || NONE;
+  const ask = <T>(fn: () => T): T => {
+    const was = ours;
+    ours = true;
+    try {
+      return fn();
+    } finally {
+      ours = was;
+    }
+  };
 
-  const runs = (connection: object, command: Parser) => {
+  /** Has `over` called, once, when the command ends, or the connection without an answer to it. */
+  const waits = (connection: object, command: EventEmitter, over: () => void) => {
+    const all = waiting.get(connection) ?? new Set();
+    waiting.set(connection, all.add(over));
+    command.once("end", () => all.delete(over));
+  };
+  /** The driver drops what a connection that ends has not answered, and tells nobody. */
+  const ends = (connection: object) => {
+    const all = waiting.get(connection);
+    waiting.delete(connection);
+    // An answer that it has can still be on its way.
+    if (all?.size) probe.own.setImmediate(() => all.forEach((over) => over()));
+  };
+
+  const runs = (connection: MariadbConnection, command: Parser, method: Any) => {
     follow.tell(connection, (sql, failed) => {
-      ours = true;
+      // The same way as the statement: during an import, others wait.
+      const { addCommand } = connection;
+      connection.addCommand = method;
       try {
-        query.call(connection, { sql, opts: {} }, () => {}, failed);
+        ask(() => query.call(connection, { sql, opts: {} }, () => {}, failed));
       } finally {
-        ours = false;
+        connection.addCommand = addCommand;
       }
     });
-    const running = follow.running(databaseOf(connection), command.sql!);
+    const named = command.prepare?._placeHolderIndex;
+    const running = follow.running(databaseOf(connection), (named && texts.get(named)) ?? command.sql!);
     let streamed = 0;
     if (command.inStream) {
       const { handleNewRows } = command;
@@ -309,44 +437,58 @@ function instrumentMariadb(proto: Proto, probe: MysqlProbe, follow: Follower): v
         return handleNewRows!.call(this, row);
       };
     }
+    // Those before it have run when it ends, and one can have been a USE.
+    let database: string | undefined;
     const { resolve, reject } = command;
     const [resolved, rejected] = [here(resolve), here(reject)];
     command.resolve = function (value) {
       const its: unknown = command.opts?.metaAsArray && Array.isArray(value) ? value[0] : value;
       const results = command._responseIndex && Array.isArray(its) ? its : [its];
-      running.done(rowsOf(results) + streamed);
+      running.done(rowsOf(results) + streamed, database);
       return resolved?.call(this, value);
     };
     command.reject = function (error) {
       running.failed();
       return rejected?.call(this, error);
     };
-    // Those two are called in the next tick, if at all.
-    command.once("end", () => process.nextTick(running.failed));
+    waits(connection, command, running.failed);
+    command.once("end", () => {
+      database = databaseOf(connection);
+      // Those two are called in the next tick, if at all.
+      process.nextTick(running.failed);
+    });
   };
 
-  const add = (connection: object, command: Parser, waits: boolean) => {
+  const add = (connection: MariadbConnection, command: Parser, method: Any, queued: boolean) => {
     if (seen.has(command)) return;
+    // It waits for an import to end, and is added again then.
+    if (queued && open.has(connection)) return void asked.set(command, AsyncResource.bind((fn: () => void) => fn()));
     seen.add(command);
-    if (ours || typeof command.sql !== "string" || !(waits || open.has(connection))) return;
+    if (ours || its.has(connection) || typeof command.sql !== "string" || !(queued || open.has(connection))) return;
     if ("conn" in command) {
       // It is only prepared. What runs it is added once that has been told.
-      const end = follow.waiting(databaseOf(connection), command.sql);
-      command.once("end", () => probe.own.setImmediate(end));
+      const { sql } = command;
+      const end = follow.waiting(`query ${databaseOf(connection)}: ${statementOf(sql)}`);
+      waits(connection, command, end);
+      command.once("end", () => {
+        if (command.placeHolderIndex) texts.set(command.placeHolderIndex, sql);
+        end();
+      });
       command.resolve = here(command.resolve);
       command.reject = here(command.reject);
     } else {
-      runs(connection, command);
+      (asked.get(command) ?? ((fn) => fn()))(() => runs(connection, command, method));
     }
   };
   for (const name of ["addCommandQueue", "addCommandEnable", "addCommandEnablePipeline"]) {
     const method = proto[name]!;
     proto[name] = function (command: Parser, ...rest) {
-      add(this, command, name === "addCommandQueue");
+      add(this, command, method, name === "addCommandQueue");
       return method.call(this, command, ...rest);
     };
   }
   proto.connect = function (...args) {
+    if (destroying) its.add(this);
     const end = follow.opening(databaseOf(this));
     return connect.apply(this, args).then(
       (it: unknown) => {
@@ -356,16 +498,43 @@ function instrumentMariadb(proto: Proto, probe: MysqlProbe, follow: Follower): v
       },
       (e: unknown) => {
         end();
+        ends(this);
         throw e;
       },
     );
+  };
+  proto.destroy = function (...args) {
+    destroying = true;
+    try {
+      return destroy.apply(this, args);
+    } finally {
+      destroying = false;
+    }
+  };
+  proto.clear = function (...args) {
+    ends(this);
+    return clear.apply(this, args);
   };
   for (const name of ["reset", "changeUser"]) {
     const method = proto[name];
     if (!method) continue;
     proto[name] = function (...args) {
       follow.forget(this);
-      return method.apply(this, args);
+      return method.apply(this, until(follow, name, args));
     };
   }
+  if (importFile) {
+    proto.importFile = function (...args) {
+      const given = until(follow, "import", args);
+      return ask(() => importFile.apply(this, given));
+    };
+  }
+  // What the driver sets for a new session, and again after a reset.
+  for (const name of ["handleCharset", "handleTimezone", "_setSessionTimezone", "executeInitQuery", "executeSessionTimeout", "executeSessionVariableQuery"]) {
+    const method = proto[name];
+    if (method) proto[name] = function (...args) {
+      return ask(() => method.apply(this, args));
+    };
+  }
+  keepsRealTime(proto, "streamInitSocket", "ping");
 }

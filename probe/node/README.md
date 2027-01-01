@@ -161,7 +161,7 @@ The statements a service runs on MySQL or MariaDB with
 [mysql2](https://github.com/sidorares/node-mysql2) (tested with 3.9 and 3.27) or
 [MariaDB's own driver](https://github.com/mariadb-corporation/mariadb-connector-nodejs)
 (`mariadb`, with 3.4 and 3.5) are recorded as the service wrote them, with
-their placeholders and never a value.
+their placeholders and without the values given for them.
 
 - SQL reads the session's clock: `NOW()`, a column's `DEFAULT CURRENT_TIMESTAMP`
   and the like. The probe tells a connection the time, with `SET timestamp`,
