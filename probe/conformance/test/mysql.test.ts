@@ -1,6 +1,7 @@
 // The statements a service runs on MySQL and MariaDB, through the drivers that
-// there are for Node.js (mysql2 and MariaDB's own) and for Python (mysqlclient,
-// whose module is MySQLdb, PyMySQL and aiomysql): each is recorded as the app wrote it, in its request's trace, is work until it is
+// there are for Node.js (mysql2 and MariaDB's own), for Python (mysqlclient,
+// whose module is MySQLdb, PyMySQL and aiomysql) and for Ruby (mysql2, which is
+// another than that of Node.js, and trilogy): each is recorded as the app wrote it, in its request's trace, is work until it is
 // answered, and reads the session's clock.
 
 import { after, before, test as nodeTest, type TestContext } from "node:test";
@@ -15,7 +16,8 @@ import { createConnection } from "mysql2/promise";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
 import { findMysql, startMysql, type Engine, type Mysql } from "../src/mysql.ts";
 import { remove } from "../src/postgres.ts";
-import { node, python, type ProbeUnderTest } from "../src/probes.ts";
+import { node, python, ruby, type ProbeUnderTest } from "../src/probes.ts";
+import { missingGems } from "../src/ruby.ts";
 import { Service, unlessFailed } from "../src/service.ts";
 
 /** Midnight on 1 January 2000. */
@@ -54,7 +56,9 @@ interface Shop {
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/mysql/${name}`, import.meta.url));
 const interpreter = fixture(process.platform === "win32" ? ".venv/Scripts/python.exe" : ".venv/bin/python");
 const ofPython = (name: string) => ({ probe: python, start: [interpreter, fixture("shop.py"), name], value: "%s" });
-/** How each driver's shop is started, and how a statement says where a value goes. */
+// Trilogy and Active Record write values into the text themselves.
+const ofRuby = (name: string) => ({ probe: ruby, start: [ruby.start[0]!, fixture("shop.rb"), name], value: undefined });
+/** How each driver's shop is started, and how a statement says where a value goes, if it does. */
 const drivers = {
   mysql2: { probe: node, start: [process.execPath, fixture("mysql2.mjs")], value: "?" },
   mariadb: { probe: node, start: [process.execPath, fixture("mariadb.mjs")], value: "?" },
@@ -62,12 +66,18 @@ const drivers = {
   pymysql: ofPython("pymysql"),
   aiomysql: ofPython("aiomysql"),
   django: ofPython("django"),
+  "ruby mysql2": { ...ofRuby("mysql2"), value: "?" },
+  trilogy: ofRuby("trilogy"),
+  "activerecord-mysql2": ofRuby("activerecord-mysql2"),
+  "activerecord-trilogy": ofRuby("activerecord-trilogy"),
 };
 type Driver = keyof typeof drivers;
 // Made by `spul build py:mysql-shop`, which takes a C library.
 const imports = (module: string) => process.env["SPUL_REQUIRE_MYSQL"] === "1" || spawnSync(interpreter, ["-c", `import ${module}`]).status === 0;
 const [pure, built] = [imports("pymysql"), imports("MySQLdb")];
+const gems = ruby.missing || missingGems("mysql");
 const without = (driver: Driver) =>
+  (drivers[driver].probe === ruby && gems) ||
   drivers[driver].probe === python && !(["MySQLdb", "django"].includes(driver) ? built : pure) && `no ${driver} for ${interpreter}`;
 type Start = { clock?: "virtual" | "real"; now_ms?: number; bundled?: boolean };
 
@@ -79,7 +89,8 @@ const on = (those: Driver[], name: string, fn: (t: TestContext, start: (options?
 };
 const ofNode: Driver[] = ["mysql2", "mariadb"];
 const inPython: Driver[] = ["MySQLdb", "pymysql", "aiomysql"];
-const all = on.bind(undefined, [...ofNode, ...inPython]);
+const inRuby: Driver[] = ["ruby mysql2", "trilogy"];
+const all = on.bind(undefined, [...ofNode, ...inPython, ...inRuby]);
 const both = on.bind(undefined, ofNode);
 
 async function shop(t: TestContext, engine: Engine, driver: Driver, { clock = "virtual", now_ms = START, bundled }: Start = {}): Promise<Shop> {
@@ -136,12 +147,12 @@ const escaped = (conn: Connection) => conn.messages.filter((m) => m.type === "es
 
 all("a statement is recorded as the app wrote it, in its request's trace", async (_, start, driver) => {
   const { conn, database, post } = await start();
-  const { value } = drivers[driver];
+  const value = (text: string) => drivers[driver].value ?? `'${text}'`;
   assert.deepEqual(await post("/orders", { item: "cup", card: "4111" }), { affectedRows: 1, rows: [{ item: "cup" }] });
   const [insert, select] = queries(conn);
-  assert.deepEqual(insert!.body, { kind: "query", database, statement: `INSERT INTO orders (item, card) VALUES (${value}, ${value})`, rows: 1, duration_ms: 0 });
+  assert.deepEqual(insert!.body, { kind: "query", database, statement: `INSERT INTO orders (item, card) VALUES (${value("cup")}, ${value("4111")})`, rows: 1, duration_ms: 0 });
   assert.equal(insert!.origin.trace_id, TRACE_ID);
-  assert.deepEqual([select!.body.statement, select!.body.rows], [`SELECT item FROM orders WHERE item = ${value} AND 'a  b' <> "c  \\"  d"`, 1]);
+  assert.deepEqual([select!.body.statement, select!.body.rows], [`SELECT item FROM orders WHERE item = ${value("cup")} AND 'a  b' <> "c  \\"  d"`, 1]);
   assert.equal(select!.origin.trace_id, TRACE_ID);
   assert.equal(queries(conn).length, 2, "what the driver and the probe ask for themselves is not recorded");
   assert.deepEqual(escaped(conn), []);
@@ -369,7 +380,7 @@ on(inPython, "values by name, many at once and a procedure are recorded as they 
   await idle(conn);
 });
 
-on(inPython, "a statement whose rows are read one by one is recorded, without how many", async (_, start) => {
+on([...inPython, "ruby mysql2"], "a statement whose rows are read one by one is recorded, without how many", async (_, start) => {
   const { conn, post } = await start();
   assert.deepEqual(await post("/stream"), [1, 2]);
   assert.deepEqual(said(conn), [["SELECT 1 AS n UNION SELECT 2", 0]]);
@@ -383,7 +394,7 @@ on(inPython, "a transaction is the application's own, and its end is not recorde
   await idle(conn);
 });
 
-on(inPython, "a connection can be given another database without a statement", async (_, start) => {
+on([...inPython, ...inRuby], "a connection can be given another database without a statement", async (_, start) => {
   const { conn, database, post } = await start();
   await post("/database", { to: "information_schema", back: true });
   assert.deepEqual([queries(conn).at(-1)!.body.statement, queries(conn).at(-1)!.body.database], ["SELECT 3", database]);
@@ -408,21 +419,23 @@ on(["django"], "Django's statements are recorded, and not what it asks for itsel
   await idle(conn);
 });
 
-on(inPython, "a connection that was lost is the same error as without the clock", async (_, start) => {
+const lost = { "ruby mysql2": /^Mysql2::Error::ConnectionError /, trilogy: /^Trilogy::\w+ / } as Partial<Record<Driver, RegExp>>;
+
+on([...inPython, ...inRuby], "a connection that was lost is the same error as without the clock", async (_, start, driver) => {
   const { conn, post, ask } = await start();
   await ask("/idle", { then: "kill" });
   await conn.command({ type: "clock.advance", to_ms: START + 1000 });
-  assert.equal(await post("/idle", { then: "ask" }).catch(() => "not recorded"), "OperationalError 2013");
+  assert.match(await post("/idle", { then: "ask" }), lost[driver] ?? /^OperationalError 2013$/);
   await idle(conn);
 });
 
-on(inPython, "opening a connection is work", async (_, start) => {
+on([...inPython, ...inRuby], "opening a connection is work", async (_, start) => {
   const { conn, database, post } = await start();
   await post("/none");
   assert.ok(conn.messages.some((m) => m.type === "work" && JSON.stringify(m).includes(`"id":"connect ${database}"`)));
 });
 
-on(["MySQLdb"], "a connection whose database is in an option file, or is gone", async (t, start) => {
+on(["MySQLdb", "ruby mysql2"], "a connection whose database is in an option file, or is gone", async (t, start) => {
   const { conn, database, post } = await start();
   const dir = mkdtempSync(join(tmpdir(), "options-"));
   t.after(() => remove(dir));
@@ -435,4 +448,28 @@ on(["MySQLdb"], "warnings are still there once the clock has moved, and a statem
   assert.equal(await post("/warned"), 1);
   await conn.command({ type: "clock.advance", to_ms: START + 1000 });
   assert.equal(await post("/warnings"), 1);
+});
+
+on(["ruby mysql2"], "a connection that the driver opens again is told the time again", async (_, start) => {
+  const { post } = await start();
+  assert.equal(await post("/anew"), "2000-01-01 00:00:00.000000");
+});
+
+on(["activerecord-mysql2", "activerecord-trilogy"], "Active Record's statements are recorded, and not what it asks for itself", async (_, start) => {
+  const { conn, database, post } = await start();
+  await post("/now");
+  await conn.command({ type: "clock.advance", to_ms: START + 1000 });
+  assert.deepEqual(await post("/now"), Array(3).fill("2000-01-01 00:00:01.000000"));
+  assert.equal(queries(conn).length, 8);
+  assert.deepEqual(await post("/models"), ["4111"]);
+  // MariaDB is asked what the row got by itself.
+  assert.deepEqual(said(conn).slice(8).map(([statement, rows]) => [String(statement).replace(/ RETURNING .*/, ""), rows]), [
+    ["BEGIN", 0],
+    ["INSERT INTO `orders` (`item`) VALUES ('cup')", 1],
+    ["UPDATE `orders` SET `orders`.`card` = '4111' WHERE `orders`.`item` = 'cup'", 1],
+    ["COMMIT", 0],
+    ["SELECT `orders`.`card` FROM `orders` WHERE `orders`.`item` = 'cup'", 1],
+  ]);
+  assert.ok(queries(conn).every((r) => r.body.database === database && r.origin.trace_id === TRACE_ID));
+  await idle(conn);
 });

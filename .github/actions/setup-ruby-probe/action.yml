@@ -16,5 +16,11 @@ runs:
     - shell: bash
       working-directory: probe/ruby
       run: |
+        # The drivers for MySQL are built with the runner's client library,
+        # which Windows has in no place that they look in.
+        if [ "$RUNNER_OS" = Linux ]; then
+          bundle config set --local with mysql
+          echo "SPUL_REQUIRE_RUBY_MYSQL=1" >> "$GITHUB_ENV"
+        fi
         bundle install
         echo "SPUL_REQUIRE_RUBY=1" >> "$GITHUB_ENV"

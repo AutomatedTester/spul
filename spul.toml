@@ -193,7 +193,7 @@ env = [
 inputs = ["probe/ruby/lib", "probe/ruby/Gemfile", "probe/ruby/Gemfile.lock"]
 deps = ["py:spul-probe", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:sample-flask", "py:mysql-shop"]
 env = [
-  "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY",
+  "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS", "SPUL_RUBY", "SPUL_REQUIRE_RUBY", "SPUL_REQUIRE_RUBY_MYSQL",
   "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_MARIADB_BIN", "SPUL_REQUIRE_MARIADB",
 ]
 

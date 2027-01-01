@@ -19,5 +19,11 @@ gem "puma", "~> 8.0"
 gem "sidekiq", "~> 8.1"
 gem "solid_queue", "~> 1.2"
 gem "stripe", ">= 13"
+# Built with the client library of MySQL or MariaDB and its headers, and with
+# OpenSSL's, which not every machine has: `bundle config set --local with mysql`.
+group :mysql, optional: true do
+  gem "mysql2", "~> 0.5.7", platforms: :ruby
+  gem "trilogy", "~> 2.13", platforms: :ruby
+end
 # Windows has no time zones that Ruby can read.
 gem "tzinfo-data", platforms: %i[windows]
