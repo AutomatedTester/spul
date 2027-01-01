@@ -240,6 +240,15 @@ mod tests {
     }
 
     #[test]
+    fn a_delete_whose_time_is_over_as_it_is_saved_is_tried_again() {
+        // As MongoDB 7.0 says it.
+        let saving = doc! {"n": 300, "ok": 1.0, "writeConcernError": {
+            "code": 50, "codeName": "MaxTimeMSExpired", "errmsg": "operation exceeded time limit",
+        }};
+        assert!(says(&saving, &[TOO_LONG]));
+    }
+
+    #[test]
     fn a_collection_that_goes_meanwhile_is_told_from_what_fails() {
         // As MongoDB 8.0 says it.
         let dropped = doc! {"ok": 1.0, "writeErrors": [{"index": 0, "code": 175, "errmsg": "collection dropped"}]};
