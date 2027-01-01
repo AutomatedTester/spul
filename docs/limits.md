@@ -63,7 +63,8 @@ and where, is in [Supported frameworks](frameworks.md).
   unless it is the only one of its role.
 - **Its actions are tap, type, choose, press, upload, drag, scroll and hover.** A
   drag goes from one element to another, never by a number of pixels, and both
-  have to fit in the window together. A file is uploaded through the browser's own
+  have to fit in the window together. On a touch screen it is still the mouse that
+  drags, and not a finger. A file is uploaded through the browser's own
   file dialog: none can be dropped on the page from outside, no folder can be
   picked, and `showOpenFilePicker()` is not answered. The files come from inside
   your repository.
