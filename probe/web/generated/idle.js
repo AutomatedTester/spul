@@ -72,7 +72,7 @@ var __spulIdle = (() => {
       "dragstart",
       (e) => {
         if (!e.isTrusted) return;
-        const now = { start: e, dropped: false, ended: false };
+        const now = { start: e, dropped: false, ended: false, cut: false };
         carried = now;
         const ended = () => {
           now.ended = true;
@@ -92,6 +92,7 @@ var __spulIdle = (() => {
       { capture: true }
     );
     probe.handlers["drag.held"] = () => {
+      if (carried?.ended && !carried.dropped && !carried.start.defaultPrevented) carried.cut = true;
       tracker.mark(INPUT);
       letGo();
       return null;
@@ -106,7 +107,7 @@ var __spulIdle = (() => {
       return null;
     };
     probe.handlers["drag.ended"] = () => {
-      const ended = !carries() || carried?.dropped === true;
+      const ended = !carried?.cut && (!carries() || carried?.dropped === true);
       carried = void 0;
       return ended;
     };
