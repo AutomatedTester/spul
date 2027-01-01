@@ -54,6 +54,7 @@ export const projects: Record<string, Project> = {
   },
   "shop-fastapi": { framework: "FastAPI", package: "fastapi", with: { SQLModel: "sqlmodel", Procrastinate: "procrastinate" }, tests: pytest },
   "sample-express": { framework: "Express", package: "express", with: { pg: "pg" }, tests: { name: "node:test" } },
+  "sample-mongoose": { framework: "Express", package: "express", with: { Mongoose: "mongoose" }, tests: { name: "node:test" } },
   "sample-nest": { framework: "NestJS", package: "@nestjs/core", with: { TypeORM: "typeorm" }, tests: vitest },
   "sample-flask": { framework: "Flask", package: "flask", with: { SQLAlchemy: "sqlalchemy" }, tests: pytest },
 };

@@ -111,11 +111,10 @@ and keeps the recording of a run that failed.
 | Ruby | `ruby/setup-ruby` with its version. Spul runs `bundle install` |
 | Postgres in `[databases]` | Nothing on `ubuntu-latest`: Spul starts its own from the one installed there |
 | `engine = "redis"` in `[databases]` | `sudo apt-get update && sudo apt-get install -y redis-server` |
+| `engine = "mongodb"` | `curl -fsSL https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.40.tgz \| tar xz -C "$RUNNER_TEMP"`, then `echo "SPUL_MONGOD=$(ls "$RUNNER_TEMP"/mongodb-*/bin/mongod)" >> "$GITHUB_ENV"`, in one `run: \|` |
 | Tests that need a server Spul does not start | A service container, with its address in `env` |
 | Tapes | Nothing. They are committed, and CI replays them |
-| Tests in Firefox | `SPUL_BROWSER: firefox` in `env`, and the browser's name in the cache keys |
-
-A browser needs no step.
+| Tests in Firefox | `SPUL_BROWSER: firefox` in `env`, and the browser's name in the cache keys. No browser needs a step |
 
 ## Reading a failure in CI
 

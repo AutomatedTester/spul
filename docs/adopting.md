@@ -145,8 +145,8 @@ code may reach.
 ## Setting up an app in a web framework
 
 `spul init` looks for the web apps in your repository and works out what each one
-needs in `spul.toml`: how its server and workers start, its Postgres database
-and the command that migrates it, or the directory its build is served from. It
+needs in `spul.toml`: how its server and workers start, its Postgres or
+MongoDB database and the command that migrates it, or the directory its build is served from. It
 knows Next.js, Nuxt, React, Vue and Svelte with Vite, Angular, NestJS, Express,
 Django, FastAPI, Flask and Rails.
 
