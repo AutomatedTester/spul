@@ -59,6 +59,17 @@ pub trait App: Send + Sync {
     async fn probe_call_frames(&self, _command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
         Ok(Vec::new())
     }
+    /// Sends a command to the probe of one frame, named as the tree source
+    /// names it in [`Place::frame`](spul_semantic::Place::frame).
+    /// `None` if no probe is there any more.
+    async fn probe_call_frame(&self, _frame: &str, _command: Value) -> ToolResult<Option<Value>> {
+        Err(ToolError::NotImplemented("a frame's probe"))
+    }
+    /// Names the document a frame shows, as [`document`](Self::document) does
+    /// the app's. `None` if the frame is gone.
+    async fn frame_document(&self, _frame: &str) -> ToolResult<Option<String>> {
+        Err(ToolError::NotImplemented("a frame's document"))
+    }
     /// The next message the probe sent, with the document that sent it, named
     /// as [`document`](Self::document) does. Dropping the future must not
     /// lose one. An app that names its documents has to name them here too:
@@ -110,6 +121,12 @@ impl<B: BrowserSession> App for B {
     }
     async fn probe_call_frames(&self, command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
         BrowserSession::probe_call_frames(self, command).await
+    }
+    async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Option<Value>> {
+        BrowserSession::probe_call_frame(self, frame, command).await
+    }
+    async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+        BrowserSession::frame_document(self, frame).await
     }
     async fn next_probe_message(&self) -> ToolResult<ProbeMessage> {
         BrowserSession::next_probe_message(self).await

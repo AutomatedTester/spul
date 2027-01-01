@@ -238,6 +238,7 @@ export class SimDaemon implements Caller {
   }
 
   #assertState({ locator, expect }: Methods["assert.state"]["params"]): AssertResult {
+    if (locator === undefined || "count" in expect || "url" in expect) return fail("not_implemented", "only an element's state is simulated");
     const found = find(this.#tree(), locator);
     if (expect.visible === false) {
       return found.length === 0

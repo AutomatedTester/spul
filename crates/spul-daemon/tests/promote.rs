@@ -53,11 +53,11 @@ impl Engine for App {
     }
 
     async fn assert_state(&self, _: &Session, p: AssertStateParams) -> EngineResult<AssertResult> {
-        if p.locator.name.as_deref() == Some("Tool") {
+        if p.locator.as_ref().and_then(|l| l.name.as_deref()) == Some("Tool") {
             return Err(spul_protocol::tool::ToolError::Internal("probe gone".into()).into());
         }
         Ok(AssertResult {
-            outcome: if p.locator.name.as_deref() == Some("Broken") {
+            outcome: if p.locator.as_ref().and_then(|l| l.name.as_deref()) == Some("Broken") {
                 Outcome::Fail
             } else {
                 Outcome::Pass

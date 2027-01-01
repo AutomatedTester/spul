@@ -863,8 +863,8 @@ var __spulIdle = (() => {
      * Marks the page as on its way to `url`. Call the returned function if
      * the page hears that this navigation is over.
      */
-    leaving(url) {
-      const leaving = { url, end: this.begin("navigation") };
+    leaving(url, reason = "navigation") {
+      const leaving = { url, end: this.begin(reason) };
       this.#leaving.add(leaving);
       return () => {
         leaving.end();
@@ -1832,7 +1832,7 @@ var __spulIdle = (() => {
       cancelAnimationFrame(id);
     };
   }
-  function trackLeaving(win, tracker, setTimeout) {
+  function trackLeaving(win, tracker, setTimeout, isChild) {
     const navigation = win.navigation;
     if (!navigation) return;
     let settingOff;
@@ -1847,7 +1847,7 @@ var __spulIdle = (() => {
       }
       settingOff?.();
       if (typeof e.downloadRequest === "string" || !BRINGS_A_PAGE.test(e.destination.url)) return;
-      const over = tracker.leaving(e.destination.url);
+      const over = tracker.leaving(e.destination.url, isChild ? "leaving" : "navigation");
       leaving.set(e, over);
       e.signal.addEventListener("abort", over);
     });
@@ -1924,9 +1924,9 @@ var __spulIdle = (() => {
         capture
       );
     }
+    trackLeaving(win, tracker, setTimeout, isChild);
     if (!isChild) {
       trackAddedFrames(win, tracker, later, setTimeout, trackFrames(win, tracker, later, setTimeout));
-      trackLeaving(win, tracker, setTimeout);
     } else {
       const ask = (answered) => tracker.after(ANSWER_CHECKS, () => {
         tracker.report();

@@ -54,12 +54,12 @@ use tokio::{
 };
 
 use crate::{
-    bidi::{Awaited, BidiClient, BidiEvent},
+    bidi::{Awaited, BidiClient, BidiError, BidiEvent},
     files::{self, FileDialog, FileDialogs, FILE_DIALOG_OPENED},
     history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
     on_demand::{self, Imports, Lane, News, Round},
-    BrowserSession,
+    BrowserSession, Snapshot,
 };
 
 #[cfg_attr(windows, path = "browser/system_windows.rs")]
@@ -67,7 +67,9 @@ use crate::{
 mod system;
 
 pub(crate) use system::keep_profile_in;
-use system::{end_processes_naming, is_alive, signal, still_named, Users, PROFILE_FREE};
+use system::{
+    end_processes_naming, end_started_by, is_alive, signal, still_named, Users, PROFILE_FREE,
+};
 
 /// The BiDi channel the in-page probe sends on. Matches `CHANNEL` in
 /// `probe/web`.
@@ -83,6 +85,23 @@ const PROBE_CALL: &str = "async (json) => {\
       throw new Error('there is no probe in this document');\
     const reply = await globalThis.__spulProbe.call(JSON.parse(json));\
     return JSON.stringify(reply === undefined ? null : reply);\
+    }";
+
+/// The same for a frame, with null from one that has no probe.
+const PROBE_CALL_FRAME: &str = "async (json) => {\
+    if (typeof globalThis.__spulProbe?.call !== 'function') return null;\
+    const reply = await globalThis.__spulProbe.call(JSON.parse(json));\
+    return JSON.stringify(reply === undefined ? null : reply);\
+    }";
+
+/// Asks the probe for its tree, and gives with it the windows of the frames
+/// that are in it: BiDi writes a window as its browsing context. Null without
+/// a probe.
+const PROBE_SNAPSHOT: &str = "async (json) => {\
+    const probe = globalThis.__spulProbe;\
+    if (typeof probe?.call !== 'function') return null;\
+    const reply = await probe.call(JSON.parse(json));\
+    return [JSON.stringify(reply), ...(reply.frames ? probe.frames : [])];\
     }";
 
 /// How long Chrome may take over an input before Spul asks whether it answers
@@ -180,6 +199,14 @@ fn probe_call_params_to(target: Value, command: &Value) -> Value {
         "target": target,
         "awaitPromise": true,
     })
+}
+
+/// Reads a probe's reply, which is JSON text, from how BiDi writes it.
+fn probe_reply(value: &Value) -> ToolResult<Value> {
+    let text = value["value"]
+        .as_str()
+        .ok_or_else(|| internal(format!("the probe's reply is not JSON text: {value}")))?;
+    serde_json::from_str(text).map_err(|e| internal(format!("the probe's reply: {e}")))
 }
 
 /// The windows of a document's frame elements, in document order.
@@ -581,6 +608,11 @@ impl BrowserGuard {
         Self { pid: None }
     }
 
+    /// The browser it would stop.
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     pub(crate) fn disarm(&mut self) {
         self.pid = None;
     }
@@ -715,25 +747,102 @@ impl Driving<'_> {
         context: &str,
         command: &Value,
     ) -> ToolResult<(Option<String>, Value)> {
-        let result = self
-            .bidi
-            .command("script.callFunction", probe_call_params(context, command))
-            .await?;
-        if result["type"] == "exception" {
-            return Err(internal(format!(
-                "the probe threw: {}",
-                result["exceptionDetails"]["text"]
-                    .as_str()
-                    .unwrap_or("unknown exception")
-            )));
-        }
-        let text = result["result"]["value"]
-            .as_str()
-            .ok_or_else(|| internal(format!("the probe's reply is not JSON text: {result}")))?;
-        let reply =
-            serde_json::from_str(text).map_err(|e| internal(format!("the probe's reply: {e}")))?;
-        Ok((result["realm"].as_str().map(str::to_owned), reply))
+        let (document, reply) = self.ask_probe(probe_call_params(context, command)).await?;
+        Ok((document, probe_reply(&reply)?))
     }
+
+    async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<Option<Snapshot>> {
+        let context = frame.unwrap_or(self.context);
+        let mut call = probe_call_params(context, &json!(ProbeCommand::Snapshot));
+        call["functionDeclaration"] = json!(PROBE_SNAPSHOT);
+        let asked = match frame {
+            None => Some(self.ask_probe(call).await?),
+            Some(_) => self.ask_frame(call).await?,
+        };
+        let Some((document, reply)) = asked.filter(|(_, reply)| reply["type"] != "null") else {
+            return Ok(None);
+        };
+        let parts = reply["value"].as_array().map(Vec::as_slice);
+        let Some([reply, windows @ ..]) = parts else {
+            return Err(internal(format!(
+                "the probe's snapshot is no list: {reply}"
+            )));
+        };
+        let context = |window: &Value| window["value"]["context"].as_str().map(str::to_owned);
+        Ok(Some(Snapshot {
+            document,
+            reply: probe_reply(reply)?,
+            frames: windows.iter().map(context).collect(),
+        }))
+    }
+
+    async fn probe_call_frame(&self, frame: &str, command: &Value) -> ToolResult<Option<Value>> {
+        let mut call = probe_call_params(frame, command);
+        call["functionDeclaration"] = json!(PROBE_CALL_FRAME);
+        match self.ask_frame(call).await? {
+            Some((_, reply)) if reply["type"] != "null" => Ok(Some(probe_reply(&reply)?)),
+            _ => Ok(None),
+        }
+    }
+
+    async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+        let asked = self.ask_frame(noop(frame)).await?;
+        Ok(asked.and_then(|(document, _)| document))
+    }
+
+    /// Makes a call in a frame, as [`ask_probe`](Self::ask_probe) does.
+    /// `None` if the frame is gone. One on its way to another page has no
+    /// document for a moment, so it is asked again.
+    async fn ask_frame(&self, call: Value) -> ToolResult<Option<(Option<String>, Value)>> {
+        let mut asked = 1;
+        loop {
+            match self.bidi.command("script.callFunction", call.clone()).await {
+                Ok(result) => return returned(result).map(Some),
+                Err(BidiError::Command { error, .. }) if error == "no such frame" => {
+                    return Ok(None)
+                }
+                Err(BidiError::Command { .. }) if asked < FRAME_ASKED => {
+                    asked += 1;
+                    tokio::time::sleep(FRAME_ASKED_AFTER).await;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// Makes a call to a probe, and gives what it returned as BiDi writes it,
+    /// with the realm it ran in.
+    async fn ask_probe(&self, call: Value) -> ToolResult<(Option<String>, Value)> {
+        returned(self.bidi.command("script.callFunction", call).await?)
+    }
+}
+
+/// What a call to a probe returned, and the realm it ran in.
+fn returned(mut result: Value) -> ToolResult<(Option<String>, Value)> {
+    if result["type"] == "exception" {
+        return Err(internal(format!(
+            "the probe threw: {}",
+            result["exceptionDetails"]["text"]
+                .as_str()
+                .unwrap_or("unknown exception")
+        )));
+    }
+    let realm = result["realm"].as_str().map(str::to_owned);
+    Ok((realm, result["result"].take()))
+}
+
+/// How often a frame is asked something, at most, and how long after the last
+/// time.
+const FRAME_ASKED: u32 = 4;
+const FRAME_ASKED_AFTER: Duration = Duration::from_millis(25);
+
+/// A call that only finds out that a document answers.
+fn noop(context: &str) -> Value {
+    json!({
+        "functionDeclaration": "() => null",
+        "target": {"context": context},
+        "awaitPromise": false,
+    })
 }
 
 /// A browser's throwaway profile, or the temp directory a driver makes it
@@ -819,6 +928,9 @@ where
 impl Browser {
     /// Starts the browser (and, for Chrome, chromedriver) and opens a BiDi
     /// session.
+    ///
+    /// Each step has a limit of its own, and its error names the step. A test
+    /// that limits the whole start only learns that it was slow.
     pub async fn launch(options: &LaunchOptions) -> ToolResult<Self> {
         with_a_named_tab(options.browser, || Self::start(options)).await
     }
@@ -1180,7 +1292,7 @@ impl Drop for Browser {
         let Some(profile) = self.server.profile.take() else {
             return;
         };
-        let Some(pid) = self.browser.pid.or_else(|| self.server.process.id()) else {
+        let Some(pid) = self.browser.pid.or_else(|| self.server.process.0.id()) else {
             return;
         };
         std::thread::spawn(move || {
@@ -1342,6 +1454,37 @@ const SERVER_STARTUP: Duration = Duration::from_secs(50);
 /// How long Firefox may take to exit once closed, before it is killed.
 const FIREFOX_EXIT: Duration = Duration::from_secs(10);
 
+/// A driver, or a Firefox, that Spul started. It ends with all that it
+/// started itself, also when it is dropped.
+#[derive(Debug)]
+pub(crate) struct Served(Child);
+
+impl Served {
+    /// Starts `command`.
+    fn start(command: &mut Command) -> std::io::Result<Self> {
+        command.kill_on_drop(true).spawn().map(Self)
+    }
+
+    /// Stops it at once.
+    pub(crate) async fn kill(&mut self) {
+        self.kill_but(None).await;
+    }
+
+    /// Stops it at once, but not the `browser` it started: that one is still
+    /// to be asked, so that it can write what it has to its profile.
+    pub(crate) async fn kill_but(&mut self, browser: Option<u32>) {
+        end_started_by(&self.0, browser);
+        let _ = self.0.kill().await;
+    }
+}
+
+impl Drop for Served {
+    /// The process itself is killed as the [`Child`] drops, next.
+    fn drop(&mut self) {
+        end_started_by(&self.0, None);
+    }
+}
+
 /// A process that serves BiDi-only sessions at [`BidiServer::url`]:
 /// chromedriver, or Firefox itself. Dropping it kills the process.
 #[derive(Debug)]
@@ -1349,7 +1492,7 @@ pub(crate) struct BidiServer {
     /// Where to open a BiDi-only session: `ws://…/session`.
     pub(crate) url: String,
     kind: BrowserKind,
-    process: Child,
+    process: Served,
     /// Firefox's throwaway profile, or the temp directory chromedriver
     /// makes Chrome's in, removed once the browser has stopped.
     profile: Option<Profile>,
@@ -1367,7 +1510,7 @@ impl BidiServer {
     /// Stops the process at once. An ended BiDi-only session leaves
     /// Firefox running, so this is what closes it.
     pub(crate) async fn stop(&mut self) {
-        let _ = self.process.kill().await;
+        self.process.kill().await;
         if let Some(profile) = self.profile.take() {
             let _ = tokio::task::spawn_blocking(move || remove_profile(profile)).await;
         }
@@ -1377,7 +1520,7 @@ impl BidiServer {
     /// to close (`browser.close`) a moment to exit by itself.
     async fn stop_after_close(&mut self) {
         if self.kind == BrowserKind::Firefox {
-            let _ = timeout(FIREFOX_EXIT, self.process.wait()).await;
+            let _ = timeout(FIREFOX_EXIT, self.process.0.wait()).await;
         }
         self.stop().await;
     }
@@ -1439,23 +1582,23 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
         .map_err(|e| internal(format!("cannot make a Firefox profile: {e}")))?;
     std::fs::write(profile.path().join("user.js"), firefox_user_js())
         .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
-    let mut process = Command::new(binary)
-        .arg("-headless")
-        .arg("--no-remote")
-        .arg("--profile")
-        .arg(profile.path())
-        // Port 0: Firefox picks a free port and says which.
-        .arg("--remote-debugging-port=0")
-        .args(&options.args)
-        .arg("about:blank")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| internal(format!("cannot start {}: {e}", binary.display())))?;
-    profile.used_by(&mut process);
-    let stderr = process.stderr.take().expect("stderr is piped");
+    let mut process = Served::start(
+        Command::new(binary)
+            .arg("-headless")
+            .arg("--no-remote")
+            .arg("--profile")
+            .arg(profile.path())
+            // Port 0: Firefox picks a free port and says which.
+            .arg("--remote-debugging-port=0")
+            .args(&options.args)
+            .arg("about:blank")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|e| internal(format!("cannot start {}: {e}", binary.display())))?;
+    profile.used_by(&mut process.0);
+    let stderr = process.0.stderr.take().expect("stderr is piped");
     let listening = timeout(
         SERVER_STARTUP,
         wait_for_line(stderr, |line| {
@@ -1509,7 +1652,7 @@ async fn wait_for_line<T>(
 
 /// A running WebDriver server.
 pub(crate) struct Driver {
-    pub(crate) process: Child,
+    pub(crate) process: Served,
     pub(crate) port: u16,
     /// The driver's temp directory, where it makes the browser's profile.
     /// A driver that is killed cannot remove the profile, so whoever stops
@@ -1553,7 +1696,7 @@ async fn try_start_driver(
     browser: BrowserKind,
     binary: &Path,
     scratch: &mut Profile,
-) -> ToolResult<(Child, u16)> {
+) -> ToolResult<(Served, u16)> {
     let port = {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").map_err(internal)?;
         probe.local_addr().map_err(internal)?.port()
@@ -1572,15 +1715,14 @@ async fn try_start_driver(
         // side by side (geckodriver's default is always 9222).
         command.arg("--websocket-port=0");
     }
-    let mut driver = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
+        .stderr(Stdio::null());
+    let mut driver = Served::start(&mut command)
         .map_err(|e| internal(format!("cannot start {}: {e}", binary.display())))?;
-    scratch.used_by(&mut driver);
-    let stdout = driver.stdout.take().expect("stdout is piped");
+    scratch.used_by(&mut driver.0);
+    let stdout = driver.0.stdout.take().expect("stdout is piped");
     // chromedriver: "... started successfully on port N"; geckodriver:
     // "... Listening on 127.0.0.1:N".
     wait_for_line(stdout, |line| {
@@ -1716,7 +1858,7 @@ impl Driving<'_> {
 
     /// Asks the page nothing, to hear what it said before its answer.
     fn ask_page(&self) -> Awaited {
-        self.bidi.send("script.callFunction", self.noop())
+        self.bidi.send("script.callFunction", noop(self.context))
     }
 
     /// Asks the browser something that it answers once it has told of the
@@ -1734,20 +1876,11 @@ impl Driving<'_> {
         }
     }
 
-    /// A call that only finds out that the page answers.
-    fn noop(&self) -> Value {
-        json!({
-            "functionDeclaration": "() => null",
-            "target": {"context": self.context},
-            "awaitPromise": false,
-        })
-    }
-
     /// The realm of the document's window: BiDi gives each document its own.
     async fn document(&self) -> ToolResult<Option<String>> {
         let result = self
             .bidi
-            .command("script.callFunction", self.noop())
+            .command("script.callFunction", noop(self.context))
             .await?;
         Ok(result["realm"].as_str().map(str::to_owned))
     }
@@ -1797,10 +1930,12 @@ impl Driving<'_> {
                 stayed = navigations.stayed(self.context) => {
                     let ended = ProbeCommand::NavigationEnded { url: stayed.url, download: None };
                     // A page with no probe is not waiting for it either.
-                    self.bidi.send_and_forget(
-                        "script.callFunction",
-                        probe_call_params(&stayed.context, &json!(ended)),
-                    );
+                    for context in &stayed.contexts {
+                        self.bidi.send_and_forget(
+                            "script.callFunction",
+                            probe_call_params(context, &json!(ended)),
+                        );
+                    }
                 }
                 event = realms.recv() => match event {
                     Some(event) => self.reconnect(&event),
@@ -1974,6 +2109,19 @@ macro_rules! drive_session {
             }
             async fn probe_call_from(&self, command: Value) -> ToolResult<(Option<String>, Value)> {
                 self.driving().probe_call_from(command).await
+            }
+            async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<Option<Snapshot>> {
+                self.driving().probe_snapshot(frame).await
+            }
+            async fn probe_call_frame(
+                &self,
+                frame: &str,
+                command: Value,
+            ) -> ToolResult<Option<Value>> {
+                self.driving().probe_call_frame(frame, &command).await
+            }
+            async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+                self.driving().frame_document(frame).await
             }
             async fn remove_preload_script(&self, id: &str) -> ToolResult<()> {
                 self.driving().remove_preload_script(id).await
