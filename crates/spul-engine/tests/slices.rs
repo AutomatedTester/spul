@@ -3299,6 +3299,93 @@ async fn a_tap_reaches_every_service_behind_the_page_in_one_trace() {
     assert!(run.nondeterminism.is_empty(), "{:?}", run.nondeterminism);
 }
 
+/// A shop that answers at once at `/`, and elsewhere a second later, as one
+/// does that tries a failed call again.
+const WAITS_TO_ANSWER: &str = r#"
+import http.server, os, time
+
+PAGE = """<!doctype html><meta charset=utf-8><body><a href=/later>Go</a>
+<form method=post action=/sent><button>Send</button></form>
+<button id=time>Time</button><button id=soon>Soon</button><a href=/hour>Hour</a>
+<h1></h1><script>
+document.querySelector('#soon').onclick = () =>
+  setTimeout(() => location.assign('/twice'), 5000);
+document.querySelector('#time').onclick = () =>
+  document.querySelector('h1').textContent =
+    location.pathname + ' at ' + (Date.now() - Date.parse('2026-01-01T00:00:00Z'));
+</script>"""
+
+class Web(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        waits = {"/": [], "/healthz": [], "/twice": [1, 2], "/hour": [3600]}
+        for s in waits.get(self.path, [1]):
+            time.sleep(s)
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        self.send_response(200)
+        self.send_header("content-type", "text/html")
+        self.send_header("content-length", str(len(PAGE)))
+        self.end_headers()
+        self.wfile.write(PAGE.encode())
+    do_POST = do_GET
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web).serve_forever()
+"#;
+
+#[tokio::test]
+async fn a_service_that_waits_before_it_answers_a_page_gets_the_time() {
+    let dir = repo(TIMED, "");
+    std::fs::write(dir.path().join("app.py"), WAITS_TO_ANSWER).unwrap();
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    let open = json!({"url": "http://shop/first"});
+    api.call(Method::AppOpen, open).await.unwrap();
+    api.tap("Time").await;
+    assert_eq!(api.says().await, ["/first at 1000"]);
+    let locator = json!({"role": "link", "name": "Go"});
+    let tap = json!({"intent": "tap", "locator": locator});
+    let gone = api.call(Method::ActPerform, tap).await.unwrap();
+    assert_eq!(gone["outcome"], "pass", "{gone}");
+    api.tap("Time").await;
+    assert_eq!(api.says().await, ["/later at 2000"]);
+    api.tap("Send").await;
+    api.tap("Time").await;
+    assert_eq!(api.says().await, ["/sent at 3000"]);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn an_advance_that_leads_to_a_page_that_waits_ends_once_it_is_there() {
+    let dir = repo(TIMED, "");
+    std::fs::write(dir.path().join("app.py"), WAITS_TO_ANSWER).unwrap();
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Soon").await;
+    let moved = api.advance(5000).await;
+    assert_eq!(moved["to"], 8_000_000_000_u64, "{moved}");
+    api.tap("Time").await;
+    assert_eq!(api.says().await, ["/twice at 8000"]);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_page_that_waits_for_an_hour_has_not_settled() {
+    let dir = repo(TIMED, "");
+    std::fs::write(dir.path().join("app.py"), WAITS_TO_ANSWER).unwrap();
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    let locator = json!({"role": "link", "name": "Hour"});
+    let tap = json!({"intent": "tap", "locator": locator});
+    let begun = std::time::Instant::now();
+    let error = api.call(Method::ActPerform, tap).await.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::NotIdle, "{error:?}");
+    assert!(error.message.contains("for more than 60 s"), "{error:?}");
+    eprintln!("took {:?}", begun.elapsed());
+}
+
 /// A form without JavaScript sends its file as it loads the next page. Chrome
 /// does not tell a file's bytes of a request that it holds.
 #[tokio::test]
