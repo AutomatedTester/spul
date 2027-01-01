@@ -1,5 +1,5 @@
-// The commands a service sends to MongoDB through its driver, or through
-// Mongoose: each is recorded in its request's trace and is work until it is
+// The commands a service sends to MongoDB through its driver for Node.js, or
+// through Mongoose, or through PyMongo's two clients: each is recorded in its request's trace and is work until it is
 // answered, and the driver's own timers are none of the session's clock.
 
 import { after, before, test as nodeTest, type TestContext } from "node:test";
@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { FakeDaemon, type Connection, type Message, type RecordMessage } from "../src/daemon.ts";
 import { findMongodb, startMongodb, type Mongodb } from "../src/mongodb.ts";
-import { node, type ProbeUnderTest } from "../src/probes.ts";
+import { node, pythonFastapi, venvPython, type ProbeUnderTest } from "../src/probes.ts";
 import { Service, unlessFailed } from "../src/service.ts";
 
 const START = 946684800000;
@@ -37,11 +37,25 @@ interface Shop {
   ask(path: string, body?: object, trace?: string): Promise<any>;
 }
 
-async function shop(t: TestContext, more: Record<string, string> = {}, seed = 7): Promise<Shop> {
+type On = "Node.js" | "PyMongo" | "PyMongo on threads";
+const on = (clients: On[]) => (name: string, fn: (t: TestContext, on: On) => Promise<void>) => {
+  for (const client of clients) test(`${client}: ${name}`, (t) => fn(t, client));
+};
+/** A test of the shop on each client, and one of all that the small shop on threads does too. */
+const both = on(["Node.js", "PyMongo"]);
+const each = on(["Node.js", "PyMongo", "PyMongo on threads"]);
+
+const fixture = (file: string) => fileURLToPath(new URL(`../fixtures/mongodb/${file}`, import.meta.url));
+const shopsOn: Record<On, () => ProbeUnderTest> = {
+  "Node.js": () => ({ ...node, start: [process.execPath, fixture("shop.mjs")] }),
+  PyMongo: () => ({ ...pythonFastapi, start: [venvPython, fixture("shop.py")] }),
+  "PyMongo on threads": () => ({ ...pythonFastapi, start: [venvPython, fixture("shop.py"), "threads"] }),
+};
+
+async function shop(t: TestContext, client: On = "Node.js", more: Record<string, string> = {}, seed = 7): Promise<Shop> {
   const daemon = await FakeDaemon.start();
   t.after(() => daemon.stop());
-  const path = fileURLToPath(new URL("../fixtures/mongodb/shop.mjs", import.meta.url));
-  const probe: ProbeUnderTest = { ...node, start: [process.execPath, path] };
+  const probe = shopsOn[client]();
   const env = { MONGODB_URI: mongodb.url(`shop${shops++}`), SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: "shop", SPUL_SERVICE: "shop", ...more };
   const starting = Service.start(t, probe, env);
   const conn = await unlessFailed(starting, daemon.connection(0));
@@ -53,7 +67,7 @@ async function shop(t: TestContext, more: Record<string, string> = {}, seed = 7)
     assert.deepEqual(service.output.filter((line) => /Spul service probe|Error\b/.test(line)), [], "nothing went wrong unseen");
   });
   const ask = async (route: string, body: object = {}, trace = TRACE_ID) => {
-    const answer = await service.send("POST", route, { traceparent: `00-${trace}-fa0a615d3301a694-01` }, JSON.stringify(body));
+    const answer = await service.send("POST", route, { "content-type": "application/json", traceparent: `00-${trace}-fa0a615d3301a694-01` }, JSON.stringify(body));
     return JSON.parse(answer.body);
   };
   let asked = 0;
@@ -71,8 +85,8 @@ const queries = (conn: Connection) => conn.records().filter((r) => r.body.kind =
 const said = (conn: Connection) => queries(conn).map((r) => [r.body.statement, r.body.rows]);
 const idle = (conn: Connection) => conn.waitForWork((w) => w === conn.lastWork() && !w.items.some((it) => it.kind !== "timer"), "an idle probe");
 
-test("a command is recorded with its collection and its filter's fields, in its request's trace", async (t) => {
-  const { conn, post } = await shop(t);
+each("a command is recorded with its collection and its filter's fields, in its request's trace", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   await post("/orders", { customer: "ada" });
   assert.equal(await post("/find", { filter: { customer: "ada", total: { $gt: 1 } } }), 1);
   const [insert, find, ...more] = queries(conn);
@@ -84,8 +98,8 @@ test("a command is recorded with its collection and its filter's fields, in its 
   assert.equal(conn.lastWork()!.next_due_ms, null);
 });
 
-test("a filter goes by the fields it names, however deep", async (t) => {
-  const { conn, post } = await shop(t);
+each("a filter goes by the fields it names, however deep", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   const filters: Array<[object, string]> = [
     [{}, ""],
     [{ $or: [{ a: 1 }, { "b.c": 2, a: 3 }], d: 1 }, " {a, b.c, d}"],
@@ -99,8 +113,8 @@ test("a filter goes by the fields it names, however deep", async (t) => {
   assert.deepEqual(said(conn), filters.map(([, fields]) => [`find orders${fields}`, 0]));
 });
 
-test("reads have as many rows as came", async (t) => {
-  const { conn, post } = await shop(t);
+both("reads have as many rows as came", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   for (const customer of ["ada", "bo", "ada"]) await post("/orders", { customer });
   assert.deepEqual(await post("/reads"), [3, 3, ["ada", "bo"], 1]);
   assert.equal(await post("/find", { filter: {}, options: { batchSize: 2 } }), 3);
@@ -114,8 +128,8 @@ test("reads have as many rows as came", async (t) => {
   ]);
 });
 
-test("writes have as many rows as they were about", async (t) => {
-  const { conn, post } = await shop(t);
+both("writes have as many rows as they were about", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   await post("/writes");
   assert.deepEqual(said(conn), [
     ["insert orders", 2],
@@ -131,23 +145,23 @@ test("writes have as many rows as they were about", async (t) => {
   await idle(conn);
 });
 
-test("a write on several collections names each once", async (t) => {
+both("a write on several collections names each once", async (t, client) => {
   const { version } = await mongodb.admin({ buildInfo: 1 });
   if (Number(String(version).split(".")[0]) < 8) return t.skip("MongoDB has it from version 8");
-  const { conn, post } = await shop(t);
+  const { conn, post } = await shop(t, client);
   await post("/bulk");
   assert.deepEqual(said(conn), [["bulkWrite orders, lines", 3]]);
 });
 
-test("what MongoDB refuses is not recorded, but for what it did of it", async (t) => {
-  const { conn, post } = await shop(t);
+both("what MongoDB refuses is not recorded, but for what it did of it", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   assert.deepEqual(await post("/fails"), [11000, 2, 11000]);
   assert.deepEqual(said(conn), [["insert orders", 1], ["insert orders", 1]]);
   await idle(conn);
 });
 
-test("a transaction's end is a command of its own", async (t) => {
-  const { conn, post } = await shop(t);
+both("a transaction's end is a command of its own", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   assert.equal(await post("/pay", { stop: true }), 0);
   assert.equal(await post("/pay"), 1);
   const paid = (end: string) => [["insert orders", 1], ["insert lines", 1], [end, 0], ["aggregate orders [$match, $group]", end === "commitTransaction" ? 1 : 0]];
@@ -162,8 +176,8 @@ const slow = (t: TestContext, ms: number) => {
 };
 const busyWith = (conn: Connection, id: string, trace = TRACE_ID) => conn.waitForWork((w) => w.items.some((it) => it.id === `MongoDB: ${id}` && it.trace_id === trace), id);
 
-test("a command is work until it is answered, and so is waiting for a connection", async (t) => {
-  const { conn, ask } = await shop(t);
+each("a command is work until it is answered, and so is waiting for a connection", async (t, client) => {
+  const { conn, ask } = await shop(t, client);
   await slow(t, 300);
   const first = ask("/narrow", { n: 1 });
   await busyWith(conn, "find c1 {n}");
@@ -175,10 +189,10 @@ test("a command is work until it is answered, and so is waiting for a connection
   assert.deepEqual(queries(conn).map((r) => [r.body.statement, r.origin.trace_id]), [["find c1 {n}", TRACE_ID], ["find c2 {n}", OTHER_ID]]);
 });
 
-test("who gives up, or closes the client, leaves no work behind", async (t) => {
-  const { conn, post } = await shop(t);
+both("who gives up, or closes the client, leaves no work behind", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   await slow(t, 200);
-  assert.equal(await post("/gives-up"), "AbortError");
+  assert.deepEqual(await post("/gives-up"), client === "Node.js" ? "AbortError" : ["CancelledError", "CancelledError"]);
   await idle(conn);
   await post("/closes");
   await idle(conn);
@@ -191,8 +205,8 @@ test("a client that cannot connect fails as unheard as ever", async (t) => {
   assert.deepEqual(await post("/unhandled"), ["MongoServerSelectionError"]);
 });
 
-test("a transaction that is tried again is work in between", async (t) => {
-  const { conn, post } = await shop(t);
+each("a transaction that is tried again is work in between", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   t.after(() => mongodb.admin({ configureFailPoint: "failCommand", mode: "off" }));
   const data = { failCommands: ["insert"], errorCode: 112, errorLabels: ["TransientTransactionError"] };
   await mongodb.admin({ configureFailPoint: "failCommand", mode: { times: 6 }, data });
@@ -204,19 +218,21 @@ test("a transaction that is tried again is work in between", async (t) => {
   const meanwhile = conn.messages.slice(began, conn.messages.findIndex(committed));
   const work = meanwhile.filter((m) => m.type === "work") as Array<Message & { items: unknown[] }>;
   assert.ok(work.length > 6);
+  // A thread's work ends with each command, and starts again with the next.
+  if (client === "PyMongo on threads") return assert.ok(JSON.stringify(work).includes("MongoDB: trying again"));
   assert.deepEqual(work.filter((m) => m.items.length === 0), []);
   await idle(conn);
 });
 
-test("a command that is on no collection is its name alone", async (t) => {
-  const { conn, post } = await shop(t);
+both("a command that is on no collection is its name alone", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   await mongodb.admin({ createUser: "ada", pwd: "x", roles: [] }, "shop" + (shops - 1));
   assert.equal((await post("/user")).ok, 1);
   assert.deepEqual(said(conn), [["dropUser", 0]]);
 });
 
-test("a change stream that waits is not work", async (t) => {
-  const { conn, post } = await shop(t);
+both("a change stream that waits is not work", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   await post("/watch");
   await idle(conn);
   // It asks MongoDB again and again meanwhile.
@@ -229,34 +245,36 @@ test("a change stream that waits is not work", async (t) => {
   assert.deepEqual(await post("/seen"), ["insert"]);
 });
 
-test("a day goes by at once, and the driver works on", async (t) => {
-  const { conn, post } = await shop(t);
+each("a day goes by at once, and the driver works on", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   await post("/orders", { customer: "ada" });
   const began = performance.now();
   await conn.command({ type: "clock.advance", to_ms: START + 24 * HOUR });
   assert.ok(performance.now() - began < 1000, "within a second");
   const { made } = await post("/orders", { customer: "bo" });
-  assert.equal(made, new Date(START + 24 * HOUR).toISOString());
+  assert.equal(Date.parse(made), START + 24 * HOUR);
   await idle(conn);
   assert.equal(conn.lastWork()!.next_due_ms, null);
 });
 
-test("what nobody waits for is work from its first command to its last", async (t) => {
-  const { conn, post } = await shop(t);
+each("what nobody waits for is work from its first command to its last", async (t, client) => {
+  const { conn, post } = await shop(t, client);
   await post("/later");
   await conn.command({ type: "clock.advance", to_ms: START + 1000 });
+  // A thread has no work for an instant between two commands.
+  if (client === "PyMongo on threads") await conn.waitFor(() => queries(conn).length === 5, "its commands");
   await idle(conn);
   assert.deepEqual(said(conn), Array(5).fill(["insert lines", 1]));
 });
 
-test("the ids it makes are the same in each run with one seed", async (t) => {
-  const ids = await Promise.all([7, 7, 8].map(async (seed) => (await shop(t, {}, seed)).post("/id")));
+each("the ids it makes are the same in each run with one seed", async (t, client) => {
+  const ids = await Promise.all([7, 7, 8].map(async (seed) => (await shop(t, client, {}, seed)).post("/id")));
   assert.equal(ids[0], ids[1]);
   assert.notEqual(ids[0], ids[2]);
 });
 
 test("Mongoose's commands are recorded too", async (t) => {
-  const { conn, post } = await shop(t, { MONGOOSE: "1" });
+  const { conn, post } = await shop(t, "Node.js", { MONGOOSE: "1" });
   assert.deepEqual(await post("/mongoose"), { placed: new Date(START).toISOString(), found: "ada" });
   const its = said(conn).filter(([statement]) => /^(insert|find)/.test(String(statement)));
   assert.deepEqual(its, [["insert orders", 1], ["find orders {customer}", 1]]);

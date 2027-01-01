@@ -83,7 +83,7 @@ function venv(dir: string, target: string): string {
   if (!existsSync(python)) throw new Error(`no ${python}: make it with \`spul build ${target}\``);
   return python;
 }
-const venvPython = venv("../../python", "py:spul-probe");
+export const venvPython = venv("../../python", "py:spul-probe");
 
 export const pythonAiohttp: ProbeUnderTest = {
   name: "python (aiohttp)",
