@@ -58,6 +58,7 @@ use spul_service::{
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
     gate::Mode,
+    redact::Redactor,
     services::{
         Answer, Failure, Held, Observer, OpenCall, Options, Outgoing, Outside, SendError, Service,
         ServiceGate, Step, BROWSER, EDGE,
@@ -70,6 +71,7 @@ use tokio::{
 
 use crate::{
     gate, quiet,
+    redact::Redacted,
     shared::Shared,
     verdict::{self, Verdict},
     world::{self, Admitted, SessionClock},
@@ -175,6 +177,8 @@ impl spul_timeline::Clock for RunClock {
 /// Writes what the slice does to the session's run.
 struct Scribe {
     writer: Arc<dyn TimelineWriter>,
+    /// For what a test sends in: see [`Redactor::sent`].
+    redactor: Redactor,
     /// The cause a trace of the page's stands for.
     page: Option<Causes>,
     /// Each request sent in, by its trace.
@@ -1180,12 +1184,10 @@ impl Live {
             body: params.body,
             text: params.text,
         };
-        let seq = self.scribe.writer.append_from(
-            Stream::Action,
-            Some(&cause),
-            Some(&origin),
-            json!(record),
-        )?;
+        let mut record = json!(record);
+        self.scribe.redactor.sent(&mut record);
+        let writer = &self.scribe.writer;
+        let seq = writer.append_from(Stream::Action, Some(&cause), Some(&origin), record)?;
         let out = Outgoing {
             service: params.service,
             method: params.method,
@@ -2064,7 +2066,11 @@ async fn begin(
     run.client = Some(SessionClient::None);
     // Just before the run's own clock starts, so the two agree.
     let started = Instant::now();
-    let writer: Arc<dyn TimelineWriter> = Arc::new(store.create_run(&session.run, run)?);
+    let writer = Redacted::new(
+        store.create_run(&session.run, run)?,
+        Redactor::of(Some(world)),
+    );
+    let writer: Arc<dyn TimelineWriter> = Arc::new(writer);
     let live = async {
         writer.append(Stream::Clock, None, json!(start_body))?;
         if !admitted.closed.is_empty() {
@@ -2251,6 +2257,7 @@ impl Prepared {
         };
         let scribe = Arc::new(Scribe {
             writer,
+            redactor: Redactor::of(Some(&world)),
             page: causes,
             sent: Mutex::new(HashMap::new()),
             passed_through: AtomicBool::new(false),
