@@ -266,6 +266,11 @@ pub fn assert_history(
     })
 }
 
+/// Whether the locator, or one around it, has a part of a name.
+fn in_part(l: &Locator) -> bool {
+    l.contains.is_some() || l.within.as_deref().is_some_and(in_part)
+}
+
 /// The network events that are not the first step of their request, by their
 /// places. Each hop of a redirect has its request's id and is one of its own.
 fn later_steps(timeline: &dyn TimelineReader, run: &str) -> ActResult<HashSet<u64>> {
