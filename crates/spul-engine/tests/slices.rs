@@ -1706,6 +1706,29 @@ slice = "shop"
 }
 
 #[tokio::test]
+async fn a_service_finds_another_and_its_database_by_names_of_its_own() {
+    let dir = repo(
+        BOTH,
+        "database = \"queue\"\n\n[databases.queue]\nengine = \"redis\"\n\n\
+         [services.pricing.env]\n\
+         OWN = \"${services.shop.url}/x ${databases.queue.host}:${databases.queue.port}\"",
+    );
+    let check = r#"
+own = os.environ.get("OWN", "")
+if own and own != os.environ["SPUL_SERVICE_SHOP_URL"] + "/x " + os.environ["REDIS_URL"][8:]:
+    sys.exit("not where they are: " + own)
+
+class "#;
+    let app = APP.replacen("class ", check, 1);
+    std::fs::write(dir.path().join("app.py"), app).unwrap();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_redis(&e),
+    };
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
 async fn a_service_has_databases_on_postgres_and_redis_at_once() {
     let bin = std::env::var_os("SPUL_POSTGRES_BIN").unwrap_or_default();
     let psql = Path::new(&bin).join("psql");

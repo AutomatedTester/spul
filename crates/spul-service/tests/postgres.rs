@@ -330,6 +330,33 @@ async fn a_projects_command_finds_its_database_in_the_variable_it_names() {
     pg.stop().await.unwrap();
 }
 
+#[tokio::test]
+async fn a_projects_command_has_its_own_names_for_parts_of_the_url() {
+    let (dir, _) = project(json!({}));
+    let tool = MIGRATE.replace(
+        "os.environ[\"DATABASE_URL\"]",
+        "\"postgres://%s@%s/%s\" % (os.environ[\"DB_USER\"], os.environ[\"DB_AT\"], os.environ[\"DB_NAME\"])",
+    );
+    assert_ne!(tool, MIGRATE);
+    write(dir.path(), "app/migrate.py", &tool);
+    let env = json!({
+        "STAGE": "x",
+        "DB_USER": "${databases.shop.user}",
+        "DB_AT": "${databases.shop.host}:${databases.shop.port}",
+        "DB_NAME": "${databases.shop.name}",
+    });
+    let table = json!({
+        "engine": "postgres",
+        "migrate": { "command": ["python3", "migrate.py"], "dir": "app", "env": env, "inputs": ["app/db"] },
+    });
+    let from = recipe(dir.path(), "shop", table);
+    let Some(pg) = serve(&Databases::default(), &from).await else {
+        return;
+    };
+    assert_eq!(pg.query("shop", "SELECT n FROM t").await.unwrap(), "1");
+    pg.stop().await.unwrap();
+}
+
 fn times_run(dir: &Path) -> usize {
     std::fs::read_to_string(dir.join("app/ran")).map_or(0, |ran| ran.len())
 }
