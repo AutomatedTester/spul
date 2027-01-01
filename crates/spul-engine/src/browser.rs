@@ -1158,6 +1158,9 @@ impl Browsers {
             }
             None => None,
         };
+        if world.as_ref().is_some_and(|w| w.headers.is_some()) {
+            return Err(ToolError::NotImplemented("a [world] with headers").into());
+        }
         // Chrome first: a session that cannot start leaves no run behind,
         // since its caller never learns the run's id.
         self.starting()?;
@@ -1674,7 +1677,8 @@ impl Browsers {
             | Lifecycle::Foreground
             | Lifecycle::Terminate
             | Lifecycle::OpenLink
-            | Lifecycle::Push => {
+            | Lifecycle::Push
+            | Lifecycle::Reload => {
                 let missing = ToolError::NotImplemented(
                     "app.lifecycle, but for back, forward, offline and online,",
                 );

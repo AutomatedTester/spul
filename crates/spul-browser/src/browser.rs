@@ -67,7 +67,9 @@ use crate::{
 mod system;
 
 pub(crate) use system::keep_profile_in;
-use system::{end_processes_naming, is_alive, signal, still_named, Users};
+use system::{
+    end_processes_naming, end_started_by, is_alive, signal, still_named, Users, PROFILE_FREE,
+};
 
 /// The BiDi channel the in-page probe sends on. Matches `CHANNEL` in
 /// `probe/web`.
@@ -580,6 +582,11 @@ impl BrowserGuard {
         Self { pid: None }
     }
 
+    /// The browser it would stop.
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
     pub(crate) fn disarm(&mut self) {
         self.pid = None;
     }
@@ -818,6 +825,9 @@ where
 impl Browser {
     /// Starts the browser (and, for Chrome, chromedriver) and opens a BiDi
     /// session.
+    ///
+    /// Each step has a limit of its own, and its error names the step. A test
+    /// that limits the whole start only learns that it was slow.
     pub async fn launch(options: &LaunchOptions) -> ToolResult<Self> {
         with_a_named_tab(options.browser, || Self::start(options)).await
     }
@@ -1189,7 +1199,7 @@ impl Drop for Browser {
         let Some(profile) = self.server.profile.take() else {
             return;
         };
-        let Some(pid) = self.browser.pid.or_else(|| self.server.process.id()) else {
+        let Some(pid) = self.browser.pid.or_else(|| self.server.process.0.id()) else {
             return;
         };
         std::thread::spawn(move || {
@@ -1201,8 +1211,8 @@ impl Drop for Browser {
 
 /// Removes a browser's profile directory. Blocking. The browser's helper
 /// processes (renderers, the GPU process) can outlive it for a moment and
-/// still write there, so a removal that fails is tried again, for at most
-/// [`BROWSER_EXIT`].
+/// still write there, so a removal that fails is tried again, for about
+/// [`PROFILE_FREE`].
 pub(crate) fn remove_profile(mut profile: Profile) {
     profile.users.end();
     profile.dir.disable_cleanup(true);
@@ -1211,18 +1221,21 @@ pub(crate) fn remove_profile(mut profile: Profile) {
 
 fn remove_profile_dir(path: &Path) {
     end_processes_naming(path);
-    let deadline = std::time::Instant::now() + BROWSER_EXIT;
+    let deadline = std::time::Instant::now() + PROFILE_FREE;
     loop {
+        // Read before the try: one can take seconds, and what blocked it may
+        // be gone by its end.
+        let last = std::time::Instant::now() >= deadline;
         match std::fs::remove_dir_all(path) {
             // A process caught mid-exec (its command line briefly empty)
             // can be missed by the scan and write the profile back; look
             // again, and remove again if anything still names it.
-            Ok(()) if still_named(path) && std::time::Instant::now() < deadline => {
+            Ok(()) if !last && still_named(path) => {
                 end_processes_naming(path);
             }
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(e) if std::time::Instant::now() >= deadline => {
+            Err(e) if last => {
                 eprintln!("spul: could not remove {}: {e}", path.display());
                 return;
             }
@@ -1348,6 +1361,37 @@ const SERVER_STARTUP: Duration = Duration::from_secs(50);
 /// How long Firefox may take to exit once closed, before it is killed.
 const FIREFOX_EXIT: Duration = Duration::from_secs(10);
 
+/// A driver, or a Firefox, that Spul started. It ends with all that it
+/// started itself, also when it is dropped.
+#[derive(Debug)]
+pub(crate) struct Served(Child);
+
+impl Served {
+    /// Starts `command`.
+    fn start(command: &mut Command) -> std::io::Result<Self> {
+        command.kill_on_drop(true).spawn().map(Self)
+    }
+
+    /// Stops it at once.
+    pub(crate) async fn kill(&mut self) {
+        self.kill_but(None).await;
+    }
+
+    /// Stops it at once, but not the `browser` it started: that one is still
+    /// to be asked, so that it can write what it has to its profile.
+    pub(crate) async fn kill_but(&mut self, browser: Option<u32>) {
+        end_started_by(&self.0, browser);
+        let _ = self.0.kill().await;
+    }
+}
+
+impl Drop for Served {
+    /// The process itself is killed as the [`Child`] drops, next.
+    fn drop(&mut self) {
+        end_started_by(&self.0, None);
+    }
+}
+
 /// A process that serves BiDi-only sessions at [`BidiServer::url`]:
 /// chromedriver, or Firefox itself. Dropping it kills the process.
 #[derive(Debug)]
@@ -1355,7 +1399,7 @@ pub(crate) struct BidiServer {
     /// Where to open a BiDi-only session: `ws://…/session`.
     pub(crate) url: String,
     kind: BrowserKind,
-    process: Child,
+    process: Served,
     /// Firefox's throwaway profile, or the temp directory chromedriver
     /// makes Chrome's in, removed once the browser has stopped.
     profile: Option<Profile>,
@@ -1373,7 +1417,7 @@ impl BidiServer {
     /// Stops the process at once. An ended BiDi-only session leaves
     /// Firefox running, so this is what closes it.
     pub(crate) async fn stop(&mut self) {
-        let _ = self.process.kill().await;
+        self.process.kill().await;
         if let Some(profile) = self.profile.take() {
             let _ = tokio::task::spawn_blocking(move || remove_profile(profile)).await;
         }
@@ -1383,7 +1427,7 @@ impl BidiServer {
     /// to close (`browser.close`) a moment to exit by itself.
     async fn stop_after_close(&mut self) {
         if self.kind == BrowserKind::Firefox {
-            let _ = timeout(FIREFOX_EXIT, self.process.wait()).await;
+            let _ = timeout(FIREFOX_EXIT, self.process.0.wait()).await;
         }
         self.stop().await;
     }
@@ -1445,23 +1489,23 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
         .map_err(|e| internal(format!("cannot make a Firefox profile: {e}")))?;
     std::fs::write(profile.path().join("user.js"), firefox_user_js())
         .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
-    let mut process = Command::new(binary)
-        .arg("-headless")
-        .arg("--no-remote")
-        .arg("--profile")
-        .arg(profile.path())
-        // Port 0: Firefox picks a free port and says which.
-        .arg("--remote-debugging-port=0")
-        .args(&options.args)
-        .arg("about:blank")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| internal(format!("cannot start {}: {e}", binary.display())))?;
-    profile.used_by(&mut process);
-    let stderr = process.stderr.take().expect("stderr is piped");
+    let mut process = Served::start(
+        Command::new(binary)
+            .arg("-headless")
+            .arg("--no-remote")
+            .arg("--profile")
+            .arg(profile.path())
+            // Port 0: Firefox picks a free port and says which.
+            .arg("--remote-debugging-port=0")
+            .args(&options.args)
+            .arg("about:blank")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    )
+    .map_err(|e| internal(format!("cannot start {}: {e}", binary.display())))?;
+    profile.used_by(&mut process.0);
+    let stderr = process.0.stderr.take().expect("stderr is piped");
     let listening = timeout(
         SERVER_STARTUP,
         wait_for_line(stderr, |line| {
@@ -1515,7 +1559,7 @@ async fn wait_for_line<T>(
 
 /// A running WebDriver server.
 pub(crate) struct Driver {
-    pub(crate) process: Child,
+    pub(crate) process: Served,
     pub(crate) port: u16,
     /// The driver's temp directory, where it makes the browser's profile.
     /// A driver that is killed cannot remove the profile, so whoever stops
@@ -1559,7 +1603,7 @@ async fn try_start_driver(
     browser: BrowserKind,
     binary: &Path,
     scratch: &mut Profile,
-) -> ToolResult<(Child, u16)> {
+) -> ToolResult<(Served, u16)> {
     let port = {
         let probe = std::net::TcpListener::bind("127.0.0.1:0").map_err(internal)?;
         probe.local_addr().map_err(internal)?.port()
@@ -1578,15 +1622,14 @@ async fn try_start_driver(
         // side by side (geckodriver's default is always 9222).
         command.arg("--websocket-port=0");
     }
-    let mut driver = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
+        .stderr(Stdio::null());
+    let mut driver = Served::start(&mut command)
         .map_err(|e| internal(format!("cannot start {}: {e}", binary.display())))?;
-    scratch.used_by(&mut driver);
-    let stdout = driver.stdout.take().expect("stdout is piped");
+    scratch.used_by(&mut driver.0);
+    let stdout = driver.0.stdout.take().expect("stdout is piped");
     // chromedriver: "... started successfully on port N"; geckodriver:
     // "... Listening on 127.0.0.1:N".
     wait_for_line(stdout, |line| {
