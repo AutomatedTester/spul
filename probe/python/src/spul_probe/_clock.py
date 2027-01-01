@@ -47,6 +47,7 @@ import threading
 import time as _time
 import types
 import uuid as _uuid
+import weakref
 
 from ._imports import after_import
 
@@ -335,6 +336,8 @@ class VirtualClock:
         self._turned = threading.Condition(self._lock)
         self._sleeping = {}  # by thread: the _Sleeper it waits in
         self._restless = set()  # threads that never stop, by native id
+        #: Event loops that went on for too long after a timer.
+        self._busy_loops = weakref.WeakSet()
         self._pending = []  # heap of (due, seq, timer)
         self._library = []  # the same, for libraries' own timers
         self._cancels = 0  # timers cancelled since the heaps were compacted
@@ -690,8 +693,10 @@ class VirtualClock:
     def _run_on_loop(self, timer):
         """Runs a timer on its loop's thread, then lets that loop turn until
         nothing is left to run, so what the callback woke (tasks, futures, and
-        what waits for those) runs at this time too. A loop whose thread sleeps on the clock meanwhile, or waits while
-        another thread does, has gone as far as it can. Returns the thread."""
+        what waits for those) runs at this time too. A library's timer gets
+        one turn, and so does a loop that was seen never to rest. A loop whose
+        thread sleeps on the clock meanwhile, or waits while another thread
+        does, has gone as far as it can. Returns the thread."""
         loop = timer._loop
         if loop.is_closed():
             return  # Its timers will never run.
@@ -701,6 +706,7 @@ class VirtualClock:
             raise RuntimeError("the event loop of a timer due at %r is not running" % timer.due)
         done = []
         rested = []
+        once = timer.internal or loop in self._busy_loops
         # uvloop does not say which thread it is on until it runs the timer.
         thread = [getattr(loop, "_thread_id", None), None]
 
@@ -708,8 +714,10 @@ class VirtualClock:
             ready = getattr(loop, "_ready", None)
             with self._lock:
                 done.append(True)
-                more = len(done) < (_BLIND_TURNS if ready is None else _TURNS if ready else 0)
+                more = not once and len(done) < (_BLIND_TURNS if ready is None else _TURNS if ready else 0)
                 if not more:
+                    if ready and not once:
+                        self._busy_loops.add(loop)
                     rested.append(True)
                 self._turned.notify_all()
             if more:
@@ -752,7 +760,10 @@ class VirtualClock:
         lock."""
         began = _real_monotonic()
         watch = None
-        while not rested and not self._asleep(loop) and _real_monotonic() - began < _OTHERS_S:
+        while not rested and not self._asleep(loop):
+            if _real_monotonic() - began > _OTHERS_S:
+                self._busy_loops.add(loop)
+                return
             if thread[0]:
                 watch = watch or _Watch(*thread)
                 if watch.waits(sys._current_frames()):

@@ -196,6 +196,7 @@ class TestVirtualClock:
 
     def test_what_waits_for_a_task_that_slept_runs_at_that_time_too(self):
         loop = self.lt.loop
+        sleeps = threading.Event()
         ran = []
 
         async def later(tasks):
@@ -208,6 +209,7 @@ class TestVirtualClock:
             else:
                 slept = loop.create_future()
                 self.clock.call_at(loop, UP + 1, slept.set_result, (None,), contextvars.copy_context())
+                sleeps.set()
                 await slept
 
         async def work():
@@ -215,8 +217,7 @@ class TestVirtualClock:
             ran.append(self.clock.now)
 
         future = asyncio.run_coroutine_threadsafe(work(), loop)
-        while self.clock.next_due() is None:
-            self.lt.turn()
+        assert sleeps.wait(5)
         self.clock.advance(START + 2000)
         assert ran == [START + 1000]
         future.result(5)
@@ -226,13 +227,17 @@ class TestVirtualClock:
         ran = []
 
         def again():
+            until = time.monotonic() + 0.01
+            while time.monotonic() < until:
+                pass
             loop.call_soon(again)
 
-        self.at(1000, lambda: ran.append(self.clock.now))
+        for ms in range(1000, 1020):
+            self.at(ms, lambda: ran.append(self.clock.now))
         self.lt.call(again)
         began = time.monotonic()
         self.clock.advance(START + 2000)
-        assert ran == [START + 1000]
+        assert ran == [START + ms for ms in range(1000, 1020)]
         assert time.monotonic() - began < 5
 
     def test_released_the_clock_runs_on_and_waiting_timers_go_back_to_their_loop(self):
