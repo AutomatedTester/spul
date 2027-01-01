@@ -110,6 +110,8 @@ const WORDS: &str = "<!doctype html><meta charset=utf-8><title>Words</title>\
     <table><tr><td>Oak board</td><td>£30</td></tr></table>\
     <label>Note <input value=Fragile></label>\
     <section aria-label=Card><x-card>Oak <b>board</b><em slot=price>£30</em><i slot=none>Lost</i></x-card> only</section>\
+    <dl><div><dt>Total</dt><dd>£30 <small>with tax</small></dd></div><div><dt>Tax</dt><dd>No</dd></div>\
+    <div><dt>Gift</dt><dd>No</dd><dd><button>Change</button></dd></div></dl>\
     <div role=status></div>\
     <script>\
     customElements.define('x-card', class extends HTMLElement {\
@@ -639,6 +641,9 @@ async fn everything_an_element_says_is_checked_whole_or_in_part() {
     app.holds(&component, says("Product Oak board PRICE £30 only"))
         .await;
     app.holds(&json!({"role": "status"}), says("")).await;
+    let value = |term: &str| json!({"role": "definition", "name": term});
+    app.holds(&value("Total"), says("£30 with tax")).await;
+    app.holds(&value("Gift"), says("No")).await;
     app.holds(&json!({"role": "document"}), has("Total: £30 today Card"))
         .await;
 

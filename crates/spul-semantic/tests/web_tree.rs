@@ -112,6 +112,64 @@ paragraph ""
 "##,
     },
     Fixture {
+        name: "a definition is named by its term, as a field is by its label",
+        html: r##"<dl><dt style="text-transform: uppercase">Total <i aria-hidden=true>*</i></dt><dd>£30</dd>
+          <dt>Size</dt><dt>Colour</dt><dd>Oak</dd>
+          <dt><img alt="Weight" src="data:,"> (kg)</dt><dd aria-label="Heavy">12</dd></dl><dl><dd>Loose</dd></dl>"##,
+        tree: r##"
+term ""
+  text "Total"
+definition "Total"
+  text "£30"
+term ""
+  text "Size"
+term ""
+  text "Colour"
+definition "Size Colour"
+  text "Oak"
+term ""
+  img "Weight"
+  text "(kg)"
+definition "Heavy"
+  text "12"
+definition ""
+  text "Loose"
+"##,
+    },
+    Fixture {
+        name: "what only holds the controls for a term is not a definition of it",
+        html: r##"<dl>
+          <div><dt>Name</dt><dd>Ada</dd><dd><a href="#">Change</a></dd></div>
+          <div><dt>Email</dt><dd><a href="#">ada@example.com</a></dd><dd><a href="#">Change</a><b hidden>x</b></dd></div>
+          <div><dt hidden>Old</dt><dt>Site</dt><dd title="Her own"><a href="#">example.com</a></dd></div>
+          <div><dt>Phone</dt><dd>123</dd><dd>456</dd></div>
+        </dl>"##,
+        tree: r##"
+term ""
+  text "Name"
+definition "Name"
+  text "Ada"
+definition ""
+  link "Change" [focusable] {press}
+term ""
+  text "Email"
+definition "Email"
+  link "ada@example.com" [focusable] {press}
+definition ""
+  link "Change" [focusable] {press}
+term ""
+  text "Site"
+definition "Site"
+  link "example.com" [focusable] {press}
+term ""
+  text "Phone"
+definition "Phone"
+  text "123"
+definition "Phone"
+  text "456"
+"##,
+    },
+    Fixture {
         name: "lines that a page keeps apart stay apart",
         html: "<pre>Paid\n<!-- -->Shipped <!-- -->today</pre>",
         tree: r##"

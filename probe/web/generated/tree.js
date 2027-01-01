@@ -1687,20 +1687,24 @@ var __spulTree = (() => {
     }
     return NOT_TEXT.has(n.localName) ? "" : inside(n);
   }
-  function inside(el) {
+  function named(el) {
+    if (getComputedStyle(el).display === "none" || el.getAttribute("aria-hidden") === "true") return "";
+    return el.getAttribute("aria-label") ?? (el.localName === "img" ? el.getAttribute("alt") ?? "" : inside(el, named, (text) => text));
+  }
+  function inside(el, say = inside, written = inCase) {
     const st = getComputedStyle(el);
     if (st.contentVisibility === "hidden") return "";
     let text = "";
     for (const child of childrenOf(el)) {
       if (!isElement2(child)) {
-        if (child.nodeType === 3 && st.visibility === "visible") text += inCase(child.nodeValue ?? "", st.textTransform);
+        if (child.nodeType === 3 && st.visibility === "visible") text += written(child.nodeValue ?? "", st.textTransform);
         continue;
       }
       const { display, opacity } = getComputedStyle(child);
       if (display === "none" || opacity === "0" || NOT_TEXT.has(child.localName)) continue;
       if (child.localName === "br") text += "\n";
-      else text += INLINE.test(display) ? inside(child) : `
-${inside(child)}
+      else text += INLINE.test(display) ? say(child) : `
+${say(child)}
 `;
     }
     return text;
@@ -1717,6 +1721,32 @@ ${inside(child)}
     if (transform === "uppercase") return text.toUpperCase();
     if (transform === "lowercase") return text.toLowerCase();
     return transform === "capitalize" ? text.replace(/(?<![\p{L}\p{N}\p{M}_'’])\p{L}/gu, (c) => c.toUpperCase()) : text;
+  }
+  var CONTROLS = "a, button, input, select, textarea, [role=button], [role=link]";
+  function isControls(dd) {
+    if (!dd.querySelector(CONTROLS)) return false;
+    const texts = dd.ownerDocument.createTreeWalker(dd, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) {
+      const text = texts.currentNode;
+      const parent = text.parentElement;
+      if (text.data.trim() && parent && !parent.closest(CONTROLS) && parent.getClientRects().length > 0) return false;
+    }
+    return true;
+  }
+  function termsOf(dd) {
+    const terms = [];
+    let isFirst = true;
+    for (let el = dd.previousElementSibling; el; el = el.previousElementSibling) {
+      if (el.localName === "dt") terms.unshift(named(el));
+      else if (el.localName === "dd") {
+        if (terms.length > 0) break;
+        isFirst = false;
+      } else if (!/^(script|template)$/.test(el.localName)) break;
+    }
+    let next = dd.nextElementSibling;
+    while (next && /^(script|template)$/.test(next.localName)) next = next.nextElementSibling;
+    if (!isFirst && next?.localName !== "dd" && isControls(dd)) return "";
+    return terms.join(" ");
   }
 
   // src/tree.ts
@@ -1751,6 +1781,8 @@ ${inside(child)}
     }
     if (role === "button" && isFileInput(el)) return "the browser names a file input itself";
     if (role === "row") return "the browser does not name rows from their content";
+    if (role === "definition" && t === "dd") return "Spul names a definition by its term; the browser gives it no name";
+    if (role === "term" && t === "dt" && name === "") return "ARIA gives a term no name from its content; the browser does";
     if (role === "figure" && el.querySelector(":scope > figcaption")) {
       return "the browser does not find a figure by its figcaption";
     }
@@ -2396,6 +2428,12 @@ ${inside(child)}
       }
       return out;
     }
+    /** Its name, which for a definition is its term, before a mere tooltip. */
+    nameOf(n, el, role) {
+      if (role !== "definition" || tag(el) !== "dd") return n.name;
+      const own = n.name && (el.hasAttribute("aria-label") || el.hasAttribute("aria-labelledby"));
+      return own ? n.name : collapse(termsOf(el)) || n.name;
+    }
     /** The tree node for an element, or null for a plain unnamed wrapper. */
     element(n, el) {
       let role = n.role;
@@ -2439,7 +2477,7 @@ ${inside(child)}
       const node = {
         id: this.id(el),
         role,
-        name: n.name,
+        name: this.nameOf(n, el, role),
         states: statesOf(el, role, n.states, hidden, this.focused),
         actions: actionsOf(el, role),
         bounds: boundsOf(r),
