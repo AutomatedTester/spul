@@ -51,13 +51,19 @@ import weakref
 
 from ._imports import after_import
 
+if sys.platform == "win32":
+    from . import _system_windows as _system
+elif sys.platform == "linux":
+    from . import _system_linux as _system
+else:
+    from . import _system_macos as _system
+
 # The runtime's own, before the probe replaces them.
 _real_module = types.ModuleType("time", _time.__doc__)
 _real_module.__dict__.update(vars(_time))
 _real_time = _time.time
 _real_monotonic = _time.monotonic
 _real_sleep = _time.sleep
-_real_clock_gettime = getattr(_time, "clock_gettime", None)  # not on Windows
 _real_start_new_thread = _thread.start_new_thread
 _allocate_lock = _thread.allocate_lock
 
@@ -218,53 +224,6 @@ class _Timer(asyncio.TimerHandle):
             self.clock._cancelled(self)
 
 
-def _windows_kernel():
-    import ctypes
-
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.OpenThread.restype = ctypes.c_void_p
-    kernel.QueryThreadCycleTime.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-    return ctypes, kernel
-
-
-_ctypes, _kernel = _windows_kernel() if sys.platform == "win32" else (None, None)
-
-
-def _processor_time(native_id):
-    """How much processor time a thread has used, in seconds, or ``None``
-    once it has ended. Where the system does not say (macOS), it is always 0,
-    and only a thread's place in its code tells whether it runs."""
-    if sys.platform == "linux":
-        try:
-            # The clock pthread_getcpuclockid gives, which is not safe to ask
-            # for a thread that may have ended.
-            return _real_clock_gettime((~native_id << 3) | 6)
-        except OSError:
-            return None
-    if _kernel is None:
-        return 0.0
-    handle = _kernel.OpenThread(0x0800, False, native_id)  # THREAD_QUERY_LIMITED_INFORMATION
-    if not handle:
-        return None
-    try:
-        # Exact, where the times Windows keeps for a thread are 16 ms apart.
-        # About 2.5 GHz: it only has to tell running from waiting.
-        cycles = _ctypes.c_ulonglong()
-        return cycles.value / 2.5e9 if _kernel.QueryThreadCycleTime(handle, _ctypes.byref(cycles)) else None
-    finally:
-        _kernel.CloseHandle(handle)
-
-
-def _can_run(native_id):
-    """Whether the system says that a thread is running or about to."""
-    try:
-        with open("/proc/self/task/%d/stat" % native_id, "rb") as f:
-            return f.read().rpartition(b")")[2].split()[0] == b"R"
-    except (OSError, IndexError):
-        return False
-
-
 class _Watch:
     """Tells whether a thread is waiting, by looking at it now and then."""
 
@@ -279,7 +238,7 @@ class _Watch:
     def waits(self, frames):
         """Whether it has ended, or done nothing for ``BLOCKED_S``."""
         frame = frames.get(self.ident)
-        used = _processor_time(self.native_id)
+        used = _system.processor_time(self.native_id)
         if frame is None or used is None:
             return True
         place = (id(frame), frame.f_lasti)
@@ -513,7 +472,7 @@ class VirtualClock:
         the processor so far, by native id, with its ident."""
         me = _thread.get_ident()
         return {
-            t.native_id: (t.ident, _processor_time(t.native_id))
+            t.native_id: (t.ident, _system.processor_time(t.native_id))
             for t in threading.enumerate()
             if t.native_id and t.ident != me and t.ident not in self._sleeping
         }
@@ -554,7 +513,7 @@ class VirtualClock:
                 for native_id, (ident, used) in others.items():
                     if native_id in watched or used is None:
                         continue
-                    if native_id not in before or used != before[native_id][1] or _can_run(native_id):
+                    if native_id not in before or used != before[native_id][1] or _system.QUICK and _system.runnable([native_id]):
                         watched[native_id] = _Watch(ident, native_id, used)
                 frames = sys._current_frames() if watched else {}
                 busy = [
