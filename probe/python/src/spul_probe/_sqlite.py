@@ -39,8 +39,12 @@ _KEYWORDS = {"current_timestamp": "datetime", "current_date": "date", "current_t
 _COMMENTS = r"(?:\s|--[^\n]*(?:\n|\Z)|/\*(?:[^*]|\*(?!/))*\*/)*"
 #: Text of which each statement is a PRAGMA.
 _PRAGMA = re.compile(r"(?:%spragma\b[^;]*(?:;|\Z))+%s\Z" % (_COMMENTS, _COMMENTS), re.I)
-#: What turns trust in the schema on or off, up to which.
-_TRUSTED = re.compile(r"""(\bpragma\s+(?:\w+\s*\.\s*)?trusted_schema\s*[=(]\s*)(?:'[^']*'|"[^"]*"|\w+)""", re.I)
+#: What turns trust in the schema on or off, up to which; or a text or comment, which does not.
+_TRUSTED = re.compile(
+    r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/"""
+    r"""|(\bpragma\s+(?:\w+\s*\.\s*)?trusted_schema\s*[=(]\s*)(?:'[^']*'|"[^"]*"|\w+)""",
+    re.I | re.S,
+)
 
 _EPOCH = datetime.datetime(1970, 1, 1)
 _timedelta = datetime.timedelta
@@ -180,7 +184,7 @@ def _classes(probe, sqlite3):
             asks = sql
             if clock and isinstance(sql, str) and "trusted_schema" in sql.lower():
                 # SQLite refuses the probe's functions in a schema that it does not trust.
-                sql = _TRUSTED.sub(r"\1ON", sql)
+                sql = _TRUSTED.sub(lambda found: found[1] + "ON" if found[1] else found[0], sql)
             if not isinstance(sql, str) or _db._internal.get() or not isinstance(connection, Connection):
                 return run(self, sql, *args)
             before = connection._spul_taken
