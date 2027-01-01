@@ -5,9 +5,9 @@
 // preload functions.
 // Run with `npm run bundle -w probe/web`.
 
-import { writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { build, type Plugin } from "esbuild";
 
 /** The probes the daemon injects, by source file name. */
 export const PROBES = ["tree", "idle", "clock"] as const;
@@ -24,11 +24,65 @@ const ATOMS_NOTICE = `//
 //   Copyright 2004-2011 Selenium committers
 `;
 
+/** A bug of the atoms that is put right as they are bundled, until a release of
+ * theirs has the fix. `file` is how the file's path ends. */
+export interface AtomsFix {
+  file: string;
+  bug: string;
+  from: string;
+  to: string;
+}
+
+export const ATOMS_FIXES: AtomsFix[] = [
+  {
+    // A child's text was trimmed before it was joined to its parent's, so
+    // `Change<span> plan</span>` was named "Changeplan". Only the finished name
+    // is trimmed.
+    file: "core/accessibility/accname.js",
+    bug: "https://github.com/SeleniumHQ/selenium/issues/18534",
+    from:
+      "const content = normalize(fromContent(element, t));\n        if (content !== '') {\n            return { text: content, source: 'content' };",
+    to:
+      "const content = fromContent(element, t);\n        if (normalize(content) !== '' || (t.recursive && content !== '' && attribute(element, 'title') === null)) {\n            return { text: t.recursive ? content : normalize(content), source: 'content' };",
+  },
+];
+
+const noLongerFits = ({ file, bug }: AtomsFix) =>
+  new Error(`the fix for ${file} no longer fits: see whether @selenium/atoms has its own by now (${bug})`);
+
+/** `source` with the fix, which has to fit in exactly one place. */
+export function fixed(source: string, fix: AtomsFix): string {
+  const { from, to } = fix;
+  if (source.split(from).length !== 2) throw noLongerFits(fix);
+  return source.replace(from, () => to);
+}
+
+/** Puts the atoms right. A bundle that has them needs every fix, so one whose
+ * file is not there any more stops it too. */
+const fixAtoms = (fixes: AtomsFix[]): Plugin => ({
+  name: "fix-atoms",
+  setup({ onLoad, onEnd }) {
+    let hasAtoms = false;
+    const left = new Set(fixes);
+    onLoad({ filter: /[\\/]@selenium[\\/]atoms[\\/].*\.js$/ }, ({ path }) => {
+      hasAtoms = true;
+      const fix = fixes.find(({ file }) => path.replaceAll("\\", "/").endsWith(file));
+      if (!fix) return;
+      left.delete(fix);
+      return { contents: fixed(readFileSync(path, "utf8"), fix), loader: "js" };
+    });
+    onEnd(({ errors }) => {
+      const [fix] = left;
+      if (hasAtoms && fix && errors.length === 0) throw noLongerFits(fix);
+    });
+  },
+});
+
 const header = (name: Probe) =>
   `// Generated from probe/web/src/${name}.ts by \`npm run bundle -w probe/web\`. Do not edit.\n` +
   (name === "tree" ? ATOMS_NOTICE : "");
 
-export async function bundle(name: Probe = "tree"): Promise<string> {
+export async function bundle(name: Probe = "tree", fixes = ATOMS_FIXES): Promise<string> {
   const result = await build({
     // Paths in the output are relative to probe/web, wherever this runs from.
     absWorkingDir: fileURLToPath(new URL("..", import.meta.url)),
@@ -42,6 +96,7 @@ export async function bundle(name: Probe = "tree"): Promise<string> {
     charset: "utf8",
     legalComments: "inline",
     logLevel: "silent",
+    plugins: [fixAtoms(fixes)],
   });
   return header(name) + result.outputFiles[0]!.text;
 }
