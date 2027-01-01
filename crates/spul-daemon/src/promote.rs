@@ -256,6 +256,13 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
             if let Some(want) = expect.get("text") {
                 lines.push(check(format!("toHaveText({})", js(want))));
             }
+            if let Some(want) = expect.get("texts") {
+                lines.push(check(format!("toHaveTexts({})", js(want))));
+            }
+            if expect.get("before").is_some() {
+                let other = element(&locator(&expect, "before")?)?;
+                lines.push(check(format!("toComeBefore({other})")));
+            }
             if let Some(count) = expect.get("count").and_then(Value::as_u64) {
                 lines.push(check(format!("toHaveCount({count})")));
             }

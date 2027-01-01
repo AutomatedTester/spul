@@ -671,6 +671,76 @@ async fn everything_an_element_says_is_checked_whole_or_in_part() {
 }
 
 #[tokio::test]
+async fn what_each_match_says_is_checked_in_order() {
+    let Some(app) = App::start(WORDS).await else {
+        return;
+    };
+    let items = json!({"role": "listitem"});
+    let texts = |texts: Value| json!({ "texts": texts });
+    app.holds(&items, texts(json!(["Visa", "Amex"]))).await;
+    app.holds(&items, texts(json!([{"contains": "is"}, " Amex "])))
+        .await;
+    app.fails(
+        &items,
+        texts(json!(["Amex", "Visa"])),
+        "to say \"Amex\", found \"Visa\". They say: \"Visa\", \"Amex\"",
+    )
+    .await;
+    app.fails(
+        &items,
+        texts(json!(["Visa"])),
+        "found 2. They say: \"Visa\", \"Amex\"",
+    )
+    .await;
+    let values = json!({"role": "definition", "contains": "a"});
+    app.holds(&values, texts(json!(["£30 with tax", "No"])))
+        .await;
+    app.fails(
+        &json!({"role": "listbox"}),
+        texts(json!(["Visa"])),
+        "found none",
+    )
+    .await;
+    app.end().await;
+
+    let Some(app) = App::start(PEOPLE).await else {
+        return;
+    };
+    let people = json!({"role": "row", "contains": "@"});
+    let seen = json!([{"contains": "Ada"}, {"contains": "Grace"}]);
+    app.holds(&people, texts(seen)).await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn one_element_comes_before_another() {
+    let Some(app) = App::start(WORDS).await else {
+        return;
+    };
+    let before = |other: &Value| json!({ "before": other });
+    let alert = json!({"role": "alert"});
+    let heading = json!({"role": "heading", "name": "Basket"});
+    let main = json!({"role": "main"});
+    app.holds(&alert, before(&heading)).await;
+    app.holds(&alert, before(&main)).await;
+    app.fails(&heading, before(&alert), "but it comes after it")
+        .await;
+    app.fails(&main, before(&heading), "but that is in it")
+        .await;
+    app.fails(&heading, before(&main), "but it is in that")
+        .await;
+    app.fails(&heading, before(&heading), "but it is the same element")
+        .await;
+    let nobody = json!({"role": "button", "name": "Nobody"});
+    app.fails(&alert, before(&nobody), "but nothing matches that")
+        .await;
+    let params = json!({"locator": alert, "expect": {"before": {"role": "listitem"}}});
+    let e = app.call(Method::AssertState, params).await.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::Ambiguous, "{e:?}");
+    app.end().await;
+}
+
+#[tokio::test]
 async fn what_nobody_reads_as_text_of_an_element_is_not_said() {
     let Some(app) = App::start(UNSAID).await else {
         return;
@@ -708,6 +778,10 @@ async fn what_a_frame_shows_is_read_in_the_frame() {
     // Frames have documents of their own, which the text around them leaves out.
     app.holds(&json!({"role": "main"}), json!({"text": "Pay here One"}))
         .await;
+    let items = json!({"role": "listitem"});
+    app.holds(&items, json!({"texts": ["Two", "One"]})).await;
+    let heading = json!({"role": "heading"});
+    app.holds(&heading, json!({"before": alert})).await;
     app.end().await;
 }
 

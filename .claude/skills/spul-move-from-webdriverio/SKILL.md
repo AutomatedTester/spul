@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:443c4e8ffd985bc13aef00ce0fe15da2c28329f571892492d8fa596f57a6df6b
+# spul:generated sha256:b3705cdfe7ae0736c5c28780d9e6d86695abb7bbde8a82f9c89c4545dfc857d1
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
@@ -125,6 +125,7 @@ If a run says only that a file failed, it did not load: `node <file>` says why.
 | `toBeDisplayed`, `not.toExist` | `toBeVisible()`, `toBeHidden()` |
 | `toHaveText(t)`, `getText()` | On a heading, button, link or cell: `toBeVisible()` on that role and name. Otherwise `toHaveText(t)` on an element found without its text, such as the only `alert` or a named `region`, or `toBeVisible()` on `role("text", t)`. `stringContaining(p)` is `{ contains: p }` |
 | The value beside a label in a `<dl>`, such as `//dt[.="Tax"]/following-sibling::dd` | `role("definition", "Tax")` |
+| `toHaveText([a, b])`, or places in a list compared | `toHaveTexts([a, b])`, one for each match a person can see, or `expect(first).toComeBefore(second)`. The order is that of the page's code |
 | `toHaveValue`, `toBeEnabled`, `toBeDisabled` | The same |
 | `toHaveTitle(t)` | `toBeVisible()` on `role("document", t)` |
 | `toBeChecked`, `toBeSelected` on a checkbox or radio | `toBeChecked()`, `toBeChecked(false)` |

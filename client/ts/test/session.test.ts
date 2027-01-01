@@ -173,6 +173,17 @@ test("what an element says is checked whole or in part", async () => {
   );
 });
 
+test("the order of what is there is checked, all of it or two of them", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push(pass, pass);
+  await expect(session.app.role("listitem")).toHaveTexts(["Oak", { contains: "Ash" }]);
+  await expect(session.app.role("alert")).toComeBefore(session.app.button("Pay"));
+  assert.deepEqual(
+    daemon.calls.map((c) => (c.params as { expect: unknown }).expect),
+    [{ texts: ["Oak", { contains: "Ash" }] }, { before: { role: "button", name: "Pay" } }],
+  );
+});
+
 test("what is checked, selected or current is asked for either way", async () => {
   const { daemon, session } = await started();
   const it = expect(session.app.role("switch", "Dark"));

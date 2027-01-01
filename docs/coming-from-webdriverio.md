@@ -282,6 +282,18 @@ off the page counts, as a screen reader reads it, so check `toBeVisible()` too w
 that matters. What an iframe shows is not part of the text around it: find an element
 inside the frame.
 
+### Order
+
+Where a test read a list of texts, or compared places in one, check the order itself:
+
+```ts
+await expect(session.app.role("listitem")).toHaveTexts(["Ash board", "Oak board"]);
+await expect(session.app.role("alert")).toComeBefore(session.app.button("Pay"));
+```
+
+`toHaveTexts()` wants a text for each match that a person can see, and no others. The
+order is the page's own, in which it is read out. CSS can draw things in another.
+
 ### What should not be there
 
 `toBeHidden()` also passes for a name that never was there, so a slip in the name

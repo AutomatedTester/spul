@@ -30,6 +30,8 @@ promoted(
     await expect(session.app.role("link", "Receipt")).toHaveAttribute("target", false);
     await expect(session.app.role("alert")).toHaveText("Paid £30 today");
     await expect(session.app.role("main")).toHaveText({ contains: "£30" });
+    await expect(session.app.role("listitem")).toHaveTexts(["Oak board", { contains: "Ash" }]);
+    await expect(session.app.role("alert")).toComeBefore(session.app.role("button", "Print"));
     await session.reload();
     await expect(session).toHaveURL("/checkout?step=*");
     await session.history.once({ method: "POST", stream: "network", url: "/api/pay" });
