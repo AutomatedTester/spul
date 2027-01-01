@@ -14,15 +14,20 @@ export interface Refresh {
   url: string;
 }
 
+/** Browsers take no notice of a refresh that is due later than this, which some pages use for "never". */
+const LATEST_MS = 2 ** 31 - 1;
+
 /** Reads a refresh as HTML has it ("shared declarative refresh steps"). */
 export function parseRefresh(content: string): Refresh | undefined {
   const found = /^\s*(\d*)([\d.]*)(?:$|(?=[;,\s])\s*[;,]?\s*(.*)$)/s.exec(content);
   if (!found || !(found[1] || found[2])) return undefined;
+  const ms = Number(found[1]) * 1000;
+  if (ms > LATEST_MS) return undefined;
   let url = found[3] ?? "";
   url = /^url\s*=\s*(.*)$/is.exec(url)?.[1] ?? url;
   const quote = url[0];
   if (quote === '"' || quote === "'") url = url.slice(1).split(quote)[0]!;
-  return { ms: Number(found[1]) * 1000, url: url.trim() };
+  return { ms, url: url.trim() };
 }
 
 interface NavigateEvent {
