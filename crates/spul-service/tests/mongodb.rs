@@ -255,10 +255,113 @@ async fn documents_expire_by_the_clock_they_are_given() {
         "{:?}",
         began.elapsed()
     );
+    // At the next stops that is no surprise.
+    let began = Instant::now();
+    for _ in 0..5 {
+        set(7200, 0).await;
+    }
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    let held = server.ask(
+        "shop",
+        doc! {"find": "orders", "filter": {"_id": "two hours"}},
+    );
+    let held = held.await.unwrap();
+    let held = held.get_document("cursor").unwrap();
+    assert_eq!(held.get_array("firstBatch").unwrap().len(), 1);
     let abort = in_transaction(doc! {"abortTransaction": 1}, false);
     server.ask("admin", abort).await.unwrap();
     set(7200, 0).await;
     assert_eq!(gone().await.len(), 4);
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_expires_is_what_the_index_says_however_many() {
+    let Some(server) = serve(&Databases::default(), &empty()).await else {
+        return;
+    };
+    let ask = async |command: Document| server.ask("shop", command).await.unwrap();
+    let old = DateTime::from_millis(0);
+    let index = |key: Document, more: Document| {
+        let mut index = doc! {"key": key, "name": "at", "expireAfterSeconds": 60};
+        index.extend(more);
+        index
+    };
+    let any_case = || doc! {"locale": "en", "strength": 2};
+    let done = || doc! {"partialFilterExpression": {"state": "done"}};
+    let with = |collation: Document| {
+        let mut more = done();
+        more.insert("collation", collation);
+        index(doc! {"at": 1}, more)
+    };
+    // The collation of a collection, an index on it, and what stays.
+    for (name, collation, index, stays) in [
+        ("words", None, index(doc! {"at": 1}, done()), vec!["DONE"]),
+        ("cases", None, with(any_case()), vec![]),
+        (
+            "inherits",
+            Some(any_case()),
+            index(doc! {"at": 1}, done()),
+            vec![],
+        ),
+        (
+            "exact",
+            Some(any_case()),
+            with(doc! {"locale": "simple"}),
+            vec!["DONE"],
+        ),
+        (
+            "hashed",
+            None,
+            index(doc! {"at": "hashed"}, doc! {}),
+            vec!["DONE", "done"],
+        ),
+    ] {
+        let mut create = doc! {"create": name};
+        create.extend(
+            collation
+                .map(|it| doc! {"collation": it})
+                .unwrap_or_default(),
+        );
+        ask(create).await;
+        ask(doc! {"createIndexes": name, "indexes": [index]}).await;
+        let documents = [
+            doc! {"state": "DONE", "at": old},
+            doc! {"state": "done", "at": old},
+        ];
+        ask(doc! {"insert": name, "documents": documents.to_vec()}).await;
+        server
+            .clock(BTreeSet::new())
+            .unwrap()
+            .set(1e9)
+            .await
+            .unwrap();
+        let simple = doc! {"locale": "simple"};
+        let left = ask(doc! {"distinct": name, "key": "state", "collation": simple}).await;
+        let left = left.get_array("values").unwrap();
+        let left: Vec<_> = left.iter().filter_map(|it| it.as_str()).collect();
+        assert_eq!(left, stays, "{name}");
+    }
+    let many = doc! {"aggregate": 1, "cursor": {}, "pipeline": [
+        {"$documents": [{"_id": {"$range": [0, 200_000]}}]},
+        {"$unwind": "$_id"},
+        {"$set": {"at": old}},
+        {"$merge": "orders"},
+    ]};
+    ask(many).await;
+    ask(doc! {"createIndexes": "orders", "indexes": [index(doc! {"at": 1}, doc! {})]}).await;
+    assert_eq!(orders(&server).await, 200_000);
+    server
+        .clock(BTreeSet::new())
+        .unwrap()
+        .set(1e9)
+        .await
+        .unwrap();
+    assert_eq!(orders(&server).await, 0);
     server.stop().await.unwrap();
 }
 
