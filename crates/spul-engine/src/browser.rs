@@ -1957,7 +1957,11 @@ impl Browsers {
             .map_err(|e| explain(&front, e));
         drop(front);
         live.end_trace().await;
-        let replaced = documents.start_with(&clock.probe_config()).await;
+        // Chrome does not answer that while the tab waits for a page.
+        let replaced = match clock.is_ahead() {
+            true => Ok(()),
+            false => documents.start_with(&clock.probe_config()).await,
+        };
         let result = match (result, replaced) {
             (Ok(_), Err(e)) => Err(e),
             (Err(e), Err(lost)) => {

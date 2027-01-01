@@ -142,6 +142,12 @@ impl VirtualClock {
         *self.now_ms.lock().expect("clock lock")
     }
 
+    /// Whether the clock moved for a page on its way since new documents were
+    /// last told where to start. The next page that opens is put right then.
+    pub fn is_ahead(&self) -> bool {
+        self.behind.load(Ordering::SeqCst)
+    }
+
     /// What the clock probe's preload starts each new document from. The
     /// daemon writes it into the preload function and replaces that
     /// script whenever the clock moves.
@@ -360,9 +366,11 @@ impl VirtualClock {
             let from = SettleFrom::Clock;
             let settling = settle_or_soon(app, from, ceiling, timeline, within);
             let settled = self.following(beside, moved, settling).await?;
+            let came = settled.navigated;
             moved.settled.follow(settled);
             if self.now_ms() > stop {
-                self.catch_up(app, timeline, ceiling, along, moved).await?;
+                self.catch_up(app, timeline, ceiling, along, came, moved)
+                    .await?;
                 stop = self.now_ms();
                 state.now_ms = stop;
             }
@@ -421,14 +429,16 @@ impl VirtualClock {
     }
 
     /// Puts a page that loaded at an earlier time where the clock is, and
-    /// settles it there. One that stayed, as no page came after all, has its
-    /// clock moved instead.
+    /// settles it there. `came` says that it loaded in the wait that moved the
+    /// clock. One that stayed, as no page came after all, has its clock moved
+    /// instead.
     async fn catch_up(
         &self,
         app: &dyn App,
         timeline: &dyn TimelineWriter,
         ceiling: Duration,
         along: Along<'_>,
+        came: bool,
         moved: &mut Moved,
     ) -> ActResult<()> {
         let now = self.now_ms();
@@ -436,7 +446,7 @@ impl VirtualClock {
             documents.start_with(&self.probe_config()).await?;
             self.behind.store(false, Ordering::SeqCst);
         }
-        if moved.settled.navigated {
+        if came {
             let command = json!({"type": "clock.set", "to_ms": now});
             let (_, gone) = frame_clocks(app, &command).await?;
             moved.lost.extend(gone);
@@ -636,13 +646,14 @@ impl Soon<'_> {
         if moved.at_all {
             // What the page that came puts off for a moment counts from here.
             limit = self.limit();
+            let came = moved.settled.navigated;
             let along = Along {
                 beside: self.beside,
                 documents: Some(self.documents),
                 limit: Some(limit),
             };
             result = clock
-                .catch_up(app, timeline, ceiling, along, &mut moved)
+                .catch_up(app, timeline, ceiling, along, came, &mut moved)
                 .await;
         }
         while let (Ok(()), Some(to_ms)) = (&result, clock.due_by(&moved.settled, limit)) {
@@ -654,7 +665,12 @@ impl Soon<'_> {
         if result.is_err() {
             // The wait's own error is the answer; keep what else there is.
             let mut logs = std::mem::take(&mut moved.settled.logs);
-            if let Err(lost) = self.documents.start_with(&clock.probe_config()).await {
+            // Chrome does not answer that while the tab waits for a page.
+            let told = match clock.is_ahead() {
+                true => Ok(()),
+                false => self.documents.start_with(&clock.probe_config()).await,
+            };
+            if let Err(lost) = told {
                 let text = format!(
                     "new documents may start at the wrong time: {}",
                     lost.message
