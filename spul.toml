@@ -237,10 +237,11 @@ env = [
   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
 ]
 
-# Its Postgres, Redis and MongoDB tests start servers of their own.
+# Its Postgres, MySQL, MariaDB, Redis and MongoDB tests start servers of their own.
 [build.targets."cargo:spul-service"]
 env = [
   "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_REDIS_SERVER", "SPUL_REQUIRE_REDIS",
+  "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_MARIADB_BIN", "SPUL_REQUIRE_MARIADB",
   "SPUL_MONGOD", "SPUL_REQUIRE_MONGODB",
 ]
 
