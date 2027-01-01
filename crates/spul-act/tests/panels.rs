@@ -122,7 +122,7 @@ async fn start() -> Option<(Arc<Browser>, WebTree)> {
             return None;
         }
     };
-    let browser = Arc::new(within(Browser::launch(&options)).await.unwrap());
+    let browser = Arc::new(Browser::launch(&options).await.unwrap());
     let tree = within(WebTree::install(browser.clone())).await.unwrap();
     within(browser.add_preload_script(&format!(
         "(send) => {{\n{IDLE_PROBE}\n\
