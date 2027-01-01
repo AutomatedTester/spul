@@ -31,6 +31,7 @@ command.
 - **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
   own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
   directory.
+- **Or MongoDB**, as [Express on MongoDB](mongoose.md) says.
 - **The database.** `spul init` sees that the API uses Postgres, and not how its tables
   are made. Name the database in the service, and give the command:
 
@@ -71,7 +72,7 @@ unchanged on Express, NestJS and Flask.
 
 - **Requests** on Node.js's `http` and `https` servers. `http2` servers are not followed
   yet.
-- **Queries** through `pg`, and commands to Redis through ioredis and node-redis.
+- **Queries** through `pg`, commands to MongoDB through its driver, and commands to Redis through ioredis and node-redis.
   `pg`'s cursors and streams are not followed yet, and queries through another
   driver, such as postgres.js, are not recorded.
 - **Jobs** on pg-boss and BullMQ. For another queue, the app

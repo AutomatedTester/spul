@@ -130,12 +130,27 @@ accounts, and leave out what must not be kept with
 | Ruby | `ruby/setup-ruby` with your version. `spul ci` runs `bundle install` |
 | Postgres in `[databases]` of `spul.toml` | Nothing on `ubuntu-latest`, which has Postgres. Spul starts one of its own for the tests |
 | Redis in `[databases]` | `sudo apt-get update && sudo apt-get install -y redis-server` as a step. Spul starts one of its own from it |
+| MongoDB in `[databases]` | [A step that downloads it](#mongodb), as `ubuntu-latest` has none. Spul starts one of its own from it |
 | Tests that use a database you start yourself | A [service container](https://docs.github.com/en/actions/tutorials/use-containerized-services), with its address in the step's `env` |
 | A variable the app cannot start without | A made-up value in the service's `env` in `spul.toml`, not a secret |
 | Tapes | Nothing: commit them. CI replays them and never records |
 
 Unless it says otherwise, put each step just before `npx spul ci`. A browser needs no step: the runner has
 Chrome, and Spul gets one where there is none.
+
+### MongoDB
+
+This puts MongoDB's program on an Ubuntu 24.04 runner, and says where it is.
+Write the version you use in production:
+
+```yaml
+- name: Install MongoDB
+  run: |
+    curl -fsSL https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-8.0.40.tgz | tar xz -C "$RUNNER_TEMP"
+    echo "SPUL_MONGOD=$(ls "$RUNNER_TEMP"/mongodb-*/bin/mongod)" >> "$GITHUB_ENV"
+```
+
+### Trying it first
 
 To see that the workflow will work before you push it, run its commands in a
 new clone. That has only what you committed, as CI does:

@@ -14,6 +14,7 @@ Spul follows in it:
   [Angular](frameworks/angular.md), [Rails](frameworks/rails.md),
   [Django](frameworks/django.md) and [FastAPI](frameworks/fastapi.md).
 - Frameworks for servers: [Express](frameworks/express.md),
+  [Express on MongoDB](frameworks/mongoose.md),
   [NestJS](frameworks/nestjs.md) and [Flask](frameworks/flask.md).
 
 **Mobile is not available yet.** Spul tests apps in a browser and the services
@@ -43,6 +44,7 @@ may well work, but nothing shows that it does.
 | Framework | Version | With | Its own tests | Linux | Windows |
 | --- | --- | --- | --- | --- | --- |
 | Express | 5 | pg 8 | node:test | each change | each change |
+| Express | 5 | Mongoose 9 | node:test | each change | each change |
 | NestJS | 12 | TypeORM 1 | Vitest 5 | each change | each change |
 | Flask | 3 | SQLAlchemy 2 | pytest 9 | each change | each change |
 

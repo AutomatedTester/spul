@@ -80,10 +80,31 @@ struct Service {
     base: Option<String>,
 }
 
+/// The server a database is on.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+enum Engine {
+    #[default]
+    Postgres,
+    Mongodb,
+}
+
+impl Engine {
+    fn name(self) -> &'static str {
+        match self {
+            Engine::Postgres => "postgres",
+            Engine::Mongodb => "mongodb",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Database {
+    engine: Engine,
+    /// The variable its URL is in, when that is not the usual one.
+    variable: Option<String>,
     /// Its further databases: variable and name.
     also: Vec<(String, String)>,
+    /// Empty for one that starts empty.
     migrate: Vec<String>,
     env: Vec<(&'static str, &'static str)>,
     /// From the root.
@@ -352,9 +373,17 @@ fn write_service(out: &mut String, name: &str, dir: &str, port: i64, service: &S
         return;
     };
     out.push_str(&format!("database = {}\n\n", quoted(name)));
-    out.push_str(&format!("[databases.{name}]\nengine = \"postgres\"\n"));
+    let engine = database.engine.name();
+    out.push_str(&format!("[databases.{name}]\nengine = \"{engine}\"\n"));
+    if let Some(variable) = &database.variable {
+        out.push_str(&format!("variable = {}\n", quoted(variable)));
+    }
     if !database.also.is_empty() {
         out.push_str(&format!("also = {}\n", table(&database.also)));
+    }
+    if database.migrate.is_empty() {
+        out.push('\n');
+        return;
     }
     out.push_str(&format!("\n[databases.{name}.migrate]\n"));
     out.push_str(&format!("command = {}\n", list(database.migrate.iter())));
@@ -626,32 +655,66 @@ impl Project {
         None
     }
 
+    /// An example of its environment, and each variable there with its value.
+    fn example(&self) -> Option<(String, Vec<(String, String)>)> {
+        let example = self.nearest(&[".env.example", ".env.sample", ".env.template"])?;
+        let text = fs::read_to_string(self.root.join(&example)).unwrap_or_default();
+        let set = text.lines().filter_map(|line| {
+            let line = line.trim();
+            let (name, value) = line
+                .strip_prefix("export ")
+                .unwrap_or(line)
+                .split_once('=')?;
+            let name = name.trim();
+            let good = |c: char| c.is_ascii_alphanumeric() || c == '_';
+            let value = value.trim().trim_matches(['"', '\'']);
+            (!name.is_empty() && name.chars().all(good)).then(|| (name.into(), value.into()))
+        });
+        Some((example, set.collect()))
+    }
+
     /// The variables an example of its environment asks for, less those Spul
     /// sets, as a note.
     fn asks_for(&self) -> Option<String> {
-        const SET: &[&str] = &["DATABASE_URL", "REDIS_URL", "PORT", "NODE_ENV", "RAILS_ENV"];
-        let examples = [".env.example", ".env.sample", ".env.template"];
-        let example = self.nearest(&examples)?;
-        let text = fs::read_to_string(self.root.join(&example)).unwrap_or_default();
-        let names: BTreeSet<&str> = text
-            .lines()
-            .filter_map(|line| {
-                let line = line.trim();
-                let (name, _) = line
-                    .strip_prefix("export ")
-                    .unwrap_or(line)
-                    .split_once('=')?;
-                let name = name.trim();
-                let good = |c: char| c.is_ascii_alphanumeric() || c == '_';
-                (!name.is_empty() && name.chars().all(good)).then_some(name)
-            })
-            .filter(|name| !SET.contains(name))
+        const SET: &[&str] = &[
+            "DATABASE_URL",
+            "REDIS_URL",
+            "MONGODB_URI",
+            "PORT",
+            "NODE_ENV",
+            "RAILS_ENV",
+        ];
+        let (example, set) = self.example()?;
+        let names: BTreeSet<&str> = set
+            .iter()
+            .filter(|(name, value)| !SET.contains(&name.as_str()) && !is_mongodb(value))
+            .map(|(name, _)| name.as_str())
             .collect();
         if names.is_empty() {
             return None;
         }
         let names: Vec<&str> = names.into_iter().collect();
         Some(format!("{example} asks for {}.", names.join(", ")))
+    }
+
+    /// A MongoDB database for it, which `built` says how to fill, if anything
+    /// does. Its example says which variable the URL is in.
+    fn mongodb(&self, built: Option<Database>, notes: &mut Vec<String>) -> Database {
+        const USUAL: &str = "MONGODB_URI";
+        let (_, set) = self.example().unwrap_or_default();
+        let named = |(name, value): &(String, String)| name == USUAL || is_mongodb(value);
+        let variable = set.into_iter().find(named).map(|(name, _)| name);
+        if variable.is_none() {
+            notes.push("The app gets its URL as MONGODB_URI. If it reads another variable, give that as variable in [databases].".into());
+        }
+        if built.is_none() {
+            notes.push("It starts empty. If a command makes its indexes or first documents, give that as migrate in [databases].".into());
+        }
+        Database {
+            engine: Engine::Mongodb,
+            variable: variable.filter(|name| name != USUAL),
+            ..built.unwrap_or_default()
+        }
     }
 
     fn service_asks_for(&self) -> Option<String> {
@@ -672,6 +735,13 @@ impl Project {
 /// The note for an app with a Postgres driver and no command found that
 /// builds its tables.
 const NO_MIGRATE: &str = "It uses Postgres, and nothing found says how its tables are made. Declare it in [databases] with the command that makes them.";
+
+/// The note for an app with drivers for both: a service has one database here.
+const MONGODB_TOO: &str = "It uses MongoDB too. Declare that in [databases] with engine = \"mongodb\", and name both in the service's database.";
+
+fn is_mongodb(url: &str) -> bool {
+    url.starts_with("mongodb://") || url.starts_with("mongodb+srv://")
+}
 
 // JavaScript.
 
@@ -963,6 +1033,7 @@ fn node_service(
 ) -> Runs {
     let drivers = ["pg", "postgres", "@neondatabase/serverless"];
     let mut postgres = drivers.iter().any(|name| package.needs(name));
+    let mut mongodb = package.needs("mongodb") || package.needs("mongoose");
     if package.needs("@prisma/client") {
         // Prisma speaks to other databases too, and its schema says to which.
         let schema: String = ["prisma", "prisma/schema"]
@@ -976,7 +1047,8 @@ fn node_service(
             .map(|path| project.read(&path))
             .collect();
         postgres |= schema.contains("\"postgresql\"");
-        if schema.is_empty() && !postgres {
+        mongodb |= schema.contains("\"mongodb\"");
+        if schema.is_empty() && !postgres && !mongodb {
             notes.push("It uses Prisma, whose schema is not in its directory. If its database is Postgres, declare it in [databases] with the command that migrates it.".into());
         }
     }
@@ -986,6 +1058,12 @@ fn node_service(
         if database.is_none() {
             notes.push(NO_MIGRATE.into());
         }
+        if mongodb {
+            notes.push(MONGODB_TOO.into());
+        }
+    } else if mongodb {
+        let built = node_migrate(project, package, notes);
+        database = Some(project.mongodb(built, notes));
     }
     notes.extend(project.service_asks_for());
     Runs::Service(Service {
@@ -1362,6 +1440,12 @@ fn postgres(needs: &dyn Fn(&str) -> bool) -> bool {
         .any(|name| needs(name))
 }
 
+fn mongodb(needs: &dyn Fn(&str) -> bool) -> bool {
+    ["pymongo", "beanie", "mongoengine"]
+        .iter()
+        .any(|name| needs(name))
+}
+
 fn django(
     project: &Project,
     dir: &str,
@@ -1488,7 +1572,11 @@ fn fastapi(
         ..Service::default()
     };
     if !postgres(&needs) {
+        service.database = mongodb(&needs).then(|| project.mongodb(None, notes));
         return Some(service);
+    }
+    if mongodb(&needs) {
+        notes.push(MONGODB_TOO.into());
     }
     let text = project.read("alembic.ini");
     let ini = text.lines().find_map(|line| {
@@ -1606,6 +1694,7 @@ fn rails(project: &Project) -> Option<App> {
             migrate: run(["ruby", "bin/rails", "db:prepare"]),
             env,
             inputs,
+            ..Database::default()
         });
     }
     notes.extend(project.service_asks_for());
