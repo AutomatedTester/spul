@@ -1,0 +1,36 @@
+# A trial, not for merging: a test of the Python probe's clock on a busy Windows machine.
+name: Clock trial on Windows
+on:
+  push:
+    branches: [claude/project-thread-bhk6ky-watch-trial]
+permissions:
+  contents: read
+concurrency:
+  group: watch-trial
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 5 }
+      - run: |
+          cd probe/python; python --version
+          python -m venv .venv; .venv/Scripts/python -m pip install -q -e '.[test]'
+          .venv/Scripts/python ../../.github/r.py
+          python=$PWD/.venv/Scripts/python
+          for n in $(seq 12); do $python -c "
+          while True: pass" & done
+          rounds() { bad=0; for i in $(seq 80); do $python -m pytest -q -p no:cacheprovider test/test_clock.py -k "$2" > $1.log 2>&1 || { bad=$((bad+1)); grep -E "^E  |^FAILED" $1.log | head -3; }; done; echo "$1: $bad of 80 failed"; }
+          $python ../../.github/r.py
+          rounds new "slept_runs or processor or counts_as or moved_while or hands_on"
+          git checkout -q HEAD~2 -- src
+          rounds old "slept_runs or hands_on"
+          git checkout -q HEAD -- src test
+          $python -m pytest -q -p no:cacheprovider test/test_clock.py --durations=5 | tail -15 || true
+          kill $(jobs -p) || true
+          $python -m pytest -q -p no:cacheprovider test | tail -15
