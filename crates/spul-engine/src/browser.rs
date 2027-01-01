@@ -577,6 +577,33 @@ impl Live {
         self.settle_slice().await
     }
 
+<<<<<<< Updated upstream
+=======
+    /// Opens `url`, and says whether its page may have begun at an earlier
+    /// time than the clock's: a service may wait for a timer before it
+    /// answers.
+    async fn load(&self, url: &str) -> EngineResult<bool> {
+        let front = self.front().await;
+        let documents = self.documents();
+        let opening = self.place.open(url);
+        match self.soon(&front, &documents) {
+            Some(soon) => soon.open(self.writer.as_ref(), opening).await,
+            None => Ok(opening.await.map(|()| false)?),
+        }
+    }
+
+    /// Puts a page that began at an earlier time where the clock is.
+    async fn catch_up(&self) -> EngineResult<()> {
+        let front = self.front().await;
+        let documents = self.documents();
+        if let Some(soon) = self.soon(&front, &documents) {
+            let caught = soon.catch_up(self.app(&front), self.writer.as_ref(), LOAD_CEILING);
+            caught.await.map_err(|e| explain(&front, e))?;
+        }
+        self.settle_slice().await
+    }
+
+>>>>>>> Stashed changes
     async fn settle_slice(&self) -> EngineResult<()> {
         match self.slice() {
             Some(slice) => slice.settle().await,
@@ -2224,6 +2251,8 @@ async fn go(
         tab.traverse_history(HistoryStep::Forward).await?;
         settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
     }
+    // The page may have been kept as it was, at the time that it was left.
+    live.catch_up().await?;
     if settled.navigated {
         // Of a harness page that comes back, Spul no longer knows what is
         // mounted in it.

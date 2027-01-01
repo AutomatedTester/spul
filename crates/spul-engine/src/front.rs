@@ -6,9 +6,20 @@
 //! clock moves, so the page has settled as far as it can: [`Front`] tells
 //! the settle it is idle then. The probe goes on saying what it waits for,
 //! so the next settle finds out the same way.
+<<<<<<< Updated upstream
+=======
+//!
+//! A page on its way to the next one is the exception. Until the answer
+//! comes, Chrome runs no script in its tab, so nothing can be asked of it and
+//! its clock cannot be moved. Whoever waits for it moves the clock of the
+//! services until they answer ([`Beside::next_page_due`]).
+>>>>>>> Stashed changes
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -30,6 +41,15 @@ use crate::{
 /// taken to hold up the rest it is busy with (see [`At::HeldUp`]).
 const QUIET: Duration = Duration::from_millis(500);
 
+/// How long the services have to stand still before the page's next page is
+/// taken to wait for their timers. A service may do work that no probe reports,
+/// with a timer beside it that gives up on that: moving the clock too soon
+/// would set that off.
+const WAITS: Duration = Duration::from_secs(3);
+
+/// The same, once a timer has run for it, as they do that try again.
+const WAITS_ON: Duration = Duration::from_millis(500);
+
 /// What a page is busy with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum At {
@@ -50,6 +70,8 @@ pub(crate) struct Front<'a> {
     holder: Holder,
     recorder: &'a Recorder,
     seen: Mutex<Seen>,
+    /// Whether the clock has moved for the page's next page.
+    ahead: AtomicBool,
 }
 
 /// What the page's probe said last.
@@ -76,6 +98,7 @@ impl<'a> Front<'a> {
             holder,
             recorder,
             seen: Mutex::default(),
+            ahead: AtomicBool::new(false),
         }
     }
 
@@ -124,12 +147,25 @@ impl<'a> Front<'a> {
         }
     }
 
+<<<<<<< Updated upstream
+=======
+    /// Whether the tab has asked for its next page and has no answer.
+    fn is_asking(&self) -> bool {
+        let mut asked = self.slice.asked_by_page().into_iter();
+        asked.any(|c| c.document.as_deref() == Some(self.context) && !c.given_up)
+    }
+
+>>>>>>> Stashed changes
     /// Names what the services were at when the page did not settle.
     pub(crate) fn explain(&self, mut error: Error) -> Error {
         if let (ErrorKind::NotIdle, Standing::Busy(what)) = (error.data.kind, self.slice.standing())
         {
             let services = format!("; its services were at {}", what.join(", "));
             error.message.push_str(&services);
+        } else if error.data.kind == ErrorKind::NotIdle && self.is_asking() {
+            let why = "; the next page waits for the session's services, and it is not clear \
+                       that they wait for a timer due within a minute";
+            error.message.push_str(why);
         }
         error
     }
@@ -377,6 +413,35 @@ impl Beside for Front<'_> {
         self.holder.hold_responses(true).await;
         self.slice.step_to(to_ms).await
     }
+<<<<<<< Updated upstream
+=======
+    async fn next_page_due(&self, by_ms: f64) -> ActResult<f64> {
+        let (mut work, mut calls) = self.slice.changes();
+        loop {
+            work.borrow_and_update();
+            calls.borrow_and_update();
+            if self.is_asking() {
+                let watch = match self.ahead.load(Ordering::SeqCst) {
+                    true => WAITS_ON,
+                    false => WAITS,
+                };
+                let due = self.slice.waits_for_timer(watch).await?;
+                if let Some(due) = due.filter(|due| *due <= by_ms && self.is_asking()) {
+                    return Ok(due);
+                }
+            }
+            tokio::select! {
+                Ok(()) = work.changed() => {}
+                Ok(()) = calls.changed() => {}
+                else => std::future::pending().await,
+            }
+        }
+    }
+    async fn step_ahead(&self, to_ms: f64) -> ActResult<u64> {
+        self.ahead.store(true, Ordering::SeqCst);
+        self.slice.step_to(to_ms).await
+    }
+>>>>>>> Stashed changes
 }
 
 impl Drop for Front<'_> {
