@@ -286,9 +286,10 @@ inputs = ["scripts/seed.js"]
   from the session's. That is turned off while `migrate` runs and in a session
   whose clock is virtual. There Spul deletes them itself: before the services
   start, after a reset or a restore, and at each stop of the clock on its way
-  to a new time, before any timer due then fires. The documents of a
-  time-series or a clustered collection, which expire without an index, do not
-  expire in such a session.
+  to a new time, before any timer due then fires. What an open
+  transaction holds goes at the first stop after it. The documents of a
+  time-series collection do not expire in such a session, nor do those of a
+  clustered one that expire without an index.
 - **The server's own time stays real.** `$$NOW`, `$currentDate` and
   `$$CLUSTER_TIME` give the machine's. An id or a date that the app's driver
   makes has the session's.

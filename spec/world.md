@@ -30,7 +30,8 @@ field has a default that controls its part of the world:
 | `clock.soon_ms` | `300` | How soon a timer the page sets must fall due for an action to run it before it settles ([`probe.md`](probe.md), "Due soon"). `0` turns it off; at most `1000`. |
 | `clock.start` | `2000-01-01T00:00:00Z` | The virtual clock's first wall time. |
 | `seed` | `0` | The seed for the page's `Math.random` and `crypto.getRandomValues`, and for what the services draw at random ([`probe.md`](probe.md)). |
-| `device` | the browser's | Locale, time zone and viewport. |
+| `device` | the browser's | Locale, time zone, viewport and more (see "The device"). |
+| `headers` | none | Headers the app's servers get with each request of the browser (see "Headers"). |
 | `snapshots` | none | Named snapshots and the setup functions that build them. |
 | `snapshot` | none | The snapshot each test starts from. |
 | `slice` | none | The slice whose services run for real ([`services.md`](services.md)). |
@@ -280,7 +281,7 @@ compares nothing, and `contract.check` compares by its own rules
 `overrides` is a list of per-test changes (`WorldOverride`). Each applies to
 the tests whose names match its `tests` glob, in the order listed, on top of
 the table: a later value wins field by field, inside `tapes`, `clock` and
-`device` too, `fixtures` merge by name, and `pass_through`, `polls` and `faults` replace the list. `network`,
+`device` too, `fixtures` and `headers` merge by name (a header's in any case), and `pass_through`, `polls` and `faults` replace the list. `network`,
 `snapshots` and `redact` hold for the whole repository and cannot be
 overridden.
 
@@ -421,6 +422,47 @@ usual, and its run lists in `nondeterminism`, once for each tape, `tape
 <path> is provisional` if it replayed a provisional entry, and `tape <path>
 is stale` if it replayed a stale one. One tape can earn both.
 
+### The device
+
+`device` (`Device`) is what the app can tell of the machine and the person at
+it. A field left out keeps the browser's own setting. Overrides replace it
+field by field, and `permissions` name by name.
+
+| Field | Means |
+| --- | --- |
+| `locale`, `timezone`, `viewport` | As the browser reports them, in script and in what it asks servers. |
+| `color_scheme` | `light` or `dark`. |
+| `reduced_motion` | Whether the person prefers less motion. |
+| `user_agent` | What the browser says it is. |
+| `touch` | A touch screen. A `tap` is then a finger's; `hover` and `scroll` stay the mouse's. |
+| `location` | Where the device is. |
+| `permissions` | What the person answers when the app asks, by name. |
+
+A setting that the browser cannot be given is a `not_implemented` tool error
+when the session starts, never a run without it: Firefox has no command for
+`touch` and `reduced_motion` yet.
+
+Permissions are of an origin. Those given hold for the origin of each address
+that `app.open` opens, from before its page loads, and for that of a component's
+page ([`components.md`](components.md)). A page asks for some of them,
+such as the location, only on an origin that the browser trusts: `https` and
+`localhost`. In a world with a `location` or `permissions` the browser also
+trusts each service that `[services]` declares at its own name, whether it runs
+or a tape or a fixture answers for it, as it has `https` once it is deployed.
+A component's page is trusted too.
+
+### Headers
+
+`headers` are for what a proxy in front of a deployed app adds to its requests,
+such as the tenant or the person it has signed in. The services in the slice
+get them with each request of the browser, and so does the origin of the
+session's first `app.open`, where it reaches the network. No other host does,
+and neither do calls between services. The page cannot tell: they are added once
+the browser has sent the request, so they cause no preflight.
+
+A world that is `open` and names no `slice` has no gate to add them, and a
+session in it that has `headers` does not start: a `not_implemented` tool error.
+
 ### Snapshots
 
 `snapshots` names each snapshot and its setup function: a module path
@@ -443,6 +485,13 @@ setup=<the setup module's dependency hash>
 locale=<device.locale, or empty>
 timezone=<device.timezone, or empty>
 viewport=<width>x<height>@<device_pixel_ratio>   (no @ part without a ratio; empty without a viewport)
+color_scheme=<device.color_scheme>              (this line and the next six only where given)
+reduced_motion=<device.reduced_motion>
+user_agent=<device.user_agent>
+touch=<device.touch>
+location=<latitude>,<longitude>,<accuracy>      (accuracy 1 by default)
+permission=<name>:<answer>                      (one line per permission, by name)
+header=<name in lower case>:<value>             (one line per header of the world, by name)
 clock=<clock.mode>@<clock.start>+<clock.soon_ms>
                                                 (defaults applied: virtual@2000-01-01T00:00:00Z+300)
 seed=<seed>                                     (0 by default)
@@ -458,6 +507,12 @@ with `clock.soon_ms` 0 besides,
 `sha256:a62e133b3164162923a61aaa0d1004eed17ef20c343ed397d7f0274533614e30`.
 `world::snapshot_inputs` in Rust and `snapshotInputs` in `client/ts`
 compute it.
+
+With nothing declared but a device whose `color_scheme` is `dark`,
+`reduced_motion` and `touch` are true, `user_agent` is `Spul/1.0`, `location` is
+51.5, -0.12 and `permissions` grants `geolocation` and denies `camera`, and the
+header `X-Tenant: acme`, it is
+`sha256:d9753b7bd9dea50be6b91bf1932259ea882085551e06162f1e393549be54210c`.
 
 The snapshot's id hashes the key in turn.
 Its id is `sha256:` and the hex SHA-256 of the UTF-8 text

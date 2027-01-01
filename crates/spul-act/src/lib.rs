@@ -22,11 +22,13 @@ mod assert;
 mod choices;
 mod clock;
 mod diff;
+mod filling;
 mod keys;
 mod pipeline;
 #[cfg_attr(target_os = "macos", path = "select_all_macos.rs")]
 mod select_all;
 mod settle;
+mod view;
 
 #[cfg(test)]
 mod fake;
