@@ -22,6 +22,7 @@ mod assert;
 mod choices;
 mod clock;
 mod diff;
+mod filling;
 mod follow;
 mod keys;
 mod pipeline;
