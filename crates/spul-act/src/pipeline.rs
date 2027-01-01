@@ -66,7 +66,10 @@ pub(crate) async fn perform(
             "type needs the text to type",
         ));
     }
-    if matches!(params.intent, Intent::Upload | Intent::Drag) {
+    if matches!(
+        params.intent,
+        Intent::Upload | Intent::Drag | Intent::Check | Intent::Uncheck
+    ) {
         return Err(ToolError::NotImplemented("this intent").into());
     }
     let session = params.session.as_str();
@@ -310,7 +313,9 @@ pub(crate) async fn perform(
 
     let navigated = match params.intent {
         Intent::Choose if aim.is_select => select(actor, &aim, params, &mut chosen, &cause).await?,
-        Intent::Tap | Intent::Choose => press(actor, &aim, session, &cause).await?,
+        Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => {
+            press(actor, &aim, session, &cause).await?
+        }
         Intent::Type => {
             press_for_keys(actor, &aim, session, &cause).await?;
             let text = params.text.clone().unwrap_or_default();
@@ -851,7 +856,7 @@ fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
         ));
     }
     let needs = match intent {
-        Intent::Tap | Intent::Choose => Some("press"),
+        Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => Some("press"),
         Intent::Type | Intent::Press => Some("type"),
         Intent::Hover | Intent::Scroll | Intent::Upload | Intent::Drag => None,
     };

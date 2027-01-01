@@ -19,6 +19,7 @@
         "clock": { "$ref": "#/$defs/ClockDecl" },
         "seed": { "$ref": "#/$defs/Seed" },
         "device": { "$ref": "#/$defs/Device" },
+        "headers": { "$ref": "#/$defs/RequestHeaders" },
         "snapshots": {
           "description": "Named snapshots of browser state, by name.",
           "type": "object",
@@ -50,6 +51,7 @@
         "clock": { "$ref": "#/$defs/ClockDecl" },
         "seed": { "$ref": "#/$defs/Seed" },
         "device": { "$ref": "#/$defs/Device" },
+        "headers": { "$ref": "#/$defs/RequestHeaders" },
         "snapshot": { "$ref": "#/$defs/SnapshotName" },
         "slice": { "$ref": "#/$defs/SliceName" },
         "faults": { "$ref": "#/$defs/Faults" }
@@ -186,13 +188,41 @@
       "minimum": 0,
       "maximum": 4294967295
     },
+    "RequestHeaders": {
+      "description": "Headers the app's servers get with each request the browser sends them, by name, as a proxy in front of a deployed app adds them. Those servers are the services in the slice and the origin of the session's first app.open, and no other host gets them. One takes the place of the browser's own of that name, whatever the case. Without a gate to add them (network open and no slice) they are a tool error.",
+      "type": "object",
+      "propertyNames": { "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$" },
+      "additionalProperties": { "type": "string", "pattern": "^[ -~]*$" }
+    },
     "Device": {
       "description": "Device settings, applied through BiDi emulation. A missing field keeps the browser's own setting, and the run declares it as nondeterminism.",
       "type": "object",
       "properties": {
         "locale": { "description": "A BCP 47 language tag, such as en-GB.", "type": "string", "minLength": 1 },
         "timezone": { "description": "An IANA time zone, such as Europe/London, or UTC.", "type": "string", "minLength": 1 },
-        "viewport": { "$ref": "#/$defs/Viewport" }
+        "viewport": { "$ref": "#/$defs/Viewport" },
+        "color_scheme": { "description": "The scheme the person prefers, as prefers-color-scheme asks.", "enum": ["light", "dark"] },
+        "reduced_motion": { "description": "Whether the person prefers less motion, as prefers-reduced-motion asks.", "type": "boolean" },
+        "user_agent": { "description": "What the browser says it is, in navigator.userAgent and in the User-Agent header. It changes nothing else that the browser does.", "type": "string", "pattern": "^[ -~]+$" },
+        "touch": { "description": "A touch screen: the page is told of one, and a tap is a finger's and not a mouse's.", "type": "boolean" },
+        "location": { "$ref": "#/$defs/Location" },
+        "permissions": {
+          "description": "What the person answers when the app asks for a permission, by the name the Permissions API gives it, such as geolocation, notifications or camera. It holds for the origin of each address that app.open opens, and for that of a component's page. A name the browser does not know is a tool error.",
+          "type": "object",
+          "propertyNames": { "minLength": 1 },
+          "additionalProperties": { "enum": ["granted", "denied"] }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Location": {
+      "description": "Where the device is, in degrees, and how sure it is of that, in metres (1 unless given). With it the app may ask for the location, unless permissions says otherwise.",
+      "type": "object",
+      "required": ["latitude", "longitude"],
+      "properties": {
+        "latitude": { "type": "number", "minimum": -90, "maximum": 90 },
+        "longitude": { "type": "number", "minimum": -180, "maximum": 180 },
+        "accuracy": { "type": "number", "minimum": 0 }
       },
       "additionalProperties": false
     },
