@@ -1524,11 +1524,8 @@ async fn a_tape_with_a_redacted_url_answers_the_request_it_was_recorded_from() {
         .await;
     c.ok(Method::SessionEnd, json!({"session": s})).await;
     assert_eq!(c.outcome(&run), RunOutcome::Pass);
-    let urls: Vec<_> = c.network(&run).await;
-    let urls: Vec<_> = urls
-        .iter()
-        .filter_map(|e| e["body"]["url"].as_str())
-        .collect();
+    let urls = c.network(&run).await;
+    let urls: Vec<_> = urls.iter().filter_map(|e| e["url"].as_str()).collect();
     let data = "http://replayed.test:8123/api/data?token=spul:redacted";
     assert!(urls.contains(&data), "{urls:?}");
 }

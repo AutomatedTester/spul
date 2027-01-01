@@ -31,6 +31,7 @@ mod native;
 mod promote;
 mod quiet;
 pub mod record;
+mod redact;
 mod shared;
 mod slice;
 mod snapshots;
@@ -74,6 +75,9 @@ use spul_protocol::{
     world::World,
 };
 use spul_timeline::{Hash, Query, RunOptions, Store, TimelineWriter};
+use spul_world::redact::Redactor;
+
+use crate::redact::Redacted;
 
 /// How long a passing run that divergence no longer needs is kept, so a
 /// recent run can still be read back or compared by name.
@@ -402,7 +406,13 @@ impl Wired {
         F: FnOnce(&Driver) -> ToolResult<Report> + Send + 'static,
     {
         let (driver, turn) = (self.driver.clone(), self.turn.clone());
-        let writer = self.store.create_run(run, self.run_options().await)?;
+        // Without a world that can be read there is no session, and so no
+        // request that an item's reason could name.
+        let world = self.world.now().ok().flatten();
+        let writer = Redacted::new(
+            self.store.create_run(run, self.run_options().await)?,
+            Redactor::of(world.as_ref()),
+        );
         let (store, root) = (self.store.clone(), self.root.clone());
         let report = tokio::task::spawn_blocking(move || {
             let turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -723,7 +733,8 @@ impl Engine for Wired {
     }
 
     async fn keep_run(&self, run: &str, kept: &KeptRun) -> EngineResult<()> {
-        let (store, run, kept) = (self.store.clone(), run.to_owned(), kept.clone());
+        let (store, run, mut kept) = (self.store.clone(), run.to_owned(), kept.clone());
+        kept::redact(&mut kept, &Redactor::of(self.world.now()?.as_ref()));
         tokio::task::spawn_blocking(move || kept::keep(&store, &run, &kept))
             .await
             .unwrap_or_else(|e| {

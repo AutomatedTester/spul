@@ -39,11 +39,13 @@ use spul_protocol::{
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
 use spul_world::{
     drift,
+    redact::Redactor,
     services::{check_request, SendError},
     tape,
 };
 
 use crate::{
+    redact::Redacted,
     slice::{Slices, SPULS_HEADERS},
     world, Wired,
 };
@@ -218,7 +220,10 @@ impl Check {
         // Services have fixed ports, so one check at a time; and the engine
         // waits for it as it shuts down.
         let _turn = self.slices.checking.lock().await;
-        let writer = self.store.create_run(&self.run, self.options())?;
+        let writer = Redacted::new(
+            self.store.create_run(&self.run, self.options())?,
+            Redactor::of(self.world.as_ref()),
+        );
         let mut all = Checked::default();
         let mut failed: Option<Error> = None;
         for (n, held) in tapes.iter().enumerate() {
