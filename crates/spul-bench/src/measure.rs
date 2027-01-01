@@ -279,7 +279,7 @@ impl Measure {
                 drop(turn);
                 memory(spul, tested, test, url, n, turns).await
             }
-            (Measure::Size { files }, Unit::Bytes) => size(tested, files),
+            (Measure::Size { files }, Unit::Bytes) => size(tested, files, n),
             (Measure::Ci {}, _) => Err("spul-bench ci-job takes it, from a CI run".to_owned()),
             _ => Err(format!("this measurement does not give {unit:?}")),
         }
@@ -720,12 +720,13 @@ async fn memory(
     Ok(values)
 }
 
-fn size(repo: &Path, files: &[PathBuf]) -> Result<Vec<f64>, String> {
+/// Each of the `n` samples is the same: to read the files again says no more.
+fn size(repo: &Path, files: &[PathBuf], n: u32) -> Result<Vec<f64>, String> {
     let mut bytes = 0;
     for file in files {
         bytes += std::fs::metadata(repo.join(file))
             .map_err(|e| format!("cannot read {}: {e}", file.display()))?
             .len();
     }
-    Ok(vec![bytes as f64])
+    Ok(vec![bytes as f64; n as usize])
 }
