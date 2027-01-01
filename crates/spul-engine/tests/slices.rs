@@ -3323,6 +3323,28 @@ async fn a_page_opened_on_the_way_to_a_soon_timer_starts_where_the_clock_is() {
 }
 
 #[tokio::test]
+async fn a_test_reads_what_its_page_sent_a_service() {
+    let dir = repo(TIMED, "");
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Order").await;
+    let sent = api.requests(json!({"method": "POST"})).await;
+    let sent: Vec<_> = sent
+        .iter()
+        .map(|r| (r["process"].clone(), r["url"].clone(), r["json"].clone()))
+        .collect();
+    let lines = json!({"lines": [1]});
+    let from = |process: &str, url: &str| (json!(process), json!(url), lines.clone());
+    let want = [
+        from("browser", "http://shop/orders"),
+        from("service:shop", "http://pricing/quote"),
+    ];
+    assert_eq!(sent, want);
+    api.end().await;
+}
+
+#[tokio::test]
 async fn a_tap_reaches_every_service_behind_the_page_in_one_trace() {
     let dir = repo(TIMED, "env = { EXPORTS = \"1\" }");
     let Some(api) = behind(dir.path()).await else {

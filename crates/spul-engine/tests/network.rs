@@ -451,6 +451,96 @@ async fn a_warm_browser_keeps_nothing_of_the_session_before() {
     c.daemon.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_test_reads_what_its_page_sent() {
+    let Some(options) = browser() else { return };
+    let html = r#"<meta charset="utf-8"><button>Send</button><p id="out">waiting</p><script>
+const post = (kind, body) => fetch('/api/' + kind, { method: 'POST', body });
+document.querySelector('button').onclick = async () => {
+  await post('order', JSON.stringify({ lines: [1], note: 'blåbær' }));
+  await post('form', new URLSearchParams({ email: 'ada@example.com' }));
+  await post('bytes', new Uint8Array([0, 159, 146, 150]));
+  await post('nothing');
+  await fetch('/api/read');
+  await post('refused', 'hello').catch(() => {});
+  out.textContent = 'Sent';
+};</script>
+<form action="/done" method="post"><input name="colour" value="red"><button>Save</button></form>"#;
+    let dir = repo(&format!(
+        "{}{}{}",
+        page_fixture("page", "http://app.test/", html),
+        page_fixture("done", "http://app.test/done", "<p>Done</p>"),
+        ["order", "form", "bytes", "nothing", "read"]
+            .map(|kind| format!(
+                "[world.fixtures.{kind}]\nmatch = {{ url = \"http://app.test/api/{kind}\" }}\n\
+                 response = {{ body = \"ok\" }}\n"
+            ))
+            .concat()
+    ));
+    let c = Client::new(dir.path(), options, false);
+    let (s, run) = c.open("@x/app::sends", "http://app.test/").await;
+    for (button, says) in [("Send", "Sent"), ("Save", "Done")] {
+        let locator = json!({"role": "button", "name": button});
+        let tap = json!({"session": s, "intent": "tap", "locator": locator});
+        c.ok(Method::ActPerform, tap).await;
+        c.ok(Method::TreeGet, json!({"session": s})).await;
+        if button == "Save" {
+            break;
+        }
+        // The refused one fails the next check, by name.
+        let seen = c.says(&s, says).await;
+        assert!(
+            seen["detail"].to_string().contains("/api/refused"),
+            "{seen}"
+        );
+    }
+    let listed = c.ok(Method::RequestList, json!({"run": run})).await;
+    let mut said = Vec::new();
+    for sent in listed["requests"].as_array().unwrap() {
+        let mut sent = sent.clone();
+        if let Some(handle) = sent["handle"].as_str() {
+            sent["handle"] =
+                c.ok(Method::HandleRead, json!({"handle": handle})).await["value"].clone();
+        }
+        let body = ["json", "text", "handle", "unread"]
+            .into_iter()
+            .find_map(|field| Some((field, sent.get(field)?.clone())));
+        let url = sent["url"].as_str().unwrap();
+        said.push((
+            url.replace("http://app.test", ""),
+            sent["phase"].clone(),
+            body,
+        ));
+    }
+    let of = |path: &str, phase: &str, body| (path.to_owned(), json!(phase), body);
+    assert_eq!(
+        said,
+        [
+            of("/", "response", None),
+            of(
+                "/api/order",
+                "response",
+                Some(("json", json!({"lines": [1], "note": "blåbær"})))
+            ),
+            of(
+                "/api/form",
+                "response",
+                Some(("text", json!("email=ada%40example.com")))
+            ),
+            of(
+                "/api/bytes",
+                "response",
+                Some(("handle", json!("AJ+Slg==")))
+            ),
+            of("/api/nothing", "response", None),
+            of("/api/read", "response", None),
+            of("/api/refused", "refused", Some(("text", json!("hello")))),
+            of("/done", "response", Some(("text", json!("colour=red")))),
+        ]
+    );
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+}
+
 /// The run's events, whole.
 async fn events(c: &Client, run: &str) -> Vec<Value> {
     c.ok(Method::TimelineQuery, json!({"run": run})).await["events"]

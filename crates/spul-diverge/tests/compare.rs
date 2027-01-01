@@ -435,6 +435,32 @@ fn a_changed_response_body_hash_is_a_changed_event() {
 }
 
 #[test]
+fn what_a_page_sent_is_not_compared_but_what_a_service_sent_is() {
+    let (r, b) = pair();
+    let log = |run: &str, from: &str, body: Option<char>| {
+        let mut log = Log::new(run, 0);
+        log.response("1", "https://x.test/api", 200);
+        log.events[0].origin = Some(spul_protocol::timeline::Origin::process(from));
+        if let Some(body) = body {
+            log.events[0].body["request_body"] = json!(hash(body));
+        }
+        log
+    };
+    // A form with a file has a new boundary in each run, and an older run has
+    // no body at all.
+    for other in [Some('b'), None] {
+        let (a, z) = (log("r9", "browser", Some('a')), log("r7", "browser", other));
+        let (x, y) = sides(&r, &a, &b, &z);
+        assert_eq!(compare(x, y).first, None);
+    }
+    let of_service = |run, body| log(run, "service:shop", Some(body));
+    let (a, z) = (of_service("r9", 'a'), of_service("r7", 'b'));
+    let (x, y) = sides(&r, &a, &b, &z);
+    let first = compare(x, y).first.expect("a divergence");
+    assert!(first.line.contains("request_body is"), "{}", first.line);
+}
+
+#[test]
 fn several_extra_events_in_a_row_are_extra_not_changed() {
     let (r, b) = pair();
     let mut a = Log::new("r9", 0);
