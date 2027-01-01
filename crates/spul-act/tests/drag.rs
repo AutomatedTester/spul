@@ -240,8 +240,8 @@ async fn what_the_browser_drags_is_dropped_or_spul_says_that_it_was_not() {
     page.close().await;
 }
 
-/// Says what it hears of the mouse. What it does as something is dragged is
-/// `{moved}`.
+/// Says what it hears of the mouse, which it keeps while the button is down.
+/// What it does as something is dragged is `{moved}`.
 const MOUSE: &str = "<!doctype html><title>Mouse</title>
   <style>body { user-select: none }</style>
   <p role=log id=log></p>
@@ -250,14 +250,15 @@ const MOUSE: &str = "<!doctype html><title>Mouse</title>
   <script>
     const say = (what) => { log.textContent += `${what}, `; };
     let down = false, moves = 0;
-    addEventListener('pointerdown', () => { down = true; moves = 0; say('down'); });
+    addEventListener('pointerdown', (e) => {
+      e.target.setPointerCapture(e.pointerId); down = true; moves = 0; say('down'); });
     addEventListener('pointerup', () => { down = false; say(`up after ${moves}`); });
     addEventListener('click', (e) => { if (e.target.localName === 'button') say('tap'); });
     addEventListener('pointermove', () => { if (down) { moves += 1; {moved} } });
   </script>";
 
 fn card_to_frame() -> ActPerformParams {
-    drag(by("text", "Card"), by("region", "Frame"))
+    drag(by("text", "Card"), by("text", "Inside"))
 }
 
 #[tokio::test]

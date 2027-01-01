@@ -6,14 +6,15 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
-import { BLOCK_MARKERS, BOUNDED_METHODS, BUDGET_UNITS, BUDGET_GATES, BUSY_REASONS, CAPABILITIES, FORMS, LIFECYCLE_EVENTS, OWNERS, PLATFORM_NAMES, METHODS, cliCommand, mcpToolName, methodOfMcpTool, databaseInputs, foldDatabases, redisInputs, PROBE_CHANNEL, PROBE_GLOBAL, SERVICE_PROBE_ENV, request, snapshotId, snapshotInputs, traceContext } from "../src/index.ts";
+import { BLOCK_MARKERS, BOUNDED_METHODS, BUDGET_UNITS, BUDGET_GATES, BUSY_REASONS, CAPABILITIES, FORMS, LIFECYCLE_EVENTS, OWNERS, PLATFORM_NAMES, METHODS, cliCommand, mcpToolName, methodOfMcpTool, databaseInputs, foldDatabases, engineInputs, redisInputs, PROBE_CHANNEL, PROBE_GLOBAL, SERVICE_PROBE_ENV, request, snapshotId, snapshotInputs, traceContext } from "../src/index.ts";
 import type { Subagent } from "../src/index.ts";
 import type { BudgetResult, BudgetsConfig } from "../src/index.ts";
-import type { DivergeResult, Methods, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
+import type { DivergeResult, Locator, Methods, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
 import type { ProbeClockConfig, ProbeClockState } from "../src/index.ts";
 import type { ClockBody, NetworkBody, SnapshotRestoredBody, Tape, World } from "../src/index.ts";
 import type { ProbeChoice, ProbeCommand, ProbeFilling, ProbeFrame, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
 import type { Event, ServiceBody, ServiceProbeCommand, ServiceProbeMessage, ServicesConfig } from "../src/index.ts";
+import type { Device } from "../src/index.ts";
 
 const spec = join(import.meta.dirname, "../../../spec");
 const read = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
@@ -123,6 +124,24 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   assert.ok(validate("protocol", "ProbeCommand", fill));
   const fillings: ProbeFilling[] = [{ keys: ["1", "4"] }, { takes: "14:30" }, {}];
   for (const f of fillings) assert.ok(validate("protocol", "ProbeFilling", f));
+});
+
+test("the locators, actions and checks describe schema-valid calls", () => {
+  const row: Locator = { role: "row", contains: "ada@example.com" };
+  const acts: Methods["act.perform"]["params"][] = [
+    { session: "s1", intent: "check", locator: { role: "checkbox", contains: "terms" } },
+    { session: "s1", intent: "uncheck", locator: { role: "checkbox", within: row } },
+  ];
+  for (const params of acts) assert.ok(validate("protocol", "ActPerformParams", params), JSON.stringify(params));
+  const checks: Methods["assert.state"]["params"][] = [
+    { session: "s1", locator: row, expect: { visible: true, checked: false, selected: true, current: false } },
+    { session: "s1", locator: row, expect: { count: 2 } },
+    { session: "s1", expect: { url: "/users?page=*" } },
+  ];
+  for (const params of checks) assert.ok(validate("protocol", "AssertStateParams", params), JSON.stringify(params));
+  // @ts-expect-error a name is whole or in part, not both
+  const both: Locator = { role: "row", name: "Ada", contains: "Ada" };
+  assert.ok(!validate("protocol", "Locator", both));
 });
 
 test("ProbeHook types each handler by its command and reply", () => {
@@ -281,6 +300,16 @@ test("snapshot inputs fold in the device, clock and seed, as in Rust", async () 
   assert.equal(await snapshotInputs(setup, { clock: { start, soon_ms: 300 } }), await snapshotInputs(setup, { clock: { start } }));
   const device = { locale: "en-GB", timezone: "Europe/London", viewport: { width: 1280, height: 720, device_pixel_ratio: 1.5 } };
   assert.equal(await snapshotInputs(setup, { device, clock: { start, soon_ms: 0 }, seed: 1234 }), "sha256:a62e133b3164162923a61aaa0d1004eed17ef20c343ed397d7f0274533614e30");
+  const person: Device = {
+    color_scheme: "dark",
+    reduced_motion: true,
+    user_agent: "Spul/1.0",
+    touch: true,
+    location: { latitude: 51.5, longitude: -0.12 },
+    permissions: { geolocation: "granted", camera: "denied" },
+  };
+  assert.ok(validate("world", "Device", person));
+  assert.equal(await snapshotInputs(setup, { device: person, headers: { "X-Tenant": "acme" } }), "sha256:d9753b7bd9dea50be6b91bf1932259ea882085551e06162f1e393549be54210c");
 });
 
 test("trace ids derive from the seed and the cause, as in Rust", async () => {
@@ -307,6 +336,8 @@ test("the services types describe schema-valid tables, probe messages and events
       shop: { engine: "postgres", migrate: { command: ["bin/rails", "db:prepare"], inputs: ["db"] } },
       jobs: { engine: "redis" },
       cache: { engine: "redis", variable: "CACHE_URL" },
+      orders: { engine: "mongodb", migrate: { command: ["npm", "run", "seed"], inputs: ["scripts/seed.js"] } },
+      sessions: { engine: "mongodb", variable: "SESSIONS_URL" },
     },
   };
   assert.ok(validate("services", "ServicesConfig", config));
@@ -355,6 +386,8 @@ test("database inputs fold into a snapshot's inputs, as in Rust", async () => {
   const checkout = await databaseInputs(migrations, `sha256:${"cd".repeat(32)}`);
   assert.equal(checkout, "sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713");
   assert.equal(await redisInputs(), "sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956");
+  assert.equal(await engineInputs("mongodb", migrations), "sha256:39d2324d568155bc02031232f89f5c6ae6ccfa5814672ad3042d5311412f4b1c");
+  assert.equal(await engineInputs("mongodb"), "sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4");
   const audit = await databaseInputs(migrations);
   assert.equal(audit, "sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b");
   const inputs = "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115";

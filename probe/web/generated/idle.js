@@ -72,7 +72,7 @@ var __spulIdle = (() => {
       "dragstart",
       (e) => {
         if (!e.isTrusted) return;
-        const now = { start: e, dropped: false, ended: false };
+        const now = { start: e, dropped: false, ended: false, cut: false };
         carried = now;
         const ended = () => {
           now.ended = true;
@@ -92,6 +92,7 @@ var __spulIdle = (() => {
       { capture: true }
     );
     probe.handlers["drag.held"] = () => {
+      if (carried?.ended && !carried.dropped && !carried.start.defaultPrevented) carried.cut = true;
       tracker.mark(INPUT);
       letGo();
       return null;
@@ -106,7 +107,7 @@ var __spulIdle = (() => {
       return null;
     };
     probe.handlers["drag.ended"] = () => {
-      const ended = !carries() || carried?.dropped === true;
+      const ended = !carried?.cut && (!carries() || carried?.dropped === true);
       carried = void 0;
       return ended;
     };
@@ -928,8 +929,8 @@ var __spulIdle = (() => {
      * Marks the page as on its way to `url`. Call the returned function if
      * the page hears that this navigation is over.
      */
-    leaving(url) {
-      const leaving = { url, end: this.begin("navigation") };
+    leaving(url, reason = "navigation") {
+      const leaving = { url, end: this.begin(reason) };
       this.#leaving.add(leaving);
       return () => {
         leaving.end();
@@ -1897,7 +1898,7 @@ var __spulIdle = (() => {
       cancelAnimationFrame(id);
     };
   }
-  function trackLeaving(win, tracker, setTimeout) {
+  function trackLeaving(win, tracker, setTimeout, isChild) {
     const navigation = win.navigation;
     if (!navigation) return;
     let settingOff;
@@ -1912,7 +1913,7 @@ var __spulIdle = (() => {
       }
       settingOff?.();
       if (typeof e.downloadRequest === "string" || !BRINGS_A_PAGE.test(e.destination.url)) return;
-      const over = tracker.leaving(e.destination.url);
+      const over = tracker.leaving(e.destination.url, isChild ? "leaving" : "navigation");
       leaving.set(e, over);
       e.signal.addEventListener("abort", over);
     });
@@ -1989,9 +1990,9 @@ var __spulIdle = (() => {
         capture
       );
     }
+    trackLeaving(win, tracker, setTimeout, isChild);
     if (!isChild) {
       trackAddedFrames(win, tracker, later, setTimeout, trackFrames(win, tracker, later, setTimeout));
-      trackLeaving(win, tracker, setTimeout);
     } else {
       const ask = (answered) => tracker.after(ANSWER_CHECKS, () => {
         tracker.report();

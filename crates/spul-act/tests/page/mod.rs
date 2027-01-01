@@ -107,7 +107,7 @@ impl Page {
                 return None;
             }
         };
-        let whole = Arc::new(within(Browser::launch(&options)).await.unwrap());
+        let whole = Arc::new(Browser::launch(&options).await.unwrap());
         // A tab of its own, as each session has. Firefox never gives its first
         // tab the focus.
         let browser = Arc::new(within(whole.isolated()).await.unwrap());

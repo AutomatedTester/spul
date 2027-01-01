@@ -31,6 +31,7 @@ async fn a_user_context_gets_its_locale_time_zone_and_viewport() {
             height: 844,
             device_pixel_ratio: Some(3.0),
         }),
+        ..Default::default()
     };
     within(emulate(bidi, &uc, &device)).await.unwrap();
     navigate(bidi, &ctx, &url).await;

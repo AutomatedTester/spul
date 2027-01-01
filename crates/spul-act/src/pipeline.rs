@@ -11,8 +11,9 @@ use spul_protocol::{
         NextCall, Node, Outcome, ProbeChoice, ProbeCommand, ProbeWheel, TreeDiff, TreeOp,
     },
     timeline::Stream,
+    tool::ToolError,
 };
-use spul_semantic::{Look, Resolution};
+use spul_semantic::{Look, Place, Resolution};
 
 use crate::{
     closest,
@@ -20,6 +21,9 @@ use crate::{
     drag::{self, Landing},
     filling, keys,
     upload::{self, File},
+    view::{
+        centre, clip, cut, cut_part, inside, over_frame, pages, seen_around, shown, Around, Cut,
+    },
     ActResult, Actor, Input, Settled,
 };
 
@@ -38,6 +42,29 @@ pub(crate) struct Aim {
     pub(crate) drop: Option<Landing>,
     /// The document aimed at, if the app can tell.
     pub(crate) document: Option<String>,
+    /// The frame it is in, if any.
+    pub(crate) frame: Option<InFrame>,
+}
+
+/// A frame, and the document it showed.
+#[derive(PartialEq)]
+pub(crate) struct InFrame {
+    pub(crate) frame: String,
+    document: Option<String>,
+}
+
+impl InFrame {
+    fn of(place: &Place) -> Option<InFrame> {
+        Some(InFrame {
+            frame: place.frame.clone()?,
+            document: place.around.last()?.document.clone(),
+        })
+    }
+
+    /// Whether what is at that place is in this frame, or in one in it.
+    pub(crate) fn holds(&self, place: &Place) -> bool {
+        place.around.iter().any(|s| s.document == self.document)
+    }
 }
 
 pub(crate) async fn perform(
@@ -49,6 +76,9 @@ pub(crate) async fn perform(
             ErrorKind::InvalidParams,
             "type needs the text to type",
         ));
+    }
+    if matches!(params.intent, Intent::Check | Intent::Uncheck) {
+        return Err(ToolError::NotImplemented("this intent").into());
     }
     let session = params.session.as_str();
     let keys = match params.intent {
@@ -119,6 +149,7 @@ pub(crate) async fn perform(
                 is_select: false,
                 drop: None,
                 document,
+                frame: InFrame::of(&actor.tree.place(&target.id)),
             };
         }
         let (target, option) = match params.intent {
@@ -139,58 +170,64 @@ pub(crate) async fn perform(
 
         let mut reach = reach(actor, &root, target, params.intent, session).await?;
         let mut bring = target;
-        let mut middle = target.bounds;
         let mut land = None;
-        if reach.is_away() && brought_drop {
+        if reach.away && brought_drop {
             return Err(drag::too_far(target, to.unwrap_or(target), session));
         }
-        if let (Some(to), false) = (to, reach.is_away()) {
+        if let (Some(to), false) = (to, reach.away) {
             // What is dragged is in reach, and has to stay so.
-            let there = self::reach(actor, &root, to, params.intent, session).await?;
-            if there.is_away() {
+            let mut there = self::reach(actor, &root, to, params.intent, session).await?;
+            if there.away {
                 brought_drop = true;
                 bring = to;
-                middle = drag::between(&target.bounds, &to.bounds);
-                // A turn that left it where it was is of a panel that it is
+                // A turn that left it where it was is of something that it is
                 // not in, and can go all the way.
                 let apart = drag_from.replace(target.bounds) == Some(target.bounds);
-                reach = match there.turn {
-                    Some(turn) if !apart => Reach {
-                        turn: Some(drag::halfway(turn, &target.bounds, &to.bounds)),
-                        ..there
-                    },
-                    _ => there,
-                };
+                if !apart {
+                    there.turn = there
+                        .turn
+                        .map(|turn| drag::halfway(turn, &target.bounds, &to.bounds));
+                }
+                if find(there.out.page, &target.id).is_some() {
+                    there.out.what = drag::between(&target.bounds, &there.out.what);
+                }
+                reach = there;
             } else {
                 land = there.aimed;
             }
         }
         let Reach {
+            away: to_scroll,
             in_view,
             turn,
+            out,
             aimed,
         } = reach;
         let mut next = None;
-        if !in_view || turn.is_some() {
+        if to_scroll {
             // A turn that moved the target starts afresh; one that did not
             // is tried again from another point, until none is left.
             if scrolled_from != Some(bring.bounds) {
                 tried.clear();
             }
-            // Over the panel that cuts it off, or the viewport's centre
+            // Over the panel that cuts it off, or the centre of what shows
             // first; other points only once a turn there has moved nothing,
-            // as finding them costs hit-tests.
+            // as finding them costs hit-tests, or if a frame is there, which
+            // would take the turn for itself.
+            let middle = rounded(&out.seen);
+            let more = !tried.is_empty() || (turn.is_none() && over_frame(out.page, middle));
             let mut turns = match turn {
                 Some(turn) => vec![((turn.x, turn.y), (turn.dx, turn.dy))],
-                None => towards(&middle, vec![viewport_centre(&root)]),
+                None if more => vec![],
+                None => towards(&out.what, vec![middle]),
             };
-            if !tried.is_empty() {
-                let mut points = wheel_points(actor, &root, bring).await?;
+            if more {
+                let mut points = wheel_points(actor, &out, bring).await?;
                 if turn.is_some() {
                     // The page is not what cuts it off.
-                    points.retain(|at| *at != viewport_centre(&root));
+                    points.retain(|at| *at != middle);
                 }
-                turns.extend(towards(&middle, points));
+                turns.extend(towards(&out.what, points));
             }
             next = turns
                 .into_iter()
@@ -224,6 +261,8 @@ pub(crate) async fn perform(
             turn_wheel(actor, at, by).await?;
             continue; // Scrolling can re-render: look again.
         }
+        let place = actor.tree.place(&target.id);
+        let frame = InFrame::of(&place);
         // Only aiming counts against a tree that will not hold still.
         attempts += 1;
         if params.intent == Intent::Scroll {
@@ -236,12 +275,14 @@ pub(crate) async fn perform(
                 is_select: false,
                 drop: None,
                 document,
+                frame,
             };
         }
 
         let point = aimed.expect("only a scroll does not aim");
         let drop = to.zip(land).map(|(to, at)| Landing {
             node: to.clone(),
+            place: actor.tree.place(&to.id),
             at,
         });
         if params.intent == Intent::Hover {
@@ -256,6 +297,7 @@ pub(crate) async fn perform(
                 is_select: false,
                 drop: None,
                 document,
+                frame,
             };
         }
         actor.app.input(Input::Aim { at: point }).await?;
@@ -267,13 +309,19 @@ pub(crate) async fn perform(
             Ok(now) => now.document.clone(),
             Err(_) => actor.app.document().await?,
         };
-        if shown != document {
+        let now_at = actor.tree.place(&target.id);
+        if shown != document || (now.is_ok() && InFrame::of(&now_at) != frame) {
             // Aim at the new page once it has loaded, as after any action.
             mark(actor).await?;
             settle_first(actor, 1).await?;
             continue;
         }
-        if now?.version == version {
+        // Another frame may well change all the time, as an advert does.
+        let still = match place.around[..] {
+            [] => now?.version == version,
+            _ => now.is_ok() && now_at.around == place.around,
+        };
+        if still {
             break Aim {
                 target: target.id.clone(),
                 ancestors: ancestors(&root, &target.id),
@@ -283,6 +331,7 @@ pub(crate) async fn perform(
                 is_select: option.is_some(),
                 drop,
                 document,
+                frame,
             };
         }
     };
@@ -313,7 +362,9 @@ pub(crate) async fn perform(
 
     let navigated = match params.intent {
         Intent::Choose if aim.is_select => select(actor, &aim, params, &mut chosen, &cause).await?,
-        Intent::Tap | Intent::Choose => press(actor, &aim, session, &cause).await?,
+        Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => {
+            press(actor, &aim, session, &cause).await?
+        }
         Intent::Type => {
             press_for_keys(actor, &aim, session, &cause).await?;
             let text = params.text.clone().unwrap_or_default();
@@ -381,9 +432,56 @@ pub(crate) async fn mark(actor: &Actor<'_>) -> ActResult<()> {
     Ok(())
 }
 
+/// The same, for what happened in the frame aimed at, if it is in one: the
+/// page waits for what the frame does about it.
+async fn mark_where(actor: &Actor<'_>, aim: &Aim) -> ActResult<()> {
+    tell(actor, aim, ProbeCommand::Mark { reason: None }).await?;
+    Ok(())
+}
+
+/// Sends a command that marks an input to the probe where the target is, in its
+/// frame if it is in one.
+pub(crate) async fn tell(actor: &Actor<'_>, aim: &Aim, command: ProbeCommand) -> ActResult<Value> {
+    let frame = aim.frame.as_ref().map(|f| f.frame.as_str());
+    let reply = probe_in(actor, frame, command).await?;
+    // A frame that went on to another page may have marked nothing.
+    if frame.is_some() && !stands(actor, aim).await? {
+        mark(actor).await?;
+    }
+    Ok(reply)
+}
+
+/// Whether the page aimed at is there, and the frame aimed at in it still
+/// shows what it did.
+pub(crate) async fn stands(actor: &Actor<'_>, aim: &Aim) -> ActResult<bool> {
+    if actor.app.document().await? != aim.document {
+        return Ok(false);
+    }
+    Ok(match &aim.frame {
+        None => true,
+        Some(InFrame { frame, document }) => actor.app.frame_document(frame).await? == *document,
+    })
+}
+
 pub(crate) async fn probe(actor: &Actor<'_>, command: ProbeCommand) -> ActResult<Value> {
+    probe_in(actor, None, command).await
+}
+
+/// Sends a command to the probe of the frame, or of the app itself. One that
+/// is gone answers null.
+pub(crate) async fn probe_in(
+    actor: &Actor<'_>,
+    frame: Option<&str>,
+    command: ProbeCommand,
+) -> ActResult<Value> {
     let command = serde_json::to_value(command).expect("a probe command serialises");
-    Ok(actor.app.probe_call(command).await?)
+    Ok(match frame {
+        None => actor.app.probe_call(command).await?,
+        Some(frame) => {
+            let reply = actor.app.probe_call_frame(frame, command).await?;
+            reply.unwrap_or(Value::Null)
+        }
+    })
 }
 
 /// Presses and settles; says whether that loaded a new page. The browser
@@ -446,7 +544,7 @@ async fn pick(
     let paths: Vec<_> = files.iter().map(|f| f.at.clone()).collect();
     actor.app.pick_files(&dialog, &paths).await?;
     // The page has heard of the files by now, and the probe of nothing.
-    mark(actor).await?;
+    mark_where(actor, aim).await?;
     Ok(settle_and_log(actor, 1, Some(cause)).await?.navigated)
 }
 
@@ -454,7 +552,7 @@ async fn pick(
 async fn press_for_keys(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActResult<()> {
     press(actor, aim, session, cause).await?;
     // The keys go to whatever page has the focus.
-    if actor.app.document().await? != aim.document {
+    if !stands(actor, aim).await? {
         return Err(not_actionable(
             format!(
                 "nothing was typed into {} \"{}\": a new page took its page's \
@@ -539,7 +637,8 @@ async fn select(
     };
     if done.is_err() {
         // The list is not left open over the page. Another error came first.
-        let _ = probe(actor, ProbeCommand::Chosen).await;
+        let frame = aim.frame.as_ref().map(|f| f.frame.as_str());
+        let _ = probe_in(actor, frame, ProbeCommand::Chosen).await;
     }
     done
 }
@@ -562,7 +661,7 @@ async fn choose_with_keys(
     let not_chosen = |why: &str| not_chosen(aim, params, why);
     for _ in 0..actor.config.max_attempts {
         let Look { document, root, .. } = actor.tree.look().await?;
-        if document != aim.document {
+        if document != aim.document || InFrame::of(&actor.tree.place(&aim.target)) != aim.frame {
             return Err(not_chosen("a new page took its page's place"));
         }
         let target = choose(actor, &root, &document, params.locator()?, session, chosen)?;
@@ -571,7 +670,9 @@ async fn choose_with_keys(
         let Some(node) = option else {
             return Err(not_chosen("the page put another list in its place"));
         };
-        let choice = probe(actor, ProbeCommand::Choose { node }).await?;
+        let Place { frame, node, .. } = actor.tree.place(&node);
+        let frame = frame.as_deref();
+        let choice = probe_in(actor, frame, ProbeCommand::Choose { node }).await?;
         let choice: Option<ProbeChoice> = serde_json::from_value(choice).map_err(|e| {
             Error::new(
                 ErrorKind::ToolError,
@@ -584,8 +685,8 @@ async fn choose_with_keys(
         if !keys.is_empty() {
             let pressed = actor.app.input(Input::Keys { keys }).await;
             // An answer from another page says nothing of this one.
-            let done = probe(actor, ProbeCommand::Chosen).await;
-            let stayed = actor.app.document().await? == aim.document;
+            let done = probe_in(actor, frame, ProbeCommand::Chosen).await;
+            let stayed = stands(actor, aim).await?;
             if stayed {
                 pressed?;
                 if done? != Value::Bool(true) {
@@ -608,7 +709,8 @@ async fn choose_with_keys(
     Err(not_chosen("the page changed the list each time"))
 }
 
-/// Whether an input landed on another page than the one aimed at.
+/// Whether an input landed on another page than the one aimed at. The page
+/// marks what its frames hear, so another page in a frame is not found out.
 pub(crate) fn landed_elsewhere(settled: &Settled, aim: &Aim) -> bool {
     let aimed_at = aim.document.as_ref();
     aimed_at.is_some_and(|aimed_at| settled.marked_by.iter().any(|by| by != aimed_at))
@@ -878,7 +980,7 @@ fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
         ));
     }
     let needs = match intent {
-        Intent::Tap | Intent::Choose => Some("press"),
+        Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => Some("press"),
         Intent::Type | Intent::Press => Some("type"),
         Intent::Hover | Intent::Scroll | Intent::Upload | Intent::Drag => None,
     };
@@ -909,64 +1011,64 @@ fn has(list: &[String], what: &str) -> bool {
     list.iter().any(|s| s == what)
 }
 
-pub(crate) fn centre(b: &Bounds) -> (f64, f64) {
-    (b.x + b.width / 2.0, b.y + b.height / 2.0)
-}
-
-fn inside(b: &Bounds, (x, y): (f64, f64)) -> bool {
-    x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height
-}
-
-/// In view when its centre is inside the viewport.
-pub(crate) fn in_view(b: &Bounds, viewport: &Bounds) -> bool {
-    inside(viewport, centre(b))
-}
-
 /// How a node can be reached.
-struct Reach {
-    /// Whether its middle is in the window.
+struct Reach<'t> {
+    /// Whether something has to be scrolled first.
+    away: bool,
+    /// Whether the node's middle is in view.
     in_view: bool,
-    /// The turn of the wheel that brings it out of what cuts it off.
+    /// The turn of the wheel that brings it out of a panel that cuts it off.
     turn: Option<ProbeWheel>,
+    /// The page or frame to scroll, if it is no panel.
+    out: Cut<'t>,
     /// Where to aim at it. A scroll does not aim.
     aimed: Option<(f64, f64)>,
 }
 
-impl Reach {
-    fn is_away(&self) -> bool {
-        !self.in_view || self.turn.is_some()
-    }
-}
-
-/// Finds out how to reach a node. A panel can cut off what lies in the window
-/// too. That costs a question, so it is asked only once aiming has failed.
-async fn reach(
+/// Finds out how to reach a node. What is out of view is brought there in the
+/// page or the frame it is in.
+async fn reach<'t>(
     actor: &Actor<'_>,
-    root: &Node,
-    node: &Node,
+    root: &'t Node,
+    node: &'t Node,
     intent: Intent,
     session: &str,
-) -> ActResult<Reach> {
-    let in_view = in_view(&node.bounds, &root.bounds);
-    let mut turn = None;
+) -> ActResult<Reach<'t>> {
+    let out = cut(root, node);
+    let in_view = out.is_none();
+    let mut out = out.unwrap_or_else(|| shown(root, node));
+    // A panel can cut off what lies in view too. That costs a question, so it
+    // is asked only once aiming has failed; a scroll does not aim.
     let mut aimed = None;
+    let mut turn = None;
     if in_view && intent != Intent::Scroll {
         match pick_point(actor, root, node, session).await {
             Ok(point) => aimed = Some(point),
             Err(covered) if covered.data.kind != ErrorKind::NotActionable => return Err(covered),
             Err(covered) => {
-                turn = actor.tree.wheel(&node.id).await?;
+                turn = panel_turn(actor, root, &out).await?;
                 if turn.is_none() {
                     return Err(covered);
                 }
             }
         }
     } else {
-        turn = actor.tree.wheel(&node.id).await?;
+        turn = panel_turn(actor, root, &out).await?;
+    }
+    // The panel can be out of view where the wheel is to be turned over it:
+    // the page or the frame that cuts it off there is scrolled first.
+    let off = turn.and_then(|(turn, node)| cut_part(root, node, at_point(&turn)));
+    let mut turn = turn.map(|(turn, _)| turn);
+    let away = !in_view || turn.is_some();
+    if let Some(off) = off {
+        turn = None;
+        out = off;
     }
     Ok(Reach {
+        away,
         in_view,
         turn,
+        out,
         aimed,
     })
 }
@@ -981,6 +1083,41 @@ fn towards(b: &Bounds, points: Vec<(f64, f64)>) -> Vec<((f64, f64), (f64, f64))>
     points.into_iter().map(turn).collect()
 }
 
+/// The point to turn the wheel at, as a box to bring into view.
+fn at_point(turn: &ProbeWheel) -> Bounds {
+    Bounds {
+        x: turn.x,
+        y: turn.y,
+        width: 1.0,
+        height: 1.0,
+    }
+}
+
+/// The next turn of the wheel over a panel that hides what is to be brought
+/// into view, with the id of a node in the panel's document. Each document
+/// knows its own panels only. The outermost comes first, as the wheel cannot
+/// be turned over one that is itself hidden.
+async fn panel_turn<'t>(
+    actor: &Actor<'_>,
+    root: &'t Node,
+    out: &Cut<'t>,
+) -> ActResult<Option<(ProbeWheel, &'t str)>> {
+    let (mut node, mut what, mut part) = (out.node, out.what, None);
+    let mut found = None;
+    for Around { page, frame, .. } in pages(root, node).into_iter().rev() {
+        if let Some(turn) = actor.tree.wheel(node, part.as_ref()).await? {
+            what = at_point(&turn);
+            found = Some((turn, node));
+        }
+        // What the frame does not show, no panel around it can.
+        if !inside(&page.bounds, centre(&what)) {
+            what = page.bounds;
+        }
+        (node, part) = (frame, Some(what));
+    }
+    Ok(found)
+}
+
 /// Turns the wheel at `at`, then settles.
 async fn turn_wheel(actor: &Actor<'_>, at: (f64, f64), by: (f64, f64)) -> ActResult<()> {
     let scroll = Input::Scroll { at, by };
@@ -989,33 +1126,37 @@ async fn turn_wheel(actor: &Actor<'_>, at: (f64, f64), by: (f64, f64)) -> ActRes
     settle_first(actor, marks).await
 }
 
-/// The viewport's centre, rounded: the wheel takes whole pixels.
-fn viewport_centre(root: &Node) -> (f64, f64) {
-    let (x, y) = centre(&root.bounds);
+/// The centre of a box, rounded: the wheel takes whole pixels.
+fn rounded(b: &Bounds) -> (f64, f64) {
+    let (x, y) = centre(b);
     (x.round(), y.round())
 }
 
-/// Where to turn the wheel to scroll the target into view: the viewport's
-/// centre, then the visible centre of each node around the target, nearest
-/// first, and of one node in each, where a hit-test lands inside that node. The tree leaves out
-/// plain wrappers, so a node here is not always the element that scrolls,
-/// but a turn over the target's own table or list reaches the scroller
-/// holding it whenever something else sits under the viewport's centre.
-async fn wheel_points(actor: &Actor<'_>, root: &Node, target: &Node) -> ActResult<Vec<(f64, f64)>> {
+/// Where to turn the wheel to scroll the target into view: the centre of what
+/// shows of its page or frame, then the visible centre of each node around
+/// the target, nearest first, and of one node in each, where a hit-test lands inside that node. The
+/// tree leaves out plain wrappers, so a node here is not always the element
+/// that scrolls, but a turn over the target's own table or list reaches the
+/// scroller holding it whenever something else sits under the viewport's
+/// centre. If a frame does, points beside it come before those over it.
+async fn wheel_points(
+    actor: &Actor<'_>,
+    cut: &Cut<'_>,
+    target: &Node,
+) -> ActResult<Vec<(f64, f64)>> {
     let mut around = vec![];
-    path_to(root, &target.id, &mut around);
-    let mut points = vec![viewport_centre(root)];
-    // around[0] is the root, whose box is the viewport.
+    path_to(cut.page, &target.id, &mut around);
+    let mut points = vec![rounded(&cut.seen)];
+    // around[0] is the page itself, whose box is the viewport.
     for container in around.iter().skip(1).rev() {
         // Then what it holds, up to the first that can be seen: something
         // else can lie over the centre and keep the wheel, as a map does.
         for n in std::iter::once(*container).chain(&container.children) {
-            let b = clip(&n.bounds, &root.bounds);
+            let b = clip(&n.bounds, &cut.seen);
             if b.width < 1.0 || b.height < 1.0 {
                 continue;
             }
-            let (x, y) = centre(&b);
-            let point = (x.round(), y.round());
+            let point = rounded(&b);
             if points.contains(&point) {
                 continue;
             }
@@ -1030,11 +1171,35 @@ async fn wheel_points(actor: &Actor<'_>, root: &Node, target: &Node) -> ActResul
             }
         }
     }
+    if over_frame(cut.page, points[0]) {
+        let Bounds {
+            x,
+            y,
+            width,
+            height,
+        } = cut.seen;
+        let beside = BESIDE.map(|(fx, fy)| (x + width * fx, y + height * fy));
+        points.extend(beside.map(|(x, y)| (x.round(), y.round())));
+        points.sort_by_key(|at| over_frame(cut.page, *at));
+    }
     Ok(points)
 }
 
+/// Where to turn the wheel past a frame in the middle, as fractions of what
+/// shows of the page.
+const BESIDE: [(f64, f64); 8] = [
+    (0.5, 0.25),
+    (0.5, 0.75),
+    (0.25, 0.5),
+    (0.75, 0.5),
+    (0.5, 0.05),
+    (0.5, 0.95),
+    (0.05, 0.5),
+    (0.95, 0.5),
+];
+
 /// Pushes the nodes from `n` down to, not including, the one with this id.
-fn path_to<'t>(n: &'t Node, id: &str, out: &mut Vec<&'t Node>) -> bool {
+pub(crate) fn path_to<'t>(n: &'t Node, id: &str, out: &mut Vec<&'t Node>) -> bool {
     if n.id == id {
         return true;
     }
@@ -1068,7 +1233,7 @@ async fn pick_point(
     target: &Node,
     session: &str,
 ) -> ActResult<(f64, f64)> {
-    let b = clip(&target.bounds, &root.bounds);
+    let b = clip(&target.bounds, &seen_around(root, &target.id));
     let mut blocker = None;
     for (fx, fy) in AIM_POINTS {
         let point = (b.x + b.width * fx, b.y + b.height * fy);
@@ -1091,17 +1256,6 @@ async fn pick_point(
         ),
         session,
     ))
-}
-
-fn clip(b: &Bounds, viewport: &Bounds) -> Bounds {
-    let x = b.x.max(viewport.x);
-    let y = b.y.max(viewport.y);
-    Bounds {
-        x,
-        y,
-        width: (b.x + b.width).min(viewport.x + viewport.width) - x,
-        height: (b.y + b.height).min(viewport.y + viewport.height) - y,
-    }
 }
 
 /// The nodes around the one with this id, nearest first, as action records

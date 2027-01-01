@@ -32,7 +32,7 @@ use spul_timeline::{Hash, TimelineWriter};
 /// it is in CI, where a missing browser fails the run.
 pub async fn launch() -> Option<Browser> {
     let options = options()?;
-    Some(within(Browser::launch(&options)).await.unwrap())
+    Some(Browser::launch(&options).await.unwrap())
 }
 
 /// The browser the tests drive, or `None` when the test should skip.
