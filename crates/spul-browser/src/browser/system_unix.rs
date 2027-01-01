@@ -1,7 +1,7 @@
 //! What driving a browser takes on every system but Windows: a process is
 //! stopped with a signal, and found by its pid.
 
-use std::{path::Path, process::Stdio};
+use std::{path::Path, process::Stdio, time::Duration};
 
 use serde_json::Value;
 use tokio::process::Child;
@@ -19,6 +19,10 @@ pub(super) use processes::{end_processes_naming, is_alive, still_named};
 /// once that Chrome could not start. Over pipes, as on Windows, it takes a
 /// minute to.
 pub(super) const BIDI_ARGS: &[&str] = &[];
+
+/// How long removing a profile is tried for. Its browser is waited for
+/// first, and a file that one still has open can be removed here.
+pub(super) const PROFILE_FREE: Duration = super::BROWSER_EXIT;
 
 /// What uses a profile. Nothing holds it here: those processes are found by
 /// the profile they name.
