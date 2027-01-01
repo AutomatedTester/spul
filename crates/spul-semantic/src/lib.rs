@@ -13,17 +13,19 @@
 //! - actions: `press` (tap or choose) and `type` (accepts text).
 
 mod diff;
+mod frames;
 mod resolve;
 mod store;
 pub mod web;
 
 pub use diff::diff_trees;
+pub use frames::is_page;
 pub use resolve::{check, matching, name_matches, resolve, Resolution};
 pub use store::TreeStore;
 
 use async_trait::async_trait;
 use spul_protocol::{
-    protocol::{Node, ProbeWheel},
+    protocol::{Bounds, Node, ProbeWheel},
     tool::{ToolError, ToolResult},
 };
 
@@ -40,6 +42,27 @@ pub struct Look {
     pub root: Node,
 }
 
+/// Whose probe knows a node of the tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The frame it is in, by its browsing context; `None` for the app itself.
+    pub frame: Option<String>,
+    /// The id that the frame's own probe gave it.
+    pub node: String,
+    /// The documents it is in, the app's own first: all that has to stand
+    /// still for the node to. Empty from a source with only one document.
+    pub around: Vec<Shown>,
+}
+
+/// A document that a tree has a part of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// Named as [`Look::document`] is.
+    pub document: Option<String>,
+    /// The version its own probe gave that part.
+    pub version: u64,
+}
+
 /// Where the tree comes from: in-page script, or the engine itself.
 #[async_trait]
 pub trait TreeSource: Send + Sync {
@@ -50,11 +73,21 @@ pub trait TreeSource: Send + Sync {
         let look = self.look().await?;
         Ok((look.version, look.root))
     }
+    /// Whose probe knows this node of the last tree, for a command about it.
+    fn place(&self, node: &str) -> Place {
+        Place {
+            frame: None,
+            node: node.to_owned(),
+            around: Vec::new(),
+        }
+    }
     /// The id of the deepest node a hit-test at this point returns, if any.
     async fn hit_test(&self, x: f64, y: f64) -> ToolResult<Option<String>>;
     /// The next turn of the wheel towards a node that a panel, not the page,
-    /// cuts off. `None` if no panel does, or the source cannot tell.
-    async fn wheel(&self, _node: &str) -> ToolResult<Option<ProbeWheel>> {
+    /// cuts off, or towards `part` of it, a box of the viewport. Only panels in
+    /// the node's own document count. `None` if none does, or the source
+    /// cannot tell.
+    async fn wheel(&self, _node: &str, _part: Option<&Bounds>) -> ToolResult<Option<ProbeWheel>> {
         Ok(None)
     }
 }

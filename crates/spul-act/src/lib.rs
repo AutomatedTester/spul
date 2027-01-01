@@ -30,6 +30,7 @@ mod pipeline;
 mod select_all;
 mod settle;
 mod tick;
+mod view;
 
 #[cfg(test)]
 mod fake;

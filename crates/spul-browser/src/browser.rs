@@ -54,11 +54,11 @@ use tokio::{
 };
 
 use crate::{
-    bidi::{Awaited, BidiClient, BidiEvent},
+    bidi::{Awaited, BidiClient, BidiError, BidiEvent},
     history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
     on_demand::{self, Imports, Lane, News, Round},
-    BrowserSession,
+    BrowserSession, Snapshot,
 };
 
 #[cfg_attr(windows, path = "browser/system_windows.rs")]
@@ -84,6 +84,23 @@ const PROBE_CALL: &str = "async (json) => {\
       throw new Error('there is no probe in this document');\
     const reply = await globalThis.__spulProbe.call(JSON.parse(json));\
     return JSON.stringify(reply === undefined ? null : reply);\
+    }";
+
+/// The same for a frame, with null from one that has no probe.
+const PROBE_CALL_FRAME: &str = "async (json) => {\
+    if (typeof globalThis.__spulProbe?.call !== 'function') return null;\
+    const reply = await globalThis.__spulProbe.call(JSON.parse(json));\
+    return JSON.stringify(reply === undefined ? null : reply);\
+    }";
+
+/// Asks the probe for its tree, and gives with it the windows of the frames
+/// that are in it: BiDi writes a window as its browsing context. Null without
+/// a probe.
+const PROBE_SNAPSHOT: &str = "async (json) => {\
+    const probe = globalThis.__spulProbe;\
+    if (typeof probe?.call !== 'function') return null;\
+    const reply = await probe.call(JSON.parse(json));\
+    return [JSON.stringify(reply), ...(reply.frames ? probe.frames : [])];\
     }";
 
 /// How long Chrome may take over an input before Spul asks whether it answers
@@ -181,6 +198,14 @@ fn probe_call_params_to(target: Value, command: &Value) -> Value {
         "target": target,
         "awaitPromise": true,
     })
+}
+
+/// Reads a probe's reply, which is JSON text, from how BiDi writes it.
+fn probe_reply(value: &Value) -> ToolResult<Value> {
+    let text = value["value"]
+        .as_str()
+        .ok_or_else(|| internal(format!("the probe's reply is not JSON text: {value}")))?;
+    serde_json::from_str(text).map_err(|e| internal(format!("the probe's reply: {e}")))
 }
 
 /// The windows of a document's frame elements, in document order.
@@ -720,25 +745,102 @@ impl Driving<'_> {
         context: &str,
         command: &Value,
     ) -> ToolResult<(Option<String>, Value)> {
-        let result = self
-            .bidi
-            .command("script.callFunction", probe_call_params(context, command))
-            .await?;
-        if result["type"] == "exception" {
-            return Err(internal(format!(
-                "the probe threw: {}",
-                result["exceptionDetails"]["text"]
-                    .as_str()
-                    .unwrap_or("unknown exception")
-            )));
-        }
-        let text = result["result"]["value"]
-            .as_str()
-            .ok_or_else(|| internal(format!("the probe's reply is not JSON text: {result}")))?;
-        let reply =
-            serde_json::from_str(text).map_err(|e| internal(format!("the probe's reply: {e}")))?;
-        Ok((result["realm"].as_str().map(str::to_owned), reply))
+        let (document, reply) = self.ask_probe(probe_call_params(context, command)).await?;
+        Ok((document, probe_reply(&reply)?))
     }
+
+    async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<Option<Snapshot>> {
+        let context = frame.unwrap_or(self.context);
+        let mut call = probe_call_params(context, &json!(ProbeCommand::Snapshot));
+        call["functionDeclaration"] = json!(PROBE_SNAPSHOT);
+        let asked = match frame {
+            None => Some(self.ask_probe(call).await?),
+            Some(_) => self.ask_frame(call).await?,
+        };
+        let Some((document, reply)) = asked.filter(|(_, reply)| reply["type"] != "null") else {
+            return Ok(None);
+        };
+        let parts = reply["value"].as_array().map(Vec::as_slice);
+        let Some([reply, windows @ ..]) = parts else {
+            return Err(internal(format!(
+                "the probe's snapshot is no list: {reply}"
+            )));
+        };
+        let context = |window: &Value| window["value"]["context"].as_str().map(str::to_owned);
+        Ok(Some(Snapshot {
+            document,
+            reply: probe_reply(reply)?,
+            frames: windows.iter().map(context).collect(),
+        }))
+    }
+
+    async fn probe_call_frame(&self, frame: &str, command: &Value) -> ToolResult<Option<Value>> {
+        let mut call = probe_call_params(frame, command);
+        call["functionDeclaration"] = json!(PROBE_CALL_FRAME);
+        match self.ask_frame(call).await? {
+            Some((_, reply)) if reply["type"] != "null" => Ok(Some(probe_reply(&reply)?)),
+            _ => Ok(None),
+        }
+    }
+
+    async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+        let asked = self.ask_frame(noop(frame)).await?;
+        Ok(asked.and_then(|(document, _)| document))
+    }
+
+    /// Makes a call in a frame, as [`ask_probe`](Self::ask_probe) does.
+    /// `None` if the frame is gone. One on its way to another page has no
+    /// document for a moment, so it is asked again.
+    async fn ask_frame(&self, call: Value) -> ToolResult<Option<(Option<String>, Value)>> {
+        let mut asked = 1;
+        loop {
+            match self.bidi.command("script.callFunction", call.clone()).await {
+                Ok(result) => return returned(result).map(Some),
+                Err(BidiError::Command { error, .. }) if error == "no such frame" => {
+                    return Ok(None)
+                }
+                Err(BidiError::Command { .. }) if asked < FRAME_ASKED => {
+                    asked += 1;
+                    tokio::time::sleep(FRAME_ASKED_AFTER).await;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// Makes a call to a probe, and gives what it returned as BiDi writes it,
+    /// with the realm it ran in.
+    async fn ask_probe(&self, call: Value) -> ToolResult<(Option<String>, Value)> {
+        returned(self.bidi.command("script.callFunction", call).await?)
+    }
+}
+
+/// What a call to a probe returned, and the realm it ran in.
+fn returned(mut result: Value) -> ToolResult<(Option<String>, Value)> {
+    if result["type"] == "exception" {
+        return Err(internal(format!(
+            "the probe threw: {}",
+            result["exceptionDetails"]["text"]
+                .as_str()
+                .unwrap_or("unknown exception")
+        )));
+    }
+    let realm = result["realm"].as_str().map(str::to_owned);
+    Ok((realm, result["result"].take()))
+}
+
+/// How often a frame is asked something, at most, and how long after the last
+/// time.
+const FRAME_ASKED: u32 = 4;
+const FRAME_ASKED_AFTER: Duration = Duration::from_millis(25);
+
+/// A call that only finds out that a document answers.
+fn noop(context: &str) -> Value {
+    json!({
+        "functionDeclaration": "() => null",
+        "target": {"context": context},
+        "awaitPromise": false,
+    })
 }
 
 /// A browser's throwaway profile, or the temp directory a driver makes it
@@ -1755,7 +1857,7 @@ impl Driving<'_> {
 
     /// Asks the page nothing, to hear what it said before its answer.
     fn ask_page(&self) -> Awaited {
-        self.bidi.send("script.callFunction", self.noop())
+        self.bidi.send("script.callFunction", noop(self.context))
     }
 
     /// Asks the browser something that it answers once it has told of the
@@ -1773,20 +1875,11 @@ impl Driving<'_> {
         }
     }
 
-    /// A call that only finds out that the page answers.
-    fn noop(&self) -> Value {
-        json!({
-            "functionDeclaration": "() => null",
-            "target": {"context": self.context},
-            "awaitPromise": false,
-        })
-    }
-
     /// The realm of the document's window: BiDi gives each document its own.
     async fn document(&self) -> ToolResult<Option<String>> {
         let result = self
             .bidi
-            .command("script.callFunction", self.noop())
+            .command("script.callFunction", noop(self.context))
             .await?;
         Ok(result["realm"].as_str().map(str::to_owned))
     }
@@ -1836,10 +1929,12 @@ impl Driving<'_> {
                 stayed = navigations.stayed(self.context) => {
                     let ended = ProbeCommand::NavigationEnded { url: stayed.url, download: None };
                     // A page with no probe is not waiting for it either.
-                    self.bidi.send_and_forget(
-                        "script.callFunction",
-                        probe_call_params(&stayed.context, &json!(ended)),
-                    );
+                    for context in &stayed.contexts {
+                        self.bidi.send_and_forget(
+                            "script.callFunction",
+                            probe_call_params(context, &json!(ended)),
+                        );
+                    }
                 }
                 event = realms.recv() => match event {
                     Some(event) => self.reconnect(&event),
@@ -2058,6 +2153,19 @@ macro_rules! drive_session {
             }
             async fn probe_call_from(&self, command: Value) -> ToolResult<(Option<String>, Value)> {
                 self.driving().probe_call_from(command).await
+            }
+            async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<Option<Snapshot>> {
+                self.driving().probe_snapshot(frame).await
+            }
+            async fn probe_call_frame(
+                &self,
+                frame: &str,
+                command: Value,
+            ) -> ToolResult<Option<Value>> {
+                self.driving().probe_call_frame(frame, &command).await
+            }
+            async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+                self.driving().frame_document(frame).await
             }
             async fn remove_preload_script(&self, id: &str) -> ToolResult<()> {
                 self.driving().remove_preload_script(id).await

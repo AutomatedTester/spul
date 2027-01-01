@@ -55,7 +55,7 @@ whether it carries a probe and the workers that run beside it.
 | `port` | required | The port it listens on; Spul also sets `PORT`. |
 | `ready` | none | A path Spul polls with `GET` until it answers 2xx; without it, the service is ready once its port accepts connections. |
 | `env` | none | Extra environment variables. |
-| `database` | none | A key of `[databases]`, or a list of them; Spul sets the variable of each, `DATABASE_URL` or `REDIS_URL` unless it says otherwise. |
+| `database` | none | A key of `[databases]`, or a list of them; Spul sets the variable of each, `DATABASE_URL`, `REDIS_URL` or `MONGODB_URI` unless it says otherwise. |
 | `probe` | `true` for `node`, `python` and `ruby`, `false` for `other` | Whether Spul loads its service probe. |
 | `periodic` | none | Work on a schedule, which settling never waits for. |
 
@@ -111,8 +111,8 @@ follows a job from the process that queues it to the one that runs it is in
 
 ### Databases
 
-A database (`Database`) is a Postgres or a Redis one
-([below](#redis)). A Postgres database is built in one of two ways.
+A database (`Database`) is a Postgres, a Redis ([below](#redis)) or a
+MongoDB one ([below](#mongodb)). A Postgres database is built in one of two ways.
 `migrations` is a directory whose files Spul applies in name order. `migrate`
 (`Migrate`) is the project's own command, for a framework that keeps its
 migrations in a form only it can read:
@@ -249,17 +249,63 @@ variable = "CACHE_URL"
   with a tool error that says so. Redis has no build of its own for Windows;
   a compatible server works there.
 
+#### MongoDB
+
+A MongoDB database starts empty, or as the project's own command leaves it:
+
+```toml
+[databases.shop]
+engine = "mongodb"
+
+[databases.shop.migrate]
+command = ["npm", "run", "seed"]
+inputs = ["scripts/seed.js"]
+```
+
+- `migrate` is optional, and works as for Postgres: the command gets the URL,
+  what it writes is kept until the command or an input changes, and each
+  session has a copy. It has no `migrations`, `also` or `seed`.
+- A service gets its URL as `MONGODB_URI`, or in `variable`. The URL names a
+  database called as its key in `[databases]` is, such as
+  `mongodb://127.0.0.1:27017/shop`. The server is the session's alone, so an
+  app that names other databases on it itself can use them, and `migrate`
+  can fill them. The key cannot be `admin`, `config` or `local`, which are
+  MongoDB's own. The rules about variables are those for Redis, so a service
+  never gets the `MONGODB_URI` of the machine Spul runs on.
+- Each MongoDB database of a session is a server of its own, a replica set of
+  one, so transactions and change streams work.
+- A snapshot holds every database on the server but MongoDB's own. A restore
+  or a reset closes the services' connections, as for Postgres, and the URL
+  does not change.
+- What the probe records of it, and what it waits for, is in
+  [`probe.md`](probe.md), "MongoDB".
+- **Documents expire by the session's clock.** MongoDB deletes the documents
+  that a TTL index says are over by the machine's clock, which may be years
+  from the session's. That is turned off while `migrate` runs and in a session
+  whose clock is virtual. There Spul deletes them itself: before the services
+  start, after a reset or a restore, and at each stop of the clock on its way
+  to a new time, before any timer due then fires. What an open
+  transaction holds goes at the first stop after it. The documents of a
+  time-series collection do not expire in such a session, nor do those of a
+  clustered one that expire without an index.
+- **The server's own time stays real.** `$$NOW`, `$currentDate` and
+  `$$CLUSTER_TIME` give the machine's. An id or a date that the app's driver
+  makes has the session's.
+- Spul runs the `mongod` on `PATH`, or the one that `SPUL_MONGOD` names, of
+  version 7.0 or later. If there is none, the session fails to start with a
+  tool error that says so.
+
 ### What Spul sets in a service
 
 Spul starts each service in the slice with its `env` and these variables,
-which `env` cannot set. The schema rejects them there, except `REDIS_URL`
-and a name that a database's `variable` gives, which are a tool error when a
+which `env` cannot set. The schema rejects them there, except `REDIS_URL`,
+`MONGODB_URI` and a name that a database's `variable` gives, which are a tool error when a
 database of the service sets them too:
 
 | Variable | Value |
 | --- | --- |
 | `PORT` | The service's `port`. |
-| `DATABASE_URL`, `REDIS_URL` | The URL of each database it names, in that database's `variable` where it has one, and each variable of its `also`. |
+| `DATABASE_URL`, `REDIS_URL`, `MONGODB_URI` | The URL of each database it names, in that database's `variable` where it has one, and each variable of its `also`. |
 | `SPUL_SERVICE_<NAME>_URL` | For each other service, the URL that reaches it through the world. `<NAME>` is the service's name upper-cased, with `-` read as `_`. |
 | `SPUL_PROBE_URL`, `SPUL_PROBE_TOKEN`, `SPUL_SERVICE` | For a service with a probe: where its probe connects, the token that admits it, and the service's name (`ServiceProbeEnv`, [`probe.md`](probe.md)). |
 | `NODE_OPTIONS`, `PYTHONPATH`, `RUBYOPT` and `RUBYLIB` | For a service with a probe: the existing value with the probe added, so it loads before the application. |

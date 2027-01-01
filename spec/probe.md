@@ -710,7 +710,7 @@ without a probe.
   A query's `statement` is the text the driver sends, with its parameters
   as the driver's placeholders and each run of whitespace as one space;
   literals written into the text stay as they are. A command to Redis is a
-  query as well (see "Redis" below).
+  query as well (see "Redis" below), and so is one to MongoDB (see "MongoDB").
 - `escaped`: a time source, thread or native extension the probe could not
   take over, once per kind. The daemon records it on the clock stream and
   declares it as nondeterminism.
@@ -749,6 +749,51 @@ A probe that knows the service's Redis client does this for each command:
   session is busy with it. To follow a job from one process to another, the
   probe may keep marks of its own in the app's Redis, in the job's options or
   under keys that expire.
+
+### MongoDB
+
+A probe that knows the service's MongoDB driver does this for each command:
+
+- **What it records.** A `query` once the command is answered. `statement` is
+  the command, the collection, and in braces the fields that its filter
+  names, each once and in the order the filter has them:
+  `find orders {customer, lines.sku}`. A field inside `$and`, `$or` or `$nor`
+  counts as one of the filter's own, and inside an `$elemMatch` it has the
+  path to it. An operator, a value and an update's new contents are left out,
+  as a value may be a secret and often holds a time or a random id. An
+  aggregation has its stages in place of the fields, each with those of a
+  `$match`: `aggregate orders [$match {status}, $group, $sort]`. A command
+  with no filter has none, as `insert orders`; one on no collection is its
+  name alone, as `commitTransaction`. A command with several filters, as an
+  `update` of several, has the fields of them all, each once. A `bulkWrite`,
+  which can be on several collections, names each once and no fields:
+  `bulkWrite orders, lines`.
+- **How many rows.** For a read, how many documents came in the answer, or how
+  many values for a `distinct`; a `count` has 1. For a write, the `n` of the
+  answer: how many it inserted, matched or deleted, those an upsert added
+  included. For a `findAndModify`, 1 or 0. A write that asks for no
+  acknowledgement has 0, and is over once it is sent. A cursor's next batch is
+  a `getMore` of its own.
+- **What it does not record.** A command that MongoDB answers with an error, a
+  write with errors whose `n` is 0, and an empty answer to a `getMore` that
+  waited for something new, as how many of those there are depends on real
+  time.
+- **Which database.** The probe gives the server's `host:port` as `database`,
+  and the daemon puts the name from `[databases]` in its place.
+- **What is work.** A command is work until it is answered, and so is waiting
+  for a connection to send it on, and the driver's wait before it tries
+  something again. A `getMore` that waits for something new,
+  of a change stream or a tailable cursor, is not.
+- **What the driver asks for itself** (`hello`, signing in, `ping`,
+  `endSessions`, `killCursors`) is neither recorded nor work.
+- **Time.** The driver's own timers, by which it watches the server and its
+  connections, keep to real time and are no timers of the session's clock.
+  Its ids (`ObjectId`) and the app's dates come from the session's clock, and
+  what is random in an id from the session's seed: where the driver draws that
+  from a source the probe does not take over, as PyMongo does, the probe seeds
+  the driver's own generator.
+  The ids by which MongoDB knows the driver's sessions (`lsid`) are never
+  seeded: it refuses a write from a session that seems to go back.
 
 ### What the daemon asks
 

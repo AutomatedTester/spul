@@ -350,6 +350,7 @@ impl Wired {
                 world.device.as_ref(),
                 world.clock.as_ref(),
                 world.seed,
+                world.headers.as_ref(),
             )
         })
         .await
