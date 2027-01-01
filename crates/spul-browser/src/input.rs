@@ -81,6 +81,8 @@ const FRAME_AT: &str = r#"(x, y) => {
 /// Whether a wheel turned at a point by so much scrolls anything of this
 /// document, whose frame may keep the page itself from scrolling.
 const SCROLLS_AT: &str = r#"(x, y, dx, dy, may) => {
+  // A page on its way has no root element for a moment.
+  if (!document.documentElement) return false;
   let el = document.elementFromPoint(x, y);
   while (el?.shadowRoot) {
     const inner = el.shadowRoot.elementFromPoint(x, y);
