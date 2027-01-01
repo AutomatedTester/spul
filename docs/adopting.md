@@ -170,7 +170,8 @@ migrations = "db/migrations"
 
 - **`variable`** is `DATABASE_URL` if you leave it out, and **`url`** is
   `sqlite:///{path}`, which SQLAlchemy and most readers of such a URL take. Prisma
-  reads `file:{path}`, and Rails `sqlite3:{path}`.
+  reads `file:{path}`, Rails `sqlite3:{path}`, and SQLAlchemy with aiosqlite
+  `sqlite+aiosqlite:///{path}`.
 - **With a command**, put `[databases.notes.migrate]` in the place of `migrations`,
   with the `command` and its `inputs`. It gets the same variable.
 - **If the app makes its tables itself** as it starts, leave both out.

@@ -84,6 +84,8 @@ struct Service {
 struct Database {
     /// Whether it is SQLite, and not Postgres.
     sqlite: bool,
+    /// The variable, when that is not `DATABASE_URL`.
+    variable: Option<String>,
     /// The form of its variable, when that is not the engine's usual one.
     url: Option<&'static str>,
     /// Its further databases: variable and name.
@@ -362,6 +364,9 @@ fn write_service(out: &mut String, name: &str, dir: &str, port: i64, service: &S
         "postgres"
     };
     out.push_str(&format!("[databases.{name}]\nengine = \"{engine}\"\n"));
+    if let Some(variable) = &database.variable {
+        out.push_str(&format!("variable = {}\n", quoted(variable)));
+    }
     if let Some(url) = database.url {
         out.push_str(&format!("url = {}\n", quoted(url)));
     }
@@ -685,9 +690,23 @@ impl Project {
 /// builds its tables.
 const NO_MIGRATE: &str = "It uses Postgres, and nothing found says how its tables are made. Declare it in [databases] with the command that makes them.";
 
+/// Whether the code in `dir` has `text`, in a file whose name ends in one of
+/// `kinds`. Its tests, and what is deep in it, are not looked in.
+fn code_has(dir: &Path, kinds: &[&str], text: &str, depth: usize) -> bool {
+    names(dir).into_iter().any(|(name, is_dir)| {
+        let path = dir.join(&name);
+        if is_dir {
+            let app = !name.starts_with('.') && !NO_APPS.contains(&name.as_str());
+            return app && depth > 0 && code_has(&path, kinds, text, depth - 1);
+        }
+        let code = kinds.iter().any(|kind| name.ends_with(kind));
+        code && fs::read_to_string(path).is_ok_and(|code| code.contains(text))
+    })
+}
+
 /// The note for an app that has SQLite, and reads its file's path in a form
 /// that nothing found says.
-const OWN_FILE: &str = "It uses SQLite. For a file of its own in each test, have it read the file's path from a variable, and declare it in [databases] with engine = \"sqlite\" and the url in the form that it reads, such as \"{path}\" or \"file:{path}\".";
+const OWN_FILE: &str = "It uses SQLite. For a file of its own in each test, have it read the file's path from a variable, and declare it in [databases] with engine = \"sqlite\" and the url in the form that it reads, such as \"{path}\", \"file:{path}\" or \"sqlite+aiosqlite:///{path}\".";
 
 // JavaScript.
 
@@ -1005,7 +1024,14 @@ fn node_service(
         if database.is_none() {
             notes.push(NO_MIGRATE.into());
         }
-    } else if sqlite {
+    } else if sqlite
+        || code_has(
+            &project.at(""),
+            &[".js", ".mjs", ".cjs", ".ts"],
+            "node:sqlite",
+            3,
+        )
+    {
         notes.push(OWN_FILE.into());
     }
     notes.extend(project.service_asks_for());
@@ -1383,6 +1409,44 @@ fn postgres(needs: &dyn Fn(&str) -> bool) -> bool {
         .any(|name| needs(name))
 }
 
+fn mysql(needs: &dyn Fn(&str) -> bool) -> bool {
+    [
+        "mysqlclient",
+        "pymysql",
+        "aiomysql",
+        "asyncmy",
+        "mysql-connector-python",
+    ]
+    .iter()
+    .any(|name| needs(name))
+}
+
+/// The variable that Django's settings read their database's URL from, by
+/// django-environ, dj-database-url or themselves.
+fn url_variable(settings: &str) -> Option<String> {
+    // The first text in quotes, if nothing but spaces is before it.
+    let text = |after: &str| {
+        let after = after.trim_start();
+        let quote = after.chars().next().filter(|c| "\"'".contains(*c))?;
+        Some(after[1..].split_once(quote)?.0.to_string())
+    };
+    let usual = || "DATABASE_URL".to_string();
+    for call in ["env.db(", "env.db_url("] {
+        if let Some((_, after)) = settings.split_once(call) {
+            return Some(text(after).unwrap_or_else(usual));
+        }
+    }
+    if let Some((_, after)) = settings.split_once("dj_database_url.config(") {
+        let named = after.split(')').next()?.split_once("env=");
+        return Some(
+            named
+                .and_then(|(_, after)| text(after))
+                .unwrap_or_else(usual),
+        );
+    }
+    settings.contains("DATABASE_URL").then(usual)
+}
+
 fn django(
     project: &Project,
     dir: &str,
@@ -1434,19 +1498,34 @@ fn django(
     // The settings are a module or a package of them.
     let path = inside(&settings.replace('.', "/"));
     let module = [format!("{path}.py"), path];
-    let text = project.read(&module[0]) + &project.read(&format!("{}/__init__.py", module[1]));
+    // Settings for each place are in a package, and have most from another
+    // module in it.
+    let split = (settings.split('.').count() > 2)
+        .then(|| module[1].rsplit_once('/'))
+        .flatten()
+        .map(|(package, _)| package.to_string());
+    let package = split.clone().unwrap_or(module[1].clone());
+    let mut read = vec![module[0].clone()];
+    let beside = names(&project.at(&package)).into_iter();
+    read.extend(beside.filter_map(|(name, _)| {
+        let path = join(&package, &name);
+        (name.ends_with(".py") && path != module[0]).then_some(path)
+    }));
+    let text: String = read.iter().map(|path| project.read(path) + "\n").collect();
     let text = uncommented(&text, "#");
-    let sqlite = !postgres(needs) && text.contains("sqlite");
-    // django-environ and dj-database-url read a URL.
-    let reads_url = ["DATABASE_URL", "dj_database_url", "env.db("]
-        .iter()
-        .any(|reads| text.contains(reads));
-    if postgres(needs) || sqlite && reads_url {
+    let lines = text
+        .lines()
+        .map(|line| line.split(" #").next().unwrap_or(line));
+    let text = lines.collect::<Vec<_>>().join("\n");
+    let sqlite = !postgres(needs) && !mysql(needs) && text.contains("sqlite");
+    let variable = url_variable(&text).filter(|_| sqlite);
+    let module = split.map_or(module, |split| [split, String::new()]);
+    if postgres(needs) || variable.is_some() {
         let mut inputs = project.python_inputs();
         inputs.extend(
             module
                 .iter()
-                .find(|path| project.has(path))
+                .find(|path| !path.is_empty() && project.has(path))
                 .and_then(|path| project.path(path)),
         );
         let mut found = Vec::new();
@@ -1454,6 +1533,7 @@ fn django(
         inputs.extend(found.iter().filter_map(|path| project.path(path)));
         service.database = Some(Database {
             sqlite,
+            variable: variable.filter(|name| name != "DATABASE_URL"),
             migrate: run(&[&script, "migrate"]),
             inputs,
             ..Database::default()
@@ -1521,7 +1601,9 @@ fn fastapi(
         ..Service::default()
     };
     if !postgres(&needs) {
-        if needs("aiosqlite") {
+        if needs("aiosqlite")
+            || !mysql(&needs) && code_has(&project.at(""), &[".py"], "sqlite://", 3)
+        {
             notes.push(OWN_FILE.into());
         }
         return Some(service);
@@ -1630,7 +1712,9 @@ fn rails(project: &Project) -> Option<App> {
             "Its Sidekiq jobs need a Redis database in [databases], and Sidekiq in workers.".into(),
         );
     }
-    let sqlite = gem("sqlite3") && !gem("pg");
+    // Some apps have SQLite only where they are developed.
+    let servers = ["pg", "mysql2", "trilogy", "activerecord-sqlserver-adapter"];
+    let sqlite = gem("sqlite3") && !servers.iter().any(|name| gem(name));
     if gem("pg") || sqlite {
         let mut inputs: BTreeSet<String> = ["config", "db"]
             .iter()
@@ -1640,6 +1724,7 @@ fn rails(project: &Project) -> Option<App> {
         inputs.extend(project.nearest(&["Gemfile.lock"]));
         service.database = Some(Database {
             sqlite,
+            variable: None,
             // Rails takes the engine from the URL's scheme.
             url: sqlite.then_some("sqlite3:{path}"),
             also: databases(&project.read("config/database.yml")),
