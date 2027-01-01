@@ -944,11 +944,7 @@ async fn run(
     method: Method,
     params: Value,
 ) -> Result<u8, Failure> {
-    let value = client.call(method, params).await?;
-    let result: RunResult = serde_json::from_value(value).map_err(|e| {
-        Failure::Transport(format!("daemon sent an unreadable {label} result: {e}"))
-    })?;
-    Ok(print_run(label, &result))
+    Ok(print_run(label, &client.call_run(method, params).await?))
 }
 
 /// Prints each item of a run, a summary, and where the codes of its errors
@@ -987,6 +983,9 @@ fn print_run(label: &str, result: &RunResult) -> u8 {
     println!("{label} {}: {word} ({detail})", result.run);
     if let Some(told) = told(result.error_code.as_deref(), result.reason.as_deref()) {
         println!("{told}");
+    }
+    if result.handles.iter().flatten().next().is_some() {
+        println!("  not all of it is listed: --max-bytes cut the rest");
     }
     let codes = result.items.iter().map(|item| &item.error_code);
     // A newer daemon's code may be one this spul cannot explain.

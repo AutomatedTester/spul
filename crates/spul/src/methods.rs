@@ -315,7 +315,7 @@ pub async fn command(method: Method, args: &[String]) -> u8 {
         return 0;
     }
     let params = Value::Object(parsed.params);
-    let answer = match call(method, parsed.daemon.clone(), params.clone()).await {
+    let answer = match call(method, parsed.daemon.clone(), params.clone(), parsed.json).await {
         Ended::Answered(answer) => answer,
         // The daemon has shut down already. Work still running on the
         // blocking pool, such as a test command, would hold the process
@@ -353,7 +353,9 @@ enum Ended {
     Stopped(u8),
 }
 
-async fn call(method: Method, daemon: Option<String>, params: Value) -> Ended {
+/// Calls `method`. The reply to one that runs builds or tests comes whole,
+/// unless it is printed `as_sent`.
+async fn call(method: Method, daemon: Option<String>, params: Value, as_sent: bool) -> Ended {
     let (url, ours) = match daemon {
         Some(url) => (url, None),
         None => match crate::in_process(crate::Limits::default()).await {
@@ -361,7 +363,14 @@ async fn call(method: Method, daemon: Option<String>, params: Value) -> Ended {
             Err(failure) => return Ended::Answered(Err(failure)),
         },
     };
-    let work = async { Client::connect(&url).await?.call(method, params).await };
+    let work = async {
+        let mut client = Client::connect(&url).await?;
+        if as_sent || !matches!(method, Method::BuildRun | Method::TestRun) {
+            return client.call(method, params).await;
+        }
+        let run = client.call_run(method, params).await?;
+        Ok(serde_json::to_value(run).expect("results always serialize"))
+    };
     // A daemon of its own stops with the command, even one stopped by a
     // signal: its shutdown ends what the engine started and keeps, such as
     // warm browsers, which a process killed outright leaves behind.
