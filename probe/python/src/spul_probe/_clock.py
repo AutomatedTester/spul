@@ -172,6 +172,11 @@ _IDLE_CPU_S = 0.0002
 _OTHERS_S = 1.0
 _HANDED_LOOKS = 1 if sys.platform == "linux" else 3
 
+#: How many times ``clock.advance`` lets a loop turn for what one timer woke,
+#: and how many where the loop does not say what it has left (uvloop).
+_TURNS = 100
+_BLIND_TURNS = 10
+
 #: How long ``clock.advance`` waits for the thread of a ``threading.Timer``
 #: to begin its wait.
 _BEGIN_S = 1.0
@@ -683,9 +688,9 @@ class VirtualClock:
         return self.state(fired)
 
     def _run_on_loop(self, timer):
-        """Runs a timer on its loop's thread, then lets that loop turn once,
-        so what the callback woke (tasks, futures) runs at this time too. A
-        loop whose thread sleeps on the clock meanwhile, or waits while
+        """Runs a timer on its loop's thread, then lets that loop turn until
+        nothing is left to run, so what the callback woke (tasks, futures, and
+        what waits for those) runs at this time too. A loop whose thread sleeps on the clock meanwhile, or waits while
         another thread does, has gone as far as it can. Returns the thread."""
         loop = timer._loop
         if loop.is_closed():
@@ -695,13 +700,20 @@ class VirtualClock:
                 heapq.heappush(self._pending, (timer.due, timer.seq, timer))
             raise RuntimeError("the event loop of a timer due at %r is not running" % timer.due)
         done = []
+        rested = []
         # uvloop does not say which thread it is on until it runs the timer.
         thread = [getattr(loop, "_thread_id", None), None]
 
         def turned():
+            ready = getattr(loop, "_ready", None)
             with self._lock:
                 done.append(True)
+                more = len(done) < (_BLIND_TURNS if ready is None else _TURNS if ready else 0)
+                if not more:
+                    rested.append(True)
                 self._turned.notify_all()
+            if more:
+                loop.call_soon(turned)
 
         def run():
             thread[:] = _thread.get_ident(), _thread.get_native_id()
@@ -729,8 +741,23 @@ class VirtualClock:
                             return thread[0]
                 self._turned.wait(0.001)
             else:
+                self._let_rest(loop, rested, thread)
                 return thread[0]
         raise RuntimeError("the event loop did not run a timer due at %r within %ss" % (timer.due, RUN_TIMEOUT_S))
+
+    def _let_rest(self, loop, rested, thread):
+        """Waits until a loop has ``rested`` or can go no further: what it
+        runs sleeps on the clock, or waits for something else, such as an
+        answer. ``thread`` is the loop's, by ident and native id. With the
+        lock."""
+        began = _real_monotonic()
+        watch = None
+        while not rested and not self._asleep(loop) and _real_monotonic() - began < _OTHERS_S:
+            if thread[0]:
+                watch = watch or _Watch(*thread)
+                if watch.waits(sys._current_frames()):
+                    return
+            self._turned.wait(0.001)
 
     def _run_internal(self, timer):
         """Runs a library's timer. Returns ``False`` when its loop is not
