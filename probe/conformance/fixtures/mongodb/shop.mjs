@@ -27,6 +27,12 @@ const routes = {
     return { id: insertedId, made: insertedId.getTimestamp() };
   },
   "/find": async ({ filter, options }) => (await orders.find(filter, options).toArray()).length,
+  // Who signs in is signed in for an hour.
+  "/sign-in": async ({ customer }) => {
+    await db.collection("sessions").createIndex({ began: 1 }, { expireAfterSeconds: 3600 });
+    await db.collection("sessions").insertOne({ customer, began: new Date() });
+  },
+  "/signed-in": async () => db.collection("sessions").distinct("customer"),
   "/reads": async () => [
     await orders.countDocuments({ total: { $gt: 1 } }),
     await orders.estimatedDocumentCount(),
@@ -121,7 +127,7 @@ const server = createServer(async (request, response) => {
   for await (const chunk of request) body += chunk;
   try {
     const answer = await routes[request.url](JSON.parse(body || "{}"));
-    response.end(JSON.stringify(answer ?? null));
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer ?? null));
   } catch (error) {
     console.error(error);
     response.writeHead(500).end(JSON.stringify(String(error)));

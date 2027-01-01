@@ -1,11 +1,11 @@
 //! The MongoDB servers of a slice. Skipped where the machine has no MongoDB,
 //! unless `SPUL_REQUIRE_MONGODB` is `1`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use bson::{doc, spec::BinarySubtype, Binary, Document};
+use bson::{doc, spec::BinarySubtype, Binary, DateTime, Document};
 use serde_json::json;
 use spul_protocol::{services::Database, tool::ToolResult};
 use spul_service::{databases::Databases, engine::Server, mongodb, Mongodb, Recipe};
@@ -168,6 +168,97 @@ async fn documents_expire_by_the_machines_clock_only_once_time_is_said_to_be_rea
     assert!(!expires().await);
     server.time_is_real().await.unwrap();
     assert!(expires().await);
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn documents_expire_by_the_clock_they_are_given() {
+    let Some(server) = serve(&Databases::default(), &empty()).await else {
+        return;
+    };
+    const START: i64 = 946_684_800_000;
+    let at = |s: i64| DateTime::from_millis(START + s * 1000);
+    let index = |key: &str, more: Document| {
+        let mut index = doc! {"key": {key: 1}, "name": key};
+        index.extend(more);
+        doc! {"createIndexes": "orders", "indexes": [index]}
+    };
+    // In a database of the app's own, too.
+    for database in ["shop", "stock"] {
+        for command in [
+            index("seen", doc! {"expireAfterSeconds": 3600}),
+            index(
+                "until",
+                doc! {"expireAfterSeconds": 0, "partialFilterExpression": {"paid": false}},
+            ),
+            index("plain", doc! {}),
+            doc! {"insert": "orders", "documents": [
+                {"_id": "an hour", "seen": at(0)},
+                {"_id": "two hours", "seen": at(3600)},
+                {"_id": "first of several", "seen": [at(9000), at(0)]},
+                {"_id": "no date", "seen": "2000-01-01"},
+                {"_id": "no field", "plain": at(0)},
+                {"_id": "unpaid", "until": at(60), "paid": false},
+                {"_id": "paid", "until": at(60), "paid": true},
+            ]},
+        ] {
+            server.ask(database, command).await.unwrap();
+        }
+    }
+    let gone = || async {
+        let mut gone = Vec::new();
+        for database in ["shop", "stock"] {
+            let ids = server.ask(database, doc! {"distinct": "orders", "key": "_id"});
+            let ids = ids.await.unwrap();
+            let left = ids.get_array("values").unwrap();
+            let left: Vec<_> = left.iter().filter_map(|id| id.as_str()).collect();
+            let all = ["an hour", "two hours", "first of several", "unpaid"];
+            gone.push(
+                all.into_iter()
+                    .filter(|id| !left.contains(id))
+                    .collect::<Vec<_>>(),
+            );
+            for id in ["no date", "no field", "paid"] {
+                assert!(left.contains(&id), "{id}");
+            }
+        }
+        assert_eq!(gone[0], gone[1]);
+        gone.remove(0)
+    };
+    let mut clock = server.clock(BTreeSet::new()).unwrap();
+    let mut set = async |s: i64, ms: i64| {
+        let now = (START + s * 1000 + ms) as f64;
+        clock.set(now).await.unwrap();
+    };
+    set(0, 0).await;
+    assert!(gone().await.is_empty());
+    set(60, 0).await;
+    assert_eq!(gone().await, ["unpaid"]);
+    set(3600, -1).await;
+    assert_eq!(gone().await, ["unpaid"]);
+    set(3600, 0).await;
+    let hour = ["an hour", "first of several", "unpaid"];
+    assert_eq!(gone().await, hour);
+
+    // What a transaction holds stays until that is over.
+    let touch = doc! {"update": "orders", "updates": [
+        {"q": {"_id": "two hours"}, "u": {"$set": {"plain": 1}}},
+    ]};
+    server
+        .ask("shop", in_transaction(touch, true))
+        .await
+        .unwrap();
+    let began = Instant::now();
+    set(7200, 0).await;
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
+    let abort = in_transaction(doc! {"abortTransaction": 1}, false);
+    server.ask("admin", abort).await.unwrap();
+    set(7200, 0).await;
+    assert_eq!(gone().await.len(), 4);
     server.stop().await.unwrap();
 }
 
