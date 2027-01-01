@@ -55,7 +55,7 @@ whether it carries a probe and the workers that run beside it.
 | `port` | required | The port it listens on; Spul also sets `PORT`. |
 | `ready` | none | A path Spul polls with `GET` until it answers 2xx; without it, the service is ready once its port accepts connections. |
 | `env` | none | Extra environment variables. |
-| `database` | none | A key of `[databases]`, or a list of them; Spul sets the variable of each, `DATABASE_URL`, `REDIS_URL` or `MONGODB_URI` unless it says otherwise. |
+| `database` | none | A key of `[databases]`, or a list of them; Spul sets the variable of each, `DATABASE_URL`, `REDIS_URL` or `MONGODB_URI`, by its engine, unless it says otherwise. |
 | `probe` | `true` for `node`, `python` and `ruby`, `false` for `other` | Whether Spul loads its service probe. |
 | `periodic` | none | Work on a schedule, which settling never waits for. |
 
@@ -111,8 +111,10 @@ follows a job from the process that queues it to the one that runs it is in
 
 ### Databases
 
-A database (`Database`) is a Postgres, a Redis ([below](#redis)) or a
-MongoDB one ([below](#mongodb)). A Postgres database is built in one of two ways.
+A database (`Database`) is a Postgres, a MySQL or MariaDB
+([below](#mysql-and-mariadb)), a Redis ([below](#redis)) or a MongoDB one
+([below](#mongodb)). A Postgres, a MySQL or a MariaDB database is built in one
+of two ways.
 `migrations` is a directory whose files Spul applies in name order. `migrate`
 (`Migrate`) is the project's own command, for a framework that keeps its
 migrations in a form only it can read:
@@ -156,8 +158,8 @@ and gives each service that names the database its URL.
 
 Each session has a server of its own, with the databases as they were
 built. A daemon may build them once and give each session a copy, until a
-migration changes, or, for `migrate`, until its command, `dir`, `env` or an
-input does. It does not when a file in `migrations` reads another file or
+migration changes, or, for `migrate`, until its command, `dir`, `env`, an
+input or the form of its URL does. It does not when a file in `migrations` reads another file or
 server, or writes the time. A row that a migration or a command inserts may
 still take its time or random id from the real clock, and then has the same
 value in every session given that copy.
@@ -294,6 +296,55 @@ inputs = ["scripts/seed.js"]
 - Spul runs the `mongod` on `PATH`, or the one that `SPUL_MONGOD` names, of
   version 7.0 or later. If there is none, the session fails to start with a
   tool error that says so.
+
+#### MySQL and MariaDB
+
+`engine = "mysql"` and `engine = "mariadb"` are two engines, as the two servers
+differ, and each runs only its own. All that is said of a Postgres database
+above, but for its clock, goes for one of these: `migrations` or `migrate`
+builds it, `also` names others beside it, and each session has a server of its
+own on a copy.
+
+```toml
+[databases.shop]
+engine = "mysql"
+url = "mysql+pymysql://{user}@{host}:{port}/{database}"
+
+[databases.shop.migrate]
+command = ["alembic", "upgrade", "head"]
+inputs = ["migrations"]
+```
+
+- A service gets its URL as `DATABASE_URL`, or in `variable`, such as
+  `mysql://spul@127.0.0.1:3306/shop`. The user has no password and
+  every right on the server, which is the session's alone. `url`
+  gives another form of it, and of those of `also`, for a library that reads
+  its driver from the URL, as SQLAlchemy does, or its settings. In it, `{host}`,
+  `{port}`, `{user}` and `{database}` stand for those, and it needs `{port}`
+  and `{database}`.
+- The files in `migrations` are run by the server's own client, so
+  `DELIMITER` works. No transaction is put around them: a statement that
+  changes a table ends one.
+- The names of the server's own databases (`mysql`, `sys`,
+  `information_schema` and `performance_schema`) cannot be a database's, nor
+  what one of `also` comes to. No two databases that are built, of whichever
+  engine, have the same name, as that is all a query's record says of its
+  database.
+- **The time in SQL is the session's, for a service with a probe.** Both
+  servers let a connection set the time that its statements read, so the
+  service's probe does that ([`probe.md`](probe.md), "MySQL and MariaDB"), and
+  `NOW()`, `CURRENT_TIMESTAMP`, `SYSDATE()` and the like give the session's
+  time wherever they stand: in a query, a column's default, `ON UPDATE`, a
+  trigger or a function. Spul starts the server with `sysdate_is_now`, without
+  which `SYSDATE()` would not. The server's time zone is UTC, on every machine.
+  While databases are built, and for a service with no
+  probe or a driver that the probe does not know, they give the real time.
+- Events (`CREATE EVENT`) do not run, as the server would run them by the
+  machine's clock.
+- Spul runs the `mysqld` or `mariadbd` on `PATH`, or the one in the directory
+  that `SPUL_MYSQL_BIN` or `SPUL_MARIADB_BIN` names: MySQL 8.0 or later, or
+  MariaDB 10.11 or later. If there is none, the session fails to start with a
+  tool error that says so. Neither server runs as root.
 
 ### What Spul sets in a service
 
