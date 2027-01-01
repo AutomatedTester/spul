@@ -10,6 +10,8 @@ require "puma"
 require "puma/server"
 require "sqlite3"
 
+# Rails takes what is in DATABASE_URL for a URL, which no path on Windows is.
+PATH = ENV.delete("DATABASE_URL")
 READ = "SELECT value FROM json_each('[1, 2, 3]')"
 
 # Through the gem itself.
@@ -69,7 +71,7 @@ class Records
   def script(sql) = ask { |db| db.raw_connection.execute_batch(sql) }
 end
 
-STORE = { "Ruby's sqlite3" => Plain, "Active Record" => Records }.fetch(ENV.fetch("STORE")).new(ENV.fetch("DATABASE_URL"))
+STORE = { "Ruby's sqlite3" => Plain, "Active Record" => Records }.fetch(ENV.fetch("STORE")).new(PATH)
 STORE.script(<<~SQL)
   CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL, at TEXT DEFAULT CURRENT_TIMESTAMP);
   CREATE TABLE IF NOT EXISTS log (note INTEGER, at INTEGER);

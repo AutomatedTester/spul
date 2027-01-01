@@ -14,6 +14,7 @@ import { remove } from "../src/postgres.ts";
 import { Service, unlessFailed } from "../src/service.ts";
 
 const START = Date.UTC(2000, 0, 31, 12, 30, 15, 250);
+const windows = process.platform === "win32";
 const TRACE_ID = "a21624277586e6a45bcb144877366f07";
 
 interface Library {
@@ -95,7 +96,9 @@ each("each statement is recorded once, in its request's trace", async (t, librar
   const read = "SELECT n.text, n.at, l.at AS logged FROM notes n JOIN log l ON l.note = n.id";
   const write = "INSERT INTO notes (text) VALUES (?)";
   assert.deepEqual(said(), [[write, 1], [read, 1], [write, 1], [read, 2]]);
-  assert.ok(queries(conn).every((r) => r.body.database === database), "each names the file");
+  // On Windows, Ruby leaves a short name such as RUNNER~1 as it is, with `/`.
+  const named = (name: unknown) => (windows && library.probe.runtime === "ruby" ? realpathSync.native(String(name)) : name);
+  for (const r of queries(conn)) assert.equal(named(r.body.database), database, "each names the file");
   assert.ok(early.every((r) => !/PRAGMA/i.test(r.body.statement as string)));
   await idle(conn);
 });
