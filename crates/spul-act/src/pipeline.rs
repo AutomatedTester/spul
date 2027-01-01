@@ -300,7 +300,12 @@ pub(crate) async fn perform(
                 frame,
             };
         }
-        actor.app.input(Input::Aim { at: point }).await?;
+        // A finger does not aim, and the mouse drags on a touch screen too.
+        let get_ready = match params.intent {
+            Intent::Drag => Input::Hover { at: point },
+            _ => Input::Aim { at: point },
+        };
+        actor.app.input(get_ready).await?;
 
         // Press only if nothing changed since aiming. Reading the tree fails
         // if its page goes meanwhile, which is no error if another came.
