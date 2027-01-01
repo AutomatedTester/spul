@@ -29,6 +29,7 @@ module SpulProbe
       def initialize(probe, connection, statement)
         @probe = probe
         @connection = connection
+        @database = connection.spul_file
         @statement = statement
         @trace = Trace.current
         @began = probe.now
@@ -38,6 +39,9 @@ module SpulProbe
 
       def took(rows) = @rows += rows
 
+      # It failed, so it is not recorded.
+      def failed = @done = true
+
       # Active Record's own, about the types and tables there are, are left out.
       def done(script: false)
         return if @done || Thread.current[Postgres::SCHEMA]
@@ -45,8 +49,8 @@ module SpulProbe
         @done = true
 
         # SQLite counts what the last statement to change something did.
-        @rows = @connection.changes if @rows.zero? && !script && @connection.total_changes != @changed
-        @probe.record({ kind: "query", database: @connection.spul_file, statement: @statement, rows: @rows,
+        @rows = @connection.changes if @rows.zero? && !script && !@connection.closed? && @connection.total_changes != @changed
+        @probe.record({ kind: "query", database: @database, statement: @statement, rows: @rows,
                         duration_ms: [@probe.now - @began, 0].max }, @trace)
       end
     end
@@ -256,7 +260,8 @@ module SpulProbe
           @spul_within = true
           taken = yield
         rescue ::SQLite3::Exception
-          @spul_asked = nil # It failed.
+          @spul_asked&.failed
+          @spul_asked = nil
           @spul_runs = false
           raise
         ensure
