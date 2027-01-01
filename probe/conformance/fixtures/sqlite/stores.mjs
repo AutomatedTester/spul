@@ -73,7 +73,7 @@ export const stores = {
           const rows = [];
           const row = (error, row) => {
             // So long that all is asked by then, and the end is told of with the rows.
-            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
             rows.push(error ? error.message : row);
           };
           db.each(sql, row, (error) => (error ? reject(error) : resolve(rows)));
