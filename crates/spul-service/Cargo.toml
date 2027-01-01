@@ -9,6 +9,7 @@ license.workspace = true
 
 [dependencies]
 spul-protocol.workspace = true
+async-trait.workspace = true
 sha2.workspace = true
 base64 = "0.22"
 flate2 = "1"
