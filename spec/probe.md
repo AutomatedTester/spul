@@ -75,6 +75,7 @@ globalThis.__spulProbe = {
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
   | `clock.now` | `ProbeClockState` |
   | `navigation.ended` | `null` |
+  | `tab.opened` | `null` |
   | `import.started` | `null` |
   | `import.ended` | `null` |
   | `answer.taken` | `true`, `false` or `null` |
@@ -181,6 +182,9 @@ globalThis.__spulProbe = {
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
+
+- `tab.opened` tells the top-level document that the daemon knows of a tab it
+  has opened (see "Opening a tab").
 
 - `import.started` tells a document that the browser reported a request of
   its own for `url`, code that it asked for after its HTML: a script, a
@@ -466,6 +470,16 @@ first wait for a file.
 Only the top-level document waits for the files of its own links. One that a link
 in a frame starts, or a page opened in another tab, is recorded when it comes,
 but no action waits for it.
+
+## Opening a tab
+
+A link, a form or `window.open` can open a tab. The browser tells the daemon of
+it a moment later, while the page has nothing left to do. So the probe of the
+document that opens it counts it as pending work, `tab`, from the click, the
+submit or the call until the daemon sends that document `tab.opened`, and for a
+second at most: a browser may refuse to open one, and the page does not hear of
+that. A frame's holds the page around it, as its other work does. What the daemon
+does then is in [platforms.md](platforms.md), "Tabs".
 
 ## The clock probe
 
@@ -784,6 +798,39 @@ A probe that knows the service's MongoDB driver does this for each command:
   the driver's own generator.
   The ids by which MongoDB knows the driver's sessions (`lsid`) are never
   seeded: it refuses a write from a session that seems to go back.
+
+### MySQL and MariaDB
+
+A query to one is recorded, and is work, as one to Postgres is, but for this:
+
+- **What it records.** `statement` is the text that the app gave its driver,
+  before any values are put into it: many drivers write those into the text
+  themselves, where they may be a secret, a time or a random id. So its
+  placeholders are the driver's own, `?` or `%s`. Each run of whitespace
+  outside quotes is one space. Quotes are `'`, `"` and backticks, and in the
+  first two a backslash keeps the character after it from ending them.
+  `database` is the name of the connection's database on the server, or `(none)`
+  if it has none.
+- **How many rows.** How many rows came, or for a statement that returns none
+  the number of affected rows in the server's answer. By that count an update
+  that changes nothing may have 0, or, if the driver asks for the rows it
+  found, 1, and an insert that turns into an update has 2.
+- **Time.** Under a virtual clock, a probe has each connection of the service
+  read the session's time: before a statement, it sends
+  `SET timestamp = <seconds since 1970, with a fraction>` on the same
+  connection if the clock has moved since it last did, or the connection is
+  new or was reset. So nothing comes between two statements while the clock
+  stands still, and `ROW_COUNT()` and `FOUND_ROWS()` answer for the statement
+  before them. These statements of the probe's own are neither recorded nor
+  work of their own.
+- **Times it cannot have.** A server takes 0 or less to mean the real time, and
+  some know no time after 2147483647, which is in January 2038. A probe sends
+  1 for an earlier time and 2147483647 for a later one, whatever the server,
+  and `escaped` once.
+
+What a driver asks for itself, such as signing in, choosing a character set or
+`COM_PING`, is neither recorded nor work, but opening a connection is work
+until it is open.
 
 ### What the daemon asks
 
