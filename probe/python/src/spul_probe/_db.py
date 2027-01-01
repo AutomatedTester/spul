@@ -226,6 +226,8 @@ def instrument_psycopg(probe):
     after_import("psycopg_pool.pool_async", lambda module: _own_check(module.AsyncConnectionPool, _its_own))
     after_import("psycopg_pool.pool_async", lambda module: _in_no_trace(module.AsyncConnectionPool))
     after_import("django.db.backends.base.base", lambda module: _instrument_django_connect(probe, module.BaseDatabaseWrapper))
+    # What it shows of a query in its log it has SQLite quote.
+    after_import("django.db.backends.sqlite3.operations", lambda module: _own_methods(module.DatabaseOperations, "last_executed_query"))
     after_import(
         "django.db.backends.postgresql.base",
         lambda module: _own_methods(module.DatabaseWrapper, "_configure_connection", "is_usable"),

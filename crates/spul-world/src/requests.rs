@@ -5,9 +5,12 @@
 use std::borrow::Cow;
 
 use serde_json::{Map, Value};
-use spul_protocol::world::{HeaderValue, TapeRequest, World, REDACTED};
+use spul_protocol::world::{TapeRequest, World};
 
-use crate::tape;
+use crate::{
+    redact::{self, Redactor},
+    tape,
+};
 
 /// The longest text of one value, and of a whole difference, in characters.
 const MAX_VALUE: usize = 80;
@@ -19,16 +22,15 @@ const FORM: &str = "application/x-www-form-urlencoded";
 #[derive(Debug, Clone, Default)]
 pub struct Rules {
     varies: Vec<String>,
-    redacted: Vec<String>,
+    redactor: Redactor,
 }
 
 impl Rules {
     pub fn of(world: &World) -> Rules {
         let varies = world.tapes.as_ref().and_then(|t| t.varies.clone());
-        let redacted = world.redact.as_ref().and_then(|r| r.fields.clone());
         Rules {
             varies: varies.unwrap_or_default(),
-            redacted: redacted.unwrap_or_default(),
+            redactor: Redactor::of(Some(world)),
         }
     }
 
@@ -40,7 +42,11 @@ impl Rules {
         now: &TapeRequest,
         app: Option<&str>,
     ) -> Option<String> {
-        let read = |r: &TapeRequest| tape::body(r.body.as_deref(), r.encoding);
+        let read = |r: &TapeRequest| {
+            let body = tape::body(r.body.as_deref(), r.encoding)?;
+            let redacted = self.redactor.body(&body, redact::content_type(&r.headers));
+            Ok::<_, String>(redacted.into_owned())
+        };
         let (was, is_now) = match (read(taped), read(now)) {
             (Ok(was), Ok(now)) => (was, now),
             // Nothing is the same as a body that cannot be read.
@@ -68,11 +74,6 @@ impl Rules {
         };
         let fields = |body: &[u8]| {
             let mut fields = read(body)?;
-            for name in &self.redacted {
-                each(&mut fields, name, &mut |object, key| {
-                    object.insert(key.into(), REDACTED.into());
-                });
-            }
             for name in &self.varies {
                 each(&mut fields, name, &mut |object, key| {
                     object.remove(key);
@@ -98,14 +99,18 @@ impl Rules {
 
 /// Whether the body of `request` is of this media type.
 fn is(request: &TapeRequest, media_type: &str) -> bool {
-    let named = request.headers.as_ref().and_then(|h| h.get("content-type"));
-    let named = match named {
-        Some(HeaderValue::One(v)) => v.as_str(),
-        Some(HeaderValue::Many(vs)) => vs.first().map_or("", String::as_str),
-        None => "",
-    };
-    let named = named.split(';').next().unwrap_or_default();
+    redact::content_type(&request.headers).is_some_and(|named| names(named, media_type))
+}
+
+/// Whether a content type is of this media type.
+fn names(content_type: &str, media_type: &str) -> bool {
+    let named = content_type.split(';').next().unwrap_or_default();
     named.trim().eq_ignore_ascii_case(media_type)
+}
+
+/// Whether a content type is a form's, url-encoded.
+pub(crate) fn is_form(content_type: &str) -> bool {
+    names(content_type, FORM)
 }
 
 /// A body that is a JSON object or array.
@@ -139,7 +144,7 @@ fn form(body: &[u8]) -> Option<Value> {
 }
 
 /// A form's text without its percent encoding.
-fn decoded(text: &[u8]) -> String {
+pub(crate) fn decoded(text: &[u8]) -> String {
     let mut out = Vec::with_capacity(text.len());
     let mut at = 0;
     while at < text.len() {
@@ -328,7 +333,7 @@ fn after_local_origin(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spul_protocol::world::{Redact, TapesDecl};
+    use spul_protocol::world::{HeaderValue, Redact, TapesDecl};
     use std::collections::BTreeMap;
 
     fn request(kind: &str, body: &str) -> TapeRequest {

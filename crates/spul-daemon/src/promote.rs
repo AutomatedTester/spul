@@ -131,9 +131,12 @@ fn element(locator: &Locator) -> Result<String, Error> {
             "the session found an element with no role; a promoted test finds elements by role and name only",
         ));
     };
-    Ok(match &locator.name {
-        Some(name) => format!("{scope}.role({}, {})", lit(role), lit(name)),
-        None => format!("{scope}.role({})", lit(role)),
+    Ok(match (&locator.name, &locator.contains) {
+        (Some(name), _) => format!("{scope}.role({}, {})", lit(role), lit(name)),
+        (None, Some(part)) => {
+            format!("{scope}.role({}, {{ contains: {} }})", lit(role), lit(part))
+        }
+        (None, None) => format!("{scope}.role({})", lit(role)),
     })
 }
 
@@ -229,6 +232,9 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
             }
             if let Some(name) = expect.get("name").and_then(Value::as_str) {
                 lines.push(check(format!("toHaveName({})", lit(name))));
+            }
+            if let Some(count) = expect.get("count").and_then(Value::as_u64) {
+                lines.push(check(format!("toHaveCount({count})")));
             }
             lines
         }

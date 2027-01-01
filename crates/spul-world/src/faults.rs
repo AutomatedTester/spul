@@ -89,12 +89,12 @@ impl Faults {
         // as far as an answer, or one to hold.
         for (index, fault) in self.list.iter().enumerate() {
             let (kind, ending) = match fault {
-                Fault::Partition { between: [a, b] }
-                    if (a == from && b == to) || (b == from && a == to) =>
-                {
+                Fault::Partition {
+                    between: [a, b], ..
+                } if (a == from && b == to) || (b == from && a == to) => {
                     (FaultKind::Partition, Ending::Unreachable)
                 }
-                Fault::Drop { matches, times } if meets(matches) && left(index, *times) => {
+                Fault::Drop { matches, times, .. } if meets(matches) && left(index, *times) => {
                     (FaultKind::Drop, Ending::Dropped)
                 }
                 Fault::Partition { .. }
@@ -112,7 +112,7 @@ impl Faults {
         let mut applied = Applied::default();
         for (index, fault) in self.list.iter().enumerate() {
             let kind = match fault {
-                Fault::Latency { matches, ms } if meets(matches) => {
+                Fault::Latency { matches, ms, .. } if meets(matches) => {
                     applied.latency_ms = applied.latency_ms.saturating_add(*ms);
                     FaultKind::Latency
                 }

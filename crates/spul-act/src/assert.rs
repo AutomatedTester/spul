@@ -28,7 +28,7 @@ pub(crate) async fn assert_state(
 ) -> ActResult<AssertResult> {
     let e = &params.expect;
     let states = [e.checked, e.selected, e.current];
-    if states.iter().any(Option::is_some) || e.count.is_some() || e.url.is_some() {
+    if states.iter().any(Option::is_some) || e.url.is_some() {
         return Err(ToolError::NotImplemented("this check").into());
     }
     let Some(locator) = &params.locator else {
@@ -45,6 +45,20 @@ pub(crate) async fn assert_state(
         events: None,
         error_code: None,
     };
+    if let Some(want) = e.count {
+        let alone = StateExpectation {
+            count: e.count,
+            ..StateExpectation::default()
+        };
+        if *e != alone {
+            return Err(Error::new(
+                ErrorKind::InvalidParams,
+                "count is of every match, so it cannot go with a check of one element",
+            ));
+        }
+        let (outcome, detail) = count(&root, locator, want)?;
+        return Ok(result(outcome, detail));
+    }
     match (actor.resolve)(&root, locator)? {
         Resolution::None => {
             let only_hidden = params.expect
@@ -85,6 +99,35 @@ pub(crate) async fn assert_state(
             })
         }
     }
+}
+
+/// Counts the matches a person can see.
+fn count(root: &Node, locator: &Locator, want: u64) -> ActResult<(Outcome, String)> {
+    /// Enough to see what is there, without a page of names.
+    const NAMED: usize = 10;
+    let wanted = describe_locator(locator);
+    let matches = spul_semantic::matching(root, locator)?;
+    let seen: Vec<&Node> = matches
+        .iter()
+        .map(|(n, _)| *n)
+        .filter(|n| visible(n))
+        .collect();
+    let hidden = matches.len() - seen.len();
+    if seen.len() as u64 == want {
+        return Ok((Outcome::Pass, format!("found {want} of {wanted}")));
+    }
+    let mut detail = format!("expected {want} of {wanted}, found {}", seen.len());
+    if !seen.is_empty() {
+        let mut names: Vec<_> = seen.iter().take(NAMED).map(|n| describe(n)).collect();
+        if seen.len() > NAMED {
+            names.push(format!("and {} more", seen.len() - NAMED));
+        }
+        detail.push_str(&format!(": {}", names.join(", ")));
+    }
+    if hidden > 0 {
+        detail.push_str(&format!("; {hidden} more hidden"));
+    }
+    Ok((Outcome::Fail, detail))
 }
 
 fn mismatches(n: &Node, e: &StateExpectation) -> Vec<String> {
@@ -130,8 +173,11 @@ pub fn assert_history(
     params: &AssertHistoryParams,
 ) -> ActResult<AssertResult> {
     for m in std::iter::once(&params.subject).chain(&params.other) {
-        if m.locator.as_ref().is_some_and(in_part) {
-            return Err(ToolError::NotImplemented("finding by a part of a name").into());
+        if let Some(locator) = &m.locator {
+            // No event could match one that makes no sense, so its never
+            // would always pass.
+            spul_semantic::check(locator)
+                .map_err(|e| Error::new(ErrorKind::InvalidParams, e.to_string()))?;
         }
         let within = m.locator.as_ref().is_some_and(|l| l.within.is_some());
         if within && m.stream != Stream::Action {
@@ -204,11 +250,6 @@ pub fn assert_history(
         events: Some(events),
         error_code: None,
     })
-}
-
-/// Whether the locator, or one around it, has a part of a name.
-fn in_part(l: &Locator) -> bool {
-    l.contains.is_some() || l.within.as_deref().is_some_and(in_part)
 }
 
 /// The network events that are not the first step of their request, by their
@@ -377,17 +418,11 @@ fn describes(obj: &Obj, l: &Locator) -> bool {
     let id = obj.get("id").or_else(|| obj.get("node"));
     obj.get("role").is_some_and(Value::is_string)
         && agrees(&l.role, obj.get("role"))
-        && l.name.as_deref().map_or(true, |want| {
-            obj.get("name")
-                .and_then(Value::as_str)
-                .is_some_and(|name| normalize(name) == normalize(want))
-        })
+        && match obj.get("name").and_then(Value::as_str) {
+            Some(name) => spul_semantic::name_matches(l, name),
+            None => l.name.is_none() && l.contains.is_none(),
+        }
         && agrees(&l.handle, id)
-}
-
-/// Whitespace collapsed, as the resolver compares names.
-fn normalize(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether some node in `chain` (nearest first) agrees with `within`, with
@@ -566,6 +601,78 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.data.kind, ErrorKind::Ambiguous);
         assert_eq!(err.data.candidates.len(), 2);
+    }
+
+    /// A basket of three, one of them hidden, and one with no area.
+    async fn counted(contains: Option<&str>, count: u64) -> AssertResult {
+        let item =
+            |id: &str, name: &str, width| node(id, "listitem", name, (0.0, 0.0, width, 10.0));
+        let mut hidden = item("i3", "Oak lamp", 10.0);
+        hidden.states = vec!["hidden".into()];
+        let p = FakePage::new(page(vec![
+            item("i1", "Oak board", 10.0),
+            item("i2", "Ash board", 10.0),
+            hidden,
+            item("i4", "Oak chair", 0.0),
+        ]));
+        let locator = Locator {
+            role: Some("listitem".into()),
+            contains: contains.map(str::to_owned),
+            ..Locator::default()
+        };
+        let count = StateExpectation {
+            count: Some(count),
+            ..StateExpectation::default()
+        };
+        check(&p, expect(locator, count)).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_count_is_of_what_a_person_can_see() {
+        for (contains, count) in [
+            (None, 2),
+            (Some("board"), 2),
+            (Some("Oak"), 1),
+            (Some("Elm"), 0),
+        ] {
+            let r = counted(contains, count).await;
+            assert_eq!(r.outcome, Outcome::Pass, "{contains:?}: {}", r.detail);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wrong_count_says_what_was_found() {
+        let r = counted(None, 3).await;
+        assert_eq!(r.outcome, Outcome::Fail);
+        for part in [
+            "expected 3",
+            "found 2",
+            "Oak board",
+            "Ash board",
+            "2 more hidden",
+        ] {
+            assert!(r.detail.contains(part), "{part} in {}", r.detail);
+        }
+        assert!(!r.detail.contains("lamp"), "{}", r.detail);
+    }
+
+    #[tokio::test]
+    async fn a_count_goes_alone_and_needs_a_locator() {
+        let p = checkout_page();
+        let mut params = expect(
+            by_role_name("button", "Pay"),
+            StateExpectation {
+                count: Some(1),
+                visible: Some(true),
+                ..StateExpectation::default()
+            },
+        );
+        let err = check(&p, params.clone()).await.unwrap_err();
+        assert_eq!(err.data.kind, ErrorKind::InvalidParams);
+        params.expect.visible = None;
+        params.locator = None;
+        let err = check(&p, params).await.unwrap_err();
+        assert_eq!(err.data.kind, ErrorKind::InvalidParams);
     }
 
     fn history(
@@ -820,6 +927,34 @@ mod tests {
             ),
         );
         assert_eq!(tapped(upside_down, HistoryPredicate::Never), Outcome::Pass);
+    }
+
+    #[test]
+    fn a_part_of_a_name_matches_an_action_and_what_is_around_it() {
+        let part = |role: &str, contains: &str| Locator {
+            role: Some(role.into()),
+            contains: Some(contains.into()),
+            ..Locator::default()
+        };
+        let in_runs = within(by_role_name("button", "a"), part("list", "un"));
+        assert_eq!(tapped(in_runs, HistoryPredicate::Once), Outcome::Pass);
+        let elsewhere = within(part("button", "a"), part("list", "Events"));
+        assert_eq!(tapped(elsewhere, HistoryPredicate::Never), Outcome::Pass);
+        let other = part("button", "b");
+        assert_eq!(tapped(other, HistoryPredicate::Never), Outcome::Pass);
+    }
+
+    #[test]
+    fn a_history_locator_that_makes_no_sense_is_refused() {
+        // Its never would pass whatever happened.
+        let mut m = on(Stream::Action);
+        m.locator = Some(Locator {
+            contains: Some("Pay".into()),
+            ..by_role_name("button", "Pay")
+        });
+        let never = history(HistoryPredicate::Never, m, None);
+        let err = assert_history(&tapped_in_runs(), "r1", &never).unwrap_err();
+        assert_eq!(err.data.kind, ErrorKind::InvalidParams);
     }
 
     #[test]
