@@ -975,11 +975,8 @@ fn check_visible(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
     if visible(n) {
         return Ok(());
     }
-    // Pages often hide the browser's own box or file input behind a label.
+    // Pages often hide the browser's own file input behind a label.
     let hint = match intent {
-        Intent::Check | Intent::Uncheck => {
-            "; one that the page hides behind its own drawing cannot be pressed yet"
-        }
         Intent::Upload => {
             ": upload to what a person presses instead, such as the text of its label"
         }
@@ -1198,8 +1195,8 @@ const AIM_POINTS: [(f64, f64); 9] = [
     (0.75, 0.75),
 ];
 
-/// The first point in the node's visible box that a hit-test says reaches
-/// the node or one of its descendants.
+/// The first point in the node's visible box where a hit-test says that a
+/// click reaches the node or one of its descendants.
 async fn pick_point(
     actor: &Actor<'_>,
     root: &Node,
@@ -1210,7 +1207,8 @@ async fn pick_point(
     let mut blocker = None;
     for (fx, fy) in AIM_POINTS {
         let point = (b.x + b.width * fx, b.y + b.height * fy);
-        match actor.tree.hit_test(point.0, point.1).await? {
+        let hit = actor.tree.hit_test_for(point.0, point.1, &target.id);
+        match hit.await? {
             Some(id) if find(target, &id).is_some() => return Ok(point),
             hit => {
                 blocker = blocker.or(hit);

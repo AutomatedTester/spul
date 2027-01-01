@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:cb09388cf321a442e977527bb370e29c84228c77d7bdeb337c3e68b807268e85
+# spul:generated sha256:c81ca62427469ecc6fa60808657c61b2a65b3ac054fbd69e8a133753234b8222
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
@@ -117,7 +117,7 @@ If a run says only that a file failed, it did not load: `node <file>` says why.
 | `addValue(v)` | `type(old + v)` |
 | `keys("Enter")` after typing | `type("mug\n")` |
 | `selectByVisibleText(v)` | `choose(v)` |
-| `click` on a checkbox to set it | `check()`, `uncheck()`: they press only if they have to. A box that is not visible, as the page draws its own, cannot be pressed: leave that test where it is, and say so |
+| `click` on a checkbox to set it | `check()`, `uncheck()`: they press only if they have to. A box that the page hides is pressed on its label. If that has none a person can see, or the box has `display: none` or `visibility: hidden`, leave that test where it is, and say so |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
 | `browser.refresh()` | `session.reload()` |
 | `waitForDisplayed`, `waitUntil`, `pause`, `retries`, `specFileRetries` | Nothing if it only waited. If it checks something, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |

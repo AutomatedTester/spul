@@ -64,9 +64,10 @@ and where, is in [Supported frameworks](frameworks.md).
   third of several matches: it says which one it means.
 - **Its actions are tap, type, choose, check, uncheck, scroll and hover.** There is none yet to
   drag something, to choose a file for an upload or to press a key by itself.
-- **A checkbox that the page hides behind its own drawing** cannot be tapped or
-  checked, as some switches are made. One that lies over the drawing and is only
-  transparent can.
+- **A checkbox that the page hides** is tapped and checked on its label or on what
+  is drawn there, as a person does. One with no label that can be seen cannot
+  be, nor one that is hidden from everyone: `display: none`, `visibility: hidden` or
+  `inert`. What a script does with a click on the drawing itself, Spul cannot know.
 - **A list item has no name of its own**, so a part of its text does not find it. A
   table row has: its text.
 - **A date is typed as its value**, such as `type("2026-12-31")` or

@@ -83,6 +83,11 @@ pub trait TreeSource: Send + Sync {
     }
     /// The id of the deepest node a hit-test at this point returns, if any.
     async fn hit_test(&self, x: f64, y: f64) -> ToolResult<Option<String>>;
+    /// The same for a click that is meant for `node`: its id if the click
+    /// reaches it through its label, as that of a checkbox hands it on.
+    async fn hit_test_for(&self, x: f64, y: f64, _node: &str) -> ToolResult<Option<String>> {
+        self.hit_test(x, y).await
+    }
     /// The next turn of the wheel towards a node that a panel, not the page,
     /// cuts off, or towards `part` of it, a box of the viewport. Only panels in
     /// the node's own document count. `None` if none does, or the source

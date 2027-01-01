@@ -80,7 +80,7 @@ spul.handlers.snapshot = () => {{
   spul.frames = tree().windows();
   return snapshot;
 }};
-spul.handlers.hitTest = (command) => tree().hitTest(command.x, command.y);
+spul.handlers.hitTest = (command) => tree().hitTest(command.x, command.y, command.node);
 spul.handlers.wheel = (command) => tree().wheel(command.node, command.bounds);
 // The idle probe marks the choice before the page hears of it.
 const mark = () => spul.handlers.mark?.({{type: "mark"}});
@@ -187,9 +187,18 @@ impl WebTree {
     }
 
     /// The id that a document's own probe gives for the deepest node at a
-    /// point of its viewport.
-    async fn hit(&self, frame: Option<&str>, x: f64, y: f64) -> ToolResult<Option<String>> {
-        let command = ProbeCommand::HitTest { x, y, node: None };
+    /// point of its viewport, or that of `aim` if a click there is meant for
+    /// it and reaches it.
+    async fn hit(
+        &self,
+        frame: Option<&str>,
+        x: f64,
+        y: f64,
+        aim: Option<&Place>,
+    ) -> ToolResult<Option<String>> {
+        let aim = aim.filter(|aim| aim.frame.as_deref() == frame);
+        let node = aim.map(|aim| aim.node.clone());
+        let command = ProbeCommand::HitTest { x, y, node };
         let command = serde_json::to_value(command).map_err(internal)?;
         let reply = match frame {
             None => self.browser.probe_call(command).await?,
@@ -204,6 +213,29 @@ impl WebTree {
             other => Err(internal(format!(
                 "the probe's hit-test answer {other} is not an id"
             ))),
+        }
+    }
+
+    /// The deepest node at a point of the viewport, in whichever frame, or
+    /// the one that `aim` is, as in `hit`.
+    async fn reached(&self, x: f64, y: f64, aim: Option<&Place>) -> ToolResult<Option<String>> {
+        let Some(mut hit) = self.hit(None, x, y, aim).await? else {
+            return Ok(None);
+        };
+        loop {
+            let Some(frame) = self.frames().frame(&hit).cloned() else {
+                return Ok(Some(hit));
+            };
+            // What is there is in a frame that nothing has been found in.
+            if self.silent().contains(&frame.context) {
+                return Ok(Some(hit));
+            }
+            let (x, y) = frame.point(x, y);
+            // On the frame's border, or in one that has just gone.
+            let Some(inside) = self.hit(Some(&frame.context), x, y, aim).await? else {
+                return Ok(Some(hit));
+            };
+            hit = frame.id(&inside);
         }
     }
 }
@@ -225,24 +257,12 @@ impl TreeSource for WebTree {
     }
 
     async fn hit_test(&self, x: f64, y: f64) -> ToolResult<Option<String>> {
-        let Some(mut hit) = self.hit(None, x, y).await? else {
-            return Ok(None);
-        };
-        loop {
-            let Some(frame) = self.frames().frame(&hit).cloned() else {
-                return Ok(Some(hit));
-            };
-            // What is there is in a frame that nothing has been found in.
-            if self.silent().contains(&frame.context) {
-                return Ok(Some(hit));
-            }
-            let (x, y) = frame.point(x, y);
-            // On the frame's border, or in one that has just gone.
-            let Some(inside) = self.hit(Some(&frame.context), x, y).await? else {
-                return Ok(Some(hit));
-            };
-            hit = frame.id(&inside);
-        }
+        self.reached(x, y, None).await
+    }
+
+    async fn hit_test_for(&self, x: f64, y: f64, node: &str) -> ToolResult<Option<String>> {
+        let aim = self.frames().place(node);
+        self.reached(x, y, Some(&aim)).await
     }
 
     async fn wheel(&self, node: &str, part: Option<&Bounds>) -> ToolResult<Option<ProbeWheel>> {

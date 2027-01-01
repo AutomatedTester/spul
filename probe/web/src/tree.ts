@@ -104,7 +104,7 @@ export interface TreeProbe {
   doc: Document;
   /** What the probe that takes its place goes on from: a node keeps its id to itself. */
   reached(): Reached;
-  hitTest(x: number, y: number): string | null;
+  hitTest(x: number, y: number, node?: string): string | null;
   /** The next turn of the wheel towards a node, or a part of it, that a panel cuts off, or null. */
   wheel(id: string, part?: Bounds): Wheel | null;
   /**
@@ -385,6 +385,49 @@ function drawsAnything(st: CSSStyleDeclaration): boolean {
   return (["Top", "Right", "Bottom", "Left"] as const).some(
     (side) => parseFloat(st[`border${side}Width`]) > 0 && !CLEAR.test(st[`border${side}Color`]),
   );
+}
+
+/**
+ * What does something of its own with a click on it where it stands in a
+ * label. The browser hands the label those of the last line as well, but the
+ * page has them for something else, such as help.
+ */
+const TAKES_CLICKS =
+  "[*|href],button,input,select,textarea,details,iframe,embed,object,audio[controls],video[controls],img[usemap]," +
+  "[tabindex],summary,[contenteditable],[role]:not([role=img],[role=presentation],[role=none])";
+
+/**
+ * Whether a page hides this control by its size or by cutting all of it away,
+ * wherever the page is scrolled to.
+ */
+function isCutAway(el: Element, r: DOMRect): boolean {
+  if (r.width < 2 || r.height < 2) return true;
+  const { clip, clipPath } = getComputedStyle(el);
+  const [top, right, bottom, left] = (clip.match(/-?[\d.]+/g) ?? []).map(Number);
+  if (left !== undefined && (bottom! - top! < 2 || right! - left < 2)) return true;
+  return /^(inset\((50|100)%|circle\(0)/.test(clipPath);
+}
+
+/** Whether an element draws anything at all, text aside. */
+function draws(el: Element): boolean {
+  if (paintOf(el) !== "nothing" || drawsAnything(getComputedStyle(el))) return true;
+  return ["::before", "::after"].some((pseudo) => {
+    const st = getComputedStyle(el, pseudo);
+    if (st.content === "none" || st.content === "normal" || st.opacity === "0") return false;
+    // Icon fonts draw with a letter.
+    return st.content !== '""' || drawsAnything(st);
+  });
+}
+
+/** Whether a click on `el` is one on `box`, as its label hands it on. */
+function clickReaches(el: Element, box: HTMLInputElement): boolean {
+  for (let n: Node | null = el; n; n = flatParent(n)) {
+    if (n === box) return true;
+    if (!isElement(n)) continue;
+    if (tag(n) === "label") return (n as HTMLLabelElement).control === box;
+    if (n.matches(TAKES_CLICKS)) return false;
+  }
+  return false;
 }
 
 /** The parent in the flat tree. */
@@ -866,6 +909,12 @@ function drawsBox(st: CSSStyleDeclaration): boolean {
   return [st.borderTopWidth, st.borderRightWidth, st.borderBottomWidth, st.borderLeftWidth].some((w) => parseFloat(w) > 4);
 }
 
+/** What a person clicks in place of a control: a drawing, or words. */
+interface StandIn {
+  node: Node;
+  box: DOMRect;
+}
+
 class Builder {
   private ids: WeakMap<Node, string>;
   private next: { n: number };
@@ -878,6 +927,8 @@ class Builder {
   /** Elements that are nodes of the snapshot; text under any other element belongs to its nearest one. */
   private nodes = new Set<Element>();
   emitted = new Map<Node, string>();
+  /** For each checkbox or radio that is hidden itself, what a person clicks. */
+  standIns = new Map<Node, Node>();
   /** The last text node of each text in `emitted`, which can be several. */
   textEnds = new Map<Node, Text>();
   shadowRoots: ShadowRoot[] = [];
@@ -1044,12 +1095,19 @@ class Builder {
     } else {
       boxes = [...el.getClientRects()];
     }
-    const r = boxes.length ? union(boxes) : el.getBoundingClientRect();
+    let r = boxes.length ? union(boxes) : el.getBoundingClientRect();
+    let hidden = this.hiddenAt(el, boxes, [el]);
+    const standIn = mayBeDrawnByPage(el) && (hidden || isCutAway(el, r)) ? this.standIn(el) : undefined;
+    if (standIn) {
+      this.standIns.set(el, standIn.node);
+      r = standIn.box;
+      hidden = false;
+    }
     const node: TreeNode = {
       id: this.id(el),
       role,
       name: n.name,
-      states: statesOf(el, role, n.states, this.hiddenAt(el, boxes, [el]), this.focused),
+      states: statesOf(el, role, n.states, hidden, this.focused),
       actions: actionsOf(el, role),
       bounds: boundsOf(r),
       children: [],
@@ -1146,6 +1204,67 @@ class Builder {
         return fits(parseFloat(drawn.width), parseFloat(drawn.height)) && drawsAnything(drawn);
       });
     });
+  }
+
+  /**
+   * What a person sees and clicks for a control that is hidden itself: what
+   * its label draws, or else the label's words. If something lies over all of
+   * them, the first, so that a press can say what.
+   */
+  private standIn(el: HTMLInputElement): StandIn | undefined {
+    let covered: StandIn | undefined;
+    for (const label of el.labels ?? []) {
+      const parts = this.partsOf(label, el);
+      for (const part of [...parts.filter((p) => isElement(p.node)), ...parts.filter((p) => isText(p.node))]) {
+        if (this.canClick(part.box, el)) return part;
+        covered ??= part;
+      }
+    }
+    return covered;
+  }
+
+  /** What a person sees in `n`, a label of `el`: drawings without words, and words. */
+  private partsOf(n: Node, el: Element, out: StandIn[] = []): StandIn[] {
+    if (n === el) return out;
+    if (isText(n)) {
+      const parent = flatParent(n);
+      if (!collapse(n.data) || !parent || !isElement(parent) || !this.renderedText(n)) return out;
+      const st = getComputedStyle(parent);
+      if (st.visibility !== "visible" || CLEAR.test(st.color)) return out;
+      const range = this.doc.createRange();
+      range.selectNodeContents(n);
+      const self = n.parentElement && n.parentElement !== parent ? [parent, n.parentElement] : [parent];
+      if (!this.hiddenAt(parent, [...range.getClientRects()], self, n)) out.push({ node: n, box: range.getBoundingClientRect() });
+      return out;
+    }
+    // A drawing is often aria-hidden, and seen all the same.
+    if (!isElement(n) || /^(script|style|template)$/.test(tag(n))) return out;
+    const st = getComputedStyle(n);
+    if (st.display === "none" || st.contentVisibility === "hidden") return out;
+    const boxes = [...n.getClientRects()];
+    const box = n.getBoundingClientRect();
+    // Words for screen readers alone.
+    if (boxes.length > 0 && st.overflow !== "visible" && isCutAway(n, box)) return out;
+    if (st.visibility === "visible" && !collapse(n.textContent ?? "") && draws(n) && !this.hiddenAt(n, boxes, [n])) {
+      out.push({ node: n, box });
+    }
+    for (const c of flatChildren(n)) this.partsOf(c, el, out);
+    return out;
+  }
+
+  /** Whether a click somewhere in `box` is one on `el`, as far as the window shows it. */
+  private canClick(box: DOMRect, el: HTMLInputElement): boolean {
+    const { width, height } = viewportSize(this.doc);
+    let inView = false;
+    for (const [fx, fy] of SAMPLES) {
+      const x = box.x + box.width * fx;
+      const y = box.y + box.height * fy;
+      if (x < 0 || y < 0 || x >= width || y >= height) continue;
+      inView = true;
+      const hit = deepElementFromPoint(this.doc, x, y);
+      if (hit && clickReaches(hit, el)) return true;
+    }
+    return !inView;
   }
 
   /**
@@ -1435,6 +1554,7 @@ export function createTreeProbe(doc: Document, send?: (m: ProbeMessage) => void,
   let emitted = new Map<Node, string>();
   let textEnds = new Map<Node, Text>();
   let byId = new Map<string, Node>();
+  let standIns = new Map<Node, Node>();
   let frames: HTMLIFrameElement[] = [];
   let version = (from?.version ?? 0) + 1;
   let current = build();
@@ -1444,6 +1564,7 @@ export function createTreeProbe(doc: Document, send?: (m: ProbeMessage) => void,
     const b = new Builder(doc, ids, counter);
     const root = b.build();
     emitted = b.emitted;
+    standIns = b.standIns;
     frames = b.frames;
     textEnds = b.textEnds;
     byId = new Map([...emitted].map(([n, id]) => [id, n]));
@@ -1548,10 +1669,12 @@ export function createTreeProbe(doc: Document, send?: (m: ProbeMessage) => void,
     windows: () => frames.map((el) => el.contentWindow),
     doc,
     reached: () => ({ n: counter.n, version }),
-    hitTest(x, y) {
+    hitTest(x, y, node) {
       flush();
       const el = deepElementFromPoint(doc, x, y);
       if (!el) return null;
+      const aim = node === undefined ? undefined : byId.get(node);
+      if (aim && isElement(aim) && mayBeDrawnByPage(aim) && clickReaches(el, aim)) return node!;
       // Text is no element, so the browser names the one that it is in.
       const text = textAt(el, x, y);
       if (text) return text;
@@ -1563,8 +1686,9 @@ export function createTreeProbe(doc: Document, send?: (m: ProbeMessage) => void,
     },
     wheel(id, part) {
       flush();
-      const n = byId.get(id);
+      let n = byId.get(id);
       if (!n) return null;
+      n = standIns.get(n) ?? n;
       if (part) return wheelTowards(doc, n, new DOMRect(part.x, part.y, part.width, part.height));
       // One that has no box of its own has that of what it holds.
       if (isElement(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());

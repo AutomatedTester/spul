@@ -32,7 +32,8 @@ const PEOPLE: &str = "<!doctype html><title>People</title>\
 
 /// A box in a frame.
 const FRAMED: &str = "<!doctype html><title>Pay</title><h1>Pay</h1>\
-    <iframe title=Card srcdoc='<label><input type=checkbox>Save card</label>'></iframe>";
+    <iframe title=Card srcdoc='<label><input type=checkbox>Save card</label>\
+    <label><input type=checkbox style=\"opacity: 0; width: 0; height: 0\">Keep me signed in</label>'></iframe>";
 
 /// Settings. The log says each click and change, and whether a script sent it.
 const SETTINGS: &str = "<!doctype html><title>Settings</title>\
@@ -89,14 +90,13 @@ const STEPS: &str = "<!doctype html><title>Steps</title>\
 
 /// Lists whose rows are drawn again in place, each row with what comes at its
 /// place now: what is done sinks to the end, or leaves. And ways to say that
-/// something is checked, or to hide the box that does.
+/// something is checked.
 const LISTS: &str = "<!doctype html><title>Lists</title>\
     <div role=group aria-label=Sinks></div>\
     <div role=group aria-label=Leaves></div>\
     <div role=tree><div role=treeitem aria-checked=true tabindex=0>Docs</div>\
     <div role=treeitem aria-checked=mixed tabindex=0>Code</div>\
     <div role=treeitem tabindex=0>Site</div></div>\
-    <label><input type=checkbox style='opacity: 0; width: 0; height: 0'><span>Drawn</span></label>\
     <script>\
     const list = (group, leaves) => {\
       const items = [['Milk', false], ['Bread', true], ['Eggs', false]];\
@@ -121,6 +121,60 @@ const LISTS: &str = "<!doctype html><title>Lists</title>\
     const [sinks, gone] = document.querySelectorAll('[role=group]');\
     list(sinks, false);\
     list(gone, true);\
+    </script>";
+
+/// Boxes that are hidden in the ways pages do it, each with what a person
+/// presses for it. The log names each that changed, and `!` if by a script.
+const DRAWN: &str = "<!doctype html><title>Drawn</title><style>\
+    label { position: relative; display: inline-block; margin: 4px }\
+    i { display: inline-block; width: 16px; height: 16px; border: 1px solid }\
+    .sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0 }\
+    .switch { width: 60px; height: 34px }\
+    .switch input { opacity: 0; width: 0; height: 0 }\
+    .switch span { position: absolute; inset: 0; background: #2196f3; border-radius: 34px }\
+    .btn-check { position: absolute; clip: rect(0, 0, 0, 0); pointer-events: none }\
+    .btn { padding: 2px; border: 1px solid }\
+    .far { position: absolute; left: -9999px }\
+    .custom { position: relative; padding-left: 24px }\
+    .custom input { position: absolute; left: 0; z-index: -1; width: 16px; height: 16px; margin: 0; opacity: 0 }\
+    .custom label { position: static; margin: 0 }\
+    .custom label::before { content: ''; position: absolute; left: 0; width: 16px; height: 16px; background: silver }\
+    </style>\
+    <label class=switch><input type=checkbox role=switch aria-label=Dark><span></span></label>\
+    <input type=radio class=btn-check name=view id=list checked><label class=btn for=list>List</label>\
+    <input type=radio class=btn-check name=view id=grid><label class=btn for=grid>Grid</label>\
+    <label><input type=checkbox class=sr><i></i> <a href='#terms'>Terms of service</a></label>\
+    <label><input type=checkbox class=sr>News</label>\
+    <input type=checkbox class=far id=offers><label for=offers><i></i>Offers</label>\
+    <div class=custom><input type=checkbox id=beta><label for=beta>Beta</label></div>\
+    <input type=checkbox class=sr aria-label=Unseen>\
+    <label><input type=checkbox class=sr aria-label=Empty></label>\
+    <div style='position: relative'><label><input type=checkbox class=sr>Under</label>\
+    <b style='position: absolute; inset: 0; background: red'></b></div>\
+    <label><input type=checkbox class=sr><a href='#rules'>Rules</a></label>\
+    <label><input type=checkbox class=sr aria-label=Map>\
+    <svg width=20 height=20><a xlink:href='#map'><rect width=20 height=20 /></a></svg></label>\
+    <label><input type=checkbox class=sr aria-label=Gift>Gift\
+    <span role=button tabindex=0 aria-label=Help onclick='this.remove()'><i></i></span></label>\
+    <label style='margin-left: 60px'><input type=checkbox class=sr>\
+    <i style='position: absolute; left: -40px; pointer-events: none'></i>Aside</label>\
+    <input type=checkbox class=sr id=wide style='top: 0'>\
+    <label><input type=checkbox class=sr disabled>Off</label>\
+    <label onclick='event.preventDefault()'><input type=checkbox class=sr>Stuck</label>\
+    <div id=rows role=group aria-label=Rows style='height: 60px; overflow: auto; position: relative'></div>\
+    <p role=status></p>\
+    <div style='height: 3000px'></div>\
+    <label><input type=checkbox class=sr><i></i>Below</label>\
+    <label for=wide>Wide</label>\
+    <script>\
+    for (let n = 0; n < 10; n++) {\
+      rows.innerHTML += `<div><label><input type=checkbox class=sr><i></i>Row ${n}</label></div>`;\
+    }\
+    addEventListener('change', ({ target, isTrusted }) => {\
+      const name = target.ariaLabel ?? target.labels[0].textContent.trim();\
+      const status = document.querySelector('[role=status]');\
+      status.textContent = `${status.textContent} ${name}${isTrusted ? '.' : '!'}`.trim();\
+    });\
     </script>";
 
 async fn serve(page: &'static str) -> String {
@@ -322,6 +376,9 @@ async fn a_box_in_a_frame_is_ticked_and_checked() {
     app.holds(&save, json!({"checked": true})).await;
     app.does("uncheck", "checkbox", "Save card").await;
     app.holds(&save, json!({"checked": false})).await;
+    let hidden = json!({"role": "checkbox", "name": "Keep me signed in"});
+    app.does("check", "checkbox", "Keep me signed in").await;
+    app.holds(&hidden, json!({"checked": true})).await;
     app.end().await;
 }
 
@@ -448,12 +505,57 @@ async fn an_item_of_a_tree_can_be_checked_too() {
 }
 
 #[tokio::test]
-async fn a_box_hidden_behind_one_the_page_draws_says_so() {
-    let Some(app) = App::start(LISTS).await else {
+async fn a_box_hidden_behind_one_the_page_draws_is_pressed_where_a_person_would() {
+    let Some(app) = App::start(DRAWN).await else {
         return;
     };
-    app.cannot("check", "checkbox", "Drawn", "behind its own drawing")
+    let mut heard = vec![];
+    for (role, name) in [
+        ("switch", "Dark"),
+        ("radio", "Grid"),
+        ("checkbox", "Terms of service"),
+        ("checkbox", "News"),
+        ("checkbox", "Offers"),
+        ("checkbox", "Beta"),
+        ("checkbox", "Row 9"),
+        ("checkbox", "Below"),
+        ("checkbox", "Wide"),
+        ("checkbox", "Gift"),
+        ("checkbox", "Aside"),
+    ] {
+        let locator = json!({"role": role, "name": name});
+        app.holds(&locator, json!({"checked": false, "visible": true}))
+            .await;
+        heard.push(format!("{name}."));
+        assert_eq!(app.does("check", role, name).await, heard.join(" "));
+        app.holds(&locator, json!({"checked": true})).await;
+    }
+    heard.push("Dark.".into());
+    assert_eq!(app.does("tap", "switch", "Dark").await, heard.join(" "));
+    heard.push("List.".into());
+    assert_eq!(app.does("tap", "radio", "List").await, heard.join(" "));
+
+    // Nothing to see, nothing but a link to press, or something over it.
+    app.cannot("check", "checkbox", "Unseen", "is not visible")
         .await;
+    app.cannot("check", "checkbox", "Empty", "is not visible")
+        .await;
+    app.cannot("check", "checkbox", "Under", "is not visible")
+        .await;
+    app.cannot("check", "checkbox", "Rules", "link \"Rules\"")
+        .await;
+    app.cannot("check", "checkbox", "Map", "is covered by")
+        .await;
+    app.cannot("check", "checkbox", "Off", "disabled").await;
+    app.cannot("check", "checkbox", "Stuck", "still not checked")
+        .await;
+    assert_eq!(app.does("check", "radio", "List").await, heard.join(" "));
+    // The help beside it has not been opened.
+    app.holds(
+        &json!({"role": "button", "name": "Help"}),
+        json!({"visible": true}),
+    )
+    .await;
     app.end().await;
 }
 
