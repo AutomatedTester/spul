@@ -392,6 +392,19 @@ async fn mark(actor: &Actor<'_>) -> ActResult<()> {
     Ok(())
 }
 
+/// The same, for what happened in the frame aimed at, if it is in one: the
+/// page waits for what the frame does about it.
+async fn mark_where(actor: &Actor<'_>, aim: &Aim) -> ActResult<()> {
+    if let Some(InFrame { frame, .. }) = &aim.frame {
+        probe_in(actor, Some(frame), ProbeCommand::Mark { reason: None }).await?;
+        // One that went on to another page may have said nothing.
+        if stands(actor, aim).await? {
+            return Ok(());
+        }
+    }
+    mark(actor).await
+}
+
 /// Whether the page aimed at is there, and the frame aimed at in it still
 /// shows what it did.
 pub(crate) async fn stands(actor: &Actor<'_>, aim: &Aim) -> ActResult<bool> {
@@ -485,7 +498,7 @@ async fn pick(
     let paths: Vec<_> = files.iter().map(|f| f.at.clone()).collect();
     actor.app.pick_files(&dialog, &paths).await?;
     // The page has heard of the files by now, and the probe of nothing.
-    mark(actor).await?;
+    mark_where(actor, aim).await?;
     Ok(settle_and_log(actor, 1, Some(cause)).await?.navigated)
 }
 
