@@ -865,3 +865,23 @@ async fn a_file_is_picked_in_a_frame_of_another_site() {
     app.says(&format!("Cargo.toml {size} true")).await;
     app.close().await;
 }
+
+#[tokio::test]
+async fn what_a_frame_does_on_a_hover_is_waited_for() {
+    let hovered = "<!doctype html><button onmouseover=\"setTimeout(async () => {\
+        tip.textContent = await (await fetch('/slow-tip')).text() }, 20)\">Help</button><p id=tip></p>";
+    for src in ["SITE/hovered", "/hovered"] {
+        let page = format!("<!doctype html><h1>Shop</h1><iframe src='{src}'></iframe>");
+        let pages = [
+            ("page", page.as_str()),
+            ("hovered", hovered),
+            ("slow-tip", "Ask us"),
+        ];
+        let Some(app) = App::open(&pages).await else {
+            return;
+        };
+        app.act(Intent::Hover, "button", "Help", None).await;
+        app.says("Ask us").await;
+        app.close().await;
+    }
+}
