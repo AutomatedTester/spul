@@ -7,7 +7,8 @@ and where, is in [Supported frameworks](frameworks.md).
 ## Your app
 
 - **Mobile apps: not available yet.** Spul does not test apps for iOS or
-  Android. A web app can be tested at a phone's size, in a desktop browser.
+  Android. A web app can be tested in a desktop browser at a phone's size, with
+  its user agent and, in Chrome and Edge, its touch screen.
 - **Sites you do not build.** Spul can open and record any page. It gets its
   best results from what only an app's own team can give it: the build, to know
   which tests a change reaches, and the services, to run them on the test's own
@@ -68,6 +69,11 @@ and where, is in [Supported frameworks](frameworks.md).
   such as Arabic and Persian, it does not know that order, and says that it could
   not tell. No key sets a colour input, so nothing can yet. Nor can a date be typed
   whole into a page that leaves as soon as the field changes: that fails.
+- **A slider is typed as its value** too: `role("slider", "Volume").type("70")`. Spul
+  presses the slider, then the keys that take it there, and the page hears of each
+  value on the way. A value more than a thousand key presses away is a tool error, and
+  so is one that no key leads to when `step` is `any`. One that the page draws itself has no value to type: press its
+  keys.
 - **Closed shadow roots.** Spul sees into frames, those of another site too,
   and into open shadow roots, but not into a closed one.
 - **Frames that a script writes into** with `document.write`, as some older text

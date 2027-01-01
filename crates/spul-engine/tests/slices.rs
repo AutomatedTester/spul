@@ -2198,6 +2198,300 @@ async fn what_a_service_does_as_it_is_stopped_is_no_part_of_the_run() {
     assert_eq!(calls.len(), 2, "{calls:#?}");
 }
 
+/// A service that asks two queues for messages, over and over. Each holds the
+/// request for 20 seconds when it has none, as SQS does.
+const QUEUES: &str = r#"
+import http from "node:http";
+
+http.createServer((req, res) => {
+  if (req.url.startsWith("/queue/")) return setTimeout(() => res.end("[]"), 20_000);
+  res.end("{}");
+}).listen(Number(process.env.PORT));
+
+const pricing = process.env.SPUL_SERVICE_PRICING_URL;
+async function poll(queue) {
+  // The two start together.
+  while (!(await fetch(`${pricing}/healthz`).catch(() => {}))) await new Promise(setImmediate);
+  for (;;) {
+    const answer = await fetch(`${pricing}/queue/${queue}`);
+    await answer.json();
+  }
+}
+if (process.env.SPUL_SERVICE === "shop") for (const queue of ["orders", "returns"]) poll(queue);
+"#;
+
+/// [`repo`] with both services in Node.js, running this.
+fn repo_in_node(world: &str, app: &str) -> tempfile::TempDir {
+    let dir = repo(world, "");
+    let config = dir.path().join("spul.toml");
+    let python = std::fs::read_to_string(&config).unwrap();
+    let node = python
+        .replace("\"python3\", \"app.py\"", "\"node\", \"app.mjs\"")
+        .replace("runtime = \"python\"", "runtime = \"node\"");
+    std::fs::write(config, node).unwrap();
+    std::fs::write(dir.path().join("app.mjs"), app).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
+    let dir = repo_in_node(TIMED, QUEUES);
+    let api = start(dir.path()).await.unwrap();
+    let hours = 7;
+    let params = json!({"ms": hours * 3_600_000});
+    let moved = api.call(Method::ClockAdvance, params).await.unwrap();
+    assert_eq!(moved["fired"], json!(hours * 3600 / 20 * 2), "{moved}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// A service that tries something five times, a second apart, and then does
+/// 40 ms of work that no probe sees, which it gives ten seconds.
+const TRIES_AGAIN: &str = r#"
+import http from "node:http";
+
+http.createServer(async (req, res) => {
+  if (req.url !== "/work") return res.end("{}");
+  for (let i = 0; i < 5; i++) await new Promise((next) => setTimeout(next, 1000));
+  const guard = setTimeout(() => res.end("gave up"), 10_000);
+  // The real time, whatever the clock says.
+  await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40).value;
+  clearTimeout(guard);
+  res.end("done");
+}).listen(Number(process.env.PORT));
+"#;
+
+#[tokio::test]
+async fn work_that_follows_the_same_wait_again_and_again_is_not_taken_for_one_more() {
+    let dir = repo_in_node(TIMED, TRIES_AGAIN);
+    let api = start(dir.path()).await.unwrap();
+    api.send("shop", "GET", "/work").await;
+    let params = json!({"ms": 20_000});
+    api.call(Method::ClockAdvance, params).await.unwrap();
+    let answered = api.events(Stream::Service).pop().unwrap();
+    assert_eq!(answered.t, 5_000_000_000, "{answered:?}");
+    api.end().await;
+}
+
+/// A shop like a web server with a library or two, whose pages come late.
+const COMES_LATE: &str = r#"
+import http from "node:http";
+
+const time = (ms) => new Promise((next) => setTimeout(next, ms));
+// The real time, whatever the clock says. No probe sees it.
+const unseen = (ms) => Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms).value;
+let noisy = false;
+let gaveUp = "";
+const noise = async () => {
+  // As a client does that cannot reach its server, and logs that.
+  for (noisy = true; ; await unseen(400)) setImmediate(() => {});
+};
+const tick = () => setTimeout(tick, 499);
+const ask = async () => (await fetch(process.env.SPUL_SERVICE_PRICING_URL + "/queue")).text();
+// As a pool does with a connection nobody uses.
+let resting;
+const rest = () => (resting = setTimeout(() => {}, 10_000));
+
+const pages = {
+  "/": () => {},
+  "/healthz": () => {},
+  // What they leave behind for the next page.
+  "/noisy": () => void (noisy || noise()),
+  "/beats": () => void setInterval(() => {}, 20_000),
+  // At the very time the next page's wait is over.
+  "/beat": () => void setInterval(() => {}, 1000),
+  "/polls": async () => void (async () => {
+    for (;;) {
+      await time(700);
+      await unseen(20);
+    }
+  })(),
+  "/once": () => void setTimeout(() => {}, 500),
+  // Asks the other service for what the page after it asks for too.
+  "/queue": () => time(900),
+  "/warms": () => void ask(),
+  "/reads": () => time(500).then(ask),
+  "/pool": () => void rest(),
+  "/left": () => [499, 20_000].forEach((ms) => void setTimeout(() => {}, ms)),
+  "/ticks": tick,
+  "/all": () => (noise(), tick(), void setTimeout(() => {}, 400)),
+  "/later": () => time(1000),
+  "/late": () => time(8000),
+  "/tries": async () => {
+    for (const s of [1, 2, 3]) await time(s * 1000);
+  },
+  "/works": async () => {
+    await time(1000);
+    await unseen(4500);
+  },
+  "/pooled": async () => {
+    clearTimeout(resting);
+    await time(1000);
+    rest();
+  },
+  // For longer than a page is watched when nothing else happens.
+  "/ponders": async () => {
+    const guard = setTimeout(() => (gaveUp = " gave up"), 1000);
+    await unseen(3500);
+    clearTimeout(guard);
+  },
+  // Work of the length that each wait had, with a timer that gives up on it.
+  "/guards": async () => {
+    for (let i = 0; i < 3; i++) await time(1000);
+    const guard = setTimeout(() => (gaveUp = " gave up"), 1000);
+    await unseen(300);
+    clearTimeout(guard);
+  },
+};
+http.createServer(async (req, res) => {
+  await pages[req.url]?.();
+  res.setHeader("content-type", "text/html");
+  res.end(`<!doctype html><meta charset=utf-8><body><a href=/later>Later</a>
+<a href=/late>Late</a><a href=/tries>Tries</a><a href=/works>Works</a>
+<a href=/guards>Guards</a><a href=/pooled>Pooled</a><a href=/ponders>Ponders</a>
+<a href=/reads>Reads</a>
+<button onclick="fetch('/late', { keepalive: true })">Ask</button>
+<button id=time>Time</button><h1></h1><script>
+document.querySelector('#time').onclick = () =>
+  document.querySelector('h1').textContent =
+    location.pathname + '${gaveUp} at ' + (Date.now() - Date.parse('2026-01-01T00:00:00Z'));
+</script>`);
+}).listen(Number(process.env.PORT));
+"#;
+
+/// Where the link leads from a page that left something behind, and when.
+async fn came_late(from: &str, link: &str) -> Option<String> {
+    let dir = repo_in_node(TIMED, COMES_LATE);
+    let api = behind(dir.path()).await?;
+    api.open(from).await.unwrap();
+    api.follow(link).await.unwrap();
+    let time = api.time().await;
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    Some(time)
+}
+
+#[tokio::test]
+async fn a_page_that_waits_is_waited_for_beside_a_service_that_is_never_quiet() {
+    let Some(time) = came_late("/noisy", "Later").await else {
+        return;
+    };
+    assert_eq!(time, "/later at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_waits_is_waited_for_past_a_timer_from_before() {
+    let Some(time) = came_late("/left", "Later").await else {
+        return;
+    };
+    assert_eq!(time, "/later at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_waits_long_is_waited_for_past_a_timer_that_ticks() {
+    let Some(time) = came_late("/ticks", "Late").await else {
+        return;
+    };
+    assert_eq!(time, "/late at 8000");
+}
+
+#[tokio::test]
+async fn a_page_that_waits_again_and_again_is_waited_for_beside_all_of_that() {
+    let Some(time) = came_late("/all", "Tries").await else {
+        return;
+    };
+    assert_eq!(time, "/tries at 6000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_after_its_wait_comes_when_that_ended() {
+    let Some(time) = came_late("/beats", "Works").await else {
+        return;
+    };
+    assert_eq!(time, "/works at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_stays_when_a_heartbeat_ran_with_its_wait() {
+    let Some(time) = came_late("/beat", "Works").await else {
+        return;
+    };
+    assert_eq!(time, "/works at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_stays_beside_a_loop_that_works_between_its_waits() {
+    let Some(time) = came_late("/polls", "Works").await else {
+        return;
+    };
+    assert_eq!(time, "/works at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_stays_while_its_service_asks_another_again_and_again() {
+    let asks = r#"if (process.env.SPUL_SERVICE === "shop") (async () => {
+  const queue = process.env.SPUL_SERVICE_PRICING_URL;
+  while (!(await fetch(`${queue}/healthz`).catch(() => {}))) await new Promise(setImmediate);
+  for (let n = 0; ; n++) await (await fetch(`${queue}/queue?after=${n}`)).text();
+})();
+http.createServer("#;
+    let app = COMES_LATE
+        .replace("http.createServer(", asks)
+        .replace("pages[req.url]", "pages[req.url.split('?')[0]]");
+    let dir = repo_in_node(TIMED, &app);
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.follow("Works").await.unwrap();
+    assert_eq!(api.time().await, "/works at 1000");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_page_that_waits_for_what_an_earlier_one_asked_for_is_waited_for() {
+    let Some(time) = came_late("/warms", "Reads").await else {
+        return;
+    };
+    assert_eq!(time, "/reads at 1400");
+}
+
+#[tokio::test]
+async fn a_page_that_waits_is_waited_for_after_a_timer_that_ran_as_the_clock_moved() {
+    let dir = repo_in_node(TIMED, COMES_LATE);
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.open("/once").await.unwrap();
+    // It is still under way when the next page is asked for.
+    api.tap("Ask").await;
+    api.advance(1000).await;
+    api.follow("Later").await.unwrap();
+    assert_eq!(api.time().await, "/later at 2000");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_page_that_waits_is_waited_for_when_it_put_an_earlier_timer_off() {
+    let Some(time) = came_late("/pool", "Pooled").await else {
+        return;
+    };
+    assert_eq!(time, "/pooled at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_beside_a_service_that_is_never_quiet_is_watched_for_longer() {
+    let Some(time) = came_late("/noisy", "Ponders").await else {
+        return;
+    };
+    assert_eq!(time, "/ponders at 0");
+}
+
+#[tokio::test]
+async fn work_after_waits_of_the_same_length_is_not_taken_for_one_more_by_a_page() {
+    let Some(time) = came_late("/", "Guards").await else {
+        return;
+    };
+    assert_eq!(time, "/guards at 3000");
+}
+
 #[tokio::test]
 async fn on_real_time_the_clock_reads_what_events_are_stamped_with() {
     let dir = repo(&format!("{BOTH}\nclock = {{ mode = \"real\" }}"), "");
@@ -2487,6 +2781,104 @@ async fn a_poll_whose_answer_is_held_hides_no_other_work() {
     assert_eq!(reply["outcome"], "pending");
     // Ended with an answer still held.
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// A shop that asks pricing for something as it starts, `ASK` at a time, and is
+/// ready once it has the answers, whatever they are. It tells them at `/`, and
+/// asks again at `/again`.
+const ASKS_AS_IT_STARTS: &str = r#"
+import http.server, json, os, threading, urllib.error, urllib.request
+
+AT_ONCE = 1
+said = []
+pricing = os.environ.get("SPUL_SERVICE_PRICING_URL")
+def up():
+    try:
+        return urllib.request.urlopen(pricing + "/healthz")
+    except OSError:
+        return None
+def ask():
+    try:
+        said.append(urllib.request.urlopen(pricing + "/rate", timeout=5).status)
+    except urllib.error.HTTPError as e:
+        said.append(e.code)
+    except OSError:
+        os._exit(1)
+
+class Web(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        if self.path == "/again": ask()
+        body = json.dumps(said).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+if os.environ["SPUL_SERVICE"] == "shop":
+    while not up(): pass
+    for _ in range(2 // AT_ONCE):
+        asking = [threading.Thread(target=ask) for _ in range(AT_ONCE)]
+        for one in asking: one.start()
+        for one in asking: one.join()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web).serve_forever()
+"#;
+
+#[tokio::test]
+async fn a_fault_meets_what_a_service_asks_as_it_starts_if_it_says_so() {
+    // One count covers the start and the test.
+    for (from_start, heard) in [
+        ("", [200, 200, 503, 503, 503, 200]),
+        (", from_start = true", [503, 503, 503, 200, 200, 200]),
+    ] {
+        let fault = format!(
+            r#"{{ kind = "answer", status = 503, times = 3,
+                 match = {{ url = "http://pricing/rate" }}{from_start} }}"#
+        )
+        .replace('\n', " ");
+        let dir = repo(&format!("{TIMED}\nfaults = [{fault}]"), "");
+        std::fs::write(dir.path().join("app.py"), ASKS_AS_IT_STARTS).unwrap();
+        let api = start(dir.path()).await.unwrap();
+        let reply = api.send("shop", "GET", "/").await;
+        assert_eq!(reply["body"], json!(heard[..2]), "{reply}");
+        for asked in 3..=heard.len() {
+            let reply = api.send("shop", "GET", "/again").await;
+            assert_eq!(reply["body"], json!(heard[..asked]), "{reply}");
+        }
+        let met = |e: &&Event| e.body["faults"][0]["kind"] == "answer" && e.body["status"] == 503;
+        let events = api.events(Stream::Network);
+        assert_eq!(events.iter().filter(met).count(), 3);
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
+/// A `reorder` of the calls [`ASKS_AS_IT_STARTS`] makes, from the start.
+fn reordering_from_the_start(window: u64) -> tempfile::TempDir {
+    let fault = format!(
+        r#"faults = [{{ kind = "reorder", window = {window}, from_start = true, match = {{ url = "http://pricing/rate" }} }}]"#
+    );
+    let dir = repo(&format!("{TIMED}\n{fault}"), "");
+    let app = ASKS_AS_IT_STARTS.replace("AT_ONCE = 1", "AT_ONCE = 2");
+    std::fs::write(dir.path().join("app.py"), app).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_reorder_lets_a_full_window_go_while_the_services_start() {
+    let dir = reordering_from_the_start(2);
+    let api = start(dir.path()).await.unwrap();
+    let reply = api.send("shop", "GET", "/").await;
+    assert_eq!(reply["body"], json!([200, 200]), "{reply}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_service_that_waits_for_an_answer_a_fault_holds_says_so_as_it_fails_to_start() {
+    let dir = reordering_from_the_start(3);
+    let error = start(dir.path()).await.err().unwrap();
+    let wanted = "a fault holds the answer to GET http://pricing/rate";
+    assert!(error.message.contains(wanted), "{error:?}");
 }
 
 #[tokio::test]
@@ -3344,6 +3736,186 @@ async fn a_tap_reaches_every_service_behind_the_page_in_one_trace() {
     let run = api.end().await;
     assert_eq!(run.outcome, RunOutcome::Pass);
     assert!(run.nondeterminism.is_empty(), "{:?}", run.nondeterminism);
+}
+
+/// A shop that answers at once at `/`, and elsewhere a second later, as one
+/// does that tries a failed call again.
+const WAITS_TO_ANSWER: &str = r#"
+import http.server, os, subprocess, sys, threading, time
+
+PAGE = """<!doctype html><meta charset=utf-8><body><a href=/later>Go</a>
+<form method=post action=/sent><button>Send</button></form>
+<button id=time>Time</button><button id=soon>Soon</button><a href=/hour>Hour</a>
+<h1></h1><p id=saved>Saved it</p><script>
+setTimeout(() => document.querySelector('#saved').remove(), 3000);
+document.querySelector('#soon').onclick = () =>
+  setTimeout(() => location.assign('/twice'), 5000);
+document.querySelector('#time').onclick = () =>
+  document.querySelector('h1').textContent =
+    location.pathname + ' at ' + (Date.now() - Date.parse('2026-01-01T00:00:00Z'));
+</script>"""
+
+def work(seconds):
+    # No probe hears of it.
+    subprocess.run([sys.executable, "-S", "-c", f"import time; time.sleep({seconds})"],
+                   env={k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "SPUL"))})
+
+seen = set()
+threading.Thread(target=lambda: time.sleep(3600), daemon=True).start()
+
+class Web(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        waits = {"/": [], "/healthz": [], "/twice": [1, 2], "/hour": [3600], "/slow": [],
+                 "/guarded": [], "/broken": [1], "/again": [2] if "/again" in seen else []}
+        seen.add(self.path)
+        for s in waits.get(self.path, [1]):
+            time.sleep(s)
+        if self.path == "/slow": work(4)
+        if self.path == "/guarded":
+            guard = threading.Timer(10, lambda: None)
+            guard.start()
+            work(0.5)
+            guard.cancel()
+        if self.path == "/broken": return self.connection.close()
+        # Chrome asks for a page again on the way back unless it got a 200,
+        # and Firefox when it may not store it.
+        status = 203 if self.path == "/again" else 200
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        self.send_response(status)
+        self.send_header("content-type", "text/html")
+        if status == 203: self.send_header("cache-control", "no-store")
+        self.send_header("content-length", str(len(PAGE)))
+        self.end_headers()
+        self.wfile.write(PAGE.encode())
+    do_POST = do_GET
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web).serve_forever()
+"#;
+
+/// A session with a page of it.
+async fn waiting_to_answer() -> Option<(tempfile::TempDir, Api)> {
+    let dir = repo(TIMED, "");
+    std::fs::write(dir.path().join("app.py"), WAITS_TO_ANSWER).unwrap();
+    let api = behind(dir.path()).await?;
+    Some((dir, api))
+}
+
+impl Api {
+    async fn open(&self, path: &str) -> Result<Value, Error> {
+        let params = json!({"url": format!("http://shop{path}")});
+        self.call(Method::AppOpen, params).await
+    }
+
+    async fn follow(&self, link: &str) -> Result<Value, Error> {
+        let locator = json!({"role": "link", "name": link});
+        let params = json!({"intent": "tap", "locator": locator});
+        self.call(Method::ActPerform, params).await
+    }
+
+    /// Where the page is and what it has for the time.
+    async fn time(&self) -> String {
+        self.tap("Time").await;
+        self.says().await.pop().unwrap()
+    }
+
+    async fn shows(&self, text: &str) -> bool {
+        let tree = self.call(Method::TreeGet, json!({})).await.unwrap();
+        tree.to_string().contains(text)
+    }
+}
+
+#[tokio::test]
+async fn a_service_that_waits_before_it_answers_a_page_gets_the_time() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    api.open("/first").await.unwrap();
+    assert_eq!(api.time().await, "/first at 1000");
+    let gone = api.follow("Go").await.unwrap();
+    assert_eq!(gone["outcome"], "pass", "{gone}");
+    assert_eq!(api.time().await, "/later at 2000");
+    api.tap("Send").await;
+    assert_eq!(api.time().await, "/sent at 3000");
+    // What the page set as it loaded has as long to go as it said.
+    assert!(api.shows("Saved it").await);
+    api.advance(2999).await;
+    assert!(api.shows("Saved it").await);
+    api.advance(1).await;
+    assert!(!api.shows("Saved it").await);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn going_back_to_a_page_that_waits_ends_once_it_is_there() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    api.open("/again").await.unwrap();
+    api.follow("Go").await.unwrap();
+    assert_eq!(api.time().await, "/later at 1000");
+    let back = json!({"event": "back"});
+    api.call(Method::AppLifecycle, back).await.unwrap();
+    assert_eq!(api.time().await, "/again at 3000");
+    // A page that the browser kept stood still meanwhile, and so did its timers.
+    api.open("/kept").await.unwrap();
+    api.advance(1000).await;
+    api.follow("Go").await.unwrap();
+    assert_eq!(api.time().await, "/later at 6000");
+    let back = json!({"event": "back"});
+    api.call(Method::AppLifecycle, back).await.unwrap();
+    assert_eq!(api.time().await, "/kept at 6000");
+    api.advance(1999).await;
+    assert!(api.shows("Saved it").await);
+    api.advance(1).await;
+    assert!(!api.shows("Saved it").await);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn an_advance_that_leads_to_a_page_that_waits_ends_once_it_is_there() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    api.tap("Soon").await;
+    let moved = api.advance(5000).await;
+    assert_eq!(moved["to"], 8_000_000_000_u64, "{moved}");
+    assert_eq!(api.time().await, "/twice at 8000");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_page_whose_service_is_at_work_leaves_the_clock_where_it_is() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    for path in ["/slow", "/guarded"] {
+        api.open(path).await.unwrap();
+        assert_eq!(api.time().await, format!("{path} at 0"));
+    }
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_page_opened_after_one_that_never_came_has_the_time() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    api.open("/broken").await.unwrap_err();
+    api.open("/").await.unwrap();
+    assert_eq!(api.time().await, "/ at 1000");
+    api.end().await;
+}
+
+#[tokio::test]
+async fn a_page_that_waits_for_an_hour_has_not_settled() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    let error = api.follow("Hour").await.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::NotIdle, "{error:?}");
+    let wanted = "the next page waits for the session's services";
+    assert!(error.message.contains(wanted), "{error:?}");
 }
 
 /// A form without JavaScript sends its file as it loads the next page. Chrome

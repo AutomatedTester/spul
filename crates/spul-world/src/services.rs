@@ -216,6 +216,8 @@ pub struct OpenCall {
     /// Whether it is a page's, and follows a redirect: the page knows it by
     /// the URL it asked for first.
     pub redirected: bool,
+    /// What shows the document it asks for (see [`PageRequest`]).
+    pub document: Option<String>,
     /// The browser's name for it, when it is a page's.
     pub key: Option<PageKey>,
     /// Whether it is a page's, which has given up on it (see
@@ -257,6 +259,9 @@ pub struct PageRequest {
     pub path: String,
     /// Whether the browser follows a redirect with it.
     pub redirected: bool,
+    /// The browsing context, a tab or a frame, that shows the document it
+    /// asks for. `None` when it asks for something else.
+    pub document: Option<String>,
     /// As the browser sends them, `host` included.
     pub headers: HeaderMap,
     pub body: Bytes,
@@ -503,6 +508,7 @@ impl ServiceGate {
         let gate =
             Gate::new(&options.world, options.mode, options.tape.as_ref())?.between_services();
         let (changed, _) = watch::channel(0);
+        let faults = options.world.faults.clone().unwrap_or_default();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 gate,
@@ -515,7 +521,7 @@ impl ServiceGate {
                 slots: BTreeMap::new(),
                 taken: false,
                 from_tape: Vec::new(),
-                faults: Faults::new(Vec::new()),
+                faults: Faults::new(faults),
                 now_ms: options.now_ms,
                 holding: BTreeMap::new(),
                 releasing: Vec::new(),
@@ -752,6 +758,7 @@ impl ServiceGate {
         );
         if let Some(open) = self.shared.lock().open.get_mut(&call.id) {
             open.redirected = request.redirected;
+            open.document.clone_from(&request.document);
             open.key = Some(request.key);
         }
         call.base.faults.clone_from(&request.faults.refs);
@@ -815,12 +822,11 @@ impl ServiceGate {
         all.cloned().collect()
     }
 
-    /// Injects the world's faults from here on: call it once the slice is
-    /// ready. Until then its services start as they do without them, and use
-    /// up none of what a fault counts.
+    /// Injects all of the world's faults from here on: call it once the slice
+    /// is ready. Until then its services meet only those declared from the
+    /// start, and use up none of what another counts.
     pub fn begin_faults(&self) {
-        let faults = self.shared.options.world.faults.clone();
-        self.shared.lock().faults = Faults::new(faults.unwrap_or_default());
+        self.shared.lock().faults.begin();
     }
 
     /// Says where the virtual clock now stands, before anything happens
@@ -1017,9 +1023,6 @@ fn check_faults(options: &Options) -> ToolResult<()> {
             | Fault::Drop { matches, .. }
             | Fault::Reorder { matches, .. } => matches.from.iter().collect(),
         };
-        if fault.from_start() {
-            return Err(ToolError::NotImplemented("from_start in a fault"));
-        }
         let known = |side: &str| side == BROWSER || options.services.contains_key(side);
         if let Some(problem) = fault.problem() {
             return Err(ToolError::Internal(format!(
@@ -1488,6 +1491,7 @@ impl<'a> Call<'a> {
             held: None,
             queued: from == BROWSER && !base.periodic,
             redirected: false,
+            document: None,
             key: None,
             given_up: false,
         };

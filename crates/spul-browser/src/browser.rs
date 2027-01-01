@@ -55,6 +55,7 @@ use tokio::{
 
 use crate::{
     bidi::{Awaited, BidiClient, BidiError, BidiEvent},
+    files::{self, FileDialog, FileDialogs, FILE_DIALOG_OPENED},
     history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
     on_demand::{self, Imports, Lane, News, Round},
@@ -310,6 +311,9 @@ pub struct LaunchOptions {
     /// The proxy that the browser of its own session goes through, if not
     /// the machine's: a proxy configuration as WebDriver has it.
     pub proxy: Option<Value>,
+    /// Hosts whose pages the browser trusts over plain `http`, as it does
+    /// `localhost`: they may ask for the location, say.
+    pub trusted: Vec<String>,
 }
 
 impl LaunchOptions {
@@ -321,6 +325,7 @@ impl LaunchOptions {
             binary: None,
             args: Vec::new(),
             proxy: None,
+            trusted: Vec::new(),
         }
     }
 
@@ -332,6 +337,7 @@ impl LaunchOptions {
             binary: Some(binary.into()),
             args: Vec::new(),
             proxy: None,
+            trusted: Vec::new(),
         }
     }
 
@@ -401,6 +407,7 @@ impl LaunchOptions {
                 binary: var("SPUL_CHROME").map(PathBuf::from),
                 args: args("SPUL_CHROME_ARGS"),
                 proxy: None,
+                trusted: Vec::new(),
             },
             BrowserKind::Edge => Self {
                 browser,
@@ -411,6 +418,7 @@ impl LaunchOptions {
                 binary: var("SPUL_EDGE").map(PathBuf::from),
                 args: args("SPUL_EDGE_ARGS"),
                 proxy: None,
+                trusted: Vec::new(),
             },
             BrowserKind::Firefox => Self {
                 browser,
@@ -421,6 +429,7 @@ impl LaunchOptions {
                 ),
                 args: args("SPUL_FIREFOX_ARGS"),
                 proxy: None,
+                trusted: Vec::new(),
             },
         })
     }
@@ -515,6 +524,13 @@ impl LaunchOptions {
             args.extend(self.browser.own_args().iter().map(|a| json!(a)));
             args.extend(more.iter().map(|a| json!(a)));
             args.extend(self.args.iter().map(|a| json!(a)));
+            if !self.trusted.is_empty() && self.browser != BrowserKind::Firefox {
+                let origins: Vec<_> = self.trusted.iter().map(|h| format!("http://{h}")).collect();
+                let origins = origins.join(",");
+                args.push(json!(format!(
+                    "--unsafely-treat-insecure-origin-as-secure={origins}"
+                )));
+            }
         }
         if self.browser == BrowserKind::Firefox {
             if !options["prefs"].is_object() {
@@ -563,6 +579,7 @@ pub struct Browser {
     opened: Opened,
     /// Which frame input goes to.
     input: crate::input::Router,
+    dialogs: FileDialogs,
     history: History,
     /// Its own language, once asked for.
     language: std::sync::OnceLock<String>,
@@ -944,9 +961,14 @@ impl Browser {
         let imports = Mutex::new(Imports::of(&bidi, options.browser, DEFAULT_USER_CONTEXT));
         let opened = Opened::of(&bidi, DEFAULT_USER_CONTEXT);
         let input = crate::input::Router::of(&bidi, DEFAULT_USER_CONTEXT);
+        let dialogs = FileDialogs::of(&bidi, DEFAULT_USER_CONTEXT);
 
         let mut capabilities = json!({});
         options.apply(&mut capabilities);
+        // Chrome never shows the dialog for picking files. Firefox would.
+        if options.browser == BrowserKind::Firefox {
+            capabilities["alwaysMatch"]["unhandledPromptBehavior"] = json!({"file": "dismiss"});
+        }
         server.keep_profile(&mut capabilities);
         let session = bidi
             .command_within(
@@ -991,6 +1013,7 @@ impl Browser {
             imports,
             opened,
             input,
+            dialogs,
             history,
             language: std::sync::OnceLock::new(),
             lane,
@@ -1071,8 +1094,10 @@ pub struct Tab {
     imports: Mutex<Imports>,
     opened: Opened,
     input: crate::input::Router,
+    dialogs: FileDialogs,
     history: History,
     left: Leftovers,
+    touch: std::sync::atomic::AtomicBool,
     closed: bool,
 }
 
@@ -1150,10 +1175,12 @@ impl Browser {
             imports: Mutex::new(Imports::of(&self.bidi, self.kind, &user_context)),
             opened: Opened::of(&self.bidi, &user_context),
             input: crate::input::Router::of(&self.bidi, &user_context),
+            dialogs: FileDialogs::of(&self.bidi, &user_context),
             history: History::of(self.kind),
             user_context,
             context: String::new(),
             left: Leftovers::default(),
+            touch: false.into(),
             closed: false,
         };
         // Asked for together, as each takes the browser a while: a user
@@ -1188,6 +1215,11 @@ impl Tab {
     /// The BiDi connection, shared with the browser.
     pub fn bidi(&self) -> &BidiClient {
         self.browser.bidi()
+    }
+
+    /// Has presses in this tab be a finger's: its device has a touch screen.
+    pub fn use_fingers(&self) {
+        self.touch.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The browser this tab is in.
@@ -1251,10 +1283,12 @@ impl Tab {
             imports: &self.imports,
             opened: &self.opened,
             input: &self.input,
+            dialogs: &self.dialogs,
             history: &self.history,
             lane: self.browser.lane.as_ref(),
             kind: self.browser.kind,
             falls_silent: self.browser.falls_silent,
+            touch: self.touch.load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 }
@@ -1331,10 +1365,10 @@ fn remove_profile_dir(path: &Path) {
 const DEFAULT_USER_CONTEXT: &str = "default";
 
 /// The events a session listens to: its probe's messages, what tells that a
-/// page is staying or loads code, and [`REALM_CREATED`].
+/// page is staying or loads code, [`REALM_CREATED`] and [`FILE_DIALOG_OPENED`].
 fn session_events(kind: BrowserKind) -> Vec<&'static str> {
     let mut events = [
-        &["script.message", REALM_CREATED],
+        &["script.message", REALM_CREATED, FILE_DIALOG_OPENED],
         &on_demand::events(kind)[..],
         leaving::events(kind),
     ]
@@ -1552,10 +1586,14 @@ const FIREFOX_STARTS_NO_PROGRAMS: [&str; 2] = [
 ];
 
 /// The `user.js` of the profile that [`start_firefox`] makes.
-fn firefox_user_js() -> String {
+fn firefox_user_js(trusted: &[String]) -> String {
     let mut prefs = FIREFOX_PREFS.to_owned();
     for name in FIREFOX_STARTS_NO_PROGRAMS {
         prefs += &format!("user_pref(\"{name}\", false);\n");
+    }
+    if !trusted.is_empty() {
+        let hosts = json!(trusted.join(","));
+        prefs += &format!("user_pref(\"dom.securecontext.allowlist\", {hosts});\n");
     }
     prefs
 }
@@ -1569,8 +1607,11 @@ async fn start_firefox(options: &LaunchOptions) -> ToolResult<BidiServer> {
         .ok_or_else(|| internal("no Firefox: set SPUL_FIREFOX to a Firefox binary"))?;
     let mut profile = Profile::new("spul-firefox-")
         .map_err(|e| internal(format!("cannot make a Firefox profile: {e}")))?;
-    std::fs::write(profile.path().join("user.js"), firefox_user_js())
-        .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
+    std::fs::write(
+        profile.path().join("user.js"),
+        firefox_user_js(&options.trusted),
+    )
+    .map_err(|e| internal(format!("cannot write Firefox's settings: {e}")))?;
     let mut process = Served::start(
         Command::new(binary)
             .arg("-headless")
@@ -1744,12 +1785,15 @@ struct Driving<'a> {
     opened: &'a Opened,
     /// Which frame input goes to.
     input: &'a crate::input::Router,
+    dialogs: &'a FileDialogs,
     history: &'a History,
     /// The browser's lane, unless this is the tab that uses it: that one
     /// asks the cookie store, as in Chrome.
     lane: Option<&'a Lane>,
     kind: BrowserKind,
     falls_silent: bool,
+    /// Whether a press is a finger's.
+    touch: bool,
 }
 
 impl Driving<'_> {
@@ -2084,6 +2128,9 @@ macro_rules! drive_session {
     ($t:ty) => {
         #[async_trait]
         impl BrowserSession for $t {
+            fn touch(&self) -> bool {
+                self.driving().touch
+            }
             /// Waits until the new document is interactive
             /// (DOMContentLoaded). Settling beyond that is the probe's job.
             async fn navigate(&self, url: &str) -> ToolResult<()> {
@@ -2150,6 +2197,12 @@ macro_rules! drive_session {
             async fn perform_input(&self, actions: Value) -> ToolResult<()> {
                 self.driving().perform_input(actions).await
             }
+            async fn file_dialog(&self, within: Duration) -> ToolResult<Option<FileDialog>> {
+                self.driving().dialogs.next(within).await
+            }
+            async fn pick_files(&self, dialog: &FileDialog, files: &[PathBuf]) -> ToolResult<()> {
+                files::pick(self.driving().bidi, dialog, files).await
+            }
             async fn capture_frame(&self) -> ToolResult<Vec<u8>> {
                 self.driving().capture_frame().await
             }
@@ -2198,10 +2251,12 @@ impl Browser {
             imports: &self.imports,
             opened: &self.opened,
             input: &self.input,
+            dialogs: &self.dialogs,
             history: &self.history,
             lane: None,
             kind: self.kind,
             falls_silent: self.falls_silent,
+            touch: false,
         }
     }
 }

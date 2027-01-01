@@ -263,6 +263,7 @@ impl Opening {
             held: None,
             queued: false,
             redirected: false,
+            document: None,
             key: None,
             given_up: false,
         };

@@ -93,6 +93,18 @@ const STILL: Duration = Duration::from_millis(100);
 /// under way.
 const STILL_UNSURE: Duration = Duration::from_secs(3);
 
+/// The same as [`STILL`], on the way through a `clock.advance`, once the same
+/// work has stayed as it was for all of it [`STOOD`] times. A service that asks
+/// a queue every 20 seconds does so 180 times an hour.
+const STILL_AGAIN: Duration = Duration::from_millis(10);
+
+/// How many times in a row the same work has to have stayed as it was.
+const STOOD: u32 = 3;
+
+/// How much longer a page on its way is watched when something came and went
+/// meanwhile, since that may have been work on the page.
+const STILL_NOISY: Duration = Duration::from_secs(1);
+
 /// The same, before a `reorder` that holds fewer answers than its window
 /// lets one go. No probe says that a thread is about to make the call it
 /// lacks, so one that takes longer changes the order. Not more than this,
@@ -118,7 +130,7 @@ const RUNS_EVERY: Duration = Duration::from_millis(50);
 const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 /// How long one `clock.advance` may take, on real time.
-const ADVANCE_CEILING: Duration = Duration::from_secs(120);
+const ADVANCE_CEILING: Duration = Duration::from_secs(300);
 
 /// How many timers one `clock.advance` stops at, at most.
 const MAX_STEPS: usize = 100_000;
@@ -619,14 +631,111 @@ pub(crate) struct Live {
     /// How many timers each process had set when its service last stood still
     /// with no request or job under way. What sets them is no request: one may
     /// ask a queue for messages all the while.
-    idle_timers: Mutex<BTreeMap<(String, u64), u64>>,
-    /// The calls each service had open then, by request.
-    idle_calls: Mutex<HashSet<String>>,
+    idle_timers: Mutex<BTreeMap<(String, u64), IdleTimers>>,
+    /// The calls each service had open then.
+    idle_calls: Mutex<IdleCalls>,
     /// What the hub's and the gate's changes read when the slice was last
     /// sure to stand still. Until one moves on, or a timer runs, it still
     /// does.
     still_at: Mutex<Option<(u64, u64)>>,
+    /// How many times in a row each set of work and timers turned out to wait
+    /// for the clock, when it was watched for as long as that takes.
+    stood: Mutex<HashMap<Shape, u32>>,
 }
+
+/// The timers a process had set when its service last stood idle.
+struct IdleTimers {
+    /// How many, without one that has run since and was not set again.
+    set: u64,
+    /// When the first of them was due, until it has run.
+    next_due_ms: Option<f64>,
+}
+
+impl IdleTimers {
+    /// How many of those it has now were set since. One that is due before
+    /// any it had then is, even when it put another of them off. One that is
+    /// due later, and put another off, is not counted: an idle timer that was
+    /// only put off looks the same.
+    fn set_since(&self, now: &ProbeClockState) -> u64 {
+        let sooner = matches!((now.next_due_ms, self.next_due_ms), (Some(a), Some(b)) if a < b);
+        now.pending.saturating_sub(self.set).max(sooner.into())
+    }
+}
+
+/// The calls that services had open when they last stood idle. One that asks
+/// another service again and again has a new call each time: that one takes the
+/// place of the one before it, so that it is not taken for a request's.
+#[derive(Default)]
+struct IdleCalls {
+    places: Vec<Place>,
+    /// Every call that was open when this last looked.
+    seen: HashSet<String>,
+}
+
+struct Place {
+    from: String,
+    method: String,
+    /// The URL without its query, where a poll says what it has already.
+    url: String,
+    /// The call, by request, and `None` from when it ends until the next.
+    request: Option<String>,
+}
+
+impl Place {
+    fn of(call: &OpenCall) -> Place {
+        Place {
+            from: call.from.clone(),
+            method: call.method.clone(),
+            url: address(call).to_owned(),
+            request: Some(call.request.clone()),
+        }
+    }
+}
+
+fn address(call: &OpenCall) -> &str {
+    call.url.split('?').next().unwrap_or_default()
+}
+
+impl IdleCalls {
+    /// Gives the place of each call that ended to one that began since. One
+    /// that was open beside it is another's.
+    fn follow(&mut self, open: &[OpenCall]) {
+        for place in &mut self.places {
+            let ended = |request: &String| !open.iter().any(|c| c.request == *request);
+            place.request.take_if(|request| ended(request));
+        }
+        for call in open.iter().filter(|c| !self.seen.contains(&c.request)) {
+            let next = self.places.iter_mut().find(|place| {
+                place.request.is_none()
+                    && place.from == call.from
+                    && place.method == call.method
+                    && place.url == address(call)
+            });
+            if let Some(place) = next {
+                place.request = Some(call.request.clone());
+            }
+        }
+        self.seen = open.iter().map(|c| c.request.clone()).collect();
+    }
+
+    fn has(&self, call: &OpenCall) -> bool {
+        let mut requests = self.places.iter().filter_map(|p| p.request.as_ref());
+        requests.any(|request| *request == call.request)
+    }
+}
+
+/// What is under way in a slice, by the names this run of it has: the work
+/// and the calls, and when the next timer is due.
+type Scene = (Vec<(String, String)>, Vec<String>, Option<u64>);
+
+/// What is under way in a slice, but for the names each run of it has: the
+/// work, the calls, how many timers each process has, and in how many ms the
+/// next one is due. A timer of another length is not the same wait again.
+type Shape = (
+    Vec<(String, String, Option<String>)>,
+    Vec<(String, String, String)>,
+    Vec<(String, u64, u64, Option<i64>)>,
+);
 
 impl Live {
     /// The work under way in the services and the calls open between them,
@@ -635,8 +744,10 @@ impl Live {
     /// next to go (`turn`) wait for itself and those behind it.
     fn under_way(&self, turn: bool) -> (Vec<(String, ServiceWork)>, Vec<OpenCall>) {
         let mut busy = self.hub.busy(&self.session);
-        let open = self.gate.open_calls().into_iter();
+        let open = self.gate.open_calls();
+        self.idle_calls.lock().expect("calls lock").follow(&open);
         let (polls, calls): (Vec<_>, Vec<_>) = open
+            .into_iter()
             .filter(|c| !(turn && c.queued))
             .partition(|c| c.periodic);
         for poll in &polls {
@@ -664,8 +775,9 @@ impl Live {
         let before = self.idle_timers.lock().expect("timers lock");
         let sets = states.iter().map(|(service, pid, state)| {
             let process = (service.clone(), *pid);
-            let had = before.get(&process).copied().unwrap_or(0);
-            (process, state.pending.saturating_sub(had) as usize)
+            let idle = before.get(&process);
+            let since = idle.map_or(state.pending, |idle| idle.set_since(state));
+            (process, since as usize)
         });
         let sets: BTreeMap<_, _> = sets.collect();
         let set = |service: &str| {
@@ -675,7 +787,7 @@ impl Live {
         let idle_calls = self.idle_calls.lock().expect("calls lock");
         let asking = |service: &str| {
             let its = calls.iter().filter(|c| c.from == service);
-            its.filter(|c| !idle_calls.contains(&c.request)).count()
+            its.filter(|c| !idle_calls.has(c)).count()
         };
         let mut work: BTreeMap<&str, usize> = BTreeMap::new();
         for (service, w) in &busy {
@@ -700,13 +812,14 @@ impl Live {
         let mut timers = self.idle_timers.lock().expect("timers lock");
         for (service, pid, state) in states {
             if !works(&service) {
-                timers.insert((service, pid), state.pending);
+                let (set, next_due_ms) = (state.pending, state.next_due_ms);
+                timers.insert((service, pid), IdleTimers { set, next_due_ms });
             }
         }
         let mut idle = self.idle_calls.lock().expect("calls lock");
-        idle.retain(|request| calls.iter().any(|c| c.request == *request));
-        let its = calls.into_iter().filter(|c| !works(&c.from));
-        idle.extend(its.map(|c| c.request));
+        idle.places.retain(|place| works(&place.from));
+        let its = calls.iter().filter(|c| !works(&c.from));
+        idle.places.extend(its.map(Place::of));
     }
 
     pub(crate) fn standing(&self) -> Standing {
@@ -819,6 +932,37 @@ impl Live {
         whys.collect::<Vec<_>>().join("\n")
     }
 
+    /// What is under way now, and the timers of each process.
+    fn shape(&self, states: &[(String, u64, ProbeClockState)]) -> Shape {
+        let (busy, calls) = self.under_way(false);
+        let busy = busy.into_iter();
+        let mut busy: Vec<_> = busy
+            .map(|(service, w)| (service, format!("{:?} {:?}", w.kind, w.queued), w.detail))
+            .collect();
+        let calls = calls.into_iter();
+        let mut calls: Vec<_> = calls.map(|c| (c.from, c.method, c.url)).collect();
+        let timers = states.iter();
+        let mut timers: Vec<_> = timers
+            .map(|(s, pid, c)| {
+                let next = c.next_due_ms.map(|due| (due - c.now_ms).round() as i64);
+                (s.clone(), *pid, c.pending, next)
+            })
+            .collect();
+        busy.sort();
+        calls.sort();
+        timers.sort();
+        (busy, calls, timers)
+    }
+
+    fn scene(&self) -> Scene {
+        let (busy, calls) = self.under_way(false);
+        let mut busy: Vec<_> = busy.into_iter().map(|(s, w)| (s, w.id)).collect();
+        let mut calls: Vec<_> = calls.into_iter().map(|c| c.request).collect();
+        busy.sort();
+        calls.sort();
+        (busy, calls, self.next_due().map(f64::to_bits))
+    }
+
     /// The calls whose answers a `reorder` holds.
     fn reordered(&self) -> Vec<String> {
         let calls = self.gate.open_calls().into_iter();
@@ -842,11 +986,20 @@ impl Live {
     /// The same, before the caller lets `next` happen. That may lead to the
     /// calls a `reorder` lacks, so one short of its window keeps its answers.
     async fn settle_for(&self, next: Next) -> EngineResult<()> {
+        self.settle_past(next, false).await
+    }
+
+    /// The same. With `flickers`, what comes and goes, such as a callback that
+    /// a client sets each time it cannot reach its server, does not begin the
+    /// wait for [`STILL_UNSURE`] anew.
+    async fn settle_past(&self, next: Next, flickers: bool) -> EngineResult<()> {
         let turn = next.is_turn();
         let deadline = tokio::time::Instant::now() + self.settle_within;
         let (mut work, mut calls) = (self.hub.changes(), self.gate.changes());
         // The answers a `reorder` short of its window holds, and since when.
         let mut lone = (Vec::new(), tokio::time::Instant::now());
+        // What was under way when it last stood still, and since when.
+        let mut same: Option<(Scene, tokio::time::Instant)> = None;
         loop {
             // Seen from here on: any later change wakes the waits below.
             let seen = (*work.borrow_and_update(), *calls.borrow_and_update());
@@ -907,7 +1060,12 @@ impl Live {
             let still = match standing {
                 Standing::Waiting if was_still => Duration::ZERO,
                 Standing::Waiting if !self.timers_set(&states, turn) || self.jobs_wait(turn) => {
-                    STILL_UNSURE
+                    let scene = flickers.then(|| self.scene());
+                    if same.as_ref().map(|(was, _)| was) != scene.as_ref() {
+                        same = scene.map(|scene| (scene, tokio::time::Instant::now()));
+                    }
+                    let stood = same.as_ref().map_or(Duration::ZERO, |(_, at)| at.elapsed());
+                    STILL_UNSURE.saturating_sub(stood).max(STILL)
                 }
                 // Counted from when it last held another, as a poll may
                 // change something more often than this.
@@ -917,10 +1075,28 @@ impl Live {
                 Standing::Waiting => STILL,
                 _ => Duration::ZERO,
             };
-            tokio::select! {
+            // Only what stood still for as long as it takes, again and again,
+            // is believed sooner; once it did not, it starts anew.
+            let shape = (matches!(next, Next::Due(_)) && !short && still >= STILL)
+                .then(|| self.shape(&states));
+            let stood = |shape: &Shape| self.stood.lock().expect("stood lock").get(shape).copied();
+            let stood = shape.as_ref().and_then(stood).unwrap_or(0);
+            let watch = match still {
+                _ if stood < STOOD => still,
+                STILL => STILL_AGAIN,
+                _ => STILL,
+            };
+            let changed = tokio::select! {
                 biased;
-                () = changed => continue,
-                () = quiet::passes(still) => {}
+                () = changed => true,
+                () = quiet::passes(watch) => false,
+            };
+            if let Some(shape) = shape {
+                let times = if changed { 0 } else { STOOD.min(stood + 1) };
+                self.stood.lock().expect("stood lock").insert(shape, times);
+            }
+            if changed {
+                continue;
             }
             self.reports.drain();
             if more {
@@ -968,10 +1144,118 @@ impl Live {
         })
     }
 
+    /// What ticks whenever the services' work, or the calls between them,
+    /// change.
+    pub(crate) fn changes(
+        &self,
+    ) -> (
+        tokio::sync::watch::Receiver<u64>,
+        tokio::sync::watch::Receiver<u64>,
+    ) {
+        (self.hub.changes(), self.gate.changes())
+    }
+
+    /// When the next timer is due, if the slice waits for one that was set for
+    /// what is under way, or for an answer a fault holds, and the same has been
+    /// under way for `watch`. `None` if it does not. What comes and goes, such
+    /// as a callback of a client that cannot reach its server, only makes that
+    /// [`STILL_NOISY`] longer.
+    pub(crate) async fn waits_for_timer(&self, watch: Duration) -> EngineResult<Option<f64>> {
+        let (mut work, mut calls) = self.changes();
+        let mut same: Option<(Scene, tokio::time::Instant)> = None;
+        let mut noisy = false;
+        loop {
+            work.borrow_and_update();
+            calls.borrow_and_update();
+            match self.settle_past(Next::Nothing, true).await {
+                Ok(()) => {}
+                Err(e) if e.data.kind == ErrorKind::NotIdle => return Ok(None),
+                Err(e) => return Err(e),
+            }
+            if self.standing() != Standing::Waiting {
+                return Ok(None);
+            }
+            let states = self.hub.now(&self.session).await?;
+            let held = self.gate.open_calls().into_iter();
+            let mut held = held.filter_map(|c| c.held);
+            if !held.any(|h| matches!(h, Held::Until(_))) && !self.timers_set(&states, false) {
+                return Ok(None);
+            }
+            let scene = self.scene();
+            if same.as_ref().map(|(was, _)| was) != Some(&scene) {
+                same = Some((scene, tokio::time::Instant::now()));
+                noisy = false;
+            }
+            let stood = same.as_ref().map_or(Duration::ZERO, |(_, at)| at.elapsed());
+            let noise = if noisy { STILL_NOISY } else { Duration::ZERO };
+            let watch = (watch + noise).saturating_sub(stood);
+            tokio::select! {
+                biased;
+                _ = work.changed() => noisy = true,
+                _ = calls.changed() => noisy = true,
+                () = quiet::passes(watch) => return Ok(self.next_due()),
+            }
+        }
+    }
+
     /// Moves every service's clock to `stop`, the next time one has a timer
     /// due or before it, and lets the slice settle there. Gives how many
     /// timers ran.
     pub(crate) async fn step_to(&self, stop: f64) -> EngineResult<u64> {
+        self.step_past(stop, false).await
+    }
+
+    /// The same, for a page on its way.
+    pub(crate) async fn step_ahead(&self, stop: f64) -> EngineResult<u64> {
+        self.step_past(stop, true).await
+    }
+
+    /// How many timers each process has whose first one, of those it had when
+    /// its service last stood idle, is due at `stop`.
+    async fn idle_timers_due(&self, stop: f64) -> EngineResult<BTreeMap<(String, u64), u64>> {
+        let due: BTreeSet<_> = {
+            let mut idle = self.idle_timers.lock().expect("timers lock");
+            let due = idle.iter_mut().filter_map(|(process, idle)| {
+                let due = idle.next_due_ms.take_if(|due| *due <= stop)?;
+                // One that was due before was cleared.
+                (due == stop).then(|| process.clone())
+            });
+            due.collect()
+        };
+        if due.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let states = self.hub.now(&self.session).await?.into_iter();
+        let pending = states.map(|(service, pid, state)| ((service, pid), state.pending));
+        Ok(pending
+            .filter(|(process, _)| due.contains(process))
+            .collect())
+    }
+
+    /// Takes each of those off that ran and was not set again, now that what
+    /// it started has settled: the next timer that is set is one more. `had`
+    /// is how many timers its process had before.
+    async fn forget_idle_timers(&self, had: BTreeMap<(String, u64), u64>) -> EngineResult<()> {
+        if had.is_empty() {
+            return Ok(());
+        }
+        // Asked for again: no report says that a timer was set which is not
+        // the next one due.
+        let states = self.hub.now(&self.session).await?;
+        let mut idle = self.idle_timers.lock().expect("timers lock");
+        for (service, pid, now) in states {
+            let process = (service, pid);
+            let fewer = had.get(&process).is_some_and(|had| now.pending < *had);
+            // With a next one, its service has stood idle again since.
+            let idle = idle.get_mut(&process);
+            if let Some(idle) = idle.filter(|idle| fewer && idle.next_due_ms.is_none()) {
+                idle.set = idle.set.saturating_sub(1);
+            }
+        }
+        Ok(())
+    }
+
+    async fn step_past(&self, stop: f64, ahead: bool) -> EngineResult<u64> {
         // First of all, so that a timer that runs finds its database there.
         if let Some(databases) = self.database_clock.lock().await.as_mut() {
             databases.set(stop).await?;
@@ -981,16 +1265,25 @@ impl Live {
             clock.set(stop);
         }
         self.gate.set_now(stop);
+        let mut had = self.idle_timers_due(stop).await?;
         let states = self.hub.advance(&self.session, stop).await?;
+        // Of two that ran, nothing says which was set again. So one that ran
+        // for good beside the request's own stays counted, and a page that
+        // waits again after that ends in `not_idle`, rather than be moved past
+        // real work beside a heartbeat.
+        let alone = states.iter().filter(|(.., state)| state.fired == 1);
+        let alone: BTreeSet<_> = alone.map(|(s, pid, _)| (s.clone(), *pid)).collect();
+        had.retain(|process, _| alone.contains(process));
         let mut fired = self.combined(&states).0;
         if fired > 0 {
             *self.still_at.lock().expect("still lock") = None;
         }
-        self.settle_for(Next::Due(stop)).await?;
+        self.settle_past(Next::Due(stop), ahead).await?;
+        self.forget_idle_timers(had).await?;
         // Then each answer due by now, once what came before it settled.
         while self.gate.release_due(stop) {
             fired += 1;
-            self.settle_for(Next::Due(stop)).await?;
+            self.settle_past(Next::Due(stop), ahead).await?;
         }
         Ok(fired)
     }
@@ -998,6 +1291,8 @@ impl Live {
     /// Lets go of the services' databases once the clock has moved, so that
     /// an app may drop or copy one.
     pub(crate) fn clock_rests(&self) {
+        // The next advance finds out for itself what waits for the clock.
+        self.stood.lock().expect("stood lock").clear();
         // One that is being set is in use, and rests after that.
         if let Ok(mut databases) = self.database_clock.try_lock() {
             databases.iter_mut().for_each(Clocks::rest);
@@ -2423,12 +2718,21 @@ impl Prepared {
         }
         let mut ready = Vec::new();
         let mut failed = None;
-        while let Some(started) = starting.join_next().await {
+        let mut holding = Holding::default();
+        let mut calls = gate.changes();
+        loop {
+            calls.borrow_and_update();
+            holding.look(&gate).await;
+            let started = tokio::select! {
+                started = starting.join_next() => started,
+                Ok(()) = calls.changed() => continue,
+            };
+            let Some(started) = started else { break };
             let started = started.map_err(|e| internal(format!("starting a service: {e}")));
             let (order, service, planned, workers) = started?;
             match service {
                 Ok(service) => ready.push((order, service, planned, workers)),
-                Err(e) => failed = failed.or(Some(e)),
+                Err(e) => failed = failed.or_else(|| Some(holding.explain(e))),
             }
         }
         ready.sort_by_key(|(order, ..)| *order);
@@ -2475,6 +2779,7 @@ impl Prepared {
             idle_timers: Mutex::new(BTreeMap::new()),
             idle_calls: Mutex::default(),
             still_at: Mutex::new(None),
+            stood: Mutex::default(),
             recording,
             reliance,
         };
@@ -2591,6 +2896,44 @@ impl Live {
         // Whatever it started may still run.
         let _ = gone.stop().await;
         why.map_or(Ok(()), |why| Err(why.into()))
+    }
+}
+
+/// The answers that faults hold while a slice's services start.
+#[derive(Default)]
+struct Holding(BTreeSet<String>);
+
+impl Holding {
+    /// Lets the answers of a `reorder` with a full window go, and notes what
+    /// is held still. Of a call that its service gave up on, it keeps the
+    /// note: that is why the service did not start.
+    async fn look(&mut self, gate: &ServiceGate) {
+        while !gate.reorder_short() && gate.release_reordered() {
+            self.0.clear();
+            // Whoever asked has it before the next one goes.
+            tokio::time::sleep(STILL).await;
+        }
+        let calls = gate.open_calls().into_iter();
+        let held = calls.filter(|c| c.held.is_some());
+        self.0
+            .extend(held.map(|c| format!("{} {}", c.method, c.url)));
+    }
+
+    /// Says so of a service that did not start.
+    fn explain(&self, error: ToolError) -> ToolError {
+        if self.0.is_empty() {
+            return error;
+        }
+        let held: Vec<_> = self.0.iter().map(String::as_str).collect();
+        let why = format!(
+            "{error}\na fault holds the answer to {}, which waits for the clock or for more \
+             answers, and the clock stands still while the services start",
+            held.join(", ")
+        );
+        match error.code() {
+            Some(code) => ToolError::known(code, why),
+            None => ToolError::Internal(why),
+        }
     }
 }
 

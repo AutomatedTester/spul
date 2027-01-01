@@ -160,6 +160,10 @@ globalThis.__spulProbe = {
   An order that the probe gets wrong gives another date: `filled` compares, and
   the daemon then says that it could not set the field.
 
+  A slider (`<input type=range>`) is set the same way, by the fewest keys: Home,
+  End, a page up or down, and the arrows. The press before them moves it to its
+  middle, and the page hears of each value on the way.
+
 - `drag.held`, `drag.released` and `drag.ended` follow a drag. The daemon
   presses the mouse button over an element, moves the mouse to another and
   releases it there, and lets the page settle after each step, so that the
@@ -560,7 +564,23 @@ the animations the page drives, `Math.random` and
   - Moving the clock runs everything due by then, whoever set it, also in
     the services. Services' own timers and responses a world holds are not
     sought out: those wait for `clock.advance`, which itself moves exactly
-    as far as it was asked to.
+    as far as it was asked to. A page on its way, below, is the exception.
+  - A page on its way to another, or one that `app.open` opens, may wait for
+    a service that itself waits for the clock, as one does that tries a
+    failed call again a second later. Nothing can be asked of such a page:
+    Chrome runs no script in a tab until the answer is there. So whatever
+    waits for the page, `clock.advance` and going back or forward too, moves
+    the clock to the services' next timers until they have answered. It does
+    so only for a timer set since the request came, or an answer a fault
+    holds, and by 60 seconds at most. The services have to stand still for
+    three seconds of real time first, and for half a second before each move
+    after that: one may be at work that no probe reports, with a timer beside
+    it that gives up on that.
+  - The page that comes then began at the time before, and is put where the
+    clock is once it has settled (`clock.set`, below). A frame on its way to
+    another page is not sought out.
+  - The same goes for a page that the browser kept and shows again, on the
+    way back or forward: its timers stood still while it was away.
   - A document that loads after such a move starts at the clock's new
     position, so the daemon replaces the clock's preload script before it
     moves on.

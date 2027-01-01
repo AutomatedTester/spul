@@ -296,6 +296,35 @@ var __spulClock = (() => {
       }
       return this.state(fired);
     }
+    /**
+     * Puts the clock at `to`, as if the document had begun that much later: for
+     * one that loaded once the clock had moved on. Runs nothing, and each timer
+     * and frame has as long to go as before.
+     */
+    set(to) {
+      if (!(to >= this.#now)) {
+        throw new Error(`cannot put the clock at ${to}: that is before its position, ${this.#now}`);
+      }
+      if (this.#advancing) throw new Error("the clock is already moving");
+      const later = to - this.#now;
+      this.#start += later;
+      this.#now = to;
+      const chains = /* @__PURE__ */ new Set();
+      for (const timer of this.#timers.values()) {
+        timer.due += later;
+        chains.add(timer.chain);
+      }
+      for (const cb of this.#frame?.callbacks.values() ?? []) {
+        cb.end += later;
+        chains.add(cb.chain);
+      }
+      for (const chain of chains) {
+        chain.start += later;
+        if (chain.frames !== void 0) chain.frames += later;
+      }
+      this.#hooks.changed();
+      return this.state();
+    }
     /** Waits a task, so the microtasks queued so far run first. */
     #yield() {
       return new Promise((resolve) => this.#hooks.task(resolve));
@@ -510,6 +539,7 @@ var __spulClock = (() => {
     holdRefresh(win, (cb, ms) => clock.setTimer(cb, ms, false), realNow);
     const probe = probeGlobal(win);
     probe.handlers["clock.advance"] = (command) => clock.advance(Number(command.to_ms));
+    probe.handlers["clock.set"] = (command) => clock.set(Number(command.to_ms));
     probe.handlers["clock.now"] = () => clock.state();
     return clock;
   }
