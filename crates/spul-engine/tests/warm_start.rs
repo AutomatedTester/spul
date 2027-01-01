@@ -19,10 +19,9 @@ use spul_daemon::{Daemon, Dispatch};
 use spul_engine::Wired;
 use spul_protocol::protocol::Method;
 
-/// A blank tab: its user context, the tab, what it listens to, where it saves
-/// downloads, and the tree
+/// A blank tab: its user context, the tab, what it listens to, and the tree
 /// and idle probes.
-const TAB: u64 = 6;
+const TAB: u64 = 5;
 
 /// What its record listens to. A world adds its gate and its clock.
 const SESSION: u64 = 1;
