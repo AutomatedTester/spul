@@ -23,6 +23,8 @@ const FORM: &str = "application/x-www-form-urlencoded";
 pub struct Rules {
     varies: Vec<String>,
     redactor: Redactor,
+    /// For the text of a difference, which a run keeps.
+    shown: Redactor,
 }
 
 impl Rules {
@@ -31,20 +33,34 @@ impl Rules {
         Rules {
             varies: varies.unwrap_or_default(),
             redactor: Redactor::of(Some(world)),
+            shown: Redactor::of_sent(Some(world)),
         }
     }
 
     /// The first way the body of `now` differs from that of `taped`, if it
-    /// does: `$.quantity is 5, was 1`. `app` is the app's origin.
+    /// does: `$.quantity is 5, was 1`. `app` is the app's origin. Passwords
+    /// are compared, and never in the text.
     pub fn differs(
         &self,
         taped: &TapeRequest,
         now: &TapeRequest,
         app: Option<&str>,
     ) -> Option<String> {
+        self.compared(taped, now, app, &self.redactor)?;
+        let shown = self.compared(taped, now, app, &self.shown);
+        Some(shown.unwrap_or_else(|| "a password differs".into()))
+    }
+
+    fn compared(
+        &self,
+        taped: &TapeRequest,
+        now: &TapeRequest,
+        app: Option<&str>,
+        redactor: &Redactor,
+    ) -> Option<String> {
         let read = |r: &TapeRequest| {
             let body = tape::body(r.body.as_deref(), r.encoding)?;
-            let redacted = self.redactor.body(&body, redact::content_type(&r.headers));
+            let redacted = redactor.body(&body, redact::content_type(&r.headers));
             Ok::<_, String>(redacted.into_owned())
         };
         let (was, is_now) = match (read(taped), read(now)) {
