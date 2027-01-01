@@ -1,0 +1,11 @@
+name: MySQL trial
+on:
+  push:
+    branches: [claude/project-thread-bhk6ky-mysql-trial]
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - run: python .github/m.py
