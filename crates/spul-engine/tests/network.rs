@@ -1501,3 +1501,34 @@ addEventListener('load', async () => {
     let (s, _) = c.open("npm:@x/app::scripts", "http://app.test/").await;
     c.is_quick(&s).await;
 }
+
+#[tokio::test]
+async fn a_tape_with_a_redacted_url_answers_the_request_it_was_recorded_from() {
+    let Some(options) = browser() else { return };
+    let origin = serve(page("/api/data?token=hidden")).await;
+    let dir = repo("[world.redact]\nquery = [\"token\"]\n");
+    let c = Client::new(dir.path(), options, true);
+    let (s, _) = c.open("@x/app::shows data", &format!("{origin}/")).await;
+    // Answered with a page, which is no JSON.
+    assert_eq!(c.says(&s, "Failed").await["outcome"], "pass");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    let tape = std::fs::read_to_string(dir.path().join("app/tapes/shows-data.json")).unwrap();
+    assert!(
+        tape.contains("{app}/api/data?token=spul:redacted"),
+        "{tape}"
+    );
+
+    let c = Client::new(dir.path(), browser().unwrap(), false);
+    let (s, run) = c
+        .open("@x/app::shows data", "http://replayed.test:8123/")
+        .await;
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    assert_eq!(c.outcome(&run), RunOutcome::Pass);
+    let urls: Vec<_> = c.network(&run).await;
+    let urls: Vec<_> = urls
+        .iter()
+        .filter_map(|e| e["body"]["url"].as_str())
+        .collect();
+    let data = "http://replayed.test:8123/api/data?token=spul:redacted";
+    assert!(urls.contains(&data), "{urls:?}");
+}

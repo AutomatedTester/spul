@@ -4207,3 +4207,67 @@ async fn a_contract_holds_whatever_values_a_call_has() {
     let checked = check(dir.path(), shop()).await.unwrap();
     assert_eq!(checked["outcome"], "pass", "{checked}");
 }
+
+/// Every file under `dir`, as text.
+fn files(dir: &Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.extend(files(&path));
+        } else {
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            all.push((path, text));
+        }
+    }
+    all
+}
+
+const SECRETS: &str = r#"
+[world.redact]
+headers = ["x-key"]
+query = ["token"]
+fields = ["password", "total"]
+"#;
+
+#[tokio::test]
+async fn what_the_world_redacts_is_in_no_run_and_on_no_tape() {
+    let dir = repo(&format!("{BOTH}\n{SECRETS}"), "");
+    let (tape, daemon) = recording(dir.path());
+    let api = start_on(daemon, dir.path()).await.unwrap();
+    let ask = |method: &str, path: &str, body: Value| {
+        let headers = json!({"x-key": "hidden-key"});
+        let mut params =
+            json!({"service": "shop", "method": method, "path": path, "headers": headers});
+        if !body.is_null() {
+            params["body"] = body;
+        }
+        api.call(Method::HttpSend, params)
+    };
+    let body = json!({"lines": [1], "user": {"password": "hidden-word"}});
+    // The services and the test see what was sent.
+    let reply = ask("POST", "/orders", body).await.unwrap();
+    assert_eq!(reply["body"], json!({"total": 40}), "{reply:#}");
+    ask("GET", "/slow?token=hidden-token", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+
+    let kept = files(&dir.path().join(".spul/timelines"));
+    let all = kept.iter().map(|(path, text)| (path.clone(), text.clone()));
+    let taped = std::fs::read_to_string(&tape).unwrap();
+    for (path, text) in all.chain([(tape, taped.clone())]) {
+        for secret in ["hidden", r#""total":40"#, r#""total": 40"#] {
+            assert!(!text.contains(secret), "{}: {text}", path.display());
+        }
+    }
+    // What is not named is there.
+    let asked = r#"{"lines":[1],"user":{"password":"spul:redacted"}}"#;
+    assert!(kept.iter().any(|(_, text)| text == asked), "{kept:?}");
+    let sent = api.events(Stream::Action);
+    assert_eq!(sent[0].body["headers"]["x-key"], "spul:redacted");
+    assert_eq!(sent[0].body["body"]["user"]["password"], "spul:redacted");
+    assert_eq!(sent[1].body["path"], "/slow?token=spul:redacted");
+    let taped: Value = serde_json::from_str(&taped).unwrap();
+    assert_eq!(taped["entries"][0]["request"]["body"], asked);
+}
