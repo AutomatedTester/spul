@@ -21,7 +21,8 @@ type Patch = (exports: never, load: (path: string) => never) => void;
 const patches = new Map<string, Patch>();
 const patched = new WeakSet<object>();
 let installed = false;
-let resolving = false;
+/** The libraries being loaded to be patched. Others that these load are patched too. */
+const resolving = new Set<string>();
 
 /**
  * The library a name stands for. A Next.js build links each package that its
@@ -76,15 +77,15 @@ function install(): void {
       resolve(specifier: string, context: { parentURL?: string }, next: (s: string, c: unknown) => unknown) {
         const resolved = next(specifier, context);
         const name = library(specifier);
-        if (!resolving && patches.has(name)) {
-          resolving = true;
+        if (!resolving.has(name) && patches.has(name)) {
+          resolving.add(name);
           try {
             const from = context.parentURL ?? pathToFileURL(`${process.cwd()}/`).href;
             apply(name, requireFrom(from, specifier), () => (resolved as { url: string }).url);
           } catch {
             // Not loadable by require (an ES module only): left as it is.
           } finally {
-            resolving = false;
+            resolving.delete(name);
           }
         }
         return resolved;

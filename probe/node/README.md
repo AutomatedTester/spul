@@ -163,12 +163,16 @@ with 4.17, 5.9, 6.22, 7.10 and 8.0), or through
 [Mongoose](https://mongoosejs.com) (6 to 9), are recorded as queries:
 `find orders {customer}`, with the fields of the filter and never a value.
 
-- A command is work until it is answered, and so is waiting for a connection.
+- A command is work until it is answered, and so are waiting for a connection
+  and the driver's wait before it tries again.
   A read that waits for something new, as a change stream does, is not.
 - The driver's own timers keep to real time, so a day goes by at once. An
   `ObjectId` comes from the session's clock and seed.
 - The ids by which MongoDB knows the driver's sessions are not seeded: it
   refuses a write from a session it has seen before.
+- Mongoose from version 8 on calls itself disconnected once it has not heard
+  from MongoDB for a while. It goes by the driver alone here, as the session's
+  clock can go on by a day at once.
 
 Not yet: `pg` cursors and streams, older clients for Redis (`redis` before 5),
 any of these clients bundled into the application's own files, and `http2` servers.

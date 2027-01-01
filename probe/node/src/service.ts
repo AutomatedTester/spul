@@ -15,7 +15,7 @@ import nodeCrypto from "node:crypto";
 import { bytesRandom, installClock, installRandom, installRandomBytes, natives, seededRandom, uuidFrom, VirtualClock, whose, type ClockState, type Natives } from "./clock.ts";
 import { instrumentClient, instrumentFetch, instrumentServer, type HttpProbe, type RequestBody, type Trace } from "./http.ts";
 import { onModule } from "./modules.ts";
-import { instrumentMongodb } from "./mongodb.ts";
+import { instrumentMongodb, instrumentMongoose, type Mongoose } from "./mongodb.ts";
 import { idleJob, jobs, jobSteps, type Job, type JobBody, type JobProbe } from "./jobs.ts";
 import { hearWorkers, installOutside, outsideOf, tellMain, type Blocked, type Outside } from "./outside.ts";
 import { instrumentPg, type QueryBody, type QueryProbe } from "./pg.ts";
@@ -219,6 +219,12 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     send(detail === undefined ? { type: "escaped", api } : { type: "escaped", api, detail });
   };
 
+  /** A database driver's wait before it tries again is work, as what it tries is. */
+  const busyWaiting = <T>(waited: Promise<T>): Promise<T> => {
+    const trace = httpProbe.trace.getStore();
+    const end = work.add({ kind: "message", id: "a database driver's wait", ...(trace && { trace_id: trace.trace_id }) });
+    return waited.finally(() => own.setImmediate(end));
+  };
   const unseeded = nodeCrypto.randomUUID;
   if (welcome.clock === "virtual") {
     clock = new VirtualClock(welcome.now_ms, welcome.seed, own, {
@@ -233,7 +239,7 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
     installClock(clock, own.Date, timers as unknown as Record<string, unknown>);
     installRandom(clock.next, globalThis.crypto, nodeCrypto as unknown as Record<string, unknown>);
     installRandomBytes(bytesRandom(welcome.seed), nodeCrypto as unknown as Record<string, unknown>);
-    installTimerPromises(clock, escaped);
+    installTimerPromises(clock, escaped, busyWaiting);
     installEscapes(escaped);
     syncBuiltinESMExports();
   }
@@ -312,7 +318,12 @@ function install(socket: Socket, welcome: Welcome, service: string, own: Natives
   });
   onModule("mongodb", (mongodb: Parameters<typeof instrumentMongodb>[0], load) => {
     instrumentMongodb(mongodb, { utils: load("./utils.js"), pool: load("./cmap/connection_pool.js") }, { ...httpProbe, own, uuid: unseeded });
+    if (clock) return;
+    const target = timersPromises as unknown as Record<string, unknown>;
+    const wait = target.setTimeout as <T>(...args: unknown[]) => Promise<T>;
+    target.setTimeout = (...args: unknown[]) => (whose() === "runtime" ? busyWaiting(wait(...args)) : wait(...args));
   });
+  if (clock) onModule("mongoose", (mongoose: Mongoose) => instrumentMongoose(mongoose));
   followSandbox(httpProbe.trace);
 
   // Commands, one at a time, in the order they came.
@@ -404,9 +415,10 @@ type Options = { signal?: AbortSignal; ref?: boolean };
 
 /**
  * `timers/promises`'s `setTimeout`, `setImmediate` and `scheduler.wait` on
- * the virtual clock. Its `setInterval` reports itself as escaped.
+ * the virtual clock. Its `setInterval` reports itself as escaped. `busy` is
+ * told of each wait of a database driver.
  */
-function installTimerPromises(clock: VirtualClock, escaped: (api: string, detail?: string) => void): void {
+function installTimerPromises(clock: VirtualClock, escaped: (api: string, detail?: string) => void, busy: <T>(waited: Promise<T>) => Promise<T>): void {
   const target = timersPromises as unknown as Record<string, unknown>;
   const later = <T>(set: (cb: () => void) => { close(): unknown; unref(): unknown }, value: T, options?: Options) =>
     new Promise<T>((resolve, reject) => {
@@ -429,8 +441,11 @@ function installTimerPromises(clock: VirtualClock, escaped: (api: string, detail
   const wait = target.setTimeout as <T>(ms?: number, value?: T, options?: Options) => Promise<T>;
   // A library waits so for something under way, such as a statement it has
   // sent, which takes real time.
-  target.setTimeout = <T>(ms?: number, value?: T, options?: Options) =>
-    whose() !== "service" ? wait(ms, value, options) : later((cb) => clock.setTimeout(cb, ms), value, options);
+  target.setTimeout = <T>(ms?: number, value?: T, options?: Options) => {
+    const setBy = whose();
+    if (setBy === "service") return later((cb) => clock.setTimeout(cb, ms), value, options);
+    return setBy === "runtime" ? busy(wait(ms, value, options)) : wait(ms, value, options);
+  };
   target.setImmediate = <T>(value?: T, options?: Options) => later((cb) => clock.setImmediate(cb), value, options);
   const scheduler = target.scheduler as { wait?: unknown } | undefined;
   if (scheduler) {
