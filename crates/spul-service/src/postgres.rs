@@ -9,38 +9,39 @@
 //! `PostgreSQL\<version>\bin` in Windows's `Program Files`, the newest
 //! first. It refuses to run as root.
 
+use std::any::Any;
+use std::collections::BTreeSet;
 use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use spul_protocol::tool::{ToolError, ToolResult};
-use tempfile::TempDir;
 use tokio::process::Command;
 
+use crate::directory::{copy, free_port, Directory};
+use crate::engine::{self, Clock, Server};
+
 mod clock;
+mod migrations;
 #[cfg_attr(windows, path = "postgres/server_windows.rs")]
 #[cfg_attr(not(windows), path = "postgres/server_unix.rs")]
 mod server;
 
 pub use clock::DatabaseClock;
-use server::{serve, Server, DELETE_GRACE};
+use server::serve;
 
 /// How often a start is tried again on another port, when something else
 /// took the free one first.
 const PORT_TRIES: usize = 3;
-
-/// How often it is tried to delete a stopped server's directory, until
-/// [`DELETE_GRACE`] is up.
-const DELETE_EVERY: Duration = Duration::from_millis(20);
 
 /// A running server. Dropping it stops the server and deletes its data;
 /// [`Postgres::stop`] does so without blocking the thread.
 #[derive(Debug)]
 pub struct Postgres {
     // Before `dir`, so a dropped server has stopped before its data goes.
-    server: Server,
+    server: server::Server,
     bin: PathBuf,
     port: u16,
     dir: Directory,
@@ -109,11 +110,6 @@ impl Postgres {
         Ok(Template { bin, dir })
     }
 
-    /// The URL of `database` on this server, for `DATABASE_URL`.
-    pub fn url(&self, database: &str) -> String {
-        format!("postgres://postgres@127.0.0.1:{}/{database}", self.port)
-    }
-
     /// The port it listens on.
     pub fn port(&self) -> u16 {
         self.port
@@ -122,38 +118,6 @@ impl Postgres {
     /// The directory that holds its data, deleted when it stops.
     pub fn dir(&self) -> &Path {
         self.dir.path()
-    }
-
-    /// Creates `database` afresh, replacing one of that name, and applies
-    /// each `.sql` file of `migrations` in name order, each in one
-    /// transaction. A migration that fails is a tool error naming it.
-    pub async fn create(&self, database: &str, migrations: &Path) -> ToolResult<()> {
-        let files = sql_files(migrations).map_err(|e| unreadable(database, migrations, &e))?;
-        self.create_empty(database).await?;
-        for file in files {
-            let mut psql = self.psql(database);
-            psql.arg("--single-transaction").arg("--file").arg(&file);
-            run(
-                psql,
-                &format!("database {database}: migration {}", file.display()),
-            )
-            .await?;
-        }
-        Ok(())
-    }
-
-    /// Creates `database` afresh, replacing one of that name, with nothing
-    /// in it.
-    pub async fn create_empty(&self, database: &str) -> ToolResult<()> {
-        let name = database.replace('"', "\"\"");
-        self.query(
-            "postgres",
-            &format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"),
-        )
-        .await?;
-        self.query("postgres", &format!("CREATE DATABASE \"{name}\""))
-            .await?;
-        Ok(())
     }
 
     /// Runs one statement in `database` and returns what it answered,
@@ -187,56 +151,75 @@ impl Postgres {
     }
 }
 
+/// Postgres, as what builds databases.
+#[derive(Debug)]
+pub struct Engine;
+
+#[async_trait]
+impl engine::Engine for Engine {
+    fn name(&self) -> &'static str {
+        "postgres"
+    }
+
+    async fn start(&self) -> ToolResult<Box<dyn Server>> {
+        Ok(Box::new(Postgres::start().await?))
+    }
+
+    fn may_differ(&self, migration: &str) -> bool {
+        migrations::reads_elsewhere(migration) || migrations::writes_the_time(migration)
+    }
+}
+
+#[async_trait]
+impl Server for Postgres {
+    fn url(&self, database: &str) -> String {
+        format!("postgres://postgres@127.0.0.1:{}/{database}", self.port)
+    }
+
+    async fn create_empty(&self, database: &str) -> ToolResult<()> {
+        let name = database.replace('"', "\"\"");
+        self.query(
+            "postgres",
+            &format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)"),
+        )
+        .await?;
+        self.query("postgres", &format!("CREATE DATABASE \"{name}\""))
+            .await?;
+        Ok(())
+    }
+
+    async fn apply(&self, database: &str, migration: &Path) -> ToolResult<()> {
+        let mut psql = self.psql(database);
+        psql.arg("--single-transaction")
+            .arg("--file")
+            .arg(migration);
+        let what = format!("database {database}: migration {}", migration.display());
+        run(psql, &what).await.map(drop)
+    }
+
+    async fn built(&self, database: &str) -> ToolResult<()> {
+        self.follow_the_clock(database).await
+    }
+
+    async fn keep(self: Box<Self>) -> ToolResult<Arc<dyn engine::Template>> {
+        Ok(Arc::new(self.into_template().await?))
+    }
+
+    fn clock(&self, databases: BTreeSet<String>) -> Option<Box<dyn Clock>> {
+        Some(Box::new(DatabaseClock::new(self, databases.into_iter())))
+    }
+
+    async fn stop(self: Box<Self>) -> ToolResult<()> {
+        Postgres::stop(*self).await
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+}
+
 /// Where a server's directory holds its cluster.
 const DATA: &str = "data";
-
-/// A server's temporary directory, deleted when dropped.
-#[derive(Debug)]
-pub(crate) struct Directory(TempDir);
-
-impl Directory {
-    /// A new one, whose name starts with `prefix`.
-    pub(crate) fn new(prefix: &str) -> ToolResult<Directory> {
-        tempfile::Builder::new()
-            .prefix(prefix)
-            .tempdir()
-            .map(Directory)
-            .map_err(|e| internal(format!("no directory for a database's server: {e}")))
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        self.0.path()
-    }
-
-    /// Deletes what `server` kept there, without blocking the thread.
-    pub(crate) async fn remove(self, server: &str) -> ToolResult<()> {
-        let deleted = tokio::task::spawn_blocking(move || {
-            self.delete()
-                .map_err(|e| internal(format!("cannot delete {}: {e}", self.path().display())))
-        });
-        deleted
-            .await
-            .unwrap_or_else(|e| Err(internal(format!("deleting {server}'s data: {e}"))))
-    }
-
-    /// Deletes it, blocking the thread until that works or its time is up.
-    fn delete(&self) -> std::io::Result<()> {
-        let deadline = Instant::now() + DELETE_GRACE;
-        loop {
-            match std::fs::remove_dir_all(self.path()) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                Err(_) if Instant::now() < deadline => std::thread::sleep(DELETE_EVERY),
-                done => return done,
-            }
-        }
-    }
-}
-
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = self.delete();
-    }
-}
 
 fn directory() -> ToolResult<Directory> {
     Directory::new("spul-pg-")
@@ -250,17 +233,12 @@ pub(crate) struct Template {
 }
 
 impl Template {
-    #[cfg(test)]
-    pub(crate) fn dir(&self) -> &Path {
-        self.dir.path()
-    }
-
     /// Starts a server on a copy of the cluster, which is all its own.
-    pub(crate) async fn serve(self: Arc<Self>) -> ToolResult<Postgres> {
+    async fn copied(self: Arc<Self>) -> ToolResult<Postgres> {
         let bin = self.bin.clone();
         let copied = tokio::task::spawn_blocking(move || {
             let dir = directory()?;
-            copy(&self.dir.path().join(DATA), &dir.path().join(DATA))
+            copy(&self.dir.path().join(DATA), &dir.path().join(DATA), &[])
                 .map_err(|e| internal(format!("cannot copy the databases: {e}")))?;
             Ok(dir)
         });
@@ -271,20 +249,11 @@ impl Template {
     }
 }
 
-/// Copies the directory `from` to `to`, with the permissions Postgres
-/// insists on.
-fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let to = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy(&entry.path(), &to)?;
-        } else {
-            std::fs::copy(entry.path(), to)?;
-        }
+#[async_trait]
+impl engine::Template for Template {
+    async fn serve(self: Arc<Self>) -> ToolResult<Box<dyn Server>> {
+        Ok(Box::new(self.copied().await?))
     }
-    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
 }
 
 /// Postgres's `bin` directory.
@@ -326,34 +295,6 @@ async fn find() -> ToolResult<PathBuf> {
         })
 }
 
-/// A port of the loopback nothing listens on right now.
-pub(crate) fn free_port(server: &str) -> ToolResult<u16> {
-    std::net::TcpListener::bind(("127.0.0.1", 0))
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .map_err(|e| internal(format!("no free port for {server}: {e}")))
-}
-
-pub(crate) fn unreadable(database: &str, migrations: &Path, e: &std::io::Error) -> ToolError {
-    internal(format!(
-        "cannot read database {database}'s migrations in {}: {e}",
-        migrations.display()
-    ))
-}
-
-/// The `.sql` files of a directory, by name.
-pub(crate) fn sql_files(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "sql") {
-            files.push(path);
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
 /// Runs a command to its end and returns its stdout; a failure is a tool
 /// error saying `what` failed, with its stderr.
 async fn run(mut command: Command, what: &str) -> ToolResult<String> {
@@ -374,6 +315,8 @@ async fn run(mut command: Command, what: &str) -> ToolResult<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[tokio::test]
@@ -398,6 +341,6 @@ mod tests {
         let out = status.stdin(Stdio::null()).output().await.unwrap();
         // What pg_ctl exits with when no server runs on them.
         assert_eq!(out.status.code(), Some(3), "{out:?}");
-        cluster.dir.delete().unwrap();
+        cluster.dir.remove("Postgres").await.unwrap();
     }
 }
