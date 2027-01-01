@@ -23,11 +23,23 @@ pub mod server;
 pub use history::{HistoryStep, Traversed};
 
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{json, Value};
 use spul_protocol::{
-    protocol::ProbeMessage,
+    protocol::{ProbeCommand, ProbeMessage},
     tool::{ToolError, ToolResult},
 };
+
+/// What a document's probe says of its tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    /// The document, named as [`BrowserSession::document`] does.
+    pub document: Option<String>,
+    /// The probe's reply (`ProbeSnapshot`).
+    pub reply: Value,
+    /// The browsing contexts of the reply's `frames`, in the same order;
+    /// `None` for one that has gone.
+    pub frames: Vec<Option<String>>,
+}
 
 /// One browsing context in a daemon-owned browser.
 #[async_trait]
@@ -46,6 +58,33 @@ pub trait BrowserSession: Send + Sync {
     async fn probe_call_from(&self, command: Value) -> ToolResult<(Option<String>, Value)> {
         let document = self.document().await?;
         Ok((document, self.probe_call(command).await?))
+    }
+    /// Asks the probe of a frame, named by its browsing context, or of the
+    /// page for its tree, with the frames that are in it. `None` if no probe
+    /// is there: the frame is gone, or shows what has none. By default a page
+    /// has no frame that it can name.
+    async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<Option<Snapshot>> {
+        if frame.is_some() {
+            return Err(ToolError::NotImplemented("a frame's tree"));
+        }
+        let command = json!(ProbeCommand::Snapshot);
+        let (document, reply) = self.probe_call_from(command).await?;
+        Ok(Some(Snapshot {
+            document,
+            reply,
+            frames: Vec::new(),
+        }))
+    }
+    /// Sends a probe command to a frame, named by its browsing context.
+    /// `None` if no probe is there, as in
+    /// [`probe_snapshot`](Self::probe_snapshot).
+    async fn probe_call_frame(&self, _frame: &str, _command: Value) -> ToolResult<Option<Value>> {
+        Err(ToolError::NotImplemented("a frame's probe"))
+    }
+    /// Names the document a frame shows, as [`document`](Self::document) does
+    /// the page's. `None` if the frame is gone.
+    async fn frame_document(&self, _frame: &str) -> ToolResult<Option<String>> {
+        Err(ToolError::NotImplemented("a frame's document"))
     }
     /// Unregisters a script [`add_preload_script`](Self::add_preload_script)
     /// returned the id of. Pages already loaded keep it; new ones do not

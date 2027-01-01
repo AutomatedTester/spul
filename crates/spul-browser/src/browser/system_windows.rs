@@ -1,7 +1,7 @@
 //! What driving a browser takes on Windows, where a job object holds a
 //! browser with everything it started, and no process is signalled.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use serde_json::{json, Value};
 use tokio::process::Child;
@@ -15,6 +15,10 @@ use super::{remove_profile_dir, BrowserKind, Profile, BROWSER_EXIT};
 /// Chrome has started ("unable to connect to renderer"). With a port among
 /// the arguments too, chromedriver uses that.
 pub(super) const BIDI_ARGS: &[&str] = &["--remote-debugging-pipe"];
+
+/// How long the files of a browser that has ended may stay in use. On a busy
+/// machine that is for seconds after Windows has stopped listing it.
+pub(super) const PROFILE_FREE: Duration = Duration::from_secs(30);
 
 /// What uses a profile: the process Spul started, with the browser and all
 /// its helpers.
@@ -64,6 +68,9 @@ impl Drop for Profile {
 /// Windows has no signals: [`Users`] ends a browser.
 pub(super) fn signal(_pid: u32, _name: &str) {}
 
+/// Nothing: [`Users`] holds and ends them.
+pub(super) fn end_started_by(_process: &Child, _but: Option<u32>) {}
+
 /// Nothing is waited for by its pid: [`Users::end`] waits.
 pub(super) fn is_alive(_pid: u32) -> bool {
     false
@@ -111,11 +118,11 @@ pub(crate) fn keep_profile_in(dir: &Path, capabilities: &mut Value) {
 
 #[cfg(test)]
 mod tests {
-    use std::{process::Stdio, time::Duration};
+    use std::process::Stdio;
 
     use tokio::process::Command;
 
-    use super::*;
+    use super::{super::remove_profile, *};
 
     /// As when a browser starts and its session cannot: nothing else
     /// removes the profile then.
@@ -141,6 +148,29 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+
+    /// A browser that has ended, by all that Windows says, can hold its
+    /// files for seconds more on a busy machine.
+    #[test]
+    fn a_profile_is_removed_once_its_files_are_let_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let profile = Profile::new("spul-test-profile-").unwrap();
+        let path = profile.path().to_owned();
+        let held = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .share_mode(0)
+            .open(path.join("History"))
+            .unwrap();
+        let holding = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(7));
+            drop(held);
+        });
+        remove_profile(profile);
+        assert!(!path.exists(), "{} is still there", path.display());
+        holding.join().unwrap();
     }
 
     #[test]

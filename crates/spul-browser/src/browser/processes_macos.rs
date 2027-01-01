@@ -14,6 +14,22 @@ pub(in super::super) fn is_alive(pid: u32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// The pid and the parent's of every process that runs.
+pub(super) fn parents() -> Vec<(u32, u32)> {
+    let ps = std::process::Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let said = ps.map(|ps| ps.stdout).unwrap_or_default();
+    let process = |line: &str| {
+        let mut numbers = line.split_whitespace().map(str::parse);
+        Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
+    };
+    let said = String::from_utf8_lossy(&said);
+    said.lines().filter_map(process).collect()
+}
+
 /// The command line is not looked at here.
 pub(super) fn looks_like_a_driven_browser(_pid: u32) -> bool {
     true

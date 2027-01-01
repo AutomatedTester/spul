@@ -127,9 +127,9 @@ pub(crate) struct Navigations {
 /// A navigation that brought no page.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Stayed {
-    /// The context whose page waits for it: the one that set off, or the
-    /// one a frame that did is in.
-    pub(crate) context: String,
+    /// The contexts whose pages wait for it: the one that set off, and the
+    /// one it is in if it is a frame.
+    pub(crate) contexts: Vec<String>,
     pub(crate) url: String,
     /// Whether it was for a file.
     pub(crate) download: bool,
@@ -176,9 +176,8 @@ impl Navigations {
                     }
                     self.no_download_began();
                     if let Some((of, url)) = self.ended.pop() {
-                        let context = self.frames.get(&of).cloned().unwrap_or(of);
                         return Stayed {
-                            context,
+                            contexts: self.waiting(&of),
                             url,
                             download: false,
                         };
@@ -217,17 +216,20 @@ impl Navigations {
         });
     }
 
+    /// The contexts whose pages wait for a navigation of `context`.
+    fn waiting(&self, context: &str) -> Vec<String> {
+        let around = self.frames.get(context).cloned();
+        std::iter::once(context.to_owned()).chain(around).collect()
+    }
+
     /// Tells the document that asked for `url`, and the one a frame that did is
     /// in, that it is over.
     fn over(&mut self, context: &str, url: &str, download: bool) {
-        let told = [Some(context), self.frames.get(context).map(String::as_str)];
-        for context in told.into_iter().flatten() {
-            self.over.push(Stayed {
-                context: context.to_owned(),
-                url: url.to_owned(),
-                download,
-            });
-        }
+        self.over.push(Stayed {
+            contexts: self.waiting(context),
+            url: url.to_owned(),
+            download,
+        });
     }
 
     /// The URL that a request of Firefox's was first for, before redirects.
@@ -425,7 +427,7 @@ mod tests {
     /// waiting.
     async fn after(events: Vec<BidiEvent>) -> Option<String> {
         let stayed = stayed(events).await?;
-        assert_eq!(stayed.context, "tab");
+        assert_eq!(stayed.contexts, ["tab"]);
         Some(stayed.url)
     }
 
@@ -530,13 +532,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_frames_navigation_is_told_to_the_page_the_frame_is_in() {
+    async fn a_frames_navigation_is_told_to_it_and_to_the_page_it_is_in() {
         let gone = |frame: &str| [of(frame, started("1", "/x")), of(frame, failed("1"))];
         for (frame, parent) in [("frame", "tab"), ("inner", "frame")] {
             let mut events = vec![made("frame", Some("tab")), made("inner", Some("frame"))];
             events.extend(gone(frame));
             let told = Stayed {
-                context: parent.into(),
+                contexts: vec![frame.into(), parent.into()],
                 url: "/x".into(),
                 download: false,
             };
