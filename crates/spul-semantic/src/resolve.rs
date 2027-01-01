@@ -86,19 +86,28 @@ fn hidden(node: &Node) -> bool {
     node.states.iter().any(|s| s == "hidden")
 }
 
-/// A locator names a role or a handle, never both, and a name needs a role.
-fn check(locator: &Locator) -> ToolResult<()> {
-    if locator.contains.is_some() {
-        return Err(ToolError::NotImplemented("finding by a part of a name"));
-    }
+/// Refuses a locator that makes no sense. It names a role or a handle, never
+/// both, and a role may come with a name or a part of one.
+pub fn check(locator: &Locator) -> ToolResult<()> {
     match (&locator.role, &locator.handle) {
         (Some(_), Some(_)) => return Err(invalid("a locator takes a role or a handle, not both")),
         (None, None) => return Err(invalid("a locator needs a role or a handle")),
-        (None, Some(_)) if locator.name.is_some() => return Err(invalid("a name needs a role")),
+        (None, Some(_)) if locator.name.is_some() || locator.contains.is_some() => {
+            return Err(invalid("a name needs a role"))
+        }
         _ => {}
     }
     if locator.role.as_deref() == Some("") {
         return Err(invalid("a role cannot be empty"));
+    }
+    if let Some(part) = &locator.contains {
+        if locator.name.is_some() {
+            return Err(invalid("a locator takes a name or a part of one, not both"));
+        }
+        if part.trim().is_empty() {
+            // Every name would have it.
+            return Err(invalid("a part of a name cannot be blank"));
+        }
     }
     if let Some(w) = &locator.within {
         check(w)?;
@@ -141,11 +150,15 @@ fn matches_self(node: &Node, locator: &Locator) -> bool {
     if let Some(h) = &locator.handle {
         return node.id == *h;
     }
-    locator.role.as_deref() == Some(node.role.as_str())
-        && locator
-            .name
-            .as_deref()
-            .map_or(true, |n| normalize(n) == normalize(&node.name))
+    locator.role.as_deref() == Some(node.role.as_str()) && name_matches(locator, &node.name)
+}
+
+/// Whether `name` is the one the locator asks for, or has the part of a name
+/// that it asks for, whitespace collapsed. Upper and lower case differ.
+pub fn name_matches(locator: &Locator, name: &str) -> bool {
+    let is = |want: &String| normalize(want) == normalize(name);
+    let has = |part: &String| normalize(name).contains(&normalize(part));
+    locator.name.as_ref().map_or(true, is) && locator.contains.as_ref().map_or(true, has)
 }
 
 pub(crate) fn normalize(s: &str) -> String {
