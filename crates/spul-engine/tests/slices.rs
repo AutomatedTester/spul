@@ -4461,3 +4461,99 @@ async fn work_that_follows_the_same_wait_again_and_again_is_not_taken_for_one_mo
     assert_eq!(answered.t, 5_000_000_000, "{answered:?}");
     api.end().await;
 }
+
+/// A shop like a web server with a library or two, whose pages come late.
+const COMES_LATE: &str = r#"
+import http from "node:http";
+
+const time = (ms) => new Promise((next) => setTimeout(next, ms));
+// The real time, whatever the clock says. No probe sees it.
+const unseen = (ms) => Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms).value;
+let noisy = false;
+const noise = async () => {
+  // As a client does that cannot reach its server, and logs that.
+  for (noisy = true; ; await unseen(400)) setImmediate(() => {});
+};
+const tick = () => setTimeout(tick, 499);
+
+const pages = {
+  "/": () => {},
+  "/healthz": () => {},
+  // What they leave behind for the next page.
+  "/noisy": () => void (noisy || noise()),
+  "/left": () => void setTimeout(() => {}, 499),
+  "/ticks": tick,
+  "/all": () => (noise(), tick(), void setTimeout(() => {}, 700)),
+  "/later": () => time(1000),
+  "/late": () => time(8000),
+  "/tries": async () => {
+    for (const s of [1, 2, 3]) await time(s * 1000);
+  },
+  "/works": async () => {
+    await time(1000);
+    await unseen(1500);
+  },
+};
+http.createServer(async (req, res) => {
+  await pages[req.url]?.();
+  res.setHeader("content-type", "text/html");
+  res.end(`<!doctype html><meta charset=utf-8><body><a href=/later>Later</a>
+<a href=/late>Late</a><a href=/tries>Tries</a><a href=/works>Works</a>
+<button id=time>Time</button><h1></h1><script>
+document.querySelector('#time').onclick = () =>
+  document.querySelector('h1').textContent =
+    location.pathname + ' at ' + (Date.now() - Date.parse('2026-01-01T00:00:00Z'));
+</script>`);
+}).listen(Number(process.env.PORT));
+"#;
+
+/// Where the link leads from a page that left something behind, and when.
+async fn came_late(from: &str, link: &str) -> Option<String> {
+    let dir = repo_in_node(TIMED, COMES_LATE);
+    let api = behind(dir.path()).await?;
+    api.open(from).await.unwrap();
+    api.follow(link).await.unwrap();
+    let time = api.time().await;
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    Some(time)
+}
+
+#[tokio::test]
+async fn a_page_that_waits_is_waited_for_beside_a_service_that_is_never_quiet() {
+    let Some(time) = came_late("/noisy", "Later").await else {
+        return;
+    };
+    assert_eq!(time, "/later at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_waits_is_waited_for_past_a_timer_from_before() {
+    let Some(time) = came_late("/left", "Later").await else {
+        return;
+    };
+    assert_eq!(time, "/later at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_waits_long_is_waited_for_past_a_timer_that_ticks() {
+    let Some(time) = came_late("/ticks", "Late").await else {
+        return;
+    };
+    assert_eq!(time, "/late at 8000");
+}
+
+#[tokio::test]
+async fn a_page_that_waits_again_and_again_is_waited_for_beside_all_of_that() {
+    let Some(time) = came_late("/all", "Tries").await else {
+        return;
+    };
+    assert_eq!(time, "/tries at 6000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_after_its_wait_comes_when_that_ended() {
+    let Some(time) = came_late("/left", "Works").await else {
+        return;
+    };
+    assert_eq!(time, "/works at 1000");
+}
