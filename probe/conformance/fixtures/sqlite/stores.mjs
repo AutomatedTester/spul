@@ -71,7 +71,12 @@ export const stores = {
       each: (sql) =>
         new Promise((resolve, reject) => {
           const rows = [];
-          db.each(sql, (error, row) => rows.push(error ? error.message : row), (error) => (error ? reject(error) : resolve(rows)));
+          const row = (error, row) => {
+            // So long that all is asked by then, and the end is told of with the rows.
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+            rows.push(error ? error.message : row);
+          };
+          db.each(sql, row, (error) => (error ? reject(error) : resolve(rows)));
         }),
       /** Prepared once, and asked twice. */
       async twice(sql, ...values) {

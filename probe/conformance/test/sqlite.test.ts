@@ -40,10 +40,11 @@ async function notes(t: TestContext, { name, probe }: Library, clock: "virtual" 
   const daemon = await FakeDaemon.start();
   t.after(() => daemon.stop());
   const dir = mkdtempSync(join(tmpdir(), "spul-sqlite-"));
-  t.after(() => remove(dir));
   const path = join(dir, "notes.sqlite3");
   const env = { STORE: name, DATABASE_URL: path, SPUL_PROBE_URL: daemon.url, SPUL_PROBE_TOKEN: "notes", SPUL_SERVICE: "notes" };
   const starting = Service.start(t, probe, env);
+  // After the service has ended: Windows deletes no file that is open.
+  t.after(() => remove(dir));
   const conn = await unlessFailed(starting, daemon.connection(0));
   await unlessFailed(starting, conn.waitFor((m) => m.type === "hello", "hello"));
   conn.welcome({ now_ms: START, seed: 7, clock });
