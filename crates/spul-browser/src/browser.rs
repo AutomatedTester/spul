@@ -2160,6 +2160,7 @@ impl Driving<'_> {
             self.history.goes_on_in_a_tab_with(0);
             self.arrived_in(&self.tabs.front()).await;
         }
+        self.files_come().await;
         if moved {
             self.imports.lock().await.hold(None);
         }
@@ -2180,10 +2181,12 @@ impl Driving<'_> {
     }
 
     /// The state of a tab's page, its address, and `LATE` if the probe came
-    /// after its scripts. Between two pages a tab can have none.
+    /// after its scripts. Between two pages a tab can have none. Firefox's own
+    /// page for an address that did not load is never complete.
     async fn page_in(&self, tab: &str) -> String {
         let ask = json!({
-            "functionDeclaration": "() => [document.readyState, location.href]\
+            "functionDeclaration": "() => [document.documentURI.startsWith('about:neterror')\
+                ? 'complete' : document.readyState, location.href]\
                 .concat(globalThis.__spulProbe?.late ?? document.scripts.length > 0 ? 'late' : [])\
                 .join(' ')",
             "target": {"context": tab},
@@ -2222,7 +2225,9 @@ impl Driving<'_> {
             }
             match page.strip_prefix("complete ") {
                 Some("about:blank" | "") => {
-                    let comes = self.navigations.lock().await.sets_off(tab);
+                    let mut navigations = self.navigations.lock().await;
+                    let comes = navigations.sets_off(tab) || navigations.file_comes(tab, false);
+                    drop(navigations);
                     if !comes && start.elapsed() >= TAB_SETS_OFF {
                         return;
                     }
@@ -2230,6 +2235,21 @@ impl Driving<'_> {
                 Some(_) => return,
                 None => {}
             }
+            tokio::time::sleep(TAB_ASKED_AFTER).await;
+        }
+    }
+
+    /// Waits until the browser has the files that came in new tabs in place of
+    /// a page. No page waits for those.
+    async fn files_come(&self) {
+        let start = Instant::now();
+        let gone = self.tabs.take_gone();
+        while start.elapsed() < TAB_LOADS {
+            let mut navigations = self.navigations.lock().await;
+            if !gone.iter().any(|tab| navigations.file_comes(tab, true)) {
+                return;
+            }
+            drop(navigations);
             tokio::time::sleep(TAB_ASKED_AFTER).await;
         }
     }
