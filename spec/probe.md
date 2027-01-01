@@ -73,6 +73,7 @@ globalThis.__spulProbe = {
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
+  | `clock.set` | `ProbeClockState` |
   | `clock.now` | `ProbeClockState` |
   | `navigation.ended` | `null` |
   | `import.started` | `null` |
@@ -571,7 +572,13 @@ the animations the page drives, `Math.random` and
   document last. So what a frame's advance leaves pending has been
   reported to the top-level document before its advance sends the
   `clock` mark, and the idle after the mark covers the frames too.
-- **Replies.** Both reply `ProbeClockState`: the clock's position, the
+- **A page that began too early.** A document may load after the clock has
+  moved on from where its preload script says it starts. `clock.set` with
+  `to_ms` puts its clock there as if it had begun that much later: nothing
+  runs, `performance.now` reads what it did, and each timer and animation
+  frame has as long to go as before. Only the times it has read from `Date`
+  stay that much early. A `to_ms` before the clock's position is a tool error.
+- **Replies.** All three reply `ProbeClockState`: the clock's position, the
   number of timers and frames this command ran, the number still pending,
   and when the earliest is due (`null` when none is).
 - **What escapes.** Time the probe cannot take over, such as a worker's

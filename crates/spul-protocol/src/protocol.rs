@@ -646,8 +646,8 @@ pub const BUSY_HYDRATION: &str = "hydration";
 /// for `snapshot`, a [`ProbeHitTest`] for `hitTest`, a [`ProbeWheel`] or
 /// `null` for `wheel`, a [`ProbeChoice`] or `null` for `choose`, a
 /// [`ProbeFilling`] or `null` for `fill`, `true` or `false` for `chosen`,
-/// `filled` and `drag.ended`, a [`ProbeClockState`] for `clock.advance` and
-/// `clock.now`, `true`, `false` or `null` for `answer.taken`, and `null` for
+/// `filled` and `drag.ended`, a [`ProbeClockState`] for `clock.advance`,
+/// `clock.set` and `clock.now`, `true`, `false` or `null` for `answer.taken`, and `null` for
 /// `register`, `mark`, `drag.held`, `drag.released`, `navigation.ended`,
 /// `import.started` and `import.ended`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -724,6 +724,11 @@ pub enum ProbeCommand {
     /// running each timer and animation frame due on the way, in due order.
     #[serde(rename = "clock.advance")]
     ClockAdvance { to_ms: f64 },
+    /// Puts the virtual clock of a page that began at an earlier time at
+    /// `to_ms`, as if it had begun that much later: nothing runs, and each
+    /// pending timer has as long to go as before.
+    #[serde(rename = "clock.set")]
+    ClockSet { to_ms: f64 },
     /// Reads the page's virtual clock.
     #[serde(rename = "clock.now")]
     ClockNow,
