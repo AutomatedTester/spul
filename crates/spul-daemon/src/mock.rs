@@ -91,6 +91,7 @@ impl Dispatch for Mock {
             Method::ComponentMount => json!({
                 "version": 0, "url": "http://spul.test/components/mock", "seq": 0
             }),
+            Method::RequestList => json!({"requests": [], "bytes": 0, "handles": []}),
             Method::ContractCheck => json!({
                 "outcome": "pass", "run": RUN, "checked": 0, "findings": [], "bytes": 0
             }),
