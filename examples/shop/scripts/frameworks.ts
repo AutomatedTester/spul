@@ -3,7 +3,8 @@
  *
  * Each CI job that tests a shop or the server samples records what it tested
  * once it has passed: the framework, the versions that were installed, the
- * system and the browser. A last job compares those records with the tables,
+ * system and the browser. For a pull request each job then checks its own row.
+ * On trunk and each night a last job compares all the records with the tables,
  * so that they claim all that was tested and nothing that was not.
  *
  *     node scripts/frameworks.ts record --out DIR --log FILE --os linux --browser chrome shop-next
@@ -250,7 +251,11 @@ export function update(doc: string, ran: Ran[], when: When, tested: string[] = k
     // One row has one version: two that differ would claim what never ran.
     // Only a change can move it, and then the next night follows.
     if (row && claimed >= 0 && row.version !== version && (when === "night" || Object.values(row.places).includes(words[when])))
-      throw new Error(`${about.framework} was tested in two versions, ${row.version} and ${version} (${r.place}): a row can claim only one`);
+      throw new Error(
+        partial
+          ? `docs/frameworks.md says ${about.framework} ${row.version}, and ${version} was tested (${r.place})`
+          : `${about.framework} was tested in two versions, ${row.version} and ${version} (${r.place}): a row can claim only one`,
+      );
     if (row && claimed >= 0 && claimed < column(r)) {
       row.places[r.place] = words[when];
       continue;

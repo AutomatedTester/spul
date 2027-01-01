@@ -514,11 +514,13 @@ jobs:
       browser: chrome
 
   # Only a run in which none failed can say what the table may claim. One that
-  # left some out says it of the frameworks it tested.
+  # left some out says it of the frameworks it tested. A pull request does not
+  # wait for this: each of its jobs checks its own row (frameworks-ran), and
+  # what no job tests any more shows on trunk.
   frameworks:
     name: The table of supported frameworks says what ran
     needs: [build, spul, shops, windows]
-    if: ${{ !cancelled() && needs.build.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.spul.result == 'success' || needs.shops.result == 'success') }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.build.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.spul.result == 'success' || needs.shops.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

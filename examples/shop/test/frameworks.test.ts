@@ -82,7 +82,7 @@ test("a run that left some frameworks out says nothing of those", () => {
   // Nor of the places it left out.
   assert.equal(update(doc, [django("linux chrome")], "change", undefined, true), doc);
   // A new version has to be tested in every place that the table claims.
-  assert.throws(() => update(doc, [django("linux chrome", "6.2.0")], "change", undefined, true), /two versions/);
+  assert.throws(() => update(doc, [django("linux chrome", "6.2.0")], "change", undefined, true), /says Django 6\.1, and 6\.2 was tested \(linux chrome\)/);
   assert.equal(
     update(doc, [django("linux chrome", "6.2.0"), django("windows chrome", "6.2.0")], "change", undefined, true),
     update(EMPTY, [next("linux chrome"), django("linux chrome", "6.2.0"), django("windows chrome", "6.2.0")], "change"),

@@ -219,8 +219,9 @@ shop's files (`.github/actions/setup-shop`). A Postgres is running for the
 shop's own tests, with `PGHOST`, `PGUSER` and `PGPASSWORD` saying how to reach
 it.
 The table in [docs/frameworks.md](docs/frameworks.md) has to say what these jobs
-tested, and the last job of a run fails when it does not. It prints the table
-to put there after a framework moves to a new minor version. A new shop needs
+tested. For a pull request each job fails when its own row does not, and says
+which version or place it tested. On `trunk` the last job of a run checks the
+whole table, and prints the one to put there. A new shop needs
 an entry in `examples/shop/scripts/frameworks.ts` first.
 Each night a shop with a patch in `examples/shop/previous` is also tested on an
 earlier version of its framework, and `.github/workflows/shops-newest.yml`
