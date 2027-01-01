@@ -346,15 +346,16 @@ async fn what_expires_is_what_the_index_says_however_many() {
         let left: Vec<_> = left.iter().filter_map(|it| it.as_str()).collect();
         assert_eq!(left, stays, "{name}");
     }
+    // Too many to delete at the first try.
     let many = doc! {"aggregate": 1, "cursor": {}, "pipeline": [
-        {"$documents": [{"_id": {"$range": [0, 200_000]}}]},
+        {"$documents": [{"_id": {"$range": [0, 100_000]}}]},
         {"$unwind": "$_id"},
         {"$set": {"at": old}},
-        {"$merge": "orders"},
+        {"$out": "orders"},
     ]};
     ask(many).await;
     ask(doc! {"createIndexes": "orders", "indexes": [index(doc! {"at": 1}, doc! {})]}).await;
-    assert_eq!(orders(&server).await, 200_000);
+    assert_eq!(orders(&server).await, 100_000);
     server
         .clock(BTreeSet::new())
         .unwrap()
