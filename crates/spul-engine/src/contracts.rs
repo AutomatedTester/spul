@@ -34,12 +34,15 @@ use spul_protocol::{
     },
     timeline::{RunOutcome, Stream},
     tool::ToolError,
-    world::{BodyEncoding, HeaderValue, Tape, TapeEntry, TapeRequest, TapesDecl, World, REDACTED},
+    world::{
+        BodyEncoding, HeaderValue, Tape, TapeEntry, TapeHeaders, TapeRequest, TapesDecl, World,
+        REDACTED,
+    },
 };
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
 use spul_world::{
     drift,
-    redact::Redactor,
+    redact::{content_type, Redactor},
     services::{check_request, SendError},
     tape,
 };
@@ -416,9 +419,13 @@ impl Check {
                     entry: at as u64,
                     side: ExchangeSide::Response,
                     line: format!("{} {path}: {broken}", request.method),
-                    recorded: self.kept(&entry.response.body, entry.response.encoding)?,
+                    recorded: self.kept(
+                        &entry.response.body,
+                        entry.response.encoding,
+                        &entry.response.headers,
+                    )?,
                     actual: match &now {
-                        Some(now) => self.kept(&now.body, now.encoding)?,
+                        Some(now) => self.kept(&now.body, now.encoding, &now.headers)?,
                         None => None,
                     },
                 });
@@ -464,8 +471,8 @@ impl Check {
                     entry: entry as u64,
                     side: ExchangeSide::Request,
                     line: format!("{} {}: {broken}", now.method, now.url),
-                    recorded: self.kept(&recorded.body, recorded.encoding)?,
-                    actual: self.kept(&now.body, now.encoding)?,
+                    recorded: self.kept(&recorded.body, recorded.encoding, &recorded.headers)?,
+                    actual: self.kept(&now.body, now.encoding, &now.headers)?,
                 });
             }
         }
@@ -496,11 +503,14 @@ impl Check {
         &self,
         body: &Option<String>,
         encoding: Option<BodyEncoding>,
+        headers: &Option<TapeHeaders>,
     ) -> EngineResult<Option<String>> {
         let body = decoded(body.as_deref(), encoding)?;
         if body.is_empty() {
             return Ok(None);
         }
+        let redactor = Redactor::of(self.world.as_ref());
+        let body = redactor.body(&body, content_type(headers));
         let Hash(hash) = self.store.blobs().put(&body)?;
         Ok(Some(hash))
     }

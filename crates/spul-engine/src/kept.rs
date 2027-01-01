@@ -5,7 +5,10 @@
 
 use std::{io::Write, path::PathBuf};
 
-use spul_daemon::engine::{EngineResult, KeptRun};
+use spul_daemon::{
+    engine::{EngineResult, KeptRun},
+    promote::Step,
+};
 use spul_protocol::timeline::RunOutcome;
 use spul_protocol::{
     protocol::{Error, ErrorKind, Method},
@@ -33,9 +36,10 @@ fn path(store: &Store, run: &str) -> EngineResult<PathBuf> {
     Ok(dir(store).join(format!("{run}.json")))
 }
 
-/// Takes out what the world redacts: a fork then sends it as it is written.
-pub(crate) fn redact(kept: &mut KeptRun, redactor: &Redactor) {
-    for step in &mut kept.steps {
+/// Takes what the world redacts out of the calls a session made: a fork, or a
+/// promoted test, then sends them as they are written.
+pub(crate) fn redact(steps: &mut [Step], redactor: &Redactor) {
+    for step in steps {
         if step.method == Method::HttpSend {
             redactor.sent(&mut step.params);
         }

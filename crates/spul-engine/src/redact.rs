@@ -33,6 +33,11 @@ impl<W: TimelineWriter> TimelineWriter for Redacted<W> {
         mut body: Value,
     ) -> ToolResult<u64> {
         self.redactor.urls_in(&mut body);
+        // What a WebDriver client sent, and was answered.
+        if stream == Stream::Action && matches!(body["source"].as_str(), Some("bidi" | "webdriver"))
+        {
+            self.redactor.messages(&mut body);
+        }
         self.inner.append_from(stream, cause, origin, body)
     }
     fn put_blob(&self, bytes: &[u8]) -> ToolResult<Hash> {

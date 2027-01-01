@@ -121,8 +121,8 @@ accounts, and leave out what must not be kept with
 
 `redact` takes out headers, query parameters and the fields of what is sent
 and answered. It does not take out what a page shows, or what a test types,
-which a recording keeps so that the run can be forked. A fork sends what a
-recording has, so it sends `spul:redacted` for a field that was taken out.
+which a recording keeps so that the run can be forked. A fork and a
+promoted test send `spul:redacted` in place of what was taken out.
 
 ## What your project may need as well
 

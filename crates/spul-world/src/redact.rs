@@ -2,9 +2,10 @@
 
 use std::{borrow::Cow, ops::Range};
 
+use base64::Engine as _;
 use bytes::Bytes;
 use serde_json::Value;
-use spul_protocol::world::{HeaderValue, Tape, TapeHeaders, World, REDACTED};
+use spul_protocol::world::{BodyEncoding, HeaderValue, Tape, TapeHeaders, World, REDACTED};
 
 use crate::{
     requests::{decoded, is_form},
@@ -48,18 +49,20 @@ impl Redactor {
         if self.query.is_empty() {
             return Cow::Borrowed(text);
         }
-        // Each of these ends a parameter; none is in a URL as it is.
+        // Each of these ends a value; none is in a URL as it is. A `?` does
+        // not: a value can have one.
         let ends = |c: char| matches!(c, '&' | '#' | '"' | '<' | '>') || c.is_whitespace();
         let mut secret = Vec::new();
-        for (at, _) in text.match_indices(['?', '&']) {
-            let pair = &text[at + 1..];
-            let pair = &pair[..pair.find(ends).unwrap_or(pair.len())];
-            let Some(equals) = pair.find('=') else {
-                continue;
-            };
-            let name = decoded(&pair.as_bytes()[..equals]);
-            if self.query.contains(&name) {
-                secret.push(at + 1 + equals + 1..at + 1 + pair.len());
+        let mut at = 0;
+        while let Some(start) = text[at..].find(['?', '&']).map(|found| at + found + 1) {
+            let stops = |c: char| matches!(c, '=' | '?') || ends(c);
+            let stop = text[start..].find(stops).map_or(text.len(), |n| start + n);
+            at = stop;
+            if text[stop..].starts_with('=')
+                && self.query.contains(&decoded(&text.as_bytes()[start..stop]))
+            {
+                at = text[stop..].find(ends).map_or(text.len(), |n| stop + n);
+                secret.push(stop + 1..at);
             }
         }
         match replaced(text.as_bytes(), secret, REDACTED) {
@@ -82,7 +85,18 @@ impl Redactor {
                 }
             }
             Value::Array(items) => items.iter_mut().for_each(|item| self.urls_in(item)),
-            Value::Object(fields) => fields.values_mut().for_each(|field| self.urls_in(field)),
+            Value::Object(fields) => {
+                for (name, field) in fields {
+                    match field {
+                        // As OpenTelemetry names the query of a request.
+                        Value::String(query) if name == "url.query" => {
+                            let url = format!("?{query}");
+                            *query = self.urls(&url)[1..].to_owned();
+                        }
+                        _ => self.urls_in(field),
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -94,16 +108,16 @@ impl Redactor {
             return Cow::Borrowed(body);
         }
         // JSON whatever it is called: some clients call every body a form.
-        if serde_json::from_slice::<serde::de::IgnoredAny>(body).is_ok() {
-            let mut json = Json {
-                body,
-                at: 0,
-                anywhere: &self.anywhere,
-                secret: Vec::new(),
-            };
-            let paths: Vec<_> = self.paths.iter().map(Vec::as_slice).collect();
-            json.value(Some(&paths));
-            return replaced(body, json.secret, &format!("\"{REDACTED}\""));
+        // A browser reads it past a byte order mark.
+        let start = if body.starts_with(b"\xef\xbb\xbf") {
+            3
+        } else {
+            0
+        };
+        if serde_json::from_slice::<serde::de::IgnoredAny>(&body[start..]).is_ok() {
+            let paths = self.paths.iter().map(Vec::as_slice).collect();
+            let secret = Json { body, at: start }.named(&self.anywhere, paths);
+            return replaced(body, secret, &format!("\"{REDACTED}\""));
         }
         if !content_type.is_some_and(is_form) {
             return Cow::Borrowed(body);
@@ -171,8 +185,58 @@ impl Redactor {
         }
     }
 
-    /// Redacts a WebDriver command or its reply.
-    pub fn messages(&self, _: &mut Value) {}
+    /// Redacts a WebDriver command or its reply, where either has headers,
+    /// cookies or a body.
+    pub fn messages(&self, message: &mut Value) {
+        let fields = match message {
+            Value::Array(items) => return items.iter_mut().for_each(|item| self.messages(item)),
+            Value::Object(fields) => fields,
+            _ => return,
+        };
+        let mut kind = None;
+        for header in fields
+            .get_mut("headers")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let Some(name) = header["name"].as_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case("content-type") {
+                kind = text_of(&mut header["value"]).cloned();
+            }
+            if self.names_header(&name) {
+                hide(&mut header["value"]);
+            }
+        }
+        if self.names_header("cookie") || self.names_header("set-cookie") {
+            for key in ["cookie", "cookies"] {
+                match fields.get_mut(key) {
+                    Some(Value::Array(all)) => all.iter_mut().for_each(|c| hide(&mut c["value"])),
+                    Some(cookie @ Value::Object(_)) => hide(&mut cookie["value"]),
+                    _ => {}
+                }
+            }
+        }
+        for key in ["body", "bytes"] {
+            let Some(value) = fields.get_mut(key) else {
+                continue;
+            };
+            let encoding = (value["type"] == "base64").then_some(BodyEncoding::Base64);
+            let Some(text) = text_of(value) else { continue };
+            let Ok(body) = tape::body(Some(text), encoding) else {
+                continue;
+            };
+            if let Cow::Owned(redacted) = self.body(&body, kind.as_deref()) {
+                *text = match encoding {
+                    Some(_) => base64::engine::general_purpose::STANDARD.encode(redacted),
+                    None => String::from_utf8_lossy(&redacted).into_owned(),
+                };
+            }
+        }
+        fields.values_mut().for_each(|field| self.messages(field));
+    }
 
     fn names_header(&self, name: &str) -> bool {
         self.headers.iter().any(|n| n.eq_ignore_ascii_case(name))
@@ -198,7 +262,7 @@ impl Redactor {
         &self,
         headers: &Option<TapeHeaders>,
         body: &mut Option<String>,
-        encoding: &mut Option<spul_protocol::world::BodyEncoding>,
+        encoding: &mut Option<BodyEncoding>,
     ) {
         let Ok(bytes) = tape::body(body.as_deref(), *encoding) else {
             return;
@@ -229,8 +293,29 @@ impl Redactor {
     }
 }
 
+/// The text of a WebDriver value, which is itself or is in its `value`.
+fn text_of(value: &mut Value) -> Option<&mut String> {
+    let value = if value.is_object() {
+        value.get_mut("value")?
+    } else {
+        value
+    };
+    match value {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn hide(value: &mut Value) {
+    *value = match value {
+        Value::Object(_) => serde_json::json!({"type": "string", "value": REDACTED}),
+        Value::Null => return,
+        _ => REDACTED.into(),
+    };
+}
+
 /// The content type a tape's headers give.
-pub(crate) fn content_type(headers: &Option<TapeHeaders>) -> Option<&str> {
+pub fn content_type(headers: &Option<TapeHeaders>) -> Option<&str> {
     match headers.as_ref()?.get("content-type")? {
         HeaderValue::One(v) => Some(v),
         HeaderValue::Many(vs) => vs.first().map(String::as_str),
@@ -253,58 +338,83 @@ fn replaced<'a>(body: &'a [u8], secret: Vec<Range<usize>>, with: &str) -> Cow<'a
     Cow::Owned(out)
 }
 
-/// Finds where the named fields of a body are. The body is known to be JSON.
+/// Reads a body that is known to be JSON.
 struct Json<'a> {
     body: &'a [u8],
     at: usize,
-    anywhere: &'a [String],
-    secret: Vec<Range<usize>>,
+}
+
+/// A list or an object that is being read.
+struct Open<'p> {
+    /// What ends it.
+    end: u8,
+    /// What is left, from it, of each path that could still match: `None` in
+    /// a value that is redacted as a whole.
+    paths: Option<Vec<&'p [String]>>,
+    /// Where it starts, when it is such a value itself.
+    secret: Option<usize>,
 }
 
 impl Json<'_> {
-    /// Passes one value. `paths` is what is left, from it, of each path that
-    /// could still match: `None` in a value that is redacted as a whole.
-    fn value(&mut self, paths: Option<&[&[String]]>) {
-        self.space();
-        match self.body[self.at] {
-            b'{' => {
-                self.at += 1;
-                while self.more(b'}') {
-                    let key = self.string();
-                    self.space();
-                    self.at += 1; // The colon.
-                    self.space();
-                    let Some(paths) = paths else {
-                        self.value(None);
-                        continue;
-                    };
-                    let named = self.anywhere.contains(&key)
-                        || paths.iter().any(|p| p.len() == 1 && p[0] == key);
-                    if named {
-                        let start = self.at;
-                        self.value(None);
-                        self.secret.push(start..self.at);
-                    } else {
-                        let below = paths.iter().filter(|p| p[0] == key).map(|p| &p[1..]);
-                        self.value(Some(&below.collect::<Vec<_>>()));
+    /// Where the values of the named fields are, in order. It keeps what is
+    /// open in a list of its own: a body can be nested deeper than the stack.
+    fn named(mut self, anywhere: &[String], paths: Vec<&[String]>) -> Vec<Range<usize>> {
+        let mut secrets = Vec::new();
+        let mut open: Vec<Open> = Vec::new();
+        let mut next = Some((Some(paths), false));
+        loop {
+            if let Some((paths, secret)) = next.take() {
+                self.space();
+                let secret = secret.then_some(self.at);
+                let end = match self.body[self.at] {
+                    b'{' => b'}',
+                    b'[' => b']',
+                    _ => {
+                        self.scalar();
+                        secrets.extend(secret.map(|start| start..self.at));
+                        0
                     }
+                };
+                if end != 0 {
+                    self.at += 1;
+                    open.push(Open { end, paths, secret });
                 }
             }
-            b'[' => {
-                self.at += 1;
-                while self.more(b']') {
-                    self.value(paths);
+            let Some(within) = open.last() else {
+                return secrets;
+            };
+            if !self.more(within.end) {
+                let closed = open.pop().and_then(|o| o.secret);
+                secrets.extend(closed.map(|start| start..self.at));
+                continue;
+            }
+            if within.end == b']' {
+                next = Some((within.paths.clone(), false));
+                continue;
+            }
+            let key = self.string();
+            self.space();
+            self.at += 1; // The colon.
+            next = Some(match &within.paths {
+                None => (None, false),
+                Some(paths) => {
+                    let below = paths.iter().filter(|p| p[0] == key).map(|p| &p[1..]);
+                    let below: Vec<_> = below.collect();
+                    let named = anywhere.contains(&key) || below.iter().any(|p| p.is_empty());
+                    ((!named).then_some(below), named)
                 }
-            }
-            b'"' => {
-                self.string();
-            }
-            _ => {
-                let rest = &self.body[self.at..];
-                let ends = |b: &u8| matches!(b, b',' | b']' | b'}') || b.is_ascii_whitespace();
-                self.at += rest.iter().position(ends).unwrap_or(rest.len());
-            }
+            });
         }
+    }
+
+    fn scalar(&mut self) {
+        if self.body[self.at] == b'"' {
+            self.string();
+            return;
+        }
+        let rest = &self.body[self.at..];
+        let ends = |b: &u8| matches!(b, b',' | b']' | b'}') || b.is_ascii_whitespace();
+        self.at += rest.iter().position(ends).unwrap_or(rest.len());
     }
 
     fn space(&mut self) {
@@ -430,10 +540,10 @@ mod tests {
                 "GET http://a/?token=spul:redacted was refused (\"http://a/?token=spul:redacted\")",
             ),
             ("http://a/?token&tokens=1", "http://a/?token&tokens=1"),
-            // A value can have a `?`, which starts nothing.
+            // A value can have a `?`. What follows one is redacted to be sure.
             (
                 "/a?token=x?token=y&b=1?token=z",
-                "/a?token=spul:redacted&b=1?token=z",
+                "/a?token=spul:redacted&b=1?token=spul:redacted",
             ),
         ] {
             assert_eq!(redactor.urls(was), now);
