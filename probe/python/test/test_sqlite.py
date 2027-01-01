@@ -246,3 +246,17 @@ def test_a_call_to_aiosqlite_that_is_given_up_is_work_until_it_is_over():
         """
     )
     assert seen == [2, 0]
+
+
+def test_text_that_speaks_of_trust_in_the_schema_stays_as_it_is():
+    texts = run(
+        """
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE t (a)")
+        said = "INSERT INTO t VALUES ('it''s PRAGMA trusted_schema = OFF')"
+        db.execute(said)
+        db.executescript(said + "; /* ' */ PRAGMA trusted_schema = OFF;")
+        print(json.dumps([r[0] for r in db.execute("SELECT a FROM t")] + [db.execute("PRAGMA trusted_schema").fetchone()[0]]))
+        """
+    )
+    assert texts == ["it's PRAGMA trusted_schema = OFF"] * 2 + [1]
