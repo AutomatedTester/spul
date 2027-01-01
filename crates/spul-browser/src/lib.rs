@@ -129,6 +129,10 @@ pub trait BrowserSession: Send + Sync {
     /// before aiming at it. Chrome holds each pointer move to a hidden page
     /// for 5 seconds.
     async fn show(&self) -> ToolResult<bool>;
+    /// Whether a person presses here with a finger and not with a mouse.
+    fn touch(&self) -> bool {
+        false
+    }
     /// The language the browser draws its own controls in, such as `en-GB`,
     /// whatever the page is told. Empty if it does not say, and `None` if this
     /// is no browser.

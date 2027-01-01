@@ -705,6 +705,9 @@ impl HeldInput<'_> {
 
 #[async_trait::async_trait]
 impl spul_browser::BrowserSession for HeldInput<'_> {
+    fn touch(&self) -> bool {
+        self.browser.touch()
+    }
     async fn navigate(&self, url: &str) -> ToolResult<()> {
         self.browser.navigate(url).await
     }

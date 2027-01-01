@@ -279,6 +279,9 @@ fn is_for(reason: &str, made: &str, to: &str) -> bool {
 
 #[async_trait::async_trait]
 impl BrowserSession for Front<'_> {
+    fn touch(&self) -> bool {
+        self.page.touch()
+    }
     async fn navigate(&self, url: &str) -> ToolResult<()> {
         self.page.navigate(url).await
     }

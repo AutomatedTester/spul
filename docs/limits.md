@@ -7,7 +7,8 @@ and where, is in [Supported frameworks](frameworks.md).
 ## Your app
 
 - **Mobile apps: not available yet.** Spul does not test apps for iOS or
-  Android. A web app can be tested at a phone's size, in a desktop browser.
+  Android. A web app can be tested in a desktop browser at a phone's size, with
+  its user agent and, in Chrome and Edge, its touch screen.
 - **Sites you do not build.** Spul can open and record any page. It gets its
   best results from what only an app's own team can give it: the build, to know
   which tests a change reaches, and the services, to run them on the test's own
