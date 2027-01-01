@@ -5,8 +5,9 @@
 # calls this with the shops that a pull request can affect, on Linux in both
 # browsers and, for code that Windows runs differently, on Windows in Chrome.
 # Firefox on Windows takes far longer to start, so it runs each night, and so
-# do the shops with a patch in examples/shop/previous, on an earlier version of
-# their framework. shops-newest.yml calls this for the newest releases.
+# do the shops with a patch: one in examples/shop/previous is for an earlier
+# version of the framework, one in examples/shop/mysql for MySQL in place of
+# Postgres. shops-newest.yml calls this for the newest releases.
 name: Shops
 
 on:
@@ -60,14 +61,16 @@ jobs:
           shops=(examples/shop-*/)
           stacks=$(printf '%s\n' "${shops[@]}" | sed -E 's|^examples/shop-(.*)/$|\1|' | jq -Rnc '[inputs | select(. != "")]')
           stacks=${STACKS:-$stacks}
-          patches=(examples/shop/previous/*.patch)
-          previous=$(printf '%s\n' "${patches[@]}" | sed -E 's|^.*/(.*)\.patch$|\1|' | jq -Rnc '[inputs | select(. != "")]')
-          tests=$(jq -nc --arg when "$WHEN" --argjson stacks "$stacks" --argjson windows "${WINDOWS:-$stacks}" --argjson previous "$previous" '
+          patched() { printf '%s\n' "$@" | sed -E 's|^.*/(.*)\.patch$|\1|' | jq -Rnc '[inputs | select(. != "")]'; }
+          previous=$(patched examples/shop/previous/*.patch)
+          mysql=$(patched examples/shop/mysql/*.patch)
+          tests=$(jq -nc --arg when "$WHEN" --argjson stacks "$stacks" --argjson windows "${WINDOWS:-$stacks}" --argjson previous "$previous" --argjson mysql "$mysql" '
             def on($os; $browser; $versions): {stack: ., os: $os, browser: $browser, versions: $versions};
             [ $stacks[]
               | if $when == "night" then
                   on("windows"; "firefox"; "own"),
-                  (select(IN($previous[])) | on("ubuntu"; "chrome"; "previous"))
+                  (select(IN($previous[])) | on("ubuntu"; "chrome"; "previous")),
+                  (select(IN($mysql[])) | on("ubuntu"; "chrome"; "mysql"))
                 elif $when == "newest" then
                   on("ubuntu"; "chrome"; "newest")
                 else
@@ -78,7 +81,7 @@ jobs:
           echo "tests=$tests" | tee -a "$GITHUB_OUTPUT"
 
   shop:
-    name: ${{ matrix.stack }}${{ matrix.versions != 'own' && format(' ({0} versions)', matrix.versions) || '' }}, ${{ matrix.browser }} on ${{ matrix.os }}
+    name: ${{ matrix.stack }}${{ matrix.versions == 'mysql' && ' (on MySQL)' || matrix.versions != 'own' && format(' ({0} versions)', matrix.versions) || '' }}, ${{ matrix.browser }} on ${{ matrix.os }}
     needs: find
     # A job skipped before this one, as ci.yml's `changes` is on trunk, must
     # not skip the shops.
@@ -110,6 +113,16 @@ jobs:
         env:
           VERSIONS: ${{ matrix.versions }}
           STACK: ${{ matrix.stack }}
+      # Its own tests use a server that is already running, as with Postgres.
+      # The databases of the shared suite are ones Spul starts. Django needs 8.4,
+      # which Ubuntu 24.04 does not have.
+      - name: Start the runner's MySQL
+        if: matrix.versions == 'mysql'
+        shell: bash
+        run: |
+          sudo systemctl start mysql
+          mysql --host=127.0.0.1 --user=root --password=root --execute 'SELECT version()'
+          echo "DATABASE_URL=mysql://root:root@127.0.0.1:3306/shop_test" >> "$GITHUB_ENV"
       # A shop that is not tested by the shared suite proves little, and a
       # package under another name would be left out in silence.
       - name: The shared suite runs on it
@@ -138,8 +151,8 @@ jobs:
           STACK: ${{ matrix.stack }}
       # `spul ci` passes with a test that it could not decide. For the other
       # versions the record that is kept below fails on that.
-      - name: The newest releases left no test undecided
-        if: matrix.versions == 'newest'
+      - name: No test was left undecided
+        if: matrix.versions == 'newest' || matrix.versions == 'mysql'
         shell: bash
         run: node examples/shop/scripts/frameworks.ts record --out "$RUNNER_TEMP/ran" --log target/spul/ci.txt --os linux --browser "$BROWSER" "shop-$STACK"
         env:
@@ -153,9 +166,10 @@ jobs:
         run: node examples/shop/scripts/gaps.ts "$STACK"
         env:
           STACK: ${{ matrix.stack }}
-      # The newest releases are a warning, and no claim. Nor is a shop that the
+      # The newest releases are a warning, and no claim. The table has no place
+      # for the database, so MySQL is none there either. Nor is a shop that the
       # shared suite does not run on yet.
-      - if: matrix.versions != 'newest' && hashFiles(format('examples/shop/stacks/{0}/package.json', matrix.stack)) != ''
+      - if: matrix.versions != 'newest' && matrix.versions != 'mysql' && hashFiles(format('examples/shop/stacks/{0}/package.json', matrix.stack)) != ''
         uses: ./.github/actions/frameworks-ran
         with:
           browser: ${{ matrix.browser }}

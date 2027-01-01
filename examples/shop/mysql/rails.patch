@@ -1,0 +1,256 @@
+diff --git a/examples/shop-rails/Gemfile b/examples/shop-rails/Gemfile
+index fce20838..a1fbd88e 100644
+--- a/examples/shop-rails/Gemfile
++++ b/examples/shop-rails/Gemfile
+@@ -4,8 +4,8 @@ source "https://rubygems.org"
+ gem "rails", "~> 8.1.4", ">= 8.1.4.1"
+ # The modern asset pipeline for Rails [https://github.com/rails/propshaft]
+ gem "propshaft"
+-# Use postgresql as the database for Active Record
+-gem "pg", "~> 1.1"
++# Use mysql as the database for Active Record
++gem "mysql2", "~> 0.5"
+ # Use the Puma web server [https://github.com/puma/puma]
+ gem "puma", ">= 5.0"
+ # Use JavaScript with ESM import maps [https://github.com/rails/importmap-rails]
+diff --git a/examples/shop-rails/README.md b/examples/shop-rails/README.md
+index 493aa99b..3852bead 100644
+--- a/examples/shop-rails/README.md
++++ b/examples/shop-rails/README.md
+@@ -2,15 +2,14 @@
+ 
+ One of the shops of [`examples/shop`](../shop/README.md), which says what they
+ all do. This one is a Rails 8.1 application as `rails new` makes it: Hotwire
+-over an import map, Propshaft, Minitest and fixtures, with Postgres for its
++over an import map, Propshaft, Minitest and fixtures, with MySQL for its
+ data and [Solid Queue](https://github.com/rails/solid_queue) for its jobs.
+ Receipts go out through [Postmark](https://postmarkapp.com).
+ 
+ ## Working on it
+ 
+-It needs the Ruby in `.ruby-version` and a Postgres server. `PGHOST`, `PGPORT`,
+-`PGUSER` and `PGPASSWORD` say where Postgres is, if it is not where `psql`
+-would look.
++It needs the Ruby in `.ruby-version` and a MySQL server. `DATABASE_URL`
++says where the tests find it, if it is not on this machine.
+ 
+ ```sh
+ bin/setup       # gems, the databases and their seeds, then the server on port 3000
+diff --git a/examples/shop-rails/app/models/order.rb b/examples/shop-rails/app/models/order.rb
+index e62c857e..83c7412d 100644
+--- a/examples/shop-rails/app/models/order.rb
++++ b/examples/shop-rails/app/models/order.rb
+@@ -45,10 +45,12 @@ class Order < ApplicationRecord
+   def receipt_sent? = receipt_sent_at.present?
+ 
+   private
+-    # One order at a time, so that no number is left out or taken twice. The
+-    # lock goes with the transaction.
++    # One order at a time, so that no number is left out or taken twice. MySQL
++    # ends the transaction at a LOCK TABLES, so they wait for a row that is
++    # always there. The number is read with a lock too: without one, it is the
++    # last as the transaction first saw it.
+     def take_next_number
+-      self.class.connection.execute("LOCK TABLE orders IN SHARE ROW EXCLUSIVE MODE")
+-      self.number = (self.class.maximum(:number) || FIRST_NUMBER - 1) + 1
++      Product.in_catalogue_order.lock.first!
++      self.number = (self.class.newest_first.lock.pick(:number) || FIRST_NUMBER - 1) + 1
+     end
+ end
+diff --git a/examples/shop-rails/app/models/product.rb b/examples/shop-rails/app/models/product.rb
+index 5bbdf30f..97e826e0 100644
+--- a/examples/shop-rails/app/models/product.rb
++++ b/examples/shop-rails/app/models/product.rb
+@@ -7,7 +7,7 @@ class Product < ApplicationRecord
+   # Each word has to be somewhere in the name or the description.
+   scope :matching, ->(query) {
+     query.to_s.split.reduce(all) do |products, word|
+-      products.where("products.name ILIKE :word OR products.description ILIKE :word", word: "%#{sanitize_sql_like(word)}%")
++      products.where("products.name LIKE :word OR products.description LIKE :word", word: "%#{sanitize_sql_like(word)}%")
+     end
+   }
+ 
+diff --git a/examples/shop-rails/config/database.yml b/examples/shop-rails/config/database.yml
+index 1617b2b8..6d3d5c3b 100644
+--- a/examples/shop-rails/config/database.yml
++++ b/examples/shop-rails/config/database.yml
+@@ -1,89 +1,25 @@
+-# PostgreSQL. Versions 9.5 and up are supported.
++# MySQL. Versions 5.6.4 and up are supported.
+ #
+-# Install the pg driver:
+-#   gem install pg
+-# On macOS with Homebrew:
+-#   gem install pg -- --with-pg-config=/opt/homebrew/bin/pg_config
+-# On Windows:
+-#   gem install pg
+-#       Choose the win32 build.
+-#       Install PostgreSQL and put its /bin directory on your path.
+-#
+-# Configure Using Gemfile
+-# gem "pg"
++# Install the MySQL driver:
++#   gem install mysql2
+ #
+ default: &default
+-  adapter: postgresql
+-  encoding: unicode
+-  # For details on connection pooling, see Rails configuration guide
+-  # https://guides.rubyonrails.org/configuring.html#database-pooling
++  adapter: mysql2
++  encoding: utf8mb4
+   max_connections: <%= ENV.fetch("RAILS_MAX_THREADS") { 5 } %>
+ 
+-
+ development:
+   <<: *default
+   database: shop_development
+ 
+-  # The specified database role being used to connect to PostgreSQL.
+-  # To create additional roles in PostgreSQL see `$ createuser --help`.
+-  # When left blank, PostgreSQL will use the default role. This is
+-  # the same name as the operating system user running Rails.
+-  #username: shop
+-
+-  # The password associated with the PostgreSQL role (username).
+-  #password:
+-
+-  # Connect on a TCP socket. Omitted by default since the client uses a
+-  # domain socket that doesn't need configuration. Windows does not have
+-  # domain sockets, so uncomment these lines.
+-  #host: localhost
+-
+-  # The TCP port the server listens on. Defaults to 5432.
+-  # If your server runs on a different port number, change accordingly.
+-  #port: 5432
+-
+-  # Schema search path. The server defaults to $user,public
+-  #schema_search_path: myapp,sharedapp,public
+-
+-  # Minimum log levels, in increasing order:
+-  #   debug5, debug4, debug3, debug2, debug1,
+-  #   log, notice, warning, error, fatal, and panic
+-  # Defaults to warning.
+-  #min_messages: notice
+-
+-# Warning: The database defined as "test" will be erased and
+-# re-generated from your development database when you run "rake".
+-# Do not set this db to the same as development or production.
++# The database defined as "test" is erased and made again when the tests run.
++# DATABASE_URL names a server other than this machine's own.
+ test:
+   <<: *default
+   database: shop_test
+ 
+-# As with config/credentials.yml, you never want to store sensitive information,
+-# like your database password, in your source code. If your source code is
+-# ever seen by anyone, they now have access to your database.
+-#
+-# Instead, provide the password or a full connection URL as an environment
+-# variable when you boot the app. For example:
+-#
+-#   DATABASE_URL="postgres://myuser:mypass@localhost/somedatabase"
+-#
+-# If the connection URL is provided in the special DATABASE_URL environment
+-# variable, Rails will automatically merge its configuration values on top of
+-# the values provided in this file. Alternatively, you can specify a connection
+-# URL environment variable explicitly:
+-#
+-#   production:
+-#     url: <%= ENV["MY_APP_DATABASE_URL"] %>
+-#
+-# Connection URLs for non-primary databases can also be configured using
+-# environment variables. The variable name is formed by concatenating the
+-# connection name with `_DATABASE_URL`. For example:
+-#
+-#   CACHE_DATABASE_URL="postgres://cacheuser:cachepass@localhost/cachedatabase"
+-#
+-# Read https://guides.rubyonrails.org/configuring.html#configuring-a-database
+-# for a full overview on how database connection configuration can be specified.
+-#
++# DATABASE_URL, CACHE_DATABASE_URL and QUEUE_DATABASE_URL take the place of
++# what is here.
+ production:
+   primary: &primary_production
+     <<: *default
+diff --git a/examples/shop-rails/db/schema.rb b/examples/shop-rails/db/schema.rb
+index 61119b54..88568083 100644
+--- a/examples/shop-rails/db/schema.rb
++++ b/examples/shop-rails/db/schema.rb
+@@ -11,9 +11,6 @@
+ # It's strongly recommended that you check this file into your version control system.
+ 
+ ActiveRecord::Schema[8.1].define(version: 2026_12_25_094845) do
+-  # These are extensions that must be enabled in order to support this database
+-  enable_extension "pg_catalog.plpgsql"
+-
+   create_table "basket_items", force: :cascade do |t|
+     t.bigint "basket_id", null: false
+     t.bigint "product_id", null: false
+diff --git a/examples/shop-rails/test/controllers/errors_controller_test.rb b/examples/shop-rails/test/controllers/errors_controller_test.rb
+index e4068c07..4f06ad87 100644
+--- a/examples/shop-rails/test/controllers/errors_controller_test.rb
++++ b/examples/shop-rails/test/controllers/errors_controller_test.rb
+@@ -10,13 +10,15 @@ class ErrorsControllerTest < ActionDispatch::IntegrationTest
+   end
+ 
+   test "something that went wrong" do
+-    # As when a migration was forgotten; the test's transaction puts it back.
++    # As when a migration was forgotten. MySQL renames it for good.
+     Product.connection.rename_table :products, :wares
+     with_exceptions_shown { get root_url }
+ 
+     assert_response :internal_server_error
+     assert_select "[role=alert]", "Something went wrong. Try again in a moment."
+     assert_select "button", "Try again"
++  ensure
++    Product.connection.rename_table :wares, :products
+   end
+ 
+   test "a request that makes no sense" do
+diff --git a/examples/shop/stacks/rails/bug.e2e.ts b/examples/shop/stacks/rails/bug.e2e.ts
+index 69e2d778..9bacaa2a 100644
+--- a/examples/shop/stacks/rails/bug.e2e.ts
++++ b/examples/shop/stacks/rails/bug.e2e.ts
+@@ -11,5 +11,5 @@ pricingBug(
+   },
+   // A basket without a code is asked about too, so the query is wrong before
+   // anything on the page is, and comes first.
+-  /service:shop-rails's query SELECT "discounts".* while it answered GET \/basket: statement is ".*ASC.*"; the baseline .* had ".*DESC.*"/,
++  /service:shop-rails's query SELECT `discounts`.* while it answered GET \/basket: statement is ".*ASC.*"; the baseline .* had ".*DESC.*"/,
+ );
+diff --git a/spul.toml b/spul.toml
+index 39fa93f6..dde882a6 100644
+--- a/spul.toml
++++ b/spul.toml
+@@ -735,10 +735,10 @@ tests = "@spul/samples::*while the carrier is down"
+ match = { method = "POST", url = "https://api.parcels.example/v1/labels" }
+ response = { status = 503, json = { error = "maintenance" } }
+ 
+-# The shop in Rails (examples/shop-rails). Its own tests use a Postgres that
++# The shop in Rails (examples/shop-rails). Its own tests use a MySQL that
+ # is already running.
+ [build.targets."rb:shop-rails"]
+-env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
++env = ["DATABASE_URL"]
+ 
+ # The shared suite runs on its production build, with its jobs in a process
+ # of their own and Postmark answered here.
+@@ -747,7 +747,7 @@ inputs = ["probe/ruby/lib", "e2e/src", "examples/shop/suite"]
+ deps = ["cargo:spul", "rb:shop-rails", "npm:@spul/client"]
+ world = true
+ env = [
+-  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES",
++  "SPUL_BIN", "SPUL_BROWSER", "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL",
+   "SPUL_PROBE_RUBY", "SPUL_RUBY",
+   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+   "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
+@@ -783,7 +783,7 @@ workers = [["ruby", "bin/jobs"]]
+ services = ["shop-rails"]
+ 
+ [databases.shop-rails]
+-engine = "postgres"
++engine = "mysql"
+ also = { CACHE_DATABASE_URL = "cache", QUEUE_DATABASE_URL = "queue" }
+ 
+ [databases.shop-rails.migrate]

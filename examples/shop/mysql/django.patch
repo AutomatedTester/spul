@@ -1,0 +1,189 @@
+diff --git a/examples/shop-django/.env.example b/examples/shop-django/.env.example
+index b149b3fe..44f97720 100644
+--- a/examples/shop-django/.env.example
++++ b/examples/shop-django/.env.example
+@@ -3,7 +3,7 @@
+ DEBUG=true
+ 
+ # compose.yaml starts this one.
+-DATABASE_URL=postgres://postgres:postgres@localhost:5432/shop
++DATABASE_URL=mysql://root:mysql@127.0.0.1:3306/shop
+ 
+ # Receipts are printed by the worker unless this is set.
+ # POSTMARK_SERVER_TOKEN=
+diff --git a/examples/shop-django/README.md b/examples/shop-django/README.md
+index 4728e03b..592a64aa 100644
+--- a/examples/shop-django/README.md
++++ b/examples/shop-django/README.md
+@@ -2,7 +2,7 @@
+ 
+ One of the shops of [`examples/shop`](../shop/README.md), which says what they
+ all do. This one is a Django 6.1 project as `startproject` makes it, locked
+-with [uv](https://docs.astral.sh/uv/), with Postgres for its data and
++with [uv](https://docs.astral.sh/uv/), with MySQL for its data and
+ [django-tasks-db](https://pypi.org/project/django-tasks-db/) for its jobs.
+ Receipts go out through [Postmark](https://postmarkapp.com), by way of
+ [Anymail](https://anymail.dev).
+@@ -10,7 +10,7 @@ Receipts go out through [Postmark](https://postmarkapp.com), by way of
+ ## Working on it
+ 
+ ```sh
+-docker compose up -d          # Postgres
++docker compose up -d          # MySQL
+ cp .env.example .env
+ uv sync
+ uv run manage.py migrate      # also adds the catalogue, the discount codes and Sam
+@@ -24,8 +24,8 @@ uv run ruff check
+ uv run ruff format
+ ```
+ 
+-Without `DATABASE_URL`, the shop and its tests use the server that `psql`
+-would (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`). `uv run manage.py
++Without `DATABASE_URL`, the shop and its tests use the server on this machine.
++It has to be MySQL 8.4 or later, or MariaDB 10.11 or later. `uv run manage.py
+ createsuperuser` lets you in to `/admin/`, where products and discount codes
+ are changed.
+ 
+@@ -56,7 +56,7 @@ uv run manage.py db_worker
+ | Variable | |
+ | --- | --- |
+ | `SECRET_KEY` | Signs cookies. Long and random. |
+-| `DATABASE_URL` | `postgres://user:password@host:5432/shop` |
++| `DATABASE_URL` | `mysql://user:password@host:3306/shop` |
+ | `POSTMARK_SERVER_TOKEN` | The Postmark server that sends receipts. |
+ | `ALLOWED_HOSTS` | The names the shop is reached by, with commas between. |
+ | `SHOP_HTTPS` | `false` where the shop is reached over plain HTTP. Otherwise it redirects to HTTPS, and its cookies need it. The proxy in front has to set `X-Forwarded-Proto`, over anything a browser sent. |
+diff --git a/examples/shop-django/compose.yaml b/examples/shop-django/compose.yaml
+index e7b961a0..ff455bb5 100644
+--- a/examples/shop-django/compose.yaml
++++ b/examples/shop-django/compose.yaml
+@@ -1,10 +1,10 @@
+ services:
+-  postgres:
+-    image: postgres:18
++  mysql:
++    image: mysql:8.4
+     environment:
+-      POSTGRES_DB: shop
+-      POSTGRES_PASSWORD: postgres
+-    ports: ["5432:5432"]
+-    volumes: ["postgres:/var/lib/postgresql"]
++      MYSQL_DATABASE: shop
++      MYSQL_ROOT_PASSWORD: mysql
++    ports: ["3306:3306"]
++    volumes: ["mysql:/var/lib/mysql"]
+ volumes:
+-  postgres:
++  mysql:
+diff --git a/examples/shop-django/config/settings.py b/examples/shop-django/config/settings.py
+index 741d6372..13a51199 100644
+--- a/examples/shop-django/config/settings.py
++++ b/examples/shop-django/config/settings.py
+@@ -96,8 +96,8 @@ TEMPLATES = [
+ 
+ FORM_RENDERER = "config.forms.Renderer"
+ 
+-# Without DATABASE_URL, the server is the one psql would use (PGHOST and so on).
+-DATABASES = {"default": env.db("DATABASE_URL", default="postgres:///shop")}
++# Without DATABASE_URL, the server is the one on this machine.
++DATABASES = {"default": env.db("DATABASE_URL", default="mysql:///shop")}
+ DATABASES["default"]["CONN_MAX_AGE"] = env.int("CONN_MAX_AGE", default=0)
+ DATABASES["default"]["CONN_HEALTH_CHECKS"] = True
+ 
+diff --git a/examples/shop-django/orders/migrations/0002_from_1001.py b/examples/shop-django/orders/migrations/0002_from_1001.py
+index dc8b74ed..2e7044b0 100644
+--- a/examples/shop-django/orders/migrations/0002_from_1001.py
++++ b/examples/shop-django/orders/migrations/0002_from_1001.py
+@@ -5,14 +5,8 @@ class Migration(migrations.Migration):
+     dependencies = [("orders", "0001_initial")]
+     operations = [
+         migrations.RunSQL(
+-            [
+-                "ALTER TABLE orders_order ALTER COLUMN number SET START WITH 1001",
+-                # On from the last order, where there are some already.
+-                """
+-                SELECT setval(pg_get_serial_sequence('orders_order', 'number'), GREATEST(max(number) + 1, 1001), false)
+-                FROM orders_order
+-                """,
+-            ],
++            # Where there are orders with higher numbers, it goes on from those.
++            "ALTER TABLE orders_order AUTO_INCREMENT = 1001",
+             migrations.RunSQL.noop,
+         )
+     ]
+diff --git a/examples/shop-django/orders/tests/test_checkout.py b/examples/shop-django/orders/tests/test_checkout.py
+index a9eed467..daa87613 100644
+--- a/examples/shop-django/orders/tests/test_checkout.py
++++ b/examples/shop-django/orders/tests/test_checkout.py
+@@ -96,10 +96,9 @@ class PayingAtOnceTests(TransactionTestCase):
+ 
+ class NumberTests(TestCase):
+     def test_orders_are_numbered_from_1001(self):
+-        with connection.cursor() as cursor:
+-            # No test puts the sequence back, so this reads how it is set up.
+-            cursor.execute("SELECT start_value FROM pg_sequences WHERE sequencename = 'orders_order_number_seq'")
+-            self.assertEqual(cursor.fetchone(), (1001,))
++        stock()
++        # A number is used up, also by an order that is rolled back.
++        self.assertGreaterEqual(buy(basket_of(MUG=1)).number, 1001)
+ 
+ 
+ class MigrationTests(TransactionTestCase):
+diff --git a/examples/shop-django/pyproject.toml b/examples/shop-django/pyproject.toml
+index e5cc5ab2..33f4238d 100644
+--- a/examples/shop-django/pyproject.toml
++++ b/examples/shop-django/pyproject.toml
+@@ -11,7 +11,7 @@ dependencies = [
+   "django-localflavor>=5.1",
+   "django-tasks-db>=0.13",
+   "gunicorn>=27 ; sys_platform != 'win32'",
+-  "psycopg[binary]>=3.3",
++  "mysqlclient>=2.2.1",
+   "uvicorn>=0.58 ; sys_platform == 'win32'",
+   "whitenoise[brotli]>=6.12",
+ ]
+diff --git a/examples/shop/stacks/django/bug.e2e.ts b/examples/shop/stacks/django/bug.e2e.ts
+index dca6d771..cef75f53 100644
+--- a/examples/shop/stacks/django/bug.e2e.ts
++++ b/examples/shop/stacks/django/bug.e2e.ts
+@@ -9,5 +9,5 @@ pricingBug(
+     was: "filter(minimum__lte=subtotal).last()",
+     now: "filter(minimum__lte=subtotal).first()",
+   },
+-  /because service:shop-django's query SELECT "basket_discount".* while it answered POST \/basket: statement is ".* ASC.*, was ".* DESC/,
++  /because service:shop-django's query SELECT `basket_discount`.* while it answered POST \/basket: statement is ".* ASC.*, was ".* DESC/,
+ );
+diff --git a/spul.toml b/spul.toml
+index 39fa93f6..dde882a6 100644
+--- a/spul.toml
++++ b/spul.toml
+@@ -877,9 +877,9 @@ command = ["node", "--import", "tsx", "src/db/migrate.ts"]
+ dir = "examples/shop-next"
+ inputs = ["examples/shop-next/drizzle", "examples/shop-next/src/db", "examples/shop-next/src/jobs", "examples/shop-next/pnpm-lock.yaml"]
+ 
+-# The shop in Django. Its own tests use a Postgres that is already running.
++# The shop in Django. Its own tests use a MySQL that is already running.
+ [build.targets."py:shop-django"]
+-env = ["PGHOST", "PGPORT", "PGUSER", "PGPASSWORD"]
++env = ["DATABASE_URL"]
+ 
+ # The suite runs on it as it runs in production: its static files collected,
+ # gunicorn in front, and a worker beside it that sends the receipts.
+@@ -888,7 +888,7 @@ deps = ["cargo:spul", "py:shop-django", "py:spul-probe", "npm:@spul/client"]
+ inputs = ["examples/shop/suite", "e2e/src"]
+ world = true
+ env = [
+-  "SPUL_BIN", "SPUL_BROWSER", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_PYTHON",
++  "SPUL_BIN", "SPUL_BROWSER", "SPUL_MYSQL_BIN", "SPUL_REQUIRE_MYSQL", "SPUL_PROBE_PYTHON",
+   "SPUL_CHROMEDRIVER", "SPUL_CHROME", "SPUL_CHROME_ARGS", "CHROME_BIN", "CHROMEDRIVER_PATH",
+   "SPUL_EDGE", "SPUL_EDGE_ARGS", "SPUL_EDGEDRIVER",
+   "SPUL_FIREFOX", "SPUL_FIREFOX_ARGS", "SPUL_GECKODRIVER",
+@@ -923,7 +923,7 @@ POSTMARK_SERVER_TOKEN = "for-tests-alone"
+ services = ["shop-django"]
+ 
+ [databases.shop-django]
+-engine = "postgres"
++engine = "mysql"
+ 
+ [databases.shop-django.migrate]
+ command = [".venv/bin/python", "manage.py", "migrate"]

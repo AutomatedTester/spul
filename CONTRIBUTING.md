@@ -219,9 +219,10 @@ tested, and the last job of a run fails when it does not. It prints the table
 to put there after a framework moves to a new minor version. A new shop needs
 an entry in `examples/shop/scripts/frameworks.ts` first.
 Each night a shop with a patch in `examples/shop/previous` is also tested on an
-earlier version of its framework, and `.github/workflows/shops-newest.yml`
-tests every shop on the newest releases its manifest allows. When a change to a
-shop makes `npm test -w examples/shop` say that a patch no longer fits, bring
+earlier version of its framework, and one with a patch in `examples/shop/mysql`
+on MySQL in place of Postgres. `.github/workflows/shops-newest.yml` tests every
+shop on the newest releases its manifest allows, each night too. When a change to
+a shop makes `npm test -w examples/shop` say that a patch no longer fits, bring
 the patch up to date with it.
 
 ### The website

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { commands, patches, withPrevious } from "../scripts/versions.ts";
+import { commands, patched, patchOf, withPatch } from "../scripts/versions.ts";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 
@@ -20,24 +20,25 @@ function shop(stack: string, lockfile: string, run: (root: string) => void): voi
   }
 }
 
-// A change to a shop that its patch no longer fits fails here, on the pull
-// request that makes it, and not the night after.
-for (const stack of withPrevious()) {
-  test(`what the previous version of ${stack} needs still fits the shop`, (t) => {
-    if (!existsSync(join(root, `examples/shop-${stack}`))) return t.skip(`there is no examples/shop-${stack} yet`);
-    const { status, stderr } = spawnSync("git", ["apply", "--check", join(patches, `${stack}.patch`)], { cwd: root, encoding: "utf8" });
-    assert.equal(status, 0, stderr);
-  });
-}
+for (const which of patched) {
+  for (const stack of withPatch(which)) {
+    const patch = patchOf(which, stack);
 
-// Spul refuses an input that is not there. The file's directory can be one.
-for (const stack of withPrevious()) {
-  test(`spul.toml names no file that the previous version of ${stack} goes without`, () => {
-    const patch = readFileSync(join(patches, `${stack}.patch`), "utf8");
-    const gone = [...patch.matchAll(/^--- a\/(.+)\r?\n\+\+\+ \/dev\/null/gm)].map((m) => m[1]!);
-    const config = readFileSync(join(root, "spul.toml"), "utf8");
-    assert.deepEqual(gone.filter((file) => config.includes(`"${file}"`)), []);
-  });
+    // A change to a shop that its patch no longer fits fails here, on the pull
+    // request that makes it, and not the night after.
+    test(`${which}/${stack}.patch still fits the shop`, (t) => {
+      if (!existsSync(join(root, `examples/shop-${stack}`))) return t.skip(`there is no examples/shop-${stack} yet`);
+      const { status, stderr } = spawnSync("git", ["apply", "--check", patch], { cwd: root, encoding: "utf8" });
+      assert.equal(status, 0, stderr);
+    });
+
+    // Spul refuses an input that is not there. The file's directory can be one.
+    test(`spul.toml names no file that ${which}/${stack}.patch deletes`, () => {
+      const gone = [...readFileSync(patch, "utf8").matchAll(/^--- a\/(.+)\r?\n\+\+\+ \/dev\/null/gm)].map((m) => m[1]!);
+      const config = readFileSync(join(root, "spul.toml"), "utf8");
+      assert.deepEqual(gone.filter((file) => config.includes(`"${file}"`)), []);
+    });
+  }
 }
 
 test("the previous version is the patch, then a lockfile for it", () => {
@@ -45,6 +46,15 @@ test("the previous version is the patch, then a lockfile for it", () => {
     const [patch, lock] = commands(dir, "previous", "django");
     assert.deepEqual([patch!.dir, patch!.command.slice(0, 2)], [dir, ["git", "apply"]]);
     assert.deepEqual(lock, { dir: join(dir, "examples/shop-django"), command: ["uv", "lock"] });
+  });
+});
+
+test("the Rails and Django shops run on MySQL too, by a patch", () => {
+  assert.deepEqual(withPatch("mysql"), ["django", "rails"]);
+  shop("rails", "Gemfile.lock", (dir) => {
+    const [patch, lock] = commands(dir, "mysql", "rails");
+    assert.deepEqual([patch!.dir, patch!.command], [dir, ["git", "apply", patchOf("mysql", "rails")]]);
+    assert.deepEqual(lock!.command, ["bundle", "lock"]);
   });
 });
 
