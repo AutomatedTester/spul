@@ -117,7 +117,7 @@
       "additionalProperties": { "$ref": "#/$defs/Database" }
     },
     "Migrate": {
-      "description": "The command that builds a database, as the project itself runs it. Spul runs it once against an empty database, with DATABASE_URL (or the database's variable) set to it, and gives each session a copy until an input, the command, dir or env changes. inputs are the files and directories, relative to spul.toml, that decide what it writes. A command that exits with anything but 0 is a tool error.",
+      "description": "The command that builds a database, as the project itself runs it. Spul runs it once against an empty database, with the database's variable (DATABASE_URL for postgres) set to it, and gives each session a copy until an input, the command, dir or env changes. inputs are the files and directories, relative to spul.toml, that decide what it writes. A command that exits with anything but 0 is a tool error.",
       "type": "object",
       "required": ["command", "inputs"],
       "properties": {
@@ -134,13 +134,13 @@
       "additionalProperties": false
     },
     "Database": {
-      "description": "A database Spul runs for the services that name it. For postgres, exactly one of migrations and migrate builds it: migrations is a directory, relative to spul.toml, of files applied in name order; migrate is the project's own command. seed names the function that fills it after the migrations, as a module path relative to spul.toml and optionally # and a function name, in the language of the module. The build graph hashes what builds it and the seed: they are the database's inputs (spec/world.md). A redis database starts empty, so it has none of these.",
+      "description": "A database Spul runs for the services that name it. For postgres, exactly one of migrations and migrate builds it: migrations is a directory, relative to spul.toml, of files applied in name order; migrate is the project's own command. seed names the function that fills it after the migrations, as a module path relative to spul.toml and optionally # and a function name, in the language of the module. The build graph hashes what builds it and the seed: they are the database's inputs (spec/world.md). A redis database starts empty, so it has none of these. A mongodb database has migrate or starts empty; it has no migrations, also or seed.",
       "type": "object",
       "required": ["engine"],
       "properties": {
-        "engine": { "enum": ["postgres", "redis"] },
+        "engine": { "enum": ["postgres", "redis", "mongodb"] },
         "variable": {
-          "description": "The variable that carries its URL to the services that name it and to migrate. Defaults to DATABASE_URL for postgres and REDIS_URL for redis.",
+          "description": "The variable that carries its URL to the services that name it and to migrate. Defaults to DATABASE_URL for postgres, REDIS_URL for redis and MONGODB_URI for mongodb.",
           "$ref": "#/$defs/EnvName"
         },
         "migrations": { "type": "string", "minLength": 1 },
@@ -153,9 +153,20 @@
         },
         "seed": { "type": "string", "pattern": "^[^#\\n]+(#[A-Za-z_$][A-Za-z0-9_$]*)?$" }
       },
-      "if": { "properties": { "engine": { "const": "redis" } } },
-      "then": { "properties": { "migrations": false, "migrate": false, "also": false, "seed": false } },
-      "else": { "oneOf": [{ "required": ["migrations"] }, { "required": ["migrate"] }] },
+      "allOf": [
+        {
+          "if": { "properties": { "engine": { "const": "postgres" } } },
+          "then": { "oneOf": [{ "required": ["migrations"] }, { "required": ["migrate"] }] }
+        },
+        {
+          "if": { "properties": { "engine": { "const": "redis" } } },
+          "then": { "properties": { "migrations": false, "migrate": false, "also": false, "seed": false } }
+        },
+        {
+          "if": { "properties": { "engine": { "const": "mongodb" } } },
+          "then": { "properties": { "migrations": false, "also": false, "seed": false } }
+        }
+      ],
       "additionalProperties": false
     }
   }
