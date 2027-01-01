@@ -366,10 +366,10 @@
           "additionalProperties": false
         },
         {
-          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
+          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. bounds is the part of it to bring into view, in viewport CSS pixels, as when it is a frame and what matters is something in it; left out, it is the whole node. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
           "type": "object",
           "required": ["type", "node"],
-          "properties": { "type": { "const": "wheel" }, "node": { "type": "string" } },
+          "properties": { "type": { "const": "wheel" }, "node": { "type": "string" }, "bounds": { "$ref": "#/$defs/Bounds" } },
           "additionalProperties": false
         },
         {
@@ -495,7 +495,25 @@
       "required": ["version", "root"],
       "properties": {
         "version": { "type": "integer", "minimum": 0 },
-        "root": { "$ref": "#/$defs/Node" }
+        "root": { "$ref": "#/$defs/Node" },
+        "frames": {
+          "description": "The frames in this document's tree, in document order; absent if there are none. globalThis.__spulProbe.frames has their windows, in the same order.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ProbeFrame" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProbeFrame": {
+      "description": "Where a frame shows its page: node is the id of the frame's own node in this document's tree. A point x, y of the frame's viewport is at left + x * scale, top + y * scale of this document's.",
+      "type": "object",
+      "required": ["node", "left", "top", "scale"],
+      "properties": {
+        "node": { "type": "string" },
+        "left": { "type": "number" },
+        "top": { "type": "number" },
+        "scale": { "type": "number", "exclusiveMinimum": 0 }
       },
       "additionalProperties": false
     },
@@ -1214,7 +1232,7 @@
       "additionalProperties": false
     },
     "DatabaseSnapshot": {
-      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a Redis database, template names the file with its keys that restore puts back instead.",
+      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a Redis or a MongoDB database, template names the file with what it held, which restore puts back instead.",
       "type": "object",
       "required": ["name", "inputs", "template"],
       "properties": {

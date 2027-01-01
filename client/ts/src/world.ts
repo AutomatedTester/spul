@@ -70,6 +70,23 @@ export interface Device {
   locale?: string;
   timezone?: string;
   viewport?: Viewport;
+  color_scheme?: "light" | "dark";
+  /** Whether the person prefers less motion. */
+  reduced_motion?: boolean;
+  /** What the browser says it is. */
+  user_agent?: string;
+  /** A touch screen: a tap is a finger's. */
+  touch?: boolean;
+  location?: Location;
+  /** What the person answers when the app asks, by the permission's name. */
+  permissions?: Record<string, "granted" | "denied">;
+}
+
+/** Where the device is, in degrees. accuracy is in metres, 1 when absent. */
+export interface Location {
+  latitude: number;
+  longitude: number;
+  accuracy?: number;
 }
 
 export interface SnapshotDecl {
@@ -128,6 +145,8 @@ export interface WorldSettings {
   clock?: ClockDecl;
   seed?: number;
   device?: Device;
+  /** Headers the app's servers get with each request of the browser, by name. */
+  headers?: Record<string, string>;
   /** The snapshot each test starts from: a key of World.snapshots. */
   snapshot?: string;
   /** The slice whose services run for real: a key of [slices]. */
@@ -188,7 +207,7 @@ export const DEFAULT_CLOCK_START = "2000-01-01T00:00:00Z";
  */
 export async function snapshotInputs(
   setupHash: string,
-  world: { device?: Device; clock?: ClockDecl; seed?: number },
+  world: { device?: Device; clock?: ClockDecl; seed?: number; headers?: Record<string, string> },
 ): Promise<string> {
   const device = world.device ?? {};
   const v = device.viewport;
@@ -199,6 +218,18 @@ export async function snapshotInputs(
     `locale=${device.locale ?? ""}`,
     `timezone=${device.timezone ?? ""}`,
     `viewport=${viewport}`,
+    // Only where given, so that the snapshots of before keep their ids.
+    ...(["color_scheme", "reduced_motion", "user_agent", "touch"] as const).flatMap((field) =>
+      device[field] === undefined ? [] : [`${field}=${device[field]}`],
+    ),
+    ...(device.location ? [`location=${device.location.latitude},${device.location.longitude},${device.location.accuracy ?? 1}`] : []),
+    ...Object.entries(device.permissions ?? {})
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, answer]) => `permission=${name}:${answer}`),
+    ...Object.entries(world.headers ?? {})
+      .map(([name, value]) => [name.toLowerCase(), value] as const)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, value]) => `header=${name}:${value}`),
     `clock=${world.clock?.mode ?? "virtual"}@${world.clock?.start ?? DEFAULT_CLOCK_START}+${world.clock?.soon_ms ?? SOON_MS}`,
     `seed=${world.seed ?? 0}`,
   ].join("\n");
@@ -218,6 +249,11 @@ export function databaseInputs(migrationsHash: string, seedHash?: string): Promi
 /** The inputs of a Redis database, which starts empty. The same as Rust's redis_inputs; see spec/world.md. */
 export function redisInputs(): Promise<string> {
   return sha256("spul.database-inputs.v1\nengine=redis");
+}
+
+/** The inputs of a database of an engine other than Postgres and Redis. The same as Rust's engine_inputs; see spec/world.md. */
+export function engineInputs(engine: "mongodb", migrationsHash?: string, seedHash?: string): Promise<string> {
+  return sha256(["spul.database-inputs.v1", `engine=${engine}`, `migrations=${migrationsHash ?? ""}`, `seed=${seedHash ?? ""}`].join("\n"));
 }
 
 /** A snapshot's inputs with its databases' inputs folded in, by name. The same as Rust's fold_databases. */
