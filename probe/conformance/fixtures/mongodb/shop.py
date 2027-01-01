@@ -25,7 +25,10 @@ app = FastAPI()
 
 def wait_for(seconds):
     """Waits for real, as no timer of a service under Spul does."""
-    select.select([], [], [], seconds)
+    # Windows waits for a socket or not at all, and nobody writes to this one.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as quiet:
+        quiet.bind(("127.0.0.1", 0))
+        select.select([quiet], [], [], seconds)
 
 
 def put_id(ids):
