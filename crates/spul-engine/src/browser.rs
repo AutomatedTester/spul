@@ -1620,6 +1620,7 @@ impl Browsers {
         params: AppOpenParams,
     ) -> EngineResult<AppOpenResult> {
         let live = self.get(session).await?;
+        live.save_downloads().await?;
         live.opened.store(true, Ordering::SeqCst);
         if let Some(gate) = live.gate.lock().await.as_ref() {
             gate.opening_app(&params.url);
@@ -1628,7 +1629,6 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
-            live.save_downloads().await?;
             live.place.open(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
             // A page's own are on the run already: its recorder hears them.
@@ -1660,6 +1660,7 @@ impl Browsers {
     ) -> EngineResult<ActPerformResult> {
         let live = self.get(session).await?;
         live.writer.trace(Traces::acting);
+        live.save_downloads().await?;
         // What came between two actions is no doing of this one's.
         let _ = live.writer.take_downloads();
         let result = {
@@ -1680,13 +1681,11 @@ impl Browsers {
             };
             let documents = live.documents();
             let soon = live.soon(&front, &documents);
-            let actor = Actor::new(app, live.place.tree(), live.writer.as_ref())
+            let done = Actor::new(app, live.place.tree(), live.writer.as_ref())
                 .on_clock(soon.as_ref())
-                .with(front.as_ref().map(|f| f as &dyn Beside));
-            let done = match live.save_downloads().await {
-                Ok(()) => actor.perform(&params).await,
-                Err(e) => Err(e.into()),
-            };
+                .with(front.as_ref().map(|f| f as &dyn Beside))
+                .perform(&params)
+                .await;
             match done {
                 Ok(done) => live.settle_slice().await.map(|()| done),
                 Err(e) => Err(live.unless_silent(explain(&front, e)).await),

@@ -1065,6 +1065,11 @@ pub struct Tab {
     browser: Arc<Browser>,
     user_context: String,
     context: String,
+    /// Where the browser saves what the tab's pages download, until the
+    /// recorder has read it.
+    downloads: tempfile::TempDir,
+    /// Whether the browser has been told of that.
+    saving: tokio::sync::OnceCell<()>,
     probe: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     navigations: Mutex<Navigations>,
     realms: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
@@ -1073,11 +1078,6 @@ pub struct Tab {
     input: crate::input::Router,
     history: History,
     left: Leftovers,
-    /// Where the browser saves what the tab's pages download, until the
-    /// recorder has read it.
-    downloads: tempfile::TempDir,
-    /// Whether the browser has been told of that.
-    saving: tokio::sync::OnceCell<()>,
     closed: bool,
 }
 
@@ -1150,6 +1150,8 @@ impl Browser {
         let owned = user_context.clone();
         let mut tab = Tab {
             browser: Arc::clone(self),
+            downloads,
+            saving: tokio::sync::OnceCell::new(),
             probe: Mutex::new(
                 self.bidi
                     .events_where(move |e| is_probe_message_from(e, &owned)),
@@ -1163,8 +1165,6 @@ impl Browser {
             user_context,
             context: String::new(),
             left: Leftovers::default(),
-            downloads,
-            saving: tokio::sync::OnceCell::new(),
             closed: false,
         };
         // Asked for together, as each takes the browser a while: a user

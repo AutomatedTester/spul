@@ -1785,6 +1785,19 @@ var __spulIdle = (() => {
       cancelAnimationFrame(id);
     };
   }
+  var BURST = 10;
+  function downloadLimit() {
+    let count = 0;
+    let first = 0;
+    return (at) => {
+      if (count >= BURST) {
+        if (at - first <= 1e3) return true;
+        count = 0;
+      }
+      if (count++ === 0) first = at;
+      return false;
+    };
+  }
   function trackLeaving(win, tracker, setTimeout, isChild) {
     const navigation = win.navigation;
     if (!navigation) return;
@@ -1870,19 +1883,6 @@ var __spulIdle = (() => {
       },
       capture
     );
-  }
-  var BURST = 10;
-  function downloadLimit() {
-    let count = 0;
-    let first = 0;
-    return (at) => {
-      if (count >= BURST) {
-        if (at - first <= 1e3) return true;
-        count = 0;
-      }
-      if (count++ === 0) first = at;
-      return false;
-    };
   }
   function isLinkHere(n) {
     const link = n;

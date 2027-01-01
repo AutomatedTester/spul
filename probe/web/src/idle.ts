@@ -1784,6 +1784,27 @@ function trackTimers(
   };
 }
 
+/** How many downloads Chrome starts for a page before it looks at the time. */
+const BURST = 10;
+
+/**
+ * Says of each file that a page downloads whether Chrome leaves it out, which
+ * it tells nobody. It counts as `LocalFrame::ShouldThrottleDownload` does:
+ * after ten, no more until a second has passed since the first.
+ */
+function downloadLimit(): (at: number) => boolean {
+  let count = 0;
+  let first = 0;
+  return (at) => {
+    if (count >= BURST) {
+      if (at - first <= 1000) return true;
+      count = 0;
+    }
+    if (count++ === 0) first = at;
+    return false;
+  };
+}
+
 /**
  * The page is busy from the moment it sets off for another one: it goes on
  * running until the server answers, with nothing else pending. It hears of
@@ -1905,27 +1926,6 @@ function trackLeaving(
     },
     capture,
   );
-}
-
-/** How many downloads Chrome starts for a page before it looks at the time. */
-const BURST = 10;
-
-/**
- * Says of each file that a page downloads whether Chrome leaves it out, which
- * it tells nobody. It counts as `LocalFrame::ShouldThrottleDownload` does:
- * after ten, no more until a second has passed since the first.
- */
-function downloadLimit(): (at: number) => boolean {
-  let count = 0;
-  let first = 0;
-  return (at) => {
-    if (count >= BURST) {
-      if (at - first <= 1000) return true;
-      count = 0;
-    }
-    if (count++ === 0) first = at;
-    return false;
-  };
 }
 
 /** Whether a node of a click's path is a link that opens, or downloads, in this window. */

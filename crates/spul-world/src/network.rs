@@ -2116,35 +2116,6 @@ impl Task {
         })
     }
 
-    /// Chrome tells nothing of the request for the file of a link with a
-    /// `download` attribute, and holds none. Nothing but the network or a
-    /// service can answer it, then: a catcher stops one to another host that
-    /// it can read.
-    fn download(&self, params: &Value) {
-        let url = params["url"].as_str().unwrap_or_default();
-        let told = params["navigation"].is_string();
-        if told || !on_the_network(url) {
-            return;
-        }
-        if self
-            .services
-            .as_ref()
-            .is_some_and(|s| s.names(url).is_some())
-        {
-            return;
-        }
-        let decision = self.gate.clone().decide_sent("GET", url, false, None);
-        if !matches!(decision, Ok(Decision::Open | Decision::PassThrough { .. })) {
-            let why = format!(
-                "GET {url}: Chrome asks for the file of a link with a download attribute without \
-                 saying so, and Spul could not answer it (a browser gap)"
-            );
-            let mut state = lock(&self.state);
-            state.escaped.push(why.clone());
-            state.tool_errors.push(why);
-        }
-    }
-
     async fn before_request(&mut self, params: &Value) -> ToolResult<()> {
         let hop = (
             params["request"]["request"]
@@ -2548,6 +2519,35 @@ impl Task {
                 let answer = Err(SendError::Spul(why));
                 let _ = self.answers.send(Answered { key, answer, index });
             }
+        }
+    }
+
+    /// Chrome tells nothing of the request for the file of a link with a
+    /// `download` attribute, and holds none. Nothing but the network or a
+    /// service can answer it, then: a catcher stops one to another host that
+    /// it can read.
+    fn download(&self, params: &Value) {
+        let url = params["url"].as_str().unwrap_or_default();
+        let told = params["navigation"].is_string();
+        if told || !on_the_network(url) {
+            return;
+        }
+        if self
+            .services
+            .as_ref()
+            .is_some_and(|s| s.names(url).is_some())
+        {
+            return;
+        }
+        let decision = self.gate.clone().decide_sent("GET", url, false, None);
+        if !matches!(decision, Ok(Decision::Open | Decision::PassThrough { .. })) {
+            let why = format!(
+                "GET {url}: Chrome asks for the file of a link with a download attribute without \
+                 saying so, and Spul could not answer it (a browser gap)"
+            );
+            let mut state = lock(&self.state);
+            state.escaped.push(why.clone());
+            state.tool_errors.push(why);
         }
     }
 
