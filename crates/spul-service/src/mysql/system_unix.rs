@@ -2,8 +2,12 @@
 
 use std::path::{Path, PathBuf};
 
+use super::Flavour;
+
 /// The options that only a server here has.
-pub(super) const OPTIONS: &[&str] = &["--innodb-flush-method=nosync"];
+pub(super) fn options(_flavour: Flavour) -> &'static [&'static str] {
+    &["--innodb-flush-method=nosync"]
+}
 
 /// Where servers are installed that are not on the `PATH`, as what only a
 /// service manager starts often is not.
