@@ -4737,6 +4737,9 @@ async fn redacting() -> tempfile::TempDir {
     let config = dir.path().join("spul.toml");
     let toml = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, format!("{toml}\n{SECRETS}")).unwrap();
+    dir
+}
+
 /// A service that asks two queues for messages, over and over. Each holds the
 /// request for 20 seconds when it has none, as SQS does.
 const QUEUES: &str = r#"
