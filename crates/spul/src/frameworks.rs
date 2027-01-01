@@ -1011,8 +1011,16 @@ fn node_service(
     notes: &mut Vec<String>,
 ) -> Runs {
     let drivers = ["pg", "postgres", "@neondatabase/serverless"];
-    let mut postgres = drivers.iter().any(|name| package.needs(name));
-    let mut mysql = package.needs("mysql2");
+    let postgres = drivers.iter().any(|name| package.needs(name));
+    // What an ORM is set to goes before the drivers, as an app can have more
+    // than one.
+    let config = project.config("drizzle.config").unwrap_or_default();
+    let dialect = Config::new(&config, &["dialect"]).string("dialect", &mut Vec::new());
+    let mut said = match dialect.as_deref() {
+        Some("postgresql") => Some(Engine::Postgres),
+        Some("mysql") => Some(Engine::Mysql),
+        _ => None,
+    };
     if package.needs("@prisma/client") {
         // Prisma speaks to other databases too, and its schema says to which.
         let schema: String = ["prisma", "prisma/schema"]
@@ -1025,23 +1033,28 @@ fn node_service(
             .filter(|path| path.ends_with(".prisma"))
             .map(|path| project.read(&path))
             .collect();
-        postgres |= schema.contains("\"postgresql\"");
-        mysql |= schema.contains("\"mysql\"");
-        if schema.is_empty() && !postgres && !mysql {
+        if schema.contains("\"postgresql\"") {
+            said = Some(Engine::Postgres);
+        } else if schema.contains("\"mysql\"") {
+            said = Some(Engine::Mysql);
+        }
+        let driver = postgres || ["mysql2", "mariadb"].iter().any(|name| package.needs(name));
+        if schema.is_empty() && said.is_none() && !driver {
             notes.push("It uses Prisma, whose schema is not in its directory. If its database is Postgres, MySQL or MariaDB, declare it in [databases] with the command that migrates it.".into());
         }
     }
-    let engine = match (postgres, mysql) {
-        (true, _) => Some(Engine::Postgres),
-        (_, true) => Some(Engine::Mysql),
-        _ => package.needs("mariadb").then_some(Engine::Mariadb),
-    };
+    let engine = said
+        .or(postgres.then_some(Engine::Postgres))
+        .or(package.needs("mysql2").then_some(Engine::Mysql))
+        .or(package.needs("mariadb").then_some(Engine::Mariadb));
     let mut database = None;
     if let Some(engine) = engine {
         database = node_migrate(project, package, notes);
         match &mut database {
             Some(database) => {
                 database.engine = engine;
+                // Its package takes no other scheme.
+                database.url = (engine == Engine::Mariadb).then(|| url("mariadb"));
                 engine.note(notes);
             }
             None => notes.push(engine.no_migrate()),
@@ -1670,13 +1683,22 @@ fn rails(project: &Project) -> Option<App> {
             "Its Sidekiq jobs need a Redis database in [databases], and Sidekiq in workers.".into(),
         );
     }
+    let settings = project.read("config/database.yml");
+    let adapters = [
+        ("postgresql", "pg"),
+        ("mysql2", "mysql2"),
+        ("trilogy", "trilogy"),
+    ];
+    let set = adapter(&settings);
+    let set = adapters
+        .iter()
+        .find(|(name, by)| set == Some(*name) && gem(by));
+    let on = set.or(adapters.iter().find(|(_, by)| gem(by)));
     // Rails takes the adapter from the URL's scheme.
-    let on = if gem("pg") {
-        Some((Engine::Postgres, None))
-    } else {
-        let adapter = ["mysql2", "trilogy"].into_iter().find(|name| gem(name));
-        adapter.map(|adapter| (Engine::Mysql, Some(url(adapter))))
-    };
+    let on = on.map(|(name, _)| match *name {
+        "postgresql" => (Engine::Postgres, None),
+        name => (Engine::Mysql, Some(url(name))),
+    });
     if let Some((engine, url)) = on {
         engine.note(&mut notes);
         let mut inputs: BTreeSet<String> = ["config", "db"]
@@ -1688,7 +1710,7 @@ fn rails(project: &Project) -> Option<App> {
         service.database = Some(Database {
             engine,
             url,
-            also: databases(&project.read("config/database.yml")),
+            also: databases(&settings),
             migrate: run(["ruby", "bin/rails", "db:prepare"]),
             env,
             inputs,
@@ -1702,6 +1724,21 @@ fn rails(project: &Project) -> Option<App> {
         runs: Runs::Service(service),
         notes,
     })
+}
+
+/// The adapter that `config/database.yml` gives production, or the settings
+/// that the others start from.
+fn adapter(text: &str) -> Option<&str> {
+    let of = |block: &str| {
+        let lines = text.lines().skip_while(|line| !line.starts_with(block));
+        let mut lines = lines
+            .skip(1)
+            .take_while(|line| line.is_empty() || line.starts_with([' ', '#']));
+        let value = lines.find_map(|line| line.trim_start().strip_prefix("adapter:"))?;
+        let value = value.split(" #").next()?;
+        Some(value.trim().trim_matches(['"', '\'']))
+    };
+    of("production:").or_else(|| of("default:"))
 }
 
 /// The databases beside the primary one that `config/database.yml` gives
