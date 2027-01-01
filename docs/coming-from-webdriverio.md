@@ -279,7 +279,8 @@ changes that value, and has no name.
 A line break counts as a space, and what CSS writes in capitals is in capitals. What
 is in a field is not text: check that with `toHaveValue()`. Text that is only moved
 off the page counts, as a screen reader reads it, so check `toBeVisible()` too where
-that matters.
+that matters. What an iframe shows is not part of the text around it: find an element
+inside the frame.
 
 ### What should not be there
 
