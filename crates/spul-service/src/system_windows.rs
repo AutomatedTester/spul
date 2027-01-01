@@ -8,6 +8,10 @@ use crate::env::percent_encoded;
 /// nothing listens on again and again, for two seconds.
 pub(crate) const CONNECT: Duration = Duration::from_millis(100);
 
+/// How long a stopped server's directory has to be deleted. Windows deletes
+/// no file that a process of the server's still has open as it ends.
+pub(crate) const DELETE_GRACE: Duration = Duration::from_secs(5);
+
 /// What is between the directories a variable lists.
 pub(crate) const PATH_SEPARATOR: char = ';';
 
