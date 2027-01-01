@@ -13,6 +13,7 @@ import type { DivergeResult, Locator, Methods, Run, SnapshotKey, SnapshotState }
 import type { ProbeClockConfig, ProbeClockState } from "../src/index.ts";
 import type { ClockBody, NetworkBody, SnapshotRestoredBody, Tape, World } from "../src/index.ts";
 import type { ProbeChoice, ProbeCommand, ProbeFilling, ProbeFrame, ProbeHitTest, ProbeHook, ProbeMessage, ProbeSnapshot, ProbeWheel } from "../src/index.ts";
+import type { ProbeAttributes } from "../src/index.ts";
 import type { Event, ServiceBody, ServiceProbeCommand, ServiceProbeMessage, ServicesConfig } from "../src/index.ts";
 import type { Device } from "../src/index.ts";
 
@@ -119,6 +120,10 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   assert.ok(validate("protocol", "ProbeCommand", part));
   const turn: ProbeWheel = { x: 10, y: 20, dx: 0, dy: 120 };
   assert.ok(validate("protocol", "ProbeWheel", turn));
+  const ask: ProbeCommand = { type: "attributes", node: "n1", names: ["href", "target"] };
+  assert.ok(validate("protocol", "ProbeCommand", ask));
+  const attributes: ProbeAttributes = { href: "/users", target: null };
+  assert.ok(validate("protocol", "ProbeAttributes", attributes));
   const choice: ProbeChoice = { keys: ["\uE015", "\uE007"], marks: 1 };
   assert.ok(validate("protocol", "ProbeChoice", choice));
   const fill: ProbeCommand = { type: "fill", node: "n1", text: "14:30", locale: "en-GB" };
@@ -137,6 +142,7 @@ test("the locators, actions and checks describe schema-valid calls", () => {
   const checks: Methods["assert.state"]["params"][] = [
     { session: "s1", locator: row, expect: { visible: true, checked: false, selected: true, current: false } },
     { session: "s1", locator: row, expect: { count: 2 } },
+    { session: "s1", locator: row, expect: { attributes: { href: { contains: "/users/" }, rel: "next", download: true, target: false } } },
     { session: "s1", expect: { url: "/users?page=*" } },
   ];
   for (const params of checks) assert.ok(validate("protocol", "AssertStateParams", params), JSON.stringify(params));

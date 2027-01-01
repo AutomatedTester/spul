@@ -350,7 +350,7 @@
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen, filled and drag.ended, ProbeFilling or null for fill, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, import.started and import.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeAttributes or null for attributes, ProbeChoice or null for choose, true or false for chosen, filled and drag.ended, ProbeFilling or null for fill, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -370,6 +370,13 @@
           "type": "object",
           "required": ["type", "node"],
           "properties": { "type": { "const": "wheel" }, "node": { "type": "string" }, "bounds": { "$ref": "#/$defs/Bounds" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "Asks for attributes of the element of this node id, as the page wrote them. Replies ProbeAttributes, or null if there is no such node any more.",
+          "type": "object",
+          "required": ["type", "node", "names"],
+          "properties": { "type": { "const": "attributes" }, "node": { "type": "string" }, "names": { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 } },
           "additionalProperties": false
         },
         {
@@ -527,6 +534,11 @@
         }
       },
       "additionalProperties": false
+    },
+    "ProbeAttributes": {
+      "description": "The probe's reply to an attributes command: the value of each attribute asked for, by name, or null for one that the element does not have. Empty if the node is not an element, as text is not.",
+      "type": "object",
+      "additionalProperties": { "type": ["string", "null"] }
     },
     "ProbeFilling": {
       "description": "The reply to fill. keys set the field. Without them nothing was done: takes shows how a text for this field is written, as the text is not, and without it no keys can set it: the field is of a kind that none set, such as a color input, or does not have the focus.",
@@ -998,7 +1010,19 @@
             "selected": { "description": "Whether an option, tab, row or the like is selected. An element of a role that is never selected fails either way.", "type": "boolean" },
             "current": { "description": "Whether the element says that it is the current one of its set (aria-current), such as the link to the page that is open.", "type": "boolean" },
             "count": { "description": "How many elements the locator finds that are not hidden. Several are not ambiguous here. It goes alone.", "type": "integer", "minimum": 0 },
-            "url": { "description": "The page's address, where * matches any run of characters. One that starts with / is compared with what comes after the origin: the path, query and fragment. It goes alone, without a locator.", "type": "string", "minLength": 1 }
+            "url": { "description": "The page's address, where * matches any run of characters. One that starts with / is compared with what comes after the origin: the path, query and fragment. It goes alone, without a locator.", "type": "string", "minLength": 1 },
+            "attributes": {
+              "description": "Attributes of the element as the page wrote them, by name, such as a link's href. A string is the whole value, and contains a part of it, in the same case. true says that the attribute is there with any value, and false that it is not. An app that is not a web page has none: a check of them fails with not_implemented.",
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "minLength": 1 },
+              "additionalProperties": {
+                "type": ["string", "boolean", "object"],
+                "properties": { "contains": { "type": "string", "minLength": 1 } },
+                "required": ["contains"],
+                "additionalProperties": false
+              }
+            }
           },
           "dependentSchemas": { "count": { "maxProperties": 1 }, "url": { "maxProperties": 1 } },
           "additionalProperties": false
