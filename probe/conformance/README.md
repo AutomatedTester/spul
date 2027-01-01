@@ -39,8 +39,10 @@ MySQL and MariaDB, with a server of each, which it starts and which will not run
 as root. `SPUL_MYSQL_BIN` and `SPUL_MARIADB_BIN` are the directories of their
 programs, where those are not on the `PATH`. Python's drivers are in an
 environment of their own, which `spul build py:mysql-shop` makes:
-`fixtures/mysql/pyproject.toml` says what that takes. What is missing is skipped,
-or fails with `SPUL_REQUIRE_MYSQL=1` and `SPUL_REQUIRE_MARIADB=1`.
+`fixtures/mysql/pyproject.toml` says what that takes. Ruby's are a group of
+`probe/ruby/Gemfile` that is left out unless asked for: `bundle config set --local
+with mysql`, then `bundle install`. What is missing is skipped, or fails with
+`SPUL_REQUIRE_MYSQL=1`, `SPUL_REQUIRE_MARIADB=1` and `SPUL_REQUIRE_RUBY_MYSQL=1`.
 
 `test/celery.test.ts` checks the Python probe with a web server and a worker on
 Celery (`fixtures/celery`), in the Python probe's environment. It needs a

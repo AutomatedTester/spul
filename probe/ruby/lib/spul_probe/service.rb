@@ -8,6 +8,7 @@ require_relative "jobs"
 require_relative "json"
 require_relative "outside"
 require_relative "pollers"
+require_relative "mysql"
 require_relative "postgres"
 require_relative "seeded_random"
 require_relative "sidekiq"
@@ -133,6 +134,7 @@ module SpulProbe
         Http.install
         Outside.install
         Postgres.install
+        Mysql.install
         Trace.install
         Process.singleton_class.prepend(Fork)
       end

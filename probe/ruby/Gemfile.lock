@@ -83,6 +83,8 @@ GEM
       crass (~> 1.0.2)
       nokogiri (>= 1.19.5)
     minitest (5.27.0)
+    mysql2 (0.5.7)
+      bigdecimal
     net-http (0.11.1)
       net-protocol (>= 0.3.0)
       uri (>= 0.11.1)
@@ -172,6 +174,8 @@ GEM
       logger
     thor (1.5.0)
     timeout (0.6.1)
+    trilogy (2.13.3)
+      bigdecimal
     tsort (0.2.0)
     tzinfo (2.0.6)
       concurrent-ruby (~> 1.0)
@@ -196,6 +200,7 @@ DEPENDENCIES
   faraday (~> 2.12)
   http (>= 5.2)
   minitest (~> 5.25)
+  mysql2 (~> 0.5.7)
   net-smtp (~> 0.5)
   pg (~> 1.6)
   puma (~> 8.0)
@@ -204,6 +209,7 @@ DEPENDENCIES
   sidekiq (~> 8.1)
   solid_queue (~> 1.2)
   stripe (>= 13)
+  trilogy (~> 2.13)
   tzinfo-data
 
 CHECKSUMS
@@ -240,6 +246,7 @@ CHECKSUMS
   logger (1.7.0) sha256=196edec7cc44b66cfb40f9755ce11b392f21f7967696af15d274dde7edff0203
   loofah (2.25.3) sha256=545f14eef0cc2a7de80df560530d593232b7c07e515c5c4e37532d9cb5b0185c
   minitest (5.27.0) sha256=2d3b17f8a36fe7801c1adcffdbc38233b938eb0b4966e97a6739055a45fa77d5
+  mysql2 (0.5.7) sha256=ba09ede515a0ae8a7192040a1b778c0fb0f025fa5877e9be895cd325fa5e9d7b
   net-http (0.11.1) sha256=2d9b4c8547220c22943efa35447b324a8f84151a98a15159ff62f608981aac48
   net-protocol (0.4.0) sha256=f9f90c8c6f64794a45160bf422177a336db12809de3beeeaa26b88fcd2e8c853
   net-smtp (0.5.2) sha256=35103cc04d6b2d94632f9928ede07483c24b70b9c0db1f231fea43909b678f3c
@@ -280,6 +287,7 @@ CHECKSUMS
   stripe (22.0.0) sha256=c0cb0cc006b03536a60e2961384d3d2b253b909e0187105c5fcb345dcb07ce49
   thor (1.5.0) sha256=e3a9e55fe857e44859ce104a84675ab6e8cd59c650a49106a05f55f136425e73
   timeout (0.6.1) sha256=78f57368a7e7bbadec56971f78a3f5ecbcfb59b7fcbb0a3ed6ddc08a5094accb
+  trilogy (2.13.3) sha256=02a2cfc1506b14dd8cf2d9956c157dcc534e157537baf384607a68f60fb10b7d
   tsort (0.2.0) sha256=9650a793f6859a43b6641671278f79cfead60ac714148aabe4e3f0060480089f
   tzinfo (2.0.6) sha256=8daf828cc77bcf7d63b0e3bdb6caa47e2272dcfaf4fbfe46f8c3a9df087a829b
   tzinfo-data (1.2026.6) sha256=fefda3d5a0f26730d7464f2853ceb021cb2eb1f1f504da2108ea1ce5d5309670

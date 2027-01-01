@@ -18,8 +18,8 @@ a `Gemfile.lock` that names another.
   daemon cannot be reached or refuses it, the service runs unchanged. A
   process forked after it connected (a Puma worker, say) connects on its own.
 - **Work.** Each request Puma is serving, each `Net::HTTP` call not yet
-  answered, each query while it runs and each connection to Postgres while
-  it opens, each job on a queue and each that runs, and each piece of
+  answered, each query while it runs and each connection to Postgres, MySQL
+  or MariaDB while it opens, each job on a queue and each that runs, and each piece of
   declared work, sent as `work` whenever it changes.
 - **Records.** Each request, when received and when answered. A stream of
   events (`text/event-stream`) is answered, and no longer work, once it
@@ -136,6 +136,28 @@ room for it. Two things to know: its recurring tasks run on real time, and a
 worker says it is alive once a real minute, so for up to a minute after a jump
 of more than five minutes its supervisor could take it for dead, if the
 supervisor happens to check (every five real minutes) just then.
+
+The statements a service runs on MySQL or MariaDB with
+[mysql2](https://github.com/brianmario/mysql2) (tested with 0.5.5 and 0.5.7) or
+[trilogy](https://github.com/trilogy-libraries/trilogy) (2.9 and 2.13), and so
+with Active Record, are recorded as they are given to the driver.
+
+- Active Record writes values into the text itself for these two, where for pg it
+  sends them apart. So the record has them, unless the service sets
+  `prepared_statements: true` for mysql2.
+- SQL reads the session's clock: `NOW()`, a column's `DEFAULT CURRENT_TIMESTAMP`
+  and the like. The probe tells a connection the time, with `SET timestamp`,
+  before its next statement once the clock has moved. MySQL and MariaDB have no
+  time before 1970 or after 19 January 2038, so there it is the nearest that
+  they have, and the run says so.
+- A statement whose rows are read one by one (`stream: true`) is recorded with
+  none, as nobody knows yet how many there are. One of mysql2's that is asked
+  for with `async: true` is not recorded.
+- `SHOW WARNINGS` finds none once the clock has moved, as the time was told
+  after the statement that had them. And the first statement after mysql2 has
+  opened a lost connection again by itself (`reconnect: true`) can read the real
+  time.
+- Neither driver has been tried on Windows.
 
 Not yet: a job that failed for good and is put back on Solid Queue by hand
 (`retry`), jobs that queues other than Sidekiq run without Active Job, pg's
