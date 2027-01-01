@@ -12,6 +12,7 @@ use spul_bench::{
 };
 use spul_protocol::{
     performance::{Budget, BudgetResult, Unit},
+    protocol::{Platform, PlatformName},
     validate::{errors, Schema},
 };
 
@@ -223,10 +224,15 @@ fn a_place_no_budget_is_measured_is_refused() {
 fn an_exact_number_that_varies_is_an_error() {
     let samples = |values: &[f64]| Samples {
         values: values.to_vec(),
-        platform: None,
+        platform: Some(Platform {
+            name: PlatformName::Web,
+            browser: Some("chrome".into()),
+            version: None,
+            form: None,
+        }),
     };
-    assert!(of("web-probe-size", &samples(&[7.0, 7.0])).is_ok());
-    let error = of("web-probe-size", &samples(&[7.0, 8.0])).unwrap_err();
+    assert!(of("component-suite-round-trips", &samples(&[7.0, 7.0])).is_ok());
+    let error = of("component-suite-round-trips", &samples(&[7.0, 8.0])).unwrap_err();
     assert!(error.contains("differed"), "{error}");
 }
 
