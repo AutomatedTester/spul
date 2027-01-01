@@ -40,14 +40,14 @@ const MARK = /['"`]|[ \t\n\r\f\v]+/g;
 /** What matters inside quotes. In text, a backslash takes the character after it with it. */
 const INSIDE: Record<string, RegExp> = { "'": /['\\]/g, '"': /["\\]/g, "`": /`/g };
 
-/** Where what starts with the quote at `start` ends, or just after the quote if it never does. */
+/** Where what starts with the quote at `start` ends: with the text, if it never does. */
 function quoted(text: string, start: number): number {
   const quote = text[start]!;
   const inside = INSIDE[quote]!;
   for (let at = start + 1; ; ) {
     inside.lastIndex = at;
     const found = inside.exec(text);
-    if (!found) return start + 1;
+    if (!found) return text.length;
     at = found.index + 1;
     if (found[0] === "\\" || text[at] === quote) at++;
     else return at;
