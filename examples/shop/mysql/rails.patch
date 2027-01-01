@@ -13,6 +13,29 @@ index fce20838..a1fbd88e 100644
  # Use the Puma web server [https://github.com/puma/puma]
  gem "puma", ">= 5.0"
  # Use JavaScript with ESM import maps [https://github.com/rails/importmap-rails]
+diff --git a/examples/shop-rails/README.md b/examples/shop-rails/README.md
+index 493aa99b..3852bead 100644
+--- a/examples/shop-rails/README.md
++++ b/examples/shop-rails/README.md
+@@ -2,15 +2,14 @@
+ 
+ One of the shops of [`examples/shop`](../shop/README.md), which says what they
+ all do. This one is a Rails 8.1 application as `rails new` makes it: Hotwire
+-over an import map, Propshaft, Minitest and fixtures, with Postgres for its
++over an import map, Propshaft, Minitest and fixtures, with MySQL for its
+ data and [Solid Queue](https://github.com/rails/solid_queue) for its jobs.
+ Receipts go out through [Postmark](https://postmarkapp.com).
+ 
+ ## Working on it
+ 
+-It needs the Ruby in `.ruby-version` and a Postgres server. `PGHOST`, `PGPORT`,
+-`PGUSER` and `PGPASSWORD` say where Postgres is, if it is not where `psql`
+-would look.
++It needs the Ruby in `.ruby-version` and a MySQL server. `DATABASE_URL`
++says where the tests find it, if it is not on this machine.
+ 
+ ```sh
+ bin/setup       # gems, the databases and their seeds, then the server on port 3000
 diff --git a/examples/shop-rails/app/models/order.rb b/examples/shop-rails/app/models/order.rb
 index e62c857e..83c7412d 100644
 --- a/examples/shop-rails/app/models/order.rb

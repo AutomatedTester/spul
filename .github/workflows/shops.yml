@@ -5,8 +5,9 @@
 # calls this with the shops that a pull request can affect, on Linux in both
 # browsers and, for code that Windows runs differently, on Windows in Chrome.
 # Firefox on Windows takes far longer to start, so it runs each night, and so
-# do the shops with a patch in examples/shop/previous, on an earlier version of
-# their framework, and in examples/shop/mysql, on MySQL in place of Postgres. shops-newest.yml calls this for the newest releases.
+# do the shops with a patch: one in examples/shop/previous is for an earlier
+# version of the framework, one in examples/shop/mysql for MySQL in place of
+# Postgres. shops-newest.yml calls this for the newest releases.
 name: Shops
 
 on:
@@ -113,7 +114,8 @@ jobs:
           VERSIONS: ${{ matrix.versions }}
           STACK: ${{ matrix.stack }}
       # Its own tests use a server that is already running, as with Postgres.
-      # The databases of the shared suite are ones Spul starts.
+      # The databases of the shared suite are ones Spul starts. Django needs 8.4,
+      # which Ubuntu 24.04 does not have.
       - name: Start the runner's MySQL
         if: matrix.versions == 'mysql'
         shell: bash

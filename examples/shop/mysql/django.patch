@@ -1,3 +1,80 @@
+diff --git a/examples/shop-django/.env.example b/examples/shop-django/.env.example
+index b149b3fe..44f97720 100644
+--- a/examples/shop-django/.env.example
++++ b/examples/shop-django/.env.example
+@@ -3,7 +3,7 @@
+ DEBUG=true
+ 
+ # compose.yaml starts this one.
+-DATABASE_URL=postgres://postgres:postgres@localhost:5432/shop
++DATABASE_URL=mysql://root:mysql@127.0.0.1:3306/shop
+ 
+ # Receipts are printed by the worker unless this is set.
+ # POSTMARK_SERVER_TOKEN=
+diff --git a/examples/shop-django/README.md b/examples/shop-django/README.md
+index 4728e03b..592a64aa 100644
+--- a/examples/shop-django/README.md
++++ b/examples/shop-django/README.md
+@@ -2,7 +2,7 @@
+ 
+ One of the shops of [`examples/shop`](../shop/README.md), which says what they
+ all do. This one is a Django 6.1 project as `startproject` makes it, locked
+-with [uv](https://docs.astral.sh/uv/), with Postgres for its data and
++with [uv](https://docs.astral.sh/uv/), with MySQL for its data and
+ [django-tasks-db](https://pypi.org/project/django-tasks-db/) for its jobs.
+ Receipts go out through [Postmark](https://postmarkapp.com), by way of
+ [Anymail](https://anymail.dev).
+@@ -10,7 +10,7 @@ Receipts go out through [Postmark](https://postmarkapp.com), by way of
+ ## Working on it
+ 
+ ```sh
+-docker compose up -d          # Postgres
++docker compose up -d          # MySQL
+ cp .env.example .env
+ uv sync
+ uv run manage.py migrate      # also adds the catalogue, the discount codes and Sam
+@@ -24,8 +24,8 @@ uv run ruff check
+ uv run ruff format
+ ```
+ 
+-Without `DATABASE_URL`, the shop and its tests use the server that `psql`
+-would (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`). `uv run manage.py
++Without `DATABASE_URL`, the shop and its tests use the server on this machine.
++It has to be MySQL 8.4 or later, or MariaDB 10.11 or later. `uv run manage.py
+ createsuperuser` lets you in to `/admin/`, where products and discount codes
+ are changed.
+ 
+@@ -56,7 +56,7 @@ uv run manage.py db_worker
+ | Variable | |
+ | --- | --- |
+ | `SECRET_KEY` | Signs cookies. Long and random. |
+-| `DATABASE_URL` | `postgres://user:password@host:5432/shop` |
++| `DATABASE_URL` | `mysql://user:password@host:3306/shop` |
+ | `POSTMARK_SERVER_TOKEN` | The Postmark server that sends receipts. |
+ | `ALLOWED_HOSTS` | The names the shop is reached by, with commas between. |
+ | `SHOP_HTTPS` | `false` where the shop is reached over plain HTTP. Otherwise it redirects to HTTPS, and its cookies need it. The proxy in front has to set `X-Forwarded-Proto`, over anything a browser sent. |
+diff --git a/examples/shop-django/compose.yaml b/examples/shop-django/compose.yaml
+index e7b961a0..ff455bb5 100644
+--- a/examples/shop-django/compose.yaml
++++ b/examples/shop-django/compose.yaml
+@@ -1,10 +1,10 @@
+ services:
+-  postgres:
+-    image: postgres:18
++  mysql:
++    image: mysql:8.4
+     environment:
+-      POSTGRES_DB: shop
+-      POSTGRES_PASSWORD: postgres
+-    ports: ["5432:5432"]
+-    volumes: ["postgres:/var/lib/postgresql"]
++      MYSQL_DATABASE: shop
++      MYSQL_ROOT_PASSWORD: mysql
++    ports: ["3306:3306"]
++    volumes: ["mysql:/var/lib/mysql"]
+ volumes:
+-  postgres:
++  mysql:
 diff --git a/examples/shop-django/config/settings.py b/examples/shop-django/config/settings.py
 index 741d6372..13a51199 100644
 --- a/examples/shop-django/config/settings.py
