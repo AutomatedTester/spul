@@ -8,7 +8,7 @@ use spul_protocol::world::{
     Fixture, FixtureResponse, NetworkMode, RequestMatch, Tape, TapeRequest, World,
 };
 
-use crate::{built, glob, host::HostPattern, requests::Rules, WorldError};
+use crate::{built, glob, host::HostPattern, redact::Redactor, requests::Rules, WorldError};
 
 /// Whether the test replays its tape or records a new one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +57,8 @@ pub struct Gate {
     tape: Vec<TapeRequest>,
     used: Vec<bool>,
     rules: Rules,
+    /// What the tape has without its secrets.
+    redactor: Redactor,
     /// The app's origin, once the session has opened it.
     app: Option<String>,
     /// The directory of `spul.toml`, which a fixture's `dir` is relative to.
@@ -76,10 +78,15 @@ impl Gate {
             .flatten()
             .map(|h| HostPattern::parse(h))
             .collect::<Result<_, _>>()?;
-        let tape: Vec<_> = match (mode, tape) {
+        let redactor = Redactor::of(Some(world));
+        let mut tape: Vec<_> = match (mode, tape) {
             (Mode::Replay, Some(t)) => t.entries.iter().map(|e| e.request.clone()).collect(),
             _ => Vec::new(),
         };
+        // One taped before the world redacted anything still answers.
+        for request in &mut tape {
+            request.url = redactor.urls(&request.url).into_owned();
+        }
         Ok(Self {
             mode,
             open: world.network == Some(NetworkMode::Open),
@@ -94,6 +101,7 @@ impl Gate {
             used: vec![false; tape.len()],
             tape,
             rules: Rules::of(world),
+            redactor,
             app: None,
             root: PathBuf::new(),
         })
@@ -207,7 +215,8 @@ impl Gate {
     /// names the app as `{app}`; one taped before the app was opened, or
     /// before tapes wrote `{app}`, names it as it was.
     fn like<'a>(&'a self, method: &'a str, url: &'a str) -> impl Iterator<Item = usize> + 'a {
-        let taped = crate::tape::to_taped(url, self.app.as_deref());
+        let url = self.redactor.urls(url);
+        let taped = crate::tape::to_taped(&url, self.app.as_deref());
         let entries = self.tape.iter().enumerate();
         entries
             .filter(move |(i, r)| {

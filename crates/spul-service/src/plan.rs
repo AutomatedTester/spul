@@ -104,10 +104,10 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                 };
                 match database.engine {
                     DatabaseEngine::Postgres
+                    | DatabaseEngine::Sqlite
                     | DatabaseEngine::Redis
                     | DatabaseEngine::Mysql
-                    | DatabaseEngine::Mariadb
-                    | DatabaseEngine::Sqlite => {}
+                    | DatabaseEngine::Mariadb => {}
                     DatabaseEngine::Mongodb => {
                         return Err(ToolError::NotImplemented("MongoDB databases"));
                     }

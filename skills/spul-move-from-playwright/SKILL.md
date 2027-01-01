@@ -15,7 +15,7 @@ line: read what each test is about, and write that.
 
    - WebKit, a phone's touch or user agent, or a site the project does not build;
    - a file upload or download, a drag, a double or right click, or a key by itself, but for Enter;
-   - a date field or a slider: `type` leaves a date empty, and passes;
+   - a slider or a colour field: `type` does not set these;
    - a location, a permission, dark mode, cookies, headers or being offline;
    - an iframe, a new tab, two pages at once, a yes to the browser's own `confirm`, compared
      screenshots, or Python, Java or C#: Spul's client is in TypeScript.
@@ -117,7 +117,7 @@ an `enum` an object `as const`, and a path alias an entry `#pages/*` of `imports
 | `a.getByRole`, `{{literal filter}}`, `first`, `nth` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
 | `click`, `check`, `uncheck` | `tap()`, which turns a checkbox to the other |
 | `hover`, `scrollIntoViewIfNeeded` | `hover()`, `scroll()` |
-| `fill(v)`, `clear()`, `press("Enter")` after typing | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")` |
+| `fill(v)`, `clear()`, `press("Enter")` after typing | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")`. A date is `type("2026-12-31")` |
 | `selectOption(v)` | `choose(text)`: what the option says, not its `value` |
 | `goBack`, `reload` | `session.lifecycle({ event: "back" })`; `session.open()` with the same address |
 | `waitFor...`, `expect.poll`, `toPass`, `retries`, a longer timeout | Nothing if it only waited. If it checks something, write the check |

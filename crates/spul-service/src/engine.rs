@@ -115,9 +115,9 @@ pub trait Clock: Debug + Send + Sync {
 pub(crate) fn of(engine: DatabaseEngine) -> ToolResult<&'static dyn Engine> {
     match engine {
         DatabaseEngine::Postgres => Ok(&postgres::Engine),
+        DatabaseEngine::Sqlite => Ok(&sqlite::Engine),
         DatabaseEngine::Mysql => Ok(&mysql::Engine(mysql::Flavour::Mysql)),
         DatabaseEngine::Mariadb => Ok(&mysql::Engine(mysql::Flavour::Mariadb)),
-        DatabaseEngine::Sqlite => Ok(&sqlite::Engine),
         DatabaseEngine::Mongodb => Err(ToolError::NotImplemented("MongoDB databases")),
         DatabaseEngine::Redis => Err(ToolError::Internal(
             "a Redis database starts empty: nothing builds it".into(),

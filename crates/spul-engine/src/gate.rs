@@ -29,6 +29,7 @@ use spul_world::{
     gate::{fits, Mode},
     host::HostPattern,
     network::{Holder, Interceptor, Options, Verdict, Verdicts},
+    redact::Redactor,
     services::{Recorded, ServiceGate},
     tape,
 };
@@ -48,6 +49,7 @@ pub(crate) struct Recording {
     tape: Option<TapeFile>,
     recorded_at: String,
     test: Option<String>,
+    redactor: Redactor,
 }
 
 impl Recording {
@@ -67,13 +69,14 @@ impl Recording {
             tape,
             recorded_at: started_at.to_owned(),
             test: test.map(str::to_owned),
+            redactor: Redactor::of(Some(world)),
         })
     }
 
     /// Writes the tape. Gives Spul's failures.
     pub(crate) fn write(
         &self,
-        mut entries: Vec<TapeEntry>,
+        entries: Vec<TapeEntry>,
         incomplete: &[(String, String)],
     ) -> Vec<String> {
         let mut tool_errors = unanswered(incomplete);
@@ -89,16 +92,19 @@ impl Recording {
             });
             return tool_errors;
         };
-        // One that cannot be read is written over, as it always was.
-        if let Ok(Some(before)) = tape::read(&file.path) {
-            tape::keep_accepted(&before, &mut entries);
-        }
-        let tape = Tape {
+        let mut tape = Tape {
             version: 1,
             test: file.test.clone(),
             recorded_at: self.recorded_at.clone(),
             entries,
         };
+        self.redactor.tape(&mut tape);
+        // One that cannot be read is written over, as it always was.
+        if let Ok(Some(mut before)) = tape::read(&file.path) {
+            // As it would be written now, so that what is accepted stays so.
+            self.redactor.tape(&mut before);
+            tape::keep_accepted(&before, &mut tape.entries);
+        }
         if let Err(e) = tape::write(&file.path, &tape) {
             tool_errors.push(e.to_string());
         }
@@ -688,6 +694,18 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn probe_call_from(&self, command: Value) -> ToolResult<(Option<String>, Value)> {
         self.browser.probe_call_from(command).await
     }
+    async fn probe_snapshot(
+        &self,
+        frame: Option<&str>,
+    ) -> ToolResult<Option<spul_browser::Snapshot>> {
+        self.browser.probe_snapshot(frame).await
+    }
+    async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Option<Value>> {
+        self.browser.probe_call_frame(frame, command).await
+    }
+    async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+        self.browser.frame_document(frame).await
+    }
     async fn remove_preload_script(&self, id: &str) -> ToolResult<()> {
         self.browser.remove_preload_script(id).await
     }
@@ -710,6 +728,9 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     }
     async fn show(&self) -> ToolResult<bool> {
         self.browser.show().await
+    }
+    async fn language(&self) -> ToolResult<Option<String>> {
+        self.browser.language().await
     }
     async fn traverse_history(
         &self,

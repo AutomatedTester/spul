@@ -62,9 +62,20 @@ and where, is in [Supported frameworks](frameworks.md).
   unless it is the only one of its role.
 - **Its actions are tap, type, choose, scroll and hover.** There is none yet to
   drag something, to choose a file for an upload or to press a key by itself.
-- **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
-  it, such as a payment form from another company. It does not see into a closed
-  shadow root either.
+- **A date is typed as its value**, such as `type("2026-12-31")` or
+  `type("14:30")`, however the browser shows it. Spul presses the keys that a
+  person would, in the order that the browser's language has. In some languages,
+  such as Arabic and Persian, it does not know that order, and says that it could
+  not tell. No key sets a colour input, so nothing can yet. Nor can a date be typed
+  whole into a page that leaves as soon as the field changes: that fails.
+- **Closed shadow roots.** Spul sees into frames, those of another site too,
+  and into open shadow roots, but not into a closed one.
+- **Frames that a script writes into** with `document.write`, as some older text
+  editors do, and frames that are turned or skewed. Spul shows what is in them,
+  but an action there may not work.
+- **Scaled frames of a sibling subdomain**, such as one of `pay.shop.com` in a
+  page of `www.shop.com`, when a transform or `zoom` changes its size or that of
+  a frame around it. A tap, a hover or a scroll there is a tool error.
 - **Back and forward work, and other events around the app do not yet**, such as
   going to the background or getting a push message.
 
