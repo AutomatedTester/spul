@@ -4218,9 +4218,12 @@ http.createServer((req, res) => {
   res.end("{}");
 }).listen(Number(process.env.PORT));
 
+const pricing = process.env.SPUL_SERVICE_PRICING_URL;
 async function poll(queue) {
+  // The two start together.
+  while (!(await fetch(`${pricing}/healthz`).catch(() => {}))) await new Promise(setImmediate);
   for (;;) {
-    const answer = await fetch(`${process.env.SPUL_SERVICE_PRICING_URL}/queue/${queue}`);
+    const answer = await fetch(`${pricing}/queue/${queue}`);
     await answer.json();
   }
 }

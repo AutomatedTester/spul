@@ -91,6 +91,14 @@ const STILL: Duration = Duration::from_millis(100);
 /// under way.
 const STILL_UNSURE: Duration = Duration::from_secs(3);
 
+/// The same as [`STILL`], on the way through a `clock.advance`, once the same
+/// work has stayed as it was for all of it [`STOOD`] times. A service that asks
+/// a queue every 20 seconds does so 180 times an hour.
+const STILL_AGAIN: Duration = Duration::from_millis(10);
+
+/// How many times in a row the same work has to have stayed as it was.
+const STOOD: u32 = 3;
+
 /// The same, before a `reorder` that holds fewer answers than its window
 /// lets one go. No probe says that a thread is about to make the call it
 /// lacks, so one that takes longer changes the order. Not more than this,
@@ -116,7 +124,7 @@ const RUNS_EVERY: Duration = Duration::from_millis(50);
 const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 /// How long one `clock.advance` may take, on real time.
-const ADVANCE_CEILING: Duration = Duration::from_secs(120);
+const ADVANCE_CEILING: Duration = Duration::from_secs(300);
 
 /// How many timers one `clock.advance` stops at, at most.
 const MAX_STEPS: usize = 100_000;
@@ -610,7 +618,18 @@ pub(crate) struct Live {
     /// sure to stand still. Until one moves on, or a timer runs, it still
     /// does.
     still_at: Mutex<Option<(u64, u64)>>,
+    /// How many times in a row each set of work and timers turned out to wait
+    /// for the clock, when it was watched for as long as that takes.
+    stood: Mutex<HashMap<Shape, u32>>,
 }
+
+/// What is under way in a slice, but for the names each run of it has: the
+/// work, the calls, and how many timers each process has.
+type Shape = (
+    Vec<(String, String, Option<String>)>,
+    Vec<(String, String, String)>,
+    Vec<(String, u64, u64)>,
+);
 
 impl Live {
     /// The work under way in the services and the calls open between them,
@@ -783,6 +802,25 @@ impl Live {
         whys.collect::<Vec<_>>().join("\n")
     }
 
+    /// What is under way now, and how many timers each process has.
+    fn shape(&self, states: &[(String, u64, ProbeClockState)]) -> Shape {
+        let (busy, calls) = self.under_way(false);
+        let busy = busy.into_iter();
+        let mut busy: Vec<_> = busy
+            .map(|(service, w)| (service, format!("{:?} {:?}", w.kind, w.queued), w.detail))
+            .collect();
+        let calls = calls.into_iter();
+        let mut calls: Vec<_> = calls.map(|c| (c.from, c.method, c.url)).collect();
+        let timers = states.iter();
+        let mut timers: Vec<_> = timers
+            .map(|(s, pid, c)| (s.clone(), *pid, c.pending))
+            .collect();
+        busy.sort();
+        calls.sort();
+        timers.sort();
+        (busy, calls, timers)
+    }
+
     /// The calls whose answers a `reorder` holds.
     fn reordered(&self) -> Vec<String> {
         let calls = self.gate.open_calls().into_iter();
@@ -881,10 +919,28 @@ impl Live {
                 Standing::Waiting => STILL,
                 _ => Duration::ZERO,
             };
-            tokio::select! {
+            // Only what stood still for as long as it takes, again and again,
+            // is believed sooner; once it did not, it starts anew.
+            let shape = (matches!(next, Next::Due(_)) && !short && still >= STILL)
+                .then(|| self.shape(&states));
+            let stood = |shape: &Shape| self.stood.lock().expect("stood lock").get(shape).copied();
+            let stood = shape.as_ref().and_then(stood).unwrap_or(0);
+            let watch = match still {
+                _ if stood < STOOD => still,
+                STILL => STILL_AGAIN,
+                _ => STILL,
+            };
+            let changed = tokio::select! {
                 biased;
-                () = changed => continue,
-                () = quiet::passes(still) => {}
+                () = changed => true,
+                () = quiet::passes(watch) => false,
+            };
+            if let Some(shape) = shape {
+                let times = if changed { 0 } else { STOOD.min(stood + 1) };
+                self.stood.lock().expect("stood lock").insert(shape, times);
+            }
+            if changed {
+                continue;
             }
             self.reports.drain();
             if more {
@@ -2454,6 +2510,7 @@ impl Prepared {
             turn: Arc::new(tokio::sync::Mutex::new(())),
             idle_timers: Mutex::new(BTreeMap::new()),
             still_at: Mutex::new(None),
+            stood: Mutex::default(),
             recording,
             reliance,
         };
