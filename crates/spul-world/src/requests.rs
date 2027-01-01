@@ -445,6 +445,28 @@ mod tests {
     }
 
     #[test]
+    fn a_password_that_differs_is_told_and_not_shown() {
+        let differs = |was: &str, now: &str| {
+            let rules = Rules::of(&World::default());
+            differs(&rules, "application/json", was, now)
+        };
+        let was = r#"{"password":"a","n":1}"#;
+        assert_eq!(differs(was, was), None);
+        assert_eq!(
+            differs(was, r#"{"password":"b","n":1}"#).as_deref(),
+            Some("a password differs")
+        );
+        assert_eq!(
+            differs(was, r#"{"password":"b","n":2}"#).as_deref(),
+            Some("$.n is 2, was 1")
+        );
+        assert_eq!(
+            differs(was, r#"{"n":1}"#).as_deref(),
+            Some(r#"$.password is missing, was "spul:redacted""#)
+        );
+    }
+
+    #[test]
     fn a_redacted_value_is_never_named() {
         let rules = rules(&[], &["number"]);
         let how = |was: &str, now: &str| differs(&rules, "application/json", was, now);

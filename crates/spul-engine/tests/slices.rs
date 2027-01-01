@@ -3325,6 +3325,9 @@ async fn a_page_opened_on_the_way_to_a_soon_timer_starts_where_the_clock_is() {
 #[tokio::test]
 async fn a_test_reads_what_its_page_sent_a_service() {
     let dir = repo(TIMED, "");
+    // The run has no password, and the test reads it all the same.
+    let (was, now) = ("{ lines: [1] }", "{ lines: [1], password: 'word' }");
+    rewrite(dir.path(), "app.py", was, now);
     let Some(api) = behind(dir.path()).await else {
         return;
     };
@@ -3334,8 +3337,8 @@ async fn a_test_reads_what_its_page_sent_a_service() {
         .iter()
         .map(|r| (r["process"].clone(), r["url"].clone(), r["json"].clone()))
         .collect();
-    let lines = json!({"lines": [1]});
-    let from = |process: &str, url: &str| (json!(process), json!(url), lines.clone());
+    let order = json!({"lines": [1], "password": "word"});
+    let from = |process: &str, url: &str| (json!(process), json!(url), order.clone());
     let want = [
         from("browser", "http://shop/orders"),
         from("service:shop", "http://pricing/quote"),
@@ -4478,5 +4481,26 @@ async fn a_broken_contract_is_shown_without_what_the_world_redacts() {
             .unwrap();
         let body = String::from_utf8(body).unwrap();
         assert!(body.contains(r#""total": "spul:redacted""#), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_broken_contract_is_shown_without_a_password_that_was_sent() {
+    let dir = repo(BOTH, "");
+    ordered(dir.path()).await;
+    let tape = "web/tapes/orders.json";
+    let (was, now) = (r#"{\"lines\""#, r#"{\"password\":\"hidden\",\"lines\""#);
+    rewrite(dir.path(), tape, was, now);
+    let other = "b'{\"password\": \"hidden\", \"lines\": [\"MUG\"]}'";
+    let (was, now) = ("(\"/quote\", body)", format!("(\"/quote\", {other})"));
+    rewrite(dir.path(), "app.py", was, &now);
+    let result = check(dir.path(), shop()).await.unwrap();
+    assert_eq!(result["findings"][0]["side"], "request", "{result:#}");
+    let store = Store::open(dir.path().join(".spul/timelines")).unwrap();
+    for side in ["recorded", "actual"] {
+        let hash = result["findings"][0][side].as_str().unwrap();
+        let body = store.blobs().get(&spul_timeline::Hash(hash.into()));
+        let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        assert_eq!(body["password"], "spul:redacted", "{body}");
     }
 }
