@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use serde_json::json;
 use spul_protocol::services::ServicesConfig;
 use spul_service::{env_name, plan, start, start_worker, Environment, Member, ProbeLoad, TokenKey};
 
@@ -105,6 +106,11 @@ fn environment() -> Environment {
                 "postgres://127.0.0.1/checkout".to_string(),
             )]
             .into(),
+        )]
+        .into(),
+        database_urls: [(
+            "checkout".to_string(),
+            "postgres://ada%40home@127.0.0.1:5433/checkout".to_string(),
         )]
         .into(),
         outside: [
@@ -254,6 +260,102 @@ fn a_worker_gets_its_services_variables_but_the_port_and_a_token_of_its_own() {
         assert_eq!(environment.for_worker(cart, worker).unwrap(), expected);
         assert!(!tokens.contains(&token));
         tokens.push(token);
+    }
+}
+
+/// The checkout with this variable in the cart's `env`.
+fn cart_with(var: &str, value: &str) -> ServicesConfig {
+    let mut config = checkout();
+    let cart = config.services.as_mut().unwrap().get_mut("cart").unwrap();
+    let env = cart.env.get_or_insert_with(BTreeMap::new);
+    env.insert(var.into(), value.into());
+    config
+}
+
+#[test]
+fn an_app_has_its_own_names_for_where_its_database_and_services_are() {
+    let given = |value: &str| {
+        let config = cart_with("OWN", value);
+        let planned = plan(&config, Some("checkout"), Path::new("/repo")).unwrap();
+        let cart = planned.iter().find(|p| p.name == "cart").unwrap();
+        let vars = environment().for_service(cart).unwrap();
+        assert!(vars.contains_key("DATABASE_URL"));
+        vars["OWN"].clone()
+    };
+    for (value, want) in [
+        ("${services.pricing.url}/v1", "http://127.0.0.1:9002/v1"),
+        (
+            "${services.pricing.host}:${services.pricing.port}",
+            "127.0.0.1:9002",
+        ),
+        (
+            "jdbc:${databases.checkout.host}:${databases.checkout.port}/${databases.checkout.name}",
+            "jdbc:127.0.0.1:5433/checkout",
+        ),
+        ("${databases.checkout.user}", "ada@home"),
+        (
+            "${databases.checkout.url}",
+            "postgres://ada%40home@127.0.0.1:5433/checkout",
+        ),
+        ("${HOME} ${services} $${x}", "${HOME} ${services} $${x}"),
+    ] {
+        assert_eq!(given(value), want);
+    }
+}
+
+#[test]
+fn a_reference_to_what_is_not_there_is_a_tool_error() {
+    let refused = |value: &str| {
+        let config = cart_with("OWN", value);
+        plan(&config, None, Path::new("/repo"))
+            .unwrap_err()
+            .to_string()
+    };
+    for (value, why) in [
+        ("${services.prices.url}", "no service called prices"),
+        ("${services.cart.url}", "itself"),
+        ("${services.pricing.name}", "url, host or port"),
+        ("${databases.orders.url}", "does not name"),
+        (
+            "${databases.checkout.hots}",
+            "url, host, port, user, password or name",
+        ),
+        (
+            "${databases.checkout}",
+            "url, host, port, user, password or name",
+        ),
+        ("${databases.checkout.url", "no closing }"),
+    ] {
+        let said = refused(value);
+        assert!(said.contains("cart") && said.contains("OWN"), "{said}");
+        assert!(said.contains(why), "{value}: {said}");
+    }
+    let config = cart_with("OWN", "${databases.checkout.password}");
+    let planned = plan(&config, None, Path::new("/repo")).unwrap();
+    let cart = planned.iter().find(|p| p.name == "cart").unwrap();
+    let said = environment().for_service(cart).unwrap_err().to_string();
+    assert!(said.contains("has no password"), "{said}");
+}
+
+#[test]
+fn a_migrate_command_has_a_reference_to_its_own_database_only() {
+    let with = |value: &str| {
+        let env = json!({ "JDBC_URL": value });
+        let migrate = json!({"command": ["m"], "inputs": ["db"], "env": env});
+        let config = json!({
+            "services": {"shop": {"start": ["s"], "runtime": "other", "port": 1}},
+            "databases": {
+                "shop": {"engine": "postgres", "migrate": migrate},
+                "other": {"engine": "postgres", "migrations": "db"},
+            },
+        });
+        let config = serde_json::from_value(config).unwrap();
+        plan(&config, None, Path::new("/")).map_err(|e| e.to_string())
+    };
+    assert!(with("jdbc:${databases.shop.host}").is_ok());
+    for value in ["${databases.other.host}", "${services.shop.url}"] {
+        let said = with(value).unwrap_err();
+        assert!(said.contains("only to itself"), "{said}");
     }
 }
 

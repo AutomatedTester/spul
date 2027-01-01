@@ -54,7 +54,7 @@ whether it carries a probe and the workers that run beside it.
 | `workers` | none | Processes of the service that run beside `start`, such as a job runner (below). |
 | `port` | required | The port it listens on; Spul also sets `PORT`. |
 | `ready` | none | A path Spul polls with `GET` until it answers 2xx; without it, the service is ready once its port accepts connections. |
-| `env` | none | Extra environment variables. |
+| `env` | none | Extra environment variables. A value can hold the address of a service or a database ([below](#the-names-an-app-has-for-an-address)). |
 | `database` | none | A key of `[databases]`, or a list of them; Spul sets the variable of each, `DATABASE_URL`, `REDIS_URL` or `MONGODB_URI` unless it says otherwise. |
 | `probe` | `true` for `node`, `python` and `ruby`, `false` for `other` | Whether Spul loads its service probe. |
 | `periodic` | none | Work on a schedule, which settling never waits for. |
@@ -128,7 +128,8 @@ env = { RAILS_ENV = "production" }
 inputs = ["examples/shop-rails/db"]
 ```
 
-The command runs without a shell in `dir`, with `env` and with
+The command runs without a shell in `dir`, with `env`
+(which can take [parts of the URL](#the-names-an-app-has-for-an-address)) and with
 `DATABASE_URL`, or the database's `variable`, naming an empty database. It runs before any service starts,
 with no probe and on real time. If it exits with anything but 0, the session
 fails to start with a tool error that shows the end of its output. `inputs`
@@ -317,6 +318,42 @@ database of the service sets them too:
 A service reaches another through `SPUL_SERVICE_<NAME>_URL` and nothing
 else, so every call between services passes through the world, whatever
 language either is written in.
+
+### The names an app has for an address
+
+An app that is older than its Spul tests has variables of its own for where
+its database and its other services are, and often one for each part. A value
+in `env` takes them from Spul:
+
+```toml
+[services.shop.env]
+DB_HOST = "${databases.shop.host}"
+DB_PORT = "${databases.shop.port}"
+DB_USERNAME = "${databases.shop.user}"
+DB_DATABASE = "${databases.shop.name}"
+PRICING_API = "${services.pricing.url}/v1"
+```
+
+| Reference | What it gives |
+| --- | --- |
+| `${services.<name>.url}` | The value of `SPUL_SERVICE_<NAME>_URL`: where the world passes a request on to that service. |
+| `${services.<name>.host}`, `.port` | The parts of that URL. |
+| `${databases.<name>.url}` | The URL of a database that the service names in `database`. |
+| `${databases.<name>.host}`, `.port`, `.user`, `.password`, `.name` | The parts of that URL, with no percent-encoding left. `.name` is the database's name on its server. |
+
+A value can hold any number of them, with other text around each. They work in
+a service's `env`, for its `start` and its `workers`, and in the `env` of a
+database's `migrate`, where the only one is that database itself. Spul sets
+its own variables as well, whether or not `env` takes a value from them.
+
+A reference to what is not there is a tool error before any service starts: a
+service that `[services]` does not have or that is the service itself, a
+database the service does not name, or another word at the end. So is a part
+that the URL lacks, such as `.password`: a Postgres server of Spul's asks for
+none, so write any value there for an app that insists on one.
+
+Only text that starts with `${services.` or `${databases.` is a reference. Any
+other `${...}` reaches the app as it is written.
 
 ### Requests to the outside
 

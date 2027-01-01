@@ -26,6 +26,7 @@ use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::sync::{watch, RwLock};
 
 use crate::postgres::{sql_files, unreadable, DatabaseClock, Postgres, Template};
+use crate::refs;
 use crate::run::{is_withheld, Process};
 
 /// How long a project's command has to build its databases.
@@ -152,7 +153,10 @@ impl Recipe {
         postgres.create_empty(name).await?;
         let mut vars = led.clone();
         vars.retain(|var, _| !is_withheld(var));
-        vars.extend(env.clone());
+        let own = postgres.url(name);
+        // Checked to be its own before anything started.
+        let give = |_, _: &str, part: &str| refs::part(&own, part);
+        vars.extend(refs::expand_all(&format!("database {name}"), env, give)?);
         let shut = match &shuts.0 {
             Some(shut) => Some(shut().await?),
             None => None,

@@ -1788,6 +1788,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "percent-encoding",
  "prost",
  "serde_json",
  "sha2 0.10.9",
@@ -1796,6 +1797,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]
