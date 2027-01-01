@@ -713,7 +713,7 @@ async fn firefox_starts_no_mail_program() {
     );
     options.binary = Some(at("firefox").into());
 
-    let browser = within(Browser::launch(&options)).await.unwrap();
+    let browser = Browser::launch(&options).await.unwrap();
     let url = serve(
         "<title>Contact</title><a href='mailto:shop@a.test' \
          style='position:fixed;left:0;top:0;width:200px;height:200px'>Mail</a>",
