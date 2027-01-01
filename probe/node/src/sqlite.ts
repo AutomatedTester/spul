@@ -511,7 +511,8 @@ export function instrumentSqlite3(sqlite3: Sqlite3, probe: SqliteProbe): void {
       const its = madeBy.get(this) ?? making;
       const sql = (this as { sql?: string }).sql;
       if (quiet || !its || its.failed || typeof sql !== "string") return original.apply(this, args);
-      if (!madeBy.has(this)) madeBy.set(this, its);
+      const once = !madeBy.has(this);
+      if (once) madeBy.set(this, its);
       watch(this as Emitter, () => unanswered(its));
       check(its.db, sql);
       const done = begin(its.db, sql);
@@ -538,7 +539,26 @@ export function instrumentSqlite3(sqlite3: Sqlite3, probe: SqliteProbe): void {
         if (err) wrong = err;
         return theirs?.call(this, err, ...rest);
       };
-      return ask([...values, row, answered(functions.slice(1), tell)[0]]);
+      const end = answered(functions.slice(1), tell)[0] as Callback;
+      // A statement that is asked again keeps what a reset would change.
+      if (!once) return ask([...values, row, end]);
+      // The library can tell of the end before it tells that the statement
+      // failed. By the time it is reset, it has told of both.
+      let reset = false;
+      let ended: (() => void) | undefined;
+      const answer = ask([
+        ...values,
+        row,
+        function (this: unknown, ...told: Parameters<Callback>) {
+          if (reset) end.apply(this, told);
+          else ended = () => void end.apply(this, told);
+        },
+      ]);
+      statements.reset!.call(this, () => {
+        reset = true;
+        ended?.();
+      });
+      return answer;
     };
   }
   for (const method of ["run", "get", "all", "each", "map", "prepare"]) {
