@@ -494,13 +494,13 @@ fn mongodb_is_found_through_prisma_and_in_python_and_beside_postgres() {
             ("package.json", &app(r#""@prisma/client": "6""#)),
             (
                 "prisma/schema.prisma",
-                "datasource db { provider = \"mongodb\" }",
+                "datasource db {\n  provider = \"mongodb\"\n  url = env(\"SHOP_DB\")\n}",
             ),
         ],
-        &["engine = \"mongodb\""],
+        &["engine = \"mongodb\"\nvariable = \"SHOP_DB\""],
         &["postgres"],
     );
-    for driver in ["pymongo>=4.13", "beanie", "mongoengine"] {
+    for driver in ["pymongo>=4.13", "motor", "beanie", "mongoengine"] {
         let project = format!(
             "[project]\nname = \"api\"\ndependencies = [\"fastapi[standard]\", \"{driver}\"]\n"
         );
@@ -514,6 +514,61 @@ fn mongodb_is_found_through_prisma_and_in_python_and_beside_postgres() {
         &[("package.json", &app(r#""pg": "8", "mongodb": "7""#))],
         &["It uses Postgres, and", "It uses MongoDB too"],
         &["[databases."],
+    );
+}
+
+#[test]
+fn a_mongodb_url_is_in_the_variable_that_the_example_has_for_it() {
+    let with = |example: &str, has: &[&str], has_not: &[&str]| {
+        says(
+            &[("package.json", MONGOOSE), (".env.example", example)],
+            has,
+            has_not,
+        );
+    };
+    // The usual name goes before others, which are still asked for.
+    with(
+        "MONGO_TEST_URL=mongodb://a/test\nMONGODB_URI=\n",
+        &["asks for MONGO_TEST_URL."],
+        &["variable =", "gets its URL as"],
+    );
+    for placeholder in ["", "your_connection_string"] {
+        with(
+            &format!("MONGO_URI={placeholder}\n"),
+            &["variable = \"MONGO_URI\""],
+            &["asks for", "gets its URL as"],
+        );
+    }
+    with(
+        "DATABASE_URL=mysql://localhost/old\n",
+        &["gets its URL as MONGODB_URI"],
+        &["variable ="],
+    );
+    // No database is written for this one, so its variable is not set either.
+    let django = "[project]\nname = \"shop\"\ndependencies = [\"django\", \"mongoengine\"]\n";
+    let manage = "os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"shop.settings\")";
+    says(
+        &[
+            ("pyproject.toml", django),
+            ("manage.py", manage),
+            (".env.example", "MONGO_URL=mongodb://localhost/shop\n"),
+        ],
+        &["asks for MONGO_URL."],
+        &["[databases."],
+    );
+}
+
+#[test]
+fn a_mongodb_database_has_none_of_the_names_mongodb_keeps() {
+    let admin = MONGOOSE.replace("orders", "admin");
+    says(
+        &[("package.json", &admin)],
+        &[
+            "[services.admin]",
+            "database = \"admin-db\"",
+            "[databases.admin-db]",
+        ],
+        &["[databases.admin]"],
     );
 }
 
