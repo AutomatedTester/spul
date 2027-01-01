@@ -197,15 +197,19 @@ pub fn is_withheld(name: &str) -> bool {
         || name.starts_with("SPUL_")
         // It would send past Spul's proxy what the others do not name.
         || name.eq_ignore_ascii_case("ALL_PROXY")
+        // The same, for Node.js's `global-agent` package, which reads no others.
+        || name == "GLOBAL_AGENT_HTTP_PROXY"
+        || name == "GLOBAL_AGENT_HTTPS_PROXY"
         || otlp::OVERRIDES.contains(&name)
 }
 
-/// Starts `planned` with `vars` added to Spul's own environment, less
-/// `PORT`, the URLs of databases, `ALL_PROXY`, every `SPUL_` variable Spul itself has and
-/// those that would keep its spans from Spul ([`otlp::OVERRIDES`]), and
-/// waits up to `limit` for it to be ready. A port already taken, a service
-/// that exits first or one not ready in time (which is stopped) is a tool
-/// error that quotes its output.
+/// Starts `planned` with `vars` added to Spul's own environment, less what
+/// [`is_withheld`]: `PORT`, `DATABASE_URL`, `REDIS_URL`, `MONGODB_URI`, the
+/// variables that name a proxy past Spul's, every `SPUL_` variable Spul itself has and those
+/// that would keep its spans from Spul ([`otlp::OVERRIDES`]). It waits up to
+/// `limit` for it to be ready. A port already taken, a service that exits
+/// first or one not ready in time (which is stopped) is a tool error that
+/// quotes its output.
 pub async fn start(
     planned: &Planned,
     vars: &BTreeMap<String, String>,
@@ -411,5 +415,23 @@ async fn is_ready(port: u16, ready: Option<&str>) -> bool {
             status.starts_with("HTTP/1.") && status.as_bytes().get(9) == Some(&b'2')
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_withheld;
+
+    #[test]
+    fn a_service_is_not_told_of_the_machines_own_proxy() {
+        for name in [
+            "ALL_PROXY",
+            "all_proxy",
+            "GLOBAL_AGENT_HTTP_PROXY",
+            "GLOBAL_AGENT_HTTPS_PROXY",
+        ] {
+            assert!(is_withheld(name), "{name}");
+        }
+        assert!(!is_withheld("GLOBAL_AGENT_FORCE_GLOBAL_AGENT"));
     }
 }

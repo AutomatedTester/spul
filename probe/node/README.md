@@ -32,7 +32,10 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
   `ECONNREFUSED` and sent as `blocked`, and so is TLS to the ports of mail and
   FTP. The name of another machine has an address of its own that is nobody's
   (`dns.lookup`, `resolve4`), so a client that looks it up first is refused by
-  name, whatever the machine can look up. Connections to this machine are left alone. Worker threads do the
+  name, whatever the machine can look up. Connections to this machine are left
+  alone, but for one that asks a proxy other than Spul's for another machine, as
+  the `global-agent` package can: that is refused too, by what its HTTP request
+  says. One through a SOCKS proxy on this machine is not seen. Worker threads do the
   same, but for one made from text (`eval: true`) before Node.js 22.12. A UDP
   message is not seen.
 - **The clock.** Under a virtual clock: `Date`, `performance.now`,
@@ -157,7 +160,32 @@ are recorded as queries: `HSET cart:1`, with the keys and never a value.
   if it is a common one, or a script. node-redis's subscriptions are not
   recorded.
 
-Not yet: `pg` cursors and streams, older clients for Redis (`redis` before 5),
+What a service asks SQLite is recorded too, through
+[better-sqlite3](https://github.com/WiseLibs/better-sqlite3) (tested with 13.2),
+Node.js's own `node:sqlite`, [`@libsql/client`](https://github.com/tursodatabase/libsql-client-ts)
+on a file (with 0.18) and [sqlite3](https://github.com/TryGhost/node-sqlite3)
+(with 6.0):
+
+- A statement is recorded once it has run, or, with `iterate`, once its rows
+  are taken or no more of them are. A script given to `exec` is one record. A
+  `PRAGMA` is not recorded.
+- Only `sqlite3` answers later, so only its statements are work.
+- Under a virtual clock, `CURRENT_TIMESTAMP`, `datetime('now')`, `unixepoch()`
+  and SQLite's other functions for the time give the session's time, in a
+  column's default, a trigger and a view too. `sqlite3` and libSQL take no
+  functions, so theirs give the real time, which is reported as `escaped` once
+  a statement, or the schema it writes to, reads it.
+  So does the time of a `better-sqlite3` that is opened with `nativeBinding`
+  and has no addon where it looks for its own.
+- The probe keeps `PRAGMA trusted_schema` on, which its functions need. That
+  statement shows in better-sqlite3's `verbose` and to an authorizer.
+- Under a virtual clock a function for a date or time takes about 2 µs a call,
+  where SQLite's own takes a tenth of that. It counts in a query that calls it
+  for each of many rows.
+
+Not yet: `node:sqlite`'s tagged statements (`createTagStore`), an iterator that
+is dropped before its end, Prisma's own
+engine, `pg` cursors and streams, older clients for Redis (`redis` before 5),
 either client bundled into the application's own files, and `http2` servers.
 
 ```sh

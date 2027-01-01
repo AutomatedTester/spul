@@ -4,7 +4,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use spul_protocol::{
     codes::ErrorCode,
-    protocol::{Error, ErrorKind, Method, Response, JSONRPC},
+    protocol::{Error, ErrorKind, HandleReadResult, Method, Response, RunItem, RunResult, JSONRPC},
     tool::ToolError,
 };
 use tokio::net::TcpStream;
@@ -164,6 +164,33 @@ impl Client {
                 _ => continue,
             };
         }
+    }
+
+    /// Calls a method whose reply is a [`RunResult`], and reads the items
+    /// that the daemon cut from the reply to keep it short. A call that says
+    /// how long a reply may be (`max_bytes`) gets that reply as it is.
+    pub async fn call_run(&mut self, method: Method, params: Value) -> Result<RunResult, Failure> {
+        let unreadable = |e: serde_json::Error| {
+            let name = method.as_str();
+            Failure::Transport(format!("daemon sent an unreadable {name} result: {e}"))
+        };
+        let bounded = params.get("max_bytes").is_some();
+        let reply = self.call(method, params).await?;
+        let mut run: RunResult = serde_json::from_value(reply).map_err(unreadable)?;
+        while let Some(handle) = run.handles.iter().flatten().next().filter(|_| !bounded) {
+            let params = json!({ "handle": handle });
+            let reply = match self.call(Method::HandleRead, params).await {
+                // A busy daemon may have let go of the rest. The outcome
+                // stands, and the handle that is left says that items are missing.
+                Err(Failure::Rpc(_)) => break,
+                reply => reply?,
+            };
+            let part: HandleReadResult = serde_json::from_value(reply).map_err(unreadable)?;
+            let items: Vec<RunItem> = serde_json::from_value(part.value).map_err(unreadable)?;
+            run.items.extend(items);
+            run.handles = Some(part.handles);
+        }
+        Ok(run)
     }
 }
 
