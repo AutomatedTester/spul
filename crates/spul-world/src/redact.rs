@@ -600,6 +600,14 @@ mod tests {
         let want = json!({"result": {"cookies": [{"name": "sid", "value": hidden}],
             "bytes": {"type": "base64", "value": "eyJwaW4iOiJzcHVsOnJlZGFjdGVkIn0="}}});
         assert_eq!(reply, want);
+        // By Chrome's own protocol, and what is a script's.
+        let cdp = |key: &str| {
+            json!({"params": {"headers": {"Authorization": key, "a": "b"}},
+                   "args": [{"cookies": ["sid=x", {"name": "sid"}], "headers": [1, "a"]}]})
+        };
+        let mut sent = cdp("Bearer x");
+        redactor.messages(&mut sent);
+        assert_eq!(sent, cdp(hidden));
     }
 
     #[test]
