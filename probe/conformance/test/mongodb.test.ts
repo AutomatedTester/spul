@@ -316,6 +316,7 @@ test("PyMongo: two processes of a service make ids of their own", async (t) => {
 });
 
 test("PyMongo: a service on gevent's threads works on", async (t) => {
+  if (process.platform === "win32") return t.skip("gevent is not installed for the tests on Windows");
   const { conn, ask } = await shop(t, "PyMongo on gevent");
   assert.deepEqual([await ask("/"), await ask("/")], [1, 2]);
   await idle(conn);
