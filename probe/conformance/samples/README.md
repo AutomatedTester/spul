@@ -9,6 +9,7 @@ Spul, never worked around in a sample.
 | Sample | Framework | Database | Port |
 | --- | --- | --- | --- |
 | `express` | Express, zod, pino, axios | `pg`, migrations by node-pg-migrate | 4020 |
+| `mongoose` | Express, zod, pino, axios | MongoDB by Mongoose, its indexes by a script | 4023 |
 | `nest` | NestJS, class-validator, `@nestjs/axios` | TypeORM and its migrations | 4021 |
 | `flask` | Flask, marshmallow, requests, waitress | Flask-SQLAlchemy on psycopg, Flask-Migrate | 4022 |
 
@@ -37,7 +38,8 @@ stays down the return stands, as `label_pending`. Times are ISO 8601.
 - `suite` is one suite that runs unchanged against each of them through Spul,
   with the services, databases and slices in `spul.toml`. The carrier is a
   fixture there. `spul test run --selection all --filter npm:@spul/samples`
-  builds what it needs and runs it; it needs Postgres's programs.
-- The conformance suite runs on each too (`../src/probes.ts`). `conformance/`
+  builds what it needs and runs it; it needs Postgres's programs, and
+  `mongod`.
+- The conformance suite runs on each framework too (`../src/probes.ts`). `conformance/`
   in a sample is the app itself with the paths of `../fixtures/README.md`
   added, so every request passes through the app's own middleware.

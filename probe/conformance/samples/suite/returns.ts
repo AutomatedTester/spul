@@ -3,10 +3,10 @@
 // another company's, books a label for each parcel.
 import assert from "node:assert/strict";
 import type { NetworkBody, Session } from "../../../../client/ts/src/index.ts";
-import { suite } from "./harness.ts";
+import { suite, type Test } from "./harness.ts";
 
 const LABELS = "https://api.parcels.example/v1/labels";
-const asked = {
+export const asked = {
   order: 1001,
   email: "sam@example.com",
   reason: "damaged",
@@ -22,8 +22,8 @@ interface Reply {
   body: any;
 }
 
-/** The suite, against the sample on `stack`, which is the service `returns-<stack>`. */
-export function returnsSuite(stack: string): void {
+/** The suite, against the sample on `stack`, which is the service `returns-<stack>`. Gives what declares another test of it. */
+export function returnsSuite(stack: string): Test {
   const test = suite();
   const service = `returns-${stack}`;
 
@@ -66,7 +66,7 @@ export function returnsSuite(stack: string): void {
   test(`${stack}: what a request does is in its trace`, async (session) => {
     await ask(session, "POST", "/returns", asked);
     const { events } = await session.timeline({ streams: ["service", "network"] });
-    const insert = events.find((e) => /^INSERT INTO "?returns"?/i.test((e.body as { statement?: string }).statement ?? ""));
+    const insert = events.find((e) => /^(INSERT INTO "?returns"?|insert returns$)/i.test((e.body as { statement?: string }).statement ?? ""));
     assert.ok(insert, "the insert is recorded");
     const label = events.find((e) => (e.body as { url?: string }).url === LABELS);
     assert.ok(label?.origin?.trace_id, "the call to the carrier is in a trace");
@@ -132,4 +132,6 @@ export function returnsSuite(stack: string): void {
     assert.equal(await answer("/returns/1/label"), 502);
     assert.deepEqual(await carrierSaid(session), Array(6).fill(503));
   });
+
+  return test;
 }

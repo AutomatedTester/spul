@@ -643,10 +643,10 @@ migrations = "examples/checkout/db/pricing/migrations"
 # database that the framework's own command builds. The carrier they book
 # parcels with is another company's, so a fixture answers for it.
 [build.targets."npm:@spul/samples"]
-inputs = ["e2e/src"]
-deps = ["cargo:spul", "npm:@spul/client", "npm:@spul/probe-node", "npm:@spul/sample-express", "npm:@spul/sample-nest", "py:spul-probe", "py:sample-flask"]
+inputs = ["e2e/src", "examples/shop/suite/bug.ts"]
+deps = ["cargo:spul", "npm:@spul/client", "npm:@spul/probe-node", "npm:@spul/sample-express", "npm:@spul/sample-mongoose", "npm:@spul/sample-nest", "py:spul-probe", "py:sample-flask"]
 world = true
-env = ["SPUL_BIN", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON"]
+env = ["SPUL_BIN", "SPUL_MONGOD", "SPUL_REQUIRE_MONGODB", "SPUL_POSTGRES_BIN", "SPUL_REQUIRE_POSTGRES", "SPUL_PROBE_NODE", "SPUL_PROBE_PYTHON"]
 
 [services.returns-express]
 start = ["node", "dist/server.js"]
@@ -666,6 +666,26 @@ inputs = ["probe/conformance/samples/express/migrations"]
 
 [slices.returns-express]
 services = ["returns-express"]
+
+[services.returns-mongoose]
+start = ["node", "dist/server.js"]
+dir = "probe/conformance/samples/mongoose"
+runtime = "node"
+port = 4023
+database = "returns-mongoose"
+ready = "/healthz"
+
+[databases.returns-mongoose]
+engine = "mongodb"
+variable = "MONGODB_URI"
+
+[databases.returns-mongoose.migrate]
+command = ["npm", "run", "migrate"]
+dir = "probe/conformance/samples/mongoose"
+inputs = ["probe/conformance/samples/mongoose/src/migrate.ts", "probe/conformance/samples/mongoose/src/returns/model.ts"]
+
+[slices.returns-mongoose]
+services = ["returns-mongoose"]
 
 [services.returns-nest]
 start = ["node", "dist/main.js"]
@@ -712,6 +732,10 @@ slice = "returns-flask"
 [[world.overrides]]
 tests = "@spul/samples::express: *"
 slice = "returns-express"
+
+[[world.overrides]]
+tests = "@spul/samples::mongoose: *"
+slice = "returns-mongoose"
 
 [[world.overrides]]
 tests = "@spul/samples::nest: *"
