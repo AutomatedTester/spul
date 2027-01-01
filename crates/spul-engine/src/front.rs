@@ -6,6 +6,11 @@
 //! clock moves, so the page has settled as far as it can: [`Front`] tells
 //! the settle it is idle then. The probe goes on saying what it waits for,
 //! so the next settle finds out the same way.
+//!
+//! A page on its way to the next one is the exception. Until the answer
+//! comes, Chrome runs no script in its tab, so nothing can be asked of it and
+//! no clock in it moved. Whoever waits for it moves the clock of the services
+//! until they answer ([`Beside::awaits_next_page`]).
 
 use std::{
     sync::{Arc, Mutex},
@@ -45,6 +50,8 @@ enum At {
 
 /// A session's page, with the slice it is in front of.
 pub(crate) struct Front<'a> {
+    /// The page's tab, by the browser's name for it.
+    context: &'a str,
     page: &'a dyn BrowserSession,
     slice: Arc<slice::Live>,
     holder: Holder,
@@ -65,12 +72,14 @@ struct Seen {
 
 impl<'a> Front<'a> {
     pub(crate) fn new(
+        context: &'a str,
         page: &'a dyn BrowserSession,
         slice: Arc<slice::Live>,
         holder: Holder,
         recorder: &'a Recorder,
     ) -> Front<'a> {
         Front {
+            context,
             page,
             slice,
             holder,
@@ -111,7 +120,12 @@ impl<'a> Front<'a> {
     /// has no part in a background image, say.
     fn at(&self, ready: Vec<String>) -> At {
         let seen = self.seen.lock().expect("seen lock");
-        busy_with(&seen.reasons, self.slice.asked_by_page(), ready)
+        busy_with(
+            &seen.reasons,
+            self.context,
+            self.slice.asked_by_page(),
+            ready,
+        )
     }
 
     /// Whether the services settle. That they do not is for the page's own
@@ -122,6 +136,14 @@ impl<'a> Front<'a> {
             Err(e) if e.data.kind == ErrorKind::NotIdle => Ok(false),
             Err(e) => Err(ToolError::Internal(e.message)),
         }
+    }
+
+    /// Whether the tab has asked for its next page and has no answer.
+    fn is_asking(&self) -> bool {
+        let asked = self.slice.asked_by_page();
+        asked
+            .iter()
+            .any(|c| c.document.as_deref() == Some(self.context))
     }
 
     /// Names what the services were at when the page did not settle.
@@ -189,9 +211,22 @@ impl<'a> Front<'a> {
 }
 
 /// What a page with these busy reasons is at: see [`Front::at`].
-fn busy_with(reasons: &[String], mut open: Vec<OpenCall>, mut ready: Vec<String>) -> At {
+/// `tab` is what shows the page.
+fn busy_with(reasons: &[String], tab: &str, mut open: Vec<OpenCall>, mut ready: Vec<String>) -> At {
     let (mut requests, mut held_up) = (0, 0);
-    for reason in reasons {
+    // Last, so that a frame's own request is not taken for the next page's.
+    let (leaving, others): (Vec<_>, Vec<_>) = reasons.iter().partition(|r| is_leaving(r));
+    for reason in others.into_iter().chain(leaving) {
+        if is_leaving(reason) {
+            let framed = reason.starts_with("frame ");
+            let its = |c: &OpenCall| c.document.as_ref().is_some_and(|d| (d != tab) == framed);
+            let Some(at) = open.iter().position(its) else {
+                return At::Itself;
+            };
+            open.swap_remove(at);
+            requests += 1;
+            continue;
+        }
         // Its own if it is there, else one a redirect led to.
         let its = |c: &OpenCall| is_for(reason, &c.method, &c.url);
         let at = open.iter().position(its).or_else(|| {
@@ -222,6 +257,13 @@ fn busy_with(reasons: &[String], mut open: Vec<OpenCall>, mut ready: Vec<String>
         (0, _) if !others => At::Itself,
         _ => At::HeldUp,
     }
+}
+
+/// Whether a busy reason says that the page, or a frame in it, is on its way to
+/// another. It stays as it is until the service it asked has answered.
+fn is_leaving(reason: &str) -> bool {
+    let reason = reason.trim_start_matches("frame ");
+    reason == "navigation" || reason == "leaving"
 }
 
 /// Whether a busy reason that is no request of its own may be waiting for
@@ -377,6 +419,36 @@ impl Beside for Front<'_> {
         self.holder.hold_responses(true).await;
         self.slice.step_to(to_ms).await
     }
+    async fn awaits_next_page(&self) -> ActResult<bool> {
+        let leaves = {
+            let seen = self.seen.lock().expect("seen lock");
+            seen.reasons
+                .iter()
+                .any(|r| is_leaving(r) && !r.starts_with("frame "))
+        };
+        Ok(leaves && self.is_asking())
+    }
+    /// Asks nothing of the page, so it serves while one is being opened.
+    async fn until_next_page_waits(&self) -> ActResult<()> {
+        let gate = self.slice.gate();
+        let mut changes = gate.changes();
+        loop {
+            changes.borrow_and_update();
+            if self.is_asking()
+                && self.settled().await?
+                && self.is_asking()
+                && !matches!(self.slice.standing(), Standing::Busy(_))
+            {
+                return Ok(());
+            }
+            if changes.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+    async fn step_ahead(&self, to_ms: f64) -> ActResult<u64> {
+        self.slice.step_to(to_ms).await
+    }
 }
 
 impl Drop for Front<'_> {
@@ -419,10 +491,48 @@ mod tests {
     }
 
     #[test]
+    fn a_page_on_its_way_waits_for_the_next_one_and_for_no_other_request() {
+        let call = |url: &str, document: Option<&str>| OpenCall {
+            request: url.into(),
+            from: "browser".into(),
+            to: "shop".into(),
+            method: "GET".into(),
+            url: url.into(),
+            periodic: false,
+            trace_id: None,
+            held: None,
+            queued: false,
+            redirected: false,
+            document: document.map(str::to_owned),
+            key: None,
+            given_up: false,
+        };
+        let at = |reasons: &[&str], open: Vec<OpenCall>| {
+            let reasons: Vec<_> = reasons.iter().map(|r| r.to_string()).collect();
+            busy_with(&reasons, "tab", open, Vec::new())
+        };
+        let (page, data) = ("http://shop/next", "http://shop/data");
+        assert_eq!(
+            at(&["navigation"], vec![call(page, Some("tab"))]),
+            At::Services
+        );
+        assert_eq!(at(&["navigation"], vec![call(data, None)]), At::Itself);
+        let both = vec![call(data, None), call(page, Some("tab"))];
+        let reasons = ["navigation", "fetch GET http://shop/data"];
+        assert_eq!(at(&reasons, both.clone()), At::Services);
+        assert_eq!(at(&["navigation", "timer"], both), At::Itself);
+        let framed = || vec![call(page, Some("frame"))];
+        assert_eq!(at(&["navigation"], framed()), At::Itself);
+        assert_eq!(at(&["frame navigation"], framed()), At::Services);
+        let framed = ["navigation", "iframe http://shop/next"];
+        assert_eq!(at(&framed, vec![call(page, Some("tab"))]), At::Itself);
+    }
+
+    #[test]
     fn code_and_markup_can_wait_for_a_request_but_nothing_else_can() {
         let at = |reasons: &[&str], ready: &[&str]| {
             let texts = |list: &[&str]| list.iter().map(|r| r.to_string()).collect::<Vec<_>>();
-            busy_with(&texts(reasons), Vec::new(), texts(ready))
+            busy_with(&texts(reasons), "tab", Vec::new(), texts(ready))
         };
         let (page, part) = ("import GET http://shop/page.js", "GET http://shop/part.js");
         let needs = "import GET http://shop/part.js";

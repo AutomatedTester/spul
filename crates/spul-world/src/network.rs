@@ -2398,6 +2398,9 @@ impl Task {
                 service: named.0,
                 path: named.1,
                 redirected: redirect_count > 0,
+                document: navigation
+                    .then(|| params["context"].as_str().map(str::to_owned))
+                    .flatten(),
                 headers: page_headers(&request["headers"], &asked.1, traceparent.as_deref()),
                 body: Bytes::new(),
                 taped_as: taped.then(|| tape::to_taped(&asked.1, app.as_deref())),

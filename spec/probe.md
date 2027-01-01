@@ -545,7 +545,17 @@ the animations the page drives, `Math.random` and
   - Moving the clock runs everything due by then, whoever set it, also in
     the services. Services' own timers and responses a world holds are not
     sought out: those wait for `clock.advance`, which itself moves exactly
-    as far as it was asked to.
+    as far as it was asked to. A page on its way, below, is the exception.
+  - A page on its way to another, or one that `app.open` opens, may wait for
+    a service that itself waits for the clock, as one does that tries a
+    failed call again a second later. Nothing can be asked of such a page:
+    Chrome runs no script in a tab until the answer is there. So whatever
+    waits for the page, `clock.advance` too, moves the clock to the services'
+    next timers until they have answered, by 60 seconds at most, and says
+    `not_idle` after that. The next page loads at the time the last one was
+    left, and is moved to where the clock is once it has settled: what it
+    reads of the time as it loads is that much early. A frame on its way to
+    another page is not sought out: it waits for `clock.advance`.
   - A document that loads after such a move starts at the clock's new
     position, so the daemon replaces the clock's preload script before it
     moves on.

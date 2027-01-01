@@ -506,7 +506,13 @@ impl Live {
         };
         let slice = self.slice()?;
         let holder = self.gate.lock().await.as_ref().map(SessionGate::holder)?;
-        Some(Front::new(page.tab.as_ref(), slice, holder, &page.recorder))
+        Some(Front::new(
+            page.tab.context(),
+            page.tab.as_ref(),
+            slice,
+            holder,
+            &page.recorder,
+        ))
     }
 
     /// The app as settling and the clock take it: `front`, if there is one.
@@ -574,6 +580,29 @@ impl Live {
         let page = self.app(&front);
         let settled = soon.settle_page(page, self.writer.as_ref(), LOAD_CEILING);
         settled.await.map_err(|e| explain(&front, e))?;
+        self.settle_slice().await
+    }
+
+    /// Opens `url`, and says whether the clock moved for it: a service may
+    /// wait for a timer before it answers.
+    async fn load(&self, url: &str) -> EngineResult<bool> {
+        let front = self.front().await;
+        let documents = self.documents();
+        let opening = self.place.open(url);
+        match self.soon(&front, &documents) {
+            Some(soon) => soon.open(self.writer.as_ref(), opening).await,
+            None => Ok(opening.await.map(|()| false)?),
+        }
+    }
+
+    /// Moves a page that loaded before the clock moved to where it is now.
+    async fn catch_up(&self) -> EngineResult<()> {
+        let front = self.front().await;
+        let documents = self.documents();
+        if let Some(soon) = self.soon(&front, &documents) {
+            let caught = soon.catch_up(self.app(&front), self.writer.as_ref(), LOAD_CEILING);
+            caught.await.map_err(|e| explain(&front, e))?;
+        }
         self.settle_slice().await
     }
 
@@ -1576,8 +1605,11 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
-            live.place.open(&params.url).await?;
+            let late = live.load(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
+            if late {
+                live.catch_up().await?;
+            }
             // A page's own are on the run already: its recorder hears them.
             if let Place::Native(_) = live.place {
                 for (level, text) in settled.logs {
