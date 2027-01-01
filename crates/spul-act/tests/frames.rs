@@ -16,7 +16,10 @@ use spul_browser::{
     BrowserSession,
 };
 use spul_protocol::{
-    protocol::{ActPerformParams, ErrorKind, Intent, Locator, Node},
+    protocol::{
+        ActPerformParams, AssertStateParams, AttributeExpectation, ErrorKind, Intent, Locator,
+        Node, Outcome, StateExpectation,
+    },
     timeline::{Origin, RunOutcome, Stream},
     tool::ToolResult,
 };
@@ -738,5 +741,35 @@ async fn a_date_in_a_frame_of_another_site_is_typed_as_its_value() {
     app.says("2026-12-31 true").await;
     let wrong = app.try_act(Intent::Type, "textbox", "Day", Some("New year"));
     assert_eq!(wrong.await.unwrap_err().data.kind, ErrorKind::InvalidParams);
+    app.close().await;
+}
+
+#[tokio::test]
+async fn the_attributes_of_what_a_frame_shows_are_read_in_the_frame() {
+    let page = "<!doctype html><title>Shop</title><a href=/shop>Around</a>\
+        <iframe src='SITE/terms'></iframe>";
+    let terms = "<!doctype html><a href=/terms.pdf target=_blank>Terms</a>";
+    let Some(app) = App::open(&[("page", page), ("terms", terms)]).await else {
+        return;
+    };
+    for (name, href, is) in [
+        ("Around", "/shop", Outcome::Pass),
+        ("Terms", "/terms.pdf", Outcome::Pass),
+        ("Terms", "/shop", Outcome::Fail),
+    ] {
+        let want = AttributeExpectation::Value(href.into());
+        let params = AssertStateParams {
+            session: "s".into(),
+            locator: Some(locator("link", name)),
+            expect: StateExpectation {
+                attributes: Some([("href".to_owned(), want)].into()),
+                ..StateExpectation::default()
+            },
+        };
+        let actor = Actor::new(app.browser.as_ref(), &app.tree, &Discard);
+        let found = within(actor.assert_state(&params)).await;
+        let found = found.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(found.outcome, is, "{name}: {}", found.detail);
+    }
     app.close().await;
 }
