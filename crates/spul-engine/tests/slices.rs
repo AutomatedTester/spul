@@ -2448,10 +2448,17 @@ const ASKS_AS_IT_STARTS: &str = r#"
 import http.server, json, os, threading, urllib.error, urllib.request
 
 said = []
+pricing = os.environ.get("SPUL_SERVICE_PRICING_URL")
+def up():
+    try:
+        return urllib.request.urlopen(pricing + "/healthz")
+    except OSError:
+        return None
 def ask():
+    while not up(): pass
     for _ in range(2):
         try:
-            said.append(urllib.request.urlopen(os.environ["SPUL_SERVICE_PRICING_URL"] + "/rate").status)
+            said.append(urllib.request.urlopen(pricing + "/rate").status)
         except urllib.error.HTTPError as e:
             said.append(e.code)
 
