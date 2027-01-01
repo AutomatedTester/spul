@@ -37,7 +37,12 @@ test("the bundle carries the atoms' licence notice", async () => {
 test("a fix for the atoms that no longer fits stops the bundle, and names the bug", () => {
   for (const fix of ATOMS_FIXES) {
     assert.throws(() => fixed("function computeName() {}", fix), (error: Error) => error.message.includes(fix.bug));
-    assert.throws(() => fixed(fix.from + fix.from, fix), /no longer fits/);
+    const fits = fix.edits.map(({ from }) => from).join("");
+    fixed(fits, fix);
+    for (const { from } of fix.edits) {
+      assert.throws(() => fixed(fits.replace(from, ""), fix), /no longer fits/);
+      assert.throws(() => fixed(fits + from, fix), /no longer fits/);
+    }
   }
 });
 

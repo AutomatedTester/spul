@@ -29,32 +29,83 @@ const ATOMS_NOTICE = `//
 export interface AtomsFix {
   file: string;
   bug: string;
-  from: string;
-  to: string;
+  edits: { from: string; to: string }[];
 }
 
 export const ATOMS_FIXES: AtomsFix[] = [
   {
     // A child's text was trimmed before it was joined to its parent's, so
-    // `Change<span> plan</span>` was named "Changeplan". Only the finished name
-    // is trimmed.
+    // `Change<span> plan</span>` was named "Changeplan". These are the edits of
+    // https://github.com/SeleniumHQ/selenium/pull/18537: take them out once the
+    // release of @selenium/atoms in package.json has it.
     file: "core/accessibility/accname.js",
     bug: "https://github.com/SeleniumHQ/selenium/issues/18534",
-    from:
-      "const content = normalize(fromContent(element, t));\n        if (content !== '') {\n            return { text: content, source: 'content' };",
-    to:
-      "const content = fromContent(element, t);\n        if (normalize(content) !== '' || (t.recursive && content !== '' && attribute(element, 'title') === null)) {\n            return { text: t.recursive ? content : normalize(content), source: 'content' };",
+    edits: [
+      // Only the finished name is trimmed.
+      {
+        from: `
+        const content = normalize(fromContent(element, t));
+        if (content !== '') {
+            return { text: content, source: 'content' };
+        }
+`,
+        to: `
+        const raw = fromContent(element, t);
+        const content = normalize(raw);
+        if (content !== '') {
+            return { text: t.recursive ? raw : content, source: 'content' };
+        }
+        if (t.recursive) {
+            unjoined = raw;
+        }
+`,
+      },
+      {
+        from: "    // 2F, 2H\n",
+        to: "    // 2F, 2H\n    let unjoined = '';\n",
+      },
+      // A child of only white space still parts the words around it.
+      {
+        from: "    return { text: '', source: 'none' };\n}\nfunction traversal(",
+        to: "    return { text: unjoined, source: 'none' };\n}\nfunction traversal(",
+      },
+      // A line break that is not shown parts nothing.
+      {
+        from: `
+        if (childElement.localName === 'br') {
+            text += ' ';
+            continue;
+        }
+        const childState = t.includeHidden ? 'rendered' : hiddenState(childElement, t.context);
+        if (childState === 'subtree' || childState === 'contents') {
+            continue;
+        }
+`,
+        to: `
+        const childState = t.includeHidden ? 'rendered' : hiddenState(childElement, t.context);
+        if (childState === 'subtree' || childState === 'contents') {
+            continue;
+        }
+        if (childElement.localName === 'br') {
+            text += ' ';
+            continue;
+        }
+`,
+      },
+    ],
   },
 ];
 
 const noLongerFits = ({ file, bug }: AtomsFix) =>
   new Error(`the fix for ${file} no longer fits: see whether @selenium/atoms has its own by now (${bug})`);
 
-/** `source` with the fix, which has to fit in exactly one place. */
+/** `source` with the fix, each edit of which has to fit in exactly one place. */
 export function fixed(source: string, fix: AtomsFix): string {
-  const { from, to } = fix;
-  if (source.split(from).length !== 2) throw noLongerFits(fix);
-  return source.replace(from, () => to);
+  for (const { from, to } of fix.edits) {
+    if (source.split(from).length !== 2) throw noLongerFits(fix);
+    source = source.replace(from, () => to);
+  }
+  return source;
 }
 
 /** Puts the atoms right. A bundle that has them needs every fix, so one whose
