@@ -66,6 +66,12 @@ and where, is in [Supported frameworks](frameworks.md).
   transparent can.
 - **A list item has no name of its own**, so a part of its text does not find it. A
   table row has: its text.
+- **A date is typed as its value**, such as `type("2026-12-31")` or
+  `type("14:30")`, however the browser shows it. Spul presses the keys that a
+  person would, in the order that the browser's language has. In some languages,
+  such as Arabic and Persian, it does not know that order, and says that it could
+  not tell. No key sets a colour input, so nothing can yet. Nor can a date be typed
+  whole into a page that leaves as soon as the field changes: that fails.
 - **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
   it, such as a payment form from another company. It does not see into a closed
   shadow root either.

@@ -8,6 +8,7 @@
 //! compare with when the caller names none.
 
 pub mod baseline;
+mod cancelled;
 mod causes;
 mod code;
 mod line;
@@ -450,11 +451,12 @@ fn walk<'a>(run: Side<'a>, baseline: Side<'a>, options: &Options, apart: bool) -
         (Some(oa), Some(ob)) if apart => Code::of_both((&all_a, oa), (&all_b, ob)),
         _ => Default::default(),
     };
-    let part = |all: &[&'a Event]| -> Vec<&'a Event> {
-        let kept = all.iter().copied();
+    let (told_a, told_b) = cancelled::told_once((&all_a, oa.as_deref()), (&all_b, ob.as_deref()));
+    let part = |all: &[&'a Event], told: &HashSet<u64>| -> Vec<&'a Event> {
+        let kept = all.iter().copied().filter(|e| !told.contains(&e.seq));
         kept.filter(|e| takes_part(e, options)).collect()
     };
-    let (mut a, mut b) = (part(&all_a), part(&all_b));
+    let (mut a, mut b) = (part(&all_a, &told_a), part(&all_b, &told_b));
     let group = on_virtual_clock(&all_a) && on_virtual_clock(&all_b);
     // With the app's own files still there: one stands between two trees.
     let (tra, trb) = (trees(&a, group), trees(&b, group));
