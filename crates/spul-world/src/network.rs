@@ -1485,7 +1485,7 @@ fn bytes_text(v: &Value) -> Option<String> {
 }
 
 /// Whether a request with this method can carry a body worth taping.
-fn has_request_body(method: &str) -> bool {
+pub fn has_request_body(method: &str) -> bool {
     !["GET", "HEAD", "OPTIONS"]
         .iter()
         .any(|m| m.eq_ignore_ascii_case(method))
