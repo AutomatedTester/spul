@@ -12,7 +12,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use serde_json::{json, Value};
 use spul_act::{settle, ActResult, Actor, SettleFrom};
 use spul_browser::{
-    browser::{Browser, LaunchOptions},
+    browser::{Browser, LaunchOptions, Tab},
     BrowserSession,
 };
 use spul_protocol::{
@@ -119,7 +119,8 @@ async fn serve(pages: &[(&'static str, &str)]) -> String {
 }
 
 struct App {
-    browser: Arc<Browser>,
+    whole: Arc<Browser>,
+    browser: Arc<Tab>,
     tree: WebTree,
 }
 
@@ -138,7 +139,10 @@ impl App {
                 return None;
             }
         };
-        let browser = Arc::new(within(Browser::launch(&options)).await.unwrap());
+        let whole = Arc::new(within(Browser::launch(&options)).await.unwrap());
+        // A tab of its own, as each session has. Firefox never gives its first
+        // tab the focus.
+        let browser = Arc::new(within(whole.isolated()).await.unwrap());
         let tree = within(WebTree::install(browser.clone())).await.unwrap();
         within(browser.add_preload_script(&format!(
             "(send) => {{\n{IDLE_PROBE}\n\
@@ -150,7 +154,11 @@ impl App {
         )))
         .await
         .unwrap();
-        let app = App { browser, tree };
+        let app = App {
+            whole,
+            browser,
+            tree,
+        };
         within(app.browser.navigate(&serve(pages).await))
             .await
             .unwrap();
@@ -235,9 +243,10 @@ impl App {
 
     async fn close(self) {
         drop(self.tree);
-        let browser =
-            Arc::try_unwrap(self.browser).unwrap_or_else(|_| panic!("browser still shared"));
-        within(browser.close()).await.unwrap();
+        let tab = Arc::try_unwrap(self.browser).unwrap_or_else(|_| panic!("tab still shared"));
+        within(tab.close()).await.unwrap();
+        let whole = Arc::try_unwrap(self.whole).unwrap_or_else(|_| panic!("browser still shared"));
+        within(whole.close()).await.unwrap();
     }
 }
 
@@ -711,5 +720,23 @@ async fn a_key_goes_to_what_has_the_focus_in_a_frame() {
     app.press("ArrowDown", None).await;
     app.says("Escape on input true, Tab on input true, ArrowDown on button true,")
         .await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_date_in_a_frame_of_another_site_is_typed_as_its_value() {
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <iframe src='SITE/stay'></iframe>";
+    let stay = "<!doctype html><label>Day <input type=date></label><p id=log></p>\
+        <script>addEventListener('input', (e) => {\
+          if (e.target.value) log.textContent = `${e.target.value} ${e.isTrusted}`; })</script>";
+    let Some(app) = App::open(&[("page", page), ("stay", stay)]).await else {
+        return;
+    };
+    app.act(Intent::Type, "textbox", "Day", Some("2026-12-31"))
+        .await;
+    app.says("2026-12-31 true").await;
+    let wrong = app.try_act(Intent::Type, "textbox", "Day", Some("New year"));
+    assert_eq!(wrong.await.unwrap_err().data.kind, ErrorKind::InvalidParams);
     app.close().await;
 }
