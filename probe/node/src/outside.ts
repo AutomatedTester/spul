@@ -204,17 +204,59 @@ export function installOutside(outside: Outside, blocked: Blocked): void {
   net.Socket.prototype.connect = function (this: net.Socket, ...args: unknown[]): net.Socket {
     const to = destination(args);
     const host = to && named(to.host ?? "localhost");
-    if (!to || !host || isHere(host) || !isPort(to.port)) return connect.apply(this, args);
+    if (!to || !host || !isPort(to.port)) return connect.apply(this, args);
     const port = Number(to.port);
+    if (isHere(host)) {
+      // Not before it connects, as that puts a socket's own `write` back.
+      connect.apply(this, args);
+      if (port !== outside.proxy.port) watchProxy(this, blocked);
+      return this;
+    }
     const listener = (Array.isArray(args[0]) ? args[0] : args).findLast((arg) => typeof arg === "function") as Listener | undefined;
     if (isUndicis(to)) return throughTunnel(this, outside, { host, port }, connect, listener);
     blocked(host, port);
-    const message = `Spul refused a connection to ${host}:${port}: a test reaches other machines only by HTTP, which its world answers`;
-    const error = Object.assign(new Error(message), { code: "ECONNREFUSED", syscall: "connect", address: host, port });
+    const error = refusal(host, port, "a test reaches other machines only by HTTP, which its world answers");
     // As one whose name nobody knows, so that Node.js itself fails it.
     const lookup = (_host: string, _options: unknown, done: (error: Error) => void) => later(() => done(error));
     return connect.call(this, { ...to, host: "refused.invalid", port, lookup }, listener);
   } as typeof net.Socket.prototype.connect;
+}
+
+const refusal = (host: string, port: number, why: string) =>
+  Object.assign(new Error(`Spul refused a connection to ${host}:${port}: ${why}`), { code: "ECONNREFUSED", syscall: "connect", address: host, port });
+
+/** The first line of what is asked of a proxy: a tunnel to a host, or a whole URL. */
+const TO_PROXY = /^(?:CONNECT ([^\s/]+)|[A-Z]+ (http:\/\/[^\s/?#]+)\S*) HTTP\/1\.[01]\r\n/;
+
+/** The other machine that `chunk` asks a proxy for, if it does. */
+function askedOfProxy(chunk: unknown): { host: string; port: number } | undefined {
+  if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) return undefined;
+  const text = typeof chunk === "string" ? chunk : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString("latin1", 0, 8192);
+  const [, tunnel, url] = TO_PROXY.exec(text) ?? [];
+  const at = tunnel ? `http://${tunnel}` : url;
+  if (!at || !URL.canParse(at)) return undefined;
+  const { hostname, port } = new URL(at);
+  const host = named(hostname.replace(/^\[|\]$/g, ""));
+  return isHere(host) ? undefined : { host, port: Number(port || 80) };
+}
+
+/**
+ * Refuses what `socket`, which connects to this machine, asks for when that
+ * is another machine: something here is then a proxy that is not Spul's, as
+ * a machine's own is, and would pass the request on unseen. Clients such as
+ * the `global-agent` package have variables of their own that name one. Only
+ * what is written first is read, as a body may say anything.
+ */
+function watchProxy(socket: net.Socket, blocked: Blocked): void {
+  const write = socket.write as (...args: unknown[]) => boolean;
+  socket.write = function (this: net.Socket, ...args: unknown[]): boolean {
+    socket.write = write as typeof socket.write;
+    const to = askedOfProxy(args[0]);
+    if (!to) return write.apply(this, args);
+    blocked(to.host, to.port);
+    this.destroy(refusal(to.host, to.port, "it was asked of a proxy on this machine that is not Spul's"));
+    return false;
+  } as typeof socket.write;
 }
 
 const isPort = (port: unknown) => port !== "" && Number.isInteger(Number(port)) && Number(port) >= 0 && Number(port) < 65536;
