@@ -13,7 +13,7 @@
 //! the virtual clock.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
@@ -632,8 +632,8 @@ pub(crate) struct Live {
     /// with no request or job under way. What sets them is no request: one may
     /// ask a queue for messages all the while.
     idle_timers: Mutex<BTreeMap<(String, u64), IdleTimers>>,
-    /// The calls each service had open then, by request.
-    idle_calls: Mutex<HashSet<String>>,
+    /// The calls each service had open then.
+    idle_calls: Mutex<Vec<Question>>,
     /// What the hub's and the gate's changes read when the slice was last
     /// sure to stand still. Until one moves on, or a timer runs, it still
     /// does.
@@ -643,12 +643,30 @@ pub(crate) struct Live {
     stood: Mutex<HashMap<Shape, u32>>,
 }
 
-/// The timers a process had set when its slice last stood idle.
+/// The timers a process had set when its service last stood idle.
 struct IdleTimers {
-    /// How many, without one that has run since for a page on its way.
+    /// How many, without one that has run since and was not set again.
     set: u64,
     /// When the first of them was due, until it has run.
     next_due_ms: Option<f64>,
+}
+
+impl IdleTimers {
+    /// How many of those it has now were set since. One that is due before
+    /// any it had then is, even when it put another of them off.
+    fn set_since(&self, now: &ProbeClockState) -> u64 {
+        let sooner = matches!((now.next_due_ms, self.next_due_ms), (Some(a), Some(b)) if a < b);
+        now.pending.saturating_sub(self.set).max(sooner.into())
+    }
+}
+
+/// A call by what it asks for: who asks, the method and the URL. A service
+/// that asks another again and again has a new call each time, which is the
+/// same as the one before.
+type Question = (String, String, String);
+
+fn question(call: &OpenCall) -> Question {
+    (call.from.clone(), call.method.clone(), call.url.clone())
 }
 
 /// What is under way in a slice, by the names this run of it has: the work
@@ -700,19 +718,22 @@ impl Live {
         let before = self.idle_timers.lock().expect("timers lock");
         let sets = states.iter().map(|(service, pid, state)| {
             let process = (service.clone(), *pid);
-            let had = before.get(&process).map_or(0, |idle| idle.set);
-            (process, state.pending.saturating_sub(had) as usize)
+            let idle = before.get(&process);
+            let since = idle.map_or(state.pending, |idle| idle.set_since(state));
+            (process, since as usize)
         });
         let sets: BTreeMap<_, _> = sets.collect();
         let set = |service: &str| {
             let its = sets.iter().filter(|((name, _), _)| name == service);
             its.map(|(_, set)| set).sum::<usize>()
         };
-        let idle_calls = self.idle_calls.lock().expect("calls lock");
-        let asking = |service: &str| {
-            let its = calls.iter().filter(|c| c.from == service);
-            its.filter(|c| !idle_calls.contains(&c.request)).count()
-        };
+        let mut since: Vec<Question> = calls.iter().map(question).collect();
+        for idle in self.idle_calls.lock().expect("calls lock").iter() {
+            if let Some(at) = since.iter().position(|call| call == idle) {
+                since.swap_remove(at);
+            }
+        }
+        let asking = |service: &str| since.iter().filter(|(from, ..)| from == service).count();
         let mut work: BTreeMap<&str, usize> = BTreeMap::new();
         for (service, w) in &busy {
             if is_work(w) {
@@ -741,9 +762,8 @@ impl Live {
             }
         }
         let mut idle = self.idle_calls.lock().expect("calls lock");
-        idle.retain(|request| calls.iter().any(|c| c.request == *request));
-        let its = calls.into_iter().filter(|c| !works(&c.from));
-        idle.extend(its.map(|c| c.request));
+        idle.retain(|(from, ..)| works(from));
+        idle.extend(calls.iter().filter(|c| !works(&c.from)).map(question));
     }
 
     pub(crate) fn standing(&self) -> Standing {
@@ -1134,28 +1154,49 @@ impl Live {
         self.step_past(stop, true).await
     }
 
-    /// Notes which processes ran the first timer they had when the slice last
-    /// stood idle, and did not set it again: the next that is set is one more.
-    /// Any other may have been set since, so it does not count. `before` is
-    /// empty unless a page is on its way.
-    fn idle_timers_ran(
-        &self,
-        stop: f64,
-        before: &[(String, u64, ProbeClockState)],
-        after: &[(String, u64, ProbeClockState)],
-    ) {
+    /// How many timers each process has whose first one, of those it had when
+    /// its service last stood idle, is due at `stop`.
+    async fn idle_timers_due(&self, stop: f64) -> EngineResult<BTreeMap<(String, u64), u64>> {
+        let due: BTreeSet<_> = {
+            let mut idle = self.idle_timers.lock().expect("timers lock");
+            let due = idle.iter_mut().filter_map(|(process, idle)| {
+                let due = idle.next_due_ms.take_if(|due| *due <= stop)?;
+                // One that was due before was cleared.
+                (due == stop).then(|| process.clone())
+            });
+            due.collect()
+        };
+        if due.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let states = self.hub.now(&self.session).await?.into_iter();
+        let pending = states.map(|(service, pid, state)| ((service, pid), state.pending));
+        Ok(pending
+            .filter(|(process, _)| due.contains(process))
+            .collect())
+    }
+
+    /// Takes each of those off that ran and was not set again, now that what
+    /// it started has settled: the next timer that is set is one more. `had`
+    /// is how many timers its process had before.
+    async fn forget_idle_timers(&self, had: BTreeMap<(String, u64), u64>) -> EngineResult<()> {
+        if had.is_empty() {
+            return Ok(());
+        }
+        // Asked for again: no report says that a timer was set which is not
+        // the next one due.
+        let states = self.hub.now(&self.session).await?;
         let mut idle = self.idle_timers.lock().expect("timers lock");
-        for (service, pid, now) in after {
-            let process = (service.clone(), *pid);
-            let Some(idle) = idle.get_mut(&process) else {
-                continue;
-            };
-            let ran = idle.next_due_ms.take_if(|due| *due <= stop).is_some();
-            let was = before.iter().find(|(s, p, _)| s == service && p == pid);
-            if ran && was.is_some_and(|(.., was)| now.pending < was.pending) {
+        for (service, pid, now) in states {
+            let process = (service, pid);
+            let fewer = had.get(&process).is_some_and(|had| now.pending < *had);
+            // With a next one, its service has stood idle again since.
+            let idle = idle.get_mut(&process);
+            if let Some(idle) = idle.filter(|idle| fewer && idle.next_due_ms.is_none()) {
                 idle.set = idle.set.saturating_sub(1);
             }
         }
+        Ok(())
     }
 
     async fn step_past(&self, stop: f64, ahead: bool) -> EngineResult<u64> {
@@ -1168,17 +1209,18 @@ impl Live {
             clock.set(stop);
         }
         self.gate.set_now(stop);
-        let before = match ahead {
-            true => self.hub.now(&self.session).await?,
-            false => Vec::new(),
-        };
+        let mut had = self.idle_timers_due(stop).await?;
         let states = self.hub.advance(&self.session, stop).await?;
-        self.idle_timers_ran(stop, &before, &states);
+        // Of two that ran, nothing says which was set again.
+        let alone = states.iter().filter(|(.., state)| state.fired == 1);
+        let alone: BTreeSet<_> = alone.map(|(s, pid, _)| (s.clone(), *pid)).collect();
+        had.retain(|process, _| alone.contains(process));
         let mut fired = self.combined(&states).0;
         if fired > 0 {
             *self.still_at.lock().expect("still lock") = None;
         }
         self.settle_past(Next::Due(stop), ahead).await?;
+        self.forget_idle_timers(had).await?;
         // Then each answer due by now, once what came before it settled.
         while self.gate.release_due(stop) {
             fired += 1;
