@@ -25,6 +25,7 @@ dependencies = []
 test = [
   "pytest==9.2.0",
   "aiohttp==3.14.5",
+  "aiosqlite==0.22.1",
   "asyncpg==0.32.0",
   "celery[redis]==5.7.0; sys_platform != 'win32'",
   "django==6.1.4; python_version >= '3.12'",
@@ -38,6 +39,7 @@ test = [
   "procrastinate==3.12.0; python_version >= '3.11'",
   "psycopg[binary,pool]==3.3.11",
   "requests==2.34.2",
+  "sqlalchemy==2.1.10",
   "stripe==17.2.0",
   "trustme==1.2.1",
   "uvicorn==0.58.0; python_version >= '3.11'",

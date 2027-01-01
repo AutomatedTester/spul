@@ -103,13 +103,11 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                     )));
                 };
                 match database.engine {
-                    DatabaseEngine::Postgres | DatabaseEngine::Redis | DatabaseEngine::Mongodb => {}
-                    DatabaseEngine::Mysql => {
-                        return Err(ToolError::NotImplemented("MySQL databases"));
-                    }
-                    DatabaseEngine::Mariadb => {
-                        return Err(ToolError::NotImplemented("MariaDB databases"));
-                    }
+                    DatabaseEngine::Postgres
+                    | DatabaseEngine::Redis
+                    | DatabaseEngine::Mysql
+                    | DatabaseEngine::Mariadb => {}
+                    DatabaseEngine::Mongodb => {}
                 }
             }
             let dir = match &service.dir {
@@ -441,11 +439,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mysql_or_mariadb_database_is_checked_and_said_to_be_missing() {
-        for (engine, called) in [("mysql", "MySQL"), ("mariadb", "MariaDB")] {
+    fn a_mysql_or_mariadb_database_is_built_and_its_url_checked() {
+        for engine in ["mysql", "mariadb"] {
             let built = json!({"engine": engine, "migrations": "db", "url": "mysql+pymysql://{user}@{host}:{port}/{database}"});
-            let built = refused(built, json!("jobs"));
-            assert!(built.contains(&format!("{called} databases")), "{built}");
+            let config = json!({
+                "services": {"shop": {
+                    "start": ["s"], "runtime": "other", "port": 1, "database": "jobs"
+                }},
+                "databases": {"jobs": built},
+            });
+            let config: ServicesConfig = serde_json::from_value(config).unwrap();
+            assert_eq!(plan(&config, None, Path::new("/repo")).unwrap().len(), 1);
             let unbuilt = refused(json!({"engine": engine}), json!("jobs"));
             assert!(unbuilt.contains("needs migrations or migrate"), "{unbuilt}");
             for url in [

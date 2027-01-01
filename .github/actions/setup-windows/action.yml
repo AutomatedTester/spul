@@ -60,6 +60,8 @@ runs:
           echo "SPUL_POSTGRES_BIN=$PGBIN"
           echo "SPUL_REQUIRE_MONGODB=1"
           echo "SPUL_MONGOD=$(cygpath -w "$(ls "/c/Program Files/MongoDB/Server/"*/bin/mongod.exe | sort -V | tail -n 1)")"
+          # On the runner's PATH.
+          echo "SPUL_REQUIRE_MYSQL=1"
           echo "SPUL_TIMINGS=1"
           echo "SPUL_LOG_DIR=$GITHUB_WORKSPACE\\target\\spul\\logs"
         } >> "$GITHUB_ENV"
