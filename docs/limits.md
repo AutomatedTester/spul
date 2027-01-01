@@ -71,6 +71,9 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Frames that a script writes into** with `document.write`, as some older text
   editors do, and frames that are turned or skewed. Spul shows what is in them,
   but an action there may not work.
+- **Scaled frames of a sibling subdomain**, such as one of `pay.shop.com` in a
+  page of `www.shop.com`, when a transform or `zoom` changes its size or that of
+  a frame around it. A tap, a hover or a scroll there is a tool error.
 - **Tabs.** A test goes with the app into a tab or a window it opens, and back when
   that closes: `session.lifecycle({ event: "close_tab" })` closes it. It cannot
   switch between tabs that stay open, or see a link lead into one that is open

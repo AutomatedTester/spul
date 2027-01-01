@@ -31,6 +31,7 @@ pub mod network;
 pub mod overrides;
 mod paused;
 mod proxy;
+pub mod redact;
 pub mod requests;
 pub mod services;
 pub mod snapshot;

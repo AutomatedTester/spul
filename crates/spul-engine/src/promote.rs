@@ -12,7 +12,7 @@ use spul_protocol::{
     tool::ToolError,
     world::{Tape, World},
 };
-use spul_world::tape;
+use spul_world::{redact::Redactor, tape};
 
 use crate::world;
 use serde_json::{json, Value};
@@ -355,16 +355,14 @@ pub(crate) fn tape(
     let path = tape::tape_path_by_name(&dir, tapes_dir, test)
         .map_err(|e| ToolError::Internal(e.to_string()))?;
     let name = slashed(path.strip_prefix(root).unwrap_or(&path));
-    Ok(Some(PromotedTape {
-        path,
-        name,
-        tape: Tape {
-            version: 1,
-            test: test.to_owned(),
-            recorded_at: sources[0].1.recorded_at.clone(),
-            entries,
-        },
-    }))
+    let mut tape = Tape {
+        version: 1,
+        test: test.to_owned(),
+        recorded_at: sources[0].1.recorded_at.clone(),
+        entries,
+    };
+    Redactor::of(world.as_ref()).tape(&mut tape);
+    Ok(Some(PromotedTape { path, name, tape }))
 }
 
 /// Writes a promoted test's tape, never over one already there.
