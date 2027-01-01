@@ -11,7 +11,7 @@ import net from "node:net";
 import tls from "node:tls";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
-import { Agent, request } from "undici";
+import { Agent, ProxyAgent, request } from "undici";
 import WebSocket from "ws";
 
 const ca = readFileSync(process.env.OTHER_CA, "utf8");
@@ -138,6 +138,21 @@ const clients = {
   tls: (url) => connected(tls.connect(Number(new URL(url).port), new URL(url).hostname), "secureConnect"),
   http2: (url) => connected(http2.connect(url)),
   websocket: (url) => connected(new WebSocket(url), "open"),
+  /** As the `global-agent` package does: a proxy on this machine, asked for a tunnel over a plain socket, before it is connected. */
+  "local-tunnel": (url) =>
+    new Promise((resolve, reject) => {
+      const to = `${new URL(url).hostname}:443`;
+      const { hostname, port } = new URL(process.env.LOCAL_PROXY);
+      const socket = net.connect(Number(port), hostname);
+      socket.on("error", reject).once("data", (answer) => resolve(String(answer)) ?? socket.destroy());
+      socket.write(`CONNECT ${to} HTTP/1.1\r\nHost: ${to}\r\n\r\n`);
+    }),
+  /** The same by an `http` client, and for a URL without TLS. */
+  "local-proxy": (url) => {
+    const { hostname, port } = new URL(process.env.LOCAL_PROXY);
+    return body(http.get, process.env.LOCAL_PROXY, { hostname, port, path: url, agent: plain });
+  },
+  "local-dispatcher": async (url) => (await request(url, { dispatcher: new ProxyAgent(process.env.LOCAL_PROXY) })).body.text(),
 };
 
 http

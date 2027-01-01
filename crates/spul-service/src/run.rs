@@ -399,3 +399,21 @@ async fn is_ready(port: u16, ready: Option<&str>) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_withheld;
+
+    #[test]
+    fn a_service_is_not_told_of_the_machines_own_proxy() {
+        for name in [
+            "ALL_PROXY",
+            "all_proxy",
+            "GLOBAL_AGENT_HTTP_PROXY",
+            "GLOBAL_AGENT_HTTPS_PROXY",
+        ] {
+            assert!(is_withheld(name), "{name}");
+        }
+        assert!(!is_withheld("GLOBAL_AGENT_FORCE_GLOBAL_AGENT"));
+    }
+}

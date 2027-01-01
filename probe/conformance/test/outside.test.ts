@@ -185,6 +185,38 @@ describe("the clients that Node.js libraries bring", () => {
     assert.deepEqual(proxy.tunnels, []);
   });
 
+  // A machine's own proxy often listens on it, and would pass the request on.
+  test("a proxy on this machine that is not Spul's is asked for no other machine", async (t) => {
+    const local = await Proxy.start();
+    t.after(() => local.stop());
+    const { conn, service } = await launch(t, clients, { LOCAL_PROXY: local.url });
+    const refused: string[] = [];
+    for (const [client, url, host] of [
+      ["local-tunnel", "https://api.mail.invalid/email", "api.mail.invalid:443"],
+      ["local-dispatcher", "https://api.mail.invalid/email", "api.mail.invalid:443"],
+      ["local-proxy", "http://api.mail.invalid/email", "api.mail.invalid:80"],
+      ["local-proxy", "http://api.mail.invalid:8025/email", "api.mail.invalid:8025"],
+    ] as const) {
+      const answer = await service.get(`/${client}?url=${encodeURIComponent(url)}`);
+      assert.deepEqual([local.tunnels, local.asked], [[], []], client);
+      assert.equal(answer.status, 502, client);
+      assert.match(answer.body, /Spul refused a connection to api\.mail\.invalid/, client);
+      refused.push(host);
+      await conn.waitFor(() => blocked(conn).length >= refused.length, client);
+      assert.deepEqual(blocked(conn), refused, client);
+    }
+  });
+
+  test("a proxy on this machine is asked for this machine as ever", async (t) => {
+    const local = await Proxy.start();
+    t.after(() => local.stop());
+    const { conn, service } = await launch(t, clients, { LOCAL_PROXY: local.url });
+    const url = "http://localhost:4001/stock";
+    const answer = await service.get(`/local-proxy?url=${encodeURIComponent(url)}`);
+    assert.deepEqual([answer.status, answer.body], [200, `GET ${url}`]);
+    assert.deepEqual(blocked(conn), []);
+  });
+
   test("a client of HTTP/2 is heard at the proxy, which does not speak it", async (t) => {
     const { conn, proxy, service } = await launch(t, clients);
     const answer = await service.get(`/http2?url=${encodeURIComponent("https://grpc.mail.test")}`);
