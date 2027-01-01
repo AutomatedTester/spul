@@ -2,7 +2,8 @@
 //! it), every cargo, npm, Python and Ruby command Spul runs is logged to stderr
 //! with its time, so a slow run says where the time went. With
 //! `SPUL_LOG_DIR` set, each command's output is also kept there, one file
-//! per command, so CI can show what a test printed after the run.
+//! per command, so CI can show what a test printed after the run. The file
+//! fills as the command runs, so a run that is stopped leaves what it said.
 //!
 //! With `SPUL_TIMINGS_FILE` set, each command and each call a daemon answers
 //! is also a line of JSON at the end of that file, written when it ends:
@@ -24,9 +25,11 @@
 //! Keep the file out of the sources, where a package's hash would cover it.
 
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -41,20 +44,35 @@ pub(crate) fn output(
     cmd: &mut Command,
     input: Option<&[u8]>,
 ) -> io::Result<Output> {
+    let dir = std::env::var_os("SPUL_LOG_DIR").filter(|dir| !dir.is_empty());
+    logged(commands, tool, cmd, input, dir.as_deref().map(Path::new))
+}
+
+/// What [`output`] does, with the command's log in `dir`, if there is one.
+fn logged(
+    commands: &Commands,
+    tool: &str,
+    cmd: &mut Command,
+    input: Option<&[u8]>,
+    dir: Option<&Path>,
+) -> io::Result<Output> {
     let start = Instant::now();
     let label = std::iter::once(tool.to_owned())
         .chain(cmd.get_args().map(|a| a.to_string_lossy().into_owned()))
         .collect::<Vec<_>>()
         .join(" ");
-    let out = noted(commands, &label, cmd, input);
+    let cannot = |e: io::Error| eprintln!("spul: cannot keep the {tool} log in {dir:?}: {e}");
+    let log = dir.and_then(|dir| {
+        let log = Log::new(dir, tool, cmd.get_args()).map_err(cannot).ok()?;
+        Some(Arc::new(log))
+    });
+    let out = timed(commands, &label, cmd, input, log.clone());
     if std::env::var_os("SPUL_TIMINGS").is_some_and(|v| !v.is_empty()) {
         eprintln!("{}", line(tool, cmd.get_args(), start.elapsed()));
     }
-    if let (Some(dir), Ok(out)) = (std::env::var_os("SPUL_LOG_DIR"), &out) {
-        if !dir.is_empty() {
-            if let Err(e) = keep(Path::new(&dir), tool, cmd.get_args(), out) {
-                eprintln!("spul: cannot keep the {tool} log in {dir:?}: {e}");
-            }
+    if let (Some(log), Ok(out)) = (log, &out) {
+        if let Err(e) = log.done(out) {
+            cannot(e);
         }
     }
     out
@@ -69,8 +87,18 @@ pub(crate) fn noted(
     cmd: &mut Command,
     input: Option<&[u8]>,
 ) -> io::Result<Output> {
+    timed(commands, label, cmd, input, None)
+}
+
+fn timed(
+    commands: &Commands,
+    label: &str,
+    cmd: &mut Command,
+    input: Option<&[u8]>,
+    log: Option<Arc<Log>>,
+) -> io::Result<Output> {
     let (at, start) = (SystemTime::now(), Instant::now());
-    let out = commands.output(cmd, input);
+    let out = commands.output_to(cmd, input, log);
     note(at, start.elapsed(), json!({ "command": label }));
     out
 }
@@ -122,55 +150,75 @@ pub(crate) fn line<'a>(
     line
 }
 
-/// Writes `out` to a new file in `dir`, named after the command and
-/// numbered so a rerun keeps its own: the command line, then its stdout,
-/// then its stderr.
-pub(crate) fn keep<'a>(
-    dir: &Path,
-    tool: &str,
-    args: impl IntoIterator<Item = &'a OsStr>,
-    out: &Output,
-) -> io::Result<PathBuf> {
-    let args: Vec<String> = args
-        .into_iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    let mut slug: String = std::iter::once(tool.to_string())
-        .chain(args.iter().cloned())
-        .collect::<Vec<_>>()
-        .join("-")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c
-            } else {
-                '-'
+/// The file that keeps what one command says.
+#[derive(Debug)]
+pub(crate) struct Log {
+    file: File,
+    /// The command line, which the file starts with.
+    command: String,
+}
+
+impl Log {
+    /// A new file in `dir`, named after the command and numbered so a rerun
+    /// keeps its own.
+    fn new<'a>(
+        dir: &Path,
+        tool: &str,
+        args: impl IntoIterator<Item = &'a OsStr>,
+    ) -> io::Result<Log> {
+        let args: Vec<String> = args
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let mut slug: String = std::iter::once(tool.to_string())
+            .chain(args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join("-")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        slug.truncate(120);
+        std::fs::create_dir_all(dir)?;
+        let command = format!("$ {tool} {}\n", args.join(" "));
+        for n in 1.. {
+            let path = dir.join(format!("{n:04}-{slug}.log"));
+            match File::options().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    file.write_all(command.as_bytes())?;
+                    return Ok(Log { file, command });
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
             }
-        })
-        .collect();
-    slug.truncate(120);
-    std::fs::create_dir_all(dir)?;
-    let mut text = format!("$ {tool} {}\n", args.join(" ")).into_bytes();
-    text.extend_from_slice(b"--- stdout\n");
-    text.extend_from_slice(&out.stdout);
-    text.extend_from_slice(b"\n--- stderr\n");
-    text.extend_from_slice(&out.stderr);
-    for n in 1.. {
-        let path = dir.join(format!("{n:04}-{slug}.log"));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut f) => {
-                f.write_all(&text)?;
-                return Ok(path);
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
         }
+        unreachable!("some number is free")
     }
-    unreachable!("some number is free")
+
+    /// Adds what the command said on either output. Should that fail, so does
+    /// [`Log::done`], which says it.
+    pub(crate) fn add(&self, part: &[u8]) {
+        let _ = (&self.file).write_all(part);
+    }
+
+    /// Puts all it said there instead, now that it has ended: its stdout,
+    /// then its stderr.
+    fn done(&self, out: &Output) -> io::Result<()> {
+        let mut text = self.command.clone().into_bytes();
+        text.extend_from_slice(b"--- stdout\n");
+        text.extend_from_slice(&out.stdout);
+        text.extend_from_slice(b"\n--- stderr\n");
+        text.extend_from_slice(&out.stderr);
+        let mut file = &self.file;
+        file.seek(SeekFrom::Start(0))?;
+        file.set_len(0)?;
+        file.write_all(&text)
+    }
 }
 
 #[cfg(test)]
