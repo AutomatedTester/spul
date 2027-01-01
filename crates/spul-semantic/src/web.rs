@@ -189,7 +189,8 @@ impl WebTree {
     /// The id that a document's own probe gives for the deepest node at a
     /// point of its viewport.
     async fn hit(&self, frame: Option<&str>, x: f64, y: f64) -> ToolResult<Option<String>> {
-        let command = serde_json::to_value(ProbeCommand::HitTest { x, y }).map_err(internal)?;
+        let command = ProbeCommand::HitTest { x, y, node: None };
+        let command = serde_json::to_value(command).map_err(internal)?;
         let reply = match frame {
             None => self.browser.probe_call(command).await?,
             Some(frame) => {

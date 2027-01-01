@@ -199,7 +199,8 @@ export type ProbeMessage =
 /** Sent by the daemon to the in-page probe through globalThis.__spulProbe.call. */
 export type ProbeCommand =
   | { type: "snapshot" }
-  | { type: "hitTest"; x: number; y: number }
+  /** node: what a click there is meant for. The reply is its id if its label would hand it the click. */
+  | { type: "hitTest"; x: number; y: number; node?: string }
   /** How to scroll this node into view if a panel, not the page, cuts it off. */
   | { type: "wheel"; node: string; bounds?: Bounds }
   /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */

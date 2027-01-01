@@ -663,7 +663,14 @@ pub enum ProbeCommand {
     #[serde(rename = "snapshot")]
     Snapshot,
     #[serde(rename = "hitTest")]
-    HitTest { x: f64, y: f64 },
+    HitTest {
+        x: f64,
+        y: f64,
+        /// What a click there is meant for. The reply is this id if the
+        /// node's label would hand it the click.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
     /// Asks how to scroll the node `node` into view if a panel, not the page,
     /// cuts it off. Replies with the next turn of the wheel, or null if no
     /// panel does, none can be reached or there is no such node.

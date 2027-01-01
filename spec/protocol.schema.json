@@ -362,8 +362,8 @@
         {
           "type": "object",
           "required": ["type", "x", "y"],
-          "description": "x and y are viewport CSS pixels, the space of Node bounds.",
-          "properties": { "type": { "const": "hitTest" }, "x": { "type": "number" }, "y": { "type": "number" } },
+          "description": "x and y are viewport CSS pixels, the space of Node bounds. node is the id of the node that a click there is meant for: if the browser would hand the click to it, as the label of a checkbox does, the reply is that id and not that of what lies at the point.",
+          "properties": { "type": { "const": "hitTest" }, "x": { "type": "number" }, "y": { "type": "number" }, "node": { "type": "string" } },
           "additionalProperties": false
         },
         {
@@ -550,7 +550,7 @@
       "additionalProperties": false
     },
     "ProbeHitTest": {
-      "description": "The probe's reply to a hitTest command: the id of the node at the point, or null when no node is there.",
+      "description": "The probe's reply to a hitTest command: the id of the node at the point, or of the node asked about if a click there reaches it through its label, or null when no node is there.",
       "type": ["string", "null"]
     },
     "ProbeWheel": {

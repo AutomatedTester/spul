@@ -96,6 +96,7 @@ test("the probe types describe schema-valid messages, commands and replies", () 
   const commands: ProbeCommand[] = [
     { type: "snapshot" },
     { type: "hitTest", x: 1, y: 2 },
+    { type: "hitTest", x: 1, y: 2, node: "n1" },
     { type: "register", work: "upload", periodic: false },
     { type: "drag.held" },
     { type: "drag.released" },
