@@ -2617,12 +2617,21 @@ impl Prepared {
         }
         let mut ready = Vec::new();
         let mut failed = None;
-        while let Some(started) = starting.join_next().await {
+        let mut holding = Holding::default();
+        let mut calls = gate.changes();
+        loop {
+            calls.borrow_and_update();
+            holding.look(&gate).await;
+            let started = tokio::select! {
+                started = starting.join_next() => started,
+                Ok(()) = calls.changed() => continue,
+            };
+            let Some(started) = started else { break };
             let started = started.map_err(|e| internal(format!("starting a service: {e}")));
             let (order, service, planned, workers) = started?;
             match service {
                 Ok(service) => ready.push((order, service, planned, workers)),
-                Err(e) => failed = failed.or(Some(e)),
+                Err(e) => failed = failed.or_else(|| Some(holding.explain(e))),
             }
         }
         ready.sort_by_key(|(order, ..)| *order);
@@ -2786,6 +2795,44 @@ impl Live {
         // Whatever it started may still run.
         let _ = gone.stop().await;
         why.map_or(Ok(()), |why| Err(why.into()))
+    }
+}
+
+/// The answers that faults hold while a slice's services start.
+#[derive(Default)]
+struct Holding(BTreeSet<String>);
+
+impl Holding {
+    /// Lets the answers of a `reorder` with a full window go, and notes what
+    /// is held still. Of a call that its service gave up on, it keeps the
+    /// note: that is why the service did not start.
+    async fn look(&mut self, gate: &ServiceGate) {
+        while !gate.reorder_short() && gate.release_reordered() {
+            self.0.clear();
+            // Whoever asked has it before the next one goes.
+            tokio::time::sleep(STILL).await;
+        }
+        let calls = gate.open_calls().into_iter();
+        let held = calls.filter(|c| c.held.is_some());
+        self.0
+            .extend(held.map(|c| format!("{} {}", c.method, c.url)));
+    }
+
+    /// Says so of a service that did not start.
+    fn explain(&self, error: ToolError) -> ToolError {
+        if self.0.is_empty() {
+            return error;
+        }
+        let held: Vec<_> = self.0.iter().map(String::as_str).collect();
+        let why = format!(
+            "{error}\na fault holds the answer to {}, which waits for the clock or for more \
+             answers, and the clock stands still while the services start",
+            held.join(", ")
+        );
+        match error.code() {
+            Some(code) => ToolError::known(code, why),
+            None => ToolError::Internal(why),
+        }
     }
 }
 
