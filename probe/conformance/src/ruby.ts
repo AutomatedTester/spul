@@ -18,10 +18,18 @@ export function missingRuby(): string | false {
 }
 
 /** Why the gems of this group of the Ruby probe's Gemfile cannot be used, or `false`. With `SPUL_REQUIRE_RUBY_<GROUP>=1`, throws instead. */
-export function missingGems(group: string): string | false {
-  const gems = check({ BUNDLE_WITH: group });
+export function missingGems(group: string, names: string[]): string | false {
+  const env = { BUNDLE_WITH: group };
+  const gems = check(env) || unloadable(names, env);
   if (gems && process.env[`SPUL_REQUIRE_RUBY_${group.toUpperCase()}`] === "1") throw new Error(gems);
   return gems;
+}
+
+/** Whether a gem cannot be loaded. Bundler counts one that the Gemfile leaves out on this system as there. */
+function unloadable(names: string[], env: NodeJS.ProcessEnv): string | false {
+  const load = ["-S", "bundle", "exec", ruby, "-e", "ARGV.each { |name| require name }", ...names];
+  const loaded = spawnSync(ruby, load, { cwd: rubyProbe, encoding: "utf8", env: { ...process.env, BUNDLE_FROZEN: "true", ...env } });
+  return loaded.status !== 0 && `cannot load ${names.join(" and ")} in Ruby: ${loaded.error?.message ?? loaded.stderr.trim().split("\n")[0]}`;
 }
 
 /** Whether the gems are there. Frozen, since it may not write the lock file here. */
