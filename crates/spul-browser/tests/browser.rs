@@ -370,6 +370,38 @@ async fn a_wheel_over_a_frame_that_cannot_scroll_scrolls_the_page() {
     within(browser.close()).await.unwrap();
 }
 
+/// As a frame is while it loads, for a moment.
+#[tokio::test]
+async fn a_wheel_over_a_frame_with_nothing_in_it_yet_scrolls_the_page() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    within(browser.add_preload_script(
+        "(send) => { globalThis.__spulProbe = { call: () => scrollY > 0 ? scrollY : \
+         new Promise((r) => { addEventListener('scroll', () => r(scrollY), {once: true}); \
+         setTimeout(() => r(scrollY), 2000); }) } }",
+    ))
+    .await
+    .unwrap();
+    let url = serve(
+        "<body style='margin:0;height:5000px'><iframe style='width:300px;height:200px;border:0' \
+         srcdoc='<script>document.documentElement.remove()</script>'></iframe></body>",
+    )
+    .await;
+    within(browser.navigate(&url)).await.unwrap();
+    within(browser.perform_input(json!([{
+        "type": "wheel", "id": "wheel",
+        "actions": [{"type": "scroll", "x": 100, "y": 100, "deltaX": 0, "deltaY": 300}]
+    }])))
+    .await
+    .unwrap();
+    let scrolled = within(browser.probe_call(json!({"type": "scrollY"})))
+        .await
+        .unwrap();
+    assert!(scrolled.as_f64().is_some_and(|y| y > 0.0), "{scrolled}");
+    within(browser.close()).await.unwrap();
+}
+
 #[tokio::test]
 async fn keys_reach_a_field_focused_inside_a_cross_origin_frame() {
     let Some(browser) = launch().await else {
