@@ -97,10 +97,17 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                 .get(&name)
                 .ok_or_else(|| bad(format!("no service called {name} in [services]")))?;
             for db in service.databases() {
-                if databases.and_then(|d| d.get(db)).is_none() {
+                let Some(database) = databases.and_then(|d| d.get(db)) else {
                     return Err(bad(format!(
                         "service {name} names database {db}, which [databases] does not declare"
                     )));
+                };
+                match database.engine {
+                    DatabaseEngine::Postgres
+                    | DatabaseEngine::Redis
+                    | DatabaseEngine::Mysql
+                    | DatabaseEngine::Mariadb => {}
+                    DatabaseEngine::Mongodb => {}
                 }
             }
             let dir = match &service.dir {
