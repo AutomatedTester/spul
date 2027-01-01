@@ -368,6 +368,30 @@ fn the_variable_of_a_database_reaches_the_command_that_builds_it() {
     assert_ne!(hash(""), hash("\nvariable = \"SHOP_URL\""));
 }
 
+/// Both read the form of a MySQL database's URL, and files do not.
+#[test]
+fn the_form_of_a_url_reaches_the_services_and_the_command_that_read_it() {
+    let hashes = |built: &str, url: &str| {
+        let dir = repo();
+        let toml = TOML
+            .replace("engine = \"postgres\"", "engine = \"mysql\"")
+            .replace("migrations = \"app/db\"", &format!("{built}{url}"));
+        assert!(toml.contains("mysql"), "{toml}");
+        write(dir.path(), "spul.toml", &toml);
+        let graph = graph(dir.path()).unwrap();
+        ["database:cart", "service:cart"].map(|id| graph.node_of(id).unwrap().hash.clone())
+    };
+    let url = "\nurl = \"mysql+pymysql://{host}:{port}/{database}\"";
+    let files = "migrations = \"app/db\"";
+    let (before, after) = (hashes(files, ""), hashes(files, url));
+    assert_eq!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
+    let command = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\"] }";
+    let (before, after) = (hashes(command, ""), hashes(command, url));
+    assert_ne!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
+}
+
 #[test]
 fn a_command_and_its_inputs_are_what_a_database_is_built_from() {
     let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\", \"deep.ts\"] }";
