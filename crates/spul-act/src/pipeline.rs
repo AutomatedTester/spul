@@ -347,7 +347,7 @@ pub(crate) async fn perform(
             }
             // The probe marks no pointer move, and a browser sends none
             // when the pointer is already there: ask it to mark this one.
-            mark(actor).await?;
+            mark_where(actor, &aim).await?;
             settle_and_log(actor, 1, Some(&cause)).await?.navigated
         }
         // Scroll already settled after each wheel turn.
@@ -652,7 +652,7 @@ async fn choose_with_keys(
         }
         // The page hears nothing if the option was chosen already.
         if marks == 0 {
-            mark(actor).await?;
+            mark_where(actor, aim).await?;
         }
         let settled = settle_and_log(actor, marks.max(1), Some(cause)).await?;
         if landed_elsewhere(&settled, aim) {
