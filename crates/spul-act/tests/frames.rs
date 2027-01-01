@@ -837,3 +837,79 @@ async fn drag(app: &App, from: &str, to: &str) -> ActResult<()> {
     .await
     .map(|_| ())
 }
+
+#[tokio::test]
+async fn a_frame_that_goes_during_a_drag_leaves_no_button_down() {
+    for src in ["board", "SITE/board"] {
+        let page = format!(
+            "<!doctype html><title>Shop</title><iframe id=frame src='{src}' height=800></iframe>\
+             <button onclick='log.textContent = `tapped ${{event.isTrusted}}`'>After</button>\
+             <p id=log></p><script>onmessage = () => frame.remove();</script>"
+        );
+        let board = BOARD.replace(
+            "let held;",
+            "let held, moves = 0;\
+             onpointermove = () => { if (held && ++moves === 2) parent.postMessage('', '*'); };",
+        );
+        let Some(app) = App::open(&[("page", &page), ("board", &board)]).await else {
+            return;
+        };
+        let failed = drag(&app, "One", "Three").await.unwrap_err();
+        assert_eq!(failed.data.kind, ErrorKind::NotActionable, "{failed:?}");
+        app.act(Intent::Tap, "button", "After", None).await;
+        app.says("tapped true").await;
+        app.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_drag_out_of_a_frame_is_heard_by_the_frame_or_never_starts() {
+    let firefox = std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox");
+    let board = BOARD
+        .replace("height: 500px", "height: 0")
+        .replace("held = true;", "held = true; log.textContent = 'pressed';")
+        .replace(
+            "document.elementFromPoint(e.clientX, e.clientY)?.textContent",
+            "e.clientY > innerHeight && 'what is below'",
+        );
+    for src in ["board", "SITE/board"] {
+        let page = format!(
+            "<!doctype html><title>Shop</title><button>Above</button><br>\
+             <iframe src='{src}' width=300 height=300></iframe><br><button>Below</button>"
+        );
+        let Some(app) = App::open(&[("page", &page), ("board", &board)]).await else {
+            return;
+        };
+        for to in ["Above", "Below"] {
+            let dragged = drag(&app, "One", to).await;
+            if !firefox && to == "Below" {
+                dragged.unwrap();
+                app.says("One on what is below").await;
+                continue;
+            }
+            let failed = dragged.unwrap_err();
+            assert_eq!(failed.data.kind, ErrorKind::ToolError, "{failed:?}");
+            assert!(failed.message.contains("out of a frame"), "{failed:?}");
+            let root = app.root().await;
+            assert!(!has(&root, "pressed"), "{}", outline(&root, 0));
+        }
+        app.close().await;
+    }
+}
+
+/// The page that drags does not hear of the drop in the other.
+#[tokio::test]
+async fn a_drop_that_only_a_frame_of_another_site_hears_is_not_denied() {
+    let page = "<!doctype html><title>Shop</title><style>p { margin: 0; width: 200px }</style>\
+        <p role=button id=mine draggable=true>Mine</p>\
+        <iframe src='SITE/board' width=300 height=300></iframe>\
+        <script>mine.ondragstart = (e) => e.dataTransfer.setData('text/plain', 'x');</script>";
+    let board = BOARD.replace("height: 500px", "height: 0");
+    let Some(app) = App::open(&[("page", page), ("board", &board)]).await else {
+        return;
+    };
+    let failed = drag(&app, "Mine", "Box").await.unwrap_err();
+    assert_eq!(failed.data.kind, ErrorKind::ToolError, "{failed:?}");
+    assert!(failed.message.contains("cannot tell"), "{failed:?}");
+    app.close().await;
+}
