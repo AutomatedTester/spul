@@ -1660,12 +1660,12 @@ async fn what_a_page_sends_is_kept_without_what_the_world_redacts() {
 <input name="colour" value="red"><button>Save</button></form><button onclick="order()">Send</button>
 <p id="out">waiting</p><script>
 const order = async () => {
-  const body = JSON.stringify({ password: 'word', lines: [1] });
+  const body = JSON.stringify({ newPassword: 'word', card: 1, lines: [1] });
   await fetch('/api/order', { method: 'POST', body });
   out.textContent = 'Sent';
 };</script>"#;
     let dir = repo(&format!(
-        "[world.redact]\nquery = [\"token\"]\nfields = [\"password\"]\n{}{}\
+        "[world.redact]\nquery = [\"token\"]\nfields = [\"card\"]\n{}{}\
          [world.fixtures.order]\nmatch = {{ url = \"http://app.test/api/order\" }}\n\
          response = {{ body = \"ok\" }}\n",
         page_fixture("page", "http://app.test/", html),
@@ -1682,12 +1682,16 @@ const order = async () => {
     let posts = json!({"run": run, "method": "POST"});
     let listed = c.ok(Method::RequestList, posts.clone()).await;
     c.ok(Method::SessionEnd, json!({"session": s})).await;
-    // As the test reads it, so is it in the run.
-    assert_eq!(c.ok(Method::RequestList, posts).await, listed);
-    let said: Vec<_> = listed["requests"].as_array().unwrap().iter().collect();
-    let order = json!({"password": "spul:redacted", "lines": [1]});
-    assert_eq!(said[0]["json"], order, "{listed:#}");
-    let form = "user%5Bpassword%5D=spul:redacted&colour=red";
-    assert_eq!(said[1]["text"], form, "{listed:#}");
-    assert_eq!(said[1]["url"], "http://app.test/done?token=spul:redacted");
+    let kept = c.ok(Method::RequestList, posts).await;
+    // The test reads what was sent, and the run does not have it. A password
+    // needs no setting.
+    let hidden = "spul:redacted";
+    for (listed, word, card) in [(listed, "word", json!(1)), (kept, hidden, json!(hidden))] {
+        let said = &listed["requests"];
+        let order = json!({"newPassword": word, "card": card, "lines": [1]});
+        assert_eq!(said[0]["json"], order, "{listed:#}");
+        let form = format!("user%5Bpassword%5D={word}&colour=red");
+        assert_eq!(said[1]["text"], form, "{listed:#}");
+        assert_eq!(said[1]["url"], "http://app.test/done?token=spul:redacted");
+    }
 }

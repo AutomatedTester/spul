@@ -4383,6 +4383,31 @@ async fn what_the_world_redacts_is_in_no_run_and_on_no_tape() {
     assert_eq!(taped["entries"][0]["request"]["body"], asked);
 }
 
+#[tokio::test]
+async fn a_password_that_is_sent_is_in_no_run_whatever_the_world_says() {
+    let dir = repo(BOTH, "");
+    let api = start(dir.path()).await.unwrap();
+    let body = json!({"lines": [1], "user": {"new-Password": "hidden-word"}});
+    let send = json!({"service": "shop", "method": "POST", "path": "/orders", "body": body});
+    api.call(Method::HttpSend, send).await.unwrap();
+    // The test reads what was sent: by it, and by the shop to the prices.
+    let sent = api.requests(json!({"method": "POST"})).await;
+    let bodies = |all: &[Value]| all.iter().map(|r| r["json"].clone()).collect::<Vec<_>>();
+    assert_eq!(bodies(&sent), [body.clone(), body]);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+
+    let kept = json!({"lines": [1], "user": {"new-Password": "spul:redacted"}});
+    let sent = api.requests(json!({"method": "POST"})).await;
+    assert_eq!(bodies(&sent), [kept.clone(), kept.clone()]);
+    assert_eq!(api.events(Stream::Action)[0].body["body"], kept);
+    let timelines = dir.path().join(".spul/timelines");
+    for (path, text) in files(&timelines) {
+        // A fork sends the same again, so it has what was sent.
+        let fork = path.starts_with(timelines.join("forks"));
+        assert_eq!(text.contains("hidden"), fork, "{}: {text}", path.display());
+    }
+}
+
 /// A shop and a tape for it, recorded with secrets on it, in a repository
 /// whose world now redacts them.
 async fn redacting() -> tempfile::TempDir {
