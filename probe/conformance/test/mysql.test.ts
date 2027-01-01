@@ -473,3 +473,30 @@ on(["activerecord-mysql2", "activerecord-trilogy"], "Active Record's statements 
   assert.ok(queries(conn).every((r) => r.body.database === database && r.origin.trace_id === TRACE_ID));
   await idle(conn);
 });
+
+on(["ruby mysql2"], "a prepared statement reads the clock, whatever the application's own client takes", async (_, start) => {
+  const { conn, post } = await start();
+  assert.equal(await post("/prepared"), "2000-01-01 00:00:00.000000");
+  await conn.command({ type: "clock.advance", to_ms: START + 1000 });
+  assert.equal(await post("/prepared"), "2000-01-01 00:00:01.000000");
+  assert.equal(queries(conn).length, 2);
+  assert.match(String(queries(conn)[0]!.body.statement), /^SELECT DATE_FORMAT.*, \? AS n$/);
+});
+
+on(["ruby mysql2"], "a statement that is asked for now and read later reads the clock, and has no record", async (_, start) => {
+  const { conn, post } = await start();
+  assert.equal(await post("/async"), "2000-01-01 00:00:00.000000");
+  assert.deepEqual(said(conn), []);
+});
+
+on(["ruby mysql2"], "a statement in another encoding runs as it would", async (_, start) => {
+  const { conn, post } = await start();
+  assert.equal(await post("/utf16"), "é");
+  assert.deepEqual(said(conn), [["SELECT 'é' AS e", 1]]);
+});
+
+on(["trilogy"], "rows in one list are counted, and what the driver asks for itself is not recorded", async (_, start) => {
+  const { conn, post } = await start();
+  assert.deepEqual(await post("/flat"), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(queries(conn).map((r) => [r.body.database, r.body.statement, r.body.rows]), [["information_schema", "SELECT 1, 2, 3 UNION SELECT 4, 5, 6", 2]]);
+});

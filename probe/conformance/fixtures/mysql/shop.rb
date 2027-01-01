@@ -17,6 +17,11 @@ DATABASE = URL.path.delete_prefix("/")
 OPTIONS = { host: URL.host, port: URL.port, username: URL.user }.freeze
 NOW = "SELECT DATE_FORMAT(NOW(3), '%Y-%m-%d %H:%i:%s.%f') AS now"
 
+# A client of the application's own, which takes less than mysql2's.
+def narrow_client
+  @narrow_client ||= Class.new(Mysql2::Client) { def query(sql) = super(sql) }
+end
+
 # A connection of mysql2's.
 class OnMysql2
   ERROR = -> { Mysql2::Error }
@@ -54,7 +59,12 @@ class OnTrilogy
     query(sql.gsub("?") { "'#{@conn.escape(values.shift)}'" })
   end
 
-  def select_db(name) = @conn.change_db(name)
+  def select_db(name) = @conn.select_db(name)
+  def change_db(name) = @conn.change_db(name)
+
+  # How many rows it finds when it is to give them all in one list, and where.
+  def flat(sql) = @conn.query_with_flags(sql, @conn.query_flags | Trilogy::QUERY_FLAGS_FLATTEN_ROWS).rows
+  def host = @conn.connected_host
   def close = @conn.close
 end
 
@@ -203,9 +213,31 @@ ROUTES = {
   end,
   "/options" => lambda do |body|
     File.write(body["file"], "[client]\ndatabase=#{DATABASE}\n")
-    on_one(database: nil, default_file: body["file"], default_group: "client") { |conn| conn.query("SELECT 1") }
+    found = narrow_client.new({ **OPTIONS, default_file: body["file"], default_group: "client" })
+    found.query("SELECT 1")
+    found.close
     on_one(database: nil) { |conn| conn.query("SELECT 2") }
     nil
+  end,
+  # Prepared once, by such a client, and run twice.
+  "/prepared" => lambda do |_|
+    KEPT[:prepared] ||= narrow_client.new({ **OPTIONS, database: DATABASE }).prepare("#{NOW}, ? AS n")
+    KEPT[:prepared].execute(1).first["now"]
+  end,
+  "/async" => lambda do |_|
+    client = Mysql2::Client.new({ **OPTIONS, database: DATABASE })
+    client.query(NOW, async: true)
+    client.async_result.first["now"]
+  ensure
+    client&.close
+  end,
+  "/utf16" => ->(_) { on_one { |conn| conn.query("SELECT 'é' AS e".encode("UTF-16LE"))[0]["e"] } },
+  "/flat" => lambda do |_|
+    on_one do |conn|
+      conn.host
+      conn.change_db("information_schema")
+      conn.flat("SELECT 1, 2, 3 UNION SELECT 4, 5, 6")
+    end
   end,
   "/models" => lambda do |_|
     order = orders_of_active_record
