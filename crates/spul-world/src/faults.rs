@@ -54,14 +54,24 @@ impl Applied {
 pub struct Faults {
     list: Vec<Fault>,
     counts: Vec<u64>,
+    /// Whether the slice is ready. Until then a call meets only those
+    /// declared from the start.
+    begun: bool,
 }
 
 impl Faults {
+    /// The faults of a slice that starts.
     pub fn new(list: Vec<Fault>) -> Self {
         Faults {
             counts: vec![0; list.len()],
             list,
+            begun: false,
         }
+    }
+
+    /// Says that the slice is ready, so that a call meets all of them.
+    pub fn begin(&mut self) {
+        self.begun = true;
     }
 
     /// The faults a call from `from` to `to` meets, whose URL can be written
@@ -75,6 +85,8 @@ impl Faults {
                     .map_or(true, |m| m.eq_ignore_ascii_case(method))
                 && urls.iter().any(|url| glob::matches(&m.url, url))
         };
+        let begun = self.begun;
+        let now = |(_, fault): &(usize, &Fault)| begun || fault.from_start();
         let counts = &mut self.counts;
         let mut left = |index: usize, times: Option<u64>| {
             let left = times.map_or(true, |t| counts[index] < t);
@@ -87,7 +99,7 @@ impl Faults {
         };
         // The first that ends it, wherever it is in the list: it never gets
         // as far as an answer, or one to hold.
-        for (index, fault) in self.list.iter().enumerate() {
+        for (index, fault) in self.list.iter().enumerate().filter(now) {
             let (kind, ending) = match fault {
                 Fault::Partition {
                     between: [a, b], ..
@@ -110,7 +122,7 @@ impl Faults {
             };
         }
         let mut applied = Applied::default();
-        for (index, fault) in self.list.iter().enumerate() {
+        for (index, fault) in self.list.iter().enumerate().filter(now) {
             let kind = match fault {
                 Fault::Latency { matches, ms, .. } if meets(matches) => {
                     applied.latency_ms = applied.latency_ms.saturating_add(*ms);
@@ -167,7 +179,9 @@ mod tests {
     use serde_json::json;
 
     fn faults(list: serde_json::Value) -> Faults {
-        Faults::new(serde_json::from_value(list).unwrap())
+        let mut faults = Faults::new(serde_json::from_value(list).unwrap());
+        faults.begin();
+        faults
     }
 
     fn quote(f: &mut Faults, from: &str) -> Applied {

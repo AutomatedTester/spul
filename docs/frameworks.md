@@ -54,5 +54,6 @@ On Windows:
 <!-- The end of what CI ran. -->
 
 A CI job that passes records what it tested and the versions that were
-installed, and a last job compares the records with the table. When they
-differ that job fails and prints the table that belongs here.
+installed. For a pull request it then compares its own row, and fails when the
+table says something else. On `trunk` a last job compares all the records with
+the table, and prints the one that belongs here when they differ.
