@@ -26,7 +26,6 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { ios: 26, runner: macos-26-intel, only: worlds, how: alone }
           - { ios: 27, runner: xcode-27, only: worlds }
     steps:
       - uses: actions/checkout@v4
