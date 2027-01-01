@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 use spul_build::npm::Npm;
 use spul_protocol::{
     protocol::{
-        AssertResult, ItemOutcome, Method, Node, Outcome, RunResult, SessionNewResult,
-        TimelineQueryResult, TreeGetResult,
+        AssertResult, ItemOutcome, Method, Node, Outcome, SessionNewResult, TimelineQueryResult,
+        TreeGetResult,
     },
     timeline::Event,
 };
@@ -159,7 +159,7 @@ impl FirstTest {
     pub async fn look(&self, daemon: &str) -> Result<Option<Shown>, Failure> {
         let mut client = Client::connect(daemon).await?;
         // All of it, as the app may need a service of another package.
-        let built: RunResult = read(client.call(Method::BuildRun, json!({})).await?)?;
+        let built = client.call_run(Method::BuildRun, json!({})).await?;
         // Left out where the package has no build script.
         let settled = |outcome| matches!(outcome, ItemOutcome::Pass | ItemOutcome::Skipped);
         let own = built.items.iter().find(|item| item.name == self.target);

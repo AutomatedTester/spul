@@ -6,12 +6,14 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use spul_protocol::tool::ToolResult;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::time::timeout;
 
 use super::{internal, Postgres};
+use crate::engine::{Clock, Server};
 
 /// How long a database has to take a new time.
 const SET_TIMEOUT: Duration = Duration::from_secs(10);
@@ -173,6 +175,17 @@ impl DatabaseClock {
         for hand in &mut self.0 {
             hand.open = None;
         }
+    }
+}
+
+#[async_trait]
+impl Clock for DatabaseClock {
+    async fn set(&mut self, now_ms: f64) -> ToolResult<()> {
+        DatabaseClock::set(self, now_ms).await
+    }
+
+    fn rest(&mut self) {
+        DatabaseClock::rest(self);
     }
 }
 

@@ -350,7 +350,7 @@
       "enum": ["load", "input", "timer", "clock", "lifecycle", "hydration"]
     },
     "ProbeCommand": {
-      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen, filled and drag.ended, ProbeFilling or null for fill, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, import.started and import.ended.",
+      "description": "Sent by the daemon to the in-page probe, as the argument of globalThis.__spulProbe.call. The reply is ProbeSnapshot for snapshot, ProbeHitTest for hitTest, ProbeWheel or null for wheel, ProbeChoice or null for choose, true or false for chosen, filled and drag.ended, ProbeFilling or null for fill, ProbeClockState for clock.advance and clock.now, true, false or null for answer.taken, and null for register, mark, drag.held, drag.released, navigation.ended, tab.opened, import.started and import.ended.",
       "oneOf": [
         {
           "type": "object",
@@ -457,6 +457,13 @@
           "type": "object",
           "required": ["type", "url"],
           "properties": { "type": { "const": "navigation.ended" }, "url": { "type": "string" }, "download": { "description": "True for a file, which the browser has or gave up on. That ends one wait, not all for url, and the first one for any file if none is for url. Absent for anything else.", "type": "boolean" } },
+          "additionalProperties": false
+        },
+        {
+          "description": "The page has opened a tab, which the daemon knows of now. The probe stops waiting for it. Does nothing if the probe is not waiting for one. Replies null.",
+          "type": "object",
+          "required": ["type"],
+          "properties": { "type": { "const": "tab.opened" } },
           "additionalProperties": false
         },
         {
@@ -777,8 +784,8 @@
       "additionalProperties": false
     },
     "Lifecycle": {
-      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. back and forward: the person goes one step back or forward in the app's history, with the browser's own button or the platform's, not one the app shows; on web, with no step to go to, it fails as the app's failure (not_actionable). reload: the person loads the page again with the browser's own button; there is none in a native app. offline: the app loses its network, and each request it makes from then on fails, whatever would have answered it, until online gives it back. An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
-      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "reload", "offline", "online"]
+      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. back and forward: the person goes one step back or forward in the app's history, with the browser's own button or the platform's, not one the app shows; on web, with no step to go to, it fails as the app's failure (not_actionable). reload: the person loads the page again with the browser's own button; there is none in a native app. close_tab: the person closes the tab the app opened last, and is back at the one it was opened from; with only the app's first tab, it fails with not_actionable. offline: the app loses its network, and each request it makes from then on fails, whatever would have answered it, until online gives it back. An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
+      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "reload", "close_tab", "offline", "online"]
     },
     "AppLifecycleParams": {
       "description": "Sends the session's app a lifecycle event, then answers once the app has settled after the event's lifecycle busy mark, as act.perform does after an input's, or, when the event shows another page in place of the marked one, once that page has. url is required for open_link and payload for push, and neither is allowed otherwise. Spul records it on the action stream (timeline LifecycleBody).",
@@ -1208,7 +1215,7 @@
       "additionalProperties": false
     },
     "DatabaseSnapshot": {
-      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a Redis or a MongoDB database, template names the file with what it held, which restore puts back instead.",
+      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a database of any other engine than Postgres, template names the file with what it held, which restore puts back instead.",
       "type": "object",
       "required": ["name", "inputs", "template"],
       "properties": {
