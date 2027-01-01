@@ -688,6 +688,18 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn probe_call_from(&self, command: Value) -> ToolResult<(Option<String>, Value)> {
         self.browser.probe_call_from(command).await
     }
+    async fn probe_snapshot(
+        &self,
+        frame: Option<&str>,
+    ) -> ToolResult<Option<spul_browser::Snapshot>> {
+        self.browser.probe_snapshot(frame).await
+    }
+    async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Option<Value>> {
+        self.browser.probe_call_frame(frame, command).await
+    }
+    async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+        self.browser.frame_document(frame).await
+    }
     async fn remove_preload_script(&self, id: &str) -> ToolResult<()> {
         self.browser.remove_preload_script(id).await
     }
