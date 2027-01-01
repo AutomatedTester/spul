@@ -27,7 +27,7 @@ use spul_protocol::{
         LogLevel, ProbeClockConfig, ProbeClockState, ProbeMessage,
     },
     timeline::{AdvanceReason, ClockBody, ClockMode, Stream},
-    tool::{ToolError, ToolResult},
+    tool::ToolError,
 };
 use spul_timeline::TimelineWriter;
 
@@ -59,21 +59,6 @@ pub trait Beside: Send + Sync {
     /// timers ran. The clock already reads `to_ms`; the page has yet to
     /// hear it.
     async fn step_to(&self, to_ms: f64) -> ActResult<u64>;
-    /// Whether the page is on its way to another that waits for a timer of
-    /// this. Nothing can be asked of the page then: Chrome runs no script in
-    /// a tab until the answer is there.
-    async fn awaits_next_page(&self) -> ActResult<bool> {
-        Ok(false)
-    }
-    /// Ends once that is so of a page that is being opened.
-    async fn until_next_page_waits(&self) -> ActResult<()> {
-        std::future::pending().await
-    }
-    /// Like [`step_to`](Self::step_to), while the page cannot hear of it:
-    /// what this answers reaches the page at once.
-    async fn step_ahead(&self, to_ms: f64) -> ActResult<u64> {
-        self.step_to(to_ms).await
-    }
 }
 
 /// Where new documents get their clock from.
@@ -96,10 +81,6 @@ pub struct Soon<'a> {
 /// How far past where it began a wait moves the clock, at most, in ms. A
 /// page whose answers set new timers cannot keep it going.
 const SOON_LIMIT_MS: f64 = 1000.0;
-
-/// How far the clock moves, at most, for a page on its way to be there, in
-/// ms. Most services have given up on what they try again by then.
-const NEXT_PAGE_LIMIT_MS: f64 = 60_000.0;
 
 /// How long an advance beside something else may take, on real time, and
 /// how many timers it stops at, at most. A stop costs a few of the page's
@@ -310,19 +291,16 @@ impl VirtualClock {
         timeline: &dyn TimelineWriter,
         to_ms: f64,
         ceiling: Duration,
-        along: Along<'_>,
-        moved: &mut Moved,
-    ) -> ActResult<ProbeClockState> {
-        let Along {
+        Along {
             beside,
             documents,
             limit,
-        } = along;
+        }: Along<'_>,
+        moved: &mut Moved,
+    ) -> ActResult<ProbeClockState> {
         let begun = std::time::Instant::now();
         let mut steps = 0;
         loop {
-            // A page on its way may have taken the clock past `to_ms`.
-            let to_ms = to_ms.max(self.now_ms());
             let mut stop = to_ms;
             if let Some(beside) = beside {
                 let page = clock_now(app).await?.next_due_ms;
@@ -355,10 +333,6 @@ impl VirtualClock {
                 return Ok(state);
             };
             beside.settle().await?;
-            self.arrive(app, timeline, ceiling, along, moved).await?;
-            let to_ms = to_ms.max(self.now_ms());
-            stop = stop.max(self.now_ms());
-            state.now_ms = state.now_ms.max(stop);
             let page = clock_now(app).await?;
             let (pending, due) = beside.timers().await?;
             state.pending = page.pending + pending;
@@ -378,88 +352,6 @@ impl VirtualClock {
                 ));
             }
         }
-    }
-
-    /// Moves the clock until a page that is on its way to another is there,
-    /// if that one waits for what runs beside it, and settles it. The page
-    /// loads at the time that the one before it left, and is moved on then.
-    async fn arrive(
-        &self,
-        app: &dyn App,
-        timeline: &dyn TimelineWriter,
-        ceiling: Duration,
-        along: Along<'_>,
-        moved: &mut Moved,
-    ) -> ActResult<()> {
-        let Some(beside) = along.beside else {
-            return Ok(());
-        };
-        let limit = self.now_ms() + NEXT_PAGE_LIMIT_MS;
-        while beside.awaits_next_page().await? {
-            while beside.awaits_next_page().await? {
-                self.step_ahead(beside, limit, moved).await?;
-                // Whatever the page says now is of its way, or of the next.
-                let from = SettleFrom::Input { inputs: 0 };
-                let settled = settle_or_soon(app, from, ceiling, timeline, None).await?;
-                moved.settled.follow(settled);
-                beside.settle().await?;
-            }
-            let settled = self.catch_up(app, timeline, ceiling, along, moved).await?;
-            moved.settled.follow(settled);
-            beside.settle().await?;
-        }
-        Ok(())
-    }
-
-    /// Moves what runs beside the page to its next timer, which the next
-    /// page waits for, if that is due by `limit`.
-    async fn step_ahead(
-        &self,
-        beside: &dyn Beside,
-        limit: f64,
-        moved: &mut Moved,
-    ) -> ActResult<()> {
-        let due = beside.timers().await?.1;
-        let Some(due) = due.filter(|due| *due <= limit) else {
-            let why = match due {
-                None => "and no timer of theirs is set".to_owned(),
-                Some(_) => format!(
-                    "for more than {} s on the clock",
-                    NEXT_PAGE_LIMIT_MS / 1000.0
-                ),
-            };
-            return Err(Error::new(
-                ErrorKind::NotIdle,
-                format!("the next page waits for the session's services, {why}"),
-            ));
-        };
-        let due = due.max(self.now_ms());
-        *self.now_ms.lock().expect("clock lock") = due;
-        moved.at_all = true;
-        moved.fired += beside.step_ahead(due).await?;
-        Ok(())
-    }
-
-    /// Moves a page that loaded at an earlier time to where the clock is.
-    async fn catch_up(
-        &self,
-        app: &dyn App,
-        timeline: &dyn TimelineWriter,
-        ceiling: Duration,
-        along: Along<'_>,
-        moved: &mut Moved,
-    ) -> ActResult<Settled> {
-        if let Some(documents) = along.documents {
-            documents.start_with(&self.probe_config()).await?;
-        }
-        let now = self.now_ms();
-        let command = json!({"type": "clock.advance", "to_ms": now});
-        let (frames, gone) = frame_clocks(app, &command).await?;
-        let state = combine(probe_clock(app, command).await?, &frames);
-        moved.lost.extend(gone);
-        moved.fired += state.fired;
-        let within = along.limit.map(|limit| (now, limit));
-        settle_or_soon(app, SettleFrom::Clock, ceiling, timeline, within).await
     }
 
     /// Settles the page where its clock stands, when something other than
@@ -546,79 +438,6 @@ impl Soon<'_> {
         Ok(())
     }
 
-    /// Waits for a page that is being opened, and moves the clock on while it
-    /// waits for the timers of what runs beside it. Says whether the clock
-    /// moved: then the page has to [catch up](Self::catch_up) once it settled.
-    pub async fn open(
-        &self,
-        timeline: &dyn TimelineWriter,
-        opening: impl std::future::Future<Output = ToolResult<()>> + Send,
-    ) -> ActResult<bool> {
-        let Some(beside) = self.beside else {
-            opening.await?;
-            return Ok(false);
-        };
-        let clock = self.clock;
-        let _moving = clock.moving.lock().await;
-        let from = clock.run_ns(clock.now_ms())?;
-        let limit = clock.now_ms() + NEXT_PAGE_LIMIT_MS;
-        let mut moved = Moved::default();
-        tokio::pin!(opening);
-        let result = loop {
-            tokio::select! {
-                biased;
-                opened = &mut opening => break opened.map_err(Error::from),
-                waits = beside.until_next_page_waits() => {
-                    let stepped = match waits {
-                        Ok(()) => clock.step_ahead(beside, limit, &mut moved).await,
-                        Err(e) => Err(e),
-                    };
-                    if let Err(e) = stepped {
-                        break Err(e);
-                    }
-                }
-            }
-        };
-        if moved.at_all {
-            let to = clock.run_ns(clock.now_ms())?;
-            let why = AdvanceReason::Settle;
-            record_move(timeline, None, (from, to), why, moved.fired, Vec::new())?;
-        }
-        result?;
-        if moved.at_all {
-            self.documents.start_with(&clock.probe_config()).await?;
-        }
-        Ok(moved.at_all)
-    }
-
-    /// Moves a page that has settled, but loaded at an earlier time, to where
-    /// the clock is, and settles it there.
-    pub async fn catch_up(
-        &self,
-        app: &dyn App,
-        timeline: &dyn TimelineWriter,
-        ceiling: Duration,
-    ) -> ActResult<()> {
-        let limit = self.limit();
-        let along = Along {
-            beside: self.beside,
-            documents: None,
-            limit: Some(limit),
-        };
-        let mut moved = Moved::default();
-        let settled = {
-            let _moving = self.clock.moving.lock().await;
-            drain(app, timeline).await?;
-            let caught = self
-                .clock
-                .catch_up(app, timeline, ceiling, along, &mut moved);
-            caught.await?
-        };
-        self.settle_on(app, timeline, settled, limit, ceiling, None)
-            .await
-            .map(drop)
-    }
-
     /// The last time whose timers a wait that begins now runs.
     fn limit(&self) -> f64 {
         self.clock.now_ms() + SOON_LIMIT_MS
@@ -635,11 +454,7 @@ impl Soon<'_> {
         cause: Option<&str>,
     ) -> ActResult<Settled> {
         let clock = self.clock;
-        let leaves = match self.beside {
-            Some(beside) => beside.awaits_next_page().await?,
-            None => false,
-        };
-        if clock.due_by(&settled, limit).is_none() && !leaves {
+        if clock.due_by(&settled, limit).is_none() {
             return Ok(settled);
         }
         let _moving = clock.moving.lock().await;
@@ -648,16 +463,7 @@ impl Soon<'_> {
             settled,
             ..Moved::default()
         };
-        let along = Along {
-            beside: self.beside,
-            documents: Some(self.documents),
-            limit: None,
-        };
-        let mut result = clock
-            .arrive(app, timeline, ceiling, along, &mut moved)
-            .await;
-        // What the page that came puts off for a moment counts from then.
-        let limit = if moved.at_all { self.limit() } else { limit };
+        let mut result = Ok(());
         while let (Ok(()), Some(to_ms)) = (&result, clock.due_by(&moved.settled, limit)) {
             result = self
                 .step(app, timeline, (to_ms, limit), ceiling, &mut moved)
@@ -679,16 +485,7 @@ impl Soon<'_> {
         if result.is_err() {
             // The wait's own error is the answer; keep what else there is.
             let mut logs = std::mem::take(&mut moved.settled.logs);
-            // Nothing can be told to a tab whose next page is still to come.
-            let waits = match self.beside {
-                Some(beside) => beside.awaits_next_page().await.unwrap_or(false),
-                None => false,
-            };
-            let told = match waits {
-                true => Ok(()),
-                false => self.documents.start_with(&clock.probe_config()).await,
-            };
-            if let Err(lost) = told {
+            if let Err(lost) = self.documents.start_with(&clock.probe_config()).await {
                 let text = format!(
                     "new documents may start at the wrong time: {}",
                     lost.message
@@ -754,7 +551,6 @@ fn record_move(
 }
 
 /// What a move takes along with the page.
-#[derive(Clone, Copy)]
 struct Along<'a> {
     beside: Option<&'a dyn Beside>,
     /// Told of every stop, unless the caller does that after the move.
