@@ -206,6 +206,10 @@ starter each night, and has Spul build and test it unchanged
 from, and tries them on machines with no browser and none of this repository
 ([packaging](packaging/README.md)): on Linux and Windows for a pull request that
 changes them, and on every system each night.
+`.github/workflows/android.yml` tests the checkout's Android app
+(`examples/checkout/android`) on the machine and in emulators, when the app or
+the tapes that answer it change. It runs Gradle, as Spul does not build Android
+apps yet.
 `.github/workflows/shops.yml` gives each `examples/shop-<stack>` jobs of its
 own, on Linux in both browsers and on Windows in Chrome, with Windows in
 Firefox each night. It finds the shops by their directories, and keeps to the
@@ -438,7 +442,7 @@ The Angular pages are built with `npm ci --prefix crates/spul-build/tests/sample
 | `crates/spul-engine`, `.github` | Integration: the wired engine and CI |
 | `crates/spul-diverge` | First divergence |
 | `crates/spul-world` | World control: the gated network and tapes (`gate`, `glob`, `host`, `tape`, `network`, `drift`, and `services` between services), and browser state and device (`context`, `device`, `snapshot`) |
-| `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue and a web client |
+| `examples/checkout` | Reference app: a cart service in Node.js, a pricing service in Python, Postgres, a job queue, a web client and an Android app |
 | `examples/shop` | The end-to-end suite of a small shop that is written in every web framework Spul supports, and what each one has to do |
 | `packaging` | The npm packages people install Spul from: `@spul/test`, and one for each system with the program, the probes and the live view |
 | `starters` | Spul on a project fresh from each web framework's own starter command, each night |

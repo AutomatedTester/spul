@@ -60,6 +60,12 @@ and where, is in [Supported frameworks](frameworks.md).
   unless it is the only one of its role.
 - **Its actions are tap, type, choose, scroll and hover.** There is none yet to
   drag something, to choose a file for an upload or to press a key by itself.
+- **A date is typed as its value**, such as `type("2026-12-31")` or
+  `type("14:30")`, however the browser shows it. Spul presses the keys that a
+  person would, in the order that the browser's language has. In some languages,
+  such as Arabic and Persian, it does not know that order, and says that it could
+  not tell. No key sets a colour input, so nothing can yet. Nor can a date be typed
+  whole into a page that leaves as soon as the field changes: that fails.
 - **Closed shadow roots.** Spul sees into frames, those of another site too,
   and into open shadow roots, but not into a closed one.
 - **Frames that a script writes into** with `document.write`, as some older text
