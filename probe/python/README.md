@@ -208,6 +208,8 @@ and without the values given for them.
   connection.
 - A cursor that reads its rows one by one (`SSCursor`) is recorded with no rows,
   as nobody knows yet how many there are.
+- What SQLAlchemy asks a server when it first connects (`SELECT VERSION()` and
+  the like) is recorded with the request that needed the connection.
 - Not seen: MySQL's own driver (`mysql-connector-python`), asyncmy, and the
   `_mysql` module of mysqlclient used alone.
 
