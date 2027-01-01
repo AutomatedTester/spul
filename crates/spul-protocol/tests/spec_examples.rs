@@ -609,6 +609,14 @@ fn database_inputs_fold_into_a_snapshots_inputs() {
         engine_inputs(mongodb, None, None),
         "sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4"
     );
+    assert_eq!(
+        engine_inputs(DatabaseEngine::Mysql, Some(&migrations), None),
+        "sha256:cd6c9a91e916e79edfa5e36c6d9b734d4bf4c58bea50b29be75f40f21e0541d8"
+    );
+    assert_eq!(
+        engine_inputs(DatabaseEngine::Mariadb, Some(&migrations), None),
+        "sha256:f5f5a6f8df477cb289f421f5ef5889c89cd0bfcbfd3d64b0c2f474d9cf661203"
+    );
     let audit = database_inputs(&migrations, None);
     assert_eq!(
         audit,

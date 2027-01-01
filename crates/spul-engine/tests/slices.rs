@@ -1849,6 +1849,53 @@ async fn two_runs_with_bullmq_jobs_record_the_same_timeline() {
     assert!(result.first.is_none(), "{result:?}");
 }
 
+/// A shop that asks a queue of pricing's for messages all the while, which
+/// holds each request for 20 seconds, and does work that no probe reports.
+const ASKS_A_QUEUE: &str = r#"
+import { execFile } from "node:child_process";
+import http from "node:http";
+
+http.createServer((req, res) => {
+  if (req.url === "/queue") return setTimeout(() => res.end("[]"), 20_000);
+  if (req.url === "/work") return execFile("sleep", ["0.5"], () => res.end("done"));
+  if (req.url === "/wait") return setTimeout(() => res.end("waited"), 1_000);
+  res.end("{}");
+}).listen(Number(process.env.PORT));
+
+const pricing = process.env.SPUL_SERVICE_PRICING_URL;
+if (process.env.SPUL_SERVICE === "shop") {
+  // The two start together.
+  while (!(await fetch(`${pricing}/healthz`).catch(() => {}))) await new Promise(setImmediate);
+  for (;;) await (await fetch(`${pricing}/queue`)).text();
+}
+"#;
+
+#[tokio::test]
+async fn a_request_is_waited_for_beside_one_that_waits_for_the_clock_all_the_while() {
+    let polls = "[[world.polls]]\nurl = \"http://pricing/queue\"";
+    for declared in ["", polls] {
+        let dir = repo(&format!("{TIMED}\n{declared}"), "");
+        let config = dir.path().join("spul.toml");
+        let node = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("\"python3\", \"app.py\"", "\"node\", \"app.mjs\"")
+            .replace("runtime = \"python\"", "runtime = \"node\"");
+        std::fs::write(config, node).unwrap();
+        std::fs::write(dir.path().join("app.mjs"), ASKS_A_QUEUE).unwrap();
+        let api = start(dir.path()).await.unwrap();
+        for _ in 0..2 {
+            let reply = api.send("shop", "GET", "/work").await;
+            assert_eq!(reply["outcome"], "answered", "{declared}: {reply}");
+            api.call(Method::ClockAdvance, json!({"ms": 30_000}))
+                .await
+                .unwrap();
+        }
+        let waits = api.send("shop", "GET", "/wait").await;
+        assert_eq!(waits["outcome"], "pending", "{declared}: {waits}");
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
 /// What pricing's worker does: tells the shop that it is up, then asks it
 /// something a second later on its own clock, or ends if it is told to.
 const WORKER: &str = r#"
