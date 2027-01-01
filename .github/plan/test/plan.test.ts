@@ -33,6 +33,18 @@ test("each target that is no shop's is tested by one part on each system and bro
   }
 });
 
+test("spul-engine's test files are shared by two jobs on Windows and in Firefox, none left out", () => {
+  const workflow = (name: string) => readFileSync(join(root, ".github/workflows", name), "utf8");
+  for (const [parts, file] of [[windows, "windows.yml"], [linux.filter((p) => p.browser === "firefox"), "ci.yml"]] as const) {
+    const [first, second, ...more] = parts.filter((p) => keeps(p.filter, "cargo:spul-engine"));
+    assert.ok(first?.tests, file);
+    assert.equal(second?.tests, `not (${first.tests})`);
+    assert.deepEqual(more, []);
+    // A job that did not keep to its files would run them all.
+    assert.match(workflow(file), /TESTS: \$\{\{ matrix\.tests \}\}/);
+  }
+});
+
 test("the service probes' own tests, which use no browser, run once on each system", () => {
   for (const target of ["py:spul-probe", "rb:ruby", "npm:@spul/probe-node", "npm:@spul/probe-conformance"]) {
     assert.deepEqual(linux.filter((p) => keeps(p.filter, target)).map((p) => `${p.part}, ${p.browser}`), ["spul ci, chrome"], target);
@@ -97,7 +109,7 @@ test("shared code of Spul runs a small check on Windows, and code for Unix none"
 
 test("the small check is of what the change can affect", () => {
   // A crate's own test file.
-  assert.deepEqual(names([["cargo:spul-engine", CHECKS]], "small").windows, ["Rust engine"]);
+  assert.deepEqual(names([["cargo:spul-engine", CHECKS]], "small").windows, ["Rust engine 1", "Rust engine 2"]);
   // A probe, whose own tests are in this part, though crates' tests load it too.
   assert.deepEqual(names([["py:spul-probe", "cargo:spul", "cargo:spul-bench", CHECKS]], "small").windows, ["spul ci"]);
   assert.deepEqual(names([[]], "small").windows, []);
@@ -109,7 +121,7 @@ test("a file for Windows runs there what it can affect itself, not what the othe
     { reach: ["cargo:spul-engine", CHECKS], windows: "all" },
     { reach: ["npm:@spul/shop-rails"], windows: "all" },
   ], SHOPS);
-  assert.deepEqual(picked.windows.map((p) => p.part), ["spul ci", "Rust engine", "Rust build, gaps and bench", "Rust rest"]);
+  assert.deepEqual(picked.windows.map((p) => p.part), ["spul ci", "Rust engine 1", "Rust engine 2", "Rust build, gaps and bench", "Rust rest"]);
   assert.deepEqual(picked.shops, SHOPS);
   assert.deepEqual(picked.windowsShops, ["rails"]);
 });

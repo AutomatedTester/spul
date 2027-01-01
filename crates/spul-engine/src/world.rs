@@ -51,6 +51,13 @@ pub(crate) fn services(root: &Path) -> ToolResult<ServicesConfig> {
         .map_err(|e| ToolError::Internal(format!("bad spul.toml: {e}")))
 }
 
+/// The services that `spul.toml` declares, by name. All of them, whatever
+/// answers for each: a recording and its replay have the same browser.
+pub(crate) fn declared(root: &Path) -> ToolResult<Vec<String>> {
+    let services = services(root)?.services.unwrap_or_default();
+    Ok(services.into_keys().collect())
+}
+
 /// The `[world]` table of the repository at `root`, or `None` when there
 /// is no `spul.toml` or it has no `[world]`.
 ///
@@ -404,6 +411,8 @@ pub(crate) fn check_native(world: &World) -> ToolResult<()> {
         "a slice behind a native app"
     } else if world.device.is_some() {
         "a [world] device for a native app"
+    } else if world.headers.is_some() {
+        "headers on the requests of a native app"
     } else if world.faults.iter().flatten().next().is_some() {
         "faults on the requests of a native app"
     } else if world.snapshot.is_some() {

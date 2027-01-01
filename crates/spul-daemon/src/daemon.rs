@@ -1446,6 +1446,9 @@ impl Daemon {
                 let result = self.engine.contract_check(params).await?;
                 self.bounded(result, &["/findings"], budget)
             }
+            Method::RequestList => {
+                Err(spul_protocol::tool::ToolError::NotImplemented("request.list").into())
+            }
             Method::HandleRead => self.handle_read(decode(method, params)?).await,
             Method::SessionFork => self.session_fork(decode(method, params)?).await,
             Method::GraphGaps => {

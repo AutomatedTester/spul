@@ -323,6 +323,21 @@ fn fetching(url: &str) -> String {
 }
 
 #[tokio::test]
+async fn a_component_may_ask_for_the_location_that_the_world_gives() {
+    let Some(options) = browser() else { return };
+    let dir = repo("device = { location = { latitude = 51.5, longitude = -0.12 } }\n");
+    let badge = "const at = await new Promise<string>((done) => navigator.geolocation.getCurrentPosition(\n\
+         \x20 (at) => done(`${at.coords.latitude} ${at.coords.longitude}`), (e) => done(`nowhere ${e.code}`)));\n\
+         export const Badge = (): string[] => [`Outcome: ${at}`, \"\"];\n";
+    write(dir.path(), "web/badge.ts", badge);
+    let c = Client::new(dir.path(), options);
+    let (s, _) = c.session("@x/web::where").await;
+    c.mount(&s, json!({})).await.unwrap();
+    assert!(c.shows(&s, "status", "Outcome: 51.5 -0.12").await);
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+}
+
+#[tokio::test]
 async fn a_components_fetches_are_answered_from_its_tests_tape() {
     let Some(options) = browser() else { return };
     // With the package's directory, and in a repository without one.
