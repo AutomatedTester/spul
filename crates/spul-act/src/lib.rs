@@ -28,12 +28,13 @@ mod pipeline;
 #[cfg_attr(target_os = "macos", path = "select_all_macos.rs")]
 mod select_all;
 mod settle;
+mod upload;
 mod view;
 
 #[cfg(test)]
 mod fake;
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use spul_protocol::{
     protocol::{
@@ -93,6 +94,8 @@ pub struct Actor<'a> {
     /// action sets going there before it is recorded ends first too; after
     /// the action, the caller waits for it.
     pub beside: Option<&'a dyn Beside>,
+    /// The root of the repository, which the files to upload are in.
+    pub repository: Option<&'a Path>,
 }
 
 impl<'a> Actor<'a> {
@@ -111,6 +114,7 @@ impl<'a> Actor<'a> {
             config: ActConfig::default(),
             soon: None,
             beside: None,
+            repository: None,
         }
     }
 
@@ -122,6 +126,14 @@ impl<'a> Actor<'a> {
     /// The same actor, with `beside` running beside its app.
     pub fn with(self, beside: Option<&'a dyn Beside>) -> Self {
         Actor { beside, ..self }
+    }
+
+    /// The same actor, uploading files from this repository.
+    pub fn in_repository(self, root: &'a Path) -> Self {
+        Actor {
+            repository: Some(root),
+            ..self
+        }
     }
 
     /// Settles after `inputs` marks, which `cause` led to.

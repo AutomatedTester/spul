@@ -118,6 +118,15 @@ test("a key goes to an element, or wherever the focus is", async () => {
   );
 });
 
+test("an upload names each file", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push(actPass);
+  await session.app.button("Add photos").upload("photos/oak.png", "photos/ash.png");
+  assert.deepEqual(daemon.calls.map((c) => c.params), [
+    { session: session.id, intent: "upload", locator: { role: "button", name: "Add photos" }, files: ["photos/oak.png", "photos/ash.png"] },
+  ]);
+});
+
 test("a role without a name and a test handle are valid locators", async () => {
   const { daemon, session } = await started();
   daemon.answers.push(actPass, actPass);
@@ -127,6 +136,29 @@ test("a role without a name and a test handle are valid locators", async () => {
     daemon.calls.map((c) => (c.params as { locator: unknown }).locator),
     [{ role: "main" }, { handle: "canvas-1" }],
   );
+});
+
+test("a locator can name a part of a name", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push(actPass, actPass, pass);
+  await session.app.button({ contains: "Pay" }).tap();
+  await session.app.role("row", { contains: "ada@example.com" }).button("Delete").tap();
+  await expect(session.app.role("text", { contains: "documents" })).toHaveCount(3);
+  assert.deepEqual(
+    daemon.calls.map((c) => (c.params as { locator: unknown }).locator),
+    [
+      { role: "button", contains: "Pay" },
+      { role: "button", name: "Delete", within: { role: "row", contains: "ada@example.com" } },
+      { role: "text", contains: "documents" },
+    ],
+  );
+  assert.deepEqual((daemon.calls[2]!.params as { expect: unknown }).expect, { count: 3 });
+});
+
+test("a failed action on a part of a name says so", async () => {
+  const { daemon, session } = await started();
+  daemon.answers.push({ ...actPass, outcome: "fail" });
+  await assert.rejects(session.app.button({ contains: "Pay" }).tap(), /tap on button containing "Pay": fail/);
 });
 
 test("expect(...) matchers are one assert.state call each", async () => {
