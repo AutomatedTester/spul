@@ -952,12 +952,12 @@ var __spulTree = (() => {
       if (childElement === t.skip || isCollapsedDetailsContent(childElement, childElement.parentElement || element)) {
         continue;
       }
-      if (childElement.localName === "br") {
-        text += " ";
-        continue;
-      }
       const childState = t.includeHidden ? "rendered" : hiddenState(childElement, t.context);
       if (childState === "subtree" || childState === "contents") {
+        continue;
+      }
+      if (childElement.localName === "br") {
+        text += " ";
         continue;
       }
       const childText = childState === "self" ? fromContent(childElement, Object.assign(Object.assign({}, t), { recursive: true })) : textAlternative(childElement, Object.assign(Object.assign({}, t), { recursive: true }));
@@ -1105,10 +1105,15 @@ var __spulTree = (() => {
     if (native !== null && normalize(native) !== "") {
       return { text: normalize(native), source: "native" };
     }
+    let unjoined = "";
     if (NAME_FROM_CONTENT.has(role) || t.recursive || t.inReference) {
-      const content = normalize(fromContent(element, t));
+      const raw = fromContent(element, t);
+      const content = normalize(raw);
       if (content !== "") {
-        return { text: content, source: "content" };
+        return { text: t.recursive ? raw : content, source: "content" };
+      }
+      if (t.recursive) {
+        unjoined = raw;
       }
     }
     const title = attribute(element, "title");
@@ -1119,7 +1124,7 @@ var __spulTree = (() => {
     if (hint !== null) {
       return { text: normalize(hint), source: "placeholder" };
     }
-    return { text: "", source: "none" };
+    return { text: unjoined, source: "none" };
   }
   function traversal(context, describing) {
     return { context, describing, inReference: false, recursive: false, includeHidden: false, skip: null };
@@ -1563,6 +1568,67 @@ var __spulTree = (() => {
   }
   var snapshot_default = accessibilitySnapshot;
 
+  // src/sliders.ts
+  var KEYS = { home: "", end: "", up: "", down: "", pageUp: "", pageDown: "" };
+  var MOST = 1e3;
+  var same = (a, b, step) => Math.abs(a - b) <= step * 1e-6 + Math.abs(b) * Number.EPSILON * 4;
+  var PLAIN = /^-?(\d+(\.\d+)?|\.\d+)(e[-+]?\d+)?$/i;
+  function sliderKeys(range2, want, rounds) {
+    const page = Math.max((range2.max - range2.min) / 10, range2.step);
+    const starts = [
+      [range2.from, []],
+      [range2.first, [KEYS.home]],
+      [range2.last, [KEYS.end]]
+    ];
+    let best = null;
+    const consider = (at, keys) => {
+      const steps = Math.round((want - at) / range2.step) || 0;
+      if (!same(at + steps * range2.step, want, range2.step)) return;
+      if (keys.length + Math.abs(steps) >= (best?.length ?? MOST + 1)) return;
+      best = [...keys, ...Array(Math.abs(steps)).fill(steps < 0 ? KEYS.down : KEYS.up)];
+    };
+    for (const [start, begin] of starts) {
+      consider(start, begin);
+      for (const [key, by] of [[KEYS.pageUp, page], [KEYS.pageDown, -page]]) {
+        let at = start;
+        for (let n = 1; n <= 11; n++) {
+          at = rounds(at + by);
+          consider(at, [...begin, ...Array(n).fill(key)]);
+        }
+      }
+    }
+    return best;
+  }
+  function like(input) {
+    const copy = input.ownerDocument.createElement("input");
+    copy.type = "range";
+    copy.min = input.min;
+    copy.max = input.max;
+    copy.step = input.step;
+    copy.defaultValue = input.defaultValue;
+    return copy;
+  }
+  var limit = (text, other) => PLAIN.test(text) ? Number(text) : other;
+  function slide(input, text, firefox) {
+    const copy = like(input);
+    const rounds = (value) => {
+      copy.value = String(value);
+      return copy.valueAsNumber;
+    };
+    const min = limit(input.min, 0);
+    const max = Math.max(min, limit(input.max, 100));
+    const any = input.step.toLowerCase() === "any";
+    const each = limit(input.step, 1);
+    const step = any && !firefox ? (max - min) / 100 : each > 0 ? each : 1;
+    const asked = PLAIN.test(text) ? Number(text) : NaN;
+    const want = rounds(Number.isNaN(asked) ? input.valueAsNumber : asked);
+    if (!same(want, asked, any ? 0 : step)) return { takes: String(want) };
+    const first = rounds(-Number.MAX_VALUE);
+    const last = rounds(Number.MAX_VALUE);
+    const keys = sliderKeys({ min, max, first, last, step, from: input.valueAsNumber }, want, rounds);
+    return keys ? { keys, want } : {};
+  }
+
   // src/dates.ts
   var LEFT = "";
   var RIGHT = "";
@@ -1613,7 +1679,7 @@ var __spulTree = (() => {
     const from = [input.min, input.defaultValue].map((text) => valueOf(input, text)?.valueAsNumber ?? NaN);
     return step > 0 && finer(Math.round(step * 1e3), ms) || [input.valueAsNumber, ...from].some((time) => finer(time, ms));
   }
-  var special = (el) => el?.localName === "input" && (el.type === "color" || el.type in TAKES);
+  var special = (el) => el?.localName === "input" && (["color", "range"].includes(el.type) || el.type in TAKES);
   function valueOf(input, text) {
     const value = input.ownerDocument.createElement("input");
     value.type = input.type;
@@ -1636,8 +1702,14 @@ var __spulTree = (() => {
     /** `aimed` is what was pressed, and `active` what has the focus and gets the keys. */
     begin(aimed, active, text, locale) {
       this.#begun = void 0;
-      if (!special(active)) return special(aimed) ? {} : null;
+      if (!special(active) || special(aimed) && aimed !== active) return special(aimed) ? {} : null;
       const input = active;
+      const firefox = "mozInnerScreenX" in this.#win;
+      if (input.type === "range") {
+        const { want: want2, ...filling } = slide(input, text, firefox);
+        if (want2 !== void 0) this.#begun = { input, want: want2, has: input.valueAsNumber };
+        return filling;
+      }
       const takes = TAKES[input.type];
       if (!takes) return {};
       const least = shown(input, 1e3) ? 1 : shown(input, 6e4) ? 1e3 : 6e4;
@@ -1649,7 +1721,7 @@ var __spulTree = (() => {
       this.#shut(input);
       const parts = partsOf(input.type, locale || this.#win.navigator.language, least < 6e4, least === 1);
       this.#begun = { input, want, has: input.valueAsNumber };
-      return { keys: keysFor(parts, value.value, "mozInnerScreenX" in this.#win) };
+      return { keys: keysFor(parts, value.value, firefox) };
     }
     end() {
       const begun = this.#begun;
@@ -1861,7 +1933,7 @@ var __spulTree = (() => {
     const h = el;
     return h.isContentEditable === true && !(h.parentElement?.isContentEditable ?? false);
   }
-  var PLAIN = /* @__PURE__ */ new Set(["generic", "none", "presentation"]);
+  var PLAIN2 = /* @__PURE__ */ new Set(["generic", "none", "presentation"]);
   function unrendered(el) {
     if (["head", "script", "style", "template", "noscript", "title"].includes(tag(el))) return true;
     if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("inert")) return true;
@@ -1925,7 +1997,7 @@ var __spulTree = (() => {
   function actionsOf(el, role) {
     if (role === "combobox") return tag(el) === "select" ? ["press"] : ["type"];
     if (PRESS.has(role)) return ["press"];
-    if (TYPE.has(role)) return ["type"];
+    if (TYPE.has(role) || role === "slider" && tag(el) === "input") return ["type"];
     return [];
   }
   function viewportSize(doc) {
@@ -2316,10 +2388,10 @@ var __spulTree = (() => {
       if (isFileInput(el)) {
         role = "button";
       } else if (isFrame(el)) {
-        if (PLAIN.has(role)) role = "iframe";
+        if (PLAIN2.has(role)) role = "iframe";
         this.frames.push(el);
         leaf = true;
-      } else if (PLAIN.has(role)) {
+      } else if (PLAIN2.has(role)) {
         if (isEditableRoot(el)) {
           role = "textbox";
           value = collapse(el.innerText);
@@ -2522,7 +2594,7 @@ var __spulTree = (() => {
     const listed = (el) => !el || win.getComputedStyle(el).display !== "none";
     return !select.matches(":disabled") && !option.matches(":disabled") && listed(option) && listed(option.closest("optgroup"));
   }
-  var KEYS = { down: "", up: "", right: "", enter: "", home: "", end: "" };
+  var KEYS2 = { down: "", up: "", right: "", enter: "", home: "", end: "" };
   var Choices = class {
     #win;
     #firefox;
@@ -2554,7 +2626,7 @@ var __spulTree = (() => {
       const shut = !isOpen(select) || !drawn && (this.#firefox || this.#mac);
       this.#begun = { select, option, index: option.index, before: select.selectedIndex, done: already, shut, mark };
       if (!shut) {
-        const keys = [...already ? [] : keysTo(select, option), KEYS.enter];
+        const keys = [...already ? [] : keysTo(select, option), KEYS2.enter];
         return { keys, marks: (drawn ? keys.length : 0) + (already ? 0 : 1) };
       }
       this.shut(select);
@@ -2577,10 +2649,10 @@ var __spulTree = (() => {
      * goes on to the next option that starts with it.
      */
     #keyOn(option) {
-      if (this.#firefox) return KEYS.right;
-      if (!this.#mac) return KEYS.down;
+      if (this.#firefox) return KEYS2.right;
+      if (!this.#mac) return KEYS2.down;
       const [first] = option.label.trim();
-      return first ?? KEYS.end;
+      return first ?? KEYS2.end;
     }
     /** Where that key goes on to `option` from. A letter goes from the last option on to the first. */
     #standFor({ select, index }) {
@@ -2613,11 +2685,11 @@ var __spulTree = (() => {
     const to = others.indexOf(option);
     const last = others.length - 1;
     const ways = [
-      [KEYS.home, ...Array(to).fill(KEYS.down)],
-      [KEYS.end, ...Array(last - to).fill(KEYS.up)]
+      [KEYS2.home, ...Array(to).fill(KEYS2.down)],
+      [KEYS2.end, ...Array(last - to).fill(KEYS2.up)]
     ];
     const from = others.indexOf(select.options[select.selectedIndex]);
-    if (from >= 0) ways.unshift(Array(Math.abs(to - from)).fill(to < from ? KEYS.up : KEYS.down));
+    if (from >= 0) ways.unshift(Array(Math.abs(to - from)).fill(to < from ? KEYS2.up : KEYS2.down));
     return ways.reduce((best, way) => way.length < best.length ? way : best);
   }
   function isOpen(select) {

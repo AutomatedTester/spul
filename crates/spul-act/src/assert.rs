@@ -473,6 +473,7 @@ mod tests {
             },
             soon: None,
             beside: None,
+            repository: None,
         }
     }
 
