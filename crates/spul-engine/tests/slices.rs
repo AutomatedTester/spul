@@ -2442,11 +2442,13 @@ async fn a_poll_whose_answer_is_held_hides_no_other_work() {
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
-/// A shop that asks pricing for something twice as it starts, and is ready
-/// whatever the answers, which it tells at `/`.
+/// A shop that asks pricing for something as it starts, `ASK` at a time, and is
+/// ready once it has the answers, whatever they are. It tells them at `/`, and
+/// asks again at `/again`.
 const ASKS_AS_IT_STARTS: &str = r#"
 import http.server, json, os, threading, urllib.error, urllib.request
 
+AT_ONCE = 1
 said = []
 pricing = os.environ.get("SPUL_SERVICE_PRICING_URL")
 def up():
@@ -2455,16 +2457,17 @@ def up():
     except OSError:
         return None
 def ask():
-    while not up(): pass
-    for _ in range(2):
-        try:
-            said.append(urllib.request.urlopen(pricing + "/rate").status)
-        except urllib.error.HTTPError as e:
-            said.append(e.code)
+    try:
+        said.append(urllib.request.urlopen(pricing + "/rate", timeout=5).status)
+    except urllib.error.HTTPError as e:
+        said.append(e.code)
+    except OSError:
+        os._exit(1)
 
 class Web(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
     def do_GET(self):
+        if self.path == "/again": ask()
         body = json.dumps(said).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
@@ -2472,17 +2475,24 @@ class Web(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web)
 if os.environ["SPUL_SERVICE"] == "shop":
-    threading.Thread(target=ask).start()
-server.serve_forever()
+    while not up(): pass
+    for _ in range(2 // AT_ONCE):
+        asking = [threading.Thread(target=ask) for _ in range(AT_ONCE)]
+        for one in asking: one.start()
+        for one in asking: one.join()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web).serve_forever()
 "#;
 
 #[tokio::test]
 async fn a_fault_meets_what_a_service_asks_as_it_starts_if_it_says_so() {
-    for (from_start, heard) in [("", [200, 200]), (", from_start = true", [503, 200])] {
+    // One count covers the start and the test.
+    for (from_start, heard) in [
+        ("", [200, 200, 503, 503, 503, 200]),
+        (", from_start = true", [503, 503, 503, 200, 200, 200]),
+    ] {
         let fault = format!(
-            r#"{{ kind = "answer", status = 503, times = 1,
+            r#"{{ kind = "answer", status = 503, times = 3,
                  match = {{ url = "http://pricing/rate" }}{from_start} }}"#
         )
         .replace('\n', " ");
@@ -2490,12 +2500,44 @@ async fn a_fault_meets_what_a_service_asks_as_it_starts_if_it_says_so() {
         std::fs::write(dir.path().join("app.py"), ASKS_AS_IT_STARTS).unwrap();
         let api = start(dir.path()).await.unwrap();
         let reply = api.send("shop", "GET", "/").await;
-        assert_eq!(reply["body"], json!(heard), "{reply}");
+        assert_eq!(reply["body"], json!(heard[..2]), "{reply}");
+        for asked in 3..=heard.len() {
+            let reply = api.send("shop", "GET", "/again").await;
+            assert_eq!(reply["body"], json!(heard[..asked]), "{reply}");
+        }
         let met = |e: &&Event| e.body["faults"][0]["kind"] == "answer" && e.body["status"] == 503;
         let events = api.events(Stream::Network);
-        assert_eq!(events.iter().filter(met).count(), heard[0] / 500);
+        assert_eq!(events.iter().filter(met).count(), 3);
         assert_eq!(api.end().await.outcome, RunOutcome::Pass);
     }
+}
+
+/// A `reorder` of the calls [`ASKS_AS_IT_STARTS`] makes, from the start.
+fn reordering_from_the_start(window: u64) -> tempfile::TempDir {
+    let fault = format!(
+        r#"faults = [{{ kind = "reorder", window = {window}, from_start = true, match = {{ url = "http://pricing/rate" }} }}]"#
+    );
+    let dir = repo(&format!("{TIMED}\n{fault}"), "");
+    let app = ASKS_AS_IT_STARTS.replace("AT_ONCE = 1", "AT_ONCE = 2");
+    std::fs::write(dir.path().join("app.py"), app).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_reorder_lets_a_full_window_go_while_the_services_start() {
+    let dir = reordering_from_the_start(2);
+    let api = start(dir.path()).await.unwrap();
+    let reply = api.send("shop", "GET", "/").await;
+    assert_eq!(reply["body"], json!([200, 200]), "{reply}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_service_that_waits_for_an_answer_a_fault_holds_says_so_as_it_fails_to_start() {
+    let dir = reordering_from_the_start(3);
+    let error = start(dir.path()).await.err().unwrap();
+    let wanted = "a fault holds the answer to GET http://pricing/rate";
+    assert!(error.message.contains(wanted), "{error:?}");
 }
 
 #[tokio::test]
