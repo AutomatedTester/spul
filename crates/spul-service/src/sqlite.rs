@@ -356,6 +356,8 @@ mod tests {
             "CREATE VIEW v AS SELECT * FROM t WHERE at > date('now');",
             "-- As of 'now'.\nINSERT INTO t VALUES ('2026-01-01');",
             "INSERT INTO t VALUES (strftime('%f', '2026-01-01'));",
+            "INSERT INTO t (current_price) VALUES (1);",
+            "CREATE TABLE \"values\" (kind CHECK (kind IN ('select')), at DEFAULT CURRENT_TIMESTAMP);",
         ] {
             let sql = sql.to_lowercase();
             assert!(!engine::Engine::may_differ(&Engine, &sql), "{sql}");
@@ -370,6 +372,8 @@ mod tests {
             "PRAGMA journal_mode = WAL;",
             "PRAGMA synchronous = OFF; CREATE TABLE t (n);",
             "VACUUM",
+            "ATTACH 'o.db' AS o; CREATE TABLE t AS SELECT * FROM o.t; DETACH o;",
+            "CREATE TABLE t (n); PRAGMA wal_checkpoint;",
             "\u{feff}BEGIN; SELECT 1; COMMIT;",
             "CREATE TABLE t (\"it's\", `a--b`, [c/*d]); BEGIN; SELECT 1; COMMIT;",
         ] {
