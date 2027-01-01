@@ -71,6 +71,7 @@ because it acts on the app, beside `app.open`; the client calls it as
 | `install_over` | none | the app is updated in place to the build under test, keeping its data |
 | `back` | one step back in the tab's history, as with the browser's button | Android: the system's back button or gesture; iOS: none |
 | `forward` | one step forward in the tab's history | none |
+| `reload` | the page is loaded again, as with the browser's button | none |
 | `close_tab` | the tab the app opened last is closed | none |
 | `offline` | the browser has no network: `navigator.onLine` is false, and the page gets an `offline` event | the app has no network, as in airplane mode |
 | `online` | the network is back, and the page gets an `online` event | the network is back |
@@ -95,6 +96,11 @@ has to know that edge itself. Where the app's first page is the one it would
 have to come back to, from another origin and out of the back-forward cache,
 the step Spul takes to find the edge can load that page again. On Android `back` always does something: on the
 first screen the app leaves the screen.
+
+`reload` loads the page there is again, at the address it has now. What the page
+kept in memory is gone, and what it stored is still there. On web it is
+WebDriver BiDi's `browsingContext.reload`. Before the app has opened a page it
+fails with `not_actionable`.
 
 Between `offline` and `online` each request that the app starts fails, also
 one that a fixture, a tape or a service of the slice would have answered, and
@@ -148,15 +154,15 @@ action. Replay and `session.fork` send it again at the same point, and
 
 The top-level document's probe marks the event with a `lifecycle` busy
 ([probe.md](probe.md)), and Spul settles on the idle after it. An event can
-bring another page, as `open_link`, `back`, `forward` and `close_tab` do unless they stay
-in the one there is. When that takes the mark away, Spul settles on the page
+bring another page, as `reload` does, and `open_link`, `back`, `forward` and
+`close_tab` unless they stay in the one there is. When that takes the mark away, Spul settles on the page
 that is there then, as after `app.open`. A push runs in a service worker,
 which has no probe: Spul answers once the worker's handler has finished and
 the page is idle. While the page is hidden the virtual clock stands still as at any other time,
 but for the page's soon timers ("Due soon" there).
 
 After `terminate` the app has no tree: `app.lifecycle` returns the last
-tree version, and `tree.get`, `act.perform`, `back`, `forward` and `close_tab` fail with
+tree version, and `tree.get`, `act.perform`, `back`, `forward`, `reload` and `close_tab` fail with
 `not_actionable` until `foreground` starts the app again.
 
 A `back`, `forward` or `close_tab` that failed stays on the action stream, where nothing

@@ -12,6 +12,7 @@ use spul_protocol::{
         StateExpectation,
     },
     timeline::{Event, Stream},
+    tool::ToolError,
 };
 use spul_semantic::Resolution;
 use spul_timeline::{Query, TimelineReader};
@@ -25,15 +26,26 @@ pub(crate) async fn assert_state(
     actor: &Actor<'_>,
     params: &AssertStateParams,
 ) -> ActResult<AssertResult> {
+    let e = &params.expect;
+    let states = [e.checked, e.selected, e.current];
+    if states.iter().any(Option::is_some) || e.count.is_some() || e.url.is_some() {
+        return Err(ToolError::NotImplemented("this check").into());
+    }
+    let Some(locator) = &params.locator else {
+        return Err(Error::new(
+            ErrorKind::InvalidParams,
+            "a check of an element needs a locator",
+        ));
+    };
     let (_, root) = actor.tree.snapshot().await?;
-    let wanted = describe_locator(&params.locator);
+    let wanted = describe_locator(locator);
     let result = |outcome, detail: String| AssertResult {
         outcome,
         detail,
         events: None,
         error_code: None,
     };
-    match (actor.resolve)(&root, &params.locator)? {
+    match (actor.resolve)(&root, locator)? {
         Resolution::None => {
             let only_hidden = params.expect
                 == StateExpectation {
@@ -118,6 +130,9 @@ pub fn assert_history(
     params: &AssertHistoryParams,
 ) -> ActResult<AssertResult> {
     for m in std::iter::once(&params.subject).chain(&params.other) {
+        if m.locator.as_ref().is_some_and(in_part) {
+            return Err(ToolError::NotImplemented("finding by a part of a name").into());
+        }
         let within = m.locator.as_ref().is_some_and(|l| l.within.is_some());
         if within && m.stream != Stream::Action {
             // A diff names an added node's parent only by id, so what is
@@ -189,6 +204,11 @@ pub fn assert_history(
         events: Some(events),
         error_code: None,
     })
+}
+
+/// Whether the locator, or one around it, has a part of a name.
+fn in_part(l: &Locator) -> bool {
+    l.contains.is_some() || l.within.as_deref().is_some_and(in_part)
 }
 
 /// The network events that are not the first step of their request, by their
@@ -410,7 +430,7 @@ mod tests {
     fn expect(locator: Locator, expect: StateExpectation) -> AssertStateParams {
         AssertStateParams {
             session: "s1".into(),
-            locator,
+            locator: Some(locator),
             expect,
         }
     }
@@ -440,6 +460,7 @@ mod tests {
                     enabled: Some(true),
                     value: Some("£42".into()),
                     name: Some("Total".into()),
+                    ..StateExpectation::default()
                 },
             ),
         )

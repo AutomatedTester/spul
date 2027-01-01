@@ -454,8 +454,13 @@ pub struct Bounds {
 pub struct Locator {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The whole accessible name. Runs of whitespace count as one space, here
+    /// and in `contains`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A part of the accessible name, in place of `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<Box<Locator>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1108,6 +1113,11 @@ pub enum Intent {
     Press,
     Upload,
     Drag,
+    /// Ticks a checkbox or the like, or picks a radio button. It is pressed
+    /// only if it is not ticked yet.
+    Check,
+    /// Takes the tick away, pressing only if there is one.
+    Uncheck,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1214,13 +1224,32 @@ pub struct StateExpectation {
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Whether it is ticked; one partly ticked is neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    /// Whether it says it is the current one of its set (`aria-current`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<bool>,
+    /// How many elements the locator finds that are not hidden. Goes alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// The page's address, where `*` matches any run of characters. One that
+    /// starts with `/` is compared with what comes after the origin. Goes
+    /// alone, without a locator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
+/// With a `locator`, `expect` is about what it finds. Without one it is `url`,
+/// about the page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssertStateParams {
     pub session: String,
-    pub locator: Locator,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locator: Option<Locator>,
     pub expect: StateExpectation,
 }
 
@@ -2003,13 +2032,14 @@ pub enum Lifecycle {
     InstallOver,
     Back,
     Forward,
+    Reload,
     CloseTab,
     Offline,
     Online,
 }
 
 impl Lifecycle {
-    pub const ALL: [Lifecycle; 11] = [
+    pub const ALL: [Lifecycle; 12] = [
         Lifecycle::Background,
         Lifecycle::Foreground,
         Lifecycle::Terminate,
@@ -2018,6 +2048,7 @@ impl Lifecycle {
         Lifecycle::InstallOver,
         Lifecycle::Back,
         Lifecycle::Forward,
+        Lifecycle::Reload,
         Lifecycle::CloseTab,
         Lifecycle::Offline,
         Lifecycle::Online,
