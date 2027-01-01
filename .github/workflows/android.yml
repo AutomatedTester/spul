@@ -1,6 +1,6 @@
 # The checkout's Android app (examples/checkout/android): its tests on the
 # machine itself, then in an emulator. Spul does not build it yet, so this
-# runs Gradle, and only when the app or the tapes that answer it change.
+# runs Gradle, when the app or the tapes that answer it change and each night.
 name: Android
 
 on:
@@ -32,8 +32,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A pull request is tested on the version that most people have, and
-        # the newest is left to trunk and the night.
+        # A pull request is tested on the most used version, and the newest is
+        # left to trunk and the night.
         image: ${{ fromJSON(github.event_name == 'pull_request' && '["android-36"]' || '["android-36", "android-37.0"]') }}
     defaults:
       run:
@@ -62,7 +62,7 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('examples/checkout/android/**/*.gradle.kts', 'examples/checkout/android/**/robolectric.properties') }}
           restore-keys: robolectric-
-      # The same whatever the emulator, so one of the two jobs does it.
+      # The same whatever the emulator, so only this job does it.
       - name: Test on this machine
         if: matrix.image == 'android-36'
         run: JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew --console=plain :app:testDebugUnitTest :app:lintDebug
