@@ -2286,6 +2286,9 @@ const noise = async () => {
   for (noisy = true; ; await unseen(400)) setImmediate(() => {});
 };
 const tick = () => setTimeout(tick, 499);
+// As a pool does with a connection nobody uses.
+let resting;
+const rest = () => (resting = setTimeout(() => {}, 10_000));
 
 const pages = {
   "/": () => {},
@@ -2293,6 +2296,16 @@ const pages = {
   // What they leave behind for the next page.
   "/noisy": () => void (noisy || noise()),
   "/beats": () => void setInterval(() => {}, 20_000),
+  // At the very time the next page's wait is over.
+  "/beat": () => void setInterval(() => {}, 1000),
+  "/polls": async () => void (async () => {
+    for (;;) {
+      await time(700);
+      await unseen(20);
+    }
+  })(),
+  "/once": () => void setTimeout(() => {}, 500),
+  "/pool": () => void rest(),
   "/left": () => [499, 20_000].forEach((ms) => void setTimeout(() => {}, ms)),
   "/ticks": tick,
   "/all": () => (noise(), tick(), void setTimeout(() => {}, 400)),
@@ -2304,6 +2317,16 @@ const pages = {
   "/works": async () => {
     await time(1000);
     await unseen(4500);
+  },
+  "/pooled": async () => {
+    clearTimeout(resting);
+    await time(1000);
+    rest();
+  },
+  "/brief": async () => {
+    const guard = setTimeout(() => (gaveUp = " gave up"), 1000);
+    await unseen(1000);
+    clearTimeout(guard);
   },
   // Work of the length that each wait had, with a timer that gives up on it.
   "/guards": async () => {
@@ -2318,7 +2341,8 @@ http.createServer(async (req, res) => {
   res.setHeader("content-type", "text/html");
   res.end(`<!doctype html><meta charset=utf-8><body><a href=/later>Later</a>
 <a href=/late>Late</a><a href=/tries>Tries</a><a href=/works>Works</a>
-<a href=/guards>Guards</a>
+<a href=/guards>Guards</a><a href=/pooled>Pooled</a><a href=/brief>Brief</a>
+<button onclick="fetch('/late', { keepalive: true })">Ask</button>
 <button id=time>Time</button><h1></h1><script>
 document.querySelector('#time').onclick = () =>
   document.querySelector('h1').textContent =
@@ -2376,6 +2400,74 @@ async fn a_page_that_is_worked_on_after_its_wait_comes_when_that_ended() {
         return;
     };
     assert_eq!(time, "/works at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_stays_when_a_heartbeat_ran_with_its_wait() {
+    let Some(time) = came_late("/beat", "Works").await else {
+        return;
+    };
+    assert_eq!(time, "/works at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_stays_beside_a_loop_that_works_between_its_waits() {
+    let Some(time) = came_late("/polls", "Works").await else {
+        return;
+    };
+    assert_eq!(time, "/works at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_stays_while_its_service_asks_another_again_and_again() {
+    let asks = r#"if (process.env.SPUL_SERVICE === "shop") (async () => {
+  const queue = process.env.SPUL_SERVICE_PRICING_URL;
+  while (!(await fetch(`${queue}/healthz`).catch(() => {}))) await new Promise(setImmediate);
+  for (;;) await (await fetch(`${queue}/queue`)).text();
+})();
+http.createServer("#;
+    let app = COMES_LATE.replace("http.createServer(", asks).replace(
+        "  \"/healthz\"",
+        "  \"/queue\": () => time(900),\n  \"/healthz\"",
+    );
+    let dir = repo_in_node(TIMED, &app);
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.follow("Works").await.unwrap();
+    assert_eq!(api.time().await, "/works at 1000");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_page_that_waits_is_waited_for_after_a_timer_that_ran_as_the_clock_moved() {
+    let dir = repo_in_node(TIMED, COMES_LATE);
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.open("/once").await.unwrap();
+    // It is still under way when the next page is asked for.
+    api.tap("Ask").await;
+    api.advance(1000).await;
+    api.follow("Later").await.unwrap();
+    assert_eq!(api.time().await, "/later at 2000");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_page_that_waits_is_waited_for_when_it_put_an_earlier_timer_off() {
+    let Some(time) = came_late("/pool", "Pooled").await else {
+        return;
+    };
+    assert_eq!(time, "/pooled at 1000");
+}
+
+#[tokio::test]
+async fn a_page_that_is_worked_on_beside_a_service_that_is_never_quiet_is_watched_for_longer() {
+    let Some(time) = came_late("/noisy", "Brief").await else {
+        return;
+    };
+    assert_eq!(time, "/brief at 0");
 }
 
 #[tokio::test]
