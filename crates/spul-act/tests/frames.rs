@@ -772,3 +772,68 @@ async fn a_file_is_picked_in_a_frame_of_another_site() {
     app.says(&format!("Cargo.toml {size} true")).await;
     app.close().await;
 }
+
+/// A list that sorts itself by the mouse, and a box that takes what the browser
+/// drags. Both are lower in the frame than it shows.
+const BOARD: &str = "<!doctype html><div style='height: 500px'></div>\
+    <style>p { margin: 0; height: 40px; width: 200px; user-select: none }</style>\
+    <p role=button id=one>One</p><p role=button>Two</p><p role=button id=three>Three</p>\
+    <p role=button id=carried draggable=true>Carried</p>\
+    <div role=button id=box style='height: 60px; width: 200px'>Box</div><h2 id=log></h2>\
+    <script>\
+      let held;\
+      one.onpointerdown = () => { held = true; };\
+      onpointerup = (e) => {\
+        if (held) log.textContent = `One on ${document.elementFromPoint(e.clientX, e.clientY)?.textContent}`;\
+        held = false; };\
+      carried.ondragstart = (e) => e.dataTransfer.setData('text/plain', 'x');\
+      box.ondragover = (e) => e.preventDefault();\
+      box.ondrop = (e) => { e.preventDefault(); log.textContent = 'Carried to the box'; };\
+    </script>";
+
+#[tokio::test]
+async fn what_a_frame_shows_is_dragged_in_it() {
+    let firefox = std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox");
+    let scaled =
+        "style='width: 300px; height: 200px; transform: scale(1.5); transform-origin: 0 0'";
+    for (src, attributes) in [
+        ("board", "width=300 height=200"),
+        ("SITE/board", "width=300 height=200"),
+        ("SITE/board", scaled),
+    ] {
+        let page = format!(
+            "<!doctype html><title>Shop</title><div style='height: 900px'></div>\
+             <iframe src='{src}' {attributes}></iframe><div style='height: 900px'></div>"
+        );
+        let Some(app) = App::open(&[("page", &page), ("board", BOARD)]).await else {
+            return;
+        };
+        drag(&app, "One", "Three").await.unwrap();
+        app.says("One on Three").await;
+        let carried = drag(&app, "Carried", "Box").await;
+        // What a browser drags by itself, it does not always drop.
+        if firefox || src != "board" {
+            assert_eq!(carried.unwrap_err().data.kind, ErrorKind::ToolError);
+        } else {
+            carried.unwrap();
+            app.says("Carried to the box").await;
+        }
+        // The button is up, and what comes next goes where it is aimed.
+        drag(&app, "One", "Three").await.unwrap();
+        app.says("One on Three").await;
+        app.close().await;
+    }
+}
+
+async fn drag(app: &App, from: &str, to: &str) -> ActResult<()> {
+    let mut actor = Actor::new(app.browser.as_ref(), &app.tree, &Discard);
+    actor.config.idle_ceiling = CEILING;
+    within(actor.perform(&ActPerformParams {
+        intent: Intent::Drag,
+        locator: Some(locator("button", from)),
+        to: Some(locator("button", to)),
+        ..ActPerformParams::default()
+    }))
+    .await
+    .map(|_| ())
+}
