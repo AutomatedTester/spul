@@ -80,6 +80,50 @@ var __spulClock = (() => {
     };
   }
 
+  // src/refresh.ts
+  function parseRefresh(content) {
+    const found = /^\s*(\d*)([\d.]*)(?:$|(?=[;,\s])\s*[;,]?\s*(.*)$)/s.exec(content);
+    if (!found || !(found[1] || found[2])) return void 0;
+    let url = found[3] ?? "";
+    url = /^url\s*=\s*(.*)$/is.exec(url)?.[1] ?? url;
+    const quote = url[0];
+    if (quote === '"' || quote === "'") url = url.slice(1).split(quote)[0];
+    return { ms: Number(found[1]) * 1e3, url: url.trim() };
+  }
+  var EARLY_MS = 50;
+  function scripted() {
+    const stack = new Error().stack;
+    const frames = typeof stack === "string" ? stack.split("\n").filter((l) => l && !/^\w*Error/.test(l)) : [];
+    return frames.length > 2;
+  }
+  function holdRefresh(win, setTimer, realNow) {
+    const { navigation, location } = win;
+    if (!navigation || !location || !win.addEventListener) return;
+    let held;
+    const hold = () => {
+      const all = [...win.document?.querySelectorAll?.('meta[http-equiv="refresh" i]') ?? []];
+      const read = all.map((meta) => parseRefresh(meta.content ?? ""));
+      const first = read.filter((r) => r !== void 0).sort((a, b) => a.ms - b.ms)[0];
+      if (!first) return;
+      let target = location.href;
+      try {
+        if (first.url) target = new URL(first.url, win.document?.baseURI ?? location.href).href;
+      } catch {
+        return;
+      }
+      if (/^javascript:/i.test(target)) return;
+      held = { target, from: realNow() + first.ms - EARLY_MS };
+      setTimer(() => target === location.href ? location.reload() : location.replace(target), first.ms);
+    };
+    navigation.addEventListener("navigate", (e) => {
+      if (!held || !e.cancelable || e.userInitiated || scripted()) return;
+      if (e.destination.url !== held.target || realNow() < held.from) return;
+      held = void 0;
+      e.preventDefault();
+    });
+    win.addEventListener("load", hold, { once: true });
+  }
+
   // src/clock.ts
   var TIMER = "timer";
   var CLOCK = "clock";
@@ -460,6 +504,7 @@ var __spulClock = (() => {
     win.cancelIdleCallback = (id) => clock.clearTimer(id, true);
     installRandom(win, seededRandom(config.seed));
     installEscapes(win, send);
+    holdRefresh(win, (cb, ms) => clock.setTimer(cb, ms, false), realNow);
     const probe = probeGlobal(win);
     probe.handlers["clock.advance"] = (command) => clock.advance(Number(command.to_ms));
     probe.handlers["clock.now"] = () => clock.state();

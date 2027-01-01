@@ -1,0 +1,93 @@
+// A page's own refresh (`<meta http-equiv="refresh">`) on the virtual clock.
+//
+// The browser times it itself, on real time, so the page would change on its
+// own while a test looks at it, and never as the clock moves. Nothing takes a
+// refresh back once its element is there. But the browser announces the
+// navigation it leads to, which a page may cancel: this cancels that one, and
+// navigates when the clock gets there.
+//
+// A `Refresh` header is the browser's alone: no script can read it.
+
+/** When a refresh is due after the page has loaded, and where it goes: "" for the page itself. */
+export interface Refresh {
+  ms: number;
+  url: string;
+}
+
+/** Reads a refresh as HTML has it ("shared declarative refresh steps"). */
+export function parseRefresh(content: string): Refresh | undefined {
+  const found = /^\s*(\d*)([\d.]*)(?:$|(?=[;,\s])\s*[;,]?\s*(.*)$)/s.exec(content);
+  if (!found || !(found[1] || found[2])) return undefined;
+  let url = found[3] ?? "";
+  url = /^url\s*=\s*(.*)$/is.exec(url)?.[1] ?? url;
+  const quote = url[0];
+  if (quote === '"' || quote === "'") url = url.slice(1).split(quote)[0]!;
+  return { ms: Number(found[1]) * 1000, url: url.trim() };
+}
+
+interface NavigateEvent {
+  readonly cancelable: boolean;
+  readonly userInitiated?: boolean;
+  readonly destination: { readonly url: string };
+  preventDefault(): void;
+}
+
+/** The parts of a window this needs. */
+export interface RefreshWindow {
+  addEventListener?: (type: string, cb: (e?: unknown) => void, options?: unknown) => void;
+  navigation?: { addEventListener(type: "navigate", cb: (e: NavigateEvent) => void): void };
+  location?: { readonly href: string; replace(url: string): void; reload(): void };
+  document?: { baseURI?: string; querySelectorAll?: (selector: string) => Iterable<{ content?: string }> };
+}
+
+/** How much sooner than it says a refresh may come. */
+const EARLY_MS = 50;
+
+/** Whether a script's call led to what this is called from, rather than the browser. */
+function scripted(): boolean {
+  const stack = new Error().stack;
+  // Chrome begins with a line that says what the error is. Then there are this
+  // function and the listener.
+  const frames = typeof stack === "string" ? stack.split("\n").filter((l) => l && !/^\w*Error/.test(l)) : [];
+  return frames.length > 2;
+}
+
+/**
+ * Puts the page's refresh on the clock. `setTimer` sets a timer on it and
+ * `realNow` reads the browser's own.
+ */
+export function holdRefresh(
+  win: RefreshWindow,
+  setTimer: (cb: () => void, ms: number) => unknown,
+  realNow: () => number,
+): void {
+  const { navigation, location } = win;
+  // Without this the browser cannot be kept from it.
+  if (!navigation || !location || !win.addEventListener) return;
+  let held: { target: string; from: number } | undefined;
+  const hold = () => {
+    const all = [...(win.document?.querySelectorAll?.('meta[http-equiv="refresh" i]') ?? [])];
+    const read = all.map((meta) => parseRefresh(meta.content ?? ""));
+    // The soonest is the one that happens.
+    const first = read.filter((r) => r !== undefined).sort((a, b) => a.ms - b.ms)[0];
+    if (!first) return;
+    let target = location.href;
+    try {
+      if (first.url) target = new URL(first.url, win.document?.baseURI ?? location.href).href;
+    } catch {
+      return;
+    }
+    // Browsers go to none of these by themselves.
+    if (/^javascript:/i.test(target)) return;
+    held = { target, from: realNow() + first.ms - EARLY_MS };
+    setTimer(() => (target === location.href ? location.reload() : location.replace(target)), first.ms);
+  };
+  navigation.addEventListener("navigate", (e) => {
+    if (!held || !e.cancelable || e.userInitiated || scripted()) return;
+    if (e.destination.url !== held.target || realNow() < held.from) return;
+    held = undefined;
+    e.preventDefault();
+  });
+  // The browser counts from here too.
+  win.addEventListener("load", hold, { once: true });
+}
