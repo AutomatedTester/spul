@@ -964,6 +964,8 @@ pub struct Tab {
     /// Where the browser saves what the tab's pages download, until the
     /// recorder has read it.
     downloads: tempfile::TempDir,
+    /// Whether the browser has been told of that.
+    saving: tokio::sync::OnceCell<()>,
     closed: bool,
 }
 
@@ -1050,6 +1052,7 @@ impl Browser {
             context: String::new(),
             left: Leftovers::default(),
             downloads,
+            saving: tokio::sync::OnceCell::new(),
             closed: false,
         };
         // Asked for together, as each takes the browser a while: a user
@@ -1072,19 +1075,6 @@ impl Browser {
             .as_str()
             .ok_or_else(|| internal(format!("browsingContext.create named no context: {opened}")))?
             .to_owned();
-        // Not together with those: Firefox then answers neither.
-        self.bidi
-            .command(
-                "browser.setDownloadBehavior",
-                json!({
-                    "downloadBehavior": {
-                        "type": "allowed",
-                        "destinationFolder": tab.downloads.path(),
-                    },
-                    "userContexts": [tab.user_context],
-                }),
-            )
-            .await?;
         Ok(tab)
     }
 }
@@ -1118,6 +1108,27 @@ impl Tab {
     /// tab.
     pub fn downloads(&self) -> &Path {
         self.downloads.path()
+    }
+
+    /// Has the browser save in [`Tab::downloads`] what the pages download from
+    /// now on. It is told once, and only where a download can follow, as each
+    /// command takes the browser a while. Not together with the command that
+    /// makes the tab: Firefox then answers neither.
+    pub async fn save_downloads(&self) -> ToolResult<()> {
+        let tell = || async {
+            let params = json!({
+                "downloadBehavior": {
+                    "type": "allowed",
+                    "destinationFolder": self.downloads.path(),
+                },
+                "userContexts": [self.user_context],
+            });
+            self.bidi()
+                .command("browser.setDownloadBehavior", params)
+                .await
+                .map(drop)
+        };
+        Ok(self.saving.get_or_try_init(tell).await.copied()?)
     }
 
     /// Asks for the events a [`Recorder`](crate::record::Recorder) needs of

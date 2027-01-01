@@ -528,6 +528,16 @@ impl Live {
         }
     }
 
+    /// Keeps the files that the page downloads from now on. An app's can as it
+    /// opens. A mounted component's do once something is done to it, so a
+    /// session that only looks at one never asks the browser for this.
+    async fn save_downloads(&self) -> ToolResult<()> {
+        match &self.place {
+            Place::Page(page) => page.tab.save_downloads().await,
+            Place::Native(_) => Ok(()),
+        }
+    }
+
     /// Ends the call that events come from now: every event the browser has
     /// sent already is written as its first.
     async fn end_trace(&self) {
@@ -1615,6 +1625,7 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
+            live.save_downloads().await?;
             live.place.open(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
             // A page's own are on the run already: its recorder hears them.
@@ -1666,11 +1677,13 @@ impl Browsers {
             };
             let documents = live.documents();
             let soon = live.soon(&front, &documents);
-            let done = Actor::new(app, live.place.tree(), live.writer.as_ref())
+            let actor = Actor::new(app, live.place.tree(), live.writer.as_ref())
                 .on_clock(soon.as_ref())
-                .with(front.as_ref().map(|f| f as &dyn Beside))
-                .perform(&params)
-                .await;
+                .with(front.as_ref().map(|f| f as &dyn Beside));
+            let done = match live.save_downloads().await {
+                Ok(()) => actor.perform(&params).await,
+                Err(e) => Err(e.into()),
+            };
             match done {
                 Ok(done) => live.settle_slice().await.map(|()| done),
                 Err(e) => Err(live.unless_silent(explain(&front, e)).await),
@@ -1957,6 +1970,7 @@ impl Browsers {
         let (Some(clock), Some(documents)) = (&live.clock, live.documents()) else {
             return Err(real_clock(&live.place));
         };
+        live.save_downloads().await?;
         // What the timers that fall due lead to.
         live.writer.trace(|t| t.calling("clock"));
         let front = live.front().await;
