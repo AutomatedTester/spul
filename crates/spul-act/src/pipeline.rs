@@ -924,14 +924,7 @@ fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
         return Err(disabled(n, session));
     }
     if intent == Intent::Press && !has(&n.actions, "type") {
-        return Err(not_actionable(
-            format!(
-                "{} does not have the focus, so the key would go elsewhere: tap it first, or \
-                 press Tab until it has the focus",
-                describe(n)
-            ),
-            session,
-        ));
+        return Err(unfocused(n, session));
     }
     let needs = match intent {
         Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => Some("press"),
@@ -949,7 +942,22 @@ fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
             ));
         }
     }
+    // A press would move a slider, before the key does.
+    if intent == Intent::Press && n.role == "slider" {
+        return Err(unfocused(n, session));
+    }
     Ok(())
+}
+
+fn unfocused(n: &Node, session: &str) -> Error {
+    not_actionable(
+        format!(
+            "{} does not have the focus, so the key would go elsewhere: tap it first, or \
+             press Tab until it has the focus",
+            describe(n)
+        ),
+        session,
+    )
 }
 
 /// Visible: not hidden, and its box has an area.

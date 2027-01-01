@@ -362,7 +362,7 @@ form "Login"
        <progress aria-label="Upload" value="30" max="100"></progress>"##,
         tree: r##"
 spinbutton "Qty" = "2" [focusable] {type}
-slider "Volume" = "7" [focusable]
+slider "Volume" = "7" [focusable] {type}
 progressbar "Upload" = "30"
 "##,
     },

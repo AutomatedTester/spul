@@ -159,6 +159,10 @@ globalThis.__spulProbe = {
   An order that the probe gets wrong gives another date: `filled` compares, and
   the daemon then says that it could not set the field.
 
+  A slider (`<input type=range>`) is set the same way, by the fewest keys: Home,
+  End, a page up or down, and the arrows. The press before them moves it to its
+  middle, and the page hears of each value on the way.
+
 - `drag.held`, `drag.released` and `drag.ended` follow a drag. The daemon
   presses the mouse button over an element, moves the mouse to another and
   releases it there, and lets the page settle after each step, so that the
