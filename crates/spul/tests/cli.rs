@@ -528,3 +528,57 @@ test("later", () => { throw new Error("error[from-a-newer-spul]: what is new");"
                more: spul explain no-browser\n";
     assert!(said.ends_with(end), "{said}");
 }
+
+/// A package with more tests than fit in one of the daemon's replies, the
+/// last of which fails.
+fn many_tests() -> tempfile::TempDir {
+    package(
+        r#""test":"node --test""#,
+        r#"});
+for (let n = 1; n <= 400; n++) test(`${n} ${"long ".repeat(200)}`, () => {});
+test("the last", () => { throw new Error("no button");"#,
+    )
+}
+
+#[test]
+fn a_run_too_long_for_one_reply_is_printed_whole() {
+    for command in [
+        &["test"][..],
+        &["ci"],
+        &["test", "run", "--selection", "all"],
+    ] {
+        let dir = many_tests();
+        let out = spul()
+            .args(command)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8(out.stdout).unwrap();
+        let end = said.lines().last().unwrap_or_default();
+        assert_eq!(out.status.code(), Some(1), "{command:?}: {end}");
+        assert!(
+            end.contains("fail (401 passed, 1 failed)"),
+            "{command:?}: {end}"
+        );
+        assert!(
+            said.contains("fail       app::the last: "),
+            "{command:?}: {end}"
+        );
+    }
+}
+
+#[test]
+fn a_run_cut_to_the_bytes_asked_for_says_that_there_is_more() {
+    let dir = many_tests();
+    let out = spul()
+        .args(["test", "run", "--selection", "all", "--max-bytes", "4000"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(
+        said.ends_with("\n  not all of it is listed: --max-bytes cut the rest\n"),
+        "{said}"
+    );
+}
