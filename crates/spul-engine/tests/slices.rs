@@ -4271,3 +4271,76 @@ async fn what_the_world_redacts_is_in_no_run_and_on_no_tape() {
     let taped: Value = serde_json::from_str(&taped).unwrap();
     assert_eq!(taped["entries"][0]["request"]["body"], asked);
 }
+
+/// A shop and a tape for it, recorded with secrets on it, in a repository
+/// whose world now redacts them.
+async fn redacting() -> tempfile::TempDir {
+    let dir = repo(BOTH, "");
+    record(dir.path(), "/orders").await;
+    let config = dir.path().join("spul.toml");
+    let toml = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{toml}\n{SECRETS}")).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_promoted_test_has_nothing_the_world_redacts() {
+    let dir = redacting().await;
+    let api = start(dir.path()).await.unwrap();
+    let send = json!({"service": "shop", "method": "POST", "path": "/orders?token=hidden",
+        "headers": {"x-key": "hidden"}, "body": {"password": "hidden", "lines": [1]}});
+    api.call(Method::HttpSend, send).await.unwrap();
+    let promote = json!({"name": "orders again", "language": "typescript"});
+    let promoted = api.call(Method::SessionPromote, promote).await.unwrap();
+    api.end().await;
+    let code = promoted["code"].as_str().unwrap();
+    assert!(!code.contains("hidden"), "{code}");
+    assert!(code.contains("spul:redacted"), "{code}");
+}
+
+#[tokio::test]
+async fn an_answer_stays_accepted_when_the_world_starts_to_redact() {
+    let dir = redacting().await;
+    let path = dir.path().join("web/tapes/orders.json");
+    let mut tape: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    tape["entries"][0]["provenance"]["status"] = json!("accepted");
+    tape["entries"][0]["provenance"]["accepted_by"] = json!("sam");
+    std::fs::write(&path, tape.to_string()).unwrap();
+    let again = record(dir.path(), "/orders").await;
+    let entry = &again["entries"][0];
+    assert_eq!(entry["provenance"]["accepted_by"], "sam", "{entry:#}");
+    assert_eq!(entry["response"]["body"], r#"{"total": "spul:redacted"}"#);
+}
+
+#[tokio::test]
+async fn a_run_is_kept_as_its_session_s_world_says() {
+    let dir = redacting().await;
+    let api = start(dir.path()).await.unwrap();
+    let send = json!({"service": "shop", "method": "GET", "path": "/up?token=hidden?token=b"});
+    api.call(Method::HttpSend, send).await.unwrap();
+    // An editor is half way through saving it.
+    std::fs::write(dir.path().join("spul.toml"), "[world").unwrap();
+    api.end().await;
+    let kept = dir.path().join(".spul/timelines/forks");
+    let kept = std::fs::read_to_string(kept.join(format!("{}.json", api.run))).unwrap();
+    assert!(kept.contains("/up?token=spul:redacted"), "{kept}");
+}
+
+#[tokio::test]
+async fn a_broken_contract_is_shown_without_what_the_world_redacts() {
+    let dir = redacting().await;
+    let gone = r#"{\"total\""#;
+    let with = r#"{\"gone\": 1, \"total\""#;
+    rewrite(dir.path(), "web/tapes/orders.json", gone, with);
+    let result = check(dir.path(), pricing()).await.unwrap();
+    let store = Store::open(dir.path().join(".spul/timelines")).unwrap();
+    for side in ["recorded", "actual"] {
+        let hash = result["findings"][0][side].as_str().unwrap();
+        let body = store
+            .blobs()
+            .get(&spul_timeline::Hash(hash.into()))
+            .unwrap();
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains(r#""total": "spul:redacted""#), "{body}");
+    }
+}

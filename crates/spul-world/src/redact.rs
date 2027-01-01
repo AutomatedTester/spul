@@ -171,6 +171,9 @@ impl Redactor {
         }
     }
 
+    /// Redacts a WebDriver command or its reply.
+    pub fn messages(&self, _: &mut Value) {}
+
     fn names_header(&self, name: &str) -> bool {
         self.headers.iter().any(|n| n.eq_ignore_ascii_case(name))
     }
@@ -427,6 +430,11 @@ mod tests {
                 "GET http://a/?token=spul:redacted was refused (\"http://a/?token=spul:redacted\")",
             ),
             ("http://a/?token&tokens=1", "http://a/?token&tokens=1"),
+            // A value can have a `?`, which starts nothing.
+            (
+                "/a?token=x?token=y&b=1?token=z",
+                "/a?token=spul:redacted&b=1?token=z",
+            ),
         ] {
             assert_eq!(redactor.urls(was), now);
         }
@@ -435,6 +443,53 @@ mod tests {
         let want = json!({"url": "/?token=spul:redacted",
             "args": [{"to": "/?token=spul:redacted"}], "n": 1});
         assert_eq!(event, want);
+    }
+
+    #[test]
+    fn a_body_is_redacted_however_deep_and_after_a_byte_order_mark() {
+        let deep = |value: &str| {
+            let (open, close) = (r#"{"a":["#.repeat(100_000), "]}".repeat(100_000));
+            format!("{open}{{\"pin\":{value}}}{close}")
+        };
+        let json = |text: &str| body(&["pin"], "application/json", text);
+        assert!(json(&deep("1")) == deep(r#""spul:redacted""#));
+        assert_eq!(
+            json("\u{feff}{\"pin\":1}"),
+            "\u{feff}{\"pin\":\"spul:redacted\"}"
+        );
+    }
+
+    #[test]
+    fn a_query_on_its_own_is_redacted_where_it_is_one() {
+        let redactor = redactor(json!({ "query": ["token"] }));
+        let mut span = json!({"url.query": "token=x&a=1", "note": "token=x"});
+        redactor.urls_in(&mut span);
+        let want = json!({"url.query": "token=spul:redacted&a=1", "note": "token=x"});
+        assert_eq!(span, want);
+    }
+
+    #[test]
+    fn what_a_webdriver_client_sends_is_recorded_without_its_named_values() {
+        let redactor = redactor(json!({"headers": ["Authorization", "cookie"], "fields": ["pin"]}));
+        let text = |value: &str| json!({"type": "string", "value": value});
+        let message = |key: &str, cookie: &str, pin: &str| {
+            json!({"source": "bidi", "params": {
+                "headers": [{"name": "authorization", "value": text(key)},
+                            {"name": "accept", "value": text("a")}],
+                "cookie": {"name": "sid", "value": text(cookie), "domain": "a"},
+                "body": text(&format!("{{\"pin\":{pin}}}")),
+            }})
+        };
+        let hidden = "spul:redacted";
+        let mut sent = message("Bearer x", "y", "1");
+        redactor.messages(&mut sent);
+        assert_eq!(sent, message(hidden, hidden, &format!("\"{hidden}\"")));
+        let mut reply = json!({"result": {"cookies": [{"name": "sid", "value": "x"}],
+            "bytes": {"type": "base64", "value": "eyJwaW4iOjF9"}}});
+        redactor.messages(&mut reply);
+        let want = json!({"result": {"cookies": [{"name": "sid", "value": hidden}],
+            "bytes": {"type": "base64", "value": "eyJwaW4iOiJzcHVsOnJlZGFjdGVkIn0="}}});
+        assert_eq!(reply, want);
     }
 
     #[test]
