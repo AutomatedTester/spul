@@ -25,6 +25,7 @@
 
 import accessibilitySnapshot from "@selenium/atoms/accessibility-snapshot";
 import type { AccessibilityNode } from "@selenium/atoms/accessibility-snapshot";
+import { Filler, type Filling } from "./dates.ts";
 
 export interface Bounds {
   x: number;
@@ -104,6 +105,10 @@ export interface TreeProbe {
    * told the page of the choice, or the option was chosen before.
    */
   chosen(): boolean;
+  /** The keys that type this text into the field with this id: see dates.ts. */
+  fill(id: string, text: string, locale?: string): Filling | null;
+  /** Ends what `fill` began. Says whether the field took the text. */
+  filled(): boolean;
   /** The probe's ids for elements the browser's accessibility locator found. */
   identify(elements: Element[], browser: Browser): Identified[];
   /**
@@ -1283,7 +1288,7 @@ class Choices {
       const keys = [...(already ? [] : keysTo(select, option)), KEYS.enter];
       return { keys, marks: (drawn ? keys.length : 0) + (already ? 0 : 1) };
     }
-    this.#shut(select);
+    this.shut(select);
     if (already) return { keys: [], marks: 0 };
     // In case the page lets the key go no further.
     select.addEventListener("keydown", () => this.#stand(), { once: true });
@@ -1295,7 +1300,7 @@ class Choices {
     if (!begun) return false;
     this.#begun = undefined;
     const { select, before, done } = begun;
-    if (isOpen(select)) this.#shut(select);
+    if (isOpen(select)) this.shut(select);
     // The key did nothing: it is as it was.
     if (begun.shut && !done && select.selectedIndex === this.#standFor(begun)) select.selectedIndex = before;
     return done;
@@ -1332,8 +1337,8 @@ class Choices {
     return true;
   }
 
-  /** Shuts the list, with the focus on the `<select>`. If it was there, the page hears nothing. */
-  #shut(select: HTMLSelectElement): void {
+  /** Shuts what the browser opened for a control, with the focus on it. If it was there, the page hears nothing. */
+  shut(select: HTMLElement): void {
     this.#unheard = (select.getRootNode() as Document | ShadowRoot).activeElement === select;
     try {
       if (this.#unheard) select.blur();
@@ -1359,8 +1364,8 @@ function keysTo(select: HTMLSelectElement, option: HTMLOptionElement): string[] 
   return ways.reduce((best, way) => (way.length < best.length ? way : best));
 }
 
-/** Whether the list of `select` is open. Browsers that cannot tell say no. */
-function isOpen(select: HTMLSelectElement): boolean {
+/** Whether the list or picker of `select` is open. Browsers that cannot tell say no. */
+function isOpen(select: Element): boolean {
   try {
     return select.matches(":open");
   } catch {
@@ -1424,6 +1429,7 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
   }
 
   const choices = new Choices(win);
+  const filler = new Filler(win, (input) => isOpen(input) && choices.shut(input));
   observer.observe(doc, options);
   // Changes that mutate nothing in the DOM. Property writes from script
   // (input.value = ...) and late custom-element upgrades raise no event at
@@ -1518,6 +1524,11 @@ export function createTreeProbe(doc: Document, send: (m: ProbeMessage) => void):
       return choices.begin(select, option, mark);
     },
     chosen: () => choices.end(),
+    fill(id, text, locale) {
+      const n = byId.get(id);
+      return filler.begin(n && isElement(n) ? n : null, deepActive(doc), text, locale);
+    },
+    filled: () => filler.end(),
     stop() {
       observer.disconnect();
       for (const e of docEvents) doc.removeEventListener(e, schedule, true);
