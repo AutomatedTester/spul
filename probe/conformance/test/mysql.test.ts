@@ -75,7 +75,7 @@ type Driver = keyof typeof drivers;
 // Made by `spul build py:mysql-shop`, which takes a C library.
 const imports = (module: string) => process.env["SPUL_REQUIRE_MYSQL"] === "1" || spawnSync(interpreter, ["-c", `import ${module}`]).status === 0;
 const [pure, built] = [imports("pymysql"), imports("MySQLdb")];
-const gems = ruby.missing || missingGems("mysql");
+const gems = ruby.missing || missingGems("mysql", ["mysql2", "trilogy"]);
 const without = (driver: Driver) =>
   (drivers[driver].probe === ruby && gems) ||
   drivers[driver].probe === python && !(["MySQLdb", "django"].includes(driver) ? built : pure) && `no ${driver} for ${interpreter}`;
