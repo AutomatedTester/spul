@@ -37,7 +37,7 @@ async fn launch() -> Option<Browser> {
             return None;
         }
     };
-    let browser = within(Browser::launch(&options)).await.unwrap();
+    let browser = Browser::launch(&options).await.unwrap();
     // The idle probe in every document, frames included, the way the
     // daemon's preload installs it. `story` replies what the page's probe
     // has said, and what the page has heard from its frames, which it can

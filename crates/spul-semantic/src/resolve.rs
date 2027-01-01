@@ -6,6 +6,8 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 
+use crate::frames::UNREAD;
+
 /// What resolving a locator against a tree produced.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resolution {
@@ -53,7 +55,8 @@ pub fn resolve(tree: &Node, locator: &Locator) -> ToolResult<Resolution> {
 }
 
 /// Every node a locator matches, hidden or not, with its ancestors, root
-/// first, in document order.
+/// first, in document order. None is an error if the tree has a frame that
+/// could not be read: what matches may be in it.
 pub fn matching<'a>(
     tree: &'a Node,
     locator: &Locator,
@@ -61,7 +64,22 @@ pub fn matching<'a>(
     check(locator)?;
     let mut found = Vec::new();
     collect(tree, &mut Vec::new(), locator, &mut found);
+    if let (true, Some(frame)) = (found.is_empty(), unread(tree)) {
+        return Err(ToolError::Internal(format!(
+            "Spul could not read what iframe \"{}\" shows, so it cannot tell whether \
+             anything there matches",
+            frame.name
+        )));
+    }
     Ok(found)
+}
+
+/// A frame whose page did not give its tree.
+fn unread(node: &Node) -> Option<&Node> {
+    if node.states.iter().any(|s| s == UNREAD) {
+        return Some(node);
+    }
+    node.children.iter().find_map(unread)
 }
 
 fn hidden(node: &Node) -> bool {
@@ -70,6 +88,9 @@ fn hidden(node: &Node) -> bool {
 
 /// A locator names a role or a handle, never both, and a name needs a role.
 fn check(locator: &Locator) -> ToolResult<()> {
+    if locator.contains.is_some() {
+        return Err(ToolError::NotImplemented("finding by a part of a name"));
+    }
     match (&locator.role, &locator.handle) {
         (Some(_), Some(_)) => return Err(invalid("a locator takes a role or a handle, not both")),
         (None, None) => return Err(invalid("a locator needs a role or a handle")),
