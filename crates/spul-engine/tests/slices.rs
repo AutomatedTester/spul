@@ -4470,6 +4470,7 @@ const time = (ms) => new Promise((next) => setTimeout(next, ms));
 // The real time, whatever the clock says. No probe sees it.
 const unseen = (ms) => Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms).value;
 let noisy = false;
+let gaveUp = "";
 const noise = async () => {
   // As a client does that cannot reach its server, and logs that.
   for (noisy = true; ; await unseen(400)) setImmediate(() => {});
@@ -4481,6 +4482,7 @@ const pages = {
   "/healthz": () => {},
   // What they leave behind for the next page.
   "/noisy": () => void (noisy || noise()),
+  "/beats": () => void setInterval(() => {}, 20_000),
   "/left": () => [499, 20_000].forEach((ms) => void setTimeout(() => {}, ms)),
   "/ticks": tick,
   "/all": () => (noise(), tick(), void setTimeout(() => {}, 700)),
@@ -4491,7 +4493,14 @@ const pages = {
   },
   "/works": async () => {
     await time(1000);
-    await unseen(1500);
+    await unseen(4500);
+  },
+  // Work of the length that each wait had, with a timer that gives up on it.
+  "/guards": async () => {
+    for (let i = 0; i < 3; i++) await time(1000);
+    const guard = setTimeout(() => (gaveUp = " gave up"), 1000);
+    await unseen(300);
+    clearTimeout(guard);
   },
 };
 http.createServer(async (req, res) => {
@@ -4499,10 +4508,11 @@ http.createServer(async (req, res) => {
   res.setHeader("content-type", "text/html");
   res.end(`<!doctype html><meta charset=utf-8><body><a href=/later>Later</a>
 <a href=/late>Late</a><a href=/tries>Tries</a><a href=/works>Works</a>
+<a href=/guards>Guards</a>
 <button id=time>Time</button><h1></h1><script>
 document.querySelector('#time').onclick = () =>
   document.querySelector('h1').textContent =
-    location.pathname + ' at ' + (Date.now() - Date.parse('2026-01-01T00:00:00Z'));
+    location.pathname + '${gaveUp} at ' + (Date.now() - Date.parse('2026-01-01T00:00:00Z'));
 </script>`);
 }).listen(Number(process.env.PORT));
 "#;
@@ -4552,8 +4562,16 @@ async fn a_page_that_waits_again_and_again_is_waited_for_beside_all_of_that() {
 
 #[tokio::test]
 async fn a_page_that_is_worked_on_after_its_wait_comes_when_that_ended() {
-    let Some(time) = came_late("/left", "Works").await else {
+    let Some(time) = came_late("/beats", "Works").await else {
         return;
     };
     assert_eq!(time, "/works at 1000");
+}
+
+#[tokio::test]
+async fn work_after_waits_of_the_same_length_is_not_taken_for_one_more_by_a_page() {
+    let Some(time) = came_late("/", "Guards").await else {
+        return;
+    };
+    assert_eq!(time, "/guards at 3000");
 }
