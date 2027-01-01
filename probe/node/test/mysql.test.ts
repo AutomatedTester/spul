@@ -13,7 +13,7 @@ test("whitespace outside quotes is one space, and quoted text stays", () => {
     ["SELECT 'it''s  a',  'it\\'s  b'", "SELECT 'it''s  a', 'it\\'s  b'"],
     ["SELECT 'a\\\\'  ,  'b  c'", "SELECT 'a\\\\' , 'b  c'"],
     ["SELECT `a\\`  ,  `b`", "SELECT `a\\` , `b`"],
-    ["SELECT  'never  ended", "SELECT 'never ended"],
+    ["SELECT  'never  ended", "SELECT 'never  ended"],
   ]) {
     assert.equal(statementOf(text!), kept);
   }
@@ -24,6 +24,13 @@ test("a quoted text can be as long as a statement", () => {
     // `equal` would print both.
     assert.ok(statementOf(`SELECT  '${long}'`) === `SELECT '${long}'`);
   }
+});
+
+test("a quote that never ends takes no longer", () => {
+  const json = '\\"a\\":  \\"b\\",'.repeat(100_000);
+  const began = performance.now();
+  statementOf(`-- don't\nINSERT INTO t VALUES ('{${json}}')`);
+  assert.ok(performance.now() - began < 2000);
 });
 
 test("a service's own emitters are left as they are", () => {
