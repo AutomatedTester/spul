@@ -56,6 +56,16 @@ _real_module.__dict__.update(vars(_time))
 _real_time = _time.time
 _real_monotonic = _time.monotonic
 _real_sleep = _time.sleep
+_real_uuid4 = _uuid.uuid4
+
+
+def _keep_sleep(seconds):
+    """The runtime's sleep, or that of gevent or eventlet where they have put
+    theirs in its place: the runtime's would stop every greenlet."""
+    (_time.sleep if _green() else _real_sleep)(seconds)
+
+
+_real_module.sleep = _keep_sleep
 _real_clock_gettime = getattr(_time, "clock_gettime", None)  # not on Windows
 _real_start_new_thread = _thread.start_new_thread
 _allocate_lock = _thread.allocate_lock
@@ -108,6 +118,39 @@ SERVERS = (
     "waitress.wasyncore",
     "werkzeug._reloader",
 )
+
+#: The same for PyMongo: how it watches its server, how long it waits for a
+#: connection or an answer, and when it tries something again.
+_MONGODB = (
+    "pymongo._asyncio_lock",
+    "pymongo._csot",
+    "pymongo._kms_connect_shared",
+    "pymongo._telemetry",
+    "pymongo.client_session_shared",
+    "pymongo.helpers_shared",
+    "pymongo.lock",
+    "pymongo.network_layer",
+    "pymongo.periodic_executor",
+    "pymongo.pool_shared",
+    "pymongo.pyopenssl_context",
+    "pymongo.server_description",
+)
+#: Its modules that are there twice, for each of its clients.
+_MONGODB_CLIENTS = (
+    "_kms_connect",
+    "auth_oidc",
+    "change_stream",
+    "client_session",
+    "command_runner",
+    "encryption",
+    "mongo_client",
+    "monitor",
+    "network",
+    "periodic_executor",
+    "pool",
+    "topology",
+)
+SERVERS += _MONGODB + tuple("pymongo.%s.%s" % (half, name) for half in ("synchronous", "asynchronous") for name in _MONGODB_CLIENTS)
 
 #: The same for a Celery worker, its broker and the processes it runs tasks in:
 #: these take the time by name, or as a default of their functions.

@@ -30,7 +30,7 @@ need Ruby 3.3 or later (`SPUL_RUBY` picks which) and `bundle install` in
 without it. Redis has no build for Windows, so there they are skipped.
 
 `test/mongodb.test.ts` runs a shop on the MongoDB driver and Mongoose
-(`fixtures/mongodb`), and needs MongoDB 7.0 or later: `mongod` on the `PATH`,
+for Node.js, and on both of PyMongo's clients (`fixtures/mongodb`), and needs MongoDB 7.0 or later: `mongod` on the `PATH`,
 or at `SPUL_MONGOD`. `SPUL_REQUIRE_MONGODB=1` fails it without one.
 
 `outside: true` in `src/probes.ts` says that a probe sends every client's
