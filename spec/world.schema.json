@@ -291,13 +291,13 @@
         {
           "type": "object",
           "required": ["kind", "match", "ms"],
-          "properties": { "kind": { "const": "latency" }, "match": { "$ref": "#/$defs/FaultMatch" }, "ms": { "type": "integer", "minimum": 1 } },
+          "properties": { "kind": { "const": "latency" }, "match": { "$ref": "#/$defs/FaultMatch" }, "ms": { "type": "integer", "minimum": 1 }, "from_start": { "$ref": "#/$defs/FromStart" } },
           "additionalProperties": false
         },
         {
           "type": "object",
           "required": ["kind", "match"],
-          "properties": { "kind": { "const": "drop" }, "match": { "$ref": "#/$defs/FaultMatch" }, "times": { "type": "integer", "minimum": 1 } },
+          "properties": { "kind": { "const": "drop" }, "match": { "$ref": "#/$defs/FaultMatch" }, "times": { "type": "integer", "minimum": 1 }, "from_start": { "$ref": "#/$defs/FromStart" } },
           "additionalProperties": false
         },
         {
@@ -310,7 +310,8 @@
             "headers": { "$ref": "#/$defs/Headers" },
             "body": { "type": "string" },
             "json": { "description": "Any JSON value, sent as application/json unless headers say otherwise." },
-            "times": { "type": "integer", "minimum": 1 }
+            "times": { "type": "integer", "minimum": 1 },
+            "from_start": { "$ref": "#/$defs/FromStart" }
           },
           "not": { "required": ["body", "json"] },
           "additionalProperties": false
@@ -318,7 +319,7 @@
         {
           "type": "object",
           "required": ["kind", "match", "window"],
-          "properties": { "kind": { "const": "reorder" }, "match": { "$ref": "#/$defs/FaultMatch" }, "window": { "type": "integer", "minimum": 2 } },
+          "properties": { "kind": { "const": "reorder" }, "match": { "$ref": "#/$defs/FaultMatch" }, "window": { "type": "integer", "minimum": 2 }, "from_start": { "$ref": "#/$defs/FromStart" } },
           "additionalProperties": false
         },
         {
@@ -332,11 +333,16 @@
               "minItems": 2,
               "maxItems": 2,
               "uniqueItems": true
-            }
+            },
+            "from_start": { "$ref": "#/$defs/FromStart" }
           },
           "additionalProperties": false
         }
       ]
+    },
+    "FromStart": {
+      "description": "Whether the fault also meets the calls that services make while the slice starts. Without it, a fault begins once the slice is ready.",
+      "type": "boolean"
     },
     "Redact": {
       "description": "Values Spul replaces with RedactedValue at capture, before a tape or a timeline body is written: header values by name (compared without regard to case, cookies included), URL query parameters by name, and fields of JSON and form-urlencoded bodies. A field with no dot matches that name anywhere in the body; a dotted path (card.number) matches from the root, crossing arrays item by item. fill names, for a redacted request header, the environment variable whose value contract.check sends in its place when it replays the request to a real service. spec/world.md says what is not covered.",

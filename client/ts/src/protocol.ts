@@ -25,6 +25,7 @@ export const METHODS = [
   "app.lifecycle",
   "http.send",
   "component.mount",
+  "request.list",
 ] as const;
 
 export type Method = (typeof METHODS)[number];
@@ -57,6 +58,7 @@ export const BOUNDED_METHODS = [
   "test.run",
   "handle.read",
   "graph.gaps",
+  "request.list",
 ] as const satisfies readonly Method[];
 
 /** What a session may do beyond driving its app in its world. See spec/agents.md. */
@@ -86,11 +88,13 @@ export interface Bounds {
   height: number;
 }
 
-/** Find an element by meaning: a role and name, or a declared test handle.
+/** Find an element by meaning: a role and its accessible name, or a part of
+ * that (contains), or a declared test handle.
  * When several elements match and exactly one of them is not hidden, it is
  * that one; otherwise several matches are ambiguous. */
 export type Locator =
-  | { role: string; name?: string; within?: Locator }
+  | { role: string; name?: string; contains?: never; within?: Locator }
+  | { role: string; contains: string; name?: never; within?: Locator }
   | { handle: string; within?: Locator };
 
 export interface Node {
@@ -127,7 +131,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "reload", "close_tab", "offline", "online"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
@@ -197,7 +201,7 @@ export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
   /** How to scroll this node into view if a panel, not the page, cuts it off. */
-  | { type: "wheel"; node: string }
+  | { type: "wheel"; node: string; bounds?: Bounds }
   /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
@@ -220,7 +224,9 @@ export type ProbeCommand =
   | { type: "clock.advance"; to_ms: number }
   | { type: "clock.now" }
   /** The navigation to url ended and brought no new page: stop waiting for one. */
-  | { type: "navigation.ended"; url: string }
+  | { type: "navigation.ended"; url: string; download?: boolean }
+  /** The daemon knows of the tab that the page has opened: stop waiting for it. */
+  | { type: "tab.opened" }
   /** The document asked for code that its HTML did not name; called: with import(), as far as the browser can tell. */
   | { type: "import.started"; url: string; called: boolean }
   /** That request is over; loaded: it brought the code. */
@@ -232,6 +238,17 @@ export type ProbeCommand =
 export interface ProbeSnapshot {
   version: number;
   root: Node;
+  /** The frames in this document's tree, in document order; absent if there are none. */
+  frames?: ProbeFrame[];
+}
+
+/** Where a frame shows its page: a point x, y of the frame's viewport is at left + x * scale, top + y * scale of its parent's. */
+export interface ProbeFrame {
+  /** The id of the frame's own node in its parent's tree. */
+  node: string;
+  left: number;
+  top: number;
+  scale: number;
 }
 
 /** The reply to a hitTest command: the node id at the point, or null. */
@@ -296,6 +313,7 @@ export interface ProbeReplies {
   register: null;
   mark: null;
   "navigation.ended": null;
+  "tab.opened": null;
   "import.started": null;
   "import.ended": null;
   "answer.taken": boolean | null;
@@ -315,6 +333,8 @@ export interface ProbeHook {
   call(command: ProbeCommand): unknown;
   /** The latest tree version, while the tree probe is installed. */
   version?: number;
+  /** The windows of the last snapshot's `frames`, in the same order. */
+  frames?: (Window | null)[];
 }
 
 export type Stream = "action" | "tree" | "network" | "log" | "clock" | "frame" | "service" | "span";
@@ -857,6 +877,26 @@ export interface AssertResult {
   error_code?: string;
 }
 
+/** What assert.state checks of one element. */
+export interface StateExpectation {
+  visible?: boolean;
+  enabled?: boolean;
+  value?: string;
+  name?: string;
+  /** Whether it is ticked; one partly ticked is neither. */
+  checked?: boolean;
+  selected?: boolean;
+  /** Whether it says it is the current one of its set (aria-current). */
+  current?: boolean;
+}
+
+/** What assert.state checks of the page. */
+export interface PageExpectation {
+  /** Its address, where * matches any run of characters. One that starts with
+   * / is compared with what comes after the origin. */
+  url: string;
+}
+
 /** Params and result for each method. */
 export interface Methods {
   "session.new": {
@@ -880,7 +920,7 @@ export interface Methods {
   "act.perform": {
     params: {
       session: string;
-      intent: "tap" | "type" | "choose" | "scroll" | "hover" | "press" | "upload" | "drag";
+      intent: "tap" | "type" | "choose" | "scroll" | "hover" | "press" | "upload" | "drag" | "check" | "uncheck";
       /** What to act on. Only press goes without: its key goes to whatever has the focus. */
       locator?: Locator;
       /** What to type, or the accessible name of the option to choose in the <select> or the listbox. */
@@ -900,11 +940,12 @@ export interface Methods {
     result: { version: number; root: Node; bytes: number; handles: string[] };
   };
   "assert.state": {
-    params: {
-      session: string;
-      locator: Locator;
-      expect: { visible?: boolean; enabled?: boolean; value?: string; name?: string };
-    };
+    params:
+      | { session: string; locator: Locator; expect: StateExpectation }
+      /** How many the locator finds that are not hidden. */
+      | { session: string; locator: Locator; expect: { count: number } }
+      /** The page's address; see PageExpectation. */
+      | { session: string; locator?: never; expect: PageExpectation };
     result: AssertResult;
   };
   "assert.history": {
@@ -943,6 +984,54 @@ export interface Methods {
   "app.lifecycle": { params: AppLifecycleParams; result: AppLifecycleResult };
   "http.send": { params: HttpSendParams; result: HttpSendResult };
   "component.mount": { params: ComponentMountParams; result: ComponentMountResult };
+  "request.list": { params: RequestListParams; result: RequestListResult };
+}
+
+/** Which of a run's HTTP requests to list: those that match both url and method, where given. */
+export interface RequestListParams {
+  run: string;
+  /** The whole URL, where * matches any run of characters. */
+  url?: string;
+  /** Compared without regard to case. */
+  method?: string;
+  max_bytes?: number;
+}
+
+export interface RequestListResult {
+  requests: SentRequest[];
+  bytes: number;
+  handles: string[];
+}
+
+/** One request the app sent, and how it ended. At most one of json, text and
+ * handle is there; with none, it sent no body, unless it is unread. */
+export interface SentRequest {
+  /** The seq of its first event. */
+  seq: number;
+  /** Where it came from, such as service:orders or browser. */
+  process?: string;
+  method: string;
+  url: string;
+  /** The last step the run has of it: request when nothing has answered it yet. */
+  phase: "request" | "response" | "error" | "refused";
+  status?: number;
+  answered_by?: AnsweredBy;
+  /** What it sent, when that is a JSON object or array. */
+  json?: unknown;
+  /** What it sent, when that is other text. */
+  text?: string;
+  /** Reads what it sent (handle.read, in base64), when that is not text or is too long to be here. */
+  handle?: string;
+  /** It may have sent a body that the run does not have. */
+  unread?: true;
+}
+
+/** A file the browser saved for the person. handle reads what is in it (handle.read), in base64. */
+export interface Download {
+  /** The name the browser suggested. */
+  name: string;
+  bytes: number;
+  handle: string;
 }
 
 export interface ActPerformResult {
@@ -953,6 +1042,8 @@ export interface ActPerformResult {
   bytes?: number;
   /** When the diff was cut to fit max_bytes: handles for the rest. */
   handles?: string[];
+  /** The files the browser saved because of the action. */
+  downloads?: Download[];
 }
 
 export interface HandleReadParams {

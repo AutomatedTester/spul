@@ -107,7 +107,7 @@ impl Page {
                 return None;
             }
         };
-        let whole = Arc::new(within(Browser::launch(&options)).await.unwrap());
+        let whole = Arc::new(Browser::launch(&options).await.unwrap());
         // A tab of its own, as each session has. Firefox never gives its first
         // tab the focus.
         let browser = Arc::new(within(whole.isolated()).await.unwrap());
@@ -135,7 +135,8 @@ impl Page {
 
     /// Performs an action, whose session need not be named.
     pub async fn act(&self, params: ActPerformParams) -> ActResult<ActPerformResult> {
-        let mut actor = Actor::new(self.browser.as_ref(), &self.tree, &Discard);
+        let mut actor = Actor::new(self.browser.as_ref(), &self.tree, &Discard)
+            .in_repository(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
         actor.config.idle_ceiling = CEILING;
         let params = ActPerformParams {
             session: "s".into(),

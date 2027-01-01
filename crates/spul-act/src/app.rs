@@ -5,10 +5,15 @@
 //! the app is the platform's: every [`BrowserSession`] is an [`App`] that
 //! sends WebDriver input.
 
+use std::{path::PathBuf, time::Duration};
+
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use spul_browser::BrowserSession;
-use spul_protocol::{protocol::ProbeMessage, tool::ToolResult};
+use spul_browser::{BrowserSession, FileDialog};
+use spul_protocol::{
+    protocol::ProbeMessage,
+    tool::{ToolError, ToolResult},
+};
 
 use crate::select_all::SELECT_ALL_MODIFIER;
 
@@ -54,6 +59,17 @@ pub trait App: Send + Sync {
     async fn probe_call_frames(&self, _command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
         Ok(Vec::new())
     }
+    /// Sends a command to the probe of one frame, named as the tree source
+    /// names it in [`Place::frame`](spul_semantic::Place::frame).
+    /// `None` if no probe is there any more.
+    async fn probe_call_frame(&self, _frame: &str, _command: Value) -> ToolResult<Option<Value>> {
+        Err(ToolError::NotImplemented("a frame's probe"))
+    }
+    /// Names the document a frame shows, as [`document`](Self::document) does
+    /// the app's. `None` if the frame is gone.
+    async fn frame_document(&self, _frame: &str) -> ToolResult<Option<String>> {
+        Err(ToolError::NotImplemented("a frame's document"))
+    }
     /// The next message the probe sent, with the document that sent it, named
     /// as [`document`](Self::document) does. Dropping the future must not
     /// lose one. An app that names its documents has to name them here too:
@@ -74,8 +90,23 @@ pub trait App: Send + Sync {
     /// Brings the app to where a person can use it, if something hides it,
     /// and says whether it had to.
     async fn show(&self) -> ToolResult<bool>;
+    /// The language of the browser that shows the app, or `None` if none does:
+    /// see [`BrowserSession::language`].
+    async fn language(&self) -> ToolResult<Option<String>> {
+        Ok(None)
+    }
     /// Sends one input. An input the platform has not is a tool error.
     async fn input(&self, input: Input) -> ToolResult<()>;
+    /// The next dialog for picking files that the app opened, one it opened
+    /// before this was asked too, or `None` if none does `within` that time.
+    async fn file_dialog(&self, _within: Duration) -> ToolResult<Option<FileDialog>> {
+        Err(ToolError::NotImplemented("uploads"))
+    }
+    /// Picks files in that dialog, by their absolute paths. The probe marks
+    /// nothing for it.
+    async fn pick_files(&self, _dialog: &FileDialog, _files: &[PathBuf]) -> ToolResult<()> {
+        Err(ToolError::NotImplemented("uploads"))
+    }
     /// How many `input` marks the probe makes for this input, asked only of
     /// those it marks: a press, a text or a scroll. With fewer than it makes,
     /// the wait can end before the input has: a text typed key by key, each
@@ -91,6 +122,12 @@ impl<B: BrowserSession> App for B {
     async fn probe_call_frames(&self, command: Value) -> ToolResult<Vec<ToolResult<Value>>> {
         BrowserSession::probe_call_frames(self, command).await
     }
+    async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Option<Value>> {
+        BrowserSession::probe_call_frame(self, frame, command).await
+    }
+    async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+        BrowserSession::frame_document(self, frame).await
+    }
     async fn next_probe_message(&self) -> ToolResult<ProbeMessage> {
         BrowserSession::next_probe_message(self).await
     }
@@ -103,6 +140,9 @@ impl<B: BrowserSession> App for B {
     async fn show(&self) -> ToolResult<bool> {
         BrowserSession::show(self).await
     }
+    async fn language(&self) -> ToolResult<Option<String>> {
+        BrowserSession::language(self).await
+    }
     async fn input(&self, input: Input) -> ToolResult<()> {
         match (&input, self.touch()) {
             // A finger is nowhere until it touches.
@@ -110,6 +150,12 @@ impl<B: BrowserSession> App for B {
             (Input::Press { at }, true) => self.perform_input(finger(*at)).await,
             _ => self.perform_input(webdriver_input(&input)).await,
         }
+    }
+    async fn file_dialog(&self, within: Duration) -> ToolResult<Option<FileDialog>> {
+        BrowserSession::file_dialog(self, within).await
+    }
+    async fn pick_files(&self, dialog: &FileDialog, files: &[PathBuf]) -> ToolResult<()> {
+        BrowserSession::pick_files(self, dialog, files).await
     }
     /// The web probe marks each key that goes down.
     fn marks(&self, input: &Input) -> usize {

@@ -37,7 +37,7 @@ field has a default that controls its part of the world:
 | `snapshot` | none | The snapshot each test starts from. |
 | `slice` | none | The slice whose services run for real ([`services.md`](services.md)). |
 | `faults` | none | Faults the world injects into calls. |
-| `redact` | none | Header values and body fields that are never written. |
+| `redact` | none | Header values and body fields that are never written. Passwords need no setting (see "Redaction"). |
 | `overrides` | none | Per-test changes. |
 
 Times are RFC 3339 strings. In TOML, quote them: a bare TOML datetime is
@@ -355,6 +355,18 @@ by `browser` or one service):
   cannot reach each other, and every call between them fails as
   unreachable before it reaches the receiver.
 
+A fault begins once the slice is ready. Until then its services start as they
+do without it, and use up none of its `times`. With `from_start = true` it
+meets the calls they make as they start as well, such as a queue that refuses
+the first time a service asks it for messages, or a rates service that is slow
+to answer as its caller fills a cache. The clock stands still while the
+services start, and a `reorder` lets go only of a full window. So a service
+that is ready only after an answer that a `latency` holds, or a `reorder` short
+of its window, or after a timer of its own, such as the wait before it tries a
+dropped call again, never is. The session fails to start, and names the answers
+that a fault held. Spul's own requests to see whether a service is `ready` meet no
+fault.
+
 Several faults can apply to one call, in list order: the first `partition`
 or `drop` that applies ends it, wherever an `answer` is in the list.
 Otherwise the first `answer` that applies answers it, each `latency` adds its
@@ -403,6 +415,15 @@ tape stays usable. `fill` maps a redacted request header to an environment
 variable whose value `contract.check` sends in its place when it replays a
 request to a real service; a redacted header with no `fill` is left out of
 the replayed request. `redact` holds for the whole repository.
+
+Passwords need no setting. In what a request sends, a run never holds the
+value of a JSON or form field whose name has `password`, `passwd`,
+`passphrase`, `passcode` or `pwd` in it, without regard to case or to `-` and
+`_`. A request that differs from its tape only in one is still told, without
+the value. This is for runs alone: a tape, a promoted test and what a fork
+repeats hold what `redact` leaves in them, since the app or a service gets
+that again. Nor does it reach URLs, answers, what `spul record` keeps of a
+WebDriver client, or the bodies that `redact` cannot read.
 
 ### Tape provenance
 
@@ -567,7 +588,7 @@ holds what its services answered; the snapshot's key folds in every database
 it declares all the same, in both modes. Its setup
 function then runs in a session whose slice's services are up, on
 databases fresh from their migrations and seed, so it can build server
-state through the app as a user would. A database's inputs are the hashes
+state through the app as a user would. A Postgres database's inputs are the hashes
 the build graph gives what builds it (its migrations directory, or its
 `migrate` table and the inputs that names) and its seed module:
 `sha256:` and the hex SHA-256 of
@@ -591,7 +612,7 @@ A Redis database is built from nothing: its inputs are the hash of
 `spul.database-inputs.v1` and `engine=redis`, joined by `\n`:
 `sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956`.
 Names are distinct. So with migrations `sha256:abab…ab` and seed
-`sha256:cdcd…cd`, a database's inputs are
+`sha256:cdcd…cd`, a Postgres database's inputs are
 `sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713`
 (`sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b`
 with no seed). Folding that database as `checkout` into the first inputs
@@ -599,9 +620,23 @@ example above gives
 `sha256:0dcfde8d1b25ce45fda31855d775c5cd61554e414a8c6ffa712e4d01366682ba`;
 adding a seedless `audit` database as well gives
 `sha256:24e8a63e3a3e004b943893868ff08c7833068aafc8f666dc75cf2b8ce18281c2`.
-`world::database_inputs`, `world::redis_inputs` and `world::fold_databases`
-in Rust, and `databaseInputs`, `redisInputs` and `foldDatabases` in
-`client/ts`, compute them. A snapshot with no `databases` is not folded.
+A database of any other engine names it before what builds it: its inputs are
+the hash of
+
+```
+spul.database-inputs.v1
+engine=<the engine's name, such as mongodb or mysql>
+migrations=<the hash of what builds it, as above, or empty>
+seed=<the seed module's dependency hash, or empty>
+```
+
+joined by `\n`. For a MongoDB database that starts empty that is
+`sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4`.
+
+`world::database_inputs`, `world::redis_inputs`, `world::engine_inputs` and
+`world::fold_databases` in Rust, and `databaseInputs`, `redisInputs`,
+`engineInputs` and `foldDatabases` in `client/ts`, compute them. A snapshot
+with no `databases` is not folded.
 
 `snapshot.save` with `databases` (`DatabaseKey`) checks that `inputs` is
 the folded hash (`invalid_params` otherwise), then copies each database
@@ -616,8 +651,13 @@ needs no open connection to the template, and stays inside the reset
 budget of under a second on Postgres 15 and later with
 `STRATEGY FILE_COPY` for small databases. For a Redis
 database the template is a file with each key, its value and the time it had
-left, which a restore puts into the emptied database. A snapshot without
-`databases` holds browser state only, and server state comes from tapes.
+left, which a restore puts into the emptied database. For a MongoDB database
+it is a file with every database on its server but MongoDB's own: their
+collections and views, the options and indexes of each, and the documents. For
+a MySQL or MariaDB database it is a file with the statements that make it again,
+as the server's own dump program writes them, with its triggers, routines and
+events. A
+snapshot without `databases` holds browser state only, and server state comes from tapes.
 
 The `[world]` table's `snapshot`, after the test's overrides, names the
 snapshot a session's test starts from. `session.new` computes its key from

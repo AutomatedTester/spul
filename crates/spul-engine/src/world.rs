@@ -310,7 +310,7 @@ fn faults_a_browser(world: &World) -> bool {
         | Fault::Reorder { matches, .. } => {
             matches.from.as_deref().map_or(true, |from| from == BROWSER)
         }
-        Fault::Partition { between } => between.iter().any(|side| side == BROWSER),
+        Fault::Partition { between, .. } => between.iter().any(|side| side == BROWSER),
     })
 }
 

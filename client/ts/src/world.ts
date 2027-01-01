@@ -111,13 +111,23 @@ interface AnswerFault {
   times?: number;
 }
 
+interface FaultTiming {
+  /**
+   * Whether it also meets the calls that services make while the slice
+   * starts. Without it, a fault begins once the slice is ready.
+   */
+  from_start?: boolean;
+}
+
 /** One declared fault. See spec/world.md. */
-export type Fault =
-  | { kind: "latency"; match: FaultMatch; ms: number }
-  | { kind: "drop"; match: FaultMatch; times?: number }
-  | { kind: "reorder"; match: FaultMatch; window: number }
-  | { kind: "partition"; between: [string, string] }
-  | (AnswerFault & ({ body?: string; json?: never } | { json: unknown; body?: never }));
+export type Fault = FaultTiming &
+  (
+    | { kind: "latency"; match: FaultMatch; ms: number }
+    | { kind: "drop"; match: FaultMatch; times?: number }
+    | { kind: "reorder"; match: FaultMatch; window: number }
+    | { kind: "partition"; between: [string, string] }
+    | (AnswerFault & ({ body?: string; json?: never } | { json: unknown; body?: never }))
+  );
 
 /**
  * Values replaced with REDACTED at capture: header values and URL query
@@ -254,6 +264,11 @@ export function databaseInputs(migrationsHash: string, seedHash?: string): Promi
 /** The inputs of a Redis database, which starts empty. The same as Rust's redis_inputs; see spec/world.md. */
 export function redisInputs(): Promise<string> {
   return sha256("spul.database-inputs.v1\nengine=redis");
+}
+
+/** The inputs of a database of an engine other than Postgres and Redis. The same as Rust's engine_inputs; see spec/world.md. */
+export function engineInputs(engine: "mongodb" | "mysql" | "mariadb", migrationsHash?: string, seedHash?: string): Promise<string> {
+  return sha256(["spul.database-inputs.v1", `engine=${engine}`, `migrations=${migrationsHash ?? ""}`, `seed=${seedHash ?? ""}`].join("\n"));
 }
 
 /** A snapshot's inputs with its databases' inputs folded in, by name. The same as Rust's fold_databases. */

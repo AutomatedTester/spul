@@ -952,12 +952,12 @@ var __spulTree = (() => {
       if (childElement === t.skip || isCollapsedDetailsContent(childElement, childElement.parentElement || element)) {
         continue;
       }
-      if (childElement.localName === "br") {
-        text += " ";
-        continue;
-      }
       const childState = t.includeHidden ? "rendered" : hiddenState(childElement, t.context);
       if (childState === "subtree" || childState === "contents") {
+        continue;
+      }
+      if (childElement.localName === "br") {
+        text += " ";
         continue;
       }
       const childText = childState === "self" ? fromContent(childElement, Object.assign(Object.assign({}, t), { recursive: true })) : textAlternative(childElement, Object.assign(Object.assign({}, t), { recursive: true }));
@@ -1105,10 +1105,15 @@ var __spulTree = (() => {
     if (native !== null && normalize(native) !== "") {
       return { text: normalize(native), source: "native" };
     }
+    let unjoined = "";
     if (NAME_FROM_CONTENT.has(role) || t.recursive || t.inReference) {
-      const content = normalize(fromContent(element, t));
+      const raw = fromContent(element, t);
+      const content = normalize(raw);
       if (content !== "") {
-        return { text: content, source: "content" };
+        return { text: t.recursive ? raw : content, source: "content" };
+      }
+      if (t.recursive) {
+        unjoined = raw;
       }
     }
     const title = attribute(element, "title");
@@ -1119,7 +1124,7 @@ var __spulTree = (() => {
     if (hint !== null) {
       return { text: normalize(hint), source: "placeholder" };
     }
-    return { text: "", source: "none" };
+    return { text: unjoined, source: "none" };
   }
   function traversal(context, describing) {
     return { context, describing, inReference: false, recursive: false, includeHidden: false, skip: null };
@@ -1563,6 +1568,101 @@ var __spulTree = (() => {
   }
   var snapshot_default = accessibilitySnapshot;
 
+  // src/dates.ts
+  var LEFT = "";
+  var RIGHT = "";
+  var UP = "";
+  var DOWN = "";
+  var BACKSPACE = "";
+  var TAKES = {
+    date: "2026-12-31",
+    "datetime-local": "2026-12-31T14:30",
+    month: "2026-12",
+    week: "2026-W53",
+    time: "14:30"
+  };
+  var TYPED = ["year", "month", "week", "day", "dayPeriod", "hour", "minute", "second", "fractionalSecond"];
+  var DAY = { year: "numeric", month: "2-digit", day: "2-digit" };
+  function partsOf(type, locale, seconds, millis) {
+    const time = {
+      hour: "numeric",
+      minute: "2-digit",
+      ...seconds || millis ? { second: "2-digit" } : {},
+      ...millis ? { fractionalSecondDigits: 3 } : {}
+    };
+    const options = type === "time" ? time : type === "date" ? DAY : type === "datetime-local" ? { ...DAY, ...time } : { year: "numeric", month: "long" };
+    const format = new Intl.DateTimeFormat(locale, { ...options, calendar: "gregory", numberingSystem: "latn" });
+    return format.formatToParts(0).map((p) => type === "week" && p.type === "month" ? "week" : p.type).filter((p) => TYPED.includes(p));
+  }
+  function digitsOf(value, firefox, halves) {
+    const [, year = "", week = "", month = "", day = "", hour = "", minute = "", second = "00", millis = ""] = /^(?:(\d{4,})-(?:W(\d\d)|(\d\d))(?:-(\d\d))?)?T?(?:(\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?)?$/.exec(value) ?? [];
+    const digits = { year, week, month, day, minute, second, fractionalSecond: millis.padEnd(3, "0") };
+    if (!halves || firefox) return { ...digits, hour, dayPeriod: "" };
+    return { ...digits, hour: String((Number(hour) + 11) % 12 + 1).padStart(2, "0"), dayPeriod: Number(hour) < 12 ? UP : DOWN };
+  }
+  function keysFor(parts, value, firefox) {
+    const first = parts.slice(1).map(() => LEFT);
+    const keys = [...first, ...parts.flatMap(() => [BACKSPACE, RIGHT])];
+    if (value === "") return keys;
+    const digits = digitsOf(value, firefox, parts.includes("dayPeriod"));
+    for (const part of TYPED) {
+      const at = parts.indexOf(part);
+      if (at < 0 || !digits[part]) continue;
+      keys.push(...first, ...parts.slice(0, at).map(() => RIGHT), ...digits[part]);
+    }
+    return keys;
+  }
+  var finer = (time, ms) => Math.abs(time % ms) > 0;
+  function shown(input, ms) {
+    const step = input.step === "" ? 60 : Number(input.step);
+    const from = [input.min, input.defaultValue].map((text) => valueOf(input, text)?.valueAsNumber ?? NaN);
+    return step > 0 && finer(Math.round(step * 1e3), ms) || [input.valueAsNumber, ...from].some((time) => finer(time, ms));
+  }
+  var special = (el) => el?.localName === "input" && (el.type === "color" || el.type in TAKES);
+  function valueOf(input, text) {
+    const value = input.ownerDocument.createElement("input");
+    value.type = input.type;
+    value.value = text;
+    return value.value === "" && text !== "" ? null : value;
+  }
+  var Filler = class {
+    #begun;
+    #win;
+    #shut;
+    /** `shut` shuts the picker of an input if it is open: it would take the keys. */
+    constructor(win, shut) {
+      this.#win = win;
+      this.#shut = shut;
+      win.addEventListener("input", (e) => {
+        const begun = this.#begun;
+        if (e.isTrusted && begun && e.composedPath()[0] === begun.input) begun.has = begun.input.valueAsNumber;
+      }, true);
+    }
+    /** `aimed` is what was pressed, and `active` what has the focus and gets the keys. */
+    begin(aimed, active, text, locale) {
+      this.#begun = void 0;
+      if (!special(active)) return special(aimed) ? {} : null;
+      const input = active;
+      const takes = TAKES[input.type];
+      if (!takes) return {};
+      const least = shown(input, 1e3) ? 1 : shown(input, 6e4) ? 1e3 : 6e4;
+      const value = valueOf(input, text);
+      const want = value?.valueAsNumber ?? NaN;
+      if (!value || input.type.includes("time") && finer(want, least)) {
+        return { takes: least < 6e4 ? `${takes}:15` : takes };
+      }
+      this.#shut(input);
+      const parts = partsOf(input.type, locale || this.#win.navigator.language, least < 6e4, least === 1);
+      this.#begun = { input, want, has: input.valueAsNumber };
+      return { keys: keysFor(parts, value.value, "mozInnerScreenX" in this.#win) };
+    }
+    end() {
+      const begun = this.#begun;
+      this.#begun = void 0;
+      return begun !== void 0 && Object.is(begun.has, begun.want);
+    }
+  };
+
   // src/tree.ts
   var TEXTLIKE_INPUTS = /* @__PURE__ */ new Set(["date", "datetime-local", "month", "week", "time", "color"]);
   function departure(el, role, kind, hidden, browser, name) {
@@ -1774,6 +1874,19 @@ var __spulTree = (() => {
   function isFileInput(el) {
     return tag(el) === "input" && el.type === "file";
   }
+  function isFrame(el) {
+    return tag(el) === "iframe" || tag(el) === "frame";
+  }
+  function placeOf(el) {
+    const box = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    const scale2 = Math.abs(box.width - el.offsetWidth) < 1 ? 1 : box.width / el.offsetWidth || 1;
+    return {
+      left: box.left + (el.clientLeft + parseFloat(style.paddingLeft)) * scale2,
+      top: box.top + (el.clientTop + parseFloat(style.paddingTop)) * scale2,
+      scale: scale2
+    };
+  }
   function deepActive(doc) {
     let a = doc.activeElement;
     while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
@@ -1874,8 +1987,8 @@ var __spulTree = (() => {
     return axis.start === "left" === upright ? style.direction === "rtl" !== (flows === "row-reverse") : /-rl$/.test(style.writingMode) !== (flows === "column-reverse");
   }
   function reach(panel, style, axis) {
-    const shown = panel[axis.shown];
-    if (!/^(auto|scroll)$/.test(style[axis.overflow]) || shown <= 1) return [0, 0];
+    const shown2 = panel[axis.shown];
+    if (!/^(auto|scroll)$/.test(style[axis.overflow]) || shown2 <= 1) return [0, 0];
     return range(panel, style, axis);
   }
   function range(panel, style, axis) {
@@ -2085,6 +2198,8 @@ var __spulTree = (() => {
     /** The last text node of each text in `emitted`, which can be several. */
     textEnds = /* @__PURE__ */ new Map();
     shadowRoots = [];
+    /** The frames of the tree, in document order. */
+    frames = [];
     constructor(doc, ids, next) {
       this.doc = doc;
       this.ids = ids;
@@ -2200,6 +2315,10 @@ var __spulTree = (() => {
       let leaf = false;
       if (isFileInput(el)) {
         role = "button";
+      } else if (isFrame(el)) {
+        if (PLAIN.has(role)) role = "iframe";
+        this.frames.push(el);
+        leaf = true;
       } else if (PLAIN.has(role)) {
         if (isEditableRoot(el)) {
           role = "textbox";
@@ -2438,7 +2557,7 @@ var __spulTree = (() => {
         const keys = [...already ? [] : keysTo(select, option), KEYS.enter];
         return { keys, marks: (drawn ? keys.length : 0) + (already ? 0 : 1) };
       }
-      this.#shut(select);
+      this.shut(select);
       if (already) return { keys: [], marks: 0 };
       select.addEventListener("keydown", () => this.#stand(), { once: true });
       return { keys: [this.#keyOn(option)], marks: 2 };
@@ -2448,7 +2567,7 @@ var __spulTree = (() => {
       if (!begun) return false;
       this.#begun = void 0;
       const { select, before, done } = begun;
-      if (isOpen(select)) this.#shut(select);
+      if (isOpen(select)) this.shut(select);
       if (begun.shut && !done && select.selectedIndex === this.#standFor(begun)) select.selectedIndex = before;
       return done;
     }
@@ -2478,8 +2597,8 @@ var __spulTree = (() => {
       select.selectedIndex = this.#standFor(begun);
       return true;
     }
-    /** Shuts the list, with the focus on the `<select>`. If it was there, the page hears nothing. */
-    #shut(select) {
+    /** Shuts what the browser opened for a control, with the focus on it. If it was there, the page hears nothing. */
+    shut(select) {
       this.#unheard = select.getRootNode().activeElement === select;
       try {
         if (this.#unheard) select.blur();
@@ -2508,26 +2627,28 @@ var __spulTree = (() => {
       return false;
     }
   }
-  function createTreeProbe(doc, send) {
+  function createTreeProbe(doc, send, from) {
     const win = doc.defaultView;
     const ids = /* @__PURE__ */ new WeakMap();
-    const counter = { n: 1 };
+    const counter = { n: from?.n ?? 1 };
     const observed = /* @__PURE__ */ new WeakSet();
     const observer = new win.MutationObserver(schedule);
     const options = { subtree: true, childList: true, attributes: true, characterData: true };
     let emitted = /* @__PURE__ */ new Map();
     let textEnds = /* @__PURE__ */ new Map();
     let byId = /* @__PURE__ */ new Map();
-    let version = 1;
+    let frames = [];
+    let version = (from?.version ?? 0) + 1;
     let current = build();
     let pending;
     function build() {
       const b = new Builder(doc, ids, counter);
       const root = b.build();
       emitted = b.emitted;
+      frames = b.frames;
       textEnds = b.textEnds;
       byId = new Map([...emitted].map(([n, id]) => [id, n]));
-      for (const sr of b.shadowRoots) {
+      for (const sr of send ? b.shadowRoots : []) {
         if (!observed.has(sr)) {
           observed.add(sr);
           observer.observe(sr, options);
@@ -2546,14 +2667,15 @@ var __spulTree = (() => {
       current = next;
       if (diff.ops.length) {
         version += 1;
-        send({ type: "tree.diff", diff });
+        send?.({ type: "tree.diff", diff });
       }
     }
     function schedule() {
       if (pending === void 0) pending = win.setTimeout(flush, 0);
     }
     const choices = new Choices(win);
-    observer.observe(doc, options);
+    const filler = new Filler(win, (input) => isOpen(input) && choices.shut(input));
+    if (send) observer.observe(doc, options);
     const docEvents = [
       "input",
       "change",
@@ -2569,9 +2691,11 @@ var __spulTree = (() => {
       "animationend",
       "load"
     ];
-    for (const e of docEvents) doc.addEventListener(e, schedule, true);
-    win.addEventListener("resize", schedule);
-    doc.fonts?.addEventListener("loadingdone", schedule);
+    if (send) {
+      for (const e of docEvents) doc.addEventListener(e, schedule, true);
+      win.addEventListener("resize", schedule);
+      doc.fonts?.addEventListener("loadingdone", schedule);
+    }
     const textAt = (el, x, y) => {
       const held = [...el.childNodes];
       for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) {
@@ -2603,8 +2727,13 @@ var __spulTree = (() => {
       },
       snapshot() {
         flush();
-        return { version, root: structuredClone(current) };
+        const root = structuredClone(current);
+        if (frames.length === 0) return { version, root };
+        return { version, root, frames: frames.map((el) => ({ node: emitted.get(el), ...placeOf(el) })) };
       },
+      windows: () => frames.map((el) => el.contentWindow),
+      doc,
+      reached: () => ({ n: counter.n, version }),
       hitTest(x, y) {
         flush();
         const el = deepElementFromPoint(doc, x, y);
@@ -2617,10 +2746,11 @@ var __spulTree = (() => {
         }
         return current.id;
       },
-      wheel(id) {
+      wheel(id, part) {
         flush();
         const n = byId.get(id);
         if (!n) return null;
+        if (part) return wheelTowards(doc, n, new DOMRect(part.x, part.y, part.width, part.height));
         if (isElement2(n) && getComputedStyle(n).display !== "contents") return wheelTowards(doc, n, n.getBoundingClientRect());
         const range2 = doc.createRange();
         range2.selectNodeContents(n);
@@ -2634,6 +2764,11 @@ var __spulTree = (() => {
         return choices.begin(select, option, mark);
       },
       chosen: () => choices.end(),
+      fill(id, text, locale) {
+        const n = byId.get(id);
+        return filler.begin(n && isElement2(n) ? n : null, deepActive(doc), text, locale);
+      },
+      filled: () => filler.end(),
       stop() {
         observer.disconnect();
         for (const e of docEvents) doc.removeEventListener(e, schedule, true);

@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::services::DatabaseEngine;
+
 pub use crate::timeline::ClockMode;
 
 /// The `[world]` table of `spul.toml`. Every field is optional.
@@ -111,6 +113,8 @@ pub enum Fault {
         #[serde(rename = "match")]
         matches: FaultMatch,
         ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_start: Option<bool>,
     },
     /// The first `times` matching calls (all without it) fail as a reset
     /// connection.
@@ -119,6 +123,8 @@ pub enum Fault {
         matches: FaultMatch,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         times: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_start: Option<bool>,
     },
     /// The first `times` matching calls (all without it) get this answer
     /// before they reach the receiver. At most one of `body` and `json`.
@@ -139,6 +145,8 @@ pub enum Fault {
         json: Option<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         times: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_start: Option<bool>,
     },
     /// Up to `window` matching calls in flight together are answered in an
     /// order drawn from the seed.
@@ -146,12 +154,29 @@ pub enum Fault {
         #[serde(rename = "match")]
         matches: FaultMatch,
         window: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_start: Option<bool>,
     },
     /// The two sides (`browser` or service names) cannot reach each other.
-    Partition { between: [String; 2] },
+    Partition {
+        between: [String; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_start: Option<bool>,
+    },
 }
 
 impl Fault {
+    /// Whether it also meets the calls that services make while the slice
+    /// starts, and not only those from when it is ready.
+    pub fn from_start(&self) -> bool {
+        let (Fault::Latency { from_start, .. }
+        | Fault::Drop { from_start, .. }
+        | Fault::Answer { from_start, .. }
+        | Fault::Reorder { from_start, .. }
+        | Fault::Partition { from_start, .. }) = self;
+        *from_start == Some(true)
+    }
+
     /// What is wrong with how the fields are put together, which the schema
     /// refuses too.
     pub fn problem(&self) -> Option<&'static str> {
@@ -612,6 +637,29 @@ pub fn database_inputs(migrations_hash: &str, seed_hash: Option<&str>) -> String
 /// `spec/world.md`.
 pub fn redis_inputs() -> String {
     sha256_of("spul.database-inputs.v1\nengine=redis")
+}
+
+/// The inputs of a database of `engine`. Those of Postgres and Redis are
+/// [`database_inputs`] and [`redis_inputs`]. Any other's: `sha256:<hex>` of
+/// `spul.database-inputs.v1`, `engine=<name>`, `migrations=<hash, or empty>`
+/// and `seed=<hash, or empty>`, joined by newlines. See `spec/world.md`.
+pub fn engine_inputs(
+    engine: DatabaseEngine,
+    migrations_hash: Option<&str>,
+    seed_hash: Option<&str>,
+) -> String {
+    let built = migrations_hash.unwrap_or_default();
+    match engine {
+        DatabaseEngine::Postgres => return database_inputs(built, seed_hash),
+        DatabaseEngine::Redis => return redis_inputs(),
+        DatabaseEngine::Mongodb | DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {}
+    }
+    sha256_of(&format!(
+        "spul.database-inputs.v1\nengine={}\nmigrations={}\nseed={}",
+        engine.name(),
+        built,
+        seed_hash.unwrap_or_default()
+    ))
 }
 
 /// A snapshot's inputs with the databases it captures folded in:

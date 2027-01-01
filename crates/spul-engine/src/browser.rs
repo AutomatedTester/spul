@@ -56,13 +56,14 @@ use spul_protocol::{
 };
 use spul_semantic::{web::WebTree, TreeSource};
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
-use spul_world::catcher::Catcher;
+use spul_world::{catcher::Catcher, redact::Redactor};
 
 use crate::{
     components::Built,
     front::Front,
     gate::{self, SessionGate},
     native::{NativeApp, NativeApps},
+    redact::Redacted,
     shared::Shared,
     slice::{self, Prepared},
     trace::Traces,
@@ -324,7 +325,10 @@ impl Place {
 
     async fn open(&self, url: &str) -> ToolResult<()> {
         match self {
-            Place::Page(page) => page.tab.navigate(url).await,
+            Place::Page(page) => {
+                page.expect(url).await?;
+                page.tab.navigate(url).await
+            }
             Place::Native(native) => {
                 within(LOAD_CEILING, "opening the native app", native.open(url)).await
             }
@@ -1128,6 +1132,7 @@ impl Browsers {
         tape: Option<&str>,
     ) -> EngineResult<()> {
         let table = world;
+        let redactor = Redactor::of(table.as_ref());
         let world = world::for_session(table.as_ref(), session.test.as_deref());
         // A fork only replays its test's tape: it never writes it.
         let tapes = if session.fork.is_some() {
@@ -1157,7 +1162,7 @@ impl Browsers {
                     session,
                     run,
                     code,
-                    (&session_clock, seed),
+                    (&session_clock, seed, redactor),
                 )
                 .await;
         }
@@ -1247,7 +1252,8 @@ impl Browsers {
         let seed = world.as_ref().and_then(|w| w.seed).unwrap_or(0);
         let started_at = run.started_at.clone();
         let started = Instant::now();
-        let writer = Arc::new(Tracked::new(store.create_run(&session.run, run)?, seed));
+        let run = Redacted::new(store.create_run(&session.run, run)?, redactor);
+        let writer = Arc::new(Tracked::new(run, seed));
         let recorder = Recorder::start(browser.bidi().events(), writer.clone());
         let running = Mutex::new(None);
         let probes = async {
@@ -1396,7 +1402,7 @@ impl Browsers {
         session: &Session,
         mut run: RunOptions,
         code: tokio::task::JoinHandle<CheckedOut>,
-        (session_clock, seed): (&SessionClock, u32),
+        (session_clock, seed, redactor): (&SessionClock, u32, Redactor),
     ) -> EngineResult<()> {
         let _underway = self.underway.read().await;
         self.starting()?;
@@ -1417,7 +1423,7 @@ impl Browsers {
                 self.unless_stopping(app.start_with(&clock.probe_config()))
                     .await?;
             }
-            let run = store.create_run(&session.run, run)?;
+            let run = Redacted::new(store.create_run(&session.run, run)?, redactor);
             let writer = &*writer.insert(Arc::new(Tracked::new(run, seed)));
             writer.declare_nondeterminism("network: a native app's is not gated")?;
             record_start(session_clock, clock.as_deref(), &started_at, writer)?;
@@ -1642,9 +1648,6 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
-            if let Place::Page(page) = &live.place {
-                page.expect(&params.url).await?;
-            }
             live.place.open(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
             // A page's own are on the run already: its recorder hears them.
@@ -1697,6 +1700,7 @@ impl Browsers {
             let done = Actor::new(app, live.place.tree(), live.writer.as_ref())
                 .on_clock(soon.as_ref())
                 .with(front.as_ref().map(|f| f as &dyn Beside))
+                .in_repository(&self.root)
                 .perform(&params)
                 .await;
             match done {
@@ -1740,7 +1744,11 @@ impl Browsers {
             | Lifecycle::Foreground
             | Lifecycle::Terminate
             | Lifecycle::OpenLink
-            | Lifecycle::Push => {
+            | Lifecycle::CloseTab
+            | Lifecycle::Push
+            | Lifecycle::Reload
+            | Lifecycle::Offline
+            | Lifecycle::Online => {
                 let missing = ToolError::NotImplemented("app.lifecycle, but for back and forward,");
                 let result = Err(missing.into());
                 live.note(&result, |_: &AppLifecycleResult| Outcome::Pass);
@@ -1965,9 +1973,6 @@ impl Browsers {
     /// documents start where the clock is. That is done whether or not the
     /// advance succeeded, since a page that did not settle has still moved.
     /// A real clock cannot be moved: that is the caller's mistake.
-    ///
-    /// Known gap: a document that loads during the advance (a timer that
-    /// navigates, say) starts at the clock's old position.
     pub(crate) async fn clock_advance(
         &self,
         session: &Session,
@@ -1987,6 +1992,7 @@ impl Browsers {
                 &params,
                 LOAD_CEILING,
                 front.as_ref().map(|f| f as &dyn Beside),
+                Some(documents.as_ref()),
             )
             .await
             .map_err(|e| explain(&front, e));
@@ -2165,6 +2171,7 @@ async fn mount(
             // Not the app's origin: an app opened later keeps its own.
             gate.serve(built.fixtures(&origin));
         }
+        page.expect(&url).await?;
         live.opened.store(true, Ordering::SeqCst);
         let mut mounted = live.mounted.lock().await;
         let body = ComponentMountedBody {
@@ -2186,7 +2193,6 @@ async fn mount(
             .is_some_and(|m| m.component == here.component && m.hash == here.hash);
         if !same_page {
             *mounted = None;
-            page.expect(&url).await?;
             tab.navigate(&url).await?;
             live.settle(SettleFrom::Load, Some(&cause)).await?;
         }

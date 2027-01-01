@@ -29,6 +29,7 @@ use spul_world::{
     gate::{fits, Mode},
     host::HostPattern,
     network::{Holder, Interceptor, Options, Verdict, Verdicts},
+    redact::Redactor,
     services::{Recorded, ServiceGate},
     tape,
 };
@@ -48,6 +49,7 @@ pub(crate) struct Recording {
     tape: Option<TapeFile>,
     recorded_at: String,
     test: Option<String>,
+    redactor: Redactor,
 }
 
 impl Recording {
@@ -67,13 +69,14 @@ impl Recording {
             tape,
             recorded_at: started_at.to_owned(),
             test: test.map(str::to_owned),
+            redactor: Redactor::of(Some(world)),
         })
     }
 
     /// Writes the tape. Gives Spul's failures.
     pub(crate) fn write(
         &self,
-        mut entries: Vec<TapeEntry>,
+        entries: Vec<TapeEntry>,
         incomplete: &[(String, String)],
     ) -> Vec<String> {
         let mut tool_errors = unanswered(incomplete);
@@ -89,16 +92,19 @@ impl Recording {
             });
             return tool_errors;
         };
-        // One that cannot be read is written over, as it always was.
-        if let Ok(Some(before)) = tape::read(&file.path) {
-            tape::keep_accepted(&before, &mut entries);
-        }
-        let tape = Tape {
+        let mut tape = Tape {
             version: 1,
             test: file.test.clone(),
             recorded_at: self.recorded_at.clone(),
             entries,
         };
+        self.redactor.tape(&mut tape);
+        // One that cannot be read is written over, as it always was.
+        if let Ok(Some(mut before)) = tape::read(&file.path) {
+            // As it would be written now, so that what is accepted stays so.
+            self.redactor.tape(&mut before);
+            tape::keep_accepted(&before, &mut tape.entries);
+        }
         if let Err(e) = tape::write(&file.path, &tape) {
             tool_errors.push(e.to_string());
         }
@@ -674,6 +680,29 @@ pub(crate) struct HeldInput<'a> {
     pub(crate) gate: Option<&'a dyn Holds>,
 }
 
+impl HeldInput<'_> {
+    /// Runs an input with the gate's responses held.
+    async fn held(
+        &self,
+        input: impl std::future::Future<Output = ToolResult<()>>,
+    ) -> ToolResult<()> {
+        let Some(gate) = self.gate else {
+            return input.await;
+        };
+        // Before holding: a cancel while holding waits must resume too.
+        let _resume = Resume(gate);
+        gate.hold_responses(true).await;
+        tokio::pin!(input);
+        tokio::select! {
+            result = &mut input => result,
+            () = tokio::time::sleep(INPUT_HOLD) => {
+                gate.resume_responses();
+                input.await
+            }
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl spul_browser::BrowserSession for HeldInput<'_> {
     fn touch(&self) -> bool {
@@ -690,6 +719,18 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     }
     async fn probe_call_from(&self, command: Value) -> ToolResult<(Option<String>, Value)> {
         self.browser.probe_call_from(command).await
+    }
+    async fn probe_snapshot(
+        &self,
+        frame: Option<&str>,
+    ) -> ToolResult<Option<spul_browser::Snapshot>> {
+        self.browser.probe_snapshot(frame).await
+    }
+    async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Option<Value>> {
+        self.browser.probe_call_frame(frame, command).await
+    }
+    async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+        self.browser.frame_document(frame).await
     }
     async fn remove_preload_script(&self, id: &str) -> ToolResult<()> {
         self.browser.remove_preload_script(id).await
@@ -714,6 +755,9 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
     async fn show(&self) -> ToolResult<bool> {
         self.browser.show().await
     }
+    async fn language(&self) -> ToolResult<Option<String>> {
+        self.browser.language().await
+    }
     async fn traverse_history(
         &self,
         step: spul_browser::HistoryStep,
@@ -721,21 +765,17 @@ impl spul_browser::BrowserSession for HeldInput<'_> {
         self.browser.traverse_history(step).await
     }
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
-        let Some(gate) = self.gate else {
-            return self.browser.perform_input(actions).await;
-        };
-        // Before holding: a cancel while holding waits must resume too.
-        let _resume = Resume(gate);
-        gate.hold_responses(true).await;
-        let input = self.browser.perform_input(actions);
-        tokio::pin!(input);
-        tokio::select! {
-            result = &mut input => result,
-            () = tokio::time::sleep(INPUT_HOLD) => {
-                gate.resume_responses();
-                input.await
-            }
-        }
+        self.held(self.browser.perform_input(actions)).await
+    }
+    async fn file_dialog(&self, within: Duration) -> ToolResult<Option<spul_browser::FileDialog>> {
+        self.browser.file_dialog(within).await
+    }
+    async fn pick_files(
+        &self,
+        dialog: &spul_browser::FileDialog,
+        files: &[std::path::PathBuf],
+    ) -> ToolResult<()> {
+        self.held(self.browser.pick_files(dialog, files)).await
     }
     async fn capture_frame(&self) -> ToolResult<Vec<u8>> {
         self.browser.capture_frame().await

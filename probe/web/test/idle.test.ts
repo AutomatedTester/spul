@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CLICK_AFTER_TOUCH_MS,
   IdleTracker,
+  FRAME_LOAD_MS,
   frameSender,
   WHEEL_SCROLL_FRAMES,
   LATE_CHECKS,
@@ -236,8 +237,10 @@ test("an event the page dispatches itself is not marked as an input", async () =
 });
 
 /** A window with the Navigation API, and what fires its events. */
-function navigable() {
+function navigable(isFrame = false) {
   const w = fakeWindow();
+  const said: unknown[] = [];
+  if (isFrame) w.win["top"] = { postMessage: (data: unknown) => said.push(data) };
   const navigates: Array<(e?: unknown) => void> = [];
   class NavigateEvent {
     intercept(_options?: unknown) {}
@@ -258,12 +261,15 @@ function navigable() {
   };
   const timers: Array<{ cb: () => void; ms: number }> = [];
   w.win.setTimeout = (cb, ms = 0) => timers.push({ cb, ms });
-  const { t, sent } = tracker();
+  const { t: own, sent } = tracker();
+  const t = isFrame ? new IdleTracker(frameSender(w.win["top"] as never), () => 1, queueMicrotask) : own;
   installIdle(w.win as never, t);
   return {
     ...w,
     t,
     sent,
+    /** What a frame posts to the page around it. */
+    said,
     /** Runs the timers set for this long. */
     after: (ms: number) => timers.filter((timer) => timer.ms === ms).forEach((timer) => timer.cb()),
     /** Sets off for a URL; the event returned aborts it or takes it over. */
@@ -1413,6 +1419,34 @@ test("a frame that is removed before it loads, or that may never load, is not wa
 
 test("the frames of a page that had loaded before the probe came are not waited for", async () => {
   const top = withFrames([{ contentWindow: { closed: false } }], "complete");
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a frame on its way to another page says so until it goes", async () => {
+  const p = navigable(true);
+  const event = p.navigate("http://a.test/x");
+  await tick();
+  assert.deepEqual(p.said.at(-1), { spulFrame: ["leaving"] });
+  event.abort();
+  await tick();
+  assert.deepEqual(p.said.at(-1), { spulFrame: [] });
+  p.navigate("http://a.test/x");
+  await tick();
+  p.fire("pagehide");
+  assert.deepEqual(p.said.at(-1), { spulFrame: ["navigation"] });
+});
+
+test("a page waits longer for a frame on its way than for one that has gone", async () => {
+  const top = withFrames([{ contentWindow: { closed: false } }], "complete");
+  const source = { closed: false };
+  top.fire("message", { data: { spulFrame: ["leaving"] }, source });
+  await tick();
+  top.runTimersOf(FRAME_LOAD_MS);
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["frame leaving"] });
+  top.fire("message", { data: { spulFrame: ["navigation"] }, source });
+  top.runTimersOf(FRAME_LOAD_MS);
   await tick();
   assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
 });
