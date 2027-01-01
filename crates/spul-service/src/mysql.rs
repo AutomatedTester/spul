@@ -328,7 +328,7 @@ async fn serve(
     let mut server = programs.server();
     server
         .args(OPTIONS)
-        .args(system::OPTIONS)
+        .args(system::options(programs.flavour))
         .arg(format!("--port={port}"))
         .arg(option("datadir", &dir.join(DATA)))
         // In its data: the whole path may be longer than a socket's can be.
