@@ -2442,6 +2442,55 @@ async fn a_poll_whose_answer_is_held_hides_no_other_work() {
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
 
+/// A shop that asks pricing for something twice as it starts, and is ready
+/// whatever the answers, which it tells at `/`.
+const ASKS_AS_IT_STARTS: &str = r#"
+import http.server, json, os, threading, urllib.error, urllib.request
+
+said = []
+def ask():
+    for _ in range(2):
+        try:
+            said.append(urllib.request.urlopen(os.environ["SPUL_SERVICE_PRICING_URL"] + "/rate").status)
+        except urllib.error.HTTPError as e:
+            said.append(e.code)
+
+class Web(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        body = json.dumps(said).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+server = http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web)
+if os.environ["SPUL_SERVICE"] == "shop":
+    threading.Thread(target=ask).start()
+server.serve_forever()
+"#;
+
+#[tokio::test]
+async fn a_fault_meets_what_a_service_asks_as_it_starts_if_it_says_so() {
+    for (from_start, heard) in [("", [200, 200]), (", from_start = true", [503, 200])] {
+        let fault = format!(
+            r#"{{ kind = "answer", status = 503, times = 1,
+                 match = {{ url = "http://pricing/rate" }}{from_start} }}"#
+        )
+        .replace('\n', " ");
+        let dir = repo(&format!("{TIMED}\nfaults = [{fault}]"), "");
+        std::fs::write(dir.path().join("app.py"), ASKS_AS_IT_STARTS).unwrap();
+        let api = start(dir.path()).await.unwrap();
+        let reply = api.send("shop", "GET", "/").await;
+        assert_eq!(reply["body"], json!(heard), "{reply}");
+        let met = |e: &&Event| e.body["faults"][0]["kind"] == "answer" && e.body["status"] == 503;
+        let events = api.events(Stream::Network);
+        assert_eq!(events.iter().filter(met).count(), heard[0] / 500);
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
 #[tokio::test]
 async fn a_fault_answers_a_call_in_place_of_the_service() {
     let dir = faulty(
