@@ -36,7 +36,7 @@ field has a default that controls its part of the world:
 | `snapshot` | none | The snapshot each test starts from. |
 | `slice` | none | The slice whose services run for real ([`services.md`](services.md)). |
 | `faults` | none | Faults the world injects into calls. |
-| `redact` | none | Header values and body fields that are never written. |
+| `redact` | none | Header values and body fields that are never written. Passwords need no setting (see "Redaction"). |
 | `overrides` | none | Per-test changes. |
 
 Times are RFC 3339 strings. In TOML, quote them: a bare TOML datetime is
@@ -414,6 +414,15 @@ tape stays usable. `fill` maps a redacted request header to an environment
 variable whose value `contract.check` sends in its place when it replays a
 request to a real service; a redacted header with no `fill` is left out of
 the replayed request. `redact` holds for the whole repository.
+
+Passwords need no setting. In what a request sends, a run never holds the
+value of a JSON or form field whose name has `password`, `passwd`,
+`passphrase`, `passcode` or `pwd` in it, without regard to case or to `-` and
+`_`. A request that differs from its tape only in one is still told, without
+the value. This is for runs alone: a tape, a promoted test and what a fork
+repeats hold what `redact` leaves in them, since the app or a service gets
+that again. Nor does it reach URLs, answers, what `spul record` keeps of a
+WebDriver client, or the bodies that `redact` cannot read.
 
 ### Tape provenance
 
