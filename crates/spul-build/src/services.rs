@@ -322,7 +322,8 @@ fn service_node(
 }
 
 fn database_node(repo: &Repo, name: &str, database: &Database) -> ToolResult<Target> {
-    if database.engine == DatabaseEngine::Redis {
+    let empty = database.engine == DatabaseEngine::Mongodb && database.built_by().is_none();
+    if database.engine == DatabaseEngine::Redis || empty {
         // It starts empty, so nothing else decides what is in it.
         let stamps = vec![format!("engine {:?}", database.engine)];
         let id = format!("{DATABASE}{name}");
