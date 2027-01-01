@@ -360,6 +360,16 @@ test("node-redis: a subscription is not work", async (t) => {
   await idle(conn);
 });
 
+test("node-redis: a client that tries again and again to connect is not work", async (t) => {
+  const { conn, post } = await shop(t, "node-redis");
+  await post("/cache");
+  await idle(conn);
+  const before = conn.messages.length;
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual(conn.messages.slice(before).filter((m) => m.type === "work"), []);
+  assert.ok((await post("/tries")) > 1);
+});
+
 test("node-redis: a client in a hurry waits by the clock as well", async (t) => {
   const { conn, ask } = await shop(t, "node-redis");
   const next = ask("/parcels/first", { seconds: 1 });

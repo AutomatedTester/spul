@@ -34,11 +34,15 @@ const redis = await connect(createClient({ url, scripts: { admit } }));
 const pool = await connect(createClientPool({ url }, { minimum: 1, maximum: 1 }));
 const consumer = await connect(redis.duplicate());
 const parcels = [];
+let tries = 0;
 new Queue("mail", { connection: { url } });
 /** One that makes sure of its connection. */
 const watchful = await connect(createClient({ url, pingInterval: 10 }));
 
 const routes = {
+  // A cache that the shop can do without, whose server is away.
+  "POST /cache": async () => void createClient({ url: "redis://127.0.0.1:1" }).on("error", () => tries++).connect(),
+  "POST /tries": async () => tries,
   "POST /carts": async ({ cart, items }) => {
     await redis.hSet(`cart:${cart}`, items);
     return redis.hGetAll(`cart:${cart}`);
