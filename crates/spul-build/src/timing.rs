@@ -186,21 +186,46 @@ mod tests {
             stderr: b"spul daemon listening\n".to_vec(),
         };
         let args = ["test", "--workspace=@spul/e2e"].map(OsStr::new);
-        let first = keep(dir.path(), "npm", args, &out).unwrap();
-        let second = keep(dir.path(), "npm", args, &out).unwrap();
-        assert_ne!(first, second, "a rerun keeps its own log");
+        for _ in 0..2 {
+            let log = Log::new(dir.path(), "npm", args).unwrap();
+            log.add(b"what it said as it ran\n");
+            log.done(&out).unwrap();
+        }
+        let logs = std::fs::read_dir(dir.path()).unwrap();
+        let logs: Vec<_> = logs.map(|f| f.unwrap().path()).collect();
+        assert_eq!(logs.len(), 2, "a rerun keeps its own log");
+        let first = &logs[0];
         let name = first.file_name().unwrap().to_string_lossy().into_owned();
         assert!(
             name.ends_with("npm-test---workspace--spul-e2e.log"),
             "{name}"
         );
-        let text = std::fs::read_to_string(&first).unwrap();
+        let text = std::fs::read_to_string(first).unwrap();
         assert!(
             text.starts_with("$ npm test --workspace=@spul/e2e\n"),
             "{text}"
         );
         assert!(text.contains("ok 1 - a test"), "{text}");
         assert!(text.contains("spul daemon listening"), "{text}");
+        // In order now, and not twice.
+        assert!(!text.contains("as it ran"), "{text}");
+    }
+
+    /// A run on CI that takes too long is stopped with its Spul, and the log is
+    /// all there is to say how far it got.
+    #[cfg(unix)]
+    #[test]
+    fn a_log_has_what_a_command_said_while_it_still_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        // It ends once its log has both lines. They are not in the script as
+        // they are printed, for the log starts with that.
+        let script = "printf 'on %s\\n' stdout; printf 'on %s\\n' stderr >&2
+            until grep -q 'on stdout' *.log && grep -q 'on stderr' *.log; do :; done";
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", script]).current_dir(dir.path());
+        let commands = Commands::default();
+        let _limit = commands.limit(Duration::from_secs(20));
+        logged(&commands, "sh", &mut cmd, None, Some(dir.path())).unwrap();
     }
 
     #[test]
