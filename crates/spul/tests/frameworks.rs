@@ -392,6 +392,153 @@ fn a_rails_app_has_its_other_databases_and_its_jobs() {
     assert!(text.contains("force_ssl"), "{text}");
 }
 
+/// The note for an app whose driver is one for MySQL and MariaDB both.
+const WHICH: &str = "For MariaDB, write engine = \"mariadb\"";
+
+#[test]
+fn a_rails_app_on_mysql_gets_a_url_that_names_its_adapter() {
+    for (gem, url) in [
+        ("mysql2", "mysql2://{user}@{host}:{port}/{database}"),
+        ("trilogy", "trilogy://{user}@{host}:{port}/{database}"),
+    ] {
+        let gems = format!("gem \"rails\", \"~> 8.1\"\ngem \"{gem}\"\n");
+        let (text, table) = configured(&[
+            ("Gemfile", &gems),
+            ("bin/rails", ""),
+            (
+                "config/database.yml",
+                "production:\n  primary:\n    <<: *default\n  queue:\n    <<: *default\n",
+            ),
+            ("db/schema.rb", ""),
+        ]);
+        let mut databases = table.clone();
+        databases.retain(|name, _| name == "databases");
+        same(
+            &databases,
+            &format!(
+                r#"
+                [databases.shop]
+                engine = "mysql"
+                url = "{url}"
+                also = {{ QUEUE_DATABASE_URL = "queue" }}
+
+                [databases.shop.migrate]
+                command = ["ruby", "bin/rails", "db:prepare"]
+                env = {{ RAILS_ENV = "production", SECRET_KEY_BASE_DUMMY = "1" }}
+                inputs = ["config", "db"]
+                "#
+            ),
+        );
+        assert!(text.contains(WHICH), "{text}");
+    }
+}
+
+#[test]
+fn a_django_project_on_mysql_gets_a_database() {
+    for driver in ["mysqlclient", "PyMySQL"] {
+        let project =
+            format!("[project]\nname = \"shop\"\ndependencies = [\"django\", \"{driver}\"]\n");
+        says(
+            &[
+                ("pyproject.toml", &project),
+                (
+                    "manage.py",
+                    "os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"config.settings\")\n",
+                ),
+                ("config/settings.py", ""),
+            ],
+            &[
+                WHICH,
+                "engine = \"mysql\"\n\n[databases.shop.migrate]",
+                "\"manage.py\", \"migrate\"",
+            ],
+            &["url = ", "Postgres"],
+        );
+    }
+}
+
+#[test]
+fn a_fastapi_app_on_mysql_gets_a_url_that_names_its_driver() {
+    for (drivers, url) in [
+        ("\"mysqlclient\"", ""),
+        (
+            "\"pymysql\"",
+            "url = \"mysql+pymysql://{user}@{host}:{port}/{database}\"\n",
+        ),
+        // aiomysql brings PyMySQL, which a project may also list.
+        (
+            "\"aiomysql\", \"pymysql\"",
+            "url = \"mysql+aiomysql://{user}@{host}:{port}/{database}\"\n",
+        ),
+    ] {
+        let project = format!(
+            "[project]\nname = \"api\"\ndependencies = [\"fastapi[standard]\", \"alembic\", {drivers}]\n"
+        );
+        let engine = format!("engine = \"mysql\"\n{url}\n[databases.api.migrate]");
+        says(
+            &[
+                ("pyproject.toml", &project),
+                ("main.py", ""),
+                ("alembic.ini", "script_location = migrations\n"),
+                ("migrations/env.py", ""),
+            ],
+            &[WHICH, &engine],
+            &[],
+        );
+    }
+}
+
+#[test]
+fn a_node_app_on_mysql_or_mariadb_gets_a_database() {
+    let app = |needs: &str| {
+        format!(
+            r#"{{ "name": "api", "scripts": {{ "start": "node server.js", "migrate": "node migrate.js" }}, "dependencies": {{ "express": "5", {needs} }} }}"#
+        )
+    };
+    says(
+        &[
+            ("package.json", &app(r#""mysql2": "3""#)),
+            ("migrate.js", ""),
+        ],
+        &[WHICH, "engine = \"mysql\"\n\n[databases.api.migrate]"],
+        &[],
+    );
+    // MariaDB's own driver.
+    says(
+        &[
+            ("package.json", &app(r#""mariadb": "3""#)),
+            ("migrate.js", ""),
+        ],
+        &["engine = \"mariadb\"\n\n[databases.api.migrate]"],
+        &[WHICH],
+    );
+    // Prisma says which in its schema, whatever driver it is given.
+    says(
+        &[
+            (
+                "package.json",
+                &app(r#""@prisma/client": "7", "@prisma/adapter-mariadb": "7""#),
+            ),
+            ("migrate.js", ""),
+            (
+                "prisma/schema.prisma",
+                "datasource db {\n  provider = \"mysql\"\n}\n",
+            ),
+        ],
+        &[WHICH, "engine = \"mysql\""],
+        &[],
+    );
+    // Nothing says what makes its tables.
+    says(
+        &[(
+            "package.json",
+            r#"{ "name": "api", "scripts": { "start": "node server.js" }, "dependencies": { "express": "5", "mysql2": "3" } }"#,
+        )],
+        &["It uses MySQL or MariaDB, and nothing found says how its tables are made"],
+        &["\nengine = "],
+    );
+}
+
 #[test]
 fn a_nest_app_and_an_express_app_start_as_their_scripts_do() {
     let (_, table) = configured(&[
