@@ -194,28 +194,38 @@ impl Redactor {
             _ => return,
         };
         let mut kind = None;
-        for header in fields
-            .get_mut("headers")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            let Some(name) = header["name"].as_str().map(str::to_owned) else {
-                continue;
-            };
+        let mut header = |name: &str, value: &mut Value| {
             if name.eq_ignore_ascii_case("content-type") {
-                kind = text_of(&mut header["value"]).cloned();
+                kind = text_of(value).cloned();
             }
-            if self.names_header(&name) {
-                hide(&mut header["value"]);
+            if self.names_header(name) {
+                hide(value);
             }
+        };
+        match fields.get_mut("headers") {
+            Some(Value::Array(all)) => {
+                for one in all.iter_mut().filter_map(Value::as_object_mut) {
+                    let name = one.get("name").and_then(Value::as_str).map(str::to_owned);
+                    if let Some((name, value)) = name.zip(one.get_mut("value")) {
+                        header(&name, value);
+                    }
+                }
+            }
+            // As Chrome's own protocol has them.
+            Some(Value::Object(all)) => all.iter_mut().for_each(|(name, v)| header(name, v)),
+            _ => {}
         }
         if self.names_header("cookie") || self.names_header("set-cookie") {
             for key in ["cookie", "cookies"] {
-                match fields.get_mut(key) {
-                    Some(Value::Array(all)) => all.iter_mut().for_each(|c| hide(&mut c["value"])),
-                    Some(cookie @ Value::Object(_)) => hide(&mut cookie["value"]),
-                    _ => {}
+                let cookies = match fields.get_mut(key) {
+                    Some(Value::Array(all)) => all.as_mut_slice(),
+                    Some(one) => std::slice::from_mut(one),
+                    None => continue,
+                };
+                for cookie in cookies {
+                    if let Some(value) = cookie.get_mut("value") {
+                        hide(value);
+                    }
                 }
             }
         }
