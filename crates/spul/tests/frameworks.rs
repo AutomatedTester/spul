@@ -393,6 +393,89 @@ fn a_rails_app_has_its_other_databases_and_its_jobs() {
 }
 
 #[test]
+fn a_new_rails_app_keeps_all_it_has_in_sqlite() {
+    let (_, table) = configured(&[
+        ("Gemfile", "gem \"rails\", \"~> 8.1\"\ngem \"sqlite3\", \">= 2.1\"\n"),
+        ("bin/rails", ""),
+        ("config/database.yml", "production:\n  primary:\n    <<: *default\n    database: storage/production.sqlite3\n  queue:\n    <<: *default\n    database: storage/production_queue.sqlite3\n"),
+        ("db/schema.rb", ""),
+    ]);
+    let mut databases = table.clone();
+    databases.retain(|name, _| name == "databases");
+    same(
+        &databases,
+        r#"
+        [databases.shop]
+        engine = "sqlite"
+        url = "sqlite3:{path}"
+        also = { QUEUE_DATABASE_URL = "queue" }
+
+        [databases.shop.migrate]
+        command = ["ruby", "bin/rails", "db:prepare"]
+        env = { RAILS_ENV = "production", SECRET_KEY_BASE_DUMMY = "1" }
+        inputs = ["config", "db"]
+        "#,
+    );
+}
+
+/// Django writes its file's path into a new project's settings, where no
+/// variable changes it.
+#[test]
+fn a_django_project_on_sqlite_gets_a_database_if_its_settings_read_a_url() {
+    let project = |settings: &'static str| {
+        [
+            (
+                "pyproject.toml",
+                "[project]\nname = \"shop\"\ndependencies = [\"django\"]\n",
+            ),
+            (
+                "manage.py",
+                "os.environ.setdefault(\"DJANGO_SETTINGS_MODULE\", \"config.settings\")\n",
+            ),
+            ("config/settings.py", settings),
+        ]
+    };
+    says(
+        &project(
+            "DATABASES = {\"default\": dj_database_url.config(default=\"sqlite:///db.sqlite3\")}",
+        ),
+        &[
+            "engine = \"sqlite\"\n\n[databases.shop.migrate]",
+            "\"manage.py\", \"migrate\"",
+        ],
+        &["DATABASE_FILE"],
+    );
+    says(
+        &project("DATABASES = {\"default\": {\"ENGINE\": \"django.db.backends.sqlite3\", \"NAME\": BASE_DIR / \"db.sqlite3\"}}"),
+        &["keeps its data in one SQLite file", "DATABASE_FILE"],
+        &["engine = "],
+    );
+}
+
+#[test]
+fn an_app_that_uses_sqlite_is_told_how_each_test_has_a_file_of_its_own() {
+    says(
+        &[(
+            "package.json",
+            r#"{ "name": "notes", "scripts": { "start": "node server.js" }, "dependencies": { "express": "5", "better-sqlite3": "13" } }"#,
+        )],
+        &["It uses SQLite", "engine = \"sqlite\""],
+        &["\nengine = "],
+    );
+    says(
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"api\"\ndependencies = [\"fastapi[standard]\", \"aiosqlite\"]\n",
+            ),
+            ("main.py", ""),
+        ],
+        &["It uses SQLite"],
+        &["\nengine = "],
+    );
+}
+
+#[test]
 fn a_nest_app_and_an_express_app_start_as_their_scripts_do() {
     let (_, table) = configured(&[
         (
