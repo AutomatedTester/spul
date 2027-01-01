@@ -509,7 +509,7 @@ fn a_node_app_on_mysql_or_mariadb_gets_a_database() {
             ("package.json", &app(r#""mariadb": "3""#)),
             ("migrate.js", ""),
         ],
-        &["engine = \"mariadb\"\n\n[databases.api.migrate]"],
+        &["engine = \"mariadb\"\nurl = \"mariadb://{user}@{host}:{port}/{database}\"\n\n[databases.api.migrate]"],
         &[WHICH],
     );
     // Prisma says which in its schema, whatever driver it is given.
@@ -537,6 +537,76 @@ fn a_node_app_on_mysql_or_mariadb_gets_a_database() {
         &["It uses MySQL or MariaDB, and nothing found says how its tables are made"],
         &["\nengine = "],
     );
+}
+
+#[test]
+fn what_an_orm_is_set_to_goes_before_the_drivers_there_are() {
+    let package = r#"{ "name": "api", "scripts": { "start": "node server.js" }, "dependencies": { "express": "5", "pg": "8", "mysql2": "3", "@prisma/client": "7" }, "devDependencies": { "prisma": "7" } }"#;
+    says(
+        &[
+            ("package.json", package),
+            (
+                "prisma/schema.prisma",
+                "datasource db {\n  provider = \"mysql\"\n}\n",
+            ),
+            ("prisma/migrations/1/migration.sql", ""),
+        ],
+        &["engine = \"mysql\""],
+        &["postgres"],
+    );
+    says(
+        &[
+            (
+                "package.json",
+                r#"{ "name": "api", "scripts": { "start": "node server.js" }, "dependencies": { "express": "5", "pg": "8", "mysql2": "3", "drizzle-orm": "1" }, "devDependencies": { "drizzle-kit": "1" } }"#,
+            ),
+            (
+                "drizzle.config.ts",
+                "export default defineConfig({ dialect: \"mysql\", out: \"./drizzle\" });\n",
+            ),
+            ("drizzle/0000.sql", ""),
+        ],
+        &["engine = \"mysql\""],
+        &["postgres"],
+    );
+    // One note says that the database is to be declared, and not two.
+    says(
+        &[(
+            "package.json",
+            r#"{ "name": "api", "scripts": { "start": "node server.js" }, "dependencies": { "express": "5", "mariadb": "3", "@prisma/client": "7" } }"#,
+        )],
+        &["It uses MariaDB"],
+        &["It uses Prisma"],
+    );
+}
+
+#[test]
+fn a_rails_app_with_two_drivers_has_the_adapter_it_is_set_to() {
+    let gems = "gem \"rails\"\ngem \"mysql2\"\ngem \"trilogy\"\ngroup :development do\n  gem \"pg\"\nend\n";
+    for (settings, has) in [
+        (
+            "default: &default\n  adapter: trilogy\n\nproduction:\n  primary:\n    <<: *default\n",
+            "url = \"trilogy://",
+        ),
+        (
+            "development:\n  adapter: postgresql\n\nproduction:\n  adapter: mysql2 # as it is hosted\n",
+            "url = \"mysql2://",
+        ),
+        (
+            "production:\n  url: <%= ENV[\"DATABASE_URL\"] %>\n",
+            "engine = \"postgres\"",
+        ),
+    ] {
+        says(
+            &[
+                ("Gemfile", gems),
+                ("bin/rails", ""),
+                ("config/database.yml", settings),
+            ],
+            &[has],
+            &[],
+        );
+    }
 }
 
 #[test]
