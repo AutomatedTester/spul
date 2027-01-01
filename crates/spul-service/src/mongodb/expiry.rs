@@ -2,19 +2,26 @@
 //! MongoDB does by the machine's: those that an index with
 //! `expireAfterSeconds` says have a date at least that long ago.
 
+use std::time::{Duration, Instant};
+
 use async_trait::async_trait;
 use bson::{doc, Bson, DateTime, Document};
 use spul_protocol::tool::ToolResult;
 
-use super::{ask, ask_unless, internal};
+use super::{ask, ask_unless, internal, ANSWER};
 use crate::engine::Clock;
 
-/// How long the documents of one index may take to delete, in milliseconds.
-/// Those that a transaction holds cannot go until it ends, which may itself
-/// wait for the clock: they go at a later stop.
-const HELD: i32 = 1000;
+/// How long a delete may take before it is looked at why. What a transaction
+/// holds cannot go until that ends, which may itself wait for the clock: it
+/// goes at a later stop.
+const LOOK: Duration = Duration::from_millis(500);
+/// As `LOOK`, for what a transaction held at the last stop.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// The error that says a command took longer than it may.
 const TOO_LONG: i32 = 50;
+/// The errors that say a collection is no longer there: it is not found, a
+/// view now, dropped meanwhile, or its database is being dropped.
+const GONE: [i32; 4] = [26, 166, 175, 215];
 /// More collections than any app has, as an answer has only the first 101 if
 /// it is not told otherwise.
 const ALL: i32 = 1_000_000;
@@ -23,10 +30,12 @@ const ALL: i32 = 1_000_000;
 #[derive(Debug)]
 pub(super) struct Expiry {
     port: u16,
+    /// What a transaction held at the last stop.
+    held: Vec<Rule>,
 }
 
 /// What one index says about the documents of a collection.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Rule {
     database: String,
     collection: String,
@@ -34,11 +43,16 @@ struct Rule {
     after_s: f64,
     /// The documents that the index has, if not all.
     only: Option<Document>,
+    /// How the index compares the words in `only`.
+    collation: Document,
 }
 
 impl Expiry {
     pub(super) fn of(port: u16) -> Expiry {
-        Expiry { port }
+        Expiry {
+            port,
+            held: Vec::new(),
+        }
     }
 
     /// What every index says that is there now.
@@ -59,32 +73,79 @@ impl Expiry {
         Ok(collections.flat_map(rules_of).collect())
     }
 
-    /// Deletes the documents that are over by `now_ms`.
-    async fn delete(&self, rule: &Rule, now_ms: f64) -> ToolResult<()> {
-        // The index has whole milliseconds.
+    /// Deletes the documents that are over by `now_ms`, or as many of them as
+    /// can go now. Gives whether that is all.
+    async fn delete(&self, rule: &Rule, now_ms: f64) -> ToolResult<bool> {
+        // A date is whole milliseconds.
         let until = (now_ms - rule.after_s * 1000.0).floor();
         let over = doc! {&rule.field: {"$lte": DateTime::from_millis(until as i64)}};
         let over = match &rule.only {
             Some(only) => doc! {"$and": [over, only.clone()]},
             None => over,
         };
+        let again = self.held.contains(rule);
+        let look = if again { LOOK_AGAIN } else { LOOK };
         let delete = doc! {
             "delete": &rule.collection,
-            "deletes": [{"q": over, "limit": 0}],
-            "maxTimeMS": HELD,
+            "deletes": [{"q": &over, "limit": 0, "collation": &rule.collation}],
+            "maxTimeMS": look.as_millis() as i64,
         };
-        ask_unless(self.port, &rule.database, delete, took_too_long)
-            .await
-            .map(drop)
+        let count = doc! {
+            "count": &rule.collection,
+            "query": &over,
+            "collation": &rule.collation,
+        };
+        let fine = |answer: &Document| says(answer, &[TOO_LONG]) || says(answer, &GONE);
+        let begun = Instant::now();
+        let mut left = i32::MAX;
+        loop {
+            let deleted = ask_unless(self.port, &rule.database, delete.clone(), fine).await?;
+            if !says(&deleted, &[TOO_LONG]) {
+                return Ok(true);
+            }
+            // There may just be many of them, which takes its time.
+            if self.in_transaction().await? {
+                let counted = ask(self.port, &rule.database, count.clone()).await?;
+                let now = counted.get_i32("n").unwrap_or_default();
+                if again || now >= left {
+                    return Ok(false);
+                }
+                left = now;
+            } else if begun.elapsed() > ANSWER {
+                let (database, collection) = (&rule.database, &rule.collection);
+                return Err(internal(format!(
+                    "MongoDB database {database}: what expired in {collection} was not deleted \
+                     in {} s",
+                    ANSWER.as_secs()
+                )));
+            }
+        }
+    }
+
+    /// Whether anyone has a transaction open.
+    async fn in_transaction(&self) -> ToolResult<bool> {
+        let status = ask(self.port, "admin", doc! {"serverStatus": 1}).await?;
+        let transactions = status.get_document("transactions").ok();
+        let open = transactions.and_then(|of| of.get("currentOpen"));
+        Ok(open.and_then(number).is_some_and(|open| open > 0.0))
     }
 }
 
-/// Whether a command was given up as it took longer than it may.
-fn took_too_long(answer: &Document) -> bool {
+/// Whether an answer, or what it says of a write, has one of these errors.
+fn says(answer: &Document, errors: &[i32]) -> bool {
     let writes = answer.get_array("writeErrors").ok();
     let write = writes.and_then(|writes| writes.first()?.as_document());
     let mut codes = [Some(answer), write].into_iter().flatten();
-    codes.any(|of| of.get_i32("code").is_ok_and(|code| code == TOO_LONG))
+    codes.any(|of| of.get_i32("code").is_ok_and(|code| errors.contains(&code)))
+}
+
+fn number(it: &Bson) -> Option<f64> {
+    match it {
+        Bson::Int32(n) => Some(f64::from(*n)),
+        Bson::Int64(n) => Some(*n as f64),
+        Bson::Double(n) => Some(*n),
+        _ => None,
+    }
 }
 
 /// What the indexes of `collection` say, as `$listCatalog` has it. MongoDB's
@@ -102,12 +163,11 @@ fn rules_of(collection: &Document) -> Vec<Rule> {
     let indexes = indexes.into_iter().flatten().filter_map(Bson::as_document);
     let rule = |index: &Document| {
         let spec = index.get_document("spec").ok()?;
-        let after_s = match spec.get("expireAfterSeconds")? {
-            Bson::Int32(s) => f64::from(*s),
-            Bson::Int64(s) => *s as f64,
-            Bson::Double(s) => *s,
-            _ => return None,
-        };
+        // MongoDB goes by whole seconds.
+        let after_s = number(spec.get("expireAfterSeconds")?)?.trunc();
+        // Of a hashed index, say, it is a word, and MongoDB deletes nothing.
+        let (field, order) = spec.get_document("key").ok()?.iter().next()?;
+        number(order)?;
         // One that is being built has not all documents yet. Not a number is
         // never.
         if !index.get_bool("ready").unwrap_or(false) || after_s.is_nan() {
@@ -116,9 +176,14 @@ fn rules_of(collection: &Document) -> Vec<Rule> {
         Some(Rule {
             database: database.to_owned(),
             collection: name.to_owned(),
-            field: spec.get_document("key").ok()?.keys().next()?.clone(),
+            field: field.clone(),
             after_s,
             only: spec.get_document("partialFilterExpression").ok().cloned(),
+            // Else the delete would go by the collection's.
+            collation: match spec.get_document("collation") {
+                Ok(collation) => collation.clone(),
+                Err(_) => doc! {"locale": "simple"},
+            },
         })
     };
     indexes.filter_map(rule).collect()
@@ -127,9 +192,13 @@ fn rules_of(collection: &Document) -> Vec<Rule> {
 #[async_trait]
 impl Clock for Expiry {
     async fn set(&mut self, now_ms: f64) -> ToolResult<()> {
+        let mut held = Vec::new();
         for rule in self.rules().await? {
-            self.delete(&rule, now_ms).await?;
+            if !self.delete(&rule, now_ms).await? {
+                held.push(rule);
+            }
         }
+        self.held = held;
         Ok(())
     }
 }
@@ -152,8 +221,9 @@ mod tests {
             field: "at".into(),
             after_s: 60.0,
             only: None,
+            collation: doc! {"locale": "simple"},
         };
-        for after in [Bson::Int32(60), Bson::Int64(60), Bson::Double(60.0)] {
+        for after in [Bson::Int32(60), Bson::Int64(60), Bson::Double(60.9)] {
             let rules = collection("shop", "orders", "collection", after, true);
             assert_eq!(rules, std::slice::from_ref(&rule));
         }
@@ -167,5 +237,14 @@ mod tests {
         ] {
             assert_eq!(none, []);
         }
+    }
+
+    #[test]
+    fn a_collection_that_goes_meanwhile_is_told_from_what_fails() {
+        // As MongoDB 8.0 says it.
+        let dropped = doc! {"ok": 1.0, "writeErrors": [{"index": 0, "code": 175, "errmsg": "collection dropped"}]};
+        assert!(says(&dropped, &GONE) && !says(&dropped, &[TOO_LONG]));
+        assert!(!says(&doc! {"ok": 0.0, "code": 13, "errmsg": "no"}, &GONE));
+        assert!(!says(&doc! {"ok": 1.0, "n": 1}, &GONE));
     }
 }
