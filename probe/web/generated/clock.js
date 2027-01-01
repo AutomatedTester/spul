@@ -81,14 +81,17 @@ var __spulClock = (() => {
   }
 
   // src/refresh.ts
+  var LATEST_MS = 2 ** 31 - 1;
   function parseRefresh(content) {
     const found = /^\s*(\d*)([\d.]*)(?:$|(?=[;,\s])\s*[;,]?\s*(.*)$)/s.exec(content);
     if (!found || !(found[1] || found[2])) return void 0;
+    const ms = Number(found[1]) * 1e3;
+    if (ms > LATEST_MS) return void 0;
     let url = found[3] ?? "";
     url = /^url\s*=\s*(.*)$/is.exec(url)?.[1] ?? url;
     const quote = url[0];
     if (quote === '"' || quote === "'") url = url.slice(1).split(quote)[0];
-    return { ms: Number(found[1]) * 1e3, url: url.trim() };
+    return { ms, url: url.trim() };
   }
   var EARLY_MS = 50;
   function scripted() {
