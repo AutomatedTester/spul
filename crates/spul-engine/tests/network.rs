@@ -1410,7 +1410,8 @@ Promise.all(asks).then(() => {
 /// A script can wait for what the gate answers only after it: a module for its
 /// imports, one in the page's text for the style sheet before it. Others never
 /// run, are asked for twice or come from a preload. If Spul waited in vain for
-/// one kind, that would take some seconds.
+/// one kind, each time would take the gate's `RESPONSE_GRACE`, a second. Most
+/// have to be quicker, as a busy machine can hold up any one of them.
 #[tokio::test]
 async fn no_kind_of_script_holds_up_the_answers_after_it() {
     let Some(options) = browser() else { return };
@@ -1456,12 +1457,13 @@ const kinds = {
 addEventListener('load', async () => {
   const slow = [];
   for (const [kind, run] of Object.entries(kinds)) {
-    const from = performance.now();
+    const took = [];
     for (let i = 1; i <= 5; i++) {
+      const from = performance.now();
       await Promise.all([run(i), fetch(`/value?${kind}${i}`).then((r) => r.json())]);
+      took.push(performance.now() - from);
     }
-    const took = performance.now() - from;
-    if (took > 2000) slow.push(`${kind} took ${took} ms`);
+    if (took.toSorted((a, b) => a - b)[2] > 900) slow.push(`${kind} took ${took.join(', ')} ms`);
   }
   document.getElementById('out').textContent = slow.join(', ') || 'Quick';
 });

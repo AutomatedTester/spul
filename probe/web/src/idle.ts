@@ -1242,6 +1242,9 @@ const BRINGS_A_PAGE = /^(https?|file|blob|about):/i;
 /** How many quiet frames a wheel that has scrolled nothing stays pending. */
 export const WHEEL_FRAMES = 2;
 
+/** How long after a finger lifts its click may come, in real time. */
+export const CLICK_AFTER_TOUCH_MS = 1000;
+
 /**
  * How many frames a wheel that should scroll something stays pending
  * before its scroll starts. Under load Firefox can start the scroll
@@ -1887,6 +1890,12 @@ function isLinkHere(n: unknown): boolean {
   return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
 }
 
+/** Whether a pointer event is of a person's finger. */
+function byFinger(e: unknown): boolean {
+  const pointer = e as { pointerType?: string; isTrusted?: boolean } | undefined;
+  return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
+}
+
 /**
  * Inputs, scrolling, frames and navigation: everything the idle probe
  * watches that is not a timer.
@@ -1945,6 +1954,49 @@ function installInputs(
     for (const type of releases) win.addEventListener(type, released, capture);
     return released;
   };
+  // The browser makes the click of a finger only once it has lifted, in tasks
+  // of its own: it is pending until that click. A page that cancels the touch
+  // gets none, and nor does one whose finger moved: hence the limit.
+  let finger: { end: () => void; clicks: boolean } | undefined;
+  const lift = () => {
+    finger?.end();
+    finger = undefined;
+  };
+  win.addEventListener(
+    "pointerdown",
+    (e?: unknown) => {
+      if (byFinger(e)) finger ??= { end: tracker.begin("touch"), clicks: true };
+    },
+    capture,
+  );
+  for (const type of ["touchstart", "touchend"]) {
+    win.addEventListener(
+      type,
+      (e?: unknown) => {
+        const touched = finger;
+        if (!touched) return;
+        // Once every handler has run.
+        setTimeout(() => {
+          if (cancelled(e)) touched.clicks = false;
+          if (type === "touchend" && !touched.clicks && finger === touched) lift();
+        }, 0);
+        if (type === "touchend") {
+          setTimeout(() => {
+            if (finger === touched) lift();
+          }, CLICK_AFTER_TOUCH_MS);
+        }
+      },
+      capture,
+    );
+  }
+  win.addEventListener(
+    "click",
+    (e?: unknown) => {
+      if ((e as { isTrusted?: boolean } | undefined)?.isTrusted !== false) lift();
+    },
+    capture,
+  );
+  for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
   const newPress = trackDrags(win as unknown as Window, probeGlobal(win), tracker, () => letGo(), setTimeout);
   const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
   held("keydown", ["keyup", "pagehide"], "key pressed");
