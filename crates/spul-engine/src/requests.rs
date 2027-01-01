@@ -65,10 +65,11 @@ pub(crate) fn list(
     }
     let sent = all.into_iter().map(|(mut sent, stored, hop)| {
         let from_page = matches!(sent.process.as_deref(), None | Some("browser"));
-        let waits = stored.is_none() && from_page;
         let known = match stored {
             Some(hash) => Some(read(&hash)?),
-            None => page.remove(&hop).filter(|_| waits).map(Vec::from),
+            // A service numbers its own, so one of them can have the same number.
+            None if from_page => page.remove(&hop).map(Vec::from),
+            None => None,
         };
         match known {
             Some(body) => sent.body = Some(body).filter(|b| !b.is_empty()),
@@ -135,21 +136,17 @@ mod tests {
     #[test]
     fn what_the_page_sent_last_is_taken_from_the_gate() {
         let events = vec![
-            event(1, "browser", step("request", "1", 0, "POST", "/")),
-            event(2, "browser", step("request", "1", 1, "POST", "/")),
-            event(3, "service:shop", step("request", "1", 2, "POST", "/")),
+            event(1, "service:shop", step("request", "1", 0, "POST", "/")),
+            event(2, "browser", step("request", "1", 0, "POST", "/")),
+            event(3, "browser", step("request", "1", 1, "POST", "/")),
         ];
-        let page = [(0, "sent"), (1, ""), (2, "another's")];
+        let page = [(0, "sent"), (1, "")];
         let page = page.map(|(hop, body)| (("1".to_owned(), hop), Bytes::from(body)));
         let params = serde_json::from_value(json!({"run": "r"})).unwrap();
         let listed = list(events, &params, page.into(), |_| unreachable!()).unwrap();
         let listed: Vec<_> = listed.into_iter().map(|s| (s.unread, s.body)).collect();
-        let want = [
-            (false, Some(b"sent".to_vec())),
-            (false, None),
-            (false, None),
-        ];
-        assert_eq!(listed, want);
+        let sent = Some(b"sent".to_vec());
+        assert_eq!(listed, [(false, None), (false, sent), (false, None)]);
     }
 
     #[test]
