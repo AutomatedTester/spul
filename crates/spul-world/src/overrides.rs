@@ -202,6 +202,7 @@ mod tests {
         table.slice = Some("everything".into());
         let fault = Fault::Partition {
             between: ["cart".into(), "pricing".into()],
+            from_start: None,
         };
         table.overrides = Some(vec![WorldOverride {
             tests: "a*".into(),

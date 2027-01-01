@@ -1001,12 +1001,15 @@ impl ServiceGate {
 fn check_faults(options: &Options) -> ToolResult<()> {
     for (index, fault) in options.world.faults.iter().flatten().enumerate() {
         let sides: Vec<&String> = match fault {
-            Fault::Partition { between } => between.iter().collect(),
+            Fault::Partition { between, .. } => between.iter().collect(),
             Fault::Latency { matches, .. }
             | Fault::Answer { matches, .. }
             | Fault::Drop { matches, .. }
             | Fault::Reorder { matches, .. } => matches.from.iter().collect(),
         };
+        if fault.from_start() {
+            return Err(ToolError::NotImplemented("from_start in a fault"));
+        }
         let known = |side: &str| side == BROWSER || options.services.contains_key(side);
         if let Some(problem) = fault.problem() {
             return Err(ToolError::Internal(format!(
