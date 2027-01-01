@@ -1,0 +1,30 @@
+# The TOML twin of ServicesConfig.mysql.json: a Rails app on MySQL, with its
+# queue in a database beside its own, and a Python service on MariaDB whose
+# library reads the driver from the URL.
+[services.shop]
+start = ["bin/rails", "server"]
+runtime = "ruby"
+port = 3000
+database = "shop"
+
+[services.stock]
+start = ["uvicorn", "stock:app"]
+runtime = "python"
+port = 3001
+database = "stock"
+
+[slices.shop]
+services = ["shop", "stock"]
+
+[databases.shop]
+engine = "mysql"
+also = { QUEUE_DATABASE_URL = "queue" }
+
+[databases.shop.migrate]
+command = ["bin/rails", "db:prepare"]
+inputs = ["db"]
+
+[databases.stock]
+engine = "mariadb"
+url = "mysql+pymysql://{user}@{host}:{port}/{database}"
+migrations = "stock/migrations"

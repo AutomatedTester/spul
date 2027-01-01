@@ -52,17 +52,18 @@ use spul_protocol::{
         LifecycleEvent, Origin, RunOutcome, SnapshotRestoredBody, SpulSource, Stream,
     },
     tool::{ToolError, ToolResult},
-    world::World,
+    world::{Device, World},
 };
 use spul_semantic::{web::WebTree, TreeSource};
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
-use spul_world::catcher::Catcher;
+use spul_world::{catcher::Catcher, redact::Redactor};
 
 use crate::{
     components::Built,
     front::Front,
     gate::{self, SessionGate},
     native::{NativeApp, NativeApps},
+    redact::Redacted,
     shared::Shared,
     slice::{self, Prepared},
     trace::Traces,
@@ -272,6 +273,21 @@ struct Page {
     gated: bool,
     /// How many sessions the tab's browser has served, this one included.
     served: usize,
+    /// What its world says of the device.
+    device: Option<Device>,
+    /// See [`LaunchOptions::trusted`].
+    trusted: Vec<String>,
+}
+
+impl Page {
+    /// Has the person answer what a page at `url` asks for as the world says.
+    async fn permit(&self, url: &str) -> ToolResult<()> {
+        let Some(device) = &self.device else {
+            return Ok(());
+        };
+        let (bidi, context) = (self.tab.bidi(), self.tab.user_context());
+        spul_world::device::permit(bidi, context, device, url).await
+    }
 }
 
 /// Where a session's app runs.
@@ -300,7 +316,10 @@ impl Place {
 
     async fn open(&self, url: &str) -> ToolResult<()> {
         match self {
-            Place::Page(page) => page.tab.navigate(url).await,
+            Place::Page(page) => {
+                page.permit(url).await?;
+                page.tab.navigate(url).await
+            }
             Place::Native(native) => {
                 within(LOAD_CEILING, "opening the native app", native.open(url)).await
             }
@@ -705,6 +724,9 @@ pub(crate) struct Browsers {
 /// that is opened in it for the next one.
 struct Warm {
     browser: Arc<Browser>,
+    /// See [`LaunchOptions::trusted`]: only a session that asks for the same
+    /// gets it.
+    trusted: Vec<String>,
     served: usize,
     spare: Spare,
 }
@@ -905,7 +927,11 @@ impl Browsers {
     /// included.
     async fn tab(&self, options: &LaunchOptions, gated: bool) -> ToolResult<(Blank, usize)> {
         loop {
-            let warm = self.idle.lock().expect("idle browsers lock").pop();
+            let warm = {
+                let mut idle = self.idle.lock().expect("idle browsers lock");
+                let fits = idle.iter().rposition(|w| w.trusted == options.trusted);
+                fits.map(|at| idle.remove(at))
+            };
             let Some(mut warm) = warm else {
                 break;
             };
@@ -1097,6 +1123,7 @@ impl Browsers {
         tape: Option<&str>,
     ) -> EngineResult<()> {
         let table = world;
+        let redactor = Redactor::of(table.as_ref());
         let world = world::for_session(table.as_ref(), session.test.as_deref());
         // A fork only replays its test's tape: it never writes it.
         let tapes = if session.fork.is_some() {
@@ -1126,7 +1153,7 @@ impl Browsers {
                     session,
                     run,
                     code,
-                    (&session_clock, seed),
+                    (&session_clock, seed, redactor),
                 )
                 .await;
         }
@@ -1134,6 +1161,18 @@ impl Browsers {
         let options = {
             let _underway = self.underway.read().await;
             self.unless_stopping(self.finder.find()).await?
+        };
+        let device = world.as_ref().and_then(|w| w.device.clone());
+        let options = LaunchOptions {
+            trusted: match &device {
+                Some(device) if spul_world::device::needs_trust(device) => {
+                    let mut hosts = world::declared(&self.root)?;
+                    hosts.extend(COMPONENT_ORIGIN.strip_prefix("http://").map(Into::into));
+                    hosts
+                }
+                _ => Vec::new(),
+            },
+            ..options
         };
         let open_world = open;
         // What an open world's services answer is never taped.
@@ -1143,6 +1182,11 @@ impl Browsers {
             false => tapes,
         };
         let gated = world.is_some() && (services || !open);
+        let headers = world.as_ref().and_then(|w| w.headers.as_ref());
+        if !gated && headers.is_some_and(|h| !h.is_empty()) {
+            let what = "headers in a world whose network is open, but in front of a slice,";
+            return Err(ToolError::NotImplemented(what).into());
+        }
         let slice = match world.as_ref().and_then(|w| Some((w, w.slice.as_deref()?))) {
             Some((w, _)) if w.snapshot.is_some() => return Err(slice::SNAPSHOTS.into()),
             Some((world, name)) => {
@@ -1155,9 +1199,6 @@ impl Browsers {
             }
             None => None,
         };
-        if world.as_ref().is_some_and(|w| w.headers.is_some()) {
-            return Err(ToolError::NotImplemented("a [world] with headers").into());
-        }
         // Chrome first: a session that cannot start leaves no run behind,
         // since its caller never learns the run's id.
         self.starting()?;
@@ -1169,14 +1210,19 @@ impl Browsers {
             catcher,
         } = blank;
         let browser = tab.browser().clone();
-        if let Some(device) = world.as_ref().and_then(|w| w.device.as_ref()) {
-            if let Err(e) =
-                spul_world::device::emulate(tab.bidi(), tab.user_context(), device).await
-            {
-                drop((tab, tree));
-                close(browser).await;
-                return Err(e.into());
+        let set = async {
+            if let Some(device) = &device {
+                spul_world::device::emulate(tab.bidi(), tab.user_context(), device).await?;
+                if device.touch == Some(true) {
+                    tab.use_fingers();
+                }
             }
+            ToolResult::Ok(())
+        };
+        if let Err(e) = set.await {
+            drop((tab, tree));
+            close(browser).await;
+            return Err(e.into());
         }
         // Under a virtual clock the run clock is virtual time too (an
         // event's t is where the clock stood), so the run is not
@@ -1196,7 +1242,8 @@ impl Browsers {
         let seed = world.as_ref().and_then(|w| w.seed).unwrap_or(0);
         let started_at = run.started_at.clone();
         let started = Instant::now();
-        let writer = Arc::new(Tracked::new(store.create_run(&session.run, run)?, seed));
+        let run = Redacted::new(store.create_run(&session.run, run)?, redactor);
+        let writer = Arc::new(Tracked::new(run, seed));
         let recorder = Recorder::start(browser.bidi().events(), writer.clone());
         let running = Mutex::new(None);
         let probes = async {
@@ -1321,6 +1368,8 @@ impl Browsers {
             _catcher: catcher,
             gated,
             served,
+            device,
+            trusted: options.trusted,
         };
         let live = Live {
             started,
@@ -1342,7 +1391,7 @@ impl Browsers {
         session: &Session,
         mut run: RunOptions,
         code: tokio::task::JoinHandle<CheckedOut>,
-        (session_clock, seed): (&SessionClock, u32),
+        (session_clock, seed, redactor): (&SessionClock, u32, Redactor),
     ) -> EngineResult<()> {
         let _underway = self.underway.read().await;
         self.starting()?;
@@ -1363,7 +1412,7 @@ impl Browsers {
                 self.unless_stopping(app.start_with(&clock.probe_config()))
                     .await?;
             }
-            let run = store.create_run(&session.run, run)?;
+            let run = Redacted::new(store.create_run(&session.run, run)?, redactor);
             let writer = &*writer.insert(Arc::new(Tracked::new(run, seed)));
             writer.declare_nondeterminism("network: a native app's is not gated")?;
             record_start(session_clock, clock.as_deref(), &started_at, writer)?;
@@ -1529,6 +1578,7 @@ impl Browsers {
                 tree,
                 served,
                 gated,
+                trusted,
                 ..
             } = *page;
             drop(tree);
@@ -1540,19 +1590,30 @@ impl Browsers {
                     && closed.is_ok()
                     && served < retire_after(browser.kind())
                     && !gone(&browser).await;
+                let mut instead = None;
                 let kept = reusable && {
                     // Under the lock that shutdown takes the idle list with.
                     let mut idle = self.idle.lock().expect("idle browsers lock");
-                    let keep = !*self.stopping.borrow() && idle.len() < MAX_IDLE;
+                    let stopping = *self.stopping.borrow();
+                    if !stopping && idle.len() == MAX_IDLE {
+                        // One of another kind, which these sessions cannot use.
+                        let other = idle.iter().position(|w| w.trusted != trusted);
+                        instead = other.map(|at| idle.remove(at));
+                    }
+                    let keep = !stopping && idle.len() < MAX_IDLE;
                     if keep {
                         idle.push(Warm {
                             spare: Spare::soon(&browser, gated),
                             browser: browser.clone(),
+                            trusted,
                             served,
                         });
                     }
                     keep
                 };
+                if let Some(other) = instead {
+                    other.close().await;
+                }
                 if !kept {
                     close(browser).await;
                 }
@@ -1672,6 +1733,7 @@ impl Browsers {
             | Lifecycle::Foreground
             | Lifecycle::Terminate
             | Lifecycle::OpenLink
+            | Lifecycle::CloseTab
             | Lifecycle::Push
             | Lifecycle::Reload
             | Lifecycle::Offline
@@ -1900,9 +1962,6 @@ impl Browsers {
     /// documents start where the clock is. That is done whether or not the
     /// advance succeeded, since a page that did not settle has still moved.
     /// A real clock cannot be moved: that is the caller's mistake.
-    ///
-    /// Known gap: a document that loads during the advance (a timer that
-    /// navigates, say) starts at the clock's old position.
     pub(crate) async fn clock_advance(
         &self,
         session: &Session,
@@ -1922,6 +1981,7 @@ impl Browsers {
                 &params,
                 LOAD_CEILING,
                 front.as_ref().map(|f| f as &dyn Beside),
+                Some(documents.as_ref()),
             )
             .await
             .map_err(|e| explain(&front, e));
@@ -2077,7 +2137,8 @@ async fn mount(
     props: serde_json::Map<String, Value>,
     built: &Built,
 ) -> EngineResult<ComponentMountResult> {
-    let tab = &live.page("component.mount for a native app")?.tab;
+    let page = live.page("component.mount for a native app")?;
+    let tab = &page.tab;
     let origin = live
         .app_url
         .lock()
@@ -2099,6 +2160,7 @@ async fn mount(
             // Not the app's origin: an app opened later keeps its own.
             gate.serve(built.fixtures(&origin));
         }
+        page.permit(&url).await?;
         live.opened.store(true, Ordering::SeqCst);
         let mut mounted = live.mounted.lock().await;
         let body = ComponentMountedBody {

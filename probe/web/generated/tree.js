@@ -952,12 +952,12 @@ var __spulTree = (() => {
       if (childElement === t.skip || isCollapsedDetailsContent(childElement, childElement.parentElement || element)) {
         continue;
       }
-      if (childElement.localName === "br") {
-        text += " ";
-        continue;
-      }
       const childState = t.includeHidden ? "rendered" : hiddenState(childElement, t.context);
       if (childState === "subtree" || childState === "contents") {
+        continue;
+      }
+      if (childElement.localName === "br") {
+        text += " ";
         continue;
       }
       const childText = childState === "self" ? fromContent(childElement, Object.assign(Object.assign({}, t), { recursive: true })) : textAlternative(childElement, Object.assign(Object.assign({}, t), { recursive: true }));
@@ -1105,10 +1105,15 @@ var __spulTree = (() => {
     if (native !== null && normalize(native) !== "") {
       return { text: normalize(native), source: "native" };
     }
+    let unjoined = "";
     if (NAME_FROM_CONTENT.has(role) || t.recursive || t.inReference) {
-      const content = normalize(fromContent(element, t));
+      const raw = fromContent(element, t);
+      const content = normalize(raw);
       if (content !== "") {
-        return { text: content, source: "content" };
+        return { text: t.recursive ? raw : content, source: "content" };
+      }
+      if (t.recursive) {
+        unjoined = raw;
       }
     }
     const title = attribute(element, "title");
@@ -1119,7 +1124,7 @@ var __spulTree = (() => {
     if (hint !== null) {
       return { text: normalize(hint), source: "placeholder" };
     }
-    return { text: "", source: "none" };
+    return { text: unjoined, source: "none" };
   }
   function traversal(context, describing) {
     return { context, describing, inReference: false, recursive: false, includeHidden: false, skip: null };

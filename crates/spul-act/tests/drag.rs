@@ -310,3 +310,21 @@ async fn a_drag_that_is_cancelled_leaves_no_button_down() {
     );
     page.close().await;
 }
+
+/// A finger is nowhere until it touches, so a tap does not aim. A drag is the
+/// mouse's there too, and has to.
+#[tokio::test]
+async fn a_drag_starts_where_it_is_aimed_on_a_touch_screen() {
+    let Some(page) = Page::open(BOARD).await else {
+        return;
+    };
+    page.browser.use_fingers();
+    page.act(drag(by("text", "Write"), by("region", "Done")))
+        .await
+        .unwrap();
+    assert_eq!(
+        page.log().await,
+        ["press Write", "lift Write", "drop on Done"]
+    );
+    page.close().await;
+}

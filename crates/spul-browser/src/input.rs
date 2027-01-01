@@ -18,16 +18,21 @@
 //! to the top over a frame of another site that can scroll, Firefox scrolls
 //! the page around the frame instead.
 //!
-//! While the button is down, pointer input stays with the frame that got the
+//! While the button is down, pointer input stays with the document that got the
 //! press, wherever its points are. From a frame, that page hears the moves and
 //! the release wherever they are, but Firefox takes no point outside the frame
-//! and Chrome none above or left of it. From
-//! the top, over a frame, the browser says who hears them: as with a person's
-//! mouse that can be the frame alone, unless the page captured the pointer. So
-//! does a batch with several points,
-//! as each is moved by the same offset, and scaled alike, as its first. A frame
-//! that a transform or `zoom` makes larger or smaller is supported; one that is
-//! turned or skewed is not.
+//! and Chrome none above or left of it. From the top, over a frame, the browser
+//! says who hears them: as with a person's mouse that can be the frame alone,
+//! unless the page captured the pointer. So does a batch with several points, as
+//! each is moved by the same offset, and scaled alike, as its first. A frame that
+//! a transform or `zoom` makes larger or smaller is supported; one that is turned
+//! or skewed is not.
+//!
+//! A frame of the same site as the page around it shares its process, and
+//! a point sent to such a frame is moved by where the frame is, and not by its
+//! scale (by `transform` in both browsers, and by `zoom` in Chrome). So if it
+//! is scaled, pointer and wheel input goes to the
+//! outermost document of that process, from which it reaches the frame.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -49,9 +54,10 @@ const SANDBOX: &str = "spul-input";
 /// How many frames deep routing looks before it stops.
 const MAX_DEPTH: usize = 16;
 
-/// The frame under a point: its window, where its content box starts, how
-/// many of this document's pixels one of the frame's takes and whether its
-/// page may scroll, or null if the point is not over a frame.
+/// This document's own protocol and host, and the frame under a point: its
+/// window, where its content box starts, how many of this document's pixels one
+/// of the frame's takes and whether its page may scroll. Null stands for the
+/// frame if the point is not over one.
 const FRAME_AT: &str = r#"(x, y) => {
   let el = document.elementFromPoint(x, y);
   while (el?.shadowRoot) {
@@ -60,13 +66,15 @@ const FRAME_AT: &str = r#"(x, y) => {
     el = inner;
   }
   if (!el || (el.localName !== "iframe" && el.localName !== "frame") || !el.contentWindow) {
-    return null;
+    return [location.protocol, location.hostname, null];
   }
   const box = el.getBoundingClientRect();
   const style = getComputedStyle(el);
   // offsetWidth is rounded.
   const scale = Math.abs(box.width - el.offsetWidth) < 1 ? 1 : box.width / el.offsetWidth || 1;
   return [
+    location.protocol,
+    location.hostname,
     el.contentWindow,
     box.left + (el.clientLeft + parseFloat(style.paddingLeft)) * scale,
     box.top + (el.clientTop + parseFloat(style.paddingTop)) * scale,
@@ -78,6 +86,8 @@ const FRAME_AT: &str = r#"(x, y) => {
 /// Whether a wheel turned at a point by so much scrolls anything of this
 /// document, whose frame may keep the page itself from scrolling.
 const SCROLLS_AT: &str = r#"(x, y, dx, dy, may) => {
+  // A page on its way has no root element for a moment.
+  if (!document.documentElement) return false;
   let el = document.elementFromPoint(x, y);
   while (el?.shadowRoot) {
     const inner = el.shadowRoot.elementFromPoint(x, y);
@@ -106,14 +116,15 @@ const SCROLLS_AT: &str = r#"(x, y, dx, dy, may) => {
   return !!may && !!page && can(page);
 }"#;
 
-/// The frame that holds focus, or null if focus is in this document.
+/// This document's own protocol and host, and the frame that holds focus, with
+/// null for it if focus is in this document.
 const FOCUSED_FRAME: &str = r#"() => {
   let el = document.activeElement;
   while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
   if (!el || (el.localName !== "iframe" && el.localName !== "frame") || !el.contentWindow) {
-    return null;
+    return [location.protocol, location.hostname, null];
   }
-  return [el.contentWindow, 0, 0, 1, true];
+  return [location.protocol, location.hostname, el.contentWindow, 0, 0, 1, true];
 }"#;
 
 /// What decides where a batch of input goes.
@@ -385,10 +396,96 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Looks up the frame `aim` names, starting from `top`.
+/// What the address of a document says of its site. One with no host, such as
+/// that of a `srcdoc` or `data:` frame, is of its parent's.
+#[derive(Debug, Clone, PartialEq)]
+struct Site {
+    protocol: String,
+    host: String,
+}
+
+impl Site {
+    /// Whether a document of this site shares a process with one of `other`,
+    /// or `None` where that takes a list of public suffixes: `a.shop.com` and
+    /// `b.shop.com` do, and `a.co.uk` and `b.co.uk` do not. A host of two
+    /// labels is taken for a site, as no page is at `co.uk`; a longer one may
+    /// be a suffix that has pages, as `s3.amazonaws.com` is.
+    fn is(&self, other: &Site) -> Option<bool> {
+        if self.protocol != other.protocol {
+            return Some(false);
+        }
+        if self.host == other.host {
+            return Some(true);
+        }
+        let [a, b] = [self, other].map(|s| s.host.rsplit('.').collect::<Vec<_>>());
+        let number = |labels: &[&str]| labels[0].bytes().all(|b| b.is_ascii_digit());
+        // A site has two labels or more, unless its host has one alone.
+        if a.len() < 2 || b.len() < 2 || number(&a) || number(&b) || a[..2] != b[..2] {
+            return Some(false);
+        }
+        (a.len() == 2 || b.len() == 2).then_some(true)
+    }
+}
+
+/// A document on the way to the one that input is for.
+#[derive(Debug, Clone)]
+struct Stand {
+    context: String,
+    place: Place,
+    /// The outermost document that shares its process, or one between them that
+    /// takes a point as well.
+    root: (String, Place),
+    /// Whether a frame from `root` to here is scaled.
+    scaled: bool,
+    /// The host of a frame below a scaled one, or that is scaled itself, that
+    /// may have a process of its own.
+    unsure: Option<String>,
+}
+
+impl Stand {
+    fn top(context: &str) -> Self {
+        Stand {
+            context: context.to_owned(),
+            place: Place::TOP,
+            root: (context.to_owned(), Place::TOP),
+            scaled: false,
+            unsure: None,
+        }
+    }
+
+    /// Takes account of the site of this document, and of the one around it.
+    fn of(&mut self, site: &Site, around: &Site) {
+        match site.is(around) {
+            Some(true) => {}
+            None if self.scaled => self.unsure = Some(site.host.clone()),
+            // One that is not scaled takes input well in either process.
+            Some(false) | None => {
+                self.root = (self.context.clone(), self.place);
+                self.scaled = false;
+                self.unsure = None;
+            }
+        }
+    }
+
+    /// Where input at a point of this document is sent.
+    fn takes(self) -> ToolResult<(String, Place)> {
+        match self.unsure {
+            _ if !self.scaled => Ok((self.context, self.place)),
+            None => Ok(self.root),
+            Some(host) => Err(internal(format!(
+                "input to the frame of {host} could land in the wrong place: it, or a frame around \
+                 it, is shown larger or smaller than it is, and Spul cannot tell whether it is of \
+                 the same site as the page around it"
+            ))),
+        }
+    }
+}
+
+/// Looks up the frame `aim` names, starting from `top`, and says where input
+/// to it is sent.
 async fn find(bidi: &BidiClient, top: &str, aim: Aim) -> ToolResult<Spot> {
-    let mut context = top.to_owned();
-    let mut place = Place::TOP;
+    let mut stand = Stand::top(top);
+    let mut around: Option<Site> = None;
     // Whether the frame lets its page scroll.
     let mut may_scroll = true;
     // The innermost document so far that a wheel scrolls.
@@ -396,39 +493,51 @@ async fn find(bidi: &BidiClient, top: &str, aim: Aim) -> ToolResult<Spot> {
     for _ in 0..MAX_DEPTH {
         let (function, arguments) = match aim {
             Aim::Point(x, y) | Aim::Wheel { at: (x, y), .. } => {
-                let (x, y) = place.enter((x, y));
+                let (x, y) = stand.place.enter((x, y));
                 (FRAME_AT, vec![x, y])
             }
             _ => (FOCUSED_FRAME, vec![]),
         };
+        let mut takes_wheel = false;
         if let Aim::Wheel { by, .. } = aim {
             let by = [
-                by.0 / place.scale,
-                by.1 / place.scale,
+                by.0 / stand.place.scale,
+                by.1 / stand.place.scale,
                 f64::from(u8::from(may_scroll)),
             ];
             let turned = [&arguments[..], &by].concat();
             // The top gets what no frame takes, whether it scrolls or not.
-            if context != top
-                && ask(bidi, &context, SCROLLS_AT, &turned).await?["value"] == json!(true)
-            {
-                scrolls = Some((context.clone(), place));
-            }
+            takes_wheel = stand.context != top
+                && ask(bidi, &stand.context, SCROLLS_AT, &turned).await?["value"] == json!(true);
         }
-        let value = ask(bidi, &context, function, &arguments).await?;
-        if value["type"] != "array" {
-            break;
-        }
-        let Some((child, inner, scrolls)) = frame_of(&value) else {
+        let value = ask(bidi, &stand.context, function, &arguments).await?;
+        let Some((site, inner)) = looked(&value) else {
             return Err(internal(format!("bad frame for input: {value}")));
         };
-        context = child;
+        let site = match around {
+            Some(around) if site.host.is_empty() => around,
+            Some(around) => {
+                stand.of(&site, &around);
+                site
+            }
+            None => site,
+        };
+        around = Some(site);
+        if takes_wheel {
+            scrolls = Some(stand.clone());
+        }
+        let Some((child, inner, scrolls)) = inner else {
+            break;
+        };
         may_scroll = scrolls;
-        place = place.then(inner);
+        stand.scaled |= inner.scale != 1.0;
+        stand.context = child;
+        stand.place = stand.place.then(inner);
     }
     if let Aim::Wheel { .. } = aim {
-        (context, place) = scrolls.unwrap_or_else(|| (top.to_owned(), Place::TOP));
+        stand = scrolls.unwrap_or_else(|| Stand::top(top));
     }
+    let (context, place) = stand.takes()?;
     Ok(((context != top).then_some(context), place))
 }
 
@@ -463,14 +572,25 @@ async fn ask(
     Ok(result["result"].take())
 }
 
-/// The frame a routing script answered with: its context, its place in the
-/// document that was asked, and whether its page may scroll.
-fn frame_of(value: &Value) -> Option<(String, Place, bool)> {
-    let [window, left, top, scale, scrolls] = value["value"].as_array()?.as_slice() else {
+/// A frame in a document: its context, its place there, and whether its page
+/// may scroll.
+type Framed = (String, Place, bool);
+
+/// What a routing script answered with: the site of the document that was
+/// asked, and the frame in it, if there is one.
+fn looked(value: &Value) -> Option<(Site, Option<Framed>)> {
+    let [protocol, host, frame @ ..] = value["value"].as_array()?.as_slice() else {
         return None;
     };
+    let site = Site {
+        protocol: protocol["value"].as_str()?.to_owned(),
+        host: host["value"].as_str()?.to_owned(),
+    };
+    let [window, left, top, scale, scrolls] = frame else {
+        return Some((site, None));
+    };
     let number = |v| remote_value_to_json(v).as_f64();
-    Some((
+    let frame = (
         window["value"]["context"].as_str()?.to_owned(),
         Place {
             left: number(left)?,
@@ -478,7 +598,8 @@ fn frame_of(value: &Value) -> Option<(String, Place, bool)> {
             scale: number(scale)?,
         },
         scrolls["value"].as_bool()?,
-    ))
+    );
+    Some((site, Some(frame)))
 }
 
 #[cfg(test)]
@@ -608,5 +729,36 @@ mod tests {
         let place = outer.then(inner);
         assert_eq!(place.enter((12.0, 23.0)), (0.0, 0.0));
         assert_eq!(place.enter((15.0, 23.0)), (3.0, 0.0));
+    }
+
+    #[test]
+    fn a_site_is_told_from_the_addresses_where_they_say() {
+        let site = |address: &str| {
+            let (protocol, host) = address.split_once("//").unwrap();
+            Site {
+                protocol: protocol.into(),
+                host: host.into(),
+            }
+        };
+        for (a, b, same) in [
+            ("http://localhost", "http://localhost", Some(true)),
+            ("http://localhost", "https://localhost", Some(false)),
+            ("http://localhost", "http://127.0.0.1", Some(false)),
+            ("http://localhost", "http://a.localhost", Some(false)),
+            ("http://127.0.0.1", "http://127.1.0.1", Some(false)),
+            ("https://shop.com", "https://pay.shop.com", Some(true)),
+            ("https://shop.com", "https://bank.com", Some(false)),
+            ("https://shop.com", "https://eu.pay.shop.com", Some(true)),
+            ("https://a.shop.com", "https://b.shop.com", None),
+            (
+                "https://s3.amazonaws.com",
+                "https://b.s3.amazonaws.com",
+                None,
+            ),
+            ("https://a.co.uk", "https://b.co.uk", None),
+        ] {
+            assert_eq!(site(a).is(&site(b)), same, "{a} {b}");
+            assert_eq!(site(b).is(&site(a)), same, "{b} {a}");
+        }
     }
 }

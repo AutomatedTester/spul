@@ -20,7 +20,7 @@ pub mod web;
 
 pub use diff::diff_trees;
 pub use frames::is_page;
-pub use resolve::{matching, resolve, Resolution};
+pub use resolve::{check, matching, name_matches, resolve, Resolution};
 pub use store::TreeStore;
 
 use async_trait::async_trait;

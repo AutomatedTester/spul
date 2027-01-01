@@ -107,6 +107,55 @@ fn an_exact_number_under_its_limit_passes_and_asks_for_a_lower_one() {
     assert!(!report.contains("Lower its limit"), "{report}");
 }
 
+/// Makes the exact `size` of a checkout a compared one.
+fn hold_size_against_its_base(checkout: &Path) {
+    let budgets = checkout.join("budgets.toml");
+    let text = std::fs::read_to_string(&budgets).unwrap();
+    let text = text.replace("\"exact\"\n", "\"compared\"\nmargin = 0.5\n");
+    std::fs::write(&budgets, text).unwrap();
+}
+
+/// What grows with most changes can be held against its base. Its size is as
+/// sure from one look as from many, so the answer is never unclear.
+#[test]
+fn a_compared_size_fails_past_its_margin_and_its_limit_is_for_the_night() {
+    let any = Path::new(env!("CARGO_BIN_EXE_spul-bench"));
+    for (probe, code, answer) in [
+        ("12345678901", 0, "| size | pass | 11 bytes | margin 50% |"),
+        (
+            "1234567890123",
+            1,
+            "| size | FAIL | 13 bytes | margin 50% |",
+        ),
+        ("1234", 0, "| size | pass | 4 bytes | margin 50% |"),
+    ] {
+        let (ours, base) = (checkout(7), checkout(7));
+        hold_size_against_its_base(ours.path());
+        hold_size_against_its_base(base.path());
+        std::fs::write(ours.path().join("probe.js"), probe).unwrap();
+        let (out, report) = compare("size", (ours.path(), any), (base.path(), any));
+        assert_eq!(out.status.code(), Some(code), "{report}{out:?}");
+        assert!(report.contains(answer), "{report}");
+    }
+}
+
+#[test]
+fn a_size_is_compared_when_the_change_adds_a_file_to_it() {
+    let any = Path::new(env!("CARGO_BIN_EXE_spul-bench"));
+    let (ours, base) = (checkout(7), checkout(7));
+    hold_size_against_its_base(ours.path());
+    hold_size_against_its_base(base.path());
+    let measures = ours.path().join("crates/spul-bench/measures.toml");
+    let text = std::fs::read_to_string(&measures).unwrap();
+    let text = text.replace("\"probe.js\"", "\"probe.js\", \"more.js\"");
+    std::fs::write(&measures, text).unwrap();
+    std::fs::write(ours.path().join("more.js"), "12").unwrap();
+    let (out, report) = compare("size", (ours.path(), any), (base.path(), any));
+    assert_eq!(out.status.code(), Some(0), "{report}{out:?}");
+    assert!(report.contains("| size | pass | 10 bytes |"), "{report}");
+    assert!(report.contains("from 8 bytes"), "{report}");
+}
+
 /// The binary SPUL_BIN names; none, and the test is skipped, when nothing
 /// does. CI always names one.
 fn spul() -> Option<PathBuf> {
