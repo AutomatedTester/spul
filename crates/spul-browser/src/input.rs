@@ -84,6 +84,8 @@ const SCROLLS_AT: &str = r#"(x, y, dx, dy, may) => {
     if (!inner || inner === el) break;
     el = inner;
   }
+  // A frame that loads has no root element for a moment.
+  if (!document.documentElement) return false;
   const page = document.scrollingElement;
   const room = (by, at, most) => (by > 0 ? at < most - 1 : by < 0 && at > 0);
   // What the body says goes for the page, unless the root element says it.
