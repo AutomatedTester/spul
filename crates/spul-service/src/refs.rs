@@ -79,6 +79,33 @@ pub(crate) fn check_part(kind: Kind, part: &str) -> Result<(), String> {
     Err(format!("after the name comes {all}"))
 }
 
+/// The URL of a database, for what refers to it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DatabaseUrl {
+    /// What the database's variable carries, in the form its table gives.
+    pub given: String,
+    /// The same in the usual form, which its parts are read from.
+    pub usual: String,
+}
+
+impl DatabaseUrl {
+    /// That of a database whose table gives no form.
+    pub fn usual(url: String) -> DatabaseUrl {
+        DatabaseUrl {
+            given: url.clone(),
+            usual: url,
+        }
+    }
+
+    /// What a reference to `part` gives, or why it gives nothing.
+    pub(crate) fn part(&self, name: &str) -> Result<String, String> {
+        match name {
+            "url" => Ok(self.given.clone()),
+            _ => part(&self.usual, name),
+        }
+    }
+}
+
 /// One part of a URL, or why it cannot be given.
 pub(crate) fn part(url: &str, part: &str) -> Result<String, String> {
     if part == "url" {

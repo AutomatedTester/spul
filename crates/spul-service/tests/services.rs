@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use serde_json::json;
 use spul_protocol::services::ServicesConfig;
-use spul_service::{env_name, plan, start, start_worker, Environment, Member, ProbeLoad, TokenKey};
+use spul_service::{
+    env_name, plan, start, start_worker, DatabaseUrl, Environment, Member, ProbeLoad, TokenKey,
+};
 
 fn config(json: &str) -> ServicesConfig {
     serde_json::from_str(json).expect("a valid ServicesConfig")
@@ -110,7 +112,7 @@ fn environment() -> Environment {
         .into(),
         database_urls: [(
             "checkout".to_string(),
-            "postgres://ada%40home@127.0.0.1:5433/checkout".to_string(),
+            DatabaseUrl::usual("postgres://ada%40home@127.0.0.1:5433/checkout".into()),
         )]
         .into(),
         outside: [
@@ -301,6 +303,25 @@ fn an_app_has_its_own_names_for_where_its_database_and_services_are() {
     ] {
         assert_eq!(given(value), want);
     }
+}
+
+#[test]
+fn the_parts_of_a_database_s_url_are_there_in_whatever_form_it_gives_it() {
+    let config = cart_with(
+        "OWN",
+        "${databases.checkout.host} ${databases.checkout.url}",
+    );
+    let planned = plan(&config, None, Path::new("/repo")).unwrap();
+    let cart = planned.iter().find(|p| p.name == "cart").unwrap();
+    let mut environment = environment();
+    let form = "jdbc:mysql://127.0.0.1:3307/checkout?user=spul";
+    let url = DatabaseUrl {
+        given: form.into(),
+        usual: "mysql://spul@127.0.0.1:3307/checkout".into(),
+    };
+    environment.database_urls.insert("checkout".into(), url);
+    let vars = environment.for_service(cart).unwrap();
+    assert_eq!(vars["OWN"], format!("127.0.0.1 {form}"));
 }
 
 #[test]

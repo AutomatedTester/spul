@@ -273,6 +273,12 @@ pub trait Engine: Send + Sync + 'static {
         ni("session.promote")
     }
 
+    /// Takes what the world redacts out of the steps of a promoted test,
+    /// whose code people commit.
+    fn redact(&self, _: &Session, _: &mut [Step]) -> EngineResult<()> {
+        Ok(())
+    }
+
     /// Writes a promoted test's code at its target, with the tape and
     /// snapshot it needs beside it.
     async fn write_test(
