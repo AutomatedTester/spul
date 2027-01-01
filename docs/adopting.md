@@ -111,7 +111,7 @@ Change these where they are set:
 - **A script that sets the variable itself**, such as
   `"test": "API_URL=http://live node --test"`.
 - **A service in `spul.toml`.** Its `env` table wins. `DATABASE_URL` is set
-  only by its `database`, to a Postgres that Spul starts for the run.
+  only by its `database`, to a server that Spul starts for the run.
 - **A `.env` file whose loader is told to override.** Otherwise a variable
   that is already set wins: so it is with Node's `--env-file` and
   `process.loadEnvFile`, and with `python-dotenv`. The file is copied with the
@@ -142,11 +142,44 @@ misspelt on the command, the tests would use that address without a word. A
 `.env` file is such a fallback too, so name only services there that broken
 code may reach.
 
+## An app on MySQL or MariaDB
+
+Spul starts a server of its own from the MySQL (8.0 or later) or MariaDB (10.11 or
+later) on your machine, and gives each test a copy of the data that your migrations
+made. The app and your migrations get its address in `DATABASE_URL`:
+
+```toml
+[services.notes]
+start = ["node", "server.js"]
+runtime = "node"
+port = 4001
+database = "notes"
+
+[databases.notes]
+engine = "mysql"
+
+[databases.notes.migrate]
+command = ["node", "migrate.js"]
+inputs = ["migrations", "migrate.js"]
+```
+
+- **`engine`** is `"mysql"` or `"mariadb"`. Most drivers are for both, so check which
+  one `spul init` wrote.
+- **`url`** is for a library that takes its driver from the address. It is
+  `mysql://{user}@{host}:{port}/{database}` if you leave it out. SQLAlchemy with PyMySQL
+  needs `mysql+pymysql://{user}@{host}:{port}/{database}`, and Rails with the gem
+  `trilogy` needs `trilogy://{user}@{host}:{port}/{database}`.
+- **If Spul does not find the server**, set `SPUL_MYSQL_BIN` or `SPUL_MARIADB_BIN` to
+  the directory its programs are in.
+- **The user has no password**, so an app that refuses to start without one needs a
+  change.
+
 ## Setting up an app in a web framework
 
 `spul init` looks for the web apps in your repository and works out what each one
-needs in `spul.toml`: how its server and workers start, its Postgres database
-and the command that migrates it, or the directory its build is served from. It
+needs in `spul.toml`: how its server and workers start, its Postgres, MySQL or
+MariaDB database and the command that migrates it, or the directory its build is
+served from. It
 knows Next.js, Nuxt, React, Vue and Svelte with Vite, Angular, NestJS, Express,
 Django, FastAPI, Flask and Rails.
 

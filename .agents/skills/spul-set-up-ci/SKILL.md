@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:b8e35e141c6a3015b71c0336b70a8c9f1fb9d73859160e8e549a6f159aee0b04
+# spul:generated sha256:5453a5f3b5d4847f5a6f1431a584ea7e6a18467a59ca0f28fe064a16fb9f12b0
 name: spul-set-up-ci
 description: "Write a GitHub Actions workflow that builds and tests a project with Spul, and show that it passes and that it fails when the app breaks. Use when a person asks to run Spul in CI, or when a Spul workflow lacks what the project now needs."
 license: Apache-2.0
@@ -112,8 +112,8 @@ and keeps the recording of a run that failed.
 | `package.json` only in a directory such as `web/` | `npm ci --prefix web`, `cache-dependency-path: web/package-lock.json`, `./web/node_modules/.bin/spul ci` |
 | Python | `actions/setup-python` with its version. Spul makes each `.venv` and installs into it. `uv.lock`: `pipx install uv` |
 | Ruby | `ruby/setup-ruby` with its version. Spul runs `bundle install` |
-| Postgres in `[databases]` | Nothing on `ubuntu-latest`: Spul starts its own from the one installed there |
-| `engine = "redis"` in `[databases]` | `sudo apt-get update && sudo apt-get install -y redis-server` |
+| Postgres or MySQL in `[databases]` | Nothing on `ubuntu-latest`: Spul starts its own from the one installed there |
+| `engine = "redis"` or `"mariadb"` in `[databases]` | `sudo apt-get update && sudo apt-get install -y redis-server` or `mariadb-server-core`, which takes the place of the runner's MySQL |
 | Tests that need a server Spul does not start | A service container, with its address in `env` |
 | Tapes | Nothing. They are committed, and CI replays them |
 | Tests in Firefox | `SPUL_BROWSER: firefox` in `env`, and the browser's name in the cache keys |

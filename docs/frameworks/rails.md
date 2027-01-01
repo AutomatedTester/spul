@@ -46,6 +46,11 @@ slice = "shop-rails"
 - **Postgres**, 13 or later, installed on your machine. Spul starts a server of its
   own from it. If it does not find it, set `SPUL_POSTGRES_BIN` to its `bin`
   directory.
+- **Or MySQL or MariaDB.** For an app with the gem `mysql2` or `trilogy`, `spul init`
+  writes `engine = "mysql"`, and the `url` with the adapter that Rails takes from it.
+  [An app on MySQL or
+  MariaDB](../adopting.md#an-app-on-mysql-or-mariadb) has the rest. CI
+  tests the shop [on MySQL](../../examples/shop/mysql/rails.patch) each night.
 - **The assets.** In production, Rails serves what is in `public/assets`, and Spul
   does not put it there. Before you test, and after a change to them:
 
@@ -68,7 +73,8 @@ slice = "shop-rails"
 
 ## What Spul follows
 
-- **Requests** that Puma serves, and **queries** through `pg`.
+- **Requests** that Puma serves, and **queries** through `pg`, `mysql2` and
+  `trilogy`.
 - **Active Job**, on Solid Queue and other queues, and **Sidekiq** 7 and 8. Sidekiq
   needs a Redis database in `[databases]` and its command in `workers`.
 - **Retries.** A job that is to be tried again in ten minutes runs as soon as the
@@ -79,8 +85,8 @@ slice = "shop-rails"
 ## Good to know
 
 - It needs Ruby 3.3 or later.
-- `spul test` runs `bin/rails test:all`, or `bin/rails spec`, against the Postgres
-  server that you have running.
+- `spul test` runs `bin/rails test:all`, or `bin/rails spec`, against the
+  database server that you have running.
 - **On Windows** nothing can fork, so Rails runs its own tests in one process, and
   `SOLID_QUEUE_SUPERVISOR_MODE` has Solid Queue work in threads. Redis has no build
   for Windows, so Sidekiq has not been tried there.
