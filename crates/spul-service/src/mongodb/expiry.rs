@@ -131,11 +131,13 @@ impl Expiry {
     }
 }
 
-/// Whether an answer, or what it says of a write, has one of these errors.
+/// Whether an answer, or what it says of a write or of saving it, has one of
+/// these errors.
 fn says(answer: &Document, errors: &[i32]) -> bool {
     let writes = answer.get_array("writeErrors").ok();
     let write = writes.and_then(|writes| writes.first()?.as_document());
-    let mut codes = [Some(answer), write].into_iter().flatten();
+    let saving = answer.get_document("writeConcernError").ok();
+    let mut codes = [Some(answer), write, saving].into_iter().flatten();
     codes.any(|of| of.get_i32("code").is_ok_and(|code| errors.contains(&code)))
 }
 
@@ -237,6 +239,15 @@ mod tests {
         ] {
             assert_eq!(none, []);
         }
+    }
+
+    #[test]
+    fn a_delete_whose_time_is_over_as_it_is_saved_is_tried_again() {
+        // As MongoDB 7.0 says it.
+        let saving = doc! {"n": 300, "ok": 1.0, "writeConcernError": {
+            "code": 50, "codeName": "MaxTimeMSExpired", "errmsg": "operation exceeded time limit",
+        }};
+        assert!(says(&saving, &[TOO_LONG]));
     }
 
     #[test]
