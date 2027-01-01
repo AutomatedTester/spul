@@ -4,6 +4,7 @@
  *
  *     node scripts/versions.ts previous django
  *     node scripts/versions.ts newest django
+ *     node scripts/versions.ts mysql django
  *
  * `previous` is an earlier version of the framework that is still supported,
  * as many teams are on one. What such a team writes in another way is in
@@ -12,18 +13,23 @@
  * the ranges that the shop's manifest gives, so a new major version of the
  * framework is no part of it: a person moves the shop to that. What a manifest
  * pins exactly stays, but for the framework's own packages where its starter
- * pins them, as Next.js's does: those go to the newest there is.
+ * pins them, as Next.js's does: those go to the newest there is. `mysql` is the
+ * shop on MySQL in place of Postgres, by what is in `mysql/<stack>.patch`.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const patches = fileURLToPath(new URL("../previous/", import.meta.url));
+/** What a shop is put on by a patch, each the name of a directory of them. */
+export const patched = ["previous", "mysql"] as const;
+export type Patched = (typeof patched)[number];
+const shops = fileURLToPath(new URL("../", import.meta.url));
+export const patchOf = (which: Patched, stack: string): string => join(shops, which, `${stack}.patch`);
 
-/** The stacks that are tested on a previous version too. */
-export function withPrevious(): string[] {
-  return readdirSync(patches)
+/** The stacks that are tested on that too. */
+export function withPatch(which: Patched): string[] {
+  return readdirSync(join(shops, which))
     .filter((f) => f.endsWith(".patch"))
     .map((f) => f.slice(0, -".patch".length))
     .toSorted();
@@ -44,7 +50,7 @@ const pinned: Record<string, string[]> = { next: ["next", "eslint-config-next", 
 
 /** The commands for a stack, each with the directory it runs in, from the
  * root of the repository. */
-export function commands(root: string, which: "previous" | "newest", stack: string): { dir: string; command: string[] }[] {
+export function commands(root: string, which: Patched | "newest", stack: string): { dir: string; command: string[] }[] {
   const dir = join(root, `examples/shop-${stack}`);
   const lockfile = Object.keys(managers).find((f) => existsSync(join(dir, f)));
   if (!lockfile) throw new Error(`examples/shop-${stack} has no lockfile this script knows`);
@@ -53,21 +59,23 @@ export function commands(root: string, which: "previous" | "newest", stack: stri
     const pins = pinned[stack];
     return [...(pins ? [{ dir, command: [...newest, "--latest", ...pins] }] : []), { dir, command: newest }];
   }
-  if (!withPrevious().includes(stack)) throw new Error(`there is no previous/${stack}.patch`);
+  if (!withPatch(which).includes(stack)) throw new Error(`there is no ${which}/${stack}.patch`);
   return [
-    { dir: root, command: ["git", "apply", join(patches, `${stack}.patch`)] },
+    { dir: root, command: ["git", "apply", patchOf(which, stack)] },
     { dir, command: lock },
   ];
 }
 
 if (import.meta.main) {
   const [which, stack] = process.argv.slice(2);
-  if ((which !== "previous" && which !== "newest") || !stack) {
-    console.error("usage: versions.ts previous|newest STACK");
+  const known = [...patched, "newest"] as const;
+  const wanted = known.find((name) => name === which);
+  if (!wanted || !stack) {
+    console.error(`usage: versions.ts ${known.join("|")} STACK`);
     process.exit(2);
   }
-  const root = dirname(dirname(dirname(patches.replace(/[\\/]$/, ""))));
-  for (const { dir, command } of commands(root, which, stack)) {
+  const root = join(shops, "../..");
+  for (const { dir, command } of commands(root, wanted, stack)) {
     console.log(`$ ${command.join(" ")}`);
     // Package managers are scripts on Windows, which only a shell starts.
     const { status, error } = spawnSync(command[0]!, command.slice(1), { cwd: dir, stdio: "inherit", shell: process.platform === "win32" });

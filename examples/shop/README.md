@@ -131,6 +131,14 @@ description, without regard to case.
 A stack that has a server (Next.js, Nuxt, Rails, Django) is the whole shop: it
 has a Postgres database of its own, migrated by the framework's own tool, and
 sends receipts with the job runner usual there.
+Each night Rails and Django are also tested on MySQL. What a team on MySQL
+writes in another way is in `mysql/<stack>.patch`, and this puts the shop on it:
+
+```sh
+node examples/shop/scripts/versions.ts mysql rails
+```
+
+Its own tests then find their server by `DATABASE_URL`.
 
 A stack that has none (React, Vue and Angular single-page apps) stands in
 front of the services of [`examples/checkout`](../checkout/README.md), at
