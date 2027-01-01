@@ -76,7 +76,10 @@ async function startOnce(engine: Engine, program: string): Promise<Mysql> {
     writeFileSync(users, "CREATE USER 'spul'@'%';\nGRANT ALL ON *.* TO 'spul'@'%' WITH GRANT OPTION;\n");
     const port = await freePort();
     const options = ["--no-defaults", `--basedir=${base}`, `--datadir=${data}`, `--port=${port}`, `--log-error=${log}`, `--init-file=${users}`, `--pid-file=${join(dir, "pid")}`, `--tmpdir=${dir}`];
-    options.push("--socket=sock", "--bind-address=127.0.0.1", "--skip-name-resolve", "--default-time-zone=+00:00", "--sysdate-is-now", "--innodb-flush-log-at-trx-commit=0", "--skip-log-bin", "--loose-mysqlx=OFF", "--loose-no-monitor");
+    options.push("--socket=sock", "--bind-address=127.0.0.1", "--skip-name-resolve", "--default-time-zone=+00:00", "--sysdate-is-now", "--innodb-flush-log-at-trx-commit=0", "--skip-log-bin", "--loose-mysqlx=OFF");
+    // On Windows, MySQL's server runs as the child of another unless told this, and would outlive the one that is ended
+    // here. It looks for these very words, so `--loose-` in front of them does nothing.
+    if (windows && engine === "mysql") options.push("--no-monitor");
     server = spawn(program, options, { stdio: "ignore" });
     const said = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
     for (const deadline = Date.now() + 60_000; !said().includes("ready for connections"); await sleep(20)) {
