@@ -454,8 +454,13 @@ pub struct Bounds {
 pub struct Locator {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The whole accessible name. Runs of whitespace count as one space, here
+    /// and in `contains`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// A part of the accessible name, in place of `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<Box<Locator>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -656,7 +661,13 @@ pub enum ProbeCommand {
     /// cuts it off. Replies with the next turn of the wheel, or null if no
     /// panel does, none can be reached or there is no such node.
     #[serde(rename = "wheel")]
-    Wheel { node: String },
+    Wheel {
+        node: String,
+        /// The part of the node to bring into view, in viewport CSS pixels,
+        /// as when it is a frame and what matters is something in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bounds: Option<Bounds>,
+    },
     /// Gets the `<select>` of the option `node` ready for the keys that choose
     /// it, once a click has opened its list. Marks an input as the browser says
     /// that it is chosen, before the page hears of it. Replies a [`ProbeChoice`] with
@@ -755,6 +766,22 @@ pub enum ProbeCommand {
 pub struct ProbeSnapshot {
     pub version: u64,
     pub root: Node,
+    /// The frames in this document's tree, in document order.
+    /// `globalThis.__spulProbe.frames` has their windows, in the same order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<ProbeFrame>,
+}
+
+/// Where a frame shows its page. A point `x`, `y` of the frame's viewport is
+/// at `left + x * scale`, `top + y * scale` of its parent's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProbeFrame {
+    /// The id of the frame's own node in its parent's tree.
+    pub node: String,
+    pub left: f64,
+    pub top: f64,
+    pub scale: f64,
 }
 
 /// The probe's reply to [`ProbeCommand::HitTest`]: the id of the node at
@@ -1082,6 +1109,11 @@ pub enum Intent {
     Press,
     Upload,
     Drag,
+    /// Ticks a checkbox or the like, or picks a radio button. It is pressed
+    /// only if it is not ticked yet.
+    Check,
+    /// Takes the tick away, pressing only if there is one.
+    Uncheck,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1188,13 +1220,32 @@ pub struct StateExpectation {
     pub value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Whether it is ticked; one partly ticked is neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    /// Whether it says it is the current one of its set (`aria-current`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<bool>,
+    /// How many elements the locator finds that are not hidden. Goes alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// The page's address, where `*` matches any run of characters. One that
+    /// starts with `/` is compared with what comes after the origin. Goes
+    /// alone, without a locator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
+/// With a `locator`, `expect` is about what it finds. Without one it is `url`,
+/// about the page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssertStateParams {
     pub session: String,
-    pub locator: Locator,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locator: Option<Locator>,
     pub expect: StateExpectation,
 }
 
@@ -1977,12 +2028,13 @@ pub enum Lifecycle {
     InstallOver,
     Back,
     Forward,
+    Reload,
     Offline,
     Online,
 }
 
 impl Lifecycle {
-    pub const ALL: [Lifecycle; 10] = [
+    pub const ALL: [Lifecycle; 11] = [
         Lifecycle::Background,
         Lifecycle::Foreground,
         Lifecycle::Terminate,
@@ -1991,6 +2043,7 @@ impl Lifecycle {
         Lifecycle::InstallOver,
         Lifecycle::Back,
         Lifecycle::Forward,
+        Lifecycle::Reload,
         Lifecycle::Offline,
         Lifecycle::Online,
     ];
