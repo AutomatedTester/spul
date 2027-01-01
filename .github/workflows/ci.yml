@@ -26,10 +26,16 @@ on:
     branches: [trunk]
   # One on top of another waits: the machines are shared, and it is tested
   # once the one below it has merged and it is on trunk itself, with trunk
-  # merged in. Run it by hand on its branch to know sooner.
+  # merged in. Run it by hand on its branch to know sooner: that runs all of
+  # Linux. Windows would double it, and comes with the pull request's own run.
   pull_request:
     branches: [trunk]
   workflow_dispatch:
+    inputs:
+      windows:
+        description: On Windows too
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -110,8 +116,8 @@ jobs:
         id: plan
         shell: bash
         env:
-          WHAT: ${{ github.event_name == 'pull_request' && '--base=HEAD^1' || '--everything' }}
-        run: node .github/plan/src/main.ts "$WHAT" | tee -a "$GITHUB_OUTPUT"
+          WHAT: ${{ github.event_name == 'pull_request' && '--base=HEAD^1' || github.event_name == 'workflow_dispatch' && !inputs.windows && '--everything --no-windows' || '--everything' }}
+        run: node .github/plan/src/main.ts $WHAT | tee -a "$GITHUB_OUTPUT"
 
   spul:
     name: Spul builds and tests Spul (${{ matrix.part }}, ${{ matrix.browser }})

@@ -1677,6 +1677,7 @@ impl Browsers {
             | Lifecycle::Foreground
             | Lifecycle::Terminate
             | Lifecycle::OpenLink
+            | Lifecycle::CloseTab
             | Lifecycle::Push
             | Lifecycle::Reload => {
                 let missing = ToolError::NotImplemented(
