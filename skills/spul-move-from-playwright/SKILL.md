@@ -14,7 +14,7 @@ line: read what each test is about, and write that.
    objects. Some tests stay in Playwright, as Spul has nothing for them. They need:
 
    - WebKit, a phone's touch or user agent, or a site the project does not build;
-   - a file upload or download, a drag, a double or right click, or a key by itself, but for Enter;
+   - a download, a double or right click, a drag by pixels, or a file dropped from outside;
    - a slider or a colour field: `type` does not set these;
    - a location, a permission, dark mode, cookies, headers or being offline;
    - an iframe, a new tab, two pages at once, a yes to the browser's own `confirm`, compared
@@ -115,9 +115,9 @@ an `enum` an object `as const`, and a path alias an entry `#pages/*` of `imports
 | `getByRole(role, { name })`, `getByLabel`, `getByPlaceholder`, `getByAltText`, `getByTitle`, `getByTestId`, `{{literal locator}}` | `session.app.button("Pay")`, or `session.app.role(role, name)`. The whole name in its own case, not a part |
 | `getByText(t)` | `session.app.role("text", t)`, or the heading, button, link or cell whose name it is |
 | `a.getByRole`, `{{literal filter}}`, `first`, `nth` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
-| `click`, `check`, `uncheck` | `tap()`, which turns a checkbox to the other |
-| `hover`, `scrollIntoViewIfNeeded` | `hover()`, `scroll()` |
-| `fill(v)`, `clear()`, `press("Enter")` after typing | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")`. A date is `type("2026-12-31")` |
+| `click`, `check`, `uncheck`, `hover`, `scrollIntoViewIfNeeded`, `dragTo(b)` | `tap()`, which turns a checkbox to the other; `hover()`, `scroll()`, `dragTo(b)`. Firefox does not drop what has `draggable`: run that test in Chrome |
+| `fill(v)`, `clear()`, `press(key)` | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")` for Enter after typing. A date is `type("2026-12-31")`. `press(key)` on a field or what has the focus, `session.press(key)` wherever that is |
+| `setInputFiles(path)` | `upload("path/in/the/repository.png")` on what a person presses to pick the file. For a hidden input that is its button, or `role("text", t)` of its label |
 | `selectOption(v)` | `choose(text)`: what the option says, not its `value` |
 | `goBack`, `reload` | `session.lifecycle({ event: "back" })`; `session.open()` with the same address |
 | `waitFor...`, `expect.poll`, `toPass`, `retries`, a longer timeout | Nothing if it only waited. If it checks something, write the check |

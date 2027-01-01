@@ -15,7 +15,7 @@ Keep these tests in WebdriverIO. Spul has nothing for them yet:
 | The test | Why it stays |
 | --- | --- |
 | Runs in Safari, or on a phone through Appium | Spul runs web apps in Chrome, Edge and Firefox |
-| Uploads a file, drags something, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
+| Drags by a number of pixels, or drops a file on the page from outside | A drag goes from one element to another, and a file is picked in the browser's own dialog |
 | Works inside an iframe | Spul sees the frame, and not what is in it |
 | Follows a link that opens a new tab | Spul does not follow it, and in Chrome 159 the test ends with a tool error |
 | Says yes to `alert`, `confirm` or `prompt` | The browser's own dialogs are dismissed. A dialog that your page draws works |
@@ -224,6 +224,9 @@ load. `node e2e/basket.test.ts` says why.
 | `addValue(" red")` | `type("mug red")`: the old text and the new |
 | `clearValue()` | `type("")` |
 | `keys("Enter")` after typing | `type("mug\n")` |
+| `keys("Escape")`, `keys([Key.Ctrl, "a"])` | `session.press("Escape")`, `session.press("ControlOrMeta+a")` |
+| `setValue(path)` on a file input, `uploadFile()` | `upload("test/photo.png")` on what a person presses to pick the file |
+| `dragAndDrop(other)` | `dragTo(other)`. Firefox does not drop what has `draggable`: run that test in Chrome |
 | `selectByVisibleText("Next day")` | `choose("Next day")` |
 | `moveTo()`, `scrollIntoView()` | `hover()`, `scroll()` |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |

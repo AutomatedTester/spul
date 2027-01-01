@@ -61,8 +61,23 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Spul's client finds elements by role and name.** There are no CSS
   selectors, XPath or test ids. A control that has no accessible name needs one,
   unless it is the only one of its role.
-- **Its actions are tap, type, choose, scroll and hover.** There is none yet to
-  drag something, to choose a file for an upload or to press a key by itself.
+- **Its actions are tap, type, choose, press, upload, drag, scroll and hover.** A
+  drag goes from one element to another, never by a number of pixels, and both
+  have to fit in the window together. On a touch screen it is still the mouse that
+  drags, and not a finger. A file is uploaded through the browser's own
+  file dialog: none can be dropped on the page from outside, no folder can be
+  picked, and `showOpenFilePicker()` is not answered. The files come from inside
+  your repository.
+- **In Firefox, an element with `draggable` is not dropped.** Firefox does not
+  finish that kind of drag for any tool that drives it ([Mozilla's bug
+  1515879](https://bugzilla.mozilla.org/show_bug.cgi?id=1515879)), so Spul says
+  that it could not tell. It works in Chrome, and so do drags that a page follows
+  itself, as dnd-kit does, in both browsers.
+- **A drag in or out of an iframe has limits of its own.** In an iframe of
+  another site, Chrome does not finish the drag of an element with `draggable`
+  either. A drag out of an iframe works in Chrome unless it ends above or left of
+  the iframe, and never in Firefox: the browsers let no tool move the mouse
+  there. Spul says so in place of a result.
 - **A date is typed as its value**, such as `type("2026-12-31")` or
   `type("14:30")`, however the browser shows it. Spul presses the keys that a
   person would, in the order that the browser's language has. In some languages,
