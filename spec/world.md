@@ -546,7 +546,7 @@ holds what its services answered; the snapshot's key folds in every database
 it declares all the same, in both modes. Its setup
 function then runs in a session whose slice's services are up, on
 databases fresh from their migrations and seed, so it can build server
-state through the app as a user would. A database's inputs are the hashes
+state through the app as a user would. A Postgres database's inputs are the hashes
 the build graph gives what builds it (its migrations directory, or its
 `migrate` table and the inputs that names) and its seed module:
 `sha256:` and the hex SHA-256 of
@@ -570,7 +570,7 @@ A Redis database is built from nothing: its inputs are the hash of
 `spul.database-inputs.v1` and `engine=redis`, joined by `\n`:
 `sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956`.
 Names are distinct. So with migrations `sha256:abab…ab` and seed
-`sha256:cdcd…cd`, a database's inputs are
+`sha256:cdcd…cd`, a Postgres database's inputs are
 `sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713`
 (`sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b`
 with no seed). Folding that database as `checkout` into the first inputs
@@ -578,9 +578,23 @@ example above gives
 `sha256:0dcfde8d1b25ce45fda31855d775c5cd61554e414a8c6ffa712e4d01366682ba`;
 adding a seedless `audit` database as well gives
 `sha256:24e8a63e3a3e004b943893868ff08c7833068aafc8f666dc75cf2b8ce18281c2`.
-`world::database_inputs`, `world::redis_inputs` and `world::fold_databases`
-in Rust, and `databaseInputs`, `redisInputs` and `foldDatabases` in
-`client/ts`, compute them. A snapshot with no `databases` is not folded.
+A database of any other engine names it before what builds it: its inputs are
+the hash of
+
+```
+spul.database-inputs.v1
+engine=<the engine's name, such as mongodb>
+migrations=<the hash of what builds it, as above, or empty>
+seed=<the seed module's dependency hash, or empty>
+```
+
+joined by `\n`. For a MongoDB database that starts empty that is
+`sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4`.
+
+`world::database_inputs`, `world::redis_inputs`, `world::engine_inputs` and
+`world::fold_databases` in Rust, and `databaseInputs`, `redisInputs`,
+`engineInputs` and `foldDatabases` in `client/ts`, compute them. A snapshot
+with no `databases` is not folded.
 
 `snapshot.save` with `databases` (`DatabaseKey`) checks that `inputs` is
 the folded hash (`invalid_params` otherwise), then copies each database
@@ -595,8 +609,10 @@ needs no open connection to the template, and stays inside the reset
 budget of under a second on Postgres 15 and later with
 `STRATEGY FILE_COPY` for small databases. For a Redis
 database the template is a file with each key, its value and the time it had
-left, which a restore puts into the emptied database. A snapshot without
-`databases` holds browser state only, and server state comes from tapes.
+left, which a restore puts into the emptied database. For a MongoDB database
+it is a file with every database on its server but MongoDB's own: their
+collections and views, the options and indexes of each, and the documents. A
+snapshot without `databases` holds browser state only, and server state comes from tapes.
 
 The `[world]` table's `snapshot`, after the test's overrides, names the
 snapshot a session's test starts from. `session.new` computes its key from
