@@ -375,11 +375,10 @@ impl Wired {
         given.or_else(|| self.dep_hash.clone())
     }
 
-    /// Starts a browserless session's slice.
-    /// Notes what `session`'s run leaves out.
-    fn redacting(&self, session: &Session, world: Option<&World>) {
+    /// Notes what the run of `session`, which has started, leaves out.
+    fn redacting(&self, session: &Session, redactor: Redactor) {
         let mut redactors = self.redactors.lock().expect("redactors lock");
-        redactors.insert(session.run.clone(), Redactor::of(world));
+        redactors.insert(session.run.clone(), redactor);
     }
 
     /// What `run` leaves out.
@@ -396,6 +395,7 @@ impl Wired {
         }
     }
 
+    /// Starts a browserless session's slice.
     async fn slice_started(&self, session: &Session) -> EngineResult<()> {
         let run = RunOptions {
             test: session.test.clone(),
@@ -403,8 +403,10 @@ impl Wired {
             ..self.run_options().await
         };
         let world = self.world.now()?;
-        self.redacting(session, world.as_ref());
-        self.slices.start(&self.store, session, run, world).await
+        let redactor = Redactor::of(world.as_ref());
+        self.slices.start(&self.store, session, run, world).await?;
+        self.redacting(session, redactor);
+        Ok(())
     }
 
     /// How a run with no browser to wait for starts: now, at the commit checked out when no tracked
@@ -583,7 +585,7 @@ impl Engine for Wired {
             return self.slice_started(session).await.map(|()| None);
         }
         let world = self.world.now()?;
-        self.redacting(session, world.as_ref());
+        let redactor = Redactor::of(world.as_ref());
         let forked = session.fork.is_some();
         let key = if forked {
             None
@@ -626,6 +628,7 @@ impl Engine for Wired {
         self.browsers
             .start(&self.store, session, run, code, world, tape.as_deref())
             .await?;
+        self.redacting(session, redactor);
         let Some(key) = key else { return Ok(None) };
         if saved {
             let params = SnapshotRestoreParams {
@@ -638,6 +641,10 @@ impl Engine for Wired {
                 .await
             {
                 // The caller never learns this session: close it.
+                self.redactors
+                    .lock()
+                    .expect("redactors lock")
+                    .remove(&session.run);
                 let _ = self.browsers.end(session).await;
                 return Err(e);
             }
@@ -832,12 +839,13 @@ impl Engine for Wired {
             max_bytes: None,
         };
         // Before the events: a session that ends in between has written it all.
-        let page = self.browsers.page_sent(&params.run);
+        let mut sent = self.browsers.sent(&params.run);
+        sent.extend(self.slices.bodies(&params.run));
         let events = self.events(&query).await?;
         let (blobs, params) = (self.store.blobs().clone(), params.clone());
         tokio::task::spawn_blocking(move || {
             let read = |hash: &str| blobs.get(&Hash(hash.to_owned()));
-            Ok(requests::list(events, &params, page, read)?)
+            Ok(requests::list(events, &params, sent, read)?)
         })
         .await
         .unwrap_or_else(|e| Err(ToolError::Internal(format!("listing requests: {e}")).into()))

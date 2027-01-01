@@ -192,8 +192,11 @@ pub struct Handled {
     /// two were not compared.
     pub unread: bool,
     /// What it sent, empty for nothing: `None` while that is not known, or
-    /// when the browser would not say. Without what the world redacts.
+    /// when the browser would not say. No run may keep it: see `kept`.
     pub body: Option<Bytes>,
+    /// The same as a run keeps it, without passwords and what the world
+    /// redacts.
+    pub kept: Option<Bytes>,
     /// The faults it met.
     pub faults: Vec<FaultRef>,
 }
@@ -394,7 +397,7 @@ impl Verdicts {
     /// What each request so far sent, by its id and redirect count, empty for
     /// nothing: those the gate does not know it of are left out. The gate has
     /// it before the page is answered, and the run only once the browser has
-    /// said that it was.
+    /// said that it was, and without passwords and what the world redacts.
     pub fn sent(&self) -> HashMap<(String, u64), Bytes> {
         let state = lock(&self.0);
         let sent = state.handled.iter().filter_map(|h| {
@@ -747,7 +750,7 @@ impl Interceptor {
         let (caught, catches) = mpsc::unbounded_channel();
         me.caught = Some(caught.clone());
         let task = Task {
-            redactor: Redactor::of(Some(&options.world)),
+            redactor: Redactor::of_sent(Some(&options.world)),
             owner,
             services: services.clone(),
             answers,
@@ -2383,7 +2386,8 @@ impl Task {
             periodic,
             differs,
             unread,
-            body: body.map(|b| self.redactor.bytes(&b, kind)),
+            kept: body.as_ref().map(|b| self.redactor.bytes(b, kind)),
+            body,
             faults: faults.refs.clone(),
         };
         // In place before the browser hears it, so a recorder that sees the
@@ -2500,8 +2504,7 @@ impl Task {
         let body = self.request_body(params, &asked.method, kind);
         match body.await {
             Ok(body) => {
-                let kept = self.redactor.bytes(&body, Some(kind));
-                lock(&self.state).handled[index].body = Some(kept);
+                self.know(index, &body, Some(kind));
                 asked.body = body;
             }
             Err(why) => {
@@ -2588,12 +2591,18 @@ impl Task {
         {
             let kind = asked.headers.get("content-type");
             let kind = kind.and_then(|k| k.to_str().ok());
-            let kept = self.redactor.bytes(&missed.body, kind);
-            lock(&self.state).handled[index].body = Some(kept);
+            self.know(index, &missed.body, kind);
             asked.body = missed.body;
             self.ask(services, *asked, key, index);
         }
         None
+    }
+
+    /// Notes what the page's request at `index` sent.
+    fn know(&self, index: usize, body: &Bytes, kind: Option<&str>) {
+        let kept = self.redactor.bytes(body, kind);
+        let handled = &mut lock(&self.state).handled[index];
+        (handled.body, handled.kept) = (Some(body.clone()), Some(kept));
     }
 
     /// Asks the service. Its answer comes back as [`Answered`].

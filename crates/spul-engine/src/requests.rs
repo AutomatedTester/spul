@@ -12,13 +12,23 @@ use spul_protocol::{
 };
 use spul_world::{glob, network::has_request_body};
 
+/// A request by its process, its number there and its redirect count.
+type Hop = (String, String, u64);
+
+/// What requests sent.
+pub(crate) type Bodies = HashMap<Hop, Bytes>;
+
+/// The process of a page's requests.
+pub(crate) const PAGE: &str = "browser";
+
 /// The requests of `events`, a run's network events in `seq` order, that
-/// `params` asks for. `page` is what a page sent that the run may not have yet,
-/// by request and redirect count; `read` reads a stored body.
+/// `params` asks for. `live` is what a session that still lasts knows better
+/// than its run: what a page sent that the run may not have yet, and what was
+/// sent before its secrets were taken out. `read` reads a stored body.
 pub(crate) fn list(
     events: Vec<Event>,
     params: &RequestListParams,
-    mut page: HashMap<(String, u64), Bytes>,
+    mut live: Bodies,
     read: impl Fn(&str) -> ToolResult<Vec<u8>>,
 ) -> ToolResult<Vec<Sent>> {
     let fits = |body: &NetworkBody| {
@@ -27,7 +37,7 @@ pub(crate) fn list(
         method.map_or(true, |m| m.eq_ignore_ascii_case(&body.method))
             && url.map_or(true, |glob| glob::matches(glob, &body.url))
     };
-    let mut all: Vec<(Sent, Option<String>, (String, u64))> = Vec::new();
+    let mut all: Vec<(Sent, Option<String>, Hop)> = Vec::new();
     // A process numbers its own requests, and each hop of a redirect has the
     // number of the first.
     let mut places = HashMap::new();
@@ -40,6 +50,7 @@ pub(crate) fn list(
         let process = event.origin.map(|o| o.process);
         let hop = body.redirect_count.unwrap_or(0);
         let key = (process.clone(), body.request.clone(), hop);
+        let named = process.clone().unwrap_or_else(|| PAGE.to_owned());
         let place = *places.entry(key).or_insert_with(|| {
             let sent = Sent {
                 seq: event.seq,
@@ -52,7 +63,7 @@ pub(crate) fn list(
                 body: None,
                 unread: false,
             };
-            all.push((sent, None, (body.request.clone(), hop)));
+            all.push((sent, None, (named, body.request.clone(), hop)));
             all.len() - 1
         });
         let (sent, stored, _) = &mut all[place];
@@ -64,12 +75,11 @@ pub(crate) fn list(
         }
     }
     let sent = all.into_iter().map(|(mut sent, stored, hop)| {
-        let from_page = matches!(sent.process.as_deref(), None | Some("browser"));
-        let known = match stored {
-            Some(hash) => Some(read(&hash)?),
-            // A service numbers its own, so one of them can have the same number.
-            None if from_page => page.remove(&hop).map(Vec::from),
-            None => None,
+        let from_page = hop.0 == PAGE;
+        let known = match (live.remove(&hop), stored) {
+            (Some(body), _) => Some(Vec::from(body)),
+            (None, Some(hash)) => Some(read(&hash)?),
+            (None, None) => None,
         };
         match known {
             Some(body) => sent.body = Some(body).filter(|b| !b.is_empty()),
@@ -134,19 +144,26 @@ mod tests {
     }
 
     #[test]
-    fn what_the_page_sent_last_is_taken_from_the_gate() {
+    fn what_the_session_knows_comes_before_what_the_run_has() {
+        let mut stored = step("request", "1", 0, "POST", "/");
+        stored["request_body"] = json!("sha256:x");
         let events = vec![
-            event(1, "service:shop", step("request", "1", 0, "POST", "/")),
+            event(1, "service:shop", stored),
             event(2, "browser", step("request", "1", 0, "POST", "/")),
             event(3, "browser", step("request", "1", 1, "POST", "/")),
         ];
-        let page = [(0, "sent"), (1, "")];
-        let page = page.map(|(hop, body)| (("1".to_owned(), hop), Bytes::from(body)));
+        let live = [
+            ("service:shop", 0, "word"),
+            (PAGE, 0, "sent"),
+            (PAGE, 1, ""),
+        ];
+        let live = live
+            .map(|(from, hop, body)| ((from.to_owned(), "1".to_owned(), hop), Bytes::from(body)));
         let params = serde_json::from_value(json!({"run": "r"})).unwrap();
-        let listed = list(events, &params, page.into(), |_| unreachable!()).unwrap();
+        let listed = list(events, &params, live.into(), |_| unreachable!()).unwrap();
         let listed: Vec<_> = listed.into_iter().map(|s| (s.unread, s.body)).collect();
-        let sent = Some(b"sent".to_vec());
-        assert_eq!(listed, [(false, None), (false, sent), (false, None)]);
+        let body = |text: &str| (false, Some(text.as_bytes().to_vec()));
+        assert_eq!(listed, [body("word"), body("sent"), (false, None)]);
     }
 
     #[test]

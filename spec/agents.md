@@ -86,6 +86,10 @@ nothing: an action has already settled when it answers, and its requests and
 what they sent are known by then. A page's request can still say `request` for
 a moment after the page has its answer, until the browser has said so too.
 
+While the session lasts, each body is as it was sent. Once it has ended, they
+are as the run has them: without passwords, and without what `redact` names
+([world.md](world.md), "Redaction").
+
 A request is listed once, however many steps the run has of it. A `handle`
 reads a body that is not text, or is too long to be in the list. One whose body
 the run does not have says so with `unread`, so that a test never takes it for

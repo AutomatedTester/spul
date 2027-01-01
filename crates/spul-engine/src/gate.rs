@@ -633,7 +633,7 @@ impl Annotator {
         // As with the faults, never on the request's own step.
         let last = phase != NetworkPhase::Request;
         handled
-            .body
+            .kept
             .filter(|_| last && has_request_body(&handled.method))
     }
 }

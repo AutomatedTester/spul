@@ -3493,6 +3493,9 @@ async fn a_page_opened_on_the_way_to_a_soon_timer_starts_where_the_clock_is() {
 #[tokio::test]
 async fn a_test_reads_what_its_page_sent_a_service() {
     let dir = repo(TIMED, "");
+    // The run has no password, and the test reads it all the same.
+    let (was, now) = ("{ lines: [1] }", "{ lines: [1], password: 'word' }");
+    rewrite(dir.path(), "app.py", was, now);
     let Some(api) = behind(dir.path()).await else {
         return;
     };
@@ -3502,8 +3505,8 @@ async fn a_test_reads_what_its_page_sent_a_service() {
         .iter()
         .map(|r| (r["process"].clone(), r["url"].clone(), r["json"].clone()))
         .collect();
-    let lines = json!({"lines": [1]});
-    let from = |process: &str, url: &str| (json!(process), json!(url), lines.clone());
+    let order = json!({"lines": [1], "password": "word"});
+    let from = |process: &str, url: &str| (json!(process), json!(url), order.clone());
     let want = [
         from("browser", "http://shop/orders"),
         from("service:shop", "http://pricing/quote"),
@@ -4729,6 +4732,31 @@ async fn what_the_world_redacts_is_in_no_run_and_on_no_tape() {
     assert_eq!(taped["entries"][0]["request"]["body"], asked);
 }
 
+#[tokio::test]
+async fn a_password_that_is_sent_is_in_no_run_whatever_the_world_says() {
+    let dir = repo(BOTH, "");
+    let api = start(dir.path()).await.unwrap();
+    let body = json!({"lines": [1], "user": {"new-Password": "hidden-word"}});
+    let send = json!({"service": "shop", "method": "POST", "path": "/orders", "body": body});
+    api.call(Method::HttpSend, send).await.unwrap();
+    // The test reads what was sent: by it, and by the shop to the prices.
+    let sent = api.requests(json!({"method": "POST"})).await;
+    let bodies = |all: &[Value]| all.iter().map(|r| r["json"].clone()).collect::<Vec<_>>();
+    assert_eq!(bodies(&sent), [body.clone(), body]);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+
+    let kept = json!({"lines": [1], "user": {"new-Password": "spul:redacted"}});
+    let sent = api.requests(json!({"method": "POST"})).await;
+    assert_eq!(bodies(&sent), [kept.clone(), kept.clone()]);
+    assert_eq!(api.events(Stream::Action)[0].body["body"], kept);
+    let timelines = dir.path().join(".spul/timelines");
+    for (path, text) in files(&timelines) {
+        // A fork sends the same again, so it has what was sent.
+        let fork = path.starts_with(timelines.join("forks"));
+        assert_eq!(text.contains("hidden"), fork, "{}: {text}", path.display());
+    }
+}
+
 /// A shop and a tape for it, recorded with secrets on it, in a repository
 /// whose world now redacts them.
 async fn redacting() -> tempfile::TempDir {
@@ -4875,4 +4903,25 @@ async fn work_that_follows_the_same_wait_again_and_again_is_not_taken_for_one_mo
     let answered = api.events(Stream::Service).pop().unwrap();
     assert_eq!(answered.t, 5_000_000_000, "{answered:?}");
     api.end().await;
+}
+
+#[tokio::test]
+async fn a_broken_contract_is_shown_without_a_password_that_was_sent() {
+    let dir = repo(BOTH, "");
+    ordered(dir.path()).await;
+    let tape = "web/tapes/orders.json";
+    let (was, now) = (r#"{\"lines\""#, r#"{\"password\":\"hidden\",\"lines\""#);
+    rewrite(dir.path(), tape, was, now);
+    let other = "b'{\"password\": \"hidden\", \"lines\": [\"MUG\"]}'";
+    let (was, now) = ("(\"/quote\", body)", format!("(\"/quote\", {other})"));
+    rewrite(dir.path(), "app.py", was, &now);
+    let result = check(dir.path(), shop()).await.unwrap();
+    assert_eq!(result["findings"][0]["side"], "request", "{result:#}");
+    let store = Store::open(dir.path().join(".spul/timelines")).unwrap();
+    for side in ["recorded", "actual"] {
+        let hash = result["findings"][0][side].as_str().unwrap();
+        let body = store.blobs().get(&spul_timeline::Hash(hash.into()));
+        let body: Value = serde_json::from_slice(&body.unwrap()).unwrap();
+        assert_eq!(body["password"], "spul:redacted", "{body}");
+    }
 }
