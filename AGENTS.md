@@ -27,8 +27,12 @@ test everything; read it too.
   of steps.
 - Before handing a pull request over, have an independent review agent
   review it, and push fixes for what it finds.
-- Bring `trunk` into a branch by merging it, not by rebasing, and do not
-  force-push a branch that is under review.
+- Bring `trunk` into a branch only when the two conflict, or when the branch
+  needs something from `trunk`, such as a fix its CI fails without or the merged
+  pull request it was stacked on. Being behind is no reason: each push runs CI
+  again, and the machines are shared.
+- Merge `trunk` in, do not rebase, and do not force-push a branch that is under
+  review.
 - Stacked pull requests: before the pull request below yours merges and its
   branch is deleted, retarget yours to `trunk`. Otherwise GitHub can close
   yours when its base branch goes, and a closed pull request cannot be
