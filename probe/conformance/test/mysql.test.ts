@@ -219,6 +219,63 @@ both("named placeholders stay as they are, and a prepared statement is recorded 
   await idle(conn);
 });
 
+both("a statement of some megabytes runs as it would", async (_, start) => {
+  const { conn, ask } = await start();
+  assert.equal(await ask("/long", { length: 9 << 20 }), 9 << 20);
+  await idle(conn);
+});
+
+both("a statement behind a USE is recorded by the database it ran in", async (_, start) => {
+  const { conn, post } = await start();
+  await post("/behind");
+  assert.deepEqual(queries(conn).map((r) => [r.body.statement, r.body.database])[1], ["SELECT 1", "information_schema"]);
+});
+
+both("a session that starts anew is told the time again", async (_, start) => {
+  const { conn, post } = await start();
+  const counted = await post("/anew", { how: "reset" });
+  assert.equal(counted, "2000-01-01 00:00:00.000000");
+  assert.equal(queries(conn).length, 2, "what the driver asks for then is not recorded");
+  await idle(conn);
+});
+
+engines.forEach(({ engine, skip }) => {
+  // MariaDB's driver cannot do this on MySQL.
+  for (const driver of engine === "mysql" ? (["mysql2"] as const) : (["mysql2", "mariadb"] as const))
+    nodeTest(`${driver} on ${engine}: so is one whose user changes`, { timeout: 20_000, skip }, async (t) => {
+      const { post } = await shop(t, engine, driver);
+      assert.equal(await post("/anew", { how: "changeUser" }), "2000-01-01 00:00:00.000000");
+    });
+});
+
+both("a statement that is dropped with its connection is work no longer", async (_, start) => {
+  const { conn, post } = await start();
+  assert.equal(await post("/dropped"), "dropped");
+  await idle(conn);
+});
+
+both("a timer's statement is work from when the timer fires", async (_, start) => {
+  const { conn, post } = await start();
+  await post("/now");
+  await post("/later", { ms: 5000 });
+  const before = conn.messages.length;
+  await conn.command({ type: "clock.advance", to_ms: START + 5000 });
+  const record = await conn.waitFor((m) => m.type === "record" && /later/.test(String((m as RecordMessage).body.statement)), "the timer's statement");
+  const since = conn.messages.slice(before, conn.messages.indexOf(record));
+  const busy = since.map((m) => m.type !== "work" || (m as unknown as { items: { kind: string }[] }).items.some((it) => it.kind !== "timer"));
+  assert.ok(busy.every((it, i) => it || !busy.slice(0, i).includes(true)), JSON.stringify(since));
+  const replied = since.findIndex((m) => m.type === "reply");
+  assert.ok(since.slice(0, replied).some((m, i) => m.type === "work" && busy[i]), "it is, by the time the clock has moved");
+});
+
+both("the timers of a bundled driver are not the session's", async (_, start) => {
+  const { conn, post } = await start({ bundled: true });
+  await post("/now");
+  await idle(conn);
+  const { result } = (await conn.command({ type: "clock.now" })) as unknown as { result: { pending: number } };
+  assert.equal(result.pending, 0);
+});
+
 both("a driver that is bundled into the service is followed too", async (_, start) => {
   const { conn, post } = await start({ bundled: true });
   assert.deepEqual(await post("/now"), Array(3).fill("2000-01-01 00:00:00.000000"));
@@ -242,5 +299,30 @@ on(["mariadb"], "a batch and a stream are followed", async (_, start) => {
   const rows = new Map<unknown, number>();
   for (const [statement, n] of said(conn)) rows.set(statement, (rows.get(statement) ?? 0) + Number(n));
   assert.deepEqual([...rows], [["INSERT INTO orders (item) VALUES (?)", 2], ["SELECT 1 AS n UNION SELECT 2", 2]]);
+  await idle(conn);
+});
+
+on(["mariadb"], "a prepared statement keeps its named placeholders", async (_, start) => {
+  const { conn, post } = await start();
+  assert.equal(await post("/preparedNamed"), 1);
+  assert.deepEqual(said(conn), [["SELECT :n AS n", 1]]);
+});
+
+on(["mariadb"], "what the driver asks for to end a statement is not recorded", async (_, start) => {
+  const { conn, post } = await start();
+  assert.equal(await post("/destroyed"), "gone");
+  await idle(conn);
+  assert.deepEqual(said(conn), []);
+});
+
+on(["mariadb"], "an imported file reads the session's clock", async (t, start) => {
+  const { conn, post } = await start();
+  const dir = mkdtempSync(join(tmpdir(), "import-"));
+  t.after(() => remove(dir));
+  await post("/import", { file: join(dir, "orders.sql") });
+  const at = "2000-01-01 00:00:00.000000";
+  assert.deepEqual(await post("/ats"), [{ item: "imported", at }, { item: "after", at }]);
+  assert.deepEqual(said(conn).slice(0, 2).map(([statement]) => statement), ["INSERT INTO orders (item) VALUES ('imported')", "INSERT INTO orders (item) VALUES ('after')"]);
+  assert.ok(queries(conn).every((r) => r.origin.trace_id === TRACE_ID));
   await idle(conn);
 });

@@ -2,6 +2,7 @@
 // - `query(sql, values)` and `execute(sql, values)`, which answer with the
 //   rows, or with what changed;
 // - `one(work)`, which gives `work` one connection, with the same two;
+// - of that connection also `reset()` and `changeUser()`;
 // - `routes`, what only this driver does.
 
 import { createServer } from "node:http";
@@ -42,6 +43,19 @@ export async function serve(db) {
         await one.query("USE shop_of_no_one").catch(() => {});
         await one.query("SELECT 2");
       }),
+    // Asked for at once, behind the one that changes the database.
+    "POST /behind": async () =>
+      db.one(async (one) => {
+        await Promise.all([one.query("USE information_schema"), one.query("SELECT 1")]);
+      }),
+    // A session that starts anew, and reads the time again.
+    "POST /anew": async ({ how }) =>
+      db.one(async (one) => {
+        await one.query("SELECT 1");
+        await one[how]();
+        return (await one.query(now))[0].now;
+      }),
+    "POST /long": async ({ length }) => (await db.query(`SELECT LENGTH('${"a".repeat(length)}') AS n`))[0].n,
     // The server ends the connection under the statement.
     "POST /killed": async () =>
       db.one(async (one) => {

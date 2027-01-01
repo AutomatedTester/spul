@@ -19,6 +19,13 @@ test("whitespace outside quotes is one space, and quoted text stays", () => {
   }
 });
 
+test("a quoted text can be as long as a statement", () => {
+  for (const long of ["a  ".repeat(4 << 20), "\\'  ".repeat(3 << 20), "''  ".repeat(3 << 20)]) {
+    // `equal` would print both.
+    assert.ok(statementOf(`SELECT  '${long}'`) === `SELECT '${long}'`);
+  }
+});
+
 test("a service's own emitters are left as they are", () => {
   const { init } = EventEmitter as unknown as { init: unknown };
   try {

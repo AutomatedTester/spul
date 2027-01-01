@@ -4,7 +4,7 @@ import callbacks from "mysql2";
 import mysql from "mysql2/promise";
 import { serve } from "./shop.mjs";
 
-const pool = mysql.createPool({ uri: process.env.DATABASE_URL, connectionLimit: 2 });
+const pool = mysql.createPool({ uri: process.env.DATABASE_URL, connectionLimit: 2, maxIdle: 1 });
 const first = (answer) => answer.then(([rows]) => rows);
 const both = (on) => ({ query: (...args) => first(on.query(...args)), execute: (...args) => first(on.execute(...args)) });
 
@@ -14,7 +14,7 @@ await serve({
     const connection = await pool.getConnection();
     connection.on("error", () => {});
     try {
-      return await work(both(connection));
+      return await work({ ...both(connection), reset: () => connection.reset(), changeUser: () => connection.changeUser({}) });
     } finally {
       connection.release();
     }
@@ -44,6 +44,16 @@ await serve({
           return [answers.map(([[{ n }]]) => n)];
         }),
       ),
+    // Nobody hears that this one's connection is gone.
+    "POST /dropped": () =>
+      new Promise((resolve) => {
+        const connection = callbacks.createConnection(process.env.DATABASE_URL);
+        connection.on("error", () => {});
+        connection.query("SELECT SLEEP(20)");
+        connection.query("SELECT 1", () => {});
+        setImmediate(() => connection.destroy());
+        connection.stream.once("close", () => resolve("dropped"));
+      }),
     "POST /refused": async () => mysql.createConnection("mysql://nobody:x@127.0.0.1:1/shop").catch((error) => error.code),
   },
 });

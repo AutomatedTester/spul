@@ -1,6 +1,8 @@
 // The shop on MariaDB's own driver.
 
 import mariadb from "mariadb";
+import callbacks from "mariadb/callback";
+import { writeFileSync } from "node:fs";
 import { serve } from "./shop.mjs";
 
 const { hostname: host, port, username: user, pathname } = new URL(process.env.DATABASE_URL);
@@ -36,6 +38,38 @@ await serve({
       statement.close();
       await connection.release();
       return answers.map(([{ n }]) => n);
+    },
+    "POST /preparedNamed": async () => {
+      const connection = await mariadb.createConnection({ ...options, namedPlaceholders: true });
+      const statement = await connection.prepare("SELECT :n AS n");
+      const [{ n }] = await statement.execute({ n: 1 });
+      statement.close();
+      await connection.end();
+      return n;
+    },
+    // Ended before they are answered, or never open: nobody hears of them.
+    "POST /dropped": async () => {
+      const connection = await mariadb.createConnection(options);
+      for (const sql of ["SELECT SLEEP(0.2)", "SELECT 1"]) connection.query(sql).catch(() => {});
+      await connection.end();
+      const never = callbacks.createConnection({ ...options, port: 1 });
+      never.on("error", () => {});
+      never.query("SELECT 2", () => {});
+      never.connect(() => {});
+      return "dropped";
+    },
+    "POST /destroyed": async () => {
+      const connection = await mariadb.createConnection(options);
+      const slept = connection.query("SELECT SLEEP(20)").then(() => "slept", () => "gone");
+      connection.destroy();
+      return slept;
+    },
+    "POST /import": async ({ file }) => {
+      writeFileSync(file, "INSERT INTO orders (item) VALUES ('imported');\n");
+      const connection = await mariadb.createConnection(options);
+      const imported = connection.importFile({ file });
+      await Promise.all([imported, connection.query("INSERT INTO orders (item) VALUES ('after')")]);
+      await connection.end();
     },
     "POST /refused": async () => mariadb.createConnection({ ...options, port: 1 }).catch((error) => error.code),
   },
