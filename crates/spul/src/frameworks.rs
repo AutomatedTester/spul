@@ -708,12 +708,13 @@ impl Project {
         built: Option<Database>,
         notes: &mut Vec<String>,
     ) -> Database {
+        type Way = fn(&str, &str) -> bool;
         const NAMES: &[&str] = &["MONGO_URI", "MONGO_URL", "MONGODB_URL", "DATABASE_URL"];
         let (_, set) = self.example().unwrap_or_default();
-        let ways: [&dyn Fn(&str, &str) -> bool; 3] = [
-            &|name, _| name == MONGODB_URI,
-            &|_, value| value.starts_with("mongodb://") || value.starts_with("mongodb+srv://"),
-            &|name, value| NAMES.contains(&name) && !value.contains("://"),
+        let ways: [Way; 3] = [
+            |name, _| name == MONGODB_URI,
+            |_, value| value.starts_with("mongodb://") || value.starts_with("mongodb+srv://"),
+            |name, value| NAMES.contains(&name) && !value.contains("://"),
         ];
         let found = ways.iter().find_map(|way| {
             let mut set = set.iter().filter(|(name, _)| name != "PORT");
