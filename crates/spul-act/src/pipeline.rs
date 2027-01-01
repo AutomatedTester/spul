@@ -143,6 +143,7 @@ pub(crate) async fn perform(
                     point: None,
                     is_select: false,
                     document,
+                    frame: InFrame::of(&actor.tree.place(&target.id)),
                 };
             }
             Err(why) => return Err(not_actionable(why, session)),
@@ -412,8 +413,10 @@ fn not_ticked(
     chosen: &mut Option<Chosen>,
 ) -> ActResult<Option<String>> {
     let locator = params.locator()?;
-    // A handle names a node of the page it was read from.
-    let now = if *document != aim.document && by_handle(locator) {
+    // A handle names a node of the page, or of the frame's, it was read from.
+    let new_page = *document != aim.document
+        || (aim.frame.is_some() && InFrame::of(&actor.tree.place(&aim.target)) != aim.frame);
+    let now = if new_page && by_handle(locator) {
         None
     } else {
         let session = params.session.as_str();
