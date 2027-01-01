@@ -354,6 +354,18 @@ by `browser` or one service):
   cannot reach each other, and every call between them fails as
   unreachable before it reaches the receiver.
 
+A fault begins once the slice is ready. Until then its services start as they
+do without it, and use up none of its `times`. With `from_start = true` it
+meets the calls they make as they start as well, such as a queue that refuses
+the first time a service asks it for messages, or a rates service that is slow
+to answer as its caller fills a cache. The clock stands still while the
+services start, and a `reorder` lets go only of a full window. So a service
+that is ready only after an answer that a `latency` holds, or a `reorder` short
+of its window, or after a timer of its own, such as the wait before it tries a
+dropped call again, never is. The session fails to start, and names the answers
+that a fault held. Spul's own requests to see whether a service is `ready` meet no
+fault.
+
 Several faults can apply to one call, in list order: the first `partition`
 or `drop` that applies ends it, wherever an `answer` is in the list.
 Otherwise the first `answer` that applies answers it, each `latency` adds its

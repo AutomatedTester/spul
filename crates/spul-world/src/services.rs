@@ -503,6 +503,7 @@ impl ServiceGate {
         let gate =
             Gate::new(&options.world, options.mode, options.tape.as_ref())?.between_services();
         let (changed, _) = watch::channel(0);
+        let faults = options.world.faults.clone().unwrap_or_default();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 gate,
@@ -515,7 +516,7 @@ impl ServiceGate {
                 slots: BTreeMap::new(),
                 taken: false,
                 from_tape: Vec::new(),
-                faults: Faults::new(Vec::new()),
+                faults: Faults::new(faults),
                 now_ms: options.now_ms,
                 holding: BTreeMap::new(),
                 releasing: Vec::new(),
@@ -815,12 +816,11 @@ impl ServiceGate {
         all.cloned().collect()
     }
 
-    /// Injects the world's faults from here on: call it once the slice is
-    /// ready. Until then its services start as they do without them, and use
-    /// up none of what a fault counts.
+    /// Injects all of the world's faults from here on: call it once the slice
+    /// is ready. Until then its services meet only those declared from the
+    /// start, and use up none of what another counts.
     pub fn begin_faults(&self) {
-        let faults = self.shared.options.world.faults.clone();
-        self.shared.lock().faults = Faults::new(faults.unwrap_or_default());
+        self.shared.lock().faults.begin();
     }
 
     /// Says where the virtual clock now stands, before anything happens
@@ -1011,7 +1011,7 @@ impl ServiceGate {
 fn check_faults(options: &Options) -> ToolResult<()> {
     for (index, fault) in options.world.faults.iter().flatten().enumerate() {
         let sides: Vec<&String> = match fault {
-            Fault::Partition { between } => between.iter().collect(),
+            Fault::Partition { between, .. } => between.iter().collect(),
             Fault::Latency { matches, .. }
             | Fault::Answer { matches, .. }
             | Fault::Drop { matches, .. }
