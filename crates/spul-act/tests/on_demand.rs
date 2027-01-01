@@ -138,7 +138,7 @@ async fn launch_through(proxy: Option<Value>) -> Option<Tab> {
         }
     };
     options.proxy = proxy;
-    let browser = Arc::new(within(Browser::launch(&options)).await.unwrap());
+    let browser = Arc::new(Browser::launch(&options).await.unwrap());
     let browser = within(browser.isolated()).await.unwrap();
     let probe =
         format!("(send) => {{\n{IDLE_PROBE}\n__spulIdle.startIdle(window, send, () => 1);\n}}");

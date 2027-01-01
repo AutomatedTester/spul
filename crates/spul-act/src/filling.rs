@@ -3,9 +3,10 @@
 
 use serde_json::Value;
 use spul_protocol::protocol::{Error, ErrorKind, ProbeCommand, ProbeFilling};
+use spul_semantic::Place;
 
 use crate::{
-    pipeline::{not_actionable, perform_and_settle, probe, type_keys, Aim},
+    pipeline::{not_actionable, perform_and_settle, probe_in, stands, type_keys, Aim},
     ActResult, Actor, Input,
 };
 
@@ -32,13 +33,13 @@ pub(crate) async fn type_into(
     };
     if !begin.is_empty() {
         let begun = perform_and_settle(actor, Input::Keys { keys: begin }, cause).await?;
-        if begun.navigated || actor.app.document().await? != aim.document {
+        if begun.navigated || !stands(actor, aim).await? {
             return Err(left_too_soon(aim, &text, session));
         }
     }
     let navigated = type_keys(actor, aim, Input::Keys { keys: last }, session, cause).await?;
     // Another page says nothing of this one's field.
-    if !navigated && actor.app.document().await? == aim.document {
+    if !navigated && stands(actor, aim).await? {
         check(actor, aim, &text).await?;
     }
     Ok(navigated)
@@ -51,13 +52,15 @@ async fn input(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<(Input, bo
     let Some(language) = actor.app.language().await? else {
         return Ok((as_it_is, false));
     };
+    let Place { frame, node, .. } = actor.tree.place(&aim.target);
     let asked = ProbeCommand::Fill {
-        node: aim.target.clone(),
+        node,
         text: text.into(),
         locale: Some(language).filter(|l| !l.is_empty()),
     };
-    let filling: Option<ProbeFilling> = serde_json::from_value(probe(actor, asked).await?)
-        .map_err(|e| tool_error(format!("the probe's answer to fill makes no sense: {e}")))?;
+    let filling: Option<ProbeFilling> =
+        serde_json::from_value(probe_in(actor, frame.as_deref(), asked).await?)
+            .map_err(|e| tool_error(format!("the probe's answer to fill makes no sense: {e}")))?;
     let Some(ProbeFilling { keys, takes }) = filling else {
         return Ok((as_it_is, false));
     };
@@ -81,7 +84,8 @@ async fn input(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<(Input, bo
 
 /// An error if the field did not take the text, once its keys are pressed.
 async fn check(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<()> {
-    if probe(actor, ProbeCommand::Filled).await? == Value::Bool(true) {
+    let frame = aim.frame.as_ref().map(|f| f.frame.as_str());
+    if probe_in(actor, frame, ProbeCommand::Filled).await? == Value::Bool(true) {
         return Ok(());
     }
     Err(tool_error(format!(

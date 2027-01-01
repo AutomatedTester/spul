@@ -71,9 +71,11 @@ and where, is in [Supported frameworks](frameworks.md).
   value on the way. A value more than a thousand key presses away is a tool error, and
   so is one that no key leads to when `step` is `any`. One that the page draws itself has no value to type: press its
   keys.
-- **Frames and closed shadow roots.** Spul sees an iframe, and not what is in
-  it, such as a payment form from another company. It does not see into a closed
-  shadow root either.
+- **Closed shadow roots.** Spul sees into frames, those of another site too,
+  and into open shadow roots, but not into a closed one.
+- **Frames that a script writes into** with `document.write`, as some older text
+  editors do, and frames that are turned or skewed. Spul shows what is in them,
+  but an action there may not work.
 - **Back and forward work, and other events around the app do not yet**, such as
   going to the background or getting a push message.
 
