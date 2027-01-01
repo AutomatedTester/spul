@@ -268,6 +268,41 @@ fn the_reporters_a_configuration_names_stay() {
     }
 }
 
+/// Vite sets `NODE_ENV` as it reads a configuration, and Vitest then leaves it
+/// as it finds it, where it would have been `test`. What a package that the
+/// configuration loads sets is set only once, so it stays.
+#[test]
+fn a_run_has_the_node_env_it_would_have_without_spul() {
+    for (had, want) in [
+        ("delete env.NODE_ENV", "unset set"),
+        ("env.NODE_ENV = 'staging'", "staging set"),
+    ] {
+        let start = format!(
+            "import {{ spawnSync }} from 'node:child_process';\n\
+             const env = {{ ...process.env }};\n{had};\n\
+             spawnSync('node', process.argv.slice(2), {{ env, stdio: 'inherit' }});\n"
+        );
+        let run = "import { writeFileSync as write } from 'node:fs';\n\
+                   const { NODE_ENV = 'unset', LOADED } = process.env;\n\
+                   write('env', [NODE_ENV, LOADED].join(' '));\n";
+        let run = run.to_string() + &runner("--outputFile.json", PASSES);
+        let reads = "process.env.NODE_ENV = 'development'; process.env.LOADED = 'set';\n";
+        let reads = reads.to_string() + &api("{ reporters: ['dot'] }");
+        let t = app(
+            &format!("node start.js {VITEST} run"),
+            &[
+                ("start.js", &start),
+                (VITEST, &run),
+                ("node_modules/vitest/dist/node.js", &reads),
+                ("node_modules/vitest/package.json", r#"{"type":"module"}"#),
+            ],
+        );
+        assert_eq!(results(t.path()).len(), 1);
+        assert!(args(t.path())[0].contains("--reporter=dot"));
+        assert_eq!(fs::read_to_string(t.path().join("env")).unwrap(), want);
+    }
+}
+
 #[test]
 fn a_vitest_that_does_not_say_is_left_alone_where_reporters_are_set_up() {
     for (config, asked) in [
