@@ -2464,10 +2464,6 @@ impl Live {
         }
     }
 
-    /// Spul's error in the place of any answer once a request got past the
-    /// gate (`spec/world.md`), or Spul could not answer one, of the page or of
-    /// its services: the page shows what the real network or that error made
-    /// of it, so nothing seen there passes or fails the app.
     /// Why the page at `url` did not load. For want of an answer, as each
     /// browser says it, that is the app's failure if it is offline.
     fn did_not_load(&self, url: &str, why: ToolError) -> Error {
@@ -2480,6 +2476,10 @@ impl Live {
         Error::new(ErrorKind::NotActionable, why)
     }
 
+    /// Spul's error in the place of any answer once a request got past the
+    /// gate (`spec/world.md`), or Spul could not answer one, of the page or of
+    /// its services: the page shows what the real network or that error made
+    /// of it, so nothing seen there passes or fails the app.
     async fn unless_misled<T>(&self, result: EngineResult<T>) -> EngineResult<T> {
         if let Some(why) = self
             .gate
