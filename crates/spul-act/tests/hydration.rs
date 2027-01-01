@@ -65,7 +65,7 @@ impl Shop {
         let mut said = BufReader::new(server.stdout.take().unwrap()).lines();
         let url = within(said.next_line()).await.unwrap();
         let url = url.expect("the server starts: run npm ci at the repository root");
-        let browser = within(Browser::launch(&options)).await.unwrap();
+        let browser = Browser::launch(&options).await.unwrap();
         let probe =
             format!("(send) => {{\n{IDLE_PROBE}\n__spulIdle.startIdle(window, send, () => 1);\n}}");
         within(browser.add_preload_script(&probe)).await.unwrap();
