@@ -30,6 +30,11 @@ const PEOPLE: &str = "<!doctype html><title>People</title>\
     }\
     </script>";
 
+/// A box in a frame.
+const FRAMED: &str = "<!doctype html><title>Pay</title><h1>Pay</h1>\
+    <iframe title=Card srcdoc='<label><input type=checkbox>Save card</label>\
+    <label><input type=checkbox style=\"opacity: 0; width: 0; height: 0\">Keep me signed in</label>'></iframe>";
+
 /// Settings. The log says each click and change, and whether a script sent it.
 const SETTINGS: &str = "<!doctype html><title>Settings</title>\
     <nav><a href='#a' aria-current=page>Home</a> <a href='#b'>Help</a></nav>\
@@ -117,6 +122,11 @@ const WORDS: &str = "<!doctype html><meta charset=utf-8><title>Words</title>\
       }\
     });\
     </script>";
+
+/// A page with items of its own and some in a frame.
+const PARTED: &str = "<!doctype html><meta charset=utf-8><title>Framed</title>\
+    <main><h1>Pay here</h1><iframe title=Card srcdoc='<p role=alert>Card <b>declined</b> today</p>\
+    <ul><li>Two</li></ul>'></iframe><ul><li>One</li></ul></main>";
 
 /// Elements with parts that nobody reads as text of theirs, each with the same
 /// again around a web component.
@@ -420,6 +430,24 @@ async fn a_box_is_ticked_with_one_real_press_and_only_if_it_is_not_yet() {
     app.does("check", "switch", "Dark").await;
     let dark = json!({"role": "switch", "name": "Dark"});
     app.holds(&dark, json!({"checked": true})).await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn a_box_in_a_frame_is_ticked_and_checked() {
+    let Some(app) = App::start(FRAMED).await else {
+        return;
+    };
+    let save = json!({"role": "checkbox", "name": "Save card"});
+    app.holds(&save, json!({"checked": false})).await;
+    app.does("check", "checkbox", "Save card").await;
+    app.does("check", "checkbox", "Save card").await;
+    app.holds(&save, json!({"checked": true})).await;
+    app.does("uncheck", "checkbox", "Save card").await;
+    app.holds(&save, json!({"checked": false})).await;
+    let hidden = json!({"role": "checkbox", "name": "Keep me signed in"});
+    app.does("check", "checkbox", "Keep me signed in").await;
+    app.holds(&hidden, json!({"checked": true})).await;
     app.end().await;
 }
 
@@ -736,6 +764,24 @@ async fn what_nobody_reads_as_text_of_an_element_is_not_said() {
     let alert = json!({"role": "alert"});
     app.fails(&alert, json!({"text": "Card declined"}), "found \"\"")
         .await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn what_a_frame_shows_is_read_in_the_frame() {
+    let Some(app) = App::start(PARTED).await else {
+        return;
+    };
+    let alert = json!({"role": "alert"});
+    app.holds(&alert, json!({"text": "Card declined today"}))
+        .await;
+    // Frames have documents of their own, which the text around them leaves out.
+    app.holds(&json!({"role": "main"}), json!({"text": "Pay here One"}))
+        .await;
+    let items = json!({"role": "listitem"});
+    app.holds(&items, json!({"texts": ["Two", "One"]})).await;
+    let heading = json!({"role": "heading"});
+    app.holds(&heading, json!({"before": alert})).await;
     app.end().await;
 }
 

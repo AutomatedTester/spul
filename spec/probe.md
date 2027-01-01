@@ -21,7 +21,7 @@ before any page script on every load.
   a depth limit, so a message may nest as deeply as the tree does.
 - A probe in a child frame shares the channel with the top-level page. A
   probe that sends something the daemon must not confuse with the page's,
-  such as a tree diff, runs only in the top-level document.
+  such as a tree diff, sends it only from the top-level document.
 - A browser that puts a page aside in its back-forward cache drops the
   page's channels, and shows the page again without running preload scripts.
   The daemon then gives the page a new channel. What the page sends between
@@ -38,6 +38,7 @@ globalThis.__spulProbe = {
   handlers: { /* command type -> (command) => reply */ },
   call(command) { /* dispatches on command.type */ },
   version: 1, // only while the tree probe is installed
+  frames: [ /* windows of the last snapshot's frames */ ],
 };
 ```
 
@@ -59,7 +60,7 @@ globalThis.__spulProbe = {
 
   | Command | Reply |
   | --- | --- |
-  | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
+  | `snapshot` | `ProbeSnapshot`: `{ version, root, frames }`, see "Frames" |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
   | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
   | `attributes` | `ProbeAttributes`: a value or `null` by name, or `null` |
@@ -107,6 +108,10 @@ globalThis.__spulProbe = {
   itself: the daemon turns the browser's own wheel and asks again. It stops once
   it can act on the node, once a turn moved nothing, or after a number of turns
   of its choice, as a page can keep the wheel to itself.
+
+  `bounds`, if given, is the part of the node to bring into view, in viewport
+  CSS pixels. The daemon gives it for a frame, as only it knows what in the
+  frame matters: a frame can be larger than the panel it is in.
 
   The reply is `null` if no panel cuts off the node's middle, if one does and
   cannot be reached (something covers it, say), or if there is no such node any
@@ -222,6 +227,49 @@ globalThis.__spulProbe = {
 - A missing hook, a missing handler, a thrown error or a rejected promise
   is a tool error, never a pass or a fail,
   except for `answer.taken`.
+
+## Frames
+
+A frame shows a page inside the page, from the app or from another site, as a
+payment form does. A person sees one page, so the daemon makes one tree:
+
+- Every document has a tree probe, a frame's too. Only the top-level one says
+  when its tree changes (`tree.diff`). A frame's builds its tree when it is
+  asked for it.
+- `snapshot` replies with `frames` (`ProbeFrame`): the node of each frame in
+  the document's tree, and where the frame shows its page. `left` and `top` are
+  inside its border and padding, in viewport CSS pixels of the document that
+  holds it, and `scale` is how large one of the frame's own pixels is there. A
+  frame has a node of its own even if it has no name and its role says that it
+  is of no meaning; one that is not rendered has none and is left out.
+- `frames` on the hook has the windows of those frames, in the same order. The
+  daemon asks for both in one call. A window goes over WebDriver BiDi as its
+  browsing context, whatever site it is from, so the daemon knows which one to
+  ask next.
+- The daemon puts the frame's tree under the frame's node: a node with the role
+  `document` and the `owner` `page`, whose box is the frame's viewport. Boxes
+  become those of the top-level viewport, and ids are made different from those
+  of other documents. What is in a frame that is `hidden` is `hidden`, and
+  nothing in a frame without the focus is `focused`.
+- `version` of the whole tree grows when any document's part of it does.
+- A command that names a node (`choose`) goes to the document that has it, with
+  the id it has there. So does `chosen` after it. The daemon sends `hitTest` to
+  the top-level document, and if a frame is there, to that frame with the point
+  in its own viewport.
+- A frame whose document has no probe (an error page or a PDF, say), or goes
+  while it is asked, is a node with nothing under it.
+- A frame whose document has a probe that fails, or that does not answer in
+  time, has the state `unread` and nothing under it. A locator that matches
+  nothing in a tree with such a frame is a tool error, not `not_found`: what it
+  names may be there.
+- An action waits for its target to hold still, and so for the documents around
+  it, whose `version`s must stay as they are. Another frame may change all the
+  time, as an advert does.
+
+A locator looks through frames as it does through anything else: `within` the
+`iframe` of a name is one way to say which one. The role `document` alone
+matches the page and each frame's page, so it needs the page's title as its name
+once there is a frame.
 
 ## Busy reasons
 
@@ -419,6 +467,11 @@ handles itself (`NavigateEvent.intercept`) are not leaving. Going back or
 forward in the history is leaving too, but Firefox does not tell the page
 of a move to another origin, so there the probe sees it only once the page
 goes.
+
+A frame leaves its page as well. Its probe says `leaving` from the moment it
+sets off and `navigation` once it goes, and the page around it is busy for as
+long. The daemon sends `navigation.ended` to the frame and to the page that
+the frame is in.
 
 A page is not told of a navigation that brings no page: a download, an
 answer with no content (204 or 205), or a failure. The browser tells the
@@ -671,7 +724,7 @@ without a probe.
   A query's `statement` is the text the driver sends, with its parameters
   as the driver's placeholders and each run of whitespace as one space;
   literals written into the text stay as they are. A command to Redis is a
-  query as well (see "Redis" below).
+  query as well (see "Redis" below), and so is one to MongoDB (see "MongoDB").
 - `escaped`: a time source, thread or native extension the probe could not
   take over, once per kind. The daemon records it on the clock stream and
   declares it as nondeterminism.
@@ -710,6 +763,51 @@ A probe that knows the service's Redis client does this for each command:
   session is busy with it. To follow a job from one process to another, the
   probe may keep marks of its own in the app's Redis, in the job's options or
   under keys that expire.
+
+### MongoDB
+
+A probe that knows the service's MongoDB driver does this for each command:
+
+- **What it records.** A `query` once the command is answered. `statement` is
+  the command, the collection, and in braces the fields that its filter
+  names, each once and in the order the filter has them:
+  `find orders {customer, lines.sku}`. A field inside `$and`, `$or` or `$nor`
+  counts as one of the filter's own, and inside an `$elemMatch` it has the
+  path to it. An operator, a value and an update's new contents are left out,
+  as a value may be a secret and often holds a time or a random id. An
+  aggregation has its stages in place of the fields, each with those of a
+  `$match`: `aggregate orders [$match {status}, $group, $sort]`. A command
+  with no filter has none, as `insert orders`; one on no collection is its
+  name alone, as `commitTransaction`. A command with several filters, as an
+  `update` of several, has the fields of them all, each once. A `bulkWrite`,
+  which can be on several collections, names each once and no fields:
+  `bulkWrite orders, lines`.
+- **How many rows.** For a read, how many documents came in the answer, or how
+  many values for a `distinct`; a `count` has 1. For a write, the `n` of the
+  answer: how many it inserted, matched or deleted, those an upsert added
+  included. For a `findAndModify`, 1 or 0. A write that asks for no
+  acknowledgement has 0, and is over once it is sent. A cursor's next batch is
+  a `getMore` of its own.
+- **What it does not record.** A command that MongoDB answers with an error, a
+  write with errors whose `n` is 0, and an empty answer to a `getMore` that
+  waited for something new, as how many of those there are depends on real
+  time.
+- **Which database.** The probe gives the server's `host:port` as `database`,
+  and the daemon puts the name from `[databases]` in its place.
+- **What is work.** A command is work until it is answered, and so is waiting
+  for a connection to send it on, and the driver's wait before it tries
+  something again. A `getMore` that waits for something new,
+  of a change stream or a tailable cursor, is not.
+- **What the driver asks for itself** (`hello`, signing in, `ping`,
+  `endSessions`, `killCursors`) is neither recorded nor work.
+- **Time.** The driver's own timers, by which it watches the server and its
+  connections, keep to real time and are no timers of the session's clock.
+  Its ids (`ObjectId`) and the app's dates come from the session's clock, and
+  what is random in an id from the session's seed: where the driver draws that
+  from a source the probe does not take over, as PyMongo does, the probe seeds
+  the driver's own generator.
+  The ids by which MongoDB knows the driver's sessions (`lsid`) are never
+  seeded: it refuses a write from a session that seems to go back.
 
 ### What the daemon asks
 

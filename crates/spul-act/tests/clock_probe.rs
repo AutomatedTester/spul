@@ -71,7 +71,7 @@ async fn launch(order: Order, seed: u32) -> Option<Browser> {
             return None;
         }
     };
-    let browser = within(Browser::launch(&options)).await.unwrap();
+    let browser = Browser::launch(&options).await.unwrap();
     let scripts = match order {
         Order::ClockFirst => [clock_preload(seed), idle_preload()],
         Order::IdleFirst => [idle_preload(), clock_preload(seed)],

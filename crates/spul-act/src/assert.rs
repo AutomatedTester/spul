@@ -21,7 +21,9 @@ use spul_semantic::{normalize, Look, Resolution};
 use spul_timeline::{Query, TimelineReader};
 
 use crate::{
-    pipeline::{describe, describe_locator, find, has_state, look_at_tree, visible},
+    pipeline::{
+        describe, describe_locator, find, has_state, look_at_tree, still_shown, visible, InFrame,
+    },
     tick, ActResult, Actor,
 };
 
@@ -89,8 +91,7 @@ pub(crate) async fn assert_state(
                 "no texts say nothing to check: for none of them, check that the count is 0",
             ));
         }
-        let (outcome, detail) = in_order(actor, &root, locator, want).await?;
-        same_page(actor, document, locator).await?;
+        let (outcome, detail) = in_order(actor, &document, &root, locator, want).await?;
         return Ok(result(outcome, detail));
     }
     match (actor.resolve)(&root, locator)? {
@@ -119,17 +120,18 @@ pub(crate) async fn assert_state(
             })?;
             let mut misses = mismatches(node, e);
             if let Some(want) = &e.attributes {
+                let shown = Shown::around(actor, &document, &[node]);
                 misses.extend(attributes(actor, node, want).await?);
+                shown.still(actor, locator).await?;
             }
             if let Some(want) = &e.text {
+                let shown = Shown::around(actor, &document, &[node]);
                 let said = &texts(actor, &[node]).await?[0];
+                shown.still(actor, locator).await?;
                 misses.extend(text_mismatch(node, want, said));
             }
             if let Some(other) = &e.before {
                 misses.extend(not_before(actor, &root, node, other, &params.session)?);
-            }
-            if e.attributes.is_some() || e.text.is_some() {
-                same_page(actor, document, locator).await?;
             }
             Ok(if misses.is_empty() {
                 result(Outcome::Pass, format!("{} is as expected", describe(node)))
@@ -153,28 +155,10 @@ fn ambiguous(locator: &Locator, candidates: Vec<Candidate>, session: &str) -> Er
     .with_next(look_at_tree(session))
 }
 
-/// Refuses what was read of the page if another one is open by now: that one
-/// counts its nodes from the start again, so its node of an id is another.
-async fn same_page(
-    actor: &Actor<'_>,
-    document: Option<String>,
-    locator: &Locator,
-) -> ActResult<()> {
-    if actor.app.document().await? == document {
-        return Ok(());
-    }
-    Err(Error::new(
-        ErrorKind::ToolError,
-        format!(
-            "another page loaded as {} was read",
-            describe_locator(locator)
-        ),
-    ))
-}
-
 /// Checks what each match that a person can see says, one after the other.
 async fn in_order(
     actor: &Actor<'_>,
+    document: &Option<String>,
     root: &Node,
     locator: &Locator,
     want: &[TextExpectation],
@@ -189,7 +173,9 @@ async fn in_order(
         let detail = format!("expected {} of {wanted}, found none", want.len());
         return Ok((Outcome::Fail, detail));
     }
+    let shown = Shown::around(actor, document, &seen);
     let said = texts(actor, &seen).await?;
+    shown.still(actor, locator).await?;
     let differs = |(at, (want, said)): (usize, (&TextExpectation, &String))| {
         let (want, said) = (describe_text(want), shortened(said));
         format!(
@@ -301,6 +287,42 @@ fn count(root: &Node, locator: &Locator, want: u64) -> ActResult<(Outcome, Strin
         detail.push_str(&format!("; {hidden} more hidden"));
     }
     Ok((Outcome::Fail, detail))
+}
+
+/// The page that some nodes are on, and the frames that show them, as they
+/// were looked at.
+struct Shown<'a> {
+    document: &'a Option<String>,
+    frames: Vec<InFrame>,
+}
+
+impl<'a> Shown<'a> {
+    fn around(actor: &Actor<'_>, document: &'a Option<String>, nodes: &[&Node]) -> Shown<'a> {
+        let mut frames: Vec<InFrame> = Vec::new();
+        for n in nodes {
+            let frame = InFrame::of(&actor.tree.place(&n.id));
+            frames.extend(frame.filter(|f| !frames.contains(f)));
+        }
+        Shown { document, frames }
+    }
+
+    /// Refuses what was read of them if another page is there by now: that
+    /// one counts its nodes from the start again, so its node of an id is
+    /// another.
+    async fn still(&self, actor: &Actor<'_>, locator: &Locator) -> ActResult<()> {
+        let mut same = still_shown(actor, self.document.as_ref(), None).await?;
+        for frame in &self.frames {
+            same = same && still_shown(actor, self.document.as_ref(), Some(frame)).await?;
+        }
+        if same {
+            return Ok(());
+        }
+        let wanted = describe_locator(locator);
+        Err(Error::new(
+            ErrorKind::ToolError,
+            format!("another page loaded as {wanted} was read"),
+        ))
+    }
 }
 
 /// Everything that each node says, white space collapsed.
