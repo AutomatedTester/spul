@@ -30,7 +30,8 @@ field has a default that controls its part of the world:
 | `clock.soon_ms` | `300` | How soon a timer the page sets must fall due for an action to run it before it settles ([`probe.md`](probe.md), "Due soon"). `0` turns it off; at most `1000`. |
 | `clock.start` | `2000-01-01T00:00:00Z` | The virtual clock's first wall time. |
 | `seed` | `0` | The seed for the page's `Math.random` and `crypto.getRandomValues`, and for what the services draw at random ([`probe.md`](probe.md)). |
-| `device` | the browser's | Locale, time zone and viewport. |
+| `device` | the browser's | Locale, time zone, viewport and more (see "The device"). |
+| `headers` | none | Headers the app's servers get with each request of the browser (see "Headers"). |
 | `snapshots` | none | Named snapshots and the setup functions that build them. |
 | `snapshot` | none | The snapshot each test starts from. |
 | `slice` | none | The slice whose services run for real ([`services.md`](services.md)). |
@@ -280,7 +281,7 @@ compares nothing, and `contract.check` compares by its own rules
 `overrides` is a list of per-test changes (`WorldOverride`). Each applies to
 the tests whose names match its `tests` glob, in the order listed, on top of
 the table: a later value wins field by field, inside `tapes`, `clock` and
-`device` too, `fixtures` merge by name, and `pass_through`, `polls` and `faults` replace the list. `network`,
+`device` too, `fixtures` and `headers` merge by name (a header's in any case), and `pass_through`, `polls` and `faults` replace the list. `network`,
 `snapshots` and `redact` hold for the whole repository and cannot be
 overridden.
 
@@ -421,6 +422,47 @@ usual, and its run lists in `nondeterminism`, once for each tape, `tape
 <path> is provisional` if it replayed a provisional entry, and `tape <path>
 is stale` if it replayed a stale one. One tape can earn both.
 
+### The device
+
+`device` (`Device`) is what the app can tell of the machine and the person at
+it. A field left out keeps the browser's own setting. Overrides replace it
+field by field, and `permissions` name by name.
+
+| Field | Means |
+| --- | --- |
+| `locale`, `timezone`, `viewport` | As the browser reports them, in script and in what it asks servers. |
+| `color_scheme` | `light` or `dark`. |
+| `reduced_motion` | Whether the person prefers less motion. |
+| `user_agent` | What the browser says it is. |
+| `touch` | A touch screen. A `tap` is then a finger's; `hover` and `scroll` stay the mouse's. |
+| `location` | Where the device is. |
+| `permissions` | What the person answers when the app asks, by name. |
+
+A setting that the browser cannot be given is a `not_implemented` tool error
+when the session starts, never a run without it: Firefox has no command for
+`touch` and `reduced_motion` yet.
+
+Permissions are of an origin. Those given hold for the origin of each address
+that `app.open` opens, from before its page loads, and for that of a component's
+page ([`components.md`](components.md)). A page asks for some of them,
+such as the location, only on an origin that the browser trusts: `https` and
+`localhost`. In a world with a `location` or `permissions` the browser also
+trusts each service that `[services]` declares at its own name, whether it runs
+or a tape or a fixture answers for it, as it has `https` once it is deployed.
+A component's page is trusted too.
+
+### Headers
+
+`headers` are for what a proxy in front of a deployed app adds to its requests,
+such as the tenant or the person it has signed in. The services in the slice
+get them with each request of the browser, and so does the origin of the
+session's first `app.open`, where it reaches the network. No other host does,
+and neither do calls between services. The page cannot tell: they are added once
+the browser has sent the request, so they cause no preflight.
+
+A world that is `open` and names no `slice` has no gate to add them, and a
+session in it that has `headers` does not start: a `not_implemented` tool error.
+
 ### Snapshots
 
 `snapshots` names each snapshot and its setup function: a module path
@@ -443,6 +485,13 @@ setup=<the setup module's dependency hash>
 locale=<device.locale, or empty>
 timezone=<device.timezone, or empty>
 viewport=<width>x<height>@<device_pixel_ratio>   (no @ part without a ratio; empty without a viewport)
+color_scheme=<device.color_scheme>              (this line and the next six only where given)
+reduced_motion=<device.reduced_motion>
+user_agent=<device.user_agent>
+touch=<device.touch>
+location=<latitude>,<longitude>,<accuracy>      (accuracy 1 by default)
+permission=<name>:<answer>                      (one line per permission, by name)
+header=<name in lower case>:<value>             (one line per header of the world, by name)
 clock=<clock.mode>@<clock.start>+<clock.soon_ms>
                                                 (defaults applied: virtual@2000-01-01T00:00:00Z+300)
 seed=<seed>                                     (0 by default)
@@ -458,6 +507,12 @@ with `clock.soon_ms` 0 besides,
 `sha256:a62e133b3164162923a61aaa0d1004eed17ef20c343ed397d7f0274533614e30`.
 `world::snapshot_inputs` in Rust and `snapshotInputs` in `client/ts`
 compute it.
+
+With nothing declared but a device whose `color_scheme` is `dark`,
+`reduced_motion` and `touch` are true, `user_agent` is `Spul/1.0`, `location` is
+51.5, -0.12 and `permissions` grants `geolocation` and denies `camera`, and the
+header `X-Tenant: acme`, it is
+`sha256:d9753b7bd9dea50be6b91bf1932259ea882085551e06162f1e393549be54210c`.
 
 The snapshot's id hashes the key in turn.
 Its id is `sha256:` and the hex SHA-256 of the UTF-8 text
@@ -491,7 +546,7 @@ holds what its services answered; the snapshot's key folds in every database
 it declares all the same, in both modes. Its setup
 function then runs in a session whose slice's services are up, on
 databases fresh from their migrations and seed, so it can build server
-state through the app as a user would. A database's inputs are the hashes
+state through the app as a user would. A Postgres database's inputs are the hashes
 the build graph gives what builds it (its migrations directory, or its
 `migrate` table and the inputs that names) and its seed module:
 `sha256:` and the hex SHA-256 of
@@ -515,7 +570,7 @@ A Redis database is built from nothing: its inputs are the hash of
 `spul.database-inputs.v1` and `engine=redis`, joined by `\n`:
 `sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956`.
 Names are distinct. So with migrations `sha256:abab…ab` and seed
-`sha256:cdcd…cd`, a database's inputs are
+`sha256:cdcd…cd`, a Postgres database's inputs are
 `sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713`
 (`sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b`
 with no seed). Folding that database as `checkout` into the first inputs
@@ -523,9 +578,23 @@ example above gives
 `sha256:0dcfde8d1b25ce45fda31855d775c5cd61554e414a8c6ffa712e4d01366682ba`;
 adding a seedless `audit` database as well gives
 `sha256:24e8a63e3a3e004b943893868ff08c7833068aafc8f666dc75cf2b8ce18281c2`.
-`world::database_inputs`, `world::redis_inputs` and `world::fold_databases`
-in Rust, and `databaseInputs`, `redisInputs` and `foldDatabases` in
-`client/ts`, compute them. A snapshot with no `databases` is not folded.
+A database of any other engine names it before what builds it: its inputs are
+the hash of
+
+```
+spul.database-inputs.v1
+engine=<the engine's name, such as mongodb>
+migrations=<the hash of what builds it, as above, or empty>
+seed=<the seed module's dependency hash, or empty>
+```
+
+joined by `\n`. For a MongoDB database that starts empty that is
+`sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4`.
+
+`world::database_inputs`, `world::redis_inputs`, `world::engine_inputs` and
+`world::fold_databases` in Rust, and `databaseInputs`, `redisInputs`,
+`engineInputs` and `foldDatabases` in `client/ts`, compute them. A snapshot
+with no `databases` is not folded.
 
 `snapshot.save` with `databases` (`DatabaseKey`) checks that `inputs` is
 the folded hash (`invalid_params` otherwise), then copies each database
@@ -540,8 +609,10 @@ needs no open connection to the template, and stays inside the reset
 budget of under a second on Postgres 15 and later with
 `STRATEGY FILE_COPY` for small databases. For a Redis
 database the template is a file with each key, its value and the time it had
-left, which a restore puts into the emptied database. A snapshot without
-`databases` holds browser state only, and server state comes from tapes.
+left, which a restore puts into the emptied database. For a MongoDB database
+it is a file with every database on its server but MongoDB's own: their
+collections and views, the options and indexes of each, and the documents. A
+snapshot without `databases` holds browser state only, and server state comes from tapes.
 
 The `[world]` table's `snapshot`, after the test's overrides, names the
 snapshot a session's test starts from. `session.new` computes its key from

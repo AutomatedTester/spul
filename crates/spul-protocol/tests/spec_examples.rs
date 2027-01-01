@@ -529,7 +529,7 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
     use spul_protocol::world::{snapshot_inputs, ClockDecl, ClockMode, Device, Viewport};
     let setup = format!("sha256:{}", "ab".repeat(32));
     assert_eq!(
-        snapshot_inputs(&setup, None, None, None),
+        snapshot_inputs(&setup, None, None, None, None),
         "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115"
     );
     let device = Device {
@@ -540,6 +540,7 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
             height: 720,
             device_pixel_ratio: Some(1.5),
         }),
+        ..Device::default()
     };
     let clock = ClockDecl {
         mode: Some(ClockMode::Virtual),
@@ -547,7 +548,7 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
         soon_ms: None,
     };
     assert_eq!(
-        snapshot_inputs(&setup, Some(&device), Some(&clock), Some(1234)),
+        snapshot_inputs(&setup, Some(&device), Some(&clock), Some(1234), None),
         "sha256:707ce5bedc6907ccf5bcbf2e33050c5205547b6e5a50716107111ef5c98038a2"
     );
     // The default written out is the same clock; another value is not.
@@ -556,7 +557,7 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
             soon_ms: Some(ms),
             ..clock.clone()
         };
-        snapshot_inputs(&setup, Some(&device), Some(&clock), Some(1234))
+        snapshot_inputs(&setup, Some(&device), Some(&clock), Some(1234), None)
     };
     assert_eq!(
         soon(300),
@@ -566,6 +567,17 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
         soon(0),
         "sha256:a62e133b3164162923a61aaa0d1004eed17ef20c343ed397d7f0274533614e30"
     );
+    let person: Device = serde_json::from_value(serde_json::json!({
+        "color_scheme": "dark", "reduced_motion": true, "user_agent": "Spul/1.0", "touch": true,
+        "location": {"latitude": 51.5, "longitude": -0.12},
+        "permissions": {"geolocation": "granted", "camera": "denied"},
+    }))
+    .unwrap();
+    let headers = [("X-Tenant".to_owned(), "acme".to_owned())].into();
+    assert_eq!(
+        snapshot_inputs(&setup, Some(&person), None, None, Some(&headers)),
+        "sha256:d9753b7bd9dea50be6b91bf1932259ea882085551e06162f1e393549be54210c"
+    );
 }
 
 /// A database's inputs hash its migrations and seed, and a snapshot that
@@ -573,7 +585,8 @@ fn snapshot_inputs_fold_in_the_device_clock_and_seed() {
 /// language. The vectors are also in spec/world.md.
 #[test]
 fn database_inputs_fold_into_a_snapshots_inputs() {
-    use spul_protocol::world::{database_inputs, fold_databases, redis_inputs};
+    use spul_protocol::services::DatabaseEngine;
+    use spul_protocol::world::{database_inputs, engine_inputs, fold_databases, redis_inputs};
     let migrations = format!("sha256:{}", "ab".repeat(32));
     let seed = format!("sha256:{}", "cd".repeat(32));
     let checkout = database_inputs(&migrations, Some(&seed));
@@ -584,6 +597,15 @@ fn database_inputs_fold_into_a_snapshots_inputs() {
     assert_eq!(
         redis_inputs(),
         "sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956"
+    );
+    let mongodb = DatabaseEngine::Mongodb;
+    assert_eq!(
+        engine_inputs(mongodb, Some(&migrations), None),
+        "sha256:39d2324d568155bc02031232f89f5c6ae6ccfa5814672ad3042d5311412f4b1c"
+    );
+    assert_eq!(
+        engine_inputs(mongodb, None, None),
+        "sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4"
     );
     let audit = database_inputs(&migrations, None);
     assert_eq!(
