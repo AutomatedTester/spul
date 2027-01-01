@@ -174,6 +174,23 @@ there. It hears of changes at a move of the clock by 5 seconds or more.
   second whether its parts are done, which takes a move of the clock each time.
 - Messages of Celery's first protocol (`task_protocol = 1`) are reported as `escaped`.
 
+The commands a service sends to MongoDB with
+[PyMongo](https://github.com/mongodb/mongo-python-driver) are recorded as
+queries, also without a call: `find orders {customer}`, with the fields of the
+filter and never a value. It was tested with 4.20, and by hand with 4.13 and
+4.16, by `MongoClient` and `AsyncMongoClient`; with 4.9, where the second is a
+beta, by `MongoClient` alone.
+
+- A command is work until it is answered, and so are waiting for a connection
+  and the driver's wait before it tries again. A read that waits for something
+  new, as a change stream does, is not.
+- In a task there is work from one command to the next. In a thread there is
+  none for an instant between two commands that no request waits for.
+- PyMongo's own timers keep to real time, so a day goes by at once. An
+  `ObjectId` comes from the session's clock and seed.
+- The ids by which MongoDB knows PyMongo's sessions are not seeded: it refuses
+  a write from a session it has seen before.
+
 A quick worker in another process can start one of these jobs before the call
 that queued it is back. So that the job is never recorded as started before it is
 recorded as queued, Spul is told that it waits before the message goes out or the
@@ -196,7 +213,7 @@ pipelines the application opens, `stream` and `copy`, and psycopg 2.
 It is a standard Python package (`pyproject.toml`), built and tested the
 way a Python project is. The probe itself needs only the standard
 library; the `test` extra adds pytest and the libraries it instruments
-(aiohttp, asyncpg, celery, django-tasks-db, httpx, procrastinate, psycopg, requests, stripe, gevent, eventlet, and the web servers),
+(aiohttp, asyncpg, celery, django-tasks-db, httpx, procrastinate, psycopg, pymongo, requests, stripe, gevent, eventlet, and the web servers),
 which its tests use (those of `test_postgres.py` also need a Postgres server's programs,
 and a user other than root):
 
