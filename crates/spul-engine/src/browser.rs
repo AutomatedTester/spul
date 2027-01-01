@@ -59,13 +59,14 @@ use spul_protocol::{
 };
 use spul_semantic::{web::WebTree, TreeSource};
 use spul_timeline::{Hash, RunOptions, Store, TimelineWriter};
-use spul_world::catcher::Catcher;
+use spul_world::{catcher::Catcher, redact::Redactor};
 
 use crate::{
     components::Built,
     front::Front,
     gate::{self, SessionGate},
     native::{NativeApp, NativeApps},
+    redact::Redacted,
     shared::Shared,
     slice::{self, Prepared},
     trace::Traces,
@@ -1149,6 +1150,7 @@ impl Browsers {
         tape: Option<&str>,
     ) -> EngineResult<()> {
         let table = world;
+        let redactor = Redactor::of(table.as_ref());
         let world = world::for_session(table.as_ref(), session.test.as_deref());
         // A fork only replays its test's tape: it never writes it.
         let tapes = if session.fork.is_some() {
@@ -1178,7 +1180,7 @@ impl Browsers {
                     session,
                     run,
                     code,
-                    (&session_clock, seed),
+                    (&session_clock, seed, redactor),
                 )
                 .await;
         }
@@ -1248,7 +1250,8 @@ impl Browsers {
         let seed = world.as_ref().and_then(|w| w.seed).unwrap_or(0);
         let started_at = run.started_at.clone();
         let started = Instant::now();
-        let writer = Arc::new(Tracked::new(store.create_run(&session.run, run)?, seed));
+        let run = Redacted::new(store.create_run(&session.run, run)?, redactor);
+        let writer = Arc::new(Tracked::new(run, seed));
         let recorder = Recorder::saving(browser.bidi().events(), writer.clone(), tab.downloads());
         let running = Mutex::new(None);
         let probes = async {
@@ -1394,7 +1397,7 @@ impl Browsers {
         session: &Session,
         mut run: RunOptions,
         code: tokio::task::JoinHandle<CheckedOut>,
-        (session_clock, seed): (&SessionClock, u32),
+        (session_clock, seed, redactor): (&SessionClock, u32, Redactor),
     ) -> EngineResult<()> {
         let _underway = self.underway.read().await;
         self.starting()?;
@@ -1415,7 +1418,7 @@ impl Browsers {
                 self.unless_stopping(app.start_with(&clock.probe_config()))
                     .await?;
             }
-            let run = store.create_run(&session.run, run)?;
+            let run = Redacted::new(store.create_run(&session.run, run)?, redactor);
             let writer = &*writer.insert(Arc::new(Tracked::new(run, seed)));
             writer.declare_nondeterminism("network: a native app's is not gated")?;
             record_start(session_clock, clock.as_deref(), &started_at, writer)?;
