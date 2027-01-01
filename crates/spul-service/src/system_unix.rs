@@ -8,6 +8,9 @@ use crate::env::percent_encoded;
 /// listens on is refused at once.
 pub(crate) const CONNECT: Duration = Duration::from_millis(1000);
 
+/// How long a stopped server's directory has to be deleted: once is enough.
+pub(crate) const DELETE_GRACE: Duration = Duration::ZERO;
+
 /// What is between the directories a variable lists.
 pub(crate) const PATH_SEPARATOR: char = ':';
 
