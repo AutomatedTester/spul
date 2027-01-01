@@ -69,6 +69,11 @@ and where, is in [Supported frameworks](frameworks.md).
   1515879](https://bugzilla.mozilla.org/show_bug.cgi?id=1515879)), so Spul says
   that it could not tell. It works in Chrome, and so do drags that a page follows
   itself, as dnd-kit does, in both browsers.
+- **A drag in or out of an iframe has limits of its own.** In an iframe of
+  another site, Chrome does not finish the drag of an element with `draggable`
+  either. A drag out of an iframe works in Chrome unless it ends above or left of
+  the iframe, and never in Firefox: the browsers let no tool move the mouse
+  there. Spul says so in place of a result.
 - **A date is typed as its value**, such as `type("2026-12-31")` or
   `type("14:30")`, however the browser shows it. Spul presses the keys that a
   person would, in the order that the browser's language has. In some languages,
