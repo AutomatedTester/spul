@@ -190,6 +190,17 @@ def _check_welcome(m):
         raise ValueError("welcome's periodic is not a list of named work")
 
 
+class _Reader(threading.Thread):
+    """The probe's reader thread. It starts before the service's own code, and
+    so before gevent or eventlet puts its threads in place of the runtime's.
+    From then on a thread has another id, and ``Thread`` would look for this
+    one under that as it ends, and print the ``KeyError``."""
+
+    def _delete(self):
+        with threading._active_limbo_lock:
+            threading._active.pop(self.ident, None)
+
+
 #: The probe in this process, once connected.
 current = None
 _installed = False
@@ -245,7 +256,7 @@ def start(env=None):
         return None
     current = probe
     probe.flush()
-    threading.Thread(target=probe.serve, name="spul-probe", daemon=True).start()
+    _Reader(target=probe.serve, name="spul-probe", daemon=True).start()
     return probe
 
 
