@@ -184,12 +184,16 @@ beta, by `MongoClient` alone.
 - A command is work until it is answered, and so are waiting for a connection
   and the driver's wait before it tries again. A read that waits for something
   new, as a change stream does, is not.
-- In a task there is work from one command to the next. In a thread there is
-  none for an instant between two commands that no request waits for.
+- In a task that no request waits for, there is work from one command to the
+  next if the task sends both itself. In a thread there is none for an instant
+  in between.
 - PyMongo's own timers keep to real time, so a day goes by at once. An
   `ObjectId` comes from the session's clock and seed.
 - The ids by which MongoDB knows PyMongo's sessions are not seeded: it refuses
   a write from a session it has seen before.
+- Two processes that a service starts make ids of their own if it forks them or
+  starts them with `multiprocessing`, as web servers do for their workers. Two
+  that it starts as programs make the same ones, so MongoDB refuses the second's.
 
 A quick worker in another process can start one of these jobs before the call
 that queued it is back. So that the job is never recorded as started before it is

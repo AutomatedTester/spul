@@ -14,9 +14,12 @@ What it does on its own account, such as watching its server, keeps real time
 """
 
 import asyncio
+import contextlib
 import contextvars
+import datetime
 import functools
 import inspect
+import multiprocessing
 import os
 import random
 import threading
@@ -42,6 +45,9 @@ _WRITTEN = ("nInserted", "nMatched", "nDeleted", "nUpserted")
 
 #: The commands that the operation under way has sent and that are not over.
 _under = contextvars.ContextVar("spul_mongodb_operation", default=None)
+
+#: Whether the operation under way waits for something new, and so is no work.
+_waiting = contextvars.ContextVar("spul_mongodb_waiting", default=False)
 
 
 def _list(it):
@@ -105,6 +111,18 @@ def _count(it):
     return max(0, int(it)) if isinstance(it, (int, float)) else 0
 
 
+def _documents(it):
+    """How many documents an item of a batch is: a raw batch has all of them
+    in one, each after its own length."""
+    if not isinstance(it, bytes):
+        return 1
+    n = at = 0
+    while at + 4 < len(it):
+        at += max(5, int.from_bytes(it[at : at + 4], "little"))
+        n += 1
+    return n
+
+
 def rows_of(name, reply):
     """How many documents, or values, an answer is about."""
     if name == "count":
@@ -119,7 +137,7 @@ def rows_of(name, reply):
     cursor = reply.get("cursor")
     if isinstance(cursor, Mapping):
         batch = cursor.get("firstBatch")
-        return len(_list(cursor.get("nextBatch") if batch is None else batch))
+        return sum(_documents(it) for it in _list(cursor.get("nextBatch") if batch is None else batch))
     return _count(reply.get("n"))
 
 
@@ -136,8 +154,9 @@ def _waits(command):
 
 def _busy(probe, what):
     """Work until the function this returns is called; in a task, until the
-    task has gone on and then waits for something else, so that there is work
-    from one command to the next."""
+    task has gone on, so that there is work from one command to the next."""
+    if _waiting.get():
+        return lambda: None
     item = {"kind": "message", "id": "MongoDB: %s" % what}
     trace = _http.trace.get()
     if trace is not None:
@@ -158,10 +177,21 @@ class _Commands:
 
     def __init__(self, probe):
         self._probe = probe
+        self._forked()
+        if hasattr(os, "register_at_fork"):
+            os.register_at_fork(after_in_child=self._forked)
+
+    def _forked(self):
+        # Another thread can have held the lock as the process forked.
         self._lock = threading.Lock()
         self._sent = {}
         #: The cursors, by server, whose next batch waits for something new.
         self._tails = set()
+
+    def waits(self, server, cursor):
+        """Whether the cursor's next batch waits for something new."""
+        with self._lock:
+            return (server, cursor) in self._tails
 
     @staticmethod
     def _key(event):
@@ -176,8 +206,7 @@ class _Commands:
             return
         probe = self._probe
         statement = statement_of(name, command)
-        with self._lock:
-            tail = name == "getMore" and (event.connection_id, command.get("getMore")) in self._tails
+        tail = name == "getMore" and self.waits(event.connection_id, command.get("getMore"))
         key = self._key(event)
         end = (lambda: None) if tail else _busy(probe, statement)
         its = (end, statement, tail, _waits(command), command.get("getMore"), _http.trace.get(), probe.now())
@@ -238,77 +267,100 @@ def _listen(probe, commands, monitoring):
 
 
 class _Operation:
-    """An operation, with all that it does until it is over."""
+    """What goes on until it is over, with the commands that it sends."""
 
-    def __init__(self, probe, commands, what):
+    def __init__(self, commands, end):
         self._commands = commands
-        # Its next batch may wait for something new: see ``_Commands``.
-        self._end = (lambda: None) if what == "getMore" else _busy(probe, what)
+        self._end = end
 
     def __enter__(self):
-        self._token = _under.set([])
+        self._keys = []
+        self._token = _under.set(self._keys)
 
     def __exit__(self, *_):
-        # Some versions say nothing of a command whose task is cancelled.
-        for key in _under.get():
-            self._commands.forget(key)
-        _under.reset(self._token)
-        self._end()
+        try:
+            # Some versions say nothing of a command whose task is cancelled.
+            for key in self._keys:
+                self._commands.forget(key)
+        finally:
+            self._end()
+        try:
+            _under.reset(self._token)
+        except ValueError:  # A task that its loop left behind ends elsewhere.
+            pass
+
+
+class _Waiting:
+    """A wait for something new, if it is one."""
+
+    def __init__(self, it):
+        self._it = it
+
+    def __enter__(self):
+        self._token = _waiting.set(self._it)
+
+    def __exit__(self, *_):
+        try:
+            _waiting.reset(self._token)
+        except ValueError:
+            pass
+
+
+def _wrap(owner, name, around):
+    """Has all calls of a method, a coroutine's too, run in the context that
+    ``around`` gives for its arguments by name."""
+    method = getattr(owner, name, None)
+    if method is None:
+        return
+    signature = inspect.signature(method)
+
+    def context(args, kwargs):
+        try:
+            return around(signature.bind(*args, **kwargs).arguments)
+        except TypeError:  # The call is wrong, and the method says so itself.
+            return contextlib.nullcontext()
+
+    if asyncio.iscoroutinefunction(method):
+
+        @functools.wraps(method)
+        async def wrapped(*args, **kwargs):
+            with context(args, kwargs):
+                return await method(*args, **kwargs)
+
+    else:
+
+        @functools.wraps(method)
+        def wrapped(*args, **kwargs):
+            with context(args, kwargs):
+                return method(*args, **kwargs)
+
+    setattr(owner, name, wrapped)
 
 
 def _instrument_client(probe, commands, Client):
-    retry = getattr(Client, "_retry_internal", None)
-    if retry is None:
-        return
-    names = list(inspect.signature(retry).parameters)
-    if "operation" not in names:
-        return
-    nth = names.index("operation") - 1
+    def operation(call):
+        what = call.get("operation", "operation")
+        return _Operation(commands, _busy(probe, str(getattr(what, "value", what))))
 
-    def around(args, kwargs):
-        what = kwargs.get("operation") or (args[nth] if len(args) > nth else "operation")
-        return _Operation(probe, commands, str(getattr(what, "value", what)))
+    def run(call):
+        cursor = getattr(call.get("operation"), "cursor_id", None)
+        return _Waiting(bool(cursor) and commands.waits(call.get("address"), cursor))
 
-    if asyncio.iscoroutinefunction(retry):
-
-        @functools.wraps(retry)
-        async def _retry_internal(self, *args, **kwargs):
-            with around(args, kwargs):
-                return await retry(self, *args, **kwargs)
-
-    else:
-
-        @functools.wraps(retry)
-        def _retry_internal(self, *args, **kwargs):
-            with around(args, kwargs):
-                return retry(self, *args, **kwargs)
-
-    Client._retry_internal = _retry_internal
+    _wrap(Client, "_run_operation", run)
+    _wrap(Client, "_retry_internal", operation)
+    # Before 4.20 some commands, such as createIndexes, are not tried again.
+    _wrap(Client, "_select_server", operation)
 
 
-def _instrument_pool(probe, Pool):
-    get = Pool._get_conn
-    if asyncio.iscoroutinefunction(get):
+def _instrument_pool(probe, commands, module, prefix):
+    def connection(call):
+        pool = call["self"]
+        # One for watching the server; before 4.10 it makes no handshake.
+        watches = getattr(pool, "is_sdam", not getattr(pool, "handshake", True))
+        return contextlib.nullcontext() if watches else _Operation(commands, _busy(probe, "a connection"))
 
-        @functools.wraps(get)
-        async def _get_conn(self, *args, **kwargs):
-            end = _busy(probe, "a connection")
-            try:
-                return await get(self, *args, **kwargs)
-            finally:
-                end()
-
-    else:
-
-        @functools.wraps(get)
-        def _get_conn(self, *args, **kwargs):
-            end = _busy(probe, "a connection")
-            try:
-                return get(self, *args, **kwargs)
-            finally:
-                end()
-
-    Pool._get_conn = _get_conn
+    _wrap(module.Pool, "_get_conn", connection)
+    _wrap(getattr(module, prefix + "Connection", None), "command", lambda call: _Operation(commands, lambda: None))
 
 
 def _copy(module, **changes):
@@ -325,7 +377,7 @@ def _instrument_session(probe, session):
     def sleep(seconds):
         end = _busy(probe, "trying again")
         try:
-            return _clock._real_sleep(seconds)
+            return _clock._real_module.sleep(seconds)
         finally:
             end()
 
@@ -372,14 +424,30 @@ def _own_uuid(module):
         module.uuid = _copy(uuid, uuid4=_clock._real_uuid4)
 
 
+class _RealDatetime(datetime.datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.datetime.fromtimestamp(_clock._real_time(), tz)
+
+
+def _real_dates(module):
+    """Whether a certificate's answer is of today is for the real clock."""
+    if getattr(module, "_datetime", None) is datetime.datetime:
+        module._datetime = _RealDatetime
+
+
 def _seed_ids(probe, objectid):
     """An ``ObjectId`` has the clock's time, a number of this process's and a
-    count, which bson draws from the system."""
+    count, which bson draws from the system. A process that multiprocessing
+    starts has the seed of the one that started it, and a name of its own: two
+    with the same ids could not both write."""
     ObjectId = objectid.ObjectId
 
     def _random_bytes():
         # A forked process draws its own, from a clock seeded anew.
-        return probe.clock.random.getrandbits(40).to_bytes(5, "big")
+        drawn = probe.clock.random.getrandbits(40)
+        name = multiprocessing.current_process().name
+        return random.Random("%d %s" % (drawn, name)).randbytes(5)
 
     objectid._random_bytes = _random_bytes
     ObjectId._inc = probe.clock.random.getrandbits(24)
@@ -397,8 +465,10 @@ def instrument(probe, virtual):
             after_import(name, _own_random)
         for name in _SESSION_IDS:
             after_import(name, _own_uuid)
+        for name in ("pymongo.ocsp_cache", "pymongo.ocsp_support"):
+            after_import(name, _real_dates)
     for half in ("synchronous", "asynchronous"):
-        client = "MongoClient" if half == "synchronous" else "AsyncMongoClient"
-        after_import("pymongo.%s.mongo_client" % half, lambda module, name=client: _instrument_client(probe, commands, getattr(module, name)))
-        after_import("pymongo.%s.pool" % half, lambda module: _instrument_pool(probe, module.Pool))
+        prefix = "" if half == "synchronous" else "Async"
+        after_import("pymongo.%s.mongo_client" % half, lambda module, p=prefix: _instrument_client(probe, commands, getattr(module, p + "MongoClient")))
+        after_import("pymongo.%s.pool" % half, lambda module, p=prefix: _instrument_pool(probe, commands, module, p))
         after_import("pymongo.%s.client_session" % half, functools.partial(_instrument_session, probe))

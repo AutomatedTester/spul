@@ -57,6 +57,15 @@ _real_time = _time.time
 _real_monotonic = _time.monotonic
 _real_sleep = _time.sleep
 _real_uuid4 = _uuid.uuid4
+
+
+def _keep_sleep(seconds):
+    """The runtime's sleep, or that of gevent or eventlet where they have put
+    theirs in its place: the runtime's would stop every greenlet."""
+    (_time.sleep if _green() else _real_sleep)(seconds)
+
+
+_real_module.sleep = _keep_sleep
 _real_clock_gettime = getattr(_time, "clock_gettime", None)  # not on Windows
 _real_start_new_thread = _thread.start_new_thread
 _allocate_lock = _thread.allocate_lock
