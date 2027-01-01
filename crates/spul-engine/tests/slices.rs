@@ -4253,3 +4253,32 @@ async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
     assert_eq!(moved["fired"], json!(hours * 3600 / 20 * 2), "{moved}");
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
 }
+
+/// A service that tries something five times, a second apart, and then starts
+/// a program, which it gives ten seconds.
+const TRIES_AGAIN: &str = r#"
+import http from "node:http";
+import { execFile } from "node:child_process";
+
+http.createServer(async (req, res) => {
+  if (req.url !== "/work") return res.end("{}");
+  for (let i = 0; i < 5; i++) await new Promise((next) => setTimeout(next, 1000));
+  const guard = setTimeout(() => res.end("gave up"), 10_000);
+  execFile(process.execPath, ["-e", ""], () => {
+    clearTimeout(guard);
+    res.end("done");
+  });
+}).listen(Number(process.env.PORT));
+"#;
+
+#[tokio::test]
+async fn work_that_follows_the_same_wait_again_and_again_is_not_taken_for_one_more() {
+    let dir = repo_in_node(TIMED, TRIES_AGAIN);
+    let api = start(dir.path()).await.unwrap();
+    api.send("shop", "GET", "/work").await;
+    let params = json!({"ms": 20_000});
+    api.call(Method::ClockAdvance, params).await.unwrap();
+    let answered = api.events(Stream::Service).pop().unwrap();
+    assert_eq!(answered.t, 5_000_000_000, "{answered:?}");
+    api.end().await;
+}
