@@ -833,3 +833,35 @@ async fn a_date_in_a_frame_of_another_site_is_typed_as_its_value() {
     assert_eq!(wrong.await.unwrap_err().data.kind, ErrorKind::InvalidParams);
     app.close().await;
 }
+
+/// The frame reads the file as it hears of it, which the page around the
+/// frame has to wait for.
+#[tokio::test]
+async fn a_file_is_picked_in_a_frame_of_another_site() {
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <iframe src='SITE/photo'></iframe>";
+    let photo = "<!doctype html><button onclick='file.click()'>Add photo</button>\
+        <input id=file type=file hidden><p id=log></p>\
+        <script>file.onchange = async (e) => {\
+          const [photo] = file.files;\
+          for (let i = 0; i < 50; i++) await photo.text();\
+          log.textContent = `${photo.name} ${photo.size} ${e.isTrusted}`; }</script>";
+    let Some(app) = App::open(&[("page", page), ("photo", photo)]).await else {
+        return;
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut actor = Actor::new(app.browser.as_ref(), &app.tree, &Discard);
+    actor.config.idle_ceiling = CEILING;
+    actor.repository = Some(root);
+    within(actor.perform(&ActPerformParams {
+        intent: Intent::Upload,
+        files: Some(vec!["Cargo.toml".into()]),
+        locator: Some(locator("button", "Add photo")),
+        ..ActPerformParams::default()
+    }))
+    .await
+    .unwrap();
+    let size = std::fs::metadata(root.join("Cargo.toml")).unwrap().len();
+    app.says(&format!("Cargo.toml {size} true")).await;
+    app.close().await;
+}
