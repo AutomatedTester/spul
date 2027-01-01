@@ -247,13 +247,19 @@ export function update(doc: string, ran: Ran[], when: When, tested: string[] = k
     const row = rows.get(id(r));
     const versions = r.versions;
     const version = short(r.project, versions[about.package]!);
+    const others = Object.entries(about.with)
+      .filter(([, name]) => versions[name])
+      .map(([label, name]) => [label, short(r.project, versions[name]!)])
+      // That a package is at 0.0 tells a reader nothing.
+      .map(([label, version]) => (version === "0.0" ? label : `${label} ${version}`))
+      .join(", ");
     const claimed = placesOf(r.project).findIndex((p) => row && row.places[p] !== NOT_RUN);
     // One row has one version: two that differ would claim what never ran.
     // Only a change can move it, and then the next night follows.
     if (row && claimed >= 0 && row.version !== version && (when === "night" || Object.values(row.places).includes(words[when])))
       throw new Error(
         partial
-          ? `docs/frameworks.md says ${about.framework} ${row.version}, and ${version} was tested (${r.place})`
+          ? `docs/frameworks.md says ${about.framework} ${row.version}, and ${version} was tested (${r.place}), with ${others}: its row has to say that`
           : `${about.framework} was tested in two versions, ${row.version} and ${version} (${r.place}): a row can claim only one`,
       );
     if (row && claimed >= 0 && claimed < column(r)) {
@@ -264,12 +270,7 @@ export function update(doc: string, ran: Ran[], when: When, tested: string[] = k
       project: r.project,
       previous: r.previous,
       version,
-      with: Object.entries(about.with)
-        .filter(([, name]) => versions[name])
-        .map(([label, name]) => [label, short(r.project, versions[name]!)])
-        // That a package is at 0.0 tells a reader nothing.
-        .map(([label, version]) => (version === "0.0" ? label : `${label} ${version}`))
-        .join(", "),
+      with: others,
       tests: about.tests.package && versions[about.tests.package] ? `${about.tests.name} ${short(r.project, versions[about.tests.package]!)}` : about.tests.name,
       places: { ...(row?.places ?? Object.fromEntries(placesOf(r.project).map((p) => [p, NOT_RUN]))), [r.place]: words[when] },
     });

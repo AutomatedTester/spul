@@ -96,7 +96,7 @@ test("each job can check its own row alone", () => {
   // A place the table does not claim yet.
   assert.notEqual(update(doc, [next("windows chrome")], "change", undefined, true), doc);
   for (const place of ["linux chrome", "linux firefox"] as const)
-    assert.throws(() => update(doc, [next(place, "16.6.0")], "change", undefined, true), /docs\/frameworks\.md says Next\.js 16\.5, and 16\.6 was tested \(linux/);
+    assert.throws(() => update(doc, [next(place, "16.6.0")], "change", undefined, true), /docs\/frameworks\.md says Next\.js 16\.5, and 16\.6 was tested \(linux \w+\), with React 19\.3/);
 });
 
 test("a pull request waits for no job that only reads the table, as each job that tests a framework checks its row", () => {
