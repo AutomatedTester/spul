@@ -358,6 +358,30 @@ async fn a_form_in_a_scaled_frame_of_the_same_site_is_filled_in() {
 }
 
 #[tokio::test]
+async fn a_form_in_a_zoomed_frame_of_the_same_site_is_filled_in() {
+    let page = "<!doctype html><iframe src='/card' style='zoom:1.5;margin:9px'></iframe>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_form_in_a_scaled_frame_below_what_may_be_the_same_site_is_filled_in() {
+    let page = "<!doctype html><iframe src='http://shop.test.localhost:PORT/outer' width=600 \
+        height=450></iframe>";
+    let outer = "<!doctype html><iframe src='http://pay.test.localhost:PORT/bank' width=560 \
+        height=400></iframe>";
+    let bank = format!("<!doctype html><iframe src='/card' {LARGER}></iframe>");
+    let Some(app) = App::open(&[("page", page), ("outer", outer), ("bank", &bank)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
 async fn a_form_in_scaled_frames_of_two_sites_is_filled_in() {
     let page = format!("<!doctype html><iframe src='/middle' {LARGER}></iframe>");
     let middle = format!("<!doctype html><iframe src='SITE/outer' {LARGER}></iframe>");

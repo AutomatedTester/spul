@@ -24,8 +24,9 @@
 //! smaller is; one that is turned or skewed is not.
 //!
 //! A frame of the same site as the page around it shares its process, and
-//! both browsers move a point sent to such a frame by where the frame is, and
-//! not by its scale. So if it is scaled, pointer and wheel input goes to the
+//! a point sent to such a frame is moved by where the frame is, and not by its
+//! scale (by `transform` in both browsers, and by `zoom` in Chrome). So if it
+//! is scaled, pointer and wheel input goes to the
 //! outermost document of that process, from which it reaches the frame.
 
 use std::sync::{
@@ -48,9 +49,10 @@ const SANDBOX: &str = "spul-input";
 /// How many frames deep routing looks before it stops.
 const MAX_DEPTH: usize = 16;
 
-/// This document's own protocol and host, and the frame under a point: its window, where its content box starts, how
-/// many of this document's pixels one of the frame's takes and whether its
-/// page may scroll, or null if the point is not over a frame.
+/// This document's own protocol and host, and the frame under a point: its
+/// window, where its content box starts, how many of this document's pixels one
+/// of the frame's takes and whether its page may scroll. Null stands for the
+/// frame if the point is not over one.
 const FRAME_AT: &str = r#"(x, y) => {
   let el = document.elementFromPoint(x, y);
   while (el?.shadowRoot) {
@@ -107,8 +109,8 @@ const SCROLLS_AT: &str = r#"(x, y, dx, dy, may) => {
   return !!may && !!page && can(page);
 }"#;
 
-/// This document's own protocol and host, and the frame that holds focus, or
-/// null if focus is in this document.
+/// This document's own protocol and host, and the frame that holds focus, with
+/// null for it if focus is in this document.
 const FOCUSED_FRAME: &str = r#"() => {
   let el = document.activeElement;
   while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
@@ -332,7 +334,9 @@ struct Site {
 impl Site {
     /// Whether a document of this site shares a process with one of `other`,
     /// or `None` where that takes a list of public suffixes: `a.shop.com` and
-    /// `b.shop.com` do, and `a.co.uk` and `b.co.uk` do not.
+    /// `b.shop.com` do, and `a.co.uk` and `b.co.uk` do not. A host of two
+    /// labels is taken for a site, as no page is at `co.uk`; a longer one may
+    /// be a suffix that has pages, as `s3.amazonaws.com` is.
     fn is(&self, other: &Site) -> Option<bool> {
         if self.protocol != other.protocol {
             return Some(false);
@@ -346,7 +350,7 @@ impl Site {
         if a.len() < 2 || b.len() < 2 || number(&a) || number(&b) || a[..2] != b[..2] {
             return Some(false);
         }
-        (a.starts_with(&b) || b.starts_with(&a)).then_some(true)
+        (a.len() == 2 || b.len() == 2).then_some(true)
     }
 }
 
@@ -355,11 +359,13 @@ impl Site {
 struct Stand {
     context: String,
     place: Place,
-    /// The outermost document that shares its process.
+    /// The outermost document that shares its process, or one between them that
+    /// takes a point as well.
     root: (String, Place),
     /// Whether a frame from `root` to here is scaled.
     scaled: bool,
-    /// The host of a frame on that way that may have a process of its own.
+    /// The host of a frame below a scaled one, or that is scaled itself, that
+    /// may have a process of its own.
     unsure: Option<String>,
 }
 
@@ -378,12 +384,13 @@ impl Stand {
     fn of(&mut self, site: &Site, around: &Site) {
         match site.is(around) {
             Some(true) => {}
-            Some(false) => {
+            None if self.scaled => self.unsure = Some(site.host.clone()),
+            // One that is not scaled takes input well in either process.
+            Some(false) | None => {
                 self.root = (self.context.clone(), self.place);
                 self.scaled = false;
                 self.unsure = None;
             }
-            None => self.unsure = Some(site.host.clone()),
         }
     }
 
@@ -393,9 +400,9 @@ impl Stand {
             _ if !self.scaled => Ok((self.context, self.place)),
             None => Ok(self.root),
             Some(host) => Err(internal(format!(
-                "input to the frame of {host} would land in the wrong place: it is shown larger \
-                 or smaller than it is, and Spul cannot tell whether it is of the same site as \
-                 the page around it"
+                "input to the frame of {host} could land in the wrong place: it, or a frame around \
+                 it, is shown larger or smaller than it is, and Spul cannot tell whether it is of \
+                 the same site as the page around it"
             ))),
         }
     }
@@ -666,7 +673,13 @@ mod tests {
             ("http://127.0.0.1", "http://127.1.0.1", Some(false)),
             ("https://shop.com", "https://pay.shop.com", Some(true)),
             ("https://shop.com", "https://bank.com", Some(false)),
+            ("https://shop.com", "https://eu.pay.shop.com", Some(true)),
             ("https://a.shop.com", "https://b.shop.com", None),
+            (
+                "https://s3.amazonaws.com",
+                "https://b.s3.amazonaws.com",
+                None,
+            ),
             ("https://a.co.uk", "https://b.co.uk", None),
         ] {
             assert_eq!(site(a).is(&site(b)), same, "{a} {b}");
