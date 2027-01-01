@@ -126,7 +126,9 @@ export function instrumentClient(mod: { request: RequestFn; get: RequestFn }, sc
     req.once("response", end);
     req.once("close", end);
     // An agent can fail it before it has a connection to close. The monitor leaves an error that nobody hears uncaught.
-    req.once(errorMonitor, end);
+    req.on(errorMonitor, () => {
+      if (!req.socket) end();
+    });
     return req;
   };
   mod.request = function (this: unknown, ...args: unknown[]) {
