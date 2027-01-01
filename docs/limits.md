@@ -30,7 +30,7 @@ and where, is in [Supported frameworks](frameworks.md).
   MariaDB (10.11 or later) and Redis that are installed on your machine, and
   gives each test its own data. It does neither for SQLite, MongoDB or any
   other. Queries to MySQL and MariaDB are recorded, and read the session's
-  clock, from Node.js alone so far.
+  clock, from Node.js and Python so far.
 - **Queues.** It follows jobs on pg-boss, BullMQ, Celery, Procrastinate,
   Django's own tasks, Active Job and Sidekiq without a change to your app. For
   another queue, your app says when a job is queued and when it runs.

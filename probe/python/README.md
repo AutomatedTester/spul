@@ -30,7 +30,8 @@ probes"; `probe/conformance` checks it.
   pool or a prepared statement, as SQLAlchemy does) or psycopg 3 runs
   (`execute`, `executemany`, sync and async, so Django's too), once answered,
   with its statement, database, rows and duration; a query is work while it
-  runs, and so is opening a connection.
+  runs, and so is opening a connection. Each that mysqlclient, PyMySQL or aiomysql
+  sends to MySQL or MariaDB is too (see below).
 - **The trace.** A request's `traceparent` is kept in a `ContextVar` while
   it is served and added to every `http.client`, httpx or aiohttp call made
   meanwhile that has none of its own. aiohttp is instrumented when it is
@@ -188,6 +189,27 @@ Procrastinate's connector for Django queues jobs in one for this, so Django logs
 - A job of Procrastinate's that is tried again by its id, from Django or in the
   process that queued it first.
 - A message of Celery's that a task puts back with `reject(requeue=True)`.
+
+The statements a service runs on MySQL or MariaDB with
+[mysqlclient](https://github.com/PyMySQL/mysqlclient) (which Django uses, tested
+with 2.2 and 2.3), [PyMySQL](https://github.com/PyMySQL/PyMySQL) (1.1 and 1.2) or
+[aiomysql](https://github.com/aio-libs/aiomysql) (0.2 and 0.3), through
+SQLAlchemy too, are recorded as the service wrote them, with their placeholders
+and without the values given for them.
+
+- SQL reads the session's clock: `NOW()`, a column's `DEFAULT CURRENT_TIMESTAMP`
+  and the like. The probe tells a connection the time, with `SET timestamp`,
+  before its next statement once the clock has moved. MySQL and MariaDB have no
+  time before 1970 or after 19 January 2038, so there it is the nearest that
+  they have, and the run says so.
+- `executemany` is one statement, and so is `callproc`: `CALL restock(%s)`.
+- `commit()`, `rollback()` and `begin()` are work, and not recorded. Nor is a
+  statement that fails, or what the driver or Django asks to set up its
+  connection.
+- A cursor that reads its rows one by one (`SSCursor`) is recorded with no rows,
+  as nobody knows yet how many there are.
+- Not seen: MySQL's own driver (`mysql-connector-python`), asyncmy, and the
+  `_mysql` module of mysqlclient used alone.
 
 Not yet: other ASGI and WSGI servers (hypercorn, daphne, uWSGI), asyncpg's
 `executemany`, cursors and `copy_*`, psycopg's server-side cursors,
