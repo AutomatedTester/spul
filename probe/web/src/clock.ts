@@ -36,6 +36,7 @@
 //   compositor's own animations also run on real time and are not reported.
 
 import { clockLink, probeGlobal, type NativeTimers, taskQueue } from "./probe.ts";
+import { holdRefresh, type RefreshWindow } from "./refresh.ts";
 
 /** What the daemon writes into the preload function: `ProbeClockConfig`. */
 export interface ClockConfig {
@@ -185,7 +186,7 @@ export interface ClockHooks {
  * on it. It knows nothing of windows; `installClockOn` wires it in.
  */
 export class VirtualClock {
-  readonly #start: number;
+  #start: number;
   readonly #hooks: ClockHooks;
   readonly #soonMs: number;
   #now: number;
@@ -357,6 +358,37 @@ export class VirtualClock {
       this.#hooks.settled();
     }
     return this.state(fired);
+  }
+
+  /**
+   * Puts the clock at `to`, as if the document had begun that much later: for
+   * one that loaded once the clock had moved on. Runs nothing, and each timer
+   * and frame has as long to go as before.
+   */
+  set(to: number): ProbeClockState {
+    if (!(to >= this.#now)) {
+      throw new Error(`cannot put the clock at ${to}: that is before its position, ${this.#now}`);
+    }
+    if (this.#advancing) throw new Error("the clock is already moving");
+    const later = to - this.#now;
+    this.#start += later;
+    this.#now = to;
+    // Timers of one chain share it.
+    const chains = new Set<Chain>();
+    for (const timer of this.#timers.values()) {
+      timer.due += later;
+      chains.add(timer.chain);
+    }
+    for (const cb of this.#frame?.callbacks.values() ?? []) {
+      cb.end += later;
+      chains.add(cb.chain);
+    }
+    for (const chain of chains) {
+      chain.start += later;
+      if (chain.frames !== undefined) chain.frames += later;
+    }
+    this.#hooks.changed();
+    return this.state();
   }
 
   /** Waits a task, so the microtasks queued so far run first. */
@@ -611,9 +643,11 @@ export function installClockOn(
 
   installRandom(win, seededRandom(config.seed));
   installEscapes(win, send);
+  holdRefresh(win as RefreshWindow, (cb, ms) => clock.setTimer(cb, ms, false), realNow);
 
   const probe = probeGlobal(win);
   probe.handlers["clock.advance"] = (command) => clock.advance(Number((command as { to_ms?: unknown }).to_ms));
+  probe.handlers["clock.set"] = (command) => clock.set(Number((command as { to_ms?: unknown }).to_ms));
   probe.handlers["clock.now"] = () => clock.state();
   return clock;
 }

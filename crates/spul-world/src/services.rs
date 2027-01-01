@@ -216,6 +216,8 @@ pub struct OpenCall {
     /// Whether it is a page's, and follows a redirect: the page knows it by
     /// the URL it asked for first.
     pub redirected: bool,
+    /// What shows the document it asks for (see [`PageRequest`]).
+    pub document: Option<String>,
     /// The browser's name for it, when it is a page's.
     pub key: Option<PageKey>,
     /// Whether it is a page's, which has given up on it (see
@@ -257,6 +259,9 @@ pub struct PageRequest {
     pub path: String,
     /// Whether the browser follows a redirect with it.
     pub redirected: bool,
+    /// The browsing context, a tab or a frame, that shows the document it
+    /// asks for. `None` when it asks for something else.
+    pub document: Option<String>,
     /// As the browser sends them, `host` included.
     pub headers: HeaderMap,
     pub body: Bytes,
@@ -753,6 +758,7 @@ impl ServiceGate {
         );
         if let Some(open) = self.shared.lock().open.get_mut(&call.id) {
             open.redirected = request.redirected;
+            open.document.clone_from(&request.document);
             open.key = Some(request.key);
         }
         call.base.faults.clone_from(&request.faults.refs);
@@ -1485,6 +1491,7 @@ impl<'a> Call<'a> {
             held: None,
             queued: from == BROWSER && !base.periodic,
             redirected: false,
+            document: None,
             key: None,
             given_up: false,
         };

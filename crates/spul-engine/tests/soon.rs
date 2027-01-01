@@ -239,6 +239,41 @@ async fn an_animation_that_never_ends_moves_the_clock_for_no_tap_after_it_began(
     app.end().await;
 }
 
+/// A page with no script waits for work this way: it asks the server again
+/// every few seconds. That is the browser's own timer, on real time.
+#[tokio::test]
+async fn a_page_s_own_refresh_waits_for_the_clock() {
+    let refresh = |content: &str, says: &str| {
+        format!("<meta http-equiv=refresh content=\"{content}\"><script>say('{says}')</script>")
+    };
+    let pages = [
+        ("/", refresh("1", "Waiting")),
+        ("/to", refresh("1; URL='/done'", "Leaving")),
+        ("/done", "<script>say('Done')</script>".into()),
+        ("/gone", refresh("0;url=/done", "Moved")),
+    ];
+    let pages: Vec<_> = pages.iter().map(|(at, html)| (*at, &**html)).collect();
+    let Some(app) = app("", &pages).await else {
+        return;
+    };
+    let advance = |ms: u64| app.call(Method::ClockAdvance, json!({ "ms": ms }));
+    // Longer than the browser would have waited.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(app.says().await, ["Waiting at 0"]);
+    advance(999).await.unwrap();
+    assert_eq!(app.says().await, ["Waiting at 0"]);
+    advance(1).await.unwrap();
+    assert_eq!(app.says().await, ["Waiting at 1000"]);
+    app.open("/to").await.unwrap();
+    assert_eq!(app.says().await, ["Leaving at 1000"]);
+    advance(1000).await.unwrap();
+    assert_eq!(app.says().await, ["Done at 2000"]);
+    // One that waits for nothing is followed at once.
+    app.open("/gone").await.unwrap();
+    assert_eq!(app.says().await, ["Done at 2000"]);
+    app.end().await;
+}
+
 #[tokio::test]
 async fn a_page_a_soon_timer_opens_starts_where_the_clock_is() {
     let first = r#"<button onclick="setTimeout(() => location.href = '/next', 30)">Go</button>"#;

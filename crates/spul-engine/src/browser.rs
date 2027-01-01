@@ -509,7 +509,13 @@ impl Live {
         };
         let slice = self.slice()?;
         let holder = self.gate.lock().await.as_ref().map(SessionGate::holder)?;
-        Some(Front::new(page.tab.as_ref(), slice, holder, &page.recorder))
+        Some(Front::new(
+            page.tab.context(),
+            page.tab.as_ref(),
+            slice,
+            holder,
+            &page.recorder,
+        ))
     }
 
     /// The app as settling and the clock take it: `front`, if there is one.
@@ -577,6 +583,30 @@ impl Live {
         let page = self.app(&front);
         let settled = soon.settle_page(page, self.writer.as_ref(), LOAD_CEILING);
         settled.await.map_err(|e| explain(&front, e))?;
+        self.settle_slice().await
+    }
+
+    /// Opens `url`, and says whether its page may have begun at an earlier
+    /// time than the clock's: a service may wait for a timer before it
+    /// answers.
+    async fn load(&self, url: &str) -> EngineResult<bool> {
+        let front = self.front().await;
+        let documents = self.documents();
+        let opening = self.place.open(url);
+        match self.soon(&front, &documents) {
+            Some(soon) => soon.open(self.writer.as_ref(), opening).await,
+            None => Ok(opening.await.map(|()| false)?),
+        }
+    }
+
+    /// Puts a page that began at an earlier time where the clock is.
+    async fn catch_up(&self) -> EngineResult<()> {
+        let front = self.front().await;
+        let documents = self.documents();
+        if let Some(soon) = self.soon(&front, &documents) {
+            let caught = soon.catch_up(self.app(&front), self.writer.as_ref(), LOAD_CEILING);
+            caught.await.map_err(|e| explain(&front, e))?;
+        }
         self.settle_slice().await
     }
 
@@ -1590,8 +1620,11 @@ impl Browsers {
         *live.mounted.lock().await = None;
         live.writer.trace(|t| t.calling("open"));
         let result = async {
-            live.place.open(&params.url).await?;
+            let late = live.load(&params.url).await?;
             let settled = live.settle(SettleFrom::Load, None).await?;
+            if late {
+                live.catch_up().await?;
+            }
             // A page's own are on the run already: its recorder hears them.
             if let Place::Native(_) = live.place {
                 for (level, text) in settled.logs {
@@ -1913,9 +1946,6 @@ impl Browsers {
     /// documents start where the clock is. That is done whether or not the
     /// advance succeeded, since a page that did not settle has still moved.
     /// A real clock cannot be moved: that is the caller's mistake.
-    ///
-    /// Known gap: a document that loads during the advance (a timer that
-    /// navigates, say) starts at the clock's old position.
     pub(crate) async fn clock_advance(
         &self,
         session: &Session,
@@ -1935,12 +1965,17 @@ impl Browsers {
                 &params,
                 LOAD_CEILING,
                 front.as_ref().map(|f| f as &dyn Beside),
+                Some(documents.as_ref()),
             )
             .await
             .map_err(|e| explain(&front, e));
         drop(front);
         live.end_trace().await;
-        let replaced = documents.start_with(&clock.probe_config()).await;
+        // Chrome does not answer that while the tab waits for a page.
+        let replaced = match clock.is_ahead() {
+            true => Ok(()),
+            false => documents.start_with(&clock.probe_config()).await,
+        };
         let result = match (result, replaced) {
             (Ok(_), Err(e)) => Err(e),
             (Err(e), Err(lost)) => {
@@ -2240,6 +2275,8 @@ async fn go(
         tab.traverse_history(HistoryStep::Forward).await?;
         settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
     }
+    // The page may have been kept as it was, at the time that it was left.
+    live.catch_up().await?;
     if settled.navigated {
         // Of a harness page that comes back, Spul no longer knows what is
         // mounted in it.

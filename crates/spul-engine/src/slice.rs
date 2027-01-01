@@ -1028,6 +1028,44 @@ impl Live {
         })
     }
 
+    /// What ticks whenever the services' work, or the calls between them,
+    /// change.
+    pub(crate) fn changes(
+        &self,
+    ) -> (
+        tokio::sync::watch::Receiver<u64>,
+        tokio::sync::watch::Receiver<u64>,
+    ) {
+        (self.hub.changes(), self.gate.changes())
+    }
+
+    /// When the next timer is due, if the slice waits for one that was set for
+    /// what is under way, or for an answer a fault holds, and has stood still
+    /// for `watch`. `None` if it does not, or something changed meanwhile.
+    pub(crate) async fn waits_for_timer(&self, watch: Duration) -> EngineResult<Option<f64>> {
+        match self.settle().await {
+            Ok(()) => {}
+            Err(e) if e.data.kind == ErrorKind::NotIdle => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let (mut work, mut calls) = self.changes();
+        if self.standing() != Standing::Waiting {
+            return Ok(None);
+        }
+        let states = self.hub.now(&self.session).await?;
+        let held = self.gate.open_calls().into_iter();
+        let mut held = held.filter_map(|c| c.held);
+        if !held.any(|h| matches!(h, Held::Until(_))) && !self.timers_set(&states, false) {
+            return Ok(None);
+        }
+        tokio::select! {
+            biased;
+            _ = work.changed() => Ok(None),
+            _ = calls.changed() => Ok(None),
+            () = quiet::passes(watch) => Ok(self.next_due()),
+        }
+    }
+
     /// Moves every service's clock to `stop`, the next time one has a timer
     /// due or before it, and lets the slice settle there. Gives how many
     /// timers ran.

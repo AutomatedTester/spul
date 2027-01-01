@@ -450,6 +450,28 @@ test("the probe answers clock.advance and clock.now on __spulProbe", async () =>
   });
 });
 
+test("a page that began too early is put where the clock is, and its timers have as long to go", async () => {
+  const p = installed();
+  const ran: string[] = [];
+  p.win.setTimeout(() => ran.push("toast"), 3000);
+  p.win.requestAnimationFrame((t: number) => ran.push(`frame at ${Math.round(t)}`));
+  await p.clock.advance(START + 10);
+  const at = p.win.performance.now();
+  const probe = probeGlobal(p.win);
+  assert.deepEqual(await probe.call!({ type: "clock.set", to_ms: START + 6000 } as never), {
+    now_ms: START + 6000,
+    fired: 0,
+    pending: 2,
+    next_due_ms: START + 5990 + 1000 / 60,
+  });
+  assert.deepEqual([ran, p.win.performance.now(), p.win.Date.now()], [[], at, START + 6000]);
+  await p.clock.advance(START + 8989);
+  assert.deepEqual(ran, ["frame at 17"]);
+  await p.clock.advance(START + 8990);
+  assert.deepEqual(ran, ["frame at 17", "toast"]);
+  assert.throws(() => p.clock.set(START), /before its position/);
+});
+
 test("every advance marks the page busy with clock first, so the daemon can settle after it", async () => {
   const p = installed();
   const marks: string[] = [];

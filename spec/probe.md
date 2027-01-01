@@ -73,6 +73,7 @@ globalThis.__spulProbe = {
   | `register` | `null` |
   | `mark` | `null` |
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
+  | `clock.set` | `ProbeClockState` |
   | `clock.now` | `ProbeClockState` |
   | `navigation.ended` | `null` |
   | `import.started` | `null` |
@@ -545,13 +546,37 @@ the animations the page drives, `Math.random` and
   - Moving the clock runs everything due by then, whoever set it, also in
     the services. Services' own timers and responses a world holds are not
     sought out: those wait for `clock.advance`, which itself moves exactly
-    as far as it was asked to.
+    as far as it was asked to. A page on its way, below, is the exception.
+  - A page on its way to another, or one that `app.open` opens, may wait for
+    a service that itself waits for the clock, as one does that tries a
+    failed call again a second later. Nothing can be asked of such a page:
+    Chrome runs no script in a tab until the answer is there. So whatever
+    waits for the page, `clock.advance` and going back or forward too, moves
+    the clock to the services' next timers until they have answered. It does
+    so only for a timer set since the request came, or an answer a fault
+    holds, and by 60 seconds at most. The services have to stand still for
+    three seconds of real time first, and for half a second before each move
+    after that: one may be at work that no probe reports, with a timer beside
+    it that gives up on that.
+  - The page that comes then began at the time before, and is put where the
+    clock is once it has settled (`clock.set`, below). A frame on its way to
+    another page is not sought out.
+  - The same goes for a page that the browser kept and shows again, on the
+    way back or forward: its timers stood still while it was away.
   - A document that loads after such a move starts at the clock's new
     position, so the daemon replaces the clock's preload script before it
     moves on.
   - A wait that moved the clock writes one `advance` event with the reason
     `settle` when it ends, also when it ends in `not_idle`: from where to
     where, how many timers fired in all, and the action as its cause.
+- **A page's own refresh.** A page with `<meta http-equiv="refresh">` loads
+  itself or another again by the browser's own timer, as a page without
+  scripts does that waits for work to be done. The probe puts it on the clock:
+  it is a timer set as the page has loaded, and the navigation that the
+  browser would begin on real time is cancelled. One due in 0 seconds is due
+  now, so the page it leads to is the one that settles. A `Refresh` header
+  stays on real time, since no script can read it, and so does an element in
+  a browser without the Navigation API, or one added after the page loaded.
 - **Moving.** `clock.advance` with `to_ms` runs every timer and animation
   frame due at or before `to_ms`, in due order (ties in the order they were
   scheduled), with the clock set to each one's due time while it runs, then
@@ -563,7 +588,13 @@ the animations the page drives, `Math.random` and
   document last. So what a frame's advance leaves pending has been
   reported to the top-level document before its advance sends the
   `clock` mark, and the idle after the mark covers the frames too.
-- **Replies.** Both reply `ProbeClockState`: the clock's position, the
+- **A page that began too early.** A document may load after the clock has
+  moved on from where its preload script says it starts. `clock.set` with
+  `to_ms` puts its clock there as if it had begun that much later: nothing
+  runs, `performance.now` reads what it did, and each timer and animation
+  frame has as long to go as before. Only the times it has read from `Date`
+  stay that much early. A `to_ms` before the clock's position is a tool error.
+- **Replies.** All three reply `ProbeClockState`: the clock's position, the
   number of timers and frames this command ran, the number still pending,
   and when the earliest is due (`null` when none is).
 - **What escapes.** Time the probe cannot take over, such as a worker's

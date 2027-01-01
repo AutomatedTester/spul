@@ -80,6 +80,53 @@ var __spulClock = (() => {
     };
   }
 
+  // src/refresh.ts
+  var LATEST_MS = 2 ** 31 - 1;
+  function parseRefresh(content) {
+    const found = /^\s*(\d*)([\d.]*)(?:$|(?=[;,\s])\s*[;,]?\s*(.*)$)/s.exec(content);
+    if (!found || !(found[1] || found[2])) return void 0;
+    const ms = Number(found[1]) * 1e3;
+    if (ms > LATEST_MS) return void 0;
+    let url = found[3] ?? "";
+    url = /^url\s*=\s*(.*)$/is.exec(url)?.[1] ?? url;
+    const quote = url[0];
+    if (quote === '"' || quote === "'") url = url.slice(1).split(quote)[0];
+    return { ms, url: url.trim() };
+  }
+  var EARLY_MS = 50;
+  function scripted() {
+    const stack = new Error().stack;
+    const frames = typeof stack === "string" ? stack.split("\n").filter((l) => l && !/^\w*Error/.test(l)) : [];
+    return frames.length > 2;
+  }
+  function holdRefresh(win, setTimer, realNow) {
+    const { navigation, location } = win;
+    if (!navigation || !location || !win.addEventListener) return;
+    let held;
+    const hold = () => {
+      const all = [...win.document?.querySelectorAll?.('meta[http-equiv="refresh" i]') ?? []];
+      const read = all.map((meta) => parseRefresh(meta.content ?? ""));
+      const first = read.filter((r) => r !== void 0).sort((a, b) => a.ms - b.ms)[0];
+      if (!first) return;
+      let target = location.href;
+      try {
+        if (first.url) target = new URL(first.url, win.document?.baseURI ?? location.href).href;
+      } catch {
+        return;
+      }
+      if (/^javascript:/i.test(target)) return;
+      held = { target, from: realNow() + first.ms - EARLY_MS };
+      setTimer(() => target === location.href ? location.reload() : location.replace(target), first.ms);
+    };
+    navigation.addEventListener("navigate", (e) => {
+      if (!held || !e.cancelable || e.userInitiated || scripted()) return;
+      if (e.destination.url !== held.target || realNow() < held.from) return;
+      held = void 0;
+      e.preventDefault();
+    });
+    win.addEventListener("load", hold, { once: true });
+  }
+
   // src/clock.ts
   var TIMER = "timer";
   var CLOCK = "clock";
@@ -248,6 +295,35 @@ var __spulClock = (() => {
         this.#hooks.settled();
       }
       return this.state(fired);
+    }
+    /**
+     * Puts the clock at `to`, as if the document had begun that much later: for
+     * one that loaded once the clock had moved on. Runs nothing, and each timer
+     * and frame has as long to go as before.
+     */
+    set(to) {
+      if (!(to >= this.#now)) {
+        throw new Error(`cannot put the clock at ${to}: that is before its position, ${this.#now}`);
+      }
+      if (this.#advancing) throw new Error("the clock is already moving");
+      const later = to - this.#now;
+      this.#start += later;
+      this.#now = to;
+      const chains = /* @__PURE__ */ new Set();
+      for (const timer of this.#timers.values()) {
+        timer.due += later;
+        chains.add(timer.chain);
+      }
+      for (const cb of this.#frame?.callbacks.values() ?? []) {
+        cb.end += later;
+        chains.add(cb.chain);
+      }
+      for (const chain of chains) {
+        chain.start += later;
+        if (chain.frames !== void 0) chain.frames += later;
+      }
+      this.#hooks.changed();
+      return this.state();
     }
     /** Waits a task, so the microtasks queued so far run first. */
     #yield() {
@@ -460,8 +536,10 @@ var __spulClock = (() => {
     win.cancelIdleCallback = (id) => clock.clearTimer(id, true);
     installRandom(win, seededRandom(config.seed));
     installEscapes(win, send);
+    holdRefresh(win, (cb, ms) => clock.setTimer(cb, ms, false), realNow);
     const probe = probeGlobal(win);
     probe.handlers["clock.advance"] = (command) => clock.advance(Number(command.to_ms));
+    probe.handlers["clock.set"] = (command) => clock.set(Number(command.to_ms));
     probe.handlers["clock.now"] = () => clock.state();
     return clock;
   }

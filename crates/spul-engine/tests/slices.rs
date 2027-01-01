@@ -3578,6 +3578,184 @@ async fn a_tap_reaches_every_service_behind_the_page_in_one_trace() {
     assert!(run.nondeterminism.is_empty(), "{:?}", run.nondeterminism);
 }
 
+/// A shop that answers at once at `/`, and elsewhere a second later, as one
+/// does that tries a failed call again.
+const WAITS_TO_ANSWER: &str = r#"
+import http.server, os, subprocess, sys, threading, time
+
+PAGE = """<!doctype html><meta charset=utf-8><body><a href=/later>Go</a>
+<form method=post action=/sent><button>Send</button></form>
+<button id=time>Time</button><button id=soon>Soon</button><a href=/hour>Hour</a>
+<h1></h1><p id=saved>Saved it</p><script>
+setTimeout(() => document.querySelector('#saved').remove(), 3000);
+document.querySelector('#soon').onclick = () =>
+  setTimeout(() => location.assign('/twice'), 5000);
+document.querySelector('#time').onclick = () =>
+  document.querySelector('h1').textContent =
+    location.pathname + ' at ' + (Date.now() - Date.parse('2026-01-01T00:00:00Z'));
+</script>"""
+
+def work(seconds):
+    # No probe hears of it.
+    subprocess.run([sys.executable, "-S", "-c", f"import time; time.sleep({seconds})"],
+                   env={k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "SPUL"))})
+
+seen = set()
+threading.Thread(target=lambda: time.sleep(3600), daemon=True).start()
+
+class Web(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        waits = {"/": [], "/healthz": [], "/twice": [1, 2], "/hour": [3600], "/slow": [],
+                 "/guarded": [], "/broken": [1], "/again": [2] if "/again" in seen else []}
+        seen.add(self.path)
+        for s in waits.get(self.path, [1]):
+            time.sleep(s)
+        if self.path == "/slow": work(4)
+        if self.path == "/guarded":
+            guard = threading.Timer(10, lambda: None)
+            guard.start()
+            work(0.5)
+            guard.cancel()
+        if self.path == "/broken": return self.connection.close()
+        # Chrome asks for a page again on the way back unless it got a 200.
+        status = 203 if self.path == "/again" else 200
+        self.rfile.read(int(self.headers.get("content-length", 0)))
+        self.send_response(status)
+        self.send_header("content-type", "text/html")
+        self.send_header("content-length", str(len(PAGE)))
+        self.end_headers()
+        self.wfile.write(PAGE.encode())
+    do_POST = do_GET
+
+http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web).serve_forever()
+"#;
+
+/// A session with a page of it.
+async fn waiting_to_answer() -> Option<(tempfile::TempDir, Api)> {
+    let dir = repo(TIMED, "");
+    std::fs::write(dir.path().join("app.py"), WAITS_TO_ANSWER).unwrap();
+    let api = behind(dir.path()).await?;
+    Some((dir, api))
+}
+
+impl Api {
+    async fn open(&self, path: &str) -> Result<Value, Error> {
+        let params = json!({"url": format!("http://shop{path}")});
+        self.call(Method::AppOpen, params).await
+    }
+
+    async fn follow(&self, link: &str) -> Result<Value, Error> {
+        let locator = json!({"role": "link", "name": link});
+        let params = json!({"intent": "tap", "locator": locator});
+        self.call(Method::ActPerform, params).await
+    }
+
+    /// Where the page is and what it has for the time.
+    async fn time(&self) -> String {
+        self.tap("Time").await;
+        self.says().await.pop().unwrap()
+    }
+
+    async fn shows(&self, text: &str) -> bool {
+        let tree = self.call(Method::TreeGet, json!({})).await.unwrap();
+        tree.to_string().contains(text)
+    }
+}
+
+#[tokio::test]
+async fn a_service_that_waits_before_it_answers_a_page_gets_the_time() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    api.open("/first").await.unwrap();
+    assert_eq!(api.time().await, "/first at 1000");
+    let gone = api.follow("Go").await.unwrap();
+    assert_eq!(gone["outcome"], "pass", "{gone}");
+    assert_eq!(api.time().await, "/later at 2000");
+    api.tap("Send").await;
+    assert_eq!(api.time().await, "/sent at 3000");
+    // What the page set as it loaded has as long to go as it said.
+    assert!(api.shows("Saved it").await);
+    api.advance(2999).await;
+    assert!(api.shows("Saved it").await);
+    api.advance(1).await;
+    assert!(!api.shows("Saved it").await);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn going_back_to_a_page_that_waits_ends_once_it_is_there() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    api.open("/again").await.unwrap();
+    api.follow("Go").await.unwrap();
+    assert_eq!(api.time().await, "/later at 1000");
+    let back = json!({"event": "back"});
+    api.call(Method::AppLifecycle, back).await.unwrap();
+    assert_eq!(api.time().await, "/again at 3000");
+    // A page that Chrome kept stood still meanwhile, and so did its timers.
+    api.open("/kept").await.unwrap();
+    api.advance(1000).await;
+    api.follow("Go").await.unwrap();
+    assert_eq!(api.time().await, "/later at 6000");
+    let back = json!({"event": "back"});
+    api.call(Method::AppLifecycle, back).await.unwrap();
+    assert_eq!(api.time().await, "/kept at 6000");
+    api.advance(1999).await;
+    assert!(api.shows("Saved it").await);
+    api.advance(1).await;
+    assert!(!api.shows("Saved it").await);
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn an_advance_that_leads_to_a_page_that_waits_ends_once_it_is_there() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    api.tap("Soon").await;
+    let moved = api.advance(5000).await;
+    assert_eq!(moved["to"], 8_000_000_000_u64, "{moved}");
+    assert_eq!(api.time().await, "/twice at 8000");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_page_whose_service_is_at_work_leaves_the_clock_where_it_is() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    for path in ["/slow", "/guarded"] {
+        api.open(path).await.unwrap();
+        assert_eq!(api.time().await, format!("{path} at 0"));
+    }
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_page_opened_after_one_that_never_came_has_the_time() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    api.open("/broken").await.unwrap_err();
+    api.open("/").await.unwrap();
+    assert_eq!(api.time().await, "/ at 1000");
+    api.end().await;
+}
+
+#[tokio::test]
+async fn a_page_that_waits_for_an_hour_has_not_settled() {
+    let Some((_dir, api)) = waiting_to_answer().await else {
+        return;
+    };
+    let error = api.follow("Hour").await.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::NotIdle, "{error:?}");
+    let wanted = "the next page waits for the session's services";
+    assert!(error.message.contains(wanted), "{error:?}");
+}
+
 /// A form without JavaScript sends its file as it loads the next page. Chrome
 /// does not tell a file's bytes of a request that it holds.
 #[tokio::test]
