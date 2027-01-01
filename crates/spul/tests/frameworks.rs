@@ -430,6 +430,93 @@ fn a_nest_app_and_an_express_app_start_as_their_scripts_do() {
     );
 }
 
+const MONGOOSE: &str = r#"{ "name": "orders", "scripts": { "start": "node server.js" }, "dependencies": { "express": "5", "mongoose": "9" } }"#;
+
+#[test]
+fn an_app_on_mongodb_has_a_database_that_starts_empty() {
+    let (text, table) = configured(&[
+        ("package.json", MONGOOSE),
+        (
+            ".env.example",
+            "MAIL_KEY=x\nMONGO_URL=\"mongodb://localhost/orders\"\n",
+        ),
+    ]);
+    same(
+        &table,
+        r#"
+        [services.orders]
+        start = ["node", "server.js"]
+        runtime = "node"
+        port = 4001
+        database = "orders"
+        env = { NODE_ENV = "production" }
+
+        [databases.orders]
+        engine = "mongodb"
+        variable = "MONGO_URL"
+
+        [slices.orders]
+        services = ["orders"]
+
+        [world]
+        slice = "orders"
+        "#,
+    );
+    assert!(text.contains("It starts empty"), "{text}");
+    assert!(text.contains("asks for MAIL_KEY."), "{text}");
+}
+
+#[test]
+fn an_app_on_mongodb_has_the_command_that_makes_its_indexes() {
+    let app = MONGOOSE.replace(
+        "\"start\"",
+        "\"migrate\": \"node scripts/migrate.js\", \"start\"",
+    );
+    says(
+        &[("package.json", &app), ("scripts/migrate.js", "")],
+        &[
+            "engine = \"mongodb\"\n\n[databases.orders.migrate]\ncommand = [\"node\", \"scripts/migrate.js\"]",
+            "gets its URL as MONGODB_URI",
+        ],
+        &["variable =", "It starts empty"],
+    );
+}
+
+#[test]
+fn mongodb_is_found_through_prisma_and_in_python_and_beside_postgres() {
+    let app = |needs: &str| {
+        format!(
+            r#"{{ "name": "orders", "scripts": {{ "start": "node server.js" }}, "dependencies": {{ "express": "5", {needs} }} }}"#
+        )
+    };
+    says(
+        &[
+            ("package.json", &app(r#""@prisma/client": "6""#)),
+            (
+                "prisma/schema.prisma",
+                "datasource db { provider = \"mongodb\" }",
+            ),
+        ],
+        &["engine = \"mongodb\""],
+        &["postgres"],
+    );
+    for driver in ["pymongo>=4.13", "beanie", "mongoengine"] {
+        let project = format!(
+            "[project]\nname = \"api\"\ndependencies = [\"fastapi[standard]\", \"{driver}\"]\n"
+        );
+        says(
+            &[("pyproject.toml", &project), ("main.py", "")],
+            &["engine = \"mongodb\"", "database = \"api\""],
+            &["migrate]"],
+        );
+    }
+    says(
+        &[("package.json", &app(r#""pg": "8", "mongodb": "7""#))],
+        &["It uses Postgres, and", "It uses MongoDB too"],
+        &["[databases."],
+    );
+}
+
 #[test]
 fn an_app_that_nothing_says_how_to_start_is_only_named() {
     let (_dir, root) = repo(&[
