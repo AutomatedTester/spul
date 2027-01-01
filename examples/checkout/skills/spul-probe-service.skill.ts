@@ -74,8 +74,10 @@ scenario("spul-probe-service", "pricing gets the probe it was declared without",
       // As above.
       agent.kept("contract");
       // Nothing has run here yet, so this selects every test: that a changed
-      // [services] table does is for the build graph's own tests.
-      agent.keep("tests", await agent.call("test.run", { selection: "affected" }));
+      // [services] table does is for the build graph's own tests. Only the
+      // checkout's and pricing's: the probe's own take minutes, and say
+      // nothing of a service that is given one.
+      agent.keep("tests", await agent.call("test.run", { selection: "affected", filter: "checkout" }));
     },
   }),
   reached: async (agent, project) => {

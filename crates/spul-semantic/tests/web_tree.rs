@@ -766,6 +766,9 @@ graphics-document "Mark"
         html: r##"<iframe title="Ad" srcdoc="<p>x</p>"></iframe>"##,
         tree: r##"
 iframe "Ad" [focusable]
+  document ""
+    paragraph ""
+      text "x"
 "##,
     },
     Fixture {
@@ -827,6 +830,11 @@ async fn every_fixture_produces_its_expected_tree() {
     let mut failures = Vec::new();
     for f in FIXTURES {
         page.load(f.html).await;
+        // A frame in it has loaded by then too.
+        page.eval(
+            "if (document.readyState !== 'complete') await new Promise((r) => addEventListener('load', r))",
+        )
+        .await;
         let (_, root) = within(page.tree.snapshot()).await.unwrap();
         let got = outline_children(&root);
         let want = expected(f, page.browser.kind()).trim_matches('\n');
@@ -1227,20 +1235,25 @@ async fn diffs_applied_in_order_by_the_daemon_store_rebuild_the_latest_tree() {
 }
 
 #[tokio::test]
-async fn only_the_top_level_document_runs_the_tree_probe() {
+async fn only_the_top_level_document_sends_diffs() {
     let Some(page) = Page::launch().await else {
         return;
     };
-    // Frames share the probe channel; their diffs could not be told apart
-    // from the page's, so the probe stays out of them.
+    // Frames share the probe channel, and their diffs could not be told
+    // apart from the page's.
     page.load(r#"<p>Top</p><iframe srcdoc="<button>In</button>"></iframe>"#)
         .await;
     page.eval(r#"await new Promise((r) => frames[0].document.readyState === "complete" ? r() : frames[0].addEventListener("load", r))"#)
         .await;
-    assert_eq!(
-        page.eval_value("typeof frames[0].__spulProbe").await,
-        "undefined"
-    );
+    let (v, root) = within(page.tree.snapshot()).await.unwrap();
+    assert!(format!("{root:?}").contains("\"In\""), "{root:?}");
+    page.eval(
+        r#"frames[0].document.querySelector("button").textContent = "Out"; await new Promise((r) => setTimeout(r, 50)); document.querySelector("p").textContent = "Changed""#,
+    )
+    .await;
+    let d = diffs_after(&page, v).await;
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(!format!("{d:?}").contains("Out"), "{d:?}");
     page.close().await;
 }
 
