@@ -168,15 +168,17 @@
       "additionalProperties": false
     },
     "Locator": {
-      "description": "Find an element by meaning: a role, a name and optionally the element it sits inside. A test handle is the escape hatch for elements with no perceivable identity. When several elements match and exactly one of them is not hidden, it is that one; otherwise several matches are ambiguous.",
+      "description": "Find an element by meaning: a role, its accessible name and optionally the element it sits inside. name is the whole name; contains is a part of it, as in 8 documents for a text that says 8 documents found. In both, case counts, and runs of whitespace count as one space. A test handle is the escape hatch for elements with no perceivable identity. When several elements match and exactly one of them is not hidden, it is that one; otherwise several matches are ambiguous.",
       "type": "object",
       "properties": {
         "role": { "type": "string", "minLength": 1 },
         "name": { "type": "string" },
+        "contains": { "type": "string", "pattern": "\\S" },
         "within": { "$ref": "#/$defs/Locator" },
         "handle": { "type": "string", "minLength": 1 }
       },
       "oneOf": [{ "required": ["role"] }, { "required": ["handle"] }],
+      "not": { "anyOf": [{ "required": ["name", "contains"] }, { "required": ["handle", "contains"] }] },
       "additionalProperties": false
     },
     "Node": {
@@ -364,10 +366,10 @@
           "additionalProperties": false
         },
         {
-          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
+          "description": "Asks how to scroll the node of this id into view if a panel, not the page, cuts it off. bounds is the part of it to bring into view, in viewport CSS pixels, as when it is a frame and what matters is something in it; left out, it is the whole node. Replies ProbeWheel, the next turn of the wheel, or null if no panel cuts it off, none can be reached or there is no such node: null does not say that it is in view.",
           "type": "object",
           "required": ["type", "node"],
-          "properties": { "type": { "const": "wheel" }, "node": { "type": "string" } },
+          "properties": { "type": { "const": "wheel" }, "node": { "type": "string" }, "bounds": { "$ref": "#/$defs/Bounds" } },
           "additionalProperties": false
         },
         {
@@ -486,7 +488,25 @@
       "required": ["version", "root"],
       "properties": {
         "version": { "type": "integer", "minimum": 0 },
-        "root": { "$ref": "#/$defs/Node" }
+        "root": { "$ref": "#/$defs/Node" },
+        "frames": {
+          "description": "The frames in this document's tree, in document order; absent if there are none. globalThis.__spulProbe.frames has their windows, in the same order.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/ProbeFrame" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ProbeFrame": {
+      "description": "Where a frame shows its page: node is the id of the frame's own node in this document's tree. A point x, y of the frame's viewport is at left + x * scale, top + y * scale of this document's.",
+      "type": "object",
+      "required": ["node", "left", "top", "scale"],
+      "properties": {
+        "node": { "type": "string" },
+        "left": { "type": "number" },
+        "top": { "type": "number" },
+        "scale": { "type": "number", "exclusiveMinimum": 0 }
       },
       "additionalProperties": false
     },
@@ -757,8 +777,8 @@
       "additionalProperties": false
     },
     "Lifecycle": {
-      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. back and forward: the person goes one step back or forward in the app's history, with the browser's own button or the platform's, not one the app shows; on web, with no step to go to, it fails as the app's failure (not_actionable). offline: the app loses its network, and each request it makes from then on fails, whatever would have answered it, until online gives it back. An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
-      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "offline", "online"]
+      "description": "Something the platform does to the app that the app does not do itself. background: the app leaves the screen. foreground: it comes back. terminate: the platform ends the app; the next foreground starts it again. open_link: the platform hands the app a link (url). push: a push message arrives (payload, delivered as its JSON text). install_over: the app is updated in place to the build under test, keeping its data. back and forward: the person goes one step back or forward in the app's history, with the browser's own button or the platform's, not one the app shows; on web, with no step to go to, it fails as the app's failure (not_actionable). reload: the person loads the page again with the browser's own button; there is none in a native app. offline: the app loses its network, and each request it makes from then on fails, whatever would have answered it, until online gives it back. An event the platform has none of (install_over on web) fails with invalid_params, whose choices list the events it has; one the platform has but Spul cannot send there yet fails with not_implemented. spec/platforms.md says how each is sent on each platform.",
+      "enum": ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "reload", "offline", "online"]
     },
     "AppLifecycleParams": {
       "description": "Sends the session's app a lifecycle event, then answers once the app has settled after the event's lifecycle busy mark, as act.perform does after an input's, or, when the event shows another page in place of the marked one, once that page has. url is required for open_link and payload for push, and neither is allowed otherwise. Spul records it on the action stream (timeline LifecycleBody).",
@@ -899,7 +919,7 @@
       "required": ["session", "intent"],
       "properties": {
         "session": { "type": "string" },
-        "intent": { "enum": ["tap", "type", "choose", "scroll", "hover", "press", "upload", "drag"] },
+        "intent": { "description": "check and uncheck set a checkbox, a switch or the like: they press it only if it is not as asked, and fail with not_actionable if it is still not once the app has settled. check also picks a radio button; nothing unchecks one. A press checks a box that is partly checked, so uncheck fails on one without pressing it.", "enum": ["tap", "type", "choose", "scroll", "hover", "press", "upload", "drag", "check", "uncheck"] },
         "locator": { "description": "What to act on. Every intent needs it but press, whose key then goes to whatever has the focus. For upload it is what a person presses to pick files: a file input, or whatever else opens the same dialog.", "$ref": "#/$defs/Locator" },
         "text": { "description": "What to type. A date or time input takes what its value would be, whatever order it shows the parts in: 2026-12-31, 14:30, 2026-12-31T14:30, 2026-12 or 2026-W53. Any other text fails there with invalid_params, but for none, which empties it. For choose, the accessible name of the option to choose in the <select> or the listbox that locator finds. A name that no option there has fails with not_found, whose choices list those that could be chosen. choose can also find the option itself with locator, and then needs no text.", "type": "string" },
         "key": { "description": "What press presses: a character, such as a, or the name that KeyboardEvent.key has for a key, such as Escape, Enter, Tab or ArrowDown. Modifiers go before it, each with a +, as in Shift+Tab: Shift, Control, Alt, Meta, and ControlOrMeta, which is Meta on macOS and Control elsewhere. Space is the space bar. A letter after Shift is its capital, and any other character is itself: name !, and not Shift+1. A name that is no key fails with invalid_params. With locator, that element has to have the focus, or be one that text is typed into, which is pressed first to give it the focus.", "type": "string", "minLength": 1 },
@@ -961,8 +981,9 @@
       "additionalProperties": false
     },
     "AssertStateParams": {
+      "description": "Reads the settled app once and checks it. With a locator, expect is about the one element it finds, or, with count, about how many it finds. Without one, expect is url, about the page.",
       "type": "object",
-      "required": ["session", "locator", "expect"],
+      "required": ["session", "expect"],
       "properties": {
         "session": { "type": "string" },
         "locator": { "$ref": "#/$defs/Locator" },
@@ -972,11 +993,20 @@
             "visible": { "type": "boolean" },
             "enabled": { "type": "boolean" },
             "value": { "type": "string" },
-            "name": { "type": "string" }
+            "name": { "type": "string" },
+            "checked": { "description": "Whether a checkbox, radio button, switch or the like is ticked. One that is partly ticked is neither. An element of a role that is never ticked fails either way.", "type": "boolean" },
+            "selected": { "description": "Whether an option, tab, row or the like is selected. An element of a role that is never selected fails either way.", "type": "boolean" },
+            "current": { "description": "Whether the element says that it is the current one of its set (aria-current), such as the link to the page that is open.", "type": "boolean" },
+            "count": { "description": "How many elements the locator finds that are not hidden. Several are not ambiguous here. It goes alone.", "type": "integer", "minimum": 0 },
+            "url": { "description": "The page's address, where * matches any run of characters. One that starts with / is compared with what comes after the origin: the path, query and fragment. It goes alone, without a locator.", "type": "string", "minLength": 1 }
           },
+          "dependentSchemas": { "count": { "maxProperties": 1 }, "url": { "maxProperties": 1 } },
           "additionalProperties": false
         }
       },
+      "if": { "properties": { "expect": { "required": ["url"] } } },
+      "then": { "properties": { "locator": false } },
+      "else": { "required": ["locator"] },
       "additionalProperties": false
     },
     "AssertHistoryParams": {
@@ -1178,7 +1208,7 @@
       "additionalProperties": false
     },
     "DatabaseSnapshot": {
-      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a Redis database, template names the file with its keys that restore puts back instead.",
+      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a Redis or a MongoDB database, template names the file with what it held, which restore puts back instead.",
       "type": "object",
       "required": ["name", "inputs", "template"],
       "properties": {

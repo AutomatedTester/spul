@@ -32,7 +32,10 @@ is fixed by `spec/probe.md`, "Service probes"; `probe/conformance` checks it.
   `ECONNREFUSED` and sent as `blocked`, and so is TLS to the ports of mail and
   FTP. The name of another machine has an address of its own that is nobody's
   (`dns.lookup`, `resolve4`), so a client that looks it up first is refused by
-  name, whatever the machine can look up. Connections to this machine are left alone. Worker threads do the
+  name, whatever the machine can look up. Connections to this machine are left
+  alone, but for one that asks a proxy other than Spul's for another machine, as
+  the `global-agent` package can: that is refused too, by what its HTTP request
+  says. One through a SOCKS proxy on this machine is not seen. Worker threads do the
   same, but for one made from text (`eval: true`) before Node.js 22.12. A UDP
   message is not seen.
 - **The clock.** Under a virtual clock: `Date`, `performance.now`,

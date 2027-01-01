@@ -86,11 +86,13 @@ export interface Bounds {
   height: number;
 }
 
-/** Find an element by meaning: a role and name, or a declared test handle.
+/** Find an element by meaning: a role and its accessible name, or a part of
+ * that (contains), or a declared test handle.
  * When several elements match and exactly one of them is not hidden, it is
  * that one; otherwise several matches are ambiguous. */
 export type Locator =
-  | { role: string; name?: string; within?: Locator }
+  | { role: string; name?: string; contains?: never; within?: Locator }
+  | { role: string; contains: string; name?: never; within?: Locator }
   | { handle: string; within?: Locator };
 
 export interface Node {
@@ -127,7 +129,7 @@ export type Platform =
   | { name: "android" | "ios"; version?: string; form?: Form };
 
 /** Something the platform does to the app. See spec/platforms.md. */
-export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "offline", "online"] as const;
+export const LIFECYCLE_EVENTS = ["background", "foreground", "terminate", "open_link", "push", "install_over", "back", "forward", "reload", "offline", "online"] as const;
 
 export type Lifecycle = (typeof LIFECYCLE_EVENTS)[number];
 
@@ -197,7 +199,7 @@ export type ProbeCommand =
   | { type: "snapshot" }
   | { type: "hitTest"; x: number; y: number }
   /** How to scroll this node into view if a panel, not the page, cuts it off. */
-  | { type: "wheel"; node: string }
+  | { type: "wheel"; node: string; bounds?: Bounds }
   /** Gets the <select> of the option of this node id ready for the keys that choose it. Null if there is none, or it is disabled or hidden. */
   | { type: "choose"; node: string }
   /** Ends the last choose, and closes the list. Says whether the option was chosen. */
@@ -232,6 +234,17 @@ export type ProbeCommand =
 export interface ProbeSnapshot {
   version: number;
   root: Node;
+  /** The frames in this document's tree, in document order; absent if there are none. */
+  frames?: ProbeFrame[];
+}
+
+/** Where a frame shows its page: a point x, y of the frame's viewport is at left + x * scale, top + y * scale of its parent's. */
+export interface ProbeFrame {
+  /** The id of the frame's own node in its parent's tree. */
+  node: string;
+  left: number;
+  top: number;
+  scale: number;
 }
 
 /** The reply to a hitTest command: the node id at the point, or null. */
@@ -315,6 +328,8 @@ export interface ProbeHook {
   call(command: ProbeCommand): unknown;
   /** The latest tree version, while the tree probe is installed. */
   version?: number;
+  /** The windows of the last snapshot's `frames`, in the same order. */
+  frames?: (Window | null)[];
 }
 
 export type Stream = "action" | "tree" | "network" | "log" | "clock" | "frame" | "service" | "span";
@@ -857,6 +872,26 @@ export interface AssertResult {
   error_code?: string;
 }
 
+/** What assert.state checks of one element. */
+export interface StateExpectation {
+  visible?: boolean;
+  enabled?: boolean;
+  value?: string;
+  name?: string;
+  /** Whether it is ticked; one partly ticked is neither. */
+  checked?: boolean;
+  selected?: boolean;
+  /** Whether it says it is the current one of its set (aria-current). */
+  current?: boolean;
+}
+
+/** What assert.state checks of the page. */
+export interface PageExpectation {
+  /** Its address, where * matches any run of characters. One that starts with
+   * / is compared with what comes after the origin. */
+  url: string;
+}
+
 /** Params and result for each method. */
 export interface Methods {
   "session.new": {
@@ -880,7 +915,7 @@ export interface Methods {
   "act.perform": {
     params: {
       session: string;
-      intent: "tap" | "type" | "choose" | "scroll" | "hover" | "press" | "upload" | "drag";
+      intent: "tap" | "type" | "choose" | "scroll" | "hover" | "press" | "upload" | "drag" | "check" | "uncheck";
       /** What to act on. Only press goes without: its key goes to whatever has the focus. */
       locator?: Locator;
       /** What to type, or the accessible name of the option to choose in the <select> or the listbox. */
@@ -900,11 +935,12 @@ export interface Methods {
     result: { version: number; root: Node; bytes: number; handles: string[] };
   };
   "assert.state": {
-    params: {
-      session: string;
-      locator: Locator;
-      expect: { visible?: boolean; enabled?: boolean; value?: string; name?: string };
-    };
+    params:
+      | { session: string; locator: Locator; expect: StateExpectation }
+      /** How many the locator finds that are not hidden. */
+      | { session: string; locator: Locator; expect: { count: number } }
+      /** The page's address; see PageExpectation. */
+      | { session: string; locator?: never; expect: PageExpectation };
     result: AssertResult;
   };
   "assert.history": {
