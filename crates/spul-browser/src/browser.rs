@@ -66,7 +66,7 @@ use crate::{
 mod system;
 
 pub(crate) use system::keep_profile_in;
-use system::{end_processes_naming, is_alive, signal, still_named, Users};
+use system::{end_processes_naming, is_alive, signal, still_named, Users, PROFILE_FREE};
 
 /// The BiDi channel the in-page probe sends on. Matches `CHANNEL` in
 /// `probe/web`.
@@ -1181,8 +1181,8 @@ impl Drop for Browser {
 
 /// Removes a browser's profile directory. Blocking. The browser's helper
 /// processes (renderers, the GPU process) can outlive it for a moment and
-/// still write there, so a removal that fails is tried again, for at most
-/// [`BROWSER_EXIT`].
+/// still write there, so a removal that fails is tried again, for about
+/// [`PROFILE_FREE`].
 pub(crate) fn remove_profile(mut profile: Profile) {
     profile.users.end();
     profile.dir.disable_cleanup(true);
@@ -1191,18 +1191,21 @@ pub(crate) fn remove_profile(mut profile: Profile) {
 
 fn remove_profile_dir(path: &Path) {
     end_processes_naming(path);
-    let deadline = std::time::Instant::now() + BROWSER_EXIT;
+    let deadline = std::time::Instant::now() + PROFILE_FREE;
     loop {
+        // Read before the try: one can take seconds, and what blocked it may
+        // be gone by its end.
+        let last = std::time::Instant::now() >= deadline;
         match std::fs::remove_dir_all(path) {
             // A process caught mid-exec (its command line briefly empty)
             // can be missed by the scan and write the profile back; look
             // again, and remove again if anything still names it.
-            Ok(()) if still_named(path) && std::time::Instant::now() < deadline => {
+            Ok(()) if !last && still_named(path) => {
                 end_processes_naming(path);
             }
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-            Err(e) if std::time::Instant::now() >= deadline => {
+            Err(e) if last => {
                 eprintln!("spul: could not remove {}: {e}", path.display());
                 return;
             }
