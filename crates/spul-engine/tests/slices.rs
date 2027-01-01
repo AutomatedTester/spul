@@ -4247,7 +4247,7 @@ fn repo_in_node(world: &str, app: &str) -> tempfile::TempDir {
 async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
     let dir = repo_in_node(TIMED, QUEUES);
     let api = start(dir.path()).await.unwrap();
-    let hours = 6;
+    let hours = 7;
     let params = json!({"ms": hours * 3_600_000});
     let moved = api.call(Method::ClockAdvance, params).await.unwrap();
     assert_eq!(moved["fired"], json!(hours * 3600 / 20 * 2), "{moved}");
