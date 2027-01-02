@@ -70,6 +70,23 @@ export interface Device {
   locale?: string;
   timezone?: string;
   viewport?: Viewport;
+  color_scheme?: "light" | "dark";
+  /** Whether the person prefers less motion. */
+  reduced_motion?: boolean;
+  /** What the browser says it is. */
+  user_agent?: string;
+  /** A touch screen: a tap is a finger's. */
+  touch?: boolean;
+  location?: Location;
+  /** What the person answers when the app asks, by the permission's name. */
+  permissions?: Record<string, "granted" | "denied">;
+}
+
+/** Where the device is, in degrees. accuracy is in metres, 1 when absent. */
+export interface Location {
+  latitude: number;
+  longitude: number;
+  accuracy?: number;
 }
 
 export interface SnapshotDecl {
@@ -94,13 +111,23 @@ interface AnswerFault {
   times?: number;
 }
 
+interface FaultTiming {
+  /**
+   * Whether it also meets the calls that services make while the slice
+   * starts. Without it, a fault begins once the slice is ready.
+   */
+  from_start?: boolean;
+}
+
 /** One declared fault. See spec/world.md. */
-export type Fault =
-  | { kind: "latency"; match: FaultMatch; ms: number }
-  | { kind: "drop"; match: FaultMatch; times?: number }
-  | { kind: "reorder"; match: FaultMatch; window: number }
-  | { kind: "partition"; between: [string, string] }
-  | (AnswerFault & ({ body?: string; json?: never } | { json: unknown; body?: never }));
+export type Fault = FaultTiming &
+  (
+    | { kind: "latency"; match: FaultMatch; ms: number }
+    | { kind: "drop"; match: FaultMatch; times?: number }
+    | { kind: "reorder"; match: FaultMatch; window: number }
+    | { kind: "partition"; between: [string, string] }
+    | (AnswerFault & ({ body?: string; json?: never } | { json: unknown; body?: never }))
+  );
 
 /**
  * Values replaced with REDACTED at capture: header values and URL query
@@ -128,6 +155,8 @@ export interface WorldSettings {
   clock?: ClockDecl;
   seed?: number;
   device?: Device;
+  /** Headers the app's servers get with each request of the browser, by name. */
+  headers?: Record<string, string>;
   /** The snapshot each test starts from: a key of World.snapshots. */
   snapshot?: string;
   /** The slice whose services run for real: a key of [slices]. */
@@ -188,7 +217,7 @@ export const DEFAULT_CLOCK_START = "2000-01-01T00:00:00Z";
  */
 export async function snapshotInputs(
   setupHash: string,
-  world: { device?: Device; clock?: ClockDecl; seed?: number },
+  world: { device?: Device; clock?: ClockDecl; seed?: number; headers?: Record<string, string> },
 ): Promise<string> {
   const device = world.device ?? {};
   const v = device.viewport;
@@ -199,6 +228,18 @@ export async function snapshotInputs(
     `locale=${device.locale ?? ""}`,
     `timezone=${device.timezone ?? ""}`,
     `viewport=${viewport}`,
+    // Only where given, so that the snapshots of before keep their ids.
+    ...(["color_scheme", "reduced_motion", "user_agent", "touch"] as const).flatMap((field) =>
+      device[field] === undefined ? [] : [`${field}=${device[field]}`],
+    ),
+    ...(device.location ? [`location=${device.location.latitude},${device.location.longitude},${device.location.accuracy ?? 1}`] : []),
+    ...Object.entries(device.permissions ?? {})
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, answer]) => `permission=${name}:${answer}`),
+    ...Object.entries(world.headers ?? {})
+      .map(([name, value]) => [name.toLowerCase(), value] as const)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([name, value]) => `header=${name}:${value}`),
     `clock=${world.clock?.mode ?? "virtual"}@${world.clock?.start ?? DEFAULT_CLOCK_START}+${world.clock?.soon_ms ?? SOON_MS}`,
     `seed=${world.seed ?? 0}`,
   ].join("\n");

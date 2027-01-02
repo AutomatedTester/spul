@@ -109,7 +109,7 @@ async fn settled(script: &str) -> Option<String> {
             tokio::spawn(answer(tcp, page.clone()));
         }
     });
-    let browser = within(Browser::launch(&options)).await.unwrap();
+    let browser = Browser::launch(&options).await.unwrap();
     within(browser.add_preload_script(&format!(
         "(send) => {{\n{IDLE_PROBE}\n__spulIdle.startIdle(window, send, () => 1);\n}}"
     )))

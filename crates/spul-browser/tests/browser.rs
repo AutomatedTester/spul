@@ -335,6 +335,17 @@ async fn a_press_after_a_separate_move_reaches_the_frame_the_pointer_is_in() {
 
 #[tokio::test]
 async fn a_wheel_over_a_frame_that_cannot_scroll_scrolls_the_page() {
+    a_wheel_over_a_frame_scrolls_the_page("<p>ad</p>").await;
+}
+
+/// As a frame has none for a moment, while its page is on its way.
+#[tokio::test]
+async fn a_wheel_over_a_frame_with_no_root_element_scrolls_the_page() {
+    a_wheel_over_a_frame_scrolls_the_page("<script>document.documentElement.remove()</script>")
+        .await;
+}
+
+async fn a_wheel_over_a_frame_scrolls_the_page(frame: &'static str) {
     let Some(browser) = launch().await else {
         return;
     };
@@ -347,7 +358,7 @@ async fn a_wheel_over_a_frame_that_cannot_scroll_scrolls_the_page() {
     ))
     .await
     .unwrap();
-    let frame = serve("<p>ad</p>").await.replace("127.0.0.1", "localhost");
+    let frame = serve(frame).await.replace("127.0.0.1", "localhost");
     let page = format!(
         "<body style='margin:0;height:5000px'><iframe style='width:300px;height:200px;border:0' \
          src='{frame}'></iframe></body>"
@@ -713,7 +724,7 @@ async fn firefox_starts_no_mail_program() {
     );
     options.binary = Some(at("firefox").into());
 
-    let browser = within(Browser::launch(&options)).await.unwrap();
+    let browser = Browser::launch(&options).await.unwrap();
     let url = serve(
         "<title>Contact</title><a href='mailto:shop@a.test' \
          style='position:fixed;left:0;top:0;width:200px;height:200px'>Mail</a>",

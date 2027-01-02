@@ -288,7 +288,8 @@ both("a timer's statement is work from when the timer fires", async (_, start) =
   await conn.command({ type: "clock.advance", to_ms: START + 5000 });
   const record = await conn.waitFor((m) => m.type === "record" && /later/.test(String((m as RecordMessage).body.statement)), "the timer's statement");
   const since = conn.messages.slice(before, conn.messages.indexOf(record));
-  const busy = since.map((m) => m.type !== "work" || (m as unknown as { items: { kind: string }[] }).items.some((it) => it.kind !== "timer"));
+  // A pool opens connections of its own accord too: those are in no trace.
+  const busy = since.map((m) => m.type !== "work" || (m as unknown as { items: { kind: string; trace_id?: string }[] }).items.some((it) => it.kind !== "timer" && it.trace_id));
   assert.ok(busy.every((it, i) => it || !busy.slice(0, i).includes(true)), JSON.stringify(since));
   const replied = since.findIndex((m) => m.type === "reply");
   assert.ok(since.slice(0, replied).some((m, i) => m.type === "work" && busy[i]), "it is, by the time the clock has moved");
