@@ -19,6 +19,9 @@ pub(crate) const PATH_SEPARATOR: char = ';';
 pub(crate) const NO_REDIS: &str =
     " Redis has no build of its own for Windows: a compatible server works.";
 
+/// What else to start MongoDB with.
+pub(crate) const MONGOD: &[&str] = &[];
+
 /// The URL of a path as Windows spells it: from a drive or a server, in
 /// either's long form (`\\?\`) too.
 pub(crate) fn file_url(path: &str) -> String {

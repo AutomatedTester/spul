@@ -25,7 +25,7 @@ mod common;
 /// A service of the standard library alone. The shop asks pricing for each
 /// quote; pricing's `/slow` answers a second later on its own clock.
 const APP: &str = r#"
-import asyncio, http.client, http.server, json, os, signal, socket, subprocess, sys, threading, time, urllib.parse, urllib.request
+import asyncio, http.client, http.server, json, os, signal, socket, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
 
 # The first request would build this, which takes most of a second on
 # Windows. Spul cannot see a request that a thread has yet to send, so it
@@ -169,6 +169,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/databases":
             named = {k: v.rsplit("/", 1)[1] for k, v in os.environ.items() if k.endswith("DATABASE_URL")}
             return self.answer(200, named)
+        if self.path == "/expires":
+            # Whether MongoDB deletes, by its own clock, what has expired.
+            ask = b"\x10getParameter\0\1\0\0\0\x10ttlMonitorEnabled\0\1\0\0\0\x02$db\0\6\0\0\0admin\0\0"
+            ask = bytes(5) + struct.pack("<i", len(ask) + 4) + ask
+            to = urllib.parse.urlsplit(os.environ["SHOP_DATABASE_URL"])
+            with socket.create_connection((to.hostname, to.port)) as mongo:
+                mongo.sendall(struct.pack("<4i", len(ask) + 16, 1, 0, 2013) + ask)
+                said = mongo.recv(4096).split(b"ttlMonitorEnabled\0")[1]
+                return self.answer(200, {"expires": said[0] == 1})
         if self.path == "/ping":
             # Whether each of its databases answers: Postgres, then Redis.
             read = subprocess.run([os.environ["PSQL"], "-XAt", "-c", "SELECT 1", os.environ["DATABASE_URL"]], capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -692,6 +701,95 @@ async fn a_request_to_another_host_that_nothing_answers_fails_the_test() {
     let named = "POST https://api.mail.test/email";
     assert!(detail.contains(named), "{detail}");
     assert_eq!(api.end().await.outcome, RunOutcome::Fail);
+}
+
+impl Api {
+    /// The requests of the session's run that `which` asks for.
+    async fn requests(&self, which: Value) -> Vec<Value> {
+        let mut params = which;
+        params["run"] = json!(self.run);
+        let listed = call(&self.daemon, Method::RequestList, params).await;
+        let listed = listed.unwrap();
+        let problems = errors(Schema::Protocol, "RequestListResult", &listed);
+        assert!(problems.is_empty(), "{problems:?}\n{listed:#}");
+        listed["requests"].as_array().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn a_test_reads_what_its_services_sent() {
+    let dir = repo(MAIL, "");
+    // A mail with a link in it, as a library would send it.
+    let app = dir.path().join("app.py");
+    let code = std::fs::read_to_string(&app).unwrap();
+    let link = r#"b'{"to": "ada@example.com", "link": "http://shop/reset?token=t1"}'"#;
+    let code = code.replacen(
+        "\"https://api.mail.test/email\", b\"{}\"",
+        &format!("\"https://api.mail.test/email\", {link}"),
+        1,
+    );
+    assert!(code.contains("token=t1"));
+    std::fs::write(&app, code).unwrap();
+    let api = start(dir.path()).await.unwrap();
+    assert_eq!(api.requests(json!({})).await, Vec::<Value>::new());
+    api.send("shop", "GET", "/mail").await;
+    api.send("shop", "POST", "/orders").await;
+
+    // While the session lives, and from its run once it has ended.
+    let mail = json!({"url": "https://api.mail.test/*", "method": "post"});
+    let sent = api.requests(mail.clone()).await;
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    let seq = sent[0]["seq"].clone();
+    let want = json!({
+        "seq": seq, "process": "service:shop", "method": "POST",
+        "url": "https://api.mail.test/email", "phase": "response", "status": 200,
+        "answered_by": {"kind": "fixture", "name": "mail"},
+        "json": {"to": "ada@example.com", "link": "http://shop/reset?token=t1"}
+    });
+    assert_eq!(sent[0], want);
+    let all: Vec<_> = api.requests(json!({})).await;
+    let all: Vec<_> = all
+        .iter()
+        .map(|r| (r["process"].clone(), r["url"].clone(), r["json"].clone()))
+        .collect();
+    let lines = json!({"lines": [1]});
+    let want = [
+        ("spul", "http://shop/mail", Value::Null),
+        (
+            "service:shop",
+            "https://api.mail.test/email",
+            sent[0]["json"].clone(),
+        ),
+        ("spul", "http://shop/orders", lines.clone()),
+        ("service:shop", "http://pricing/quote", lines),
+    ];
+    assert_eq!(
+        all,
+        want.map(|(from, url, body)| (json!(from), json!(url), body))
+    );
+    assert_eq!(
+        api.requests(json!({"method": "DELETE"})).await,
+        Vec::<Value>::new()
+    );
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    assert_eq!(api.requests(mail).await, sent);
+
+    let none = call(&api.daemon, Method::RequestList, json!({"run": "r-none"})).await;
+    assert_eq!(none.unwrap_err().data.kind, ErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn a_refused_request_is_listed_with_what_it_sent() {
+    let dir = repo(BOTH, "");
+    let api = start(dir.path()).await.unwrap();
+    api.send("shop", "GET", "/mail").await;
+    let sent = api.requests(json!({"url": "https://*"})).await;
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    assert_eq!(
+        (&sent[0]["phase"], &sent[0]["json"]),
+        (&json!("refused"), &json!({}))
+    );
+    api.end().await;
 }
 
 /// A shop in Node.js that sends its mail as a library with its own agent
@@ -1727,6 +1825,31 @@ async fn a_service_has_databases_on_postgres_and_redis_at_once() {
     let reply = api.send("pricing", "GET", "/ping").await;
     assert_eq!(reply["body"], json!({"orders": "1", "queue": "+PONG"}));
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_service_has_two_mongodb_databases_on_a_virtual_clock_or_in_real_time() {
+    let databases = "database = [\"shop\", \"stock\"]\n\n\
+                     [databases.shop]\nengine = \"mongodb\"\nvariable = \"SHOP_DATABASE_URL\"\n\n\
+                     [databases.stock]\nengine = \"mongodb\"\nvariable = \"STOCK_DATABASE_URL\"";
+    for (clock, expires) in [("", false), ("\nclock = { mode = \"real\" }", true)] {
+        let dir = repo(&format!("{BOTH}{clock}"), databases);
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => {
+                let required = std::env::var("SPUL_REQUIRE_MONGODB").as_deref() == Ok("1");
+                let cannot = e.message.contains("no MongoDB found");
+                assert!(cannot && !required, "{}", e.message);
+                return eprintln!("skipped: {}", e.message);
+            }
+        };
+        let reply = api.send("pricing", "GET", "/databases").await;
+        let wanted = json!({"SHOP_DATABASE_URL": "shop", "STOCK_DATABASE_URL": "stock"});
+        assert_eq!(reply["body"], wanted);
+        let reply = api.send("pricing", "GET", "/expires").await;
+        assert_eq!(reply["body"], json!({"expires": expires}));
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
 }
 
 #[tokio::test]

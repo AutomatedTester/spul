@@ -32,20 +32,23 @@ use spul_browser::{
     browser::{Browser, BrowserKind, LaunchOptions},
     counts,
     finder::Finder,
-    record::Recorder,
+    record::{Recorder, NAME_SHARED},
     BrowserSession, HistoryStep, Traversed,
 };
 use spul_build::components::page_url;
-use spul_daemon::engine::{EngineResult, Session};
+use spul_daemon::{
+    engine::{EngineResult, Session},
+    handle::Handle,
+};
 use spul_diverge::baseline::CheckedOut;
 use spul_protocol::{
     protocol::{
         ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, Choice,
         ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
-        ComponentMountResult, Error, ErrorKind, EventMatcher, HttpSendParams, HttpSendResult,
-        Lifecycle, Node, Outcome, Platform, PlatformName, ProbeClockConfig, SnapshotInfo,
-        SnapshotRestoreParams, SnapshotSaveParams, SnapshotState,
+        ComponentMountResult, Download, Error, ErrorKind, EventMatcher, HttpSendParams,
+        HttpSendResult, Lifecycle, Node, Outcome, Platform, PlatformName, ProbeClockConfig,
+        SnapshotInfo, SnapshotRestoreParams, SnapshotSaveParams, SnapshotState,
     },
     timeline::{
         ClockBody, ClockMode, ComponentMountedBody, ComponentMountedEvent, LifecycleBody,
@@ -150,6 +153,10 @@ const FRAME_CEILING: Duration = Duration::from_secs(5);
 struct Tracked {
     inner: Arc<dyn TimelineWriter>,
     last_action: Mutex<Option<u64>>,
+    /// The files downloaded since they were last asked for.
+    downloads: Mutex<Vec<Download>>,
+    /// The name of one of them that another took the place of.
+    replaced: Mutex<Option<String>>,
     /// The gate's decisions, once the session's network is gated: network
     /// events are written with them (see [`gate::Annotator`]).
     annotator: std::sync::OnceLock<gate::Annotator>,
@@ -171,6 +178,8 @@ impl Tracked {
         Tracked {
             inner: Arc::new(run),
             last_action: Mutex::new(None),
+            downloads: Mutex::default(),
+            replaced: Mutex::default(),
             annotator: std::sync::OnceLock::new(),
             undecided: Mutex::default(),
             quiet: std::sync::atomic::AtomicBool::new(false),
@@ -185,6 +194,21 @@ impl Tracked {
             // One the run cannot take fails its next event too, which the
             // recorder reports.
             let _ = self.append_from(Stream::Network, cause.as_deref(), None, body);
+        }
+    }
+
+    fn take_downloads(&self) -> EngineResult<Vec<Download>> {
+        let downloads = std::mem::take(&mut *self.downloads.lock().expect("downloads lock"));
+        let replaced = self.replaced.lock().expect("replaced lock").take();
+        match replaced {
+            None => Ok(downloads),
+            Some(name) => Err(Error::new(
+                ErrorKind::ToolError,
+                format!(
+                    "the action downloaded more than one file named {name:?} at once, and the \
+                     browser saved each over the last: Spul cannot tell what was in them"
+                ),
+            )),
         }
     }
 
@@ -223,6 +247,14 @@ impl TimelineWriter for Tracked {
                 annotator.annotate(&mut body);
             }
         }
+        if stream == Stream::Log && body["error"] == NAME_SHARED {
+            let name = body["text"].as_str().map(str::to_owned);
+            *self.replaced.lock().expect("replaced lock") = name;
+        }
+        let saved = body["bytes"].as_u64().filter(|_| {
+            stream == Stream::Log && body["source"] == "download" && body["file"].is_string()
+        });
+        let saved = saved.zip(body["text"].as_str().map(str::to_owned));
         let mut traces = self.traces.lock().expect("traces lock");
         let (traces, next) = &mut *traces;
         // A writer that knows its event's origin (a service's) says so.
@@ -234,6 +266,16 @@ impl TimelineWriter for Tracked {
                 .append_from(stream, cause.as_deref(), Some(&origin), body)?
         };
         *next = seq + 1;
+        if let Some((bytes, name)) = saved {
+            let (run, seq) = (self.run().to_owned(), seq);
+            let handle = Handle::Download { run, seq }.render();
+            let mut downloads = self.downloads.lock().expect("downloads lock");
+            downloads.push(Download {
+                name,
+                bytes,
+                handle,
+            });
+        }
         if stream == Stream::Action {
             *self.last_action.lock().expect("last action lock") = Some(seq);
         }
@@ -362,6 +404,8 @@ struct Live {
     /// Whether `app.open` has been called: a snapshot is restored only
     /// before it.
     opened: std::sync::atomic::AtomicBool,
+    /// Whether the app has no network.
+    offline: std::sync::atomic::AtomicBool,
     /// The session's virtual clock; `None` when time is real.
     clock: Option<Arc<VirtualClock>>,
     /// The session's gated network; `None` without a `[world]`.
@@ -480,6 +524,7 @@ impl Live {
             verdict: Verdict::default(),
             started: Instant::now(),
             opened: std::sync::atomic::AtomicBool::new(false),
+            offline: std::sync::atomic::AtomicBool::new(false),
             clock: None,
             gate: tokio::sync::Mutex::new(None),
             slice: Mutex::new(None),
@@ -502,6 +547,16 @@ impl Live {
                 self.note(&result, |_: &&Page| Outcome::Pass);
                 result
             }
+        }
+    }
+
+    /// Keeps the files that the page downloads from now on. An app's can as it
+    /// opens. A mounted component's do once something is done to it, so a
+    /// session that only looks at one never asks the browser for this.
+    async fn save_downloads(&self) -> ToolResult<()> {
+        match &self.place {
+            Place::Page(page) => page.tab.save_downloads().await,
+            Place::Native(_) => Ok(()),
         }
     }
 
@@ -610,8 +665,14 @@ impl Live {
         let documents = self.documents();
         let opening = self.place.open(url);
         match self.soon(&front, &documents) {
-            Some(soon) => soon.open(self.writer.as_ref(), opening).await,
-            None => Ok(opening.await.map(|()| false)?),
+            Some(soon) => {
+                let late = soon.open(self.writer.as_ref(), opening).await;
+                late.map_err(|e| self.did_not_load(url, e))
+            }
+            None => {
+                let opened = opening.await.map_err(|e| self.did_not_load(url, e));
+                opened.map(|()| false)
+            }
         }
     }
 
@@ -1212,6 +1273,9 @@ impl Browsers {
             false => tapes,
         };
         let gated = world.is_some() && (services || !open);
+        if world.as_ref().is_some_and(|w| w.cookies.is_some()) {
+            return Err(ToolError::NotImplemented("a [world] with cookies").into());
+        }
         let headers = world.as_ref().and_then(|w| w.headers.as_ref());
         if !gated && headers.is_some_and(|h| !h.is_empty()) {
             let what = "headers in a world whose network is open, but in front of a slice,";
@@ -1274,7 +1338,7 @@ impl Browsers {
         let started = Instant::now();
         let run = Redacted::new(store.create_run(&session.run, run)?, redactor);
         let writer = Arc::new(Tracked::new(run, seed));
-        let recorder = Recorder::start(browser.bidi().events(), writer.clone());
+        let recorder = Recorder::saving(browser.bidi().events(), writer.clone(), tab.downloads());
         let running = Mutex::new(None);
         let probes = async {
             if !closed.is_empty() {
@@ -1659,6 +1723,7 @@ impl Browsers {
         params: AppOpenParams,
     ) -> EngineResult<AppOpenResult> {
         let live = self.get(session).await?;
+        live.save_downloads().await?;
         live.opened.store(true, Ordering::SeqCst);
         if let Some(gate) = live.gate.lock().await.as_ref() {
             gate.opening_app(&params.url);
@@ -1701,6 +1766,9 @@ impl Browsers {
     ) -> EngineResult<ActPerformResult> {
         let live = self.get(session).await?;
         live.writer.trace(Traces::acting);
+        live.save_downloads().await?;
+        // What came between two actions is no doing of this one's.
+        let _ = live.writer.take_downloads();
         let result = {
             // Only borrowed while the holder is taken: the gate stays free
             // for the rest of the session while the action runs.
@@ -1732,6 +1800,12 @@ impl Browsers {
         };
         let result = live.unless_misled(result).await;
         live.end_trace().await;
+        let result = result.and_then(|done: ActPerformResult| {
+            Ok(ActPerformResult {
+                downloads: Some(live.writer.take_downloads()?).filter(|d| !d.is_empty()),
+                ..done
+            })
+        });
         live.note(&result, |r| r.outcome);
         let cause = live
             .writer
@@ -1749,8 +1823,8 @@ impl Browsers {
         result
     }
 
-    /// `app.lifecycle`: what a person does to the app from outside it. Only
-    /// the browser's back and forward so far.
+    /// `app.lifecycle`: what happens to the app from outside it. Only the
+    /// browser's back and forward, and its network, so far.
     pub(crate) async fn lifecycle(
         &self,
         session: &Session,
@@ -1758,9 +1832,11 @@ impl Browsers {
     ) -> EngineResult<AppLifecycleResult> {
         let live = self.get(session).await?;
         live.page("app.lifecycle for a native app")?;
-        let (step, name) = match params.event {
-            Lifecycle::Back => (HistoryStep::Back, "back"),
-            Lifecycle::Forward => (HistoryStep::Forward, "forward"),
+        let sent = match params.event {
+            Lifecycle::Back => Sent::Step(HistoryStep::Back, "back"),
+            Lifecycle::Forward => Sent::Step(HistoryStep::Forward, "forward"),
+            Lifecycle::Offline => Sent::Offline(true),
+            Lifecycle::Online => Sent::Offline(false),
             Lifecycle::InstallOver => return Err(not_on_web()),
             Lifecycle::Background
             | Lifecycle::Foreground
@@ -1768,16 +1844,16 @@ impl Browsers {
             | Lifecycle::OpenLink
             | Lifecycle::CloseTab
             | Lifecycle::Push
-            | Lifecycle::Reload
-            | Lifecycle::Offline
-            | Lifecycle::Online => {
-                let missing = ToolError::NotImplemented("app.lifecycle, but for back and forward,");
+            | Lifecycle::Reload => {
+                let missing = ToolError::NotImplemented(
+                    "app.lifecycle, but for back, forward, offline and online,",
+                );
                 let result = Err(missing.into());
                 live.note(&result, |_: &AppLifecycleResult| Outcome::Pass);
                 return result;
             }
         };
-        let result = go(&live, params.event, step, name).await;
+        let result = send(&live, params.event, sent).await;
         let result = live.unless_misled(result).await;
         live.end_trace().await;
         live.note(&result, |_| Outcome::Pass);
@@ -2004,6 +2080,7 @@ impl Browsers {
         let (Some(clock), Some(documents)) = (&live.clock, live.documents()) else {
             return Err(real_clock(&live.place));
         };
+        live.save_downloads().await?;
         // What the timers that fall due lead to.
         live.writer.trace(|t| t.calling("clock"));
         let front = live.front().await;
@@ -2219,7 +2296,8 @@ async fn mount(
             .is_some_and(|m| m.component == here.component && m.hash == here.hash);
         if !same_page {
             *mounted = None;
-            tab.navigate(&url).await?;
+            let there = tab.navigate(&url).await;
+            there.map_err(|e| live.did_not_load(&url, e))?;
             live.settle(SettleFrom::Load, Some(&cause)).await?;
         }
         // The page holds it whether or not the harness takes the props,
@@ -2289,13 +2367,16 @@ async fn mount(
     result
 }
 
-/// Goes one step in the browser's history, and settles where that leads.
-async fn go(
-    live: &Live,
-    kind: Lifecycle,
-    step: HistoryStep,
-    name: &str,
-) -> EngineResult<AppLifecycleResult> {
+/// A lifecycle event that Spul can send a page.
+enum Sent {
+    /// One step in the browser's history, and what it is called.
+    Step(HistoryStep, &'static str),
+    /// Whether the app has no network from now on.
+    Offline(bool),
+}
+
+/// Sends the page a lifecycle event, and settles.
+async fn send(live: &Live, kind: Lifecycle, sent: Sent) -> EngineResult<AppLifecycleResult> {
     let tab = &live.page("app.lifecycle for a native app")?.tab;
     let body = LifecycleBody {
         source: SpulSource::Spul,
@@ -2307,22 +2388,36 @@ async fn go(
     live.writer.trace(Traces::acting);
     let seq = live.writer.append(Stream::Action, None, to_body(&body)?)?;
     let cause = seq.to_string();
-    let nowhere = || {
-        Error::new(
-            ErrorKind::NotActionable,
-            format!("there is no page to go {name} to in the app's history"),
-        )
+    let failed = |why: String| Error::new(ErrorKind::NotActionable, why);
+    let nowhere = |name| {
+        failed(format!(
+            "there is no page to go {name} to in the app's history"
+        ))
     };
     // What a restored snapshot left in the tab is not the app's.
-    if !live.opened.load(Ordering::SeqCst) {
-        return Err(nowhere());
-    }
-    let traversed = tab.traverse_history(step).await?;
-    if traversed == Traversed::NoStep {
-        return Err(nowhere());
+    let opened = live.opened.load(Ordering::SeqCst);
+    let mut before_the_app = None;
+    match sent {
+        Sent::Step(_, name) if !opened => return Err(nowhere(name)),
+        Sent::Offline(_) if !opened => {
+            let why = "there is no app yet to lose or get back its network: open it first";
+            return Err(failed(why.into()));
+        }
+        Sent::Step(step, name) => match tab.traverse_history(step).await? {
+            Traversed::NoStep => return Err(nowhere(name)),
+            Traversed::BeforeTheApp => before_the_app = Some(name),
+            _ => {}
+        },
+        Sent::Offline(offline) => {
+            if let Some(gate) = live.gate.lock().await.as_ref() {
+                gate.set_offline(offline);
+            }
+            tab.set_offline(offline).await?;
+            live.offline.store(offline, Ordering::SeqCst);
+        }
     }
     let mut settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
-    if traversed == Traversed::BeforeTheApp {
+    if before_the_app.is_some() {
         tab.traverse_history(HistoryStep::Forward).await?;
         settled = live.settle(SettleFrom::Lifecycle, Some(&cause)).await?;
     }
@@ -2343,8 +2438,8 @@ async fn go(
         Some(&cause),
         json!({"root": root, "version": version}),
     )?;
-    if traversed == Traversed::BeforeTheApp {
-        return Err(nowhere());
+    if let Some(name) = before_the_app {
+        return Err(nowhere(name));
     }
     Ok(AppLifecycleResult { version, seq })
 }
@@ -2540,6 +2635,19 @@ impl Live {
             Some(silent) => silent.into(),
             None => error,
         }
+    }
+
+    /// Why the page at `url` did not load. For want of an answer, as each
+    /// browser says it, that is the app's failure if it is offline.
+    fn did_not_load(&self, url: &str, why: impl Into<Error>) -> Error {
+        let why = why.into();
+        let said = |what| why.message.contains(what);
+        let unanswered = said("net::ERR_") || said("NS_ERROR_");
+        if !unanswered || !self.offline.load(Ordering::SeqCst) {
+            return why;
+        }
+        let why = format!("the app is offline, and {url} did not load");
+        Error::new(ErrorKind::NotActionable, why)
     }
 
     /// Spul's error in the place of any answer once a request got past the

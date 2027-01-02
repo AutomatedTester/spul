@@ -12,6 +12,7 @@ spul-protocol.workspace = true
 async-trait.workspace = true
 sha2.workspace = true
 base64 = "0.22"
+bson = "3"
 flate2 = "1"
 getrandom = "0.4"
 futures-util.workspace = true

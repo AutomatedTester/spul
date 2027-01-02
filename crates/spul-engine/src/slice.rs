@@ -2667,7 +2667,10 @@ impl Prepared {
                 databases.rest();
                 Some(databases)
             }
-            None => None,
+            None => {
+                databases.time_is_real().await?;
+                None
+            }
         };
         let environment = Environment {
             databases: {

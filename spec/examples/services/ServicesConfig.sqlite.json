@@ -1,0 +1,53 @@
+{
+  "services": {
+    "shop": {
+      "start": [
+        "bin/rails",
+        "server"
+      ],
+      "runtime": "ruby",
+      "port": 3000,
+      "database": "shop"
+    },
+    "notes": {
+      "start": [
+        "node",
+        "server.js"
+      ],
+      "runtime": "node",
+      "port": 3001,
+      "database": "notes"
+    }
+  },
+  "slices": {
+    "shop": {
+      "services": [
+        "shop",
+        "notes"
+      ]
+    }
+  },
+  "databases": {
+    "shop": {
+      "engine": "sqlite",
+      "also": {
+        "CACHE_DATABASE_URL": "cache",
+        "QUEUE_DATABASE_URL": "queue"
+      },
+      "migrate": {
+        "command": [
+          "bin/rails",
+          "db:prepare"
+        ],
+        "inputs": [
+          "db"
+        ]
+      }
+    },
+    "notes": {
+      "engine": "sqlite",
+      "variable": "NOTES_DB",
+      "url": "{path}"
+    }
+  }
+}

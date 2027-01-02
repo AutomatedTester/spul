@@ -70,7 +70,7 @@ jobs:
         with:
           browser: ${{ env.BROWSER }}
           save-cache: ${{ matrix.part == 'spul ci' && inputs.browser == 'chrome' }}
-      - if: (matrix.part == 'spul ci' || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
+      - if: (matrix.part == 'probes' || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
         uses: ./.github/actions/setup-ruby-probe
       # The tests that build and mount an Angular component, in spul-build and
       # spul-engine. It is a project of its own, too big for every job.
