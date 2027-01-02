@@ -13,7 +13,7 @@
 //! the virtual clock.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
@@ -58,6 +58,7 @@ use spul_service::{
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
     gate::Mode,
+    redact::Redactor,
     services::{
         Answer, Failure, Held, Observer, OpenCall, Options, Outgoing, Outside, SendError, Service,
         ServiceGate, Step, BROWSER, EDGE,
@@ -70,6 +71,7 @@ use tokio::{
 
 use crate::{
     gate, quiet,
+    redact::Redacted,
     shared::Shared,
     verdict::{self, Verdict},
     world::{self, Admitted, SessionClock},
@@ -175,6 +177,8 @@ impl spul_timeline::Clock for RunClock {
 /// Writes what the slice does to the session's run.
 struct Scribe {
     writer: Arc<dyn TimelineWriter>,
+    /// For what a test sends in: see [`Redactor::sent`].
+    redactor: Redactor,
     /// The cause a trace of the page's stands for.
     page: Option<Causes>,
     /// Each request sent in, by its trace.
@@ -567,6 +571,15 @@ impl Next {
     }
 }
 
+/// Whether it is what a service was asked to do, rather than a message on its
+/// way or a timer.
+fn is_work(work: &ServiceWork) -> bool {
+    matches!(
+        work.kind,
+        WorkKind::Request | WorkKind::Job | WorkKind::Other
+    )
+}
+
 /// One running slice.
 pub(crate) struct Live {
     session: String,
@@ -603,9 +616,12 @@ pub(crate) struct Live {
     /// Which calls that fail the test a check has already named.
     told: verdict::Told,
     turn: Arc<tokio::sync::Mutex<()>>,
-    /// How many timers each process had set when the slice last settled
-    /// with nothing under way.
+    /// How many timers each process had set when its service last stood still
+    /// with no request or job under way. What sets them is no request: one may
+    /// ask a queue for messages all the while.
     idle_timers: Mutex<BTreeMap<(String, u64), u64>>,
+    /// The calls each service had open then, by request.
+    idle_calls: Mutex<HashSet<String>>,
     /// What the hub's and the gate's changes read when the slice was last
     /// sure to stand still. Until one moves on, or a timer runs, it still
     /// does.
@@ -637,9 +653,9 @@ impl Live {
         (busy, calls)
     }
 
-    /// Whether each service has had as many timers set since the slice last
-    /// stood idle as it has requests, jobs and pieces of declared work under
-    /// way that wait for no other service: one of them each, as far as Spul
+    /// Whether each service has had as many timers set since it last stood
+    /// idle as it has requests, jobs and pieces of declared work under
+    /// way that wait for no other service, in a call made since then: one of them each, as far as Spul
     /// can tell. The same goes for the jobs a process runs and the timers set
     /// in it: one that the web server set for a request is none that the job
     /// it queued waits for in a worker.
@@ -656,10 +672,14 @@ impl Live {
             let its = sets.iter().filter(|((name, _), _)| name == service);
             its.map(|(_, set)| set).sum::<usize>()
         };
-        let asking = |service: &str| calls.iter().filter(|c| c.from == service).count();
+        let idle_calls = self.idle_calls.lock().expect("calls lock");
+        let asking = |service: &str| {
+            let its = calls.iter().filter(|c| c.from == service);
+            its.filter(|c| !idle_calls.contains(&c.request)).count()
+        };
         let mut work: BTreeMap<&str, usize> = BTreeMap::new();
         for (service, w) in &busy {
-            if matches!(w.kind, WorkKind::Request | WorkKind::Job | WorkKind::Other) {
+            if is_work(w) {
                 *work.entry(service).or_default() += 1;
             }
         }
@@ -671,6 +691,22 @@ impl Live {
             let set = sets.get(&process).copied().unwrap_or(0);
             set >= running.saturating_sub(asking(&process.0))
         })
+    }
+
+    /// Notes the timers and calls of each service that has no work under way.
+    fn note_idle(&self, states: Vec<(String, u64, ProbeClockState)>) {
+        let (busy, calls) = self.under_way(false);
+        let works = |service: &str| busy.iter().any(|(of, w)| of == service && is_work(w));
+        let mut timers = self.idle_timers.lock().expect("timers lock");
+        for (service, pid, state) in states {
+            if !works(&service) {
+                timers.insert((service, pid), state.pending);
+            }
+        }
+        let mut idle = self.idle_calls.lock().expect("calls lock");
+        idle.retain(|request| calls.iter().any(|c| c.request == *request));
+        let its = calls.into_iter().filter(|c| !works(&c.from));
+        idle.extend(its.map(|c| c.request));
     }
 
     pub(crate) fn standing(&self) -> Standing {
@@ -893,10 +929,7 @@ impl Live {
             if self.gate.release_reordered() {
                 continue;
             }
-            if standing == Standing::Idle {
-                let timers = states.into_iter().map(|(s, pid, c)| ((s, pid), c.pending));
-                *self.idle_timers.lock().expect("timers lock") = timers.collect();
-            }
+            self.note_idle(states);
             *self.still_at.lock().expect("still lock") = Some(seen);
             return Ok(());
         }
@@ -1151,12 +1184,10 @@ impl Live {
             body: params.body,
             text: params.text,
         };
-        let seq = self.scribe.writer.append_from(
-            Stream::Action,
-            Some(&cause),
-            Some(&origin),
-            json!(record),
-        )?;
+        let mut record = json!(record);
+        self.scribe.redactor.sent(&mut record);
+        let writer = &self.scribe.writer;
+        let seq = writer.append_from(Stream::Action, Some(&cause), Some(&origin), record)?;
         let out = Outgoing {
             service: params.service,
             method: params.method,
@@ -2035,7 +2066,11 @@ async fn begin(
     run.client = Some(SessionClient::None);
     // Just before the run's own clock starts, so the two agree.
     let started = Instant::now();
-    let writer: Arc<dyn TimelineWriter> = Arc::new(store.create_run(&session.run, run)?);
+    let writer = Redacted::new(
+        store.create_run(&session.run, run)?,
+        Redactor::of(Some(world)),
+    );
+    let writer: Arc<dyn TimelineWriter> = Arc::new(writer);
     let live = async {
         writer.append(Stream::Clock, None, json!(start_body))?;
         if !admitted.closed.is_empty() {
@@ -2222,6 +2257,7 @@ impl Prepared {
         };
         let scribe = Arc::new(Scribe {
             writer,
+            redactor: Redactor::of(Some(&world)),
             page: causes,
             sent: Mutex::new(HashMap::new()),
             passed_through: AtomicBool::new(false),
@@ -2441,6 +2477,7 @@ impl Prepared {
             told: verdict::Told::default(),
             turn: Arc::new(tokio::sync::Mutex::new(())),
             idle_timers: Mutex::new(BTreeMap::new()),
+            idle_calls: Mutex::default(),
             still_at: Mutex::new(None),
             recording,
             reliance,

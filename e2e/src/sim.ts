@@ -90,8 +90,14 @@ function fail(kind: ErrorKind, message: string, candidates: Candidate[] = []): n
   throw new SpulError({ code: CODES[kind], message, data: { kind, candidates, next: [{ method: "tree.get" }] } });
 }
 
+function named(locator: Locator): string {
+  if ("handle" in locator) return "";
+  if (locator.contains !== undefined) return ` containing "${locator.contains}"`;
+  return locator.name === undefined ? "" : ` "${locator.name}"`;
+}
+
 function describe(locator: Locator): string {
-  const self = "handle" in locator ? `handle "${locator.handle}"` : `${locator.role}${locator.name === undefined ? "" : ` "${locator.name}"`}`;
+  const self = "handle" in locator ? `handle "${locator.handle}"` : `${locator.role}${named(locator)}`;
   return locator.within ? `${self} in ${describe(locator.within)}` : self;
 }
 
@@ -238,7 +244,13 @@ export class SimDaemon implements Caller {
   }
 
   #assertState({ locator, expect }: Methods["assert.state"]["params"]): AssertResult {
+    if (locator === undefined || "url" in expect) return fail("not_implemented", "only an element's state is simulated");
     const found = find(this.#tree(), locator);
+    if ("count" in expect) {
+      return found.length === expect.count
+        ? { outcome: "pass", detail: `found ${expect.count} of ${describe(locator)}` }
+        : { outcome: "fail", detail: `expected ${expect.count} of ${describe(locator)}, found ${found.length}` };
+    }
     if (expect.visible === false) {
       return found.length === 0
         ? { outcome: "pass", detail: `no ${describe(locator)}` }

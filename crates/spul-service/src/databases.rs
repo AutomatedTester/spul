@@ -75,6 +75,8 @@ pub struct Recipe {
     how: How,
     /// The variable that carries its URL.
     variable: String,
+    /// The form of that URL, where its engine has more than one.
+    url: Option<String>,
     /// The databases beside it, by the variable that carries each one's URL.
     also: BTreeMap<String, String>,
 }
@@ -121,6 +123,7 @@ impl Recipe {
             engine: database.engine,
             how,
             variable,
+            url: database.url_form().map(str::to_owned),
             also,
         })
     }
@@ -128,10 +131,13 @@ impl Recipe {
     /// The variables that carry the URLs of this database, called `name`, and
     /// of those beside it, on `server`.
     pub fn urls(&self, name: &str, server: &dyn Server) -> BTreeMap<String, String> {
+        let url = |database: &str| match &self.url {
+            Some(form) => server.url_in(form, database),
+            None => server.url(database),
+        };
         let also = self.also.iter();
-        let also = also.map(|(var, other)| (var.clone(), server.url(&beside(name, other))));
-        also.chain([(self.variable.clone(), server.url(name))])
-            .collect()
+        let also = also.map(|(var, other)| (var.clone(), url(&beside(name, other))));
+        also.chain([(self.variable.clone(), url(name))]).collect()
     }
 
     /// The databases it makes on the server: `name`, and those beside it.
@@ -489,6 +495,7 @@ fn hash(engine: &dyn Engine, databases: &BTreeMap<String, Recipe>) -> ToolResult
                 add(name.as_bytes());
                 add(format!("{how:?}").as_bytes());
                 add(recipe.variable.as_bytes());
+                add(recipe.url.as_deref().unwrap_or_default().as_bytes());
                 for input in inputs {
                     hash_input(input, &mut add).map_err(|(path, e)| {
                         ToolError::Internal(format!(
@@ -661,6 +668,7 @@ mod tests {
             engine: DatabaseEngine::Postgres,
             how: How::Files(dir.path().to_path_buf()),
             variable: "DATABASE_URL".into(),
+            url: None,
             also: BTreeMap::from([("QUEUE_URL".into(), "queue".into())]),
         };
         (dir, BTreeMap::from([("cart".to_owned(), recipe)]))
