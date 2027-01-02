@@ -358,8 +358,8 @@ export class Session {
     return this.caller.call("snapshot.save", { session: this.id, name, setup, inputs });
   }
 
-  /** Says how building or checking its snapshot went: it works, or what
-   * failed, in one line. */
+  /** Says that the snapshot this session checks works. With `failed`, says in
+   * one line what failed as this session checked or built it. */
   async reportSnapshot(failed?: string): Promise<void> {
     await this.caller.call("snapshot.report", failed === undefined ? { session: this.id } : { session: this.id, failed });
   }

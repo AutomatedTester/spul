@@ -58,8 +58,7 @@ root `spul.toml` says where a `client: ...` test's tape comes from
 (`tapes = { slice = "checkout" }`), since the test itself runs no service.
 The page and its script are not taped: the world's fixtures answer them from
 `dist/web`. The test that starts from a snapshot is the exception: the
-harness runs the services for it, as a slice cannot keep a snapshot's
-databases yet. Recording needs Postgres, so not as root.
+harness runs the services for it, as its world names no slice. Recording needs Postgres, so not as root.
 
 Each taped answer holds the hash of the code that gave it. It is
 `provisional` until someone who has read it says `"status": "accepted"` and

@@ -35,10 +35,12 @@ export async function startReady(start: () => Promise<Session>, options: Snapsho
     const named = work === "setup" ? snapshot.setup : snapshot.check!;
     let failed = false;
     try {
-      if (done.has(work)) {
+      // An edit meanwhile makes it another snapshot, with work of its own.
+      const what = `${work} ${snapshot.id}`;
+      if (done.has(what)) {
         throw new SpulToolError(`snapshot ${snapshot.name}: its ${work} ${named} ran, but the test's session did not start from it`);
       }
-      done.add(work);
+      done.add(what);
       const run = await load(snapshot.name, named, options.root);
       try {
         await run(...(options.given?.(session) ?? [session]));

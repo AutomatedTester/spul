@@ -5,7 +5,10 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -17,8 +20,9 @@ use spul_protocol::{
 use spul_service::{databases, redis};
 use tokio::{sync::watch, time::Instant};
 
-/// How long a session waits for another to build or check its snapshot. A
-/// client that never ends that one would hold up the rest for good.
+/// How long a session has to build or check a snapshot that others wait for.
+/// The next one then does it: a client that was killed never ends its session,
+/// and would hold up the rest for good.
 const WAIT: Duration = Duration::from_secs(300);
 /// How many slices' databases are kept. An edit to a service or a setup
 /// function gives a snapshot another id, so a watch would pile them up.
@@ -31,6 +35,16 @@ pub(crate) struct Left {
     pub redis: BTreeMap<String, redis::Saved>,
     /// Where the session's clock stood, unless time was real.
     pub clock_ms: Option<f64>,
+    /// See [`Left::lost`].
+    pub lost: AtomicBool,
+}
+
+impl Left {
+    /// Notes that no server starts from it: something cleaned up temporary
+    /// files, for example. The next session builds it again.
+    pub(crate) fn lost(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+    }
 }
 
 /// A saved snapshot of a slice.
@@ -83,6 +97,8 @@ enum Stage {
 #[derive(Debug, Default)]
 struct State {
     stage: Stage,
+    /// When the session at work on it began.
+    since: Option<Instant>,
     held: Option<Arc<SavedState>>,
     /// How often building or checking it failed, and why the last time.
     failures: u64,
@@ -123,11 +139,10 @@ impl States {
         let Asked { name, session, .. } = asked;
         let mut changed = self.changed.subscribe();
         let mut stopping = self.stopping.subscribe();
-        let deadline = Instant::now() + WAIT;
         let mut came = None;
         loop {
             changed.borrow_and_update();
-            let by = {
+            let until = {
                 let mut all = self.all.lock().expect("states lock");
                 let used = all.values().map(|s| s.used).max().unwrap_or(0) + 1;
                 let state = all.entry(asked.id.to_owned()).or_default();
@@ -138,14 +153,20 @@ impl States {
                         state.why
                     )));
                 }
-                match &state.stage {
-                    Stage::Building(by, _) | Stage::Checking(by, _) => by.clone(),
-                    stage => {
+                let lost = |held: &Arc<SavedState>| held.left.lost.load(Ordering::SeqCst);
+                if state.held.as_ref().is_some_and(lost) {
+                    state.held = None;
+                }
+                let at_work = matches!(state.stage, Stage::Building(..) | Stage::Checking(..));
+                let until = state.since.filter(|_| at_work).map(|since| since + WAIT);
+                match until.filter(|until| *until > Instant::now()) {
+                    Some(until) => until,
+                    None => {
                         let saved = match asked.slice {
                             true => state.held.is_some(),
                             false => on_disk()?,
                         };
-                        let ready = matches!(stage, Stage::Ready) || !asked.check;
+                        let ready = matches!(state.stage, Stage::Ready) || !asked.check;
                         let held = state.held.clone();
                         let session = session.to_owned();
                         let (stage, start) = match (saved, ready) {
@@ -154,6 +175,7 @@ impl States {
                             (true, true) => (Stage::Ready, Start::From(held)),
                         };
                         state.stage = stage;
+                        state.since = Some(Instant::now());
                         return Ok(start);
                     }
                 }
@@ -164,14 +186,7 @@ impl States {
                     let why = "the engine is shutting down: it starts no more sessions";
                     return Err(ToolError::Internal(why.into()).into());
                 }
-                () = tokio::time::sleep_until(deadline) => {
-                    let why = format!(
-                        "session {by} has been building or checking snapshot {name}, which this \
-                         one starts from, for {} minutes: end it with session.end",
-                        WAIT.as_secs() / 60
-                    );
-                    return Err(ToolError::Internal(why).into());
-                }
+                () = tokio::time::sleep_until(until) => {}
             }
         }
     }
@@ -192,7 +207,7 @@ impl States {
             Stage::Building(by, _) | Stage::Checking(by, _) if by != session => {}
             _ => state.stage = Stage::Saved,
         }
-        state.held = held.map(Arc::new);
+        let mut old = vec![std::mem::replace(&mut state.held, held.map(Arc::new))];
         // The ones asked for longest ago go first.
         let mut kept: Vec<_> = all
             .values_mut()
@@ -200,10 +215,11 @@ impl States {
             .collect();
         kept.sort_by_key(|state| std::cmp::Reverse(state.used));
         for state in kept.into_iter().skip(KEPT) {
-            state.held = None;
+            old.push(state.held.take());
             state.stage = Stage::Missing;
         }
         drop(all);
+        delete(old);
         self.tick();
     }
 
@@ -231,7 +247,7 @@ impl States {
             };
             let what = if checks { "check" } else { "setup" };
             *verdict = Some(Err(format!("its {what} failed: {why}")));
-            state.held = None;
+            delete(vec![state.held.take()]);
             return Ok(checks.then(|| id.clone()));
         }
         let why = match failed {
@@ -283,7 +299,7 @@ impl States {
         held.ok_or_else(|| {
             unsaved(format!(
                 "no snapshot {id:?}: one that holds databases is kept by the daemon that saved \
-                 it, and no longer"
+                 it, at most until it stops"
             ))
         })
     }
@@ -297,6 +313,14 @@ impl States {
 
     fn tick(&self) {
         self.changed.send_modify(|n| *n += 1);
+    }
+}
+
+/// Deletes what was kept, on a thread that may block: it is a database
+/// server's whole directory.
+fn delete(old: Vec<Option<Arc<SavedState>>>) {
+    if old.iter().any(Option::is_some) {
+        tokio::task::spawn_blocking(move || drop(old));
     }
 }
 
@@ -338,6 +362,8 @@ impl Drop for Turn<'_> {
 
 #[cfg(test)]
 mod tests {
+    use tokio::task::JoinSet;
+
     use super::*;
 
     fn held() -> SavedState {
@@ -354,6 +380,7 @@ mod tests {
                 servers: databases::Saved::default(),
                 redis: BTreeMap::new(),
                 clock_ms: None,
+                lost: AtomicBool::new(false),
             },
         }
     }
@@ -457,6 +484,45 @@ mod tests {
             begin(&states, "s4", true).await,
             Ok(Start::Check(_))
         ));
+    }
+
+    /// A test process that was killed never ends its session.
+    #[tokio::test(start_paused = true)]
+    async fn the_work_of_a_session_that_never_ends_goes_to_one_that_waited() {
+        let states = Arc::new(States::default());
+        begin(&states, "s1", true).await.unwrap();
+        tokio::time::sleep(WAIT / 2).await;
+        let mut two = JoinSet::new();
+        for session in ["s2", "s3"] {
+            let its = states.clone();
+            two.spawn(async move { (session, begin(&its, session, true).await) });
+        }
+        let (by, start) = two.join_next().await.unwrap().unwrap();
+        assert!(matches!(start, Ok(Start::Build)));
+        assert!(states.builds(by, "i") && !states.builds("s1", "i"));
+        // The other waits for that one now, and not for the first.
+        tokio::time::sleep(WAIT / 2).await;
+        assert!(two.try_join_next().is_none());
+        states.ended("s1");
+        assert!(states.builds(by, "i"));
+        states.saved(by, "i", Some(held()));
+        states.ended(by);
+        let (_, start) = two.join_next().await.unwrap().unwrap();
+        assert!(matches!(start, Ok(Start::Check(_))));
+    }
+
+    #[tokio::test]
+    async fn one_whose_files_are_gone_is_built_again() {
+        let states = States::default();
+        begin(&states, "s1", false).await.unwrap();
+        states.saved("s1", "i", Some(held()));
+        states.ended("s1");
+        states.held("i").unwrap().left.lost();
+        assert!(matches!(
+            begin(&states, "s2", false).await,
+            Ok(Start::Build)
+        ));
+        assert!(states.held("i").is_err());
     }
 
     #[tokio::test]
