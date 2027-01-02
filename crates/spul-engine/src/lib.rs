@@ -361,6 +361,7 @@ impl Wired {
                 world.clock.as_ref(),
                 world.seed,
                 world.headers.as_ref(),
+                world.cookies.as_ref(),
             )
         })
         .await
