@@ -32,6 +32,8 @@ The live view shows `diverge.json` when it is there; a run without one
 | `discount-pass` | pass | A discount applied in a checkout with two services behind it, on a virtual clock: the cart's call to pricing, pricing's query and the spans it exported, all in the tap's trace |
 | `discount-fail` | fail | The same tap; the discount query returns two rows, so the total is wrong |
 
+`discount-pass` and `discount-fail` are two runs of one test, and name it, as
+runs of a suite do. The others name none, so the live view lists them by id.
 `checkout-pass` and `checkout-fail` share frames, so their blobs are stored once.
 `checkout-fail/diverge.json` records its first divergence from `checkout-pass`:
 the payment answered 502 where the baseline's answered 200.

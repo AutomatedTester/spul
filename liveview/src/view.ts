@@ -21,8 +21,9 @@ import {
   type TimelineEvent,
   type TraceStep,
 } from "./model.ts";
-import { h, type ChildArg, type Msg, type Stream, type VNode } from "./vnode.ts";
+import { h, idPart, type ChildArg, type Msg, type Stream, type VNode } from "./vnode.ts";
 import { OutcomeBadge } from "./badge.ts";
+import { runList } from "./runs.ts";
 
 export const TITLE = "Spul live view";
 
@@ -108,42 +109,8 @@ export function formatHash(state: State): string {
  * choices, not toggles. */
 const current = (on: boolean): string | undefined => (on ? "true" : undefined);
 
-/** An id-safe form of any string. */
-const idPart = (s: string): string => s.replace(/[^\w-]/g, (c) => `_${c.codePointAt(0)!.toString(16)}`);
-
 /** A short message, named so it can be found by role and name. */
 const note = (text: string): VNode => h("p", { role: "note", "aria-label": text }, text);
-
-function runList(state: State): VNode {
-  return h(
-    "nav",
-    { "aria-label": "Runs", class: "runs" },
-    h("h2", {}, "Runs"),
-    h(
-      "ul",
-      {},
-      state.runs.map((run) =>
-        h(
-          "li",
-          {},
-          h(
-            "button",
-            {
-              type: "button",
-              "data-key": `run:${run.id}`,
-              "aria-current": current(state.current?.run.id === run.id),
-              "aria-describedby": `run-outcome-${idPart(run.id)}`,
-              onClick: { type: "run", id: run.id },
-            },
-            run.id,
-          ),
-          " ",
-          h("span", { id: `run-outcome-${idPart(run.id)}`, class: `badge ${run.outcome}` }, run.outcome),
-        ),
-      ),
-    ),
-  );
-}
 
 const OUTCOME_NOTES: Partial<Record<Run["outcome"], string>> = {
   tool_error: "Spul itself failed during this run: this is neither a pass nor a fail.",
@@ -171,7 +138,7 @@ function startingState(run: Run, events: TimelineEvent[]): ChildArg[] {
 function runHeader(run: Run, events: TimelineEvent[]): ChildArg[] {
   const note_ = OUTCOME_NOTES[run.outcome];
   return [
-    h("h2", {}, `Run ${run.id}`),
+    run.test === undefined ? h("h2", {}, `Run ${run.id}`) : [h("h2", {}, run.test), note(`Run ${run.id}`)],
     OutcomeBadge({ outcome: run.outcome }),
     note_ ? note(note_) : null,
     h("p", {}, `Started ${run.started_at}`),
@@ -543,7 +510,7 @@ export function render(state: State, blobUrl: (hash: string) => string): VNode {
     h(
       "div",
       { class: "layout" },
-      runList(state),
+      runList(state.runs, state.current?.run.id),
       h(
         "main",
         {},

@@ -2,5 +2,6 @@
   "id": "discount-pass",
   "started_at": "2026-12-21T09:00:00Z",
   "outcome": "pass",
-  "nondeterminism": []
+  "nondeterminism": [],
+  "test": "@spul/checkout::a discount code takes money off"
 }

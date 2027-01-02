@@ -1,6 +1,7 @@
 {
   "id": "discount-fail",
-  "started_at": "2026-12-21T09:00:00Z",
+  "started_at": "2026-12-21T09:05:00Z",
   "outcome": "fail",
-  "nondeterminism": []
+  "nondeterminism": [],
+  "test": "@spul/checkout::a discount code takes money off"
 }

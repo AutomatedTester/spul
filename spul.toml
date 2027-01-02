@@ -410,6 +410,10 @@ response = { file = "liveview/dist/dom.js", headers = { content-type = "text/jav
 match = { method = "GET", url = "http://*/model.js" }
 response = { file = "liveview/dist/model.js", headers = { content-type = "text/javascript; charset=utf-8" } }
 
+[world.overrides.fixtures.liveview-runs]
+match = { method = "GET", url = "http://*/runs.js" }
+response = { file = "liveview/dist/runs.js", headers = { content-type = "text/javascript; charset=utf-8" } }
+
 [world.overrides.fixtures.liveview-source]
 match = { method = "GET", url = "http://*/source.js" }
 response = { file = "liveview/dist/source.js", headers = { content-type = "text/javascript; charset=utf-8" } }

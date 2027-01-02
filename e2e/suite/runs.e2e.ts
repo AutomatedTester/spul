@@ -47,6 +47,23 @@ test("switching runs replaces the run on screen", async () => {
   await expect(view.runHeading("checkout-pass")).toBeHidden();
 });
 
+const DISCOUNT = "@spul/checkout::a discount code takes money off";
+
+test("a failed test is found by its name", async () => {
+  const { view } = await open();
+  await view.test(DISCOUNT, "Failed").tap();
+  await expect(view.testHeading(DISCOUNT)).toBeVisible();
+  await expect(view.runNote("discount-fail")).toBeVisible();
+  await expect(view.detail(17)).toBeVisible();
+});
+
+test("a test's earlier run is one step from its newest", async () => {
+  const { view } = await open({ run: "discount-fail" });
+  await view.earlierRun(DISCOUNT, "discount-pass").tap();
+  await expect(view.runNote("discount-pass")).toBeVisible();
+  await expect(view.outcome("pass")).toBeVisible();
+});
+
 // Starts from the chose-checkout-fail snapshot (spul.toml): the run was
 // chosen in an earlier visit.
 test("the view reopens the run chosen last", async () => {
