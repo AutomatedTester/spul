@@ -33,6 +33,7 @@ var __spulIdle = (() => {
     MOVING_MS: () => MOVING_MS,
     PRELOAD_FRAMES: () => PRELOAD_FRAMES,
     RUN_FRAMES: () => RUN_FRAMES,
+    SCROLL_LOST_FRAMES: () => SCROLL_LOST_FRAMES,
     SCROLL_QUIET_FRAMES: () => SCROLL_QUIET_FRAMES,
     SETTING_OFF_MS: () => SETTING_OFF_MS,
     STREAM_MS: () => STREAM_MS,
@@ -109,7 +110,7 @@ var __spulIdle = (() => {
       "dragstart",
       (e) => {
         if (!e.isTrusted) return;
-        const now = { start: e, dropped: false, ended: false, cut: false };
+        const now = { start: e, dropped: false, ended: false, cut: false, scrolled: false, over: null, hit: false };
         carried = now;
         const ended = () => {
           now.ended = true;
@@ -121,10 +122,28 @@ var __spulIdle = (() => {
       { capture: true }
     );
     win.addEventListener(
+      "dragenter",
+      (e) => {
+        if (e.isTrusted && carried && !carried.scrolled) carried.over = e.target;
+      },
+      { capture: true }
+    );
+    win.addEventListener(
+      "scroll",
+      () => {
+        if (carried && !carried.ended && !carried.dropped) carried.scrolled = true;
+      },
+      { capture: true }
+    );
+    win.addEventListener("scrollend", () => {
+      if (carried) carried.scrolled = false;
+    }, { capture: true });
+    win.addEventListener(
       "drop",
       (e) => {
         if (!e.isTrusted || !carried) return;
         carried.dropped = true;
+        carried.hit = e.target === carried.over;
         overAfter(DROPPED_MS);
       },
       { capture: true }
@@ -145,7 +164,8 @@ var __spulIdle = (() => {
       return null;
     };
     probe.handlers["drag.ended"] = () => {
-      const ended = !carried?.cut && (!carries() || carried?.dropped === true);
+      const missed = carried?.scrolled && !carried.hit && !carried.start.defaultPrevented;
+      const ended = !carried?.cut && !missed && (!carries() || carried?.dropped === true);
       carried = void 0;
       return ended;
     };
@@ -1589,6 +1609,7 @@ var __spulIdle = (() => {
   var CLICK_AFTER_TOUCH_MS = 1e3;
   var WHEEL_SCROLL_FRAMES = 60;
   var SCROLL_QUIET_FRAMES = 5;
+  var SCROLL_LOST_FRAMES = 60;
   var DOWNLOAD = "download";
   function isGecko(win) {
     return win.CSS?.supports?.("-moz-appearance", "none") === true;
@@ -2159,7 +2180,19 @@ var __spulIdle = (() => {
     const newPress = trackDrags(page, probeGlobal(win), tracker, () => letGo(), setTimeout, endless);
     const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
     held("keydown", ["keyup", "pagehide"], "key pressed");
-    const quietEnds = isGecko(win);
+    const quiet = isGecko(win) ? SCROLL_QUIET_FRAMES : SCROLL_LOST_FRAMES;
+    let dragged = false;
+    win.addEventListener("dragover", (e) => dragged = e?.isTrusted === true, capture);
+    for (const type of ["drop", "dragend", "pointerdown", "pointermove", "wheel", "keydown"])
+      win.addEventListener(type, () => dragged = false, capture);
+    win.addEventListener(
+      "dragleave",
+      (e) => {
+        const to = e?.relatedTarget;
+        if (!to || /^I?FRAME$/i.test(to.nodeName)) dragged = false;
+      },
+      capture
+    );
     let scroll;
     const endScroll = () => {
       scroll?.end();
@@ -2167,7 +2200,7 @@ var __spulIdle = (() => {
     };
     const watchScroll = (held2) => {
       if (scroll !== held2) return;
-      if (++held2.frames >= SCROLL_QUIET_FRAMES) endScroll();
+      if (++held2.frames >= quiet) endScroll();
       else later(() => watchScroll(held2));
     };
     win.addEventListener(
@@ -2177,9 +2210,10 @@ var __spulIdle = (() => {
           scroll.frames = 0;
           return;
         }
+        if (dragged) return;
         const held2 = { end: tracker.begin("scroll"), frames: 0 };
         scroll = held2;
-        if (quietEnds) later(() => watchScroll(held2));
+        later(() => watchScroll(held2));
       },
       capture
     );

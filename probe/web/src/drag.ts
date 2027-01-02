@@ -24,6 +24,15 @@ interface Carried {
   ended: boolean;
   /** Whether it was over while the button was still down, as in Chrome in a frame of another site. */
   cut: boolean;
+  /**
+   * Whether the browser scrolled the page by itself, as it does while a drag is
+   * near its edge: it sends no `scrollend` for that, as it does for a page's own.
+   */
+  scrolled: boolean;
+  /** What the mouse was over before that. */
+  over: EventTarget | null;
+  /** Whether that is what heard the drop. */
+  hit: boolean;
 }
 
 /**
@@ -113,7 +122,7 @@ export function trackDrags(
     "dragstart",
     (e) => {
       if (!e.isTrusted) return;
-      const now: Carried = { start: e, dropped: false, ended: false, cut: false };
+      const now: Carried = { start: e, dropped: false, ended: false, cut: false, scrolled: false, over: null, hit: false };
       carried = now;
       const ended = () => {
         now.ended = true;
@@ -126,10 +135,26 @@ export function trackDrags(
     { capture: true },
   );
   win.addEventListener(
+    "dragenter",
+    (e) => {
+      if (e.isTrusted && carried && !carried.scrolled) carried.over = e.target;
+    },
+    { capture: true },
+  );
+  win.addEventListener(
+    "scroll",
+    () => {
+      if (carried && !carried.ended && !carried.dropped) carried.scrolled = true;
+    },
+    { capture: true },
+  );
+  win.addEventListener("scrollend", () => { if (carried) carried.scrolled = false; }, { capture: true });
+  win.addEventListener(
     "drop",
     (e) => {
       if (!e.isTrusted || !carried) return;
       carried.dropped = true;
+      carried.hit = e.target === carried.over;
       overAfter(DROPPED_MS);
     },
     { capture: true },
@@ -151,7 +176,9 @@ export function trackDrags(
     return null;
   };
   probe.handlers["drag.ended"] = () => {
-    const ended = !carried?.cut && (!carries() || carried?.dropped === true);
+    // Where to drop it may have gone from under the mouse.
+    const missed = carried?.scrolled && !carried.hit && !carried.start.defaultPrevented;
+    const ended = !carried?.cut && !missed && (!carries() || carried?.dropped === true);
     carried = undefined;
     return ended;
   };

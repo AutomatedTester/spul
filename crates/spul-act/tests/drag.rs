@@ -328,3 +328,106 @@ async fn a_drag_starts_where_it_is_aimed_on_a_touch_screen() {
     );
     page.close().await;
 }
+
+/// A page longer than the window, with something to drop on at its lower edge.
+/// It works for as long as a slow machine would once the drag is there.
+fn edge(place: &str) -> String {
+    format!(
+        "<!doctype html><title>Edge</title><style>body {{ margin: 0; height: 200000px }}
+           [role=button] {{ height: 30px; width: 200px }}
+           #bin {{ {place}; bottom: 0; left: 0 }} #root {{ position: relative; height: 100vh }}</style>
+         <p role=log id=log></p>
+         <div id=root><div role=button draggable=true id=item>Item</div>
+           <div role=button id=bin>Bin</div></div>
+         <script>
+           item.ondragstart = (e) => e.dataTransfer.setData('text/plain', 'x');
+           let busy;
+           bin.ondragenter = () => {{ busy ??= setTimeout(() => {{}}, 700); }};
+           bin.ondragover = (e) => e.preventDefault();
+           bin.ondrop = (e) => {{ e.preventDefault(); log.textContent += `dropped, `; }};
+         </script>"
+    )
+}
+
+/// The browser scrolls a page by itself while a drag is held near its edge, and
+/// Chrome never says that this scroll ended.
+#[tokio::test]
+async fn a_page_that_scrolls_as_a_drag_is_near_its_edge_settles() {
+    if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
+        return;
+    }
+    // The page around a frame scrolls for what is dragged in it, and hears
+    // nothing of the mouse.
+    let inside = edge("position: absolute")
+        .replace("<p role=log id=log></p>", "")
+        .replace("log.text", "parent.log.text")
+        .replace("200000px", "1500px")
+        .replace(
+            "<script>",
+            "<script>root.style.height = `${parent.innerHeight}px`;",
+        );
+    let framed = format!(
+        "<!doctype html><title>Around</title><style>body {{ margin: 0 }}</style>
+         <iframe style='border: 0; width: 400px; height: 1500px; display: block' srcdoc=\"{inside}\">
+         </iframe><p role=log id=log></p>"
+    );
+    for (place, html) in [
+        ("fixed", edge("position: fixed")),
+        ("absolute", edge("position: absolute")),
+        ("in a frame", framed),
+        (
+            "anything takes a drop",
+            edge("position: absolute").replace(
+                "<script>",
+                "<script>document.ondragover = document.ondrop = (e) => e.preventDefault();",
+            ),
+        ),
+    ] {
+        let Some(page) = Page::open(&html).await else {
+            return;
+        };
+        let first = page
+            .act(drag(by("button", "Item"), by("button", "Bin")))
+            .await;
+        // By then the page has taken the bin from under the mouse, unless that
+        // stays where it is.
+        if place == "fixed" {
+            first.unwrap();
+            assert_eq!(page.log().await, ["dropped"]);
+        } else {
+            let error = first.unwrap_err();
+            assert_eq!(error.data.kind, ErrorKind::ToolError, "{error:?}");
+            assert!(page.log().await.is_empty(), "{place}");
+        }
+        // It is at rest again, and hears what comes next.
+        page.act(drag(by("button", "Item"), by("button", "Bin")))
+            .await
+            .unwrap();
+        assert_eq!(page.log().await.last().unwrap(), "dropped", "{place}");
+        page.close().await;
+    }
+}
+
+/// A list that sorts itself as the drag goes over it, and takes no drop, while the
+/// page scrolls a log.
+#[tokio::test]
+async fn a_page_that_scrolls_something_during_a_drag_has_it_over() {
+    if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
+        return;
+    }
+    let html = "<!doctype html><title>Sort</title><p role=log id=log></p>
+        <div role=button draggable=true id=one>One</div><div role=button id=two>Two</div>
+        <div id=box style='height: 50px; overflow: auto'><div style='height: 900px'></div></div>
+        <script>
+          two.ondragenter = () => { two.after(one); box.scrollTop += 100; };
+          one.ondragend = () => { log.textContent += 'sorted, '; box.scrollTop += 100; };
+        </script>";
+    let Some(page) = Page::open(html).await else {
+        return;
+    };
+    page.act(drag(by("button", "One"), by("button", "Two")))
+        .await
+        .unwrap();
+    assert_eq!(page.log().await, ["sorted"]);
+    page.close().await;
+}

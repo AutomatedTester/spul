@@ -20,6 +20,7 @@ import { CLICK_AFTER_TOUCH_MS,
   STREAM_SILENCE_MS,
   TASK_CHECK_MS,
   TASK_CHECKS,
+  SCROLL_LOST_FRAMES,
   TASK_HOPS,
   type ProbeHandlers,
   type IdleMessage,
@@ -852,7 +853,7 @@ test("in Firefox, a scroll that sends no scrollend settles once scrolling stops"
   assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
 });
 
-test("elsewhere, a scroll waits for scrollend however long it takes", async () => {
+test("elsewhere, a scroll waits for its scrollend", async () => {
   // Chrome sends scrollend, and the app may act on it, or snap, after it.
   const p = installed();
   p.fire("scroll");
@@ -862,6 +863,46 @@ test("elsewhere, a scroll waits for scrollend however long it takes", async () =
   p.fire("scrollend");
   await tick();
   assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("elsewhere, a scroll whose scrollend is lost settles in the end", async () => {
+  // Chrome scrolls the page under a selection near its edge, and never says
+  // that it stopped.
+  const p = installed();
+  p.fire("scroll");
+  for (let i = 1; i < SCROLL_LOST_FRAMES; i++) p.runFrames();
+  await tick();
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["scroll"] });
+  p.runFrames();
+  await tick();
+  assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a scroll under what the browser drags is no work until the release", async () => {
+  const p = installed();
+  const busy = () => p.sent.some((m) => m.type === "busy" && m.reasons.includes("scroll"));
+  p.fire("dragover", { isTrusted: true });
+  p.fire("scroll");
+  await tick();
+  assert.equal(busy(), false);
+  // Its last one can come after the drop.
+  p.fire("drop", { isTrusted: true });
+  p.fire("scroll");
+  await tick();
+  assert.equal(busy(), true);
+});
+
+test("a drag that went on to another frame leaves the page's scrolls as work", async () => {
+  const p = installed();
+  p.fire("dragover", { isTrusted: true });
+  p.fire("dragleave", { relatedTarget: { nodeName: "LI" } });
+  p.fire("scroll");
+  await tick();
+  assert.ok(!p.sent.some((m) => m.type === "busy" && m.reasons.includes("scroll")), "still in the page");
+  p.fire("dragleave", { relatedTarget: { nodeName: "IFRAME" } });
+  p.fire("scroll");
+  await tick();
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["scroll"] });
 });
 
 test("a scroll that ends and starts again is counted once", async () => {
