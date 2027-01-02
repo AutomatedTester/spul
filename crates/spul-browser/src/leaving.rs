@@ -136,8 +136,11 @@ pub(crate) struct Stayed {
 }
 
 impl Navigations {
-    pub(crate) fn of(bidi: &BidiClient, kind: BrowserKind) -> Self {
-        Self::reading(bidi.events_where(move |e| is_one(e, kind)))
+    /// Those of one user context. Another's tabs can be busy while nobody
+    /// reads these.
+    pub(crate) fn of(bidi: &BidiClient, kind: BrowserKind, user_context: &str) -> Self {
+        let owned = user_context.to_owned();
+        Self::reading(bidi.events_where(move |e| is_one(e, kind) && e.may_be_of(&owned)))
     }
 
     /// Those of one context alone, and of its frames. A browser whose own

@@ -22,7 +22,7 @@ use spul_daemon::engine::EngineResult;
 use spul_protocol::{
     timeline::{AnsweredBy, NetworkPhase},
     tool::{ToolError, ToolResult},
-    world::{RequestMatch, Tape, TapeEntry, TapedRequests, World},
+    world::{PermissionAnswer, RequestMatch, Tape, TapeEntry, TapedRequests, World},
 };
 use spul_world::{
     catcher::Catcher,
@@ -287,6 +287,17 @@ pub(crate) fn shares(kind: BrowserKind, mode: Mode) -> bool {
         BrowserKind::Chrome | BrowserKind::Edge => mode == Mode::Replay,
         BrowserKind::Firefox => false,
     }
+}
+
+/// Whether the app may read the clipboard, by what its world answers. A
+/// browser has one for all its tabs, so such a session has its own browser.
+pub(crate) fn reads_clipboard(world: Option<&World>) -> bool {
+    let device = world.and_then(|w| w.device.as_ref());
+    let answers = device.and_then(|d| d.permissions.as_ref());
+    answers
+        .into_iter()
+        .flatten()
+        .any(|(name, answer)| *answer == PermissionAnswer::Granted && name.starts_with("clipboard"))
 }
 
 impl SessionGate {

@@ -770,8 +770,9 @@ pub(crate) struct Browsers {
     /// The browsers that run sessions, and who can join them.
     seats: Seats,
     /// Held while a browser that others can join is got, so that sessions
-    /// that start together get one.
-    getting: tokio::sync::Mutex<()>,
+    /// that start together get one. It has why the last one did not start,
+    /// and when.
+    getting: tokio::sync::Mutex<Option<(Instant, ToolError)>>,
     /// Whether an ended session's browser is kept warm at all: only for an
     /// owner that shuts the engine down (see [`Browsers::shutdown`]), since
     /// a browser still running when its process exits leaves its profile
@@ -952,6 +953,9 @@ const MAX_IDLE: usize = 4;
 /// for a fresh one: a browser that hangs must not hold up the session.
 const REUSE_CEILING: Duration = Duration::from_secs(5);
 
+/// The same for one that runs other sessions, and so can be busy.
+const JOIN_CEILING: Duration = Duration::from_secs(20);
+
 /// Whether the browser's connection has closed: it crashed, or was closed.
 async fn gone(browser: &Browser) -> bool {
     // A timeout polls its future first: a closed connection is seen at
@@ -1001,7 +1005,7 @@ impl Browsers {
             live: Mutex::new(HashMap::new()),
             idle: Mutex::new(Vec::new()),
             seats: Seats::default(),
-            getting: tokio::sync::Mutex::new(()),
+            getting: tokio::sync::Mutex::new(None),
             keep_warm: false,
             stopping: tokio::sync::watch::Sender::new(false),
             underway: tokio::sync::RwLock::new(()),
@@ -1028,10 +1032,18 @@ impl Browsers {
             return Ok((blank_in(&seat, blank, gated).await?, seat));
         };
         loop {
-            let getting = self.getting.lock().await;
+            let asked = Instant::now();
+            let mut getting = self.getting.lock().await;
             let most = retire_after(options.browser);
             let Some(seat) = self.seats.join(&company, most) else {
-                let (browser, before, blank) = self.untaken(options, gated).await?;
+                // One that failed while this waited would fail again, and each
+                // that waits would wait for all before it.
+                if let Some((_, why)) = getting.as_ref().filter(|(at, _)| *at >= asked) {
+                    return Err(why.clone());
+                }
+                let got = self.untaken(options, gated).await;
+                *getting = got.as_ref().err().map(|e| (Instant::now(), e.clone()));
+                let (browser, before, blank) = got?;
                 let seat = self.seats.first(browser, Some(company), before);
                 // The others can open their tabs beside this one's.
                 drop(getting);
@@ -1044,7 +1056,7 @@ impl Browsers {
             // One that cannot open a tab takes no more sessions: its seat is
             // dropped.
             let opening = Blank::open(seat.browser(), gated);
-            if let Ok(Ok(blank)) = tokio::time::timeout(REUSE_CEILING, opening).await {
+            if let Ok(Ok(blank)) = tokio::time::timeout(JOIN_CEILING, opening).await {
                 return Ok((blank, seat));
             }
         }
@@ -1343,7 +1355,7 @@ impl Browsers {
         // Chrome first: a session that cannot start leaves no run behind,
         // since its caller never learns the run's id.
         self.starting()?;
-        let shares = gate::shares(options.browser, mode);
+        let shares = gate::shares(options.browser, mode) && !gate::reads_clipboard(world.as_ref());
         let (blank, seat) = self.tab(&options, gated, shares).await?;
         let Blank {
             tab,

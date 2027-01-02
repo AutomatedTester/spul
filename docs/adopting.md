@@ -90,6 +90,10 @@ tape.
 The tests of components run side by side too: as many test files at once as the
 machine has pairs of cores.
 
+A browser has one clipboard for all its tests. So a test that pastes what it copied
+needs a browser to itself: give it `"clipboard-read" = "granted"` in the `permissions`
+of its `device`.
+
 How many files run at once is up to your test runner. To have them run one by one,
 add `--test-concurrency=1` to `node --test` in your `test` script.
 
