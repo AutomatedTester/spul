@@ -114,7 +114,13 @@ impl Recipe {
                 env: migrate.env.clone().unwrap_or_default(),
                 inputs: migrate.inputs.iter().map(|i| root.join(i)).collect(),
             },
-            None if database.engine == DatabaseEngine::Sqlite => How::Empty,
+            None if matches!(
+                database.engine,
+                DatabaseEngine::Mongodb | DatabaseEngine::Sqlite
+            ) =>
+            {
+                How::Empty
+            }
             None => return Err(ToolError::Internal(unbuilt(name))),
         };
         let also = database.also.clone().unwrap_or_default();
@@ -441,6 +447,12 @@ impl Servers {
             serving.server.clock(databases.collect())
         };
         Clocks(self.0.iter().filter_map(of).collect())
+    }
+
+    /// Says that the session has no clock of its own.
+    pub async fn time_is_real(&self) -> ToolResult<()> {
+        let told = self.0.iter().map(|serving| serving.server.time_is_real());
+        futures_util::future::try_join_all(told).await.map(drop)
     }
 
     /// Stops them all, and gives what went wrong.

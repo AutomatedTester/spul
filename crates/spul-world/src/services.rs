@@ -58,6 +58,7 @@ use crate::{
     gate::{Decision, Gate, Mode},
     internet::{Host, Io},
     proxy::{self, Closed},
+    redact::Redactor,
 };
 
 mod outside;
@@ -151,7 +152,7 @@ pub struct Step {
     /// The declared faults applied to it, in list order.
     pub faults: Vec<FaultRef>,
     /// The request's body on its request step and the response's on its
-    /// response step, when not empty.
+    /// response step, when not empty, without what the world redacts.
     pub body: Option<Bytes>,
 }
 
@@ -443,6 +444,8 @@ impl State {
 
 struct Shared {
     options: Options,
+    /// For the bodies the sink hears: a run keeps them.
+    redactor: Redactor,
     state: Mutex<State>,
     sink: Sink,
     changed: watch::Sender<u64>,
@@ -460,6 +463,12 @@ impl Shared {
         if step.origin.process != BROWSER {
             self.sink.step(step);
         }
+    }
+
+    /// A body as a run keeps it, when it is not empty.
+    fn kept(&self, body: &Bytes, headers: &HeaderMap) -> Option<Bytes> {
+        let kind = headers.get("content-type").and_then(|v| v.to_str().ok());
+        (!body.is_empty()).then(|| self.redactor.bytes(body, kind))
     }
 
     fn notify(&self) {
@@ -494,6 +503,7 @@ impl ServiceGate {
         let gate =
             Gate::new(&options.world, options.mode, options.tape.as_ref())?.between_services();
         let (changed, _) = watch::channel(0);
+        let faults = options.world.faults.clone().unwrap_or_default();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 gate,
@@ -506,12 +516,13 @@ impl ServiceGate {
                 slots: BTreeMap::new(),
                 taken: false,
                 from_tape: Vec::new(),
-                faults: Faults::new(Vec::new()),
+                faults: Faults::new(faults),
                 now_ms: options.now_ms,
                 holding: BTreeMap::new(),
                 releasing: Vec::new(),
                 rounds: 0,
             }),
+            redactor: Redactor::of(Some(&options.world)),
             options,
             sink,
             changed,
@@ -805,12 +816,11 @@ impl ServiceGate {
         all.cloned().collect()
     }
 
-    /// Injects the world's faults from here on: call it once the slice is
-    /// ready. Until then its services start as they do without them, and use
-    /// up none of what a fault counts.
+    /// Injects all of the world's faults from here on: call it once the slice
+    /// is ready. Until then its services meet only those declared from the
+    /// start, and use up none of what another counts.
     pub fn begin_faults(&self) {
-        let faults = self.shared.options.world.faults.clone();
-        self.shared.lock().faults = Faults::new(faults.unwrap_or_default());
+        self.shared.lock().faults.begin();
     }
 
     /// Says where the virtual clock now stands, before anything happens
@@ -1001,7 +1011,7 @@ impl ServiceGate {
 fn check_faults(options: &Options) -> ToolResult<()> {
     for (index, fault) in options.world.faults.iter().flatten().enumerate() {
         let sides: Vec<&String> = match fault {
-            Fault::Partition { between } => between.iter().collect(),
+            Fault::Partition { between, .. } => between.iter().collect(),
             Fault::Latency { matches, .. }
             | Fault::Answer { matches, .. }
             | Fault::Drop { matches, .. }
@@ -1513,7 +1523,7 @@ impl<'a> Call<'a> {
             self.base.faults.clone_from(&self.faults.refs);
         }
         self.shared.tell(Step {
-            body: not_empty(&asked.body),
+            body: self.shared.kept(&asked.body, &asked.headers),
             ..self.base.clone()
         });
         if self.faults.ending.is_some() || self.faults.answer.is_some() {
@@ -1590,7 +1600,7 @@ impl<'a> Call<'a> {
                 .map(|v| v.split(';').next().unwrap_or_default().trim().to_owned()),
             answered_by: by,
             differs: self.differs.take().map(|(_, how)| how),
-            body: not_empty(&answer.body),
+            body: self.shared.kept(&answer.body, &answer.headers),
             ..self.base.clone()
         };
         // Only the slice's code is known: an answer from a service outside
@@ -1701,10 +1711,6 @@ impl Drop for Call<'_> {
         };
         self.end(step, |_| {});
     }
-}
-
-fn not_empty(body: &Bytes) -> Option<Bytes> {
-    (!body.is_empty()).then(|| body.clone())
 }
 
 /// The trace and span ids of a `traceparent` header, when it is a valid one.

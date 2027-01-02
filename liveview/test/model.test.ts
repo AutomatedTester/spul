@@ -68,6 +68,12 @@ test("summary says which key was pressed, and on what if the test named it", () 
   assert.equal(acted({ intent: "press", key: "Escape", role: "document", name: "Shop" }), "press Escape");
 });
 
+test("summary names the files that were uploaded", () => {
+  const files = [{ path: "photos/oak.png", bytes: 12, hash: "sha256:0" }, { path: "photos/ash.png", bytes: 9, hash: "sha256:1" }];
+  const locator = { role: "button", name: "Add photos" };
+  assert.equal(acted({ intent: "upload", locator, files }), 'upload photos/oak.png, photos/ash.png to button "Add photos"');
+});
+
 test("summary describes each stream in one line", () => {
   const { events } = fixture("checkout-fail");
   const lines = events.map(summary);
@@ -303,4 +309,12 @@ test("a span whose parent never arrived, or that is its own, still shows", () =>
   assert.deepEqual(shape(traceAt([sent(0, "http://a.test/"), span(1, "x", "gone"), span(2, "y")], 0)), [0, 1, 2]);
   assert.deepEqual(shape(traceAt([span(0, "a", "b"), span(1, "b", "a"), span(2, "c", "c")], 0)), [0, 1, 2]);
   assert.equal(traceAt([{ ...sent(0, "/"), origin: { process: "browser" } }], 0), undefined);
+});
+
+test("a step on a part of a name, and a count, read as they were asked", () => {
+  const step = (body: Record<string, unknown>): string => summary({ seq: 0, t: 0, stream: "action", run: "r", body });
+  const row = { role: "row", contains: "ada@example.com" };
+  assert.equal(step({ intent: "tap", locator: { role: "button", name: "Delete", within: row } }), 'tap button "Delete" in row containing "ada@example.com"');
+  assert.equal(step({ intent: "assert", locator: row, expect: { count: 3 } }), 'assert row containing "ada@example.com" count 3');
+  assert.equal(step({ intent: "assert", locator: row, expect: { selected: true, current: false } }), 'assert row containing "ada@example.com" selected, not current');
 });

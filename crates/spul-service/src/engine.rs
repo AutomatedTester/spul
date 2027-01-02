@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use spul_protocol::services::DatabaseEngine;
 use spul_protocol::tool::{ToolError, ToolResult};
 
-use crate::{mysql, postgres, sqlite};
+use crate::{mongodb, mysql, postgres, sqlite};
 
 /// A kind of database server.
 #[async_trait]
@@ -80,6 +80,13 @@ pub trait Server: Debug + Send + Sync {
     /// Stops it and keeps its data, for others to start from.
     async fn keep(self: Box<Self>) -> ToolResult<Arc<dyn Template>>;
 
+    /// Says that the session has no clock of its own, before its services
+    /// start. Until then a server does nothing of its own accord by the
+    /// machine's time, such as deleting what has expired.
+    async fn time_is_real(&self) -> ToolResult<()> {
+        Ok(())
+    }
+
     /// What sets the time that `databases` read, which is the real one until
     /// then. `None` when the engine reads no time.
     fn clock(&self, _databases: BTreeSet<String>) -> Option<Box<dyn Clock>> {
@@ -115,10 +122,10 @@ pub trait Clock: Debug + Send + Sync {
 pub(crate) fn of(engine: DatabaseEngine) -> ToolResult<&'static dyn Engine> {
     match engine {
         DatabaseEngine::Postgres => Ok(&postgres::Engine),
+        DatabaseEngine::Sqlite => Ok(&sqlite::Engine),
         DatabaseEngine::Mysql => Ok(&mysql::Engine(mysql::Flavour::Mysql)),
         DatabaseEngine::Mariadb => Ok(&mysql::Engine(mysql::Flavour::Mariadb)),
-        DatabaseEngine::Sqlite => Ok(&sqlite::Engine),
-        DatabaseEngine::Mongodb => Err(ToolError::NotImplemented("MongoDB databases")),
+        DatabaseEngine::Mongodb => Ok(&mongodb::Engine),
         DatabaseEngine::Redis => Err(ToolError::Internal(
             "a Redis database starts empty: nothing builds it".into(),
         )),

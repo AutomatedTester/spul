@@ -41,6 +41,7 @@ const paramsDef: Record<Method, string> = {
   "app.lifecycle": "AppLifecycleParams",
   "http.send": "HttpSendParams",
   "component.mount": "ComponentMountParams",
+  "request.list": "RequestListParams",
 };
 
 /** The results a scripted answer is checked against, so a test's
@@ -52,6 +53,7 @@ const resultDef: Partial<Record<Method, string>> = {
   "handle.read": "HandleReadResult",
   "graph.gaps": "GraphGapsResult",
   "test.run": "RunResult",
+  "request.list": "RequestListResult",
 };
 
 interface Call {

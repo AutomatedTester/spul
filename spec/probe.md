@@ -21,7 +21,7 @@ before any page script on every load.
   a depth limit, so a message may nest as deeply as the tree does.
 - A probe in a child frame shares the channel with the top-level page. A
   probe that sends something the daemon must not confuse with the page's,
-  such as a tree diff, runs only in the top-level document.
+  such as a tree diff, sends it only from the top-level document.
 - A browser that puts a page aside in its back-forward cache drops the
   page's channels, and shows the page again without running preload scripts.
   The daemon then gives the page a new channel. What the page sends between
@@ -38,6 +38,7 @@ globalThis.__spulProbe = {
   handlers: { /* command type -> (command) => reply */ },
   call(command) { /* dispatches on command.type */ },
   version: 1, // only while the tree probe is installed
+  frames: [ /* windows of the last snapshot's frames */ ],
 };
 ```
 
@@ -59,7 +60,7 @@ globalThis.__spulProbe = {
 
   | Command | Reply |
   | --- | --- |
-  | `snapshot` | `ProbeSnapshot`: `{ version, root }` |
+  | `snapshot` | `ProbeSnapshot`: `{ version, root, frames }`, see "Frames" |
   | `hitTest` | `ProbeHitTest`: a node id, or `null` |
   | `wheel` | `ProbeWheel`: `{ x, y, dx, dy }`, or `null` |
   | `choose` | `ProbeChoice`: `{ keys, marks }`, or `null` |
@@ -74,6 +75,7 @@ globalThis.__spulProbe = {
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
   | `clock.now` | `ProbeClockState` |
   | `navigation.ended` | `null` |
+  | `tab.opened` | `null` |
   | `import.started` | `null` |
   | `import.ended` | `null` |
   | `answer.taken` | `true`, `false` or `null` |
@@ -95,6 +97,10 @@ globalThis.__spulProbe = {
   itself: the daemon turns the browser's own wheel and asks again. It stops once
   it can act on the node, once a turn moved nothing, or after a number of turns
   of its choice, as a page can keep the wheel to itself.
+
+  `bounds`, if given, is the part of the node to bring into view, in viewport
+  CSS pixels. The daemon gives it for a frame, as only it knows what in the
+  frame matters: a frame can be larger than the panel it is in.
 
   The reply is `null` if no panel cuts off the node's middle, if one does and
   cannot be reached (something covers it, say), or if there is no such node any
@@ -153,6 +159,10 @@ globalThis.__spulProbe = {
   An order that the probe gets wrong gives another date: `filled` compares, and
   the daemon then says that it could not set the field.
 
+  A slider (`<input type=range>`) is set the same way, by the fewest keys: Home,
+  End, a page up or down, and the arrows. The press before them moves it to its
+  middle, and the page hears of each value on the way.
+
 - `drag.held`, `drag.released` and `drag.ended` follow a drag. The daemon
   presses the mouse button over an element, moves the mouse to another and
   releases it there, and lets the page settle after each step, so that the
@@ -177,6 +187,9 @@ globalThis.__spulProbe = {
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
 
+- `tab.opened` tells the top-level document that the daemon knows of a tab it
+  has opened (see "Opening a tab").
+
 - `import.started` tells a document that the browser reported a request of
   its own for `url`, code that it asked for after its HTML: a script, a
   style sheet or a preload. `called` says that the browser reported a call to
@@ -198,6 +211,49 @@ globalThis.__spulProbe = {
 - A missing hook, a missing handler, a thrown error or a rejected promise
   is a tool error, never a pass or a fail,
   except for `answer.taken`.
+
+## Frames
+
+A frame shows a page inside the page, from the app or from another site, as a
+payment form does. A person sees one page, so the daemon makes one tree:
+
+- Every document has a tree probe, a frame's too. Only the top-level one says
+  when its tree changes (`tree.diff`). A frame's builds its tree when it is
+  asked for it.
+- `snapshot` replies with `frames` (`ProbeFrame`): the node of each frame in
+  the document's tree, and where the frame shows its page. `left` and `top` are
+  inside its border and padding, in viewport CSS pixels of the document that
+  holds it, and `scale` is how large one of the frame's own pixels is there. A
+  frame has a node of its own even if it has no name and its role says that it
+  is of no meaning; one that is not rendered has none and is left out.
+- `frames` on the hook has the windows of those frames, in the same order. The
+  daemon asks for both in one call. A window goes over WebDriver BiDi as its
+  browsing context, whatever site it is from, so the daemon knows which one to
+  ask next.
+- The daemon puts the frame's tree under the frame's node: a node with the role
+  `document` and the `owner` `page`, whose box is the frame's viewport. Boxes
+  become those of the top-level viewport, and ids are made different from those
+  of other documents. What is in a frame that is `hidden` is `hidden`, and
+  nothing in a frame without the focus is `focused`.
+- `version` of the whole tree grows when any document's part of it does.
+- A command that names a node (`choose`) goes to the document that has it, with
+  the id it has there. So does `chosen` after it. The daemon sends `hitTest` to
+  the top-level document, and if a frame is there, to that frame with the point
+  in its own viewport.
+- A frame whose document has no probe (an error page or a PDF, say), or goes
+  while it is asked, is a node with nothing under it.
+- A frame whose document has a probe that fails, or that does not answer in
+  time, has the state `unread` and nothing under it. A locator that matches
+  nothing in a tree with such a frame is a tool error, not `not_found`: what it
+  names may be there.
+- An action waits for its target to hold still, and so for the documents around
+  it, whose `version`s must stay as they are. Another frame may change all the
+  time, as an advert does.
+
+A locator looks through frames as it does through anything else: `within` the
+`iframe` of a name is one way to say which one. The role `document` alone
+matches the page and each frame's page, so it needs the page's title as its name
+once there is a frame.
 
 ## Busy reasons
 
@@ -396,6 +452,11 @@ forward in the history is leaving too, but Firefox does not tell the page
 of a move to another origin, so there the probe sees it only once the page
 goes.
 
+A frame leaves its page as well. Its probe says `leaving` from the moment it
+sets off and `navigation` once it goes, and the page around it is busy for as
+long. The daemon sends `navigation.ended` to the frame and to the page that
+the frame is in.
+
 A page is not told of a navigation that brings no page: a download, an
 answer with no content (204 or 205), or a failure. The browser tells the
 daemon, which sends `navigation.ended` with the URL the page set off for.
@@ -413,6 +474,16 @@ first wait for a file.
 Only the top-level document waits for the files of its own links. One that a link
 in a frame starts, or a page opened in another tab, is recorded when it comes,
 but no action waits for it.
+
+## Opening a tab
+
+A link, a form or `window.open` can open a tab. The browser tells the daemon of
+it a moment later, while the page has nothing left to do. So the probe of the
+document that opens it counts it as pending work, `tab`, from the click, the
+submit or the call until the daemon sends that document `tab.opened`, and for a
+second at most: a browser may refuse to open one, and the page does not hear of
+that. A frame's holds the page around it, as its other work does. What the daemon
+does then is in [platforms.md](platforms.md), "Tabs".
 
 ## The clock probe
 
@@ -499,6 +570,14 @@ the animations the page drives, `Math.random` and
   - A wait that moved the clock writes one `advance` event with the reason
     `settle` when it ends, also when it ends in `not_idle`: from where to
     where, how many timers fired in all, and the action as its cause.
+- **A page's own refresh.** A page with `<meta http-equiv="refresh">` loads
+  itself or another again by the browser's own timer, as a page without
+  scripts does that waits for work to be done. The probe puts it on the clock:
+  it is a timer set as the page has loaded, and the navigation that the
+  browser would begin on real time is cancelled. One due in 0 seconds is due
+  now, so the page it leads to is the one that settles. A `Refresh` header
+  stays on real time, since no script can read it, and so does an element in
+  a browser without the Navigation API, or one added after the page loaded.
 - **Moving.** `clock.advance` with `to_ms` runs every timer and animation
   frame due at or before `to_ms`, in due order (ties in the order they were
   scheduled), with the clock set to each one's due time while it runs, then
@@ -719,7 +798,8 @@ A probe that knows the service's MongoDB driver does this for each command:
 - **Which database.** The probe gives the server's `host:port` as `database`,
   and the daemon puts the name from `[databases]` in its place.
 - **What is work.** A command is work until it is answered, and so is waiting
-  for a connection to send it on. A `getMore` that waits for something new,
+  for a connection to send it on, and the driver's wait before it tries
+  something again. A `getMore` that waits for something new,
   of a change stream or a tailable cursor, is not.
 - **What the driver asks for itself** (`hello`, signing in, `ping`,
   `endSessions`, `killCursors`) is neither recorded nor work.
@@ -729,6 +809,8 @@ A probe that knows the service's MongoDB driver does this for each command:
   what is random in an id from the session's seed: where the driver draws that
   from a source the probe does not take over, as PyMongo does, the probe seeds
   the driver's own generator.
+  The ids by which MongoDB knows the driver's sessions (`lsid`) are never
+  seeded: it refuses a write from a session that seems to go back.
 
 ### MySQL and MariaDB
 

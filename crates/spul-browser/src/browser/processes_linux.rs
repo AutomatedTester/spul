@@ -14,6 +14,26 @@ pub(in super::super) fn is_alive(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
+/// The pid and the parent's of every process that runs.
+pub(super) fn parents() -> Vec<(u32, u32)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let parent = |pid: u32| {
+        let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+        // After the name, which can hold anything, in brackets: the state,
+        // then the parent.
+        let stat = String::from_utf8_lossy(&stat);
+        let fields = stat.rsplit(')').next()?;
+        fields.split_whitespace().nth(1)?.parse().ok()
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter_map(|pid| Some((pid, parent(pid)?)))
+        .collect()
+}
+
 /// Guards against killing an unrelated process that reused the browser's
 /// pid after the browser died.
 pub(super) fn looks_like_a_driven_browser(pid: u32) -> bool {

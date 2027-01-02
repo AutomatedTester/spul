@@ -56,6 +56,27 @@ test("state assertions check name and fail with a reason", async () => {
   await assert.rejects(expect(s.app.heading("Missing")).toBeVisible(), /no heading "Missing"/);
 });
 
+test("a count is of every match, found by a part of its name", async () => {
+  const s = await start();
+  const runs = s.app.navigation("Runs").button({ contains: "checkout-" });
+  await expect(s.app.button("Nope")).toHaveCount(0);
+  await assert.rejects(expect(runs).toHaveCount(0), /expected 0 of button containing "checkout-" in navigation "Runs", found \d+/);
+});
+
+test("a stream's box is ticked, and the run that is open is current", async () => {
+  const s = await start("http://liveview.test/#run=checkout-pass");
+  const network = s.app.checkbox("network");
+  await expect(network).toBeChecked();
+  await assert.rejects(expect(network).toBeChecked(false), SpulFailure);
+  await network.check();
+  await expect(network).toBeChecked();
+  await network.uncheck();
+  await expect(network).toBeChecked(false);
+  const run = s.app.navigation("Runs").button("checkout-pass");
+  await expect(run).toBeCurrent();
+  await assert.rejects(expect(run).toBeChecked(false), /never checked/);
+});
+
 test("history assertions see the session's actions", async () => {
   const s = await start();
   const run = s.app.navigation("Runs").button("checkout-fail");

@@ -228,14 +228,16 @@ impl Driver {
         &self.root
     }
 
-    /// The key of snapshot `name` for a test with this device, clock and
-    /// seed: the setup hash is the hash of the snapshot's node.
+    /// The key of snapshot `name` for a test with this device, clock,
+    /// seed, headers and cookies: the setup hash is the hash of the snapshot's node.
     pub fn snapshot_key(
         &self,
         name: &str,
         device: Option<&Device>,
         clock: Option<&ClockDecl>,
         seed: Option<u32>,
+        headers: Option<&BTreeMap<String, String>>,
+        cookies: Option<&BTreeMap<String, String>>,
     ) -> ToolResult<SnapshotKey> {
         let world = self.config()?.world.unwrap_or_default();
         let decl = world
@@ -254,7 +256,7 @@ impl Driver {
         Ok(SnapshotKey {
             name: name.to_string(),
             setup: decl.setup.clone(),
-            inputs: snapshot_inputs(&node.hash, device, clock, seed),
+            inputs: snapshot_inputs(&node.hash, device, clock, seed, headers, cookies),
         })
     }
 
@@ -2330,7 +2332,7 @@ mod tests {
             ..Default::default()
         };
         let key = d
-            .snapshot_key("base", Some(&device), None, Some(3))
+            .snapshot_key("base", Some(&device), None, Some(3), None, None)
             .unwrap();
         let setup_hash = d
             .graph()
@@ -2343,20 +2345,29 @@ mod tests {
         assert_eq!(key.setup, "snap/base.ts#make");
         assert_eq!(
             key.inputs,
-            spul_protocol::world::snapshot_inputs(&setup_hash, Some(&device), None, Some(3))
+            spul_protocol::world::snapshot_inputs(
+                &setup_hash,
+                Some(&device),
+                None,
+                Some(3),
+                None,
+                None
+            )
         );
 
         fs::write(root.join("snap/helper.ts"), "export const h = 2;\n").unwrap();
         let changed = d
-            .snapshot_key("base", Some(&device), None, Some(3))
+            .snapshot_key("base", Some(&device), None, Some(3), None, None)
             .unwrap();
         assert_ne!(changed.id(), key.id());
         let other_seed = d
-            .snapshot_key("base", Some(&device), None, Some(4))
+            .snapshot_key("base", Some(&device), None, Some(4), None, None)
             .unwrap();
         assert_ne!(other_seed.id(), changed.id());
 
-        let err = d.snapshot_key("ghost", None, None, None).unwrap_err();
+        let err = d
+            .snapshot_key("ghost", None, None, None, None, None)
+            .unwrap_err();
         assert!(matches!(err, ToolError::Internal(m) if m.contains("ghost")));
     }
 

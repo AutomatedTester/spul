@@ -23,6 +23,9 @@ pub(crate) fn plain(path: &str) -> String {
     path.to_owned()
 }
 
+/// What else to start MongoDB with: it would leave a socket in `/tmp`.
+pub(crate) const MONGOD: &[&str] = &["--nounixsocket"];
+
 /// The URL of a path.
 pub(crate) fn file_url(path: &str) -> String {
     format!("file://{}", percent_encoded(path))
