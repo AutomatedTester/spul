@@ -208,7 +208,8 @@ impl Daemon {
 
     /// Starts a session granted `capabilities`, on its own task so a caller
     /// that disconnects halfway cannot leave the engine holding a session
-    /// the daemon has forgotten.
+    /// the daemon has forgotten. Nobody would end one that started after its
+    /// caller left, so that one is ended here.
     async fn open(
         &self,
         test: Option<String>,
@@ -229,6 +230,9 @@ impl Daemon {
         let engine = self.engine.clone();
         let sessions = self.sessions.clone();
         let started = session.clone();
+        let runs = self.runs.clone();
+        let gone = Arc::new(AtomicBool::new(false));
+        let caller = Caller(gone.clone());
         let snapshot = detached(async move {
             let snapshot = engine.session_started(&started).await?;
             let entry = Arc::new(Entry {
@@ -242,13 +246,19 @@ impl Daemon {
                     .map(|s| s.id.clone()),
                 next_seq: Mutex::new(0),
             });
+            if gone.load(Ordering::SeqCst) {
+                end(engine, runs, entry).await?;
+                return Ok(snapshot);
+            }
             sessions
                 .lock()
                 .expect("session map lock")
                 .insert(entry.session.id.clone(), entry);
             Ok(snapshot)
         })
-        .await?;
+        .await;
+        drop(caller);
+        let snapshot = snapshot?;
         self.runs.lock().expect("run map lock").insert(
             session.run.clone(),
             session.capabilities.clone(),
@@ -1862,6 +1872,15 @@ fn decode<T: DeserializeOwned>(method: Method, params: Value) -> EngineResult<T>
                 format!("params passed the schema but not the types: {e}"),
             ))
         }
+    }
+}
+
+/// Says that whoever waited for a call has gone, or has its answer.
+struct Caller(Arc<AtomicBool>);
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 

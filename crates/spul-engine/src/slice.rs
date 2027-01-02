@@ -616,6 +616,8 @@ pub(crate) struct Live {
     held: Option<Arc<SavedState>>,
     /// Whether they were saved in a snapshot, which ends the services.
     saved: AtomicBool,
+    /// Whether the tape has been written.
+    taped: AtomicBool,
     /// What sets the time its databases read, unless time is real.
     database_clock: tokio::sync::Mutex<Option<Clocks>>,
     /// `None` when time is real.
@@ -1660,7 +1662,9 @@ impl Live {
 
     /// Stops the services, and keeps what their databases hold.
     pub(crate) async fn save(&self) -> ToolResult<Left> {
-        // What the services do as they stop is no part of the run.
+        // What the services do as they stop is no part of the run, nor of
+        // its tape.
+        self.keep_tape().await;
         self.close().await;
         self.saved.store(true, Ordering::SeqCst);
         let running = std::mem::take(&mut *self.running.lock().expect("running lock"));
@@ -1689,6 +1693,7 @@ impl Live {
             servers,
             redis,
             clock_ms: self.clock.as_ref().map(|clock| clock.now()),
+            lost: AtomicBool::new(false),
         })
     }
 
@@ -1751,6 +1756,9 @@ impl Live {
         let Some(recording) = &self.recording else {
             return;
         };
+        if self.taped.swap(true, Ordering::SeqCst) {
+            return;
+        }
         self.close().await;
         let Some(recorded) = self.gate.take_recorded() else {
             return;
@@ -2433,7 +2441,11 @@ impl Prepared {
         let databases = shared
             .databases
             .servers(recipes, left.map(|left| &left.servers));
-        let (databases, redis) = tokio::try_join!(databases, redis(&config, &planned, held))?;
+        let started = tokio::try_join!(databases, redis(&config, &planned, held));
+        if let (Err(_), Some(left)) = (&started, left) {
+            left.lost();
+        }
+        let (databases, redis) = started?;
         Ok(Prepared {
             outside: shared.outside()?,
             root: root.to_path_buf(),
@@ -2717,6 +2729,7 @@ impl Prepared {
             redis: Mutex::new(redis.into_iter().map(|(name, (_, r))| (name, r)).collect()),
             held,
             saved: AtomicBool::new(false),
+            taped: AtomicBool::new(false),
             database_clock: tokio::sync::Mutex::new(database_clock),
             clock,
             seed,
