@@ -1343,7 +1343,7 @@ fn in_turns(
     turns
 }
 
-fn tool_error(name: &str, e: &ToolError) -> RunItem {
+pub(crate) fn tool_error(name: &str, e: &ToolError) -> RunItem {
     RunItem {
         name: name.to_string(),
         outcome: ItemOutcome::ToolError,

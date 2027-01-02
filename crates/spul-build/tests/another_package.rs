@@ -483,4 +483,29 @@ fn a_library_is_not_built_for_a_package_without_tests() {
     let report = run(dir.path(), None);
     assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
     assert!(!dir.path().join("packages/lib/dist").exists());
+/// One project that cannot be installed says nothing of the others.
+#[test]
+fn a_project_that_cannot_be_installed_leaves_the_others_to_build() {
+    let web = manifest("apart", &format!("\"build\": \"{BUILD}\""));
+    let dir = repo(&[
+        (
+            "apart/package.json",
+            &web.replace(
+                "\"scripts\"",
+                "\"dependencies\": { \"x\": \"1\" }, \"scripts\"",
+            ),
+        ),
+        ("apart/package-lock.json", "{broken"),
+        ("apart/src/index.html", ""),
+    ]);
+    let report = Driver::for_repo(dir.path())
+        .build(&Default::default())
+        .unwrap();
+    let of = |name: &str| report.items.iter().find(|i| i.name == name).unwrap();
+    assert_eq!(
+        of("npm:apart").outcome,
+        ItemOutcome::ToolError,
+        "{report:?}"
+    );
+    assert_eq!(of("npm:web").outcome, ItemOutcome::Pass, "{report:?}");
 }
