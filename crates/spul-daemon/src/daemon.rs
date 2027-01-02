@@ -229,6 +229,17 @@ impl Daemon {
         let engine = self.engine.clone();
         let sessions = self.sessions.clone();
         let started = session.clone();
+        // A session can wait long for its turn on a port. If nobody waits for
+        // it any more, nobody would end it either.
+        let mut caller = Caller {
+            gone: Arc::default(),
+            session: session.id.clone(),
+            sessions: self.sessions.clone(),
+            engine: self.engine.clone(),
+            runs: self.runs.clone(),
+        };
+        let gone = caller.gone.clone();
+        let runs = self.runs.clone();
         let snapshot = detached(async move {
             let snapshot = engine.session_started(&started).await?;
             let entry = Arc::new(Entry {
@@ -242,13 +253,22 @@ impl Daemon {
                     .map(|s| s.id.clone()),
                 next_seq: Mutex::new(0),
             });
-            sessions
-                .lock()
-                .expect("session map lock")
-                .insert(entry.session.id.clone(), entry);
+            let id = entry.session.id.clone();
+            let unwanted = {
+                let mut sessions = sessions.lock().expect("session map lock");
+                sessions.insert(id.clone(), entry);
+                gone.load(Ordering::SeqCst)
+                    .then(|| sessions.remove(&id))
+                    .flatten()
+            };
+            if let Some(entry) = unwanted {
+                end(engine, runs, entry).await?;
+            }
             Ok(snapshot)
         })
-        .await?;
+        .await;
+        caller.session.clear();
+        let snapshot = snapshot?;
         self.runs.lock().expect("run map lock").insert(
             session.run.clone(),
             session.capabilities.clone(),
@@ -1853,6 +1873,33 @@ fn decode<T: DeserializeOwned>(method: Method, params: Value) -> EngineResult<T>
                 ErrorKind::ToolError,
                 format!("params passed the schema but not the types: {e}"),
             ))
+        }
+    }
+}
+
+/// Who asked for a session, until it has one. Dropped before that, as when
+/// its connection closes, the session ends once it has started.
+struct Caller {
+    gone: Arc<AtomicBool>,
+    /// Empty once it has its session.
+    session: String,
+    sessions: Arc<Mutex<HashMap<String, Arc<Entry>>>>,
+    engine: Arc<dyn Engine>,
+    runs: Arc<Mutex<Runs>>,
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        if self.session.is_empty() {
+            return;
+        }
+        self.gone.store(true, Ordering::SeqCst);
+        let started = self
+            .sessions
+            .lock()
+            .map(|mut all| all.remove(&self.session));
+        if let Ok(Some(entry)) = started {
+            tokio::spawn(end(self.engine.clone(), self.runs.clone(), entry));
         }
     }
 }

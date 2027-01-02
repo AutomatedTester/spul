@@ -1182,7 +1182,7 @@ impl Browser {
                 self.bidi
                     .events_where(move |e| is_probe_message_from(e, &owned)),
             ),
-            navigations: Mutex::new(Navigations::of(&self.bidi, self.kind)),
+            navigations: Mutex::new(Navigations::of(&self.bidi, self.kind, &user_context)),
             realms: realms(&self.bidi, &user_context),
             imports: Mutex::new(Imports::of(&self.bidi, self.kind, &user_context)),
             opened: Opened::of(&self.bidi, &user_context),

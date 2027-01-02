@@ -598,7 +598,7 @@ impl ServiceGate {
 
     fn named(&self, mut answer: Answer) -> Answer {
         let addresses = self.addresses();
-        if let Cow::Owned(named) = addresses.named(&answer.body) {
+        if let Cow::Owned(named) = addresses.named_body(&answer.body) {
             answer.body = named.into();
         }
         for value in answer.headers.values_mut() {
@@ -979,7 +979,26 @@ impl ServiceGate {
     pub fn asked_of_tape(&self, seen: usize) -> Vec<(usize, TapeRequest)> {
         let state = self.shared.lock();
         let given = state.from_tape.iter().skip(seen);
-        given.map(|g| (g.entry, g.request.clone())).collect()
+        let named = |mut request: TapeRequest| {
+            let addresses = self.addresses();
+            let name = |text: &mut String| {
+                if let Cow::Owned(named) = addresses.named_text(text) {
+                    *text = named;
+                }
+            };
+            name(&mut request.url);
+            if request.encoding.is_none() {
+                request.body.iter_mut().for_each(name);
+            }
+            for value in request.headers.iter_mut().flat_map(|h| h.values_mut()) {
+                match value {
+                    HeaderValue::One(one) => name(one),
+                    HeaderValue::Many(many) => many.iter_mut().for_each(name),
+                }
+            }
+            request
+        };
+        given.map(|g| (g.entry, named(g.request.clone()))).collect()
     }
 
     /// The place on the tape of a request asked now, among the calls this

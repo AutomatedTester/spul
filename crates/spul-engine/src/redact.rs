@@ -43,7 +43,8 @@ impl<W: TimelineWriter> TimelineWriter for Redacted<W> {
         self.inner.append_from(stream, cause, origin, body)
     }
     fn put_blob(&self, bytes: &[u8]) -> ToolResult<Hash> {
-        self.inner.put_blob(&self.redactor.addresses().named(bytes))
+        self.inner
+            .put_blob(&self.redactor.addresses().named_body(bytes))
     }
     fn declare_nondeterminism(&self, what: &str) -> ToolResult<()> {
         self.inner.declare_nondeterminism(&self.redactor.urls(what))
