@@ -375,6 +375,13 @@ async fn a_page_that_scrolls_as_a_drag_is_near_its_edge_settles() {
         ("fixed", edge("position: fixed")),
         ("absolute", edge("position: absolute")),
         ("in a frame", framed),
+        (
+            "anything takes a drop",
+            edge("position: absolute").replace(
+                "<script>",
+                "<script>document.ondragover = document.ondrop = (e) => e.preventDefault();",
+            ),
+        ),
     ] {
         let Some(page) = Page::open(&html).await else {
             return;
@@ -399,4 +406,28 @@ async fn a_page_that_scrolls_as_a_drag_is_near_its_edge_settles() {
         assert_eq!(page.log().await.last().unwrap(), "dropped", "{place}");
         page.close().await;
     }
+}
+
+/// A list that sorts itself as the drag goes over it, and takes no drop, while the
+/// page scrolls a log.
+#[tokio::test]
+async fn a_page_that_scrolls_something_during_a_drag_has_it_over() {
+    if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
+        return;
+    }
+    let html = "<!doctype html><title>Sort</title><p role=log id=log></p>
+        <div role=button draggable=true id=one>One</div><div role=button id=two>Two</div>
+        <div id=box style='height: 50px; overflow: auto'><div style='height: 900px'></div></div>
+        <script>
+          two.ondragenter = () => { two.after(one); box.scrollTop += 100; };
+          one.ondragend = () => { log.textContent += 'sorted, '; box.scrollTop += 100; };
+        </script>";
+    let Some(page) = Page::open(html).await else {
+        return;
+    };
+    page.act(drag(by("button", "One"), by("button", "Two")))
+        .await
+        .unwrap();
+    assert_eq!(page.log().await, ["sorted"]);
+    page.close().await;
 }

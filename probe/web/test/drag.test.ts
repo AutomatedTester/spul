@@ -22,8 +22,10 @@ function page() {
     timers,
     button,
     starts,
-    drops: () => heard["drop"]!({ isTrusted: true }),
+    drops: (target?: EventTarget) => heard["drop"]!({ isTrusted: true, target }),
     scrolls: () => heard["scroll"]!({}),
+    scrollEnds: () => heard["scrollend"]!({}),
+    enters: (target: EventTarget) => heard["dragenter"]!({ isTrusted: true, target }),
     presses: () => newPress(),
     ends: () => item.dispatchEvent(new Event("dragend")),
     busy: () => tracker.pending((reason) => reason === "drag"),
@@ -117,20 +119,25 @@ test("one that the browser never ends is forgotten at the next press", () => {
   assert.equal(ask("drag.ended"), true);
 });
 
-test("a drag that the page scrolled under and that came to no drop is not over", () => {
-  const { starts, scrolls, drops, ends, presses, ask } = page();
-  starts();
-  scrolls();
-  ends();
-  ask("drag.released");
-  assert.equal(ask("drag.ended"), false);
-  presses();
-  starts();
-  scrolls();
-  drops();
-  ends();
-  assert.equal(ask("drag.ended"), true);
+test("a drag that the browser scrolled the page under is over only if the drop came where the mouse was", () => {
+  const { starts, enters, scrolls, scrollEnds, drops, ends, presses, ask } = page();
+  const [bin, body] = [new EventTarget(), new EventTarget()];
+  const dragged = (...then: Array<() => void>) => {
+    presses();
+    starts();
+    enters(bin);
+    for (const one of then) one();
+    ask("drag.released");
+    return ask("drag.ended");
+  };
+  assert.equal(dragged(scrolls, ends), false, "no drop");
+  assert.equal(dragged(scrolls, () => drops(bin), ends), true);
+  assert.equal(dragged(scrolls, () => enters(body), () => drops(body), ends), false, "the bin is gone");
+  assert.equal(dragged(scrolls, scrollEnds, ends), true, "the page's own scroll");
+  assert.equal(dragged(ends, scrolls), true, "after it was over");
+  assert.equal(dragged(() => drops(bin), ends, scrolls), true);
   // The page carries it by itself.
+  presses();
   starts(true);
   scrolls();
   assert.equal(ask("drag.ended"), true);
