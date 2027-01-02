@@ -601,6 +601,24 @@ mod tests {
         .unwrap();
         assert_eq!(r.outcome, Outcome::Fail);
         assert!(r.detail.contains("Card declined"), "{}", r.detail);
+        assert_eq!(r.candidates, None);
+    }
+
+    #[tokio::test]
+    async fn an_absent_node_comes_with_what_is_closest_to_it() {
+        let p = FakePage::new(page(vec![node("b", "button", "Pay", (0.0, 0.0, 9.0, 9.0))]));
+        let visible = |visible| StateExpectation {
+            visible: Some(visible),
+            ..StateExpectation::default()
+        };
+        let wanted = by_role_name("button", "Pays");
+        let r = check(&p, expect(wanted.clone(), visible(true))).await;
+        let closest = r.unwrap().candidates.expect("what is closest");
+        assert_eq!(closest[0].node, "b");
+        assert_eq!(closest[0].locator, by_role_name("button", "Pay"));
+        // Not there, as was asked.
+        let r = check(&p, expect(wanted, visible(false))).await.unwrap();
+        assert_eq!((r.outcome, r.candidates), (Outcome::Pass, None));
     }
 
     #[tokio::test]
