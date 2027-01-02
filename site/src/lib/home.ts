@@ -15,6 +15,8 @@ export interface Statement {
   /** What has to happen before it is true. The site cannot go live with one
    * of these on it. */
   awaits?: string;
+  /** A package that has to be on npm before it is true. */
+  onNpm?: string;
 }
 
 const CHECKOUT = "examples/checkout/suite/services.e2e.ts";
@@ -157,7 +159,7 @@ export const install: Statement & { commands: string[] } = {
   says: "Install it, let it find your app, run the first test",
   commands: ["npm install --save-dev @spul/test", "npx spul init", "npx spul test"],
   shownBy: [{ file: "docs/first-test.md", has: "A test of something it saw on the front page" }],
-  awaits: "@spul/test on npm",
+  onNpm: "@spul/test",
 };
 
 const FOUND = ["Next.js", "Nuxt", "React", "Vue", "Angular", "Rails", "Django", "FastAPI"];

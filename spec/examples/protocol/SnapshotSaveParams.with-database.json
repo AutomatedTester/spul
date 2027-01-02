@@ -1,7 +1,0 @@
-{
-  "session": "s1",
-  "name": "cart-with-3-items",
-  "setup": "examples/checkout/snapshots/cart.ts#cartWith3Items",
-  "inputs": "sha256:6f65b9e6f6ca65eda2e9df0a9189fd4c272db5989e598c9905e3560fac46e56e",
-  "databases": [{ "name": "checkout", "inputs": "sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713" }]
-}

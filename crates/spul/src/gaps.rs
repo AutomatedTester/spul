@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::client::{command_line, quote, Client, Failure};
 
 /// How an app is to read where its services are, so that it can be changed.
-const GUIDE: &str = "https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md#service-addresses-come-from-the-environment";
+const GUIDE: &str = "https://github.com/spul-dev/spul/blob/trunk/docs/adopting.md#service-addresses-come-from-the-environment";
 
 /// Prints the lists that need no tests run and then, with `unverified`, the
 /// one that does, on the same base. That one runs broken code, so it is

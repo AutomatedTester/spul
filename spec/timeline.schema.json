@@ -384,9 +384,11 @@
         "state": { "$ref": "#/$defs/Hash" },
         "bytes": { "type": "integer", "minimum": 0 },
         "databases": {
-          "description": "The databases restored with it, each cloned from its template database (protocol DatabaseSnapshot).",
+          "description": "The names of the databases the session started with from the snapshot; absent when there are none.",
           "type": "array",
-          "items": { "$ref": "protocol.schema.json#/$defs/DatabaseSnapshot" }
+          "items": { "$ref": "services.schema.json#/$defs/Name" },
+          "minItems": 1,
+          "uniqueItems": true
         }
       },
       "additionalProperties": false
