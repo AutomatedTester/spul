@@ -62,3 +62,26 @@ root. The rules for tests are in [AGENTS.md](../AGENTS.md).
 
 `spul ci --filter npm:spul-site,npm:@spul/site-suite` builds, checks and tests it
 all, as CI does.
+
+## Publishing it
+
+The workflow [Publish the website](../.github/workflows/site-publish.yml) is
+started by hand, on `trunk`. It runs `npm run ready`, takes the newest speed
+records, builds and tests the site, and puts those files on GitHub Pages. Start it
+again to publish a change: a merge does not.
+
+The repository and the domain need this once, in this order:
+
+1. Verify `spul.dev` in the organisation's settings, under Pages, so that nobody
+   else can serve a site from it.
+2. In the repository's settings, under Pages, choose GitHub Actions as the source,
+   and give `spul.dev` as the custom domain. Without it, the site would be below
+   `/spul/`, and its links would lead nowhere.
+3. Under Environments, in `github-pages`, name who has to approve each time, and
+   allow only `trunk`.
+4. At the domain's DNS, add [GitHub's addresses][dns] for `spul.dev`, and a `CNAME`
+   from `www` to `spul-dev.github.io`. At Cloudflare, set each to "DNS only".
+5. Enforce HTTPS under Pages, once GitHub offers it. Browsers open a `.dev`
+   address in no other way.
+
+[dns]: https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/managing-a-custom-domain-for-your-github-pages-site

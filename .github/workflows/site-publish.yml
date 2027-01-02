@@ -1,0 +1,77 @@
+# Puts the website at https://spul.dev, from trunk, when a person starts it by
+# hand: nothing else does. It publishes the files that it tested. What has to be
+# set up first is in site/README.md.
+name: Publish the website
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One at a time, and never stopped half way.
+concurrency:
+  group: site-publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and test the website
+    if: github.ref == 'refs/heads/trunk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Before anything that takes long: it fails while the home page says
+      # something that is not true yet.
+      - name: The site may go live
+        run: npm run ready --prefix site
+      - uses: ./.github/actions/setup
+        with:
+          browser: chrome
+      - name: Take the newest speed records
+        run: |
+          npm ci --prefix site
+          npm run numbers --prefix site
+      - name: Spul builds and tests the website
+        shell: bash
+        run: |
+          mkdir -p target/spul
+          ./target/release/spul ci --filter npm:spul-site,npm:@spul/site-suite | tee target/spul/ci.txt
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+      # Spul skips a test it had no browser for, which shows nothing.
+      - name: Every test of the suite ran
+        run: |
+          grep -qE '^pass +@spul/site-suite::' target/spul/ci.txt
+          ! grep -E '^skipped +@spul/site-suite::' target/spul/ci.txt
+      - name: Keep what each command printed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spul-logs
+          path: target/spul/logs
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Hand on the website
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist
+
+  publish:
+    name: Publish it
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write # shows GitHub Pages which workflow and branch this is
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v5
