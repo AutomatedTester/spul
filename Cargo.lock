@@ -1978,6 +1978,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "percent-encoding",
  "prost",
  "rusqlite",
  "serde_json",
@@ -1987,6 +1988,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]

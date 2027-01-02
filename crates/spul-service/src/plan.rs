@@ -10,6 +10,7 @@ use spul_protocol::tool::{ToolError, ToolResult};
 
 use crate::databases::beside;
 use crate::env::env_name;
+use crate::refs::{self, Kind};
 
 /// One service the slice runs: its name, its table and its directory.
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +180,46 @@ fn check_name(name: &str) -> ToolResult<()> {
 /// Whether Spul sets the variable `name` itself.
 fn reserved(name: &str) -> bool {
     RESERVED.contains(&name) || name.starts_with("SPUL_")
+}
+
+/// Checks what the `env` of services and of `migrate` commands refer to. What
+/// a URL lacks is known only once there is one.
+fn check_references(config: &ServicesConfig) -> ToolResult<()> {
+    let declared = |name: &str| config.services.iter().any(|all| all.contains_key(name));
+    for (name, service) in config.services.iter().flatten() {
+        let give = |kind, to: &str, part: &str| {
+            match kind {
+                Kind::Service if to == name => {
+                    return Err("that is the service itself".into());
+                }
+                Kind::Service if !declared(to) => {
+                    return Err(format!("there is no service called {to}"));
+                }
+                Kind::Database if !service.databases().iter().any(|db| db == to) => {
+                    return Err(format!("the service does not name database {to}"));
+                }
+                _ => refs::check_part(kind, part)?,
+            }
+            Ok(String::new())
+        };
+        let env = service.env.iter().flatten();
+        for (var, value) in env {
+            refs::expand(&format!("service {name}"), var, value, give)?;
+        }
+    }
+    for (name, database) in config.databases.iter().flatten() {
+        let give = |kind, to: &str, part: &str| {
+            if kind != Kind::Database || to != name {
+                return Err("the command of a database can refer only to itself".into());
+            }
+            refs::check_part(kind, part).map(|()| String::new())
+        };
+        let env = database.migrate.iter().flat_map(|m| m.env.iter().flatten());
+        for (var, value) in env {
+            refs::expand(&format!("database {name}"), var, value, give)?;
+        }
+    }
+    Ok(())
 }
 
 /// The databases that a MySQL or a MariaDB server keeps for itself.
@@ -421,6 +462,7 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
         }
     }
     check_databases(config)?;
+    check_references(config)?;
     for (slice, s) in config.slices.iter().flatten() {
         for name in &s.services {
             if !services.contains_key(name) {
