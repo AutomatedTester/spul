@@ -28,3 +28,10 @@ export function released(changelog: string, version: string, date: string): stri
   if (!at || !changelog.slice(...at).trim()) throw new Error(`CHANGELOG.md has nothing under "## Unreleased" for ${version}`);
   return `${changelog.slice(0, at[0])}\n\n## ${version} (${date})${changelog.slice(at[0])}`;
 }
+
+/** `text` with each paragraph and list item on one line. GitHub shows a line
+ * break in a release's notes as one, where a file's Markdown goes on. */
+export function unwrapped(text: string): string {
+  const parts = text.split(/(^```[\s\S]*?^```$)/m);
+  return parts.map((part, i) => (i % 2 ? part : part.replace(/(?<=^[^#\n].*)\n(?! *(?:\n|#|[-*] |\d+\. |$(?!\n))) */gm, " "))).join("");
+}
