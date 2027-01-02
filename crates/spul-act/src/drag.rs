@@ -258,9 +258,10 @@ async fn carry(
             describe(now)
         )));
     }
-    let mut stood = both(&look.root, aim, drop);
     // The point in what to drop on, wherever that goes.
     let inside = (at.0 - now.bounds.x, at.1 - now.bounds.y);
+    let mut place = now.clone();
+    let mut stood = both(&look.root, aim, drop);
     let mut at = at;
     'follow: for _ in 0..FOLLOWS {
         // A page looks at where the mouse is as it moves, and may have changed
@@ -268,18 +269,26 @@ async fn carry(
         let nudged = (at.0, at.1 + if at.1 > from.1 { -1.0 } else { 1.0 });
         for to in [nudged, at] {
             step(Input::Carry { to }).await?;
+            // Only then look at the page: on a large one that takes so long that
+            // the browser begins to scroll.
+            if over(actor, &place, at).await? {
+                continue;
+            }
             let look = actor.tree.look().await?;
-            let before = std::mem::replace(&mut stood, both(&look.root, aim, drop));
-            let (true, Some((_, place))) = (moved_together(before, stood), stood) else {
+            let stand = both(&look.root, aim, drop);
+            let (true, Some((_, b))) = (moved_together(stood, stand), stand) else {
                 continue;
             };
-            if within(at, &place) {
+            let Some(went) = find(&look.root, &drop.node.id) else {
                 continue;
-            }
-            at = (place.x + inside.0, place.y + inside.1);
-            if !within(at, &look.root.bounds) {
+            };
+            at = (b.x + inside.0, b.y + inside.1);
+            // It may have shrunk, or gone out of its panel's view.
+            if !within(at, &look.root.bounds) || !over(actor, went, at).await? {
                 break 'follow;
             }
+            place = went.clone();
+            stood = stand;
             continue 'follow;
         }
         return Ok(());
@@ -295,17 +304,22 @@ async fn carry(
     ))
 }
 
-/// Whether both went the same way, as when the browser scrolls a page while a
-/// drag is near its edge. A page that makes room for what is dragged moves one of
-/// them alone.
+/// Whether the mouse at that point is over the node, or something in it.
+async fn over(actor: &Actor<'_>, node: &Node, at: (f64, f64)) -> ActResult<bool> {
+    let hit = actor.tree.hit_test(at.0, at.1).await?;
+    Ok(hit.is_some_and(|id| find(node, &id).is_some()))
+}
+
+/// Whether both went the same way, across or down, as when the browser scrolls a
+/// page while a drag is near its edge. A page that makes room for what is dragged
+/// moves one of them alone.
 fn moved_together(before: Option<(Bounds, Bounds)>, now: Option<(Bounds, Bounds)>) -> bool {
     let (Some((item, place)), Some((item_now, place_now))) = (before, now) else {
         return false;
     };
-    let by = (place_now.x - place.x, place_now.y - place.y);
-    let item_by = (item_now.x - item.x, item_now.y - item.y);
-    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0;
-    near(by, item_by) && !near(by, (0.0, 0.0))
+    let same = |item_by: f64, by: f64| by.abs() >= 1.0 && (by - item_by).abs() < 1.0;
+    same(item_now.x - item.x, place_now.x - place.x)
+        || same(item_now.y - item.y, place_now.y - place.y)
 }
 
 fn within(at: (f64, f64), b: &Bounds) -> bool {
