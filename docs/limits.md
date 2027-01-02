@@ -60,10 +60,16 @@ and where, is in [Supported frameworks](frameworks.md).
   - Playwright and Puppeteer: not at all.
 - **Spul's client finds elements by role and name.** There are no CSS
   selectors, XPath or test ids. A control that has no accessible name needs one,
-  unless it is the only one of its role.
+  unless it is the only one of its role. A test cannot take the first or the
+  third of several matches: it says which one it means.
 - **Its actions are tap, type, choose, check, uncheck, press, upload, scroll and
   hover.** There is none yet to drag something, or to click twice, with the right
   button or with a key held.
+- **A checkbox that the page hides behind its own drawing** cannot be tapped or
+  checked, as some switches are made. One that lies over the drawing and is only
+  transparent can.
+- **A list item has no name of its own**, so a part of its text does not find it. A
+  table row has: its text.
 - **A link with a `download` attribute** asks for its file without Chrome telling
   anyone. In a test with a `[world]`, a fixture or a tape cannot answer that, and
   the action is a tool error; a service of the slice can. A file that the page
@@ -90,8 +96,8 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Scaled frames of a sibling subdomain**, such as one of `pay.shop.com` in a
   page of `www.shop.com`, when a transform or `zoom` changes its size or that of
   a frame around it. A tap, a hover or a scroll there is a tool error.
-- **Going back and forward, and being offline, work. Other events around the app
-  do not yet**, such as going to the background or getting a push message.
+- **Going back and forward, reloading, and being offline work. Other events around
+  the app do not yet**, such as going to the background or getting a push message.
 - **A service worker or shared worker may still reach the network** of an app that
   is offline. Chrome stops theirs only in a test with a `[world]`, and Firefox
   not at all. In Firefox, a request that another worker makes in such a test never
@@ -99,6 +105,8 @@ and where, is in [Supported frameworks](frameworks.md).
   without a `[world]`, going offline and back online does not reach a worker that
   another worker started. Nor does being offline reach the worker of a page that
   the app goes back to meanwhile.
+- **Reloading an offline app that has a service worker** is a tool error in Firefox,
+  where a reload goes past the worker. It works in Chrome.
 
 ## Runs that repeat
 
