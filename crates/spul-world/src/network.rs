@@ -116,7 +116,7 @@ const RESPONSE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 const REQUEST_BODY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// How long after the answer to a command the one to another that went out
 /// just before it may come.
-const BESIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const BESIDE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long stop asks for the body of a response the page never read.
 const UNREAD_BODY_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
