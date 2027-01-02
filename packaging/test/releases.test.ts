@@ -87,6 +87,8 @@ test("says all that is in the way of a release", () => {
   for (const part of [/CHANGELOG\.md has no section "## 0\.1\.0 \(date\)"/, /someone\/spul/, /refs\/heads\/mine/, /@spul\/test/]) {
     assert.ok(said.some((s) => part.test(s)), String(part));
   }
+  const has = new Map<string, Found>([...ready.found, ["@spul/linux-x64", { "0.1.0": "sha512-x" }]]);
+  assert.match(obstacles({ ...ready, found: has }).join(), /npm has @spul\/linux-x64 0\.1\.0 already/);
   const empty = obstacles({ ...ready, changelog: "## 0.1.0 (2027-01-11)\n" });
   assert.match(empty.join(), /nothing under/);
 });
