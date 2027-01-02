@@ -622,6 +622,46 @@ fn one_file_one_test_or_what_failed_can_be_run() {
     );
 }
 
+/// Each of two test files waits until the other runs, which the script's own
+/// count does not let it.
+#[test]
+fn the_count_of_workers_takes_the_place_of_the_script_s() {
+    let meets = |own: &str, other: &str| {
+        format!(
+            r#"
+import {{ test }} from "node:test";
+import {{ existsSync, writeFileSync }} from "node:fs";
+import {{ setTimeout as later }} from "node:timers/promises";
+test("meets {other}", async () => {{
+  writeFileSync("node_modules/{own}", "");
+  for (let i = 0; i < 200; i++) {{
+    if (existsSync("node_modules/{other}")) return;
+    await later(25);
+  }}
+  throw new Error("{own} ran alone");
+}});
+"#
+        )
+    };
+    for (command, count, code) in [("test", "2", 0), ("ci", "2", 0), ("test", "1", 1)] {
+        let dir = package(r#""test":"node --test --test-concurrency=1""#, "");
+        std::fs::create_dir_all(dir.path().join("node_modules")).unwrap();
+        for (own, other) in [("one", "two"), ("two", "one")] {
+            let file = dir.path().join(format!("{own}.test.js"));
+            std::fs::write(file, meets(own, other)).unwrap();
+        }
+        let out = spul()
+            .args([command, "--workers", count])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{command} {count}: {out:?}");
+    }
+    let dir = package(r#""test":"node --test""#, "");
+    let (code, said) = test_in(dir.path(), &["--workers", "0"]);
+    assert_eq!(code, Some(2), "{said}");
+}
+
 #[test]
 fn a_choice_of_no_tests_says_why() {
     let dir = package(r#""test":"node --test""#, "");

@@ -511,13 +511,14 @@ fn meeting(together: usize) -> tempfile::TempDir {
 
 #[test]
 fn the_tests_of_components_run_side_by_side() {
-    for (workers, together) in [(3, 3), (1, 1)] {
+    for (by_default, asked, together) in [(3, None, 3), (1, None, 1), (1, Some(3), 3)] {
         let t = meeting(together);
-        let components = Components::new(t.path()).with_workers(workers);
+        let components = Components::new(t.path()).with_workers(by_default);
         let driver = Driver::new(t.path()).with_adapter(components);
         let report = driver
             .test(&spul_protocol::protocol::TestRunParams {
                 selection: spul_protocol::protocol::Selection::Affected,
+                workers: asked.and_then(std::num::NonZeroU32::new),
                 ..Default::default()
             })
             .unwrap();
@@ -529,7 +530,7 @@ fn the_tests_of_components_run_side_by_side() {
             )
         });
         let passes: Vec<_> = passes.iter().map(|(name, o)| (&**name, *o)).collect();
-        assert_eq!(ran, passes, "{workers} workers: {:?}", report.items);
+        assert_eq!(ran, passes, "{asked:?} workers: {:?}", report.items);
     }
 }
 
