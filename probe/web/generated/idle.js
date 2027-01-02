@@ -2060,7 +2060,7 @@ var __spulIdle = (() => {
       trackAddedFrames(win, tracker, later, setTimeout, () => {
       });
     }
-    const held = (press, releases, reason, pressed = () => {
+    const held = (press, releases, reason, pressed2 = () => {
     }) => {
       let release;
       const released = () => {
@@ -2071,7 +2071,7 @@ var __spulIdle = (() => {
         press,
         () => {
           release ??= tracker.begin(reason);
-          pressed();
+          pressed2();
         },
         capture
       );
@@ -2120,7 +2120,20 @@ var __spulIdle = (() => {
     const newPress = trackDrags(win, probeGlobal(win), tracker, () => letGo(), setTimeout);
     const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
     held("keydown", ["keyup", "pagehide"], "key pressed");
-    const quietEnds = isGecko(win);
+    const gecko = isGecko(win);
+    let pressed = false;
+    let dragged = false;
+    win.addEventListener(
+      "pointerdown",
+      (e) => {
+        pressed = e?.pointerType === "mouse";
+        dragged = false;
+      },
+      capture
+    );
+    for (const type of ["wheel", "keydown"]) win.addEventListener(type, () => pressed = false, capture);
+    win.addEventListener("dragover", () => pressed = dragged = true, capture);
+    for (const type of ["drop", "dragend"]) win.addEventListener(type, () => dragged = false, capture);
     let scroll;
     const endScroll = () => {
       scroll?.end();
@@ -2138,9 +2151,10 @@ var __spulIdle = (() => {
           scroll.frames = 0;
           return;
         }
+        if (dragged) return;
         const held2 = { end: tracker.begin("scroll"), frames: 0 };
         scroll = held2;
-        if (quietEnds) later(() => watchScroll(held2));
+        if (gecko || pressed) later(() => watchScroll(held2));
       },
       capture
     );

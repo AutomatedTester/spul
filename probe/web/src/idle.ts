@@ -2082,7 +2082,27 @@ function installInputs(
   // scroll snapping starts after it. Each hold has its own watcher, so a
   // scroll that ends and starts again is not counted twice. Frames are
   // counted with `later`, so a hidden page or frame counts too.
-  const quietEnds = isGecko(win);
+  //
+  // Near its edge, a page also scrolls by itself under a mouse that selects or
+  // drags, and Chrome sends no scrollend for that. So after a press of the mouse
+  // frames without a scroll event end one there too. While the browser itself
+  // drags (then the page hears dragover), such a scroll is no work at all: it
+  // goes on until the page's end or the release.
+  const gecko = isGecko(win);
+  let pressed = false;
+  let dragged = false;
+  win.addEventListener(
+    "pointerdown",
+    (e?: unknown) => {
+      pressed = (e as PointerEvent | undefined)?.pointerType === "mouse";
+      dragged = false;
+    },
+    capture,
+  );
+  for (const type of ["wheel", "keydown"]) win.addEventListener(type, () => (pressed = false), capture);
+  // What is dragged here from another frame was pressed there.
+  win.addEventListener("dragover", () => (pressed = dragged = true), capture);
+  for (const type of ["drop", "dragend"]) win.addEventListener(type, () => (dragged = false), capture);
   let scroll: { end: () => void; frames: number } | undefined;
   const endScroll = () => {
     scroll?.end();
@@ -2100,9 +2120,10 @@ function installInputs(
         scroll.frames = 0;
         return;
       }
+      if (dragged) return;
       const held = { end: tracker.begin("scroll"), frames: 0 };
       scroll = held;
-      if (quietEnds) later(() => watchScroll(held));
+      if (gecko || pressed) later(() => watchScroll(held));
     },
     capture,
   );
