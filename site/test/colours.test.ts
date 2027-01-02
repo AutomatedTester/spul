@@ -61,6 +61,28 @@ for (const [text, ground] of [
   PAIRS.push(["light, the home page", homeByDay!, text, ground], ["dark, the home page", homeByNight!, text, ground]);
 }
 
+// The live view is a program of its own, and is in the demo on this site.
+const look = readFileSync(join(import.meta.dirname, "..", "..", "liveview", "src", "style.ts"), "utf8");
+const [viewByDay, viewByNight] = [1, 2].map(
+  (at) => new Map([...look.matchAll(/(--[\w-]+): light-dark\((#[0-9a-f]{6}), (#[0-9a-f]{6})\)/g)].map((found) => [found[1]!, found[at + 1]!])),
+);
+for (const [text, ground] of [
+  ["--ink", "--ground"],
+  ["--ink", "--bar"],
+  ["--ink", "--side"],
+  ["--ink", "--hover"],
+  ["--ink", "--chosen"],
+  ["--quiet", "--ground"],
+  ["--quiet", "--side"],
+  ["--differs", "--ground"],
+  ["--on-film", "--film"],
+  ["--on-pass", "--pass"],
+  ["--on-fail", "--fail"],
+  ["--on-unsure", "--unsure"],
+] as const) {
+  PAIRS.push(["light, the live view", viewByDay!, text, ground], ["dark, the live view", viewByNight!, text, ground]);
+}
+
 test("text stands out from what is behind it, in light and in dark", () => {
   for (const [where, set, text, ground] of PAIRS) {
     const [ink, paper] = [set.get(text), set.get(ground)];
@@ -68,4 +90,11 @@ test("text stands out from what is behind it, in light and in dark", () => {
     const ratio = contrast(ink, paper);
     assert.ok(ratio >= 4.5, `${where}: ${text} on ${ground} is ${ratio.toFixed(2)} to 1, under WCAG AA's 4.5`);
   }
+});
+
+test("the live view has the site's colours and no others", () => {
+  const ours = new Set([...css.matchAll(/#[0-9a-f]{6}\b/g), ...home.matchAll(/#[0-9a-f]{6}\b/g)].map(([colour]) => colour));
+  const theirs = [...look.matchAll(/#[0-9a-f]{3,8}\b/g)].map(([colour]) => colour);
+  assert.ok(theirs.length > 0);
+  assert.deepEqual(theirs.filter((colour) => !ours.has(colour)), []);
 });
