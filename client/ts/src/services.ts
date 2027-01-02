@@ -46,7 +46,7 @@ export interface Migrate {
 }
 
 interface DatabaseFields {
-  /** The variable that carries its URL; DATABASE_URL for postgres, mysql and mariadb, REDIS_URL for redis and MONGODB_URI for mongodb when absent. */
+  /** The variable that carries its URL; DATABASE_URL for postgres, mysql, mariadb and sqlite, REDIS_URL for redis and MONGODB_URI for mongodb when absent. */
   variable?: string;
 }
 
@@ -67,6 +67,15 @@ interface MysqlFields extends SqlFields {
   url?: string;
 }
 
+/** A SQLite database: a file, which each session has a copy of. With nothing to build it, there is no file until the service makes one. */
+interface SqliteFields extends DatabaseFields {
+  engine: "sqlite";
+  /** What its variable holds, with {path} where the path of the file goes; sqlite:///{path} when absent. */
+  url?: string;
+  /** Further databases that belong to this one: each a name, by the variable that carries its URL. */
+  also?: Record<string, string>;
+}
+
 /** A Redis database, which starts empty. */
 interface RedisFields extends DatabaseFields {
   engine: "redis";
@@ -85,6 +94,7 @@ interface MongodbFields extends DatabaseFields {
 export type Database =
   | ((PostgresFields | MysqlFields) &
       ({ migrations: string; migrate?: never } | { migrate: Migrate; migrations?: never }))
+  | (SqliteFields & ({ migrations?: string; migrate?: never } | { migrate: Migrate; migrations?: never }))
   | RedisFields
   | MongodbFields;
 

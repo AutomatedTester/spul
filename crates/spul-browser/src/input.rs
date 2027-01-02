@@ -39,12 +39,15 @@ use spul_protocol::tool::ToolResult;
 use tokio::sync::mpsc;
 
 use crate::{
-    bidi::{BidiClient, BidiEvent},
+    bidi::{BidiClient, BidiError, BidiEvent},
     browser::{internal, remote_value_to_json, user_context_of, CONTEXT_CREATED},
 };
 
 /// The sandbox the routing scripts run in, out of the page's reach.
 const SANDBOX: &str = "spul-input";
+
+/// How often a frame is looked at that changes its page each time.
+const LOOKS: usize = 5;
 
 /// How many frames deep routing looks before it stops.
 const MAX_DEPTH: usize = 16;
@@ -478,6 +481,13 @@ async fn find(
     Ok((context, actions))
 }
 
+/// Whether Chrome says with `e` that the page a script was for made way for
+/// another before the script ran.
+fn is_of_a_page_gone(e: &BidiError) -> bool {
+    matches!(e, BidiError::Command { message, .. }
+        if message.contains("Cannot find context with specified id"))
+}
+
 /// Calls a routing script in a context.
 async fn ask(
     bidi: &BidiClient,
@@ -489,17 +499,21 @@ async fn ask(
         .iter()
         .map(|n| json!({"type": "number", "value": n}))
         .collect();
-    let mut result = bidi
-        .command(
-            "script.callFunction",
-            json!({
-                "functionDeclaration": function,
-                "arguments": arguments,
-                "target": {"context": context, "sandbox": SANDBOX},
-                "awaitPromise": false,
-            }),
-        )
-        .await?;
+    let call = json!({
+        "functionDeclaration": function,
+        "arguments": arguments,
+        "target": {"context": context, "sandbox": SANDBOX},
+        "awaitPromise": false,
+    });
+    let mut looks = 1;
+    let mut result = loop {
+        match bidi.command("script.callFunction", call.clone()).await {
+            // The frame should have its next page by now. Looking changes nothing, so
+            // it can be done again.
+            Err(e) if looks < LOOKS && is_of_a_page_gone(&e) => looks += 1,
+            result => break result?,
+        }
+    };
     if result["type"] == "exception" {
         return Err(internal(format!(
             "could not find the frame for input: {}",
@@ -541,6 +555,9 @@ fn looked(value: &Value) -> Option<(Site, Option<Framed>)> {
 
 #[cfg(test)]
 mod tests {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
     use super::*;
 
     fn click(x: f64, y: f64) -> Value {
@@ -552,6 +569,50 @@ mod tests {
                 {"type": "pointerUp", "button": 0}
             ]
         }])
+    }
+
+    /// A browser that says `times` times that a frame's page is gone, and then
+    /// answers.
+    async fn gone(times: usize) -> BidiClient {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut client = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut asked = 0;
+            while let Some(Ok(message)) = client.next().await {
+                let Ok(text) = message.to_text() else { break };
+                let Ok(command) = serde_json::from_str::<Value>(text) else {
+                    break;
+                };
+                asked += 1;
+                let answer = if asked <= times {
+                    json!({"type": "error", "id": command["id"], "error": "unknown error",
+                        "message": "Cannot find context with specified id"})
+                } else {
+                    json!({"type": "success", "id": command["id"], "result":
+                        {"type": "success", "realm": "r", "result": {"type": "number", "value": asked}}})
+                };
+                let answer = Message::Text(answer.to_string().into());
+                client.send(answer).await.unwrap();
+            }
+        });
+        BidiClient::connect(&url).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_frame_that_changes_its_page_as_it_is_looked_at_is_looked_at_again() {
+        for times in [1, LOOKS - 1] {
+            let value = ask(&gone(times).await, "frame", "() => 1", &[]).await;
+            assert_eq!(value.unwrap()["value"], times + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_frame_whose_page_stays_gone_is_an_error() {
+        let asked = ask(&gone(LOOKS).await, "frame", "() => 1", &[]).await;
+        let error = asked.unwrap_err().to_string();
+        assert!(error.contains("Cannot find context"), "{error}");
     }
 
     #[test]

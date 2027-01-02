@@ -76,6 +76,16 @@ ones your tests always use.
 An address that comes from a variable can be changed for a while. One that is
 written in the code cannot, and the broken code reaches that service.
 
+The app keeps its own names for those variables. Where Spul starts its
+services, say in `spul.toml` what each one holds, even a part of an address:
+
+```toml
+[services.shop.env]
+DB_HOST = "${databases.shop.host}"
+DB_PORT = "${databases.shop.port}"
+PRICING_API = "${services.pricing.url}/v1"
+```
+
 ### Using other services
 
 Set the variables, then build and test before you look for gaps. This shows
