@@ -14,6 +14,7 @@ sha2.workspace = true
 # SQLite itself comes with it, as a system may have none, or an old one.
 rusqlite = { version = "0.44", features = ["bundled"] }
 base64 = "0.22"
+bson = "3"
 flate2 = "1"
 getrandom = "0.4"
 futures-util.workspace = true

@@ -13,12 +13,12 @@ export interface Part {
   filter: string;
   /** What Node.js is given, such as which of the test files to run. */
   node?: string;
+  /** The test files it keeps to, as nextest's filter. */
+  tests?: string;
 }
 
 export interface LinuxPart extends Part {
   browser: "chrome" | "firefox";
-  /** The test files it keeps to, as nextest's filter. */
-  tests?: string;
 }
 
 /**
@@ -27,14 +27,14 @@ export interface LinuxPart extends Part {
  */
 const REST = "!cargo:,!npm:@spul/skill-scenarios,!npm:@spul/checkout,!shop-,!npm:spul-site,!npm:@spul/site-suite";
 /** The service probes' own tests. They use no browser, so on Linux only Chrome's rest has them. */
-const PROBES = "py:spul-probe,rb:ruby,npm:@spul/probe-node,npm:@spul/probe-conformance";
+export const PROBES = "py:spul-probe,rb:ruby,npm:@spul/probe-node,npm:@spul/probe-conformance";
 const CHECKOUT = "npm:@spul/checkout";
 const SKILLS = "npm:@spul/skill-scenarios";
 const BUILD = "cargo:spul-build,cargo:spul-gaps,cargo:spul-bench";
 const ACT = "cargo:spul-act,cargo:spul-browser";
 const without = (filter: string) => filter.split(",").map((term) => `!${term}`).join(",");
 
-/** The test files of spul-engine that Firefox's first engine job runs. */
+/** The test files of spul-engine that the first of two engine jobs runs. */
 const ENGINE_1 = "binary(=slices) | binary(=components) | binary(=snapshots)";
 
 export const linux: LinuxPart[] = [
@@ -62,13 +62,18 @@ export const linux: LinuxPart[] = [
 ];
 
 export const windows: Part[] = [
-  { part: "spul ci", filter: REST },
+  // The probes' tests take seven minutes side by side: with the rest, up to 19
+  // of the 20 minutes a job has.
+  { part: "spul ci", filter: `${REST},${without(PROBES)}` },
+  { part: "probes", filter: PROBES },
   { part: "checkout", filter: CHECKOUT },
   // The scenarios play one at a time, so three machines share the files.
   { part: "skills 1", filter: SKILLS, node: "--test-shard=1/3" },
   { part: "skills 2", filter: SKILLS, node: "--test-shard=2/3" },
   { part: "skills 3", filter: SKILLS, node: "--test-shard=3/3" },
-  { part: "Rust engine", filter: "cargo:spul-engine" },
+  // One machine took up to 19 of the 20 minutes it has.
+  { part: "Rust engine 1", filter: "cargo:spul-engine", tests: ENGINE_1 },
+  { part: "Rust engine 2", filter: "cargo:spul-engine", tests: `not (${ENGINE_1})` },
   { part: "Rust act and browser", filter: ACT },
   { part: "Rust build, gaps and bench", filter: BUILD },
   { part: "Rust rest", filter: `cargo:,!cargo:spul-engine,${without(ACT)},${without(BUILD)}` },

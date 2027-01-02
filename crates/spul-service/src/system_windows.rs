@@ -29,6 +29,9 @@ pub(crate) fn plain(path: &str) -> String {
     }
 }
 
+/// What else to start MongoDB with.
+pub(crate) const MONGOD: &[&str] = &[];
+
 /// The URL of a path as Windows spells it: from a drive or a server, in
 /// either's long form (`\\?\`) too.
 pub(crate) fn file_url(path: &str) -> String {

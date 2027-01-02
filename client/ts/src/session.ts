@@ -6,6 +6,7 @@ import type {
   AppLifecycleParams,
   AssertResult,
   Capability,
+  Download,
   EventMatcher,
   HttpSendParams,
   Locator,
@@ -16,11 +17,13 @@ import type {
   SessionClient,
   SessionForkParams,
   SessionPromoteResult,
+  SentRequest,
   SessionSnapshot,
   SnapshotInfo,
   StateExpectation,
   Stream,
 } from "./protocol.ts";
+import { readAll } from "./handles.ts";
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -71,7 +74,35 @@ function assertion(result: AssertResult): AssertResult {
   return result;
 }
 
-type ActResult = Methods["act.perform"]["result"];
+/** What an action did. downloads are the files the browser saved because of it. */
+type ActResult = Omit<Methods["act.perform"]["result"], "downloads"> & { downloads: SavedFile[] };
+
+/** A file the app let the person download. Spul keeps it with the run. */
+export class SavedFile {
+  readonly #caller: Caller;
+  readonly #handle: string;
+  /** The name the browser suggested. */
+  readonly name: string;
+  /** How many bytes it has. */
+  readonly bytes: number;
+
+  constructor(caller: Caller, { name, bytes, handle }: Download) {
+    this.#caller = caller;
+    this.#handle = handle;
+    this.name = name;
+    this.bytes = bytes;
+  }
+
+  async content(): Promise<Uint8Array> {
+    // In base64, with room for the rest of the reply.
+    const max_bytes = Math.ceil(this.bytes / 3) * 4 + 1024;
+    const { value } = await this.#caller.call("handle.read", { handle: this.#handle, max_bytes });
+    return Uint8Array.from(atob(value as string), (c) => c.charCodeAt(0));
+  }
+
+  /** What is in it, as UTF-8 text. */
+  async text(): Promise<string> { return new TextDecoder().decode(await this.content()); }
+}
 
 /** An accessible name in full, or a part of one. Upper and lower case differ. */
 export type Name = string | { contains: string };
@@ -133,11 +164,19 @@ export class Element extends Scope {
   tap(): Promise<ActResult> { return this.#act("tap"); }
   type(text: string): Promise<ActResult> { return this.#act("type", text); }
   choose(option: string): Promise<ActResult> { return this.#act("choose", option); }
+  /** Presses it if it is not checked, and fails if it still is not. */
+  check(): Promise<ActResult> { return this.#act("check"); }
+  /** Presses it if it is checked, and fails if it still is. One that is partly
+   * checked fails: a press would check it. */
+  uncheck(): Promise<ActResult> { return this.#act("uncheck"); }
   scroll(): Promise<ActResult> { return this.#act("scroll"); }
   hover(): Promise<ActResult> { return this.#act("hover"); }
   /** Presses a key, such as "Enter", "a" or "Shift+Tab", on this element: one
    * that has the focus, or that text is typed into. */
   press(key: string): Promise<ActResult> { return act(this.session, { intent: "press", locator: this.locator, key }); }
+  /** Presses this, picks these files in the dialog that opens, by their paths
+   * from the root of the repository. */
+  upload(...files: string[]): Promise<ActResult> { return act(this.session, { intent: "upload", locator: this.locator, files }); }
 
   #act(intent: Intent, text?: string): Promise<ActResult> {
     return act(this.session, { intent, locator: this.locator, ...(text === undefined ? {} : { text }) });
@@ -157,7 +196,8 @@ async function act(session: Session, params: Omit<ActParams, "session">): Promis
   const result = await session.caller.call("act.perform", { session: session.id, ...params });
   const on = params.locator ? ` on ${describe(params.locator)}` : "";
   verdict(result.outcome, `${params.intent}${on}: ${result.outcome}`);
-  return result;
+  const { caller } = session;
+  return { ...result, downloads: (result.downloads ?? []).map((file) => new SavedFile(caller, file)) };
 }
 
 function describe(locator: Locator): string {
@@ -175,6 +215,11 @@ export class Expectation {
   toBeHidden(): Promise<AssertResult> { return this.#check({ visible: false }); }
   toBeEnabled(): Promise<AssertResult> { return this.#check({ enabled: true }); }
   toBeDisabled(): Promise<AssertResult> { return this.#check({ enabled: false }); }
+  /** Checked, or with false, not. A box that is partly checked is neither. */
+  toBeChecked(checked = true): Promise<AssertResult> { return this.#check({ checked }); }
+  toBeSelected(selected = true): Promise<AssertResult> { return this.#check({ selected }); }
+  /** Whether it says it is the current one, such as the link to the open page. */
+  toBeCurrent(current = true): Promise<AssertResult> { return this.#check({ current }); }
   toHaveValue(value: string): Promise<AssertResult> { return this.#check({ value }); }
   toHaveName(name: string): Promise<AssertResult> { return this.#check({ name }); }
   /** How many elements match, of those a person can see. */
@@ -342,6 +387,15 @@ export class Session {
   > {
     if (this.run === undefined) return Promise.reject(new Error("this session has no run to query"));
     return this.caller.call("timeline.query", { run: this.run, ...options });
+  }
+
+  /** What the app's page and services sent so far, such as the email a service
+   * handed to its mail provider: each request once, in order, with its body
+   * in json or text. url may have * in it. See spec/agents.md. */
+  async requests(which: { url?: string; method?: string } = {}): Promise<SentRequest[]> {
+    if (this.run === undefined) throw new Error("this session has no run to read");
+    const { requests, handles } = await this.caller.call("request.list", { run: this.run, ...which });
+    return [...requests, ...(await readAll<SentRequest>(this.caller, handles))];
   }
 
   async end(): Promise<void> {

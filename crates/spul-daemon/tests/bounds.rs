@@ -11,7 +11,7 @@ use std::sync::{
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use spul_daemon::{
-    engine::{Engine, EngineResult, Session},
+    engine::{Engine, EngineResult, Sent, Session},
     Daemon, Dispatch,
 };
 use spul_protocol::{
@@ -20,10 +20,10 @@ use spul_protocol::{
         ContractCheckParams, ContractCheckResult, ContractFinding, DivergeOutcome, DivergeParams,
         DivergeResult, Divergence, DivergenceFrames, DivergenceKind, Error, ErrorKind,
         ExchangeSide, FrameRef, GapFinding, GraphGapsParams, GraphGapsResult, HttpOutcome,
-        HttpSendParams, HttpSendResult, ItemOutcome, Method, NextCall, Node, Outcome, Response,
-        RunItem, TestRunParams, TimelineQueryParams, TreeDiff, TreeOp,
+        HttpSendParams, HttpSendResult, ItemOutcome, Method, NextCall, Node, Outcome,
+        RequestListParams, Response, RunItem, TestRunParams, TimelineQueryParams, TreeDiff, TreeOp,
     },
-    timeline::{Event, Stream},
+    timeline::{Event, NetworkPhase, Stream},
 };
 
 // ---------------------------------------------------------------- a big engine
@@ -144,6 +144,19 @@ fn big_body() -> Value {
 /// About 30 KB of text, multibyte characters throughout.
 fn big_text() -> String {
     (0..1000).map(|i| format!("línea {i} — €✓\n")).collect()
+}
+
+/// What the requests of run r-bodies sent, in order: an object, a list, a
+/// number, text, bytes that are no text, and text of 3000 bytes.
+fn bodies() -> Vec<Vec<u8>> {
+    vec![
+        br#"{"link": "http://shop/reset"}"#.to_vec(),
+        b"[1, 2]".to_vec(),
+        b"42".to_vec(),
+        b"email=ada%40example.com".to_vec(),
+        png(),
+        "é".repeat(1500).into_bytes(),
+    ]
 }
 
 #[async_trait]
@@ -308,6 +321,45 @@ impl Engine for Big {
             bytes: 0,
             handles: vec![],
         })
+    }
+
+    async fn requests(&self, p: &RequestListParams) -> EngineResult<Vec<Sent>> {
+        let sent = |seq: u64, body: Option<&[u8]>| Sent {
+            seq,
+            process: Some("service:shop".into()),
+            method: "POST".into(),
+            url: format!("https://mail.test/{seq}"),
+            phase: NetworkPhase::Response,
+            status: Some(200),
+            answered_by: None,
+            body: body.map(<[u8]>::to_vec),
+            unread: false,
+        };
+        // Each a little under 2,000 bytes, and longer as a reply writes it.
+        let longer = match p.run.as_str() {
+            "r-escapes" => Some("\u{1}".repeat(1900)),
+            "r-numbers" => Some(format!("[{}1e15]", "1e15,".repeat(380))),
+            _ => None,
+        };
+        if let Some(body) = longer {
+            return Ok(vec![sent(0, Some(body.as_bytes()))]);
+        }
+        if p.run == "r-bodies" {
+            let all = bodies();
+            let all = all.iter().enumerate();
+            let mut all: Vec<Sent> = all.map(|(i, b)| sent(i as u64, Some(b))).collect();
+            all.push(sent(all.len() as u64, None));
+            let last = sent(all.len() as u64, None);
+            all.push(Sent {
+                unread: true,
+                ..last
+            });
+            return Ok(all);
+        }
+        let text = |i: u64| format!("mail number {i} ..............................");
+        Ok((0..200)
+            .map(|i| sent(i, Some(text(i).as_bytes())))
+            .collect())
     }
 
     async fn blob(&self, hash: &str) -> EngineResult<Vec<u8>> {
@@ -536,6 +588,11 @@ async fn no_bounded_reply_exceeds_its_budget() {
                 "RunResult",
             ),
             ("graph.gaps", json!({"max_bytes": b}), "GraphGapsResult"),
+            (
+                "request.list",
+                json!({"run": "r-big", "max_bytes": b}),
+                "RequestListResult",
+            ),
             (
                 "http.send",
                 json!({"session": s, "service": "cart", "method": "GET", "path": "/orders", "max_bytes": b}),
@@ -834,13 +891,69 @@ async fn a_tree_handle_from_one_session_names_nothing_in_another() {
     assert_eq!(e.data.kind, ErrorKind::NotFound);
 }
 
+#[tokio::test]
+async fn following_handles_reads_every_request() {
+    let daemon = Daemon::new(Big::default());
+    let params = json!({"run": "r-big", "max_bytes": 1500});
+    let r = ok(rpc(&daemon, "request.list", params).await);
+    let kept = r["requests"].as_array().unwrap().clone();
+    assert!(!kept.is_empty() && kept.len() < 200);
+    let all = read_all(&daemon, kept, handles(&r), 1500).await;
+    let seqs: Vec<u64> = all.iter().map(|r| r["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, (0..200).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn a_body_is_given_as_json_or_text_or_behind_a_handle() {
+    use base64::Engine as _;
+    let daemon = Daemon::new(Big::default());
+    let list = |budget: u64| json!({"run": "r-bodies", "max_bytes": budget});
+    let r = ok(rpc(&daemon, "request.list", list(4000)).await);
+    bounded("RequestListResult", &r, 4000);
+    assert!(handles(&r).is_empty(), "{r}");
+    let all = r["requests"].as_array().unwrap();
+    let said = |i: usize, field: &str| all[i].get(field).cloned();
+    assert_eq!(said(0, "json"), Some(json!({"link": "http://shop/reset"})));
+    assert_eq!(said(1, "json"), Some(json!([1, 2])));
+    assert_eq!(said(2, "text"), Some(json!("42")));
+    assert_eq!(said(3, "text"), Some(json!("email=ada%40example.com")));
+    // Bytes that are no text, and text longer than half of max_bytes.
+    for i in [4, 5] {
+        let handle = said(i, "handle").unwrap();
+        let read = ok(rpc(&daemon, "handle.read", json!({"handle": handle})).await);
+        bounded("HandleReadResult", &read, 1 << 20);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(read["value"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(bytes, bodies()[i]);
+        let kinds = ["application/octet-stream", "text/plain;charset=utf-8"];
+        assert_eq!(read["media_type"], kinds[i - 4]);
+    }
+    for field in ["json", "text", "handle", "unread"] {
+        assert_eq!(said(6, field), None);
+    }
+    assert_eq!(said(7, "unread"), Some(json!(true)));
+    assert_eq!(said(7, "text"), None);
+    let r = ok(rpc(&daemon, "request.list", list(20_000)).await);
+    assert_eq!(r["requests"][5]["text"], json!("é".repeat(1500)));
+}
+
+#[tokio::test]
+async fn a_body_that_a_reply_writes_longer_than_it_was_stays_in_budget() {
+    let daemon = Daemon::new(Big::default());
+    for run in ["r-escapes", "r-numbers"] {
+        let params = json!({"run": run, "max_bytes": 4000});
+        let r = ok(rpc(&daemon, "request.list", params).await);
+        bounded("RequestListResult", &r, 4000);
+        assert!(r["requests"][0]["handle"].is_string(), "{r}");
+    }
+}
+
 #[test]
 fn methods_listed_as_bounded_are_the_ones_tested_here() {
     let mut bounded: Vec<&str> = Method::ALL
         .iter()
         .filter(|m| m.is_bounded())
-        // No daemon answers it yet.
-        .filter(|m| *m != &Method::RequestList)
         .map(|m| m.as_str())
         .collect();
     bounded.sort();
@@ -853,6 +966,7 @@ fn methods_listed_as_bounded_are_the_ones_tested_here() {
             "graph.gaps",
             "handle.read",
             "http.send",
+            "request.list",
             "test.run",
             "timeline.diverge",
             "timeline.query",

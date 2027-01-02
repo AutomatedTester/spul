@@ -310,6 +310,7 @@ test("snapshot inputs fold in the device, clock and seed, as in Rust", async () 
   };
   assert.ok(validate("world", "Device", person));
   assert.equal(await snapshotInputs(setup, { device: person, headers: { "X-Tenant": "acme" } }), "sha256:d9753b7bd9dea50be6b91bf1932259ea882085551e06162f1e393549be54210c");
+  assert.equal(await snapshotInputs(setup, { cookies: { consent: "all", Flag: "a=1, b" } }), "sha256:c0e5ed61000357c9f9087f0129c9b4b4aa5190d2275030676223fe94d93b3068");
 });
 
 test("trace ids derive from the seed and the cause, as in Rust", async () => {

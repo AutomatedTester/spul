@@ -305,7 +305,9 @@ const STATE_ORDER = [
   "focusable",
   "focused",
   "checked",
+  "mixed",
   "selected",
+  "current",
   "expanded",
   "modal",
   "readonly",
@@ -457,9 +459,13 @@ function statesOf(
   const h = el as HTMLElement;
   if (!disabled && (h.tabIndex >= 0 || el.hasAttribute("tabindex") || isEditableRoot(el))) s.add("focusable");
   if (el === focused || aria["focused"] === true) s.add("focused");
-  if (aria["checked"] === true) s.add("checked");
+  // ARIA lets these two be checked, and the atoms do not say so.
+  const checked = role === "option" || role === "treeitem" ? el.getAttribute("aria-checked") : String(aria["checked"]);
+  if (checked === "true") s.add("checked");
+  if (checked === "mixed") s.add("mixed");
   if (aria["selected"] === true) s.add("selected");
   if (aria["expanded"] === true) s.add("expanded");
+  if (!["", "false"].includes(el.getAttribute("aria-current") ?? "")) s.add("current");
   const ariaTrue = (attr: string) => el.getAttribute(attr) === "true";
   if ((role === "dialog" || role === "alertdialog") && (el.matches(":modal") || ariaTrue("aria-modal"))) {
     s.add("modal");
@@ -484,7 +490,8 @@ function matchesSafe(el: Element, selector: string): boolean {
 function actionsOf(el: Element, role: string): string[] {
   if (role === "combobox") return tag(el) === "select" ? ["press"] : ["type"];
   if (PRESS.has(role)) return ["press"];
-  if (TYPE.has(role)) return ["type"];
+  // Only the page knows the keys of a slider that it draws itself.
+  if (TYPE.has(role) || (role === "slider" && tag(el) === "input")) return ["type"];
   return [];
 }
 

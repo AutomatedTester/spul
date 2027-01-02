@@ -5,9 +5,11 @@
 //! the app is the platform's: every [`BrowserSession`] is an [`App`] that
 //! sends WebDriver input.
 
+use std::{path::PathBuf, time::Duration};
+
 use async_trait::async_trait;
 use serde_json::{json, Value};
-use spul_browser::BrowserSession;
+use spul_browser::{BrowserSession, FileDialog};
 use spul_protocol::{
     protocol::ProbeMessage,
     tool::{ToolError, ToolResult},
@@ -95,6 +97,16 @@ pub trait App: Send + Sync {
     }
     /// Sends one input. An input the platform has not is a tool error.
     async fn input(&self, input: Input) -> ToolResult<()>;
+    /// The next dialog for picking files that the app opened, one it opened
+    /// before this was asked too, or `None` if none does `within` that time.
+    async fn file_dialog(&self, _within: Duration) -> ToolResult<Option<FileDialog>> {
+        Err(ToolError::NotImplemented("uploads"))
+    }
+    /// Picks files in that dialog, by their absolute paths. The probe marks
+    /// nothing for it.
+    async fn pick_files(&self, _dialog: &FileDialog, _files: &[PathBuf]) -> ToolResult<()> {
+        Err(ToolError::NotImplemented("uploads"))
+    }
     /// How many `input` marks the probe makes for this input, asked only of
     /// those it marks: a press, a text or a scroll. With fewer than it makes,
     /// the wait can end before the input has: a text typed key by key, each
@@ -132,7 +144,18 @@ impl<B: BrowserSession> App for B {
         BrowserSession::language(self).await
     }
     async fn input(&self, input: Input) -> ToolResult<()> {
-        self.perform_input(webdriver_input(&input)).await
+        match (&input, self.touch()) {
+            // A finger is nowhere until it touches.
+            (Input::Aim { .. }, true) => Ok(()),
+            (Input::Press { at }, true) => self.perform_input(finger(*at)).await,
+            _ => self.perform_input(webdriver_input(&input)).await,
+        }
+    }
+    async fn file_dialog(&self, within: Duration) -> ToolResult<Option<FileDialog>> {
+        BrowserSession::file_dialog(self, within).await
+    }
+    async fn pick_files(&self, dialog: &FileDialog, files: &[PathBuf]) -> ToolResult<()> {
+        BrowserSession::pick_files(self, dialog, files).await
     }
     /// The web probe marks each key that goes down.
     fn marks(&self, input: &Input) -> usize {
@@ -189,6 +212,20 @@ fn webdriver_input(input: &Input) -> Value {
             }],
         }]),
     }
+}
+
+/// A finger that touches `at` and lifts.
+fn finger((x, y): (f64, f64)) -> Value {
+    json!([{
+        "type": "pointer",
+        "id": "spul-finger",
+        "parameters": {"pointerType": "touch"},
+        "actions": [
+            {"type": "pointerMove", "x": x, "y": y},
+            {"type": "pointerDown", "button": 0},
+            {"type": "pointerUp", "button": 0},
+        ],
+    }])
 }
 
 /// One payload for the mouse.

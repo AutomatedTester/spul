@@ -193,6 +193,7 @@ pub fn is_withheld(name: &str) -> bool {
     name == "PORT"
         || name == "DATABASE_URL"
         || name == "REDIS_URL"
+        || name == "MONGODB_URI"
         || name.starts_with("SPUL_")
         // It would send past Spul's proxy what the others do not name.
         || name.eq_ignore_ascii_case("ALL_PROXY")
@@ -203,8 +204,8 @@ pub fn is_withheld(name: &str) -> bool {
 }
 
 /// Starts `planned` with `vars` added to Spul's own environment, less what
-/// [`is_withheld`]: `PORT`, `DATABASE_URL`, `REDIS_URL`, the variables that
-/// name a proxy past Spul's, every `SPUL_` variable Spul itself has and those
+/// [`is_withheld`]: `PORT`, `DATABASE_URL`, `REDIS_URL`, `MONGODB_URI`, the
+/// variables that name a proxy past Spul's, every `SPUL_` variable Spul itself has and those
 /// that would keep its spans from Spul ([`otlp::OVERRIDES`]). It waits up to
 /// `limit` for it to be ready. A port already taken, a service that exits
 /// first or one not ready in time (which is stopped) is a tool error that
@@ -334,7 +335,20 @@ impl Process {
 }
 
 pub(crate) fn failed(process: &Process, what: &str) -> ToolError {
-    let lines = lines(&process.output);
+    failed_saying(process, what, |_| true)
+}
+
+/// The same, quoting only the lines that `tells` picks, or all of them if it
+/// picks none.
+pub(crate) fn failed_saying(
+    process: &Process,
+    what: &str,
+    tells: impl Fn(&str) -> bool,
+) -> ToolError {
+    let mut lines = lines(&process.output);
+    if lines.iter().any(|line| tells(line)) {
+        lines.retain(|line| tells(line));
+    }
     let tail = if lines.is_empty() {
         "(no output)".to_string()
     } else {
