@@ -167,7 +167,7 @@ async fn a_test_run_is_recorded_item_by_item_with_its_outcome() {
 /// as node:assert's, leaves a session where all went well.
 #[tokio::test]
 async fn the_sessions_of_a_failed_test_did_not_pass() {
-    use RunOutcome::{Fail, Pass, ToolError};
+    use RunOutcome::{Fail, Pass};
     for (of_test, expected) in [(ItemOutcome::Fail, Fail), (ItemOutcome::Pass, Pass)] {
         let dir = tempfile::tempdir().unwrap();
         let e = engine(
@@ -176,8 +176,7 @@ async fn the_sessions_of_a_failed_test_did_not_pass() {
                 test_outcome: Arc::new(Mutex::new(Some(of_test))),
                 sessions: vec![
                     ("s-1", "fake:lib-tests", Pass),
-                    ("s-2", "fake:lib-tests", ToolError),
-                    ("s-3", "another test", Pass),
+                    ("s-2", "another test", Pass),
                 ],
                 timelines: dir.path().join("timelines"),
                 ..Fake::default()
@@ -199,23 +198,26 @@ async fn the_sessions_of_a_failed_test_did_not_pass() {
         e.test("r-1", all).await.unwrap();
         let outcome = |id: &str| e.run_info(id).unwrap().outcome;
         assert_eq!(outcome("s-1"), expected, "{of_test:?}");
-        // What the session itself found stays, and so does what is not this
-        // test run's or not this test's.
-        assert_eq!(outcome("s-2"), ToolError);
-        assert_eq!(outcome("s-3"), Pass);
+        // What is not this test's stays, and so does what is not this test
+        // run's.
+        assert_eq!(outcome("s-2"), Pass);
         assert_eq!(outcome("s-0"), Pass);
     }
 }
 
-/// A suite that runs in two browsers reports a test once for each, and one
-/// that saw the app fail has said which run that was.
+/// A suite that runs in two browsers reports a test once for each, and a run
+/// that did not pass has said what went wrong.
 #[tokio::test]
 async fn a_pass_is_kept_where_the_failure_was_another_runs() {
-    use RunOutcome::{Fail, Pass};
+    use RunOutcome::{Fail, Pass, ToolError};
     let (name, twice) = ("fake:lib-tests", [ItemOutcome::Pass, ItemOutcome::Fail]);
     for (items, sessions) in [
         (&twice[..], vec![("s-1", name, Pass), ("s-2", name, Pass)]),
         (&twice[1..], vec![("s-1", name, Pass), ("s-2", name, Fail)]),
+        (
+            &twice[1..],
+            vec![("s-1", name, Pass), ("s-2", name, ToolError)],
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let e = engine(
@@ -232,7 +234,11 @@ async fn a_pass_is_kept_where_the_failure_was_another_runs() {
             filter: None,
             max_bytes: None,
         };
-        e.test("r-1", all).await.unwrap();
+        let reported = e.test("r-1", all).await.unwrap();
+        // The failure is explained by the run that went wrong.
+        let failed = reported.iter().rfind(|i| i.name == name).unwrap();
+        let reason = failed.reason.as_deref().unwrap();
+        assert!(reason.contains("run s-2"), "{reason}");
         for (id, _, outcome) in sessions {
             assert_eq!(
                 e.run_info(id).unwrap().outcome,
