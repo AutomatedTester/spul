@@ -1,6 +1,6 @@
 [package]
 name = "spul"
-description = "Spul: one tool for building and testing web and mobile apps"
+description = "Spul: one tool for building and testing web apps"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

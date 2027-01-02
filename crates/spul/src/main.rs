@@ -47,7 +47,7 @@ const BAD_REQUEST: u8 = 2;
 const TOOL_ERROR: u8 = 3;
 
 #[derive(Parser)]
-#[command(name = "spul", version, about = "Build and test web and mobile apps")]
+#[command(name = "spul", version, about = "Build and test web apps")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
