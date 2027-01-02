@@ -110,8 +110,9 @@ one with a `port` hears `localhost:<port>` from other services and `http.send`.
 What a session's addresses are is no part of what a test did. So where a run
 or a tape would have `localhost`, `127.0.0.1` or `[::1]` with a port that the
 session chose, it has the service's name in their place: a page with a link to
-`http://localhost:23041/reset` is recorded with `http://shop/reset`. What the
-app itself receives is never changed, and a port with no host before it stays.
+`http://localhost:23041/reset` is recorded with `http://shop/reset`, and a test
+reads that in the answer to `http.send`, as in `request.list`. What the app and
+its page receive is never changed, and a port with no host before it stays.
 
 ### Workers
 
