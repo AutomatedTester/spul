@@ -5,7 +5,10 @@
 //! options and help come from `spec/protocol.schema.json`, so a new method
 //! has its command with no change here.
 
-use std::sync::OnceLock;
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Map, Value};
 use spul_protocol::{
@@ -315,6 +318,7 @@ pub async fn command(method: Method, args: &[String]) -> u8 {
         return 0;
     }
     let params = Value::Object(parsed.params);
+    let started = Instant::now();
     let answer = match call(method, parsed.daemon.clone(), params.clone(), parsed.json).await {
         Ended::Answered(answer) => answer,
         // The daemon has shut down already. Work still running on the
@@ -327,7 +331,13 @@ pub async fn command(method: Method, args: &[String]) -> u8 {
             println!("{result}");
             outcome_code(&result)
         }
-        (Ok(result), false) => show(method, &params, parsed.daemon.as_deref(), result),
+        (Ok(result), false) => show(
+            method,
+            &params,
+            parsed.daemon.as_deref(),
+            result,
+            started.elapsed(),
+        ),
         (Err(failure), true) => {
             let error = match &failure {
                 Failure::Rpc(e) => e.clone(),
@@ -398,8 +408,9 @@ fn outcome_code(result: &Value) -> u8 {
 
 /// Prints a result for people: a run as the short commands print it, a
 /// divergence in one line, gaps as lists, anything else as indented JSON.
-/// `params` and `daemon` are what was asked, and of which daemon.
-fn show(method: Method, params: &Value, daemon: Option<&str>, result: Value) -> u8 {
+/// `params` and `daemon` are what was asked, and of which daemon; it `took`
+/// this long.
+fn show(method: Method, params: &Value, daemon: Option<&str>, result: Value, took: Duration) -> u8 {
     let unreadable = |e: serde_json::Error| {
         eprintln!(
             "spul: daemon sent an unreadable {} result: {e}",
@@ -409,7 +420,7 @@ fn show(method: Method, params: &Value, daemon: Option<&str>, result: Value) -> 
     };
     match method {
         Method::BuildRun | Method::TestRun => match serde_json::from_value::<RunResult>(result) {
-            Ok(run) => crate::print_run(method.cli_command()[0], &run),
+            Ok(run) => crate::report::print(method.cli_command()[0], &run, took),
             Err(e) => unreadable(e),
         },
         Method::TimelineDiverge => match serde_json::from_value::<DivergeResult>(result) {

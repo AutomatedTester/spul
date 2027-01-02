@@ -14,6 +14,7 @@ mod init;
 mod mcp;
 mod methods;
 mod record;
+mod report;
 #[cfg(all(test, unix))]
 mod skills_check;
 #[cfg_attr(windows, path = "system_windows.rs")]
@@ -24,8 +25,7 @@ mod timings;
 mod watch;
 
 use std::{
-    collections::BTreeSet, io::Write as _, net::SocketAddr, path::Path, process::ExitCode,
-    sync::Arc,
+    io::Write as _, net::SocketAddr, path::Path, process::ExitCode, sync::Arc, time::Instant,
 };
 
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -34,10 +34,9 @@ use serde_json::{json, Value};
 use spul_daemon::Daemon;
 use spul_engine::Wired;
 use spul_protocol::{
-    codes::ErrorCode,
     protocol::{
         Capability, DivergeOutcome, DivergeParams, DivergeResult, Error, ErrorKind,
-        GraphGapsParams, ItemOutcome, Method, Outcome, RunResult, TimelineQueryResult,
+        GraphGapsParams, Method, TimelineQueryResult,
     },
     timeline::Stream,
 };
@@ -944,70 +943,9 @@ async fn run(
     method: Method,
     params: Value,
 ) -> Result<u8, Failure> {
-    Ok(print_run(label, &client.call_run(method, params).await?))
-}
-
-/// Prints each item of a run, a summary, and where the codes of its errors
-/// are explained. Returns the exit code for the run's outcome.
-fn print_run(label: &str, result: &RunResult) -> u8 {
-    let mut counts = [0usize; 4];
-    for item in &result.items {
-        let (index, word) = match item.outcome {
-            ItemOutcome::Pass => (0, "pass"),
-            ItemOutcome::Fail => (1, "fail"),
-            ItemOutcome::ToolError => (2, "tool_error"),
-            ItemOutcome::Skipped => (3, "skipped"),
-        };
-        counts[index] += 1;
-        match told(item.error_code.as_deref(), item.reason.as_deref()) {
-            Some(told) => println!("{word:<10} {}: {told}", item.name),
-            None => println!("{word:<10} {}", item.name),
-        }
-    }
-    let parts: Vec<String> = ["passed", "failed", "could not run", "skipped"]
-        .iter()
-        .zip(counts)
-        .filter(|(_, n)| *n > 0)
-        .map(|(word, n)| format!("{n} {word}"))
-        .collect();
-    let detail = if parts.is_empty() {
-        "no items".to_string()
-    } else {
-        parts.join(", ")
-    };
-    let (word, code) = match result.outcome {
-        Outcome::Pass => ("pass", 0),
-        Outcome::Fail => ("fail", FAIL),
-        Outcome::ToolError => ("tool_error", TOOL_ERROR),
-    };
-    println!("{label} {}: {word} ({detail})", result.run);
-    if let Some(told) = told(result.error_code.as_deref(), result.reason.as_deref()) {
-        println!("{told}");
-    }
-    if result.handles.iter().flatten().next().is_some() {
-        println!("  not all of it is listed: the daemon cut the rest");
-    }
-    let codes = result.items.iter().map(|item| &item.error_code);
-    // A newer daemon's code may be one this spul cannot explain.
-    let explained: BTreeSet<&str> = codes
-        .chain([&result.error_code])
-        .flatten()
-        .filter_map(|code| ErrorCode::of(code))
-        .map(|code| code.as_str())
-        .collect();
-    for code in explained {
-        println!("  more: spul explain {code}");
-    }
-    code
-}
-
-/// Why an item or a run came out as it did, after its error's code.
-fn told(code: Option<&str>, reason: Option<&str>) -> Option<String> {
-    match (code, reason) {
-        (Some(code), Some(reason)) => Some(format!("error[{code}]: {reason}")),
-        (Some(code), None) => Some(format!("error[{code}]")),
-        (None, reason) => reason.map(str::to_string),
-    }
+    let started = Instant::now();
+    let result = client.call_run(method, params).await?;
+    Ok(report::print(label, &result, started.elapsed()))
 }
 
 /// Prints the first divergence of a run from its baseline.

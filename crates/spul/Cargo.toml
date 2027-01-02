@@ -16,6 +16,7 @@ spul-browser.workspace = true
 spul-world.workspace = true
 spul-mcp.workspace = true
 spul-skills.workspace = true
+anstream = "1"
 async-trait.workspace = true
 clap.workspace = true
 tokio.workspace = true

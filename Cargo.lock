@@ -1706,6 +1706,7 @@ dependencies = [
 name = "spul"
 version = "0.1.0"
 dependencies = [
+ "anstream",
  "async-trait",
  "clap",
  "futures-util",
