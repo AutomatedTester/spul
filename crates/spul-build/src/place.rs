@@ -42,7 +42,7 @@ impl Code<'_> {
         let mut places = stack.lines().filter_map(|line| self.in_line(line));
         match self.innermost {
             Innermost::First => places.next(),
-            Innermost::Last => places.last(),
+            Innermost::Last => places.next_back(),
         }
     }
 
