@@ -1,6 +1,7 @@
 //! The Redis server of one of a slice's databases (`spec/services.md`,
 //! "Redis"): empty, on a free port of the loopback, and keeping nothing on
-//! disk. Each database has a server of its own, thrown away when it stops.
+//! disk. Each database has a server of its own, thrown away when it stops,
+//! unless what it holds is kept for others to start from.
 //!
 //! It is the `redis-server` on the `PATH`, or the program that
 //! `SPUL_REDIS_SERVER` names. Redis has no build of its own for Windows, where
@@ -20,6 +21,10 @@ use crate::directory::{free_port, Directory};
 use crate::run::{failed, Process};
 use crate::system;
 
+mod wire;
+
+use wire::{Answer, Connection};
+
 /// How often a start is tried again on another port, when something else
 /// took the free one first.
 const PORT_TRIES: usize = 3;
@@ -28,6 +33,29 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often that is checked, and how long one try may take.
 const START_EVERY: Duration = Duration::from_millis(5);
 const ANSWER: Duration = Duration::from_secs(1);
+/// How long it has to write out, or read in, all that it holds.
+const WRITTEN: Duration = Duration::from_secs(60);
+
+/// The file it writes what it holds to, and reads as it starts.
+const HELD: &str = "dump.rdb";
+/// Takes the end off each key of a database, and gives the keys with the
+/// milliseconds each had left.
+const TAKE_ENDS: &str = "
+local ends = {}
+for _, key in ipairs(redis.call('KEYS', '*')) do
+  local left = redis.call('PTTL', key)
+  if left >= 0 then
+    redis.call('PERSIST', key)
+    ends[#ends + 1] = key
+    ends[#ends + 1] = tostring(left)
+  end
+end
+return ends";
+/// Gives each of the keys such a time again.
+const GIVE_ENDS: &str = "
+for i, key in ipairs(KEYS) do redis.call('PEXPIRE', key, ARGV[i]) end";
+/// How many keys that is done for at once.
+const ENDS_AT_ONCE: usize = 1000;
 
 /// A running server. Dropping it stops the server.
 #[derive(Debug)]
@@ -38,6 +66,18 @@ pub struct Redis {
     dir: Directory,
 }
 
+/// By the number of a database on a server, its keys that end, and the
+/// milliseconds each had left. What a server writes out has the time of day a
+/// key ends instead, which may be over before another starts.
+type Ends = BTreeMap<String, Vec<(Vec<u8>, Vec<u8>)>>;
+
+/// What a server that has stopped held, deleted when dropped.
+#[derive(Debug)]
+pub struct Saved {
+    dir: Directory,
+    ends: Ends,
+}
+
 fn internal(message: String) -> ToolError {
     ToolError::Internal(message)
 }
@@ -46,10 +86,32 @@ impl Redis {
     /// Starts an empty server for the database `name`. A machine without
     /// Redis is a tool error that says so.
     pub async fn start(name: &str) -> ToolResult<Redis> {
+        Redis::start_on(name, None).await
+    }
+
+    /// Starts a server for the database `name` with all that `saved` holds.
+    /// Each key that ends has the time it had left when that was kept.
+    pub async fn start_from(name: &str, saved: &Saved) -> ToolResult<Redis> {
+        let redis = Redis::start_on(name, Some(saved)).await?;
+        match timeout(WRITTEN, redis.give_ends(&saved.ends)).await {
+            Ok(Ok(())) => Ok(redis),
+            Ok(Err(e)) => Err(failed(
+                &redis.server,
+                &format!("did not take its data: {e}"),
+            )),
+            Err(_) => {
+                let why = format!("did not take its data in {WRITTEN:?}");
+                Err(failed(&redis.server, &why))
+            }
+        }
+    }
+
+    async fn start_on(name: &str, saved: Option<&Saved>) -> ToolResult<Redis> {
         let program = program()?;
         let mut last = None;
         for _ in 0..PORT_TRIES {
-            match Redis::on(name, &program, free_port("Redis")?, START_TIMEOUT).await {
+            let port = free_port("Redis")?;
+            match Redis::on(name, &program, port, START_TIMEOUT, saved).await {
                 Ok(redis) => return Ok(redis),
                 Err(Failed::Exited(e)) => last = Some(e),
                 Err(Failed::Otherwise(e)) => return Err(e),
@@ -59,8 +121,21 @@ impl Redis {
     }
 
     /// Runs `program` on `port`, which has `limit` to answer.
-    async fn on(name: &str, program: &Path, port: u16, limit: Duration) -> Result<Redis, Failed> {
+    async fn on(
+        name: &str,
+        program: &Path,
+        port: u16,
+        limit: Duration,
+        saved: Option<&Saved>,
+    ) -> Result<Redis, Failed> {
         let dir = Directory::new("spul-redis-")?;
+        if let Some(saved) = saved {
+            let (from, to) = (saved.dir.path().join(HELD), dir.path().join(HELD));
+            let copied = tokio::task::spawn_blocking(move || std::fs::copy(from, to)).await;
+            copied
+                .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+                .map_err(|e| internal(format!("cannot copy what database {name} held: {e}")))?;
+        }
         let port_arg = port.to_string();
         let args = ["--port", &port_arg, "--bind", "127.0.0.1"];
         let args = args.into_iter().chain(["--save", "", "--appendonly", "no"]);
@@ -114,6 +189,72 @@ impl Redis {
                 return Ok(Some(text.trim_end().to_owned()));
             }
         }
+    }
+
+    /// Gives the keys that `ends` names the time they had left, once the
+    /// server has read its data.
+    async fn give_ends(&self, ends: &Ends) -> std::io::Result<()> {
+        let mut server = Connection::to(self.port).await?;
+        while let Err(e) = server.ask(&[b"DBSIZE"]).await {
+            if !e.to_string().starts_with("LOADING") {
+                return Err(e);
+            }
+            sleep(START_EVERY).await;
+        }
+        for (database, ends) in ends {
+            server.ask(&[b"SELECT", database.as_bytes()]).await?;
+            for ends in ends.chunks(ENDS_AT_ONCE) {
+                let count = ends.len().to_string();
+                let mut command: Vec<&[u8]> = vec![b"EVAL", GIVE_ENDS.as_bytes()];
+                command.push(count.as_bytes());
+                command.extend(ends.iter().map(|(key, _)| &**key));
+                command.extend(ends.iter().map(|(_, left)| &**left));
+                server.ask(&command).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes all it holds to its directory, and gives the keys that end.
+    async fn write(&self) -> std::io::Result<Ends> {
+        let mut server = Connection::to(self.port).await?;
+        let Answer::Bytes(Some(info)) = server.ask(&[b"INFO", b"keyspace"]).await? else {
+            return Err(ErrorKind::InvalidData.into());
+        };
+        let info = String::from_utf8_lossy(&info);
+        let mut ends = BTreeMap::new();
+        // Such as `db0:keys=3,expires=1,avg_ttl=0`.
+        let databases = info.lines().filter_map(|line| line.strip_prefix("db"));
+        for database in databases.filter_map(|line| Some(line.split_once(':')?.0)) {
+            server.ask(&[b"SELECT", database.as_bytes()]).await?;
+            let taken = server.ask(&[b"EVAL", TAKE_ENDS.as_bytes(), b"0"]).await?;
+            let Answer::List(taken) = taken else {
+                return Err(ErrorKind::InvalidData.into());
+            };
+            let mut taken = taken.into_iter().map(|answer| match answer {
+                Answer::Bytes(bytes) => bytes.unwrap_or_default(),
+                _ => Vec::new(),
+            });
+            let pairs = std::iter::from_fn(|| Some((taken.next()?, taken.next()?)));
+            ends.insert(database.to_owned(), pairs.collect());
+        }
+        server.ask(&[b"SAVE"]).await?;
+        Ok(ends)
+    }
+
+    /// Stops the server and keeps what it holds, for others to start from.
+    /// Nothing may still use it.
+    pub async fn keep(mut self) -> ToolResult<Saved> {
+        let why = match timeout(WRITTEN, self.write()).await {
+            Ok(Ok(ends)) => {
+                self.server.end(Duration::ZERO).await?;
+                let Redis { dir, .. } = self;
+                return Ok(Saved { dir, ends });
+            }
+            Ok(Err(e)) => format!("did not write out its data: {e}"),
+            Err(_) => format!("did not write out its data in {WRITTEN:?}"),
+        };
+        Err(failed(&self.server, &why))
     }
 
     /// The URL of the server, for `REDIS_URL`.
@@ -219,7 +360,7 @@ mod tests {
         let program = launcher(dir.path(), "");
         for stopped in [true, false] {
             let port = free_port("Redis").unwrap();
-            let redis = Redis::on("jobs", &program, port, START_TIMEOUT).await;
+            let redis = Redis::on("jobs", &program, port, START_TIMEOUT, None).await;
             let redis = redis.unwrap();
             if stopped {
                 redis.stop().await.unwrap();
@@ -239,7 +380,7 @@ mod tests {
         let program = launcher(dir.path(), "--requirepass secret");
         let port = free_port("Redis").unwrap();
         let limit = Duration::from_secs(2);
-        match Redis::on("jobs", &program, port, limit).await {
+        match Redis::on("jobs", &program, port, limit, None).await {
             Err(Failed::Otherwise(e)) => assert!(e.to_string().contains("NOAUTH"), "{e}"),
             other => panic!("{other:?}"),
         }
@@ -253,7 +394,7 @@ mod tests {
         }
         let first = Redis::start("jobs").await.unwrap();
         let program = Path::new("redis-server");
-        match Redis::on("cache", program, first.port, START_TIMEOUT).await {
+        match Redis::on("cache", program, first.port, START_TIMEOUT, None).await {
             Err(Failed::Exited(e)) => assert!(e.to_string().contains("in use"), "{e}"),
             other => panic!("{other:?}"),
         }

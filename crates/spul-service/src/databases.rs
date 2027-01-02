@@ -263,15 +263,21 @@ impl Databases {
     }
 
     /// Starts the servers of `databases`: one for each engine, or for each
-    /// database where they do not share one. See [`Databases::serve`].
-    pub async fn servers(&self, databases: BTreeMap<String, Recipe>) -> ToolResult<Servers> {
-        self.servers_of(databases, engine::of).await
+    /// database where they do not share one. They have what `saved` holds, or
+    /// else what their recipes leave (see [`Databases::serve`]).
+    pub async fn servers(
+        &self,
+        databases: BTreeMap<String, Recipe>,
+        saved: Option<&Saved>,
+    ) -> ToolResult<Servers> {
+        self.servers_of(databases, engine::of, saved).await
     }
 
     async fn servers_of(
         &self,
         databases: BTreeMap<String, Recipe>,
         of: impl Fn(DatabaseEngine) -> ToolResult<&'static dyn Engine>,
+        saved: Option<&Saved>,
     ) -> ToolResult<Servers> {
         let mut engines = BTreeMap::new();
         for (name, recipe) in databases {
@@ -283,8 +289,15 @@ impl Databases {
             its.insert(name, recipe);
         }
         let starting = engines.into_values().map(|(engine, recipes)| async move {
-            let server = self.serve(engine, &recipes).await?;
-            Ok::<_, ToolError>(Serving { server, recipes })
+            let server = match saved {
+                Some(saved) => saved.of(engine.name(), &recipes)?.serve().await?,
+                None => self.serve(engine, &recipes).await?,
+            };
+            Ok::<_, ToolError>(Serving {
+                engine: engine.name(),
+                server,
+                recipes,
+            })
         });
         futures_util::future::try_join_all(starting)
             .await
@@ -417,9 +430,29 @@ impl Databases {
 #[derive(Debug, Default)]
 pub struct Servers(Vec<Serving>);
 
+/// What the databases of a slice held when it ended, for others to start
+/// from. Deleted when dropped.
+#[derive(Debug)]
+pub struct Saved(HashMap<Set, Arc<dyn Template>>);
+
+impl Saved {
+    fn of(
+        &self,
+        engine: &'static str,
+        databases: &BTreeMap<String, Recipe>,
+    ) -> ToolResult<Arc<dyn Template>> {
+        let set = (engine, databases.keys().cloned().collect());
+        self.0.get(&set).cloned().ok_or_else(|| {
+            let names = set.1.join(", ");
+            ToolError::Internal(format!("what was saved does not hold {engine}'s {names}"))
+        })
+    }
+}
+
 /// A server, and how the databases on it were built.
 #[derive(Debug)]
 struct Serving {
+    engine: &'static str,
     server: Box<dyn Server>,
     recipes: BTreeMap<String, Recipe>,
 }
@@ -461,6 +494,17 @@ impl Servers {
     pub async fn time_is_real(&self) -> ToolResult<()> {
         let told = self.0.iter().map(|serving| serving.server.time_is_real());
         futures_util::future::try_join_all(told).await.map(drop)
+    }
+
+    /// Stops them all and keeps what they hold, for others to start from.
+    /// Nothing may still use them.
+    pub async fn keep(self) -> ToolResult<Saved> {
+        let keeping = self.0.into_iter().map(|serving| async move {
+            let names = serving.recipes.into_keys().collect();
+            Ok::<_, ToolError>(((serving.engine, names), serving.server.keep().await?))
+        });
+        let kept = futures_util::future::try_join_all(keeping).await?;
+        Ok(Saved(kept.into_iter().collect()))
     }
 
     /// Stops them all, and gives what went wrong.
@@ -674,6 +718,7 @@ mod tests {
                 let file = file.unwrap();
                 std::fs::rename(file.path(), dir.path().join(file.file_name())).unwrap();
             }
+            std::fs::remove_dir(dir.path().join("copy")).unwrap();
             Ok(Box::new(Kept(dir)))
         }
     }
