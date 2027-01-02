@@ -92,8 +92,8 @@ export interface Location {
 export interface SnapshotDecl {
   /** A module path relative to spul.toml, optionally #export. */
   setup: string;
-  /** Keys of [databases] the snapshot captures with the browser state. */
-  databases?: string[];
+  /** A function that looks at the app as a test started from the snapshot would find it, written as setup is. */
+  check?: string;
 }
 
 /** Which calls a fault touches; from narrows it to calls made by browser or one service. */
@@ -256,25 +256,14 @@ async function sha256(text: string): Promise<string> {
   return `sha256:${Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** A database's inputs: its migrations' and seed's dependency hashes. The same as Rust's database_inputs; see spec/world.md. */
-export function databaseInputs(migrationsHash: string, seedHash?: string): Promise<string> {
-  return sha256(["spul.database-inputs.v1", `migrations=${migrationsHash}`, `seed=${seedHash ?? ""}`].join("\n"));
-}
-
-/** The inputs of a Redis database, which starts empty. The same as Rust's redis_inputs; see spec/world.md. */
-export function redisInputs(): Promise<string> {
-  return sha256("spul.database-inputs.v1\nengine=redis");
-}
-
-/** The inputs of a database of an engine other than Postgres and Redis. The same as Rust's engine_inputs; see spec/world.md. */
-export function engineInputs(engine: "mongodb" | "mysql" | "mariadb" | "sqlite", migrationsHash?: string, seedHash?: string): Promise<string> {
-  return sha256(["spul.database-inputs.v1", `engine=${engine}`, `migrations=${migrationsHash ?? ""}`, `seed=${seedHash ?? ""}`].join("\n"));
-}
-
-/** A snapshot's inputs with its databases' inputs folded in, by name. The same as Rust's fold_databases. */
-export function foldDatabases(inputs: string, databases: Record<string, string>): Promise<string> {
-  const lines = Object.keys(databases)
-    .sort()
-    .map((name) => `${name}=${databases[name]}`);
-  return sha256(["spul.snapshot-databases.v1", `inputs=${inputs}`, ...lines].join("\n"));
+/**
+ * The inputs of a snapshot that holds a slice's databases, or has a check
+ * function: snapshotInputs folded with the dependency hashes of both and
+ * what drives the app. With neither, inputs as it is. The same as Rust's
+ * snapshot_start_inputs; see spec/world.md.
+ */
+export async function snapshotStartInputs(inputs: string, start: { slice?: string; client?: "browser" | "none"; check?: string }): Promise<string> {
+  if (start.slice === undefined && start.check === undefined) return inputs;
+  const { slice = "", client = "browser", check = "" } = start;
+  return sha256(["spul.snapshot-start.v1", `inputs=${inputs}`, `slice=${slice}`, `client=${client}`, `check=${check}`].join("\n"));
 }

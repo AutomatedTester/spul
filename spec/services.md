@@ -233,12 +233,10 @@ variable = "CACHE_URL"
   Spul runs on, which may be a real server's.
 - Each Redis database of a session is a server of its own with no
   persistence of its own. A reset empties it, functions and scripts too.
-- A snapshot holds each key's value (`DUMP`) and the time it had left, so a
-  restore can come at any time later and gives the key that time again. The
-  file is in the store that holds the snapshot's other data. Its inputs are
-  those of a database built from nothing ([`world.md`](world.md)). A restore
-  or a reset closes the services' connections, as for Postgres, and the URL
-  does not change.
+- A snapshot holds each key's value and the time it had left, so a session
+  can start from it at any time later, and gives the key that time again
+  ("Snapshots of a slice" in [`world.md`](world.md)). A reset closes the
+  services' connections, as for Postgres, and the URL does not change.
 - What the probe records of it, and what it waits for, is in
   [`probe.md`](probe.md), "Redis".
 - **Expiry keeps real time.** Redis ends a key's time to live by the
@@ -277,9 +275,8 @@ inputs = ["scripts/seed.js"]
   never gets the `MONGODB_URI` of the machine Spul runs on.
 - Each MongoDB database of a session is a server of its own, a replica set of
   one, so transactions and change streams work.
-- A snapshot holds every database on the server but MongoDB's own. A restore
-  or a reset closes the services' connections, as for Postgres, and the URL
-  does not change.
+- A snapshot holds every database on the server. A reset closes the services'
+  connections, as for Postgres, and the URL does not change.
 - What the probe records of it, and what it waits for, is in
   [`probe.md`](probe.md), "MongoDB".
 - **Documents expire by the session's clock.** MongoDB deletes the documents
@@ -381,9 +378,9 @@ inputs = ["prisma"]
   transaction unless the file begins one itself. There is no `seed`.
 - **Its log.** What a command left in a write-ahead log (`-wal`) is in the
   file before it is copied. The file keeps its journal mode.
-- **A snapshot** holds a copy of each file. A restore or a reset puts it back
-  through SQLite, so the services' connections stay open and the variable does
-  not change.
+- **A snapshot** holds a copy of each file, and a session that starts from it
+  gets a copy of that. A reset puts a file back through SQLite, so the
+  services' connections stay open and the variable does not change.
 - What the probe records of it is in [`probe.md`](probe.md), "SQLite".
 
 **Its clock is the session's.** SQLite runs inside the service, so the probe
@@ -646,8 +643,8 @@ streams except `tree` and `frame` (`Run.client` says so, and a fork starts
 browserless too). Without a `test` it fails with `invalid_params`, since
 nothing names the slice. A browserless session has no tree, so `app.open`,
 `act.perform`, `tree.get`, `assert.state`, `app.lifecycle` and
-`component.mount` fail with `invalid_params`; `snapshot.save` and
-`snapshot.restore` cover its databases only.
+`component.mount` fail with `invalid_params`. A snapshot it saves holds its
+databases only, and only a browserless session starts from it.
 
 `http.send` (`HttpSendParams`) sends one request to any service in the
 slice from outside it, as a client of the slice would. It goes through the
