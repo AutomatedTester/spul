@@ -69,8 +69,9 @@ npx spul test --last-failed              # those that failed when they last ran
 ```
 
 You can give a file and a name together. A name copied from the output of
-`spul test`, such as `my-app::a tap adds one`, picks that one test. The app is
-still built first when it changed.
+`spul test`, such as `my-app::a tap adds one`, picks that test. If another has the
+same name it runs too, so give the file as well. The app is still built first when
+it changed.
 
 This works for your other tests too: those that Node.js's own runner, Vitest,
 Jest, pytest, Django, Minitest or RSpec runs.

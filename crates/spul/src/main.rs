@@ -118,7 +118,8 @@ enum Command {
         files: Vec<std::path::PathBuf>,
         /// Run only the tests whose name contains this text. The names of
         /// its suites are part of a test's name, as in `cart > adds a mug`.
-        /// A name as a run prints it picks that one test.
+        /// A name as a run prints it picks that test, and any other with the
+        /// same name.
         #[arg(long, value_name = "TEXT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         name: Option<String>,
         /// Run only the tests that failed, or that Spul could not run, when
