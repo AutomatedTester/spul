@@ -18,7 +18,7 @@ use spul_protocol::{
 };
 
 use crate::built::{Built, Files};
-use crate::driver::Config;
+use crate::driver::{tool_error, Config};
 use crate::output::Written;
 use crate::projects::{self, Manager, Package};
 use crate::world::{self, normalize, resolve, Modules};
@@ -645,7 +645,12 @@ impl Npm {
                 if !p.manifest.scripts.contains_key("build") {
                     return Ok(skipped("no build script".into()));
                 }
-                Ok(match self.build_package(t, p, hash, &packages, &below)? {
+                let built = match self.build_package(t, p, hash, &packages, &below) {
+                    Ok(built) => built,
+                    // It says nothing of the others.
+                    Err(e) => return Ok(tool_error(t, &e)),
+                };
+                Ok(match built {
                     Build::Done => item(t, ItemOutcome::Pass, None),
                     Build::Unchanged => skipped(format!(
                         "unchanged at {}; built before",
