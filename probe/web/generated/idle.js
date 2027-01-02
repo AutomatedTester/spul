@@ -2125,8 +2125,16 @@ var __spulIdle = (() => {
     const quiet = isGecko(win) ? SCROLL_QUIET_FRAMES : SCROLL_LOST_FRAMES;
     let dragged = false;
     win.addEventListener("dragover", (e) => dragged = e?.isTrusted === true, capture);
-    for (const type of ["drop", "dragend", "dragleave", "pointerdown", "pointermove", "wheel", "keydown"])
+    for (const type of ["drop", "dragend", "pointerdown", "pointermove", "wheel", "keydown"])
       win.addEventListener(type, () => dragged = false, capture);
+    win.addEventListener(
+      "dragleave",
+      (e) => {
+        const to = e?.relatedTarget;
+        if (!to || /^I?FRAME$/i.test(to.nodeName)) dragged = false;
+      },
+      capture
+    );
     let scroll;
     const endScroll = () => {
       scroll?.end();

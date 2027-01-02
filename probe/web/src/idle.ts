@@ -1286,7 +1286,7 @@ export const WHEEL_SCROLL_FRAMES = 60;
 /** In Gecko, how many frames without a scroll event end a scroll. */
 export const SCROLL_QUIET_FRAMES = 5;
 
-/** How many do elsewhere: about a second, as scrollend nearly always comes. */
+/** How many do elsewhere: a second at 60 a second, as scrollend nearly always comes. */
 export const SCROLL_LOST_FRAMES = 60;
 
 /** The pending work of waiting for a file. */
@@ -2084,17 +2084,27 @@ function installInputs(
   // event. Chrome waits for scrollend: an app may act on it, and scroll
   // snapping starts after it. But it sends none for the scroll that it does by
   // itself under a selection or a drag held near the page's edge, so there
-  // SCROLL_LOST_FRAMES end one. Each hold has its own watcher, so a
+  // SCROLL_LOST_FRAMES end one once it has stopped. Each hold has its own watcher, so a
   // scroll that ends and starts again is not counted twice. Frames are
   // counted with `later`, so a hidden page or frame counts too.
   const quiet = isGecko(win) ? SCROLL_QUIET_FRAMES : SCROLL_LOST_FRAMES;
   // What the browser drags has such a scroll go on until the page's end or the
   // release, so it is no work until then. The page hears dragover meanwhile, and
-  // nothing else of the mouse. A drag over a frame may end in another one.
+  // nothing else of the mouse.
   let dragged = false;
   win.addEventListener("dragover", (e?: unknown) => (dragged = (e as Event | undefined)?.isTrusted === true), capture);
-  for (const type of ["drop", "dragend", "dragleave", "pointerdown", "pointermove", "wheel", "keydown"])
+  for (const type of ["drop", "dragend", "pointerdown", "pointermove", "wheel", "keydown"])
     win.addEventListener(type, () => (dragged = false), capture);
+  // Out of the page, or into a frame, where it may end. Else it is on to another
+  // element, and the next dragover may be long in coming.
+  win.addEventListener(
+    "dragleave",
+    (e?: unknown) => {
+      const to = (e as DragEvent | undefined)?.relatedTarget as Element | null | undefined;
+      if (!to || /^I?FRAME$/i.test(to.nodeName)) dragged = false;
+    },
+    capture,
+  );
   let scroll: { end: () => void; frames: number } | undefined;
   const endScroll = () => {
     scroll?.end();
