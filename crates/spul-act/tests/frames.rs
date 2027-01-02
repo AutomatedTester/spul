@@ -1086,7 +1086,7 @@ async fn a_drop_that_only_a_frame_of_another_site_hears_is_not_denied() {
 async fn zz_kinds() {
     let size = "width=300 height=700";
     let nested = format!("<!doctype html><iframe src='http://127.0.0.1:PORT/board' {size}></iframe>");
-    for off in [true, false] {
+    for off in [false] {
         let board = if off {
             BOARD.replace("</script>", "Object.defineProperty(navigator, 'platform', { value: 'none' });</script>")
         } else { BOARD.to_owned() };

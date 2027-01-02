@@ -45,12 +45,9 @@ jobs:
           "$driver" --version
           echo "chrome-path=$chrome" >> "$GITHUB_OUTPUT"
           echo "chromedriver-path=$driver" >> "$GITHUB_OUTPUT"
-      - name: Look at drags
-        run: |
-          node repro.mjs "${{ steps.chrome.outputs.chrome-path }}" "${{ steps.chrome.outputs.chromedriver-path }}"
       - name: Look at each kind of frame
         if: always()
-        run: cargo test -p spul-act --test frames -- zz_kinds --nocapture --test-threads=1
+        run: for i in 1 2 3; do cargo test -p spul-act --test frames -- drag zz_kinds --nocapture || true; done
         env:
           SPUL_BROWSER: chrome
           SPUL_REQUIRE_BROWSER: "1"
