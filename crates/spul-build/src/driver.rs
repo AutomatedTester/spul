@@ -347,13 +347,17 @@ impl Driver {
     ///
     /// `shard` picks a part of the test files of each target that has an
     /// adapter which can, and some of the other targets whole. Between them
-    /// the parts also run each static check once.
+    /// the parts also run each static check once. What failed when it last
+    /// ran is not shared: a machine runs all of it that it knows of.
     pub fn test(&self, params: &TestRunParams) -> ToolResult<Report> {
         let filter = Filter::new(params.filter.as_deref().unwrap_or_default());
         let (graph, owner) = self.plan()?;
         let mut results = self.load();
         let picking = self.picking(params, &results, &owner)?;
         let mut sharing = params.shard.map(Sharing::new).transpose()?;
+        if let Some(sharing) = &mut sharing {
+            sharing.own = params.selection == Selection::Failed;
+        }
         let workers = params.workers.and_then(|n| NonZeroUsize::try_from(n).ok());
         self.adapters.iter().for_each(|a| a.set_workers(workers));
         // What the filter keeps, by adapter.
@@ -594,6 +598,11 @@ impl Driver {
         let mut others = others.filter(|(slot, _)| !unpicked.contains(slot));
         if others.any(|(_, items)| items.as_ref().is_some_and(|i| !i.is_empty())) {
             unpicked.iter().for_each(|slot| slots[*slot] = None);
+        } else if sharing.is_some() {
+            // Another part may have them.
+            let left = unpicked.iter().filter_map(|slot| slots[*slot].take());
+            let left: Vec<RunItem> = left.flatten().collect();
+            slots.push(Some(left.into_iter().map(skipped).collect()));
         }
         let mut items: Vec<RunItem> = slots.into_iter().flatten().flatten().collect();
         // A result only counts for the content it ran against: forget any
@@ -615,7 +624,7 @@ impl Driver {
         if let Some(picking) = &picking {
             picking.narrow(&mut items);
             if items.is_empty() {
-                let nothing = sharing.and_then(|s| s.nothing());
+                let nothing = sharing.and_then(|s| s.nothing(&picking.names));
                 items.push(nothing.ok_or_else(|| picking.found_nothing(&results))?);
             }
             return Ok(Report::from_items(items));
@@ -640,7 +649,7 @@ impl Driver {
             }
         }
         if items.is_empty() {
-            items.extend(sharing.and_then(|s| s.nothing()));
+            items.extend(sharing.and_then(|s| s.nothing(&Names::Any)));
         }
         Ok(Report::from_items(items))
     }
@@ -826,6 +835,18 @@ struct Sharing {
     /// How many targets were dealt out file by file, and whole.
     split: usize,
     whole: usize,
+    /// Whether what to run is what this machine alone knows of, such as the
+    /// tests that failed on it. No other part would run what it left out.
+    own: bool,
+}
+
+/// An item that could not be told, where that is no answer for the run.
+fn skipped(item: RunItem) -> RunItem {
+    RunItem {
+        outcome: ItemOutcome::Skipped,
+        error_code: None,
+        ..item
+    }
 }
 
 /// What of a target a part has.
@@ -850,6 +871,7 @@ impl Sharing {
             },
             split: 0,
             whole: 0,
+            own: false,
         })
     }
 
@@ -858,6 +880,9 @@ impl Sharing {
     /// one before it, so that targets with few files do not all go to the
     /// first.
     fn next(&mut self, splits: bool) -> (Share, bool) {
+        if self.own {
+            return (Share::All, true);
+        }
         let Part { index, of } = self.part;
         let dealt = if splits {
             &mut self.split
@@ -885,16 +910,22 @@ impl Sharing {
 
     /// Whether there was nothing to share.
     fn is_empty(&self) -> bool {
-        self.split + self.whole == 0
+        !self.own && self.split + self.whole == 0
     }
 
     /// What a part says that has no tests, where another can have some.
-    fn nothing(&self) -> Option<RunItem> {
+    fn nothing(&self, names: &Names) -> Option<RunItem> {
         let Part { index, of } = self.part;
+        let why = match names {
+            Names::Containing(name) => {
+                format!("no test to run whose name contains {name:?} is in this part")
+            }
+            _ => "none of the tests to run are in this part".into(),
+        };
         (!self.is_empty()).then(|| RunItem {
             name: format!("shard {}/{of}", index + 1),
             outcome: ItemOutcome::Skipped,
-            reason: Some("none of the tests to run are in this part".into()),
+            reason: Some(why),
             error_code: None,
         })
     }

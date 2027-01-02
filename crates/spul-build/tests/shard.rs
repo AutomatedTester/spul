@@ -242,3 +242,100 @@ fn what_cannot_be_split_goes_whole_to_one_part_with_its_checks() {
     let items = driver.test(&affected).unwrap().items;
     assert!(items.iter().all(|i| i.outcome == Skipped), "{items:?}");
 }
+
+/// Each machine knows only what failed on it, so no other would run what it
+/// left out.
+#[test]
+fn a_machine_runs_all_that_failed_on_it_whatever_its_part() {
+    let t = repository(&[("cart", 2), ("pay", 2)]);
+    let fails =
+        "import test from \"node:test\";\ntest(\"breaks\", () => { throw new Error(); });\n";
+    write(t.path(), "pay/1.test.mjs", fails);
+    for index in [1, 2] {
+        let own = tempfile::tempdir().unwrap();
+        for entry in ["package.json", "cart", "pay"] {
+            copy(&t.path().join(entry), &own.path().join(entry));
+        }
+        let driver = Driver::new(own.path()).with_adapter(Npm::new(own.path()));
+        let first = failed(&driver.test(&part(index, 2)).unwrap().items);
+        let again = TestRunParams {
+            selection: Selection::Failed,
+            ..part(index, 2)
+        };
+        let items = driver.test(&again).unwrap().items;
+        assert_eq!(failed(&items), first, "{items:?}");
+        if first.is_empty() {
+            assert_eq!(items[0].outcome, Skipped, "{items:?}");
+        }
+    }
+}
+
+fn copy(from: &Path, to: &Path) {
+    if from.is_file() {
+        fs::copy(from, to).unwrap();
+        return;
+    }
+    fs::create_dir(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        copy(&entry.path(), &to.join(entry.file_name()));
+    }
+}
+
+fn failed(items: &[RunItem]) -> Vec<String> {
+    let failed = items.iter().filter(|i| i.outcome == ItemOutcome::Fail);
+    failed.map(|i| i.name.clone()).collect()
+}
+
+/// The test can be in another part, and then this one has nothing to say. But
+/// it says which name, as no part has one that is mistyped.
+#[test]
+fn a_part_without_the_named_test_says_which_name() {
+    let t = repository(&[("cart", 1)]);
+    let manifest = r#"{"name":"old","scripts":{"test":"node -e 0"}}"#;
+    write(t.path(), "old/package.json", manifest);
+    write(
+        t.path(),
+        "package.json",
+        r#"{"private":true,"workspaces":["cart","old"]}"#,
+    );
+    let driver = Driver::new(t.path()).with_adapter(Npm::new(t.path()));
+    for index in [1, 2] {
+        let params = TestRunParams {
+            name: Some("no such test".into()),
+            ..part(index, 2)
+        };
+        let items = driver.test(&params).unwrap().items;
+        assert!(items.iter().all(|i| i.outcome == Skipped), "{items:?}");
+        let why = items[0].reason.as_deref().unwrap_or_default();
+        assert_eq!(items[0].name, "npm:old", "{items:?}");
+        assert!(why.contains("none of Node.js's test runner"), "{items:?}");
+    }
+    fs::remove_dir_all(t.path().join("old")).unwrap();
+    write(
+        t.path(),
+        "package.json",
+        r#"{"private":true,"workspaces":["cart"]}"#,
+    );
+    let params = TestRunParams {
+        name: Some("no such test".into()),
+        ..part(2, 2)
+    };
+    let driver = Driver::new(t.path()).with_adapter(Npm::new(t.path()));
+    let items = driver.test(&params).unwrap().items;
+    let why = items[0].reason.as_deref().unwrap_or_default();
+    assert!(why.contains("\"no such test\""), "{items:?}");
+}
+
+/// As without a part: else a script with a mistyped path would pass.
+#[test]
+fn a_script_whose_files_are_not_there_fails_in_each_part() {
+    let t = repository(&[("shop", 1)]);
+    let manifest = r#"{"name":"shop","type":"module","scripts":{"test":"node --test gone.mjs"}}"#;
+    write(t.path(), "shop/package.json", manifest);
+    let driver = Driver::new(t.path()).with_adapter(Npm::new(t.path()));
+    for part in parts(&driver, 2) {
+        let fails = part.iter().any(|(_, o)| *o == ItemOutcome::Fail);
+        assert!(fails, "{part:?}");
+    }
+}

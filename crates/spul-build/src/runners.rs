@@ -171,19 +171,24 @@ const jest = (args, program) => {
 
 const jestPick = (args, program) => {
   if (!PICK) return [];
-  const flags = ["--passWithNoTests", ...part()];
+  const { version } = JSON.parse(readFileSync(join(dirname(dirname(program)), "package.json"), "utf8"));
+  // Older ones have no such flag, so the filter below splits for them.
+  const shards = parseInt(version) >= 28;
+  const flags = ["--passWithNoTests", ...(shards ? part() : [])];
   if (PICK.pattern && !has(args, "-t", "--testNamePattern")) flags.push(`--testNamePattern=${PICK.pattern}`);
-  if (PICK.files.length === 0 || has(args, "--filter")) return flags;
+  const split = shards ? null : PICK.part;
+  if ((PICK.files.length === 0 && !split) || has(args, "--filter")) return flags;
   // Paths on the command line are patterns to Jest, and the script can have
   // some. A filter is asked about each file that those leave.
-  const { version } = JSON.parse(readFileSync(join(dirname(dirname(program)), "package.json"), "utf8"));
   const entry = parseInt(version) < 30 ? "{ test: path }" : "path";
   const filter = join(DIR, "jest-filter.cjs");
   writeFileSync(filter, `const { realpathSync } = require("node:fs");
 const { sep } = require("node:path");
 const files = ${JSON.stringify(PICK.files)}.map((f) => realpathSync(f));
-const picked = (path) => files.some((f) => realpathSync(path) === f || realpathSync(path).startsWith(f + sep));
-module.exports = async (paths) => ({ filtered: paths.filter(picked).map((path) => (${entry})) });
+const split = ${JSON.stringify(split)};
+const picked = (path) => files.length === 0 || files.some((f) => realpathSync(path) === f || realpathSync(path).startsWith(f + sep));
+const ours = (_, i) => !split || i % split.of === split.index;
+module.exports = async (paths) => ({ filtered: paths.filter(picked).sort().filter(ours).map((path) => (${entry})) });
 `);
   return [...flags, `--filter=${filter}`];
 };

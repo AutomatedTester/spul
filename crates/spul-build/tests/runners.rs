@@ -547,3 +547,33 @@ fn vitest_and_jest_are_told_which_part_is_theirs() {
         assert!(args.contains(&"--passWithNoTests".to_string()), "{args:?}");
     }
 }
+
+/// Jest has `--shard` from 28 on, and stops at a flag that it does not know.
+#[test]
+fn an_older_jest_is_given_the_files_of_its_part() {
+    let asks = "const at = process.argv.find((a) => a.startsWith('--filter=')).slice(9);\n\
+                const all = ['d', 'b', 'a', 'c'].map((f) => `/app/${f}.test.js`);\n\
+                const { filtered } = await (await import(at)).default(all);\n\
+                const { writeFileSync: say } = await import('node:fs');\n\
+                say('filtered', filtered.map((f) => f.test).join());\n";
+    let t = app(
+        &format!("node {JEST}"),
+        &[
+            (JEST, &(asks.to_string() + &runner("--outputFile", PASSES))),
+            (
+                "node_modules/jest/package.json",
+                r#"{"type":"module","version":"27.5.1"}"#,
+            ),
+        ],
+    );
+    let pick = Pick {
+        part: Some(Part { index: 1, of: 2 }),
+        ..Default::default()
+    };
+    let npm = Npm::new(t.path());
+    npm.test_picked(&["npm:app".into()], "abc", &pick).unwrap();
+    let args = args(t.path()).pop().unwrap();
+    assert!(!args.contains("--shard"), "{args}");
+    let filtered = std::fs::read_to_string(t.path().join("filtered")).unwrap();
+    assert_eq!(filtered, "/app/b.test.js,/app/d.test.js");
+}

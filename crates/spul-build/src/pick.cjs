@@ -60,11 +60,12 @@ if (process.env.NODE_TEST_CONTEXT || process.env.SPUL_IN_A_RUNNER) {
   const found = globSync(patterns, { exclude: (f) => /(^|[\\/])node_modules([\\/]|$)/.test(typeof f === "string" ? f : f.name) });
   const all = [...new Set(found.map(real))].filter((f) => within.length === 0 || picked(f)).sort();
   const kept = part ? all.filter((_, i) => i % part.of === part.index) : all;
-  if (kept.length === 0) {
+  if (kept.length === 0 && found.length > 0) {
     writeFileSync(join(DIR, `${process.pid}.none`), "none");
     process.exit(0);
   }
-  process.argv.splice(1, own.length, ...kept.map((f) => literal(relative(process.cwd(), f).replaceAll("\\", "/"))));
+  // Where the script's own files are not there, the runner says so.
+  if (found.length > 0) process.argv.splice(1, own.length, ...kept.map((f) => literal(relative(process.cwd(), f).replaceAll("\\", "/"))));
 } else if (isMainThread && within.length > 0 && /[._-]test\.[cm]?[jt]s$/.test(process.argv[1] ?? "") && !picked(real(process.argv[1]))) {
   // A test file that the script runs without the runner.
   writeFileSync(join(DIR, `${process.pid}.none`), "none");

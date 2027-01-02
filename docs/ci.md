@@ -177,7 +177,9 @@ name of the recording and in each cache key, after `spul-`:
 - A `test` script that starts another runner is run whole by each machine, as Spul
   cannot share it out.
 - A machine that gets no tests passes, and says `none of the tests to run are in this
-  part`.
+  part`. With `--name` it says which name no test of its part has. When every machine
+  says so, look for a typing mistake.
+- `--last-failed` is not shared out: each machine runs all the tests that failed on it.
 
 Before you add machines, see whether one is used well: [`--workers`](adopting.md#tests-run-side-by-side)
 says how many test files it runs at once.
