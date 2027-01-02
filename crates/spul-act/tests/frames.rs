@@ -31,7 +31,7 @@ use tokio::{
 const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
 
 /// The ceiling an action settles within.
-const CEILING: Duration = Duration::from_secs(30);
+const CEILING: Duration = Duration::from_secs(8);
 
 /// A timeline that keeps nothing: these tests read the page, not the run.
 struct Discard;
@@ -1038,4 +1038,73 @@ async fn a_drop_that_only_a_frame_of_another_site_hears_is_not_denied() {
     assert_eq!(failed.data.kind, ErrorKind::ToolError, "{failed:?}");
     assert!(failed.message.contains("cannot tell"), "{failed:?}");
     app.close().await;
+}
+
+/// What each event is, in the frame, in its own heading.
+const LOGGER: &str = "<h3 id=dbg style='position:absolute;top:0;pointer-events:none'></h3><script>{ const L = [], t0 = performance.now();\
+    for (const t of ['pointerdown','pointermove','pointerup','pointercancel','mousedown','mouseup','dragstart','drag','dragend','drop','dragover','keydown','lostpointercapture'])\
+      addEventListener(t, (e) => { const s = `${t}:${e.buttons}@${Math.round(e.clientX)},${Math.round(e.clientY)}`;\
+        if (L.at(-1)?.s === s) L.at(-1).n++; else L.push({s, n: 1, t: Math.round(performance.now() - t0)});\
+        dbg.textContent = L.map((l) => `${l.t} ${l.s}x${l.n}`).join(' | '); }, true); }</script>";
+
+#[tokio::test]
+async fn zz_look() {
+    let scaled =
+        "style='width: 300px; height: 200px; transform: scale(1.5); transform-origin: 0 0'";
+    let plain = "width=300 height=200";
+    for round in 0..2 {
+        for (src, attributes) in [
+            ("board", plain),
+            ("SITE/board", plain),
+            ("board", scaled),
+            ("SITE/board", scaled),
+        ] {
+            for (what, wait, escape) in [("now", 0, false), ("3s", 3, false), ("esc", 0, true)] {
+                let page = format!(
+                    "<!doctype html><title>Shop</title>{}<div style='height: 900px'></div>\
+                     <iframe src='{src}' {attributes}></iframe><div style='height: 900px'></div>",
+                    LOGGER
+                );
+                let board = BOARD.replace("<!doctype html>", &format!("<!doctype html>{LOGGER}"));
+                let Some(app) = App::open(&[("page", &page), ("board", &board)]).await else {
+                    return;
+                };
+                let scale = if attributes == scaled {
+                    "scaled"
+                } else {
+                    "plain"
+                };
+                println!("== {round} {src} {scale} {what}");
+                let short = |r: ActResult<()>| {
+                    r.map_err(|e| e.message.chars().take(90).collect::<String>())
+                };
+                println!("  first: {:?}", short(drag(&app, "One", "Three").await));
+                println!("  native: {:?}", short(drag(&app, "Carried", "Box").await));
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                if escape {
+                    println!(
+                        "  escape: {:?}",
+                        tokio::time::timeout(Duration::from_secs(20), app.press("Escape", None))
+                            .await
+                            .is_ok()
+                    );
+                }
+                for n in 0..2 {
+                    let started = std::time::Instant::now();
+                    let again = short(drag(&app, "One", "Three").await);
+                    println!("  again {n}: {again:?} after {:?}", started.elapsed());
+                }
+                let root = app.root().await;
+                println!(
+                    "{}",
+                    outline(&root, 0)
+                        .lines()
+                        .filter(|l| l.contains("heading"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+                app.close().await;
+            }
+        }
+    }
 }
