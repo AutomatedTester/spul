@@ -180,7 +180,7 @@ async fn launch() -> Option<Arc<Browser>> {
             return None;
         }
     };
-    Some(Arc::new(within(Browser::launch(&options)).await.unwrap()))
+    Some(Arc::new(Browser::launch(&options).await.unwrap()))
 }
 
 /// A browser, or a tab in a user context of its own, with both probes in
@@ -384,9 +384,9 @@ async fn actions_in_several_user_contexts_at_once_each_settle_on_their_own_page(
                 }
             }
             app.open().await;
-            // Last, as the new tab hides this context's page.
+            // Last, as the new tab comes to the front of this context.
             let page = app.act(Intent::Tap, "button", "New tab", None).await;
-            assert_eq!(page, "Home", "context {n}: new tab");
+            assert_eq!(page, "Receipt", "context {n}: new tab");
         });
     }
     while let Some(done) = contexts.join_next().await {

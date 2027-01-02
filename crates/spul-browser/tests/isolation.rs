@@ -247,8 +247,9 @@ async fn a_page_that_another_tab_hid_is_shown_again() {
     let browser = Arc::new(browser);
     let url = serve("<title>shop</title>").await;
     let tab = within(browser.isolated()).await.unwrap();
+    let tab_context = tab.context();
     let sessions: [(&dyn BrowserSession, &str); 2] =
-        [(&*browser, browser.context()), (&tab, tab.context())];
+        [(&*browser, browser.context()), (&tab, &tab_context)];
     for (session, context) in sessions {
         within(session.navigate(&url)).await.unwrap();
         let run = |script: &'static str| {

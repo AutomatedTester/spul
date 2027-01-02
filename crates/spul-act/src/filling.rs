@@ -1,11 +1,12 @@
 //! Typing into a field that the browser gives parts of its own, such as a date
-//! input: the probe says which keys set it, and whether they did.
+//! input, or a slider: the probe says which keys set it, and whether they did.
 
 use serde_json::Value;
 use spul_protocol::protocol::{Error, ErrorKind, ProbeCommand, ProbeFilling};
+use spul_semantic::Place;
 
 use crate::{
-    pipeline::{not_actionable, perform_and_settle, probe, type_keys, Aim},
+    pipeline::{not_actionable, perform_and_settle, probe_in, stands, type_keys, Aim},
     ActResult, Actor, Input,
 };
 
@@ -19,24 +20,26 @@ pub(crate) async fn type_into(
     cause: &str,
 ) -> ActResult<bool> {
     let keys = match input(actor, aim, &text).await? {
+        // It has the value already.
+        (Input::Keys { keys }, true) if keys.is_empty() => return Ok(false),
         (Input::Keys { keys }, true) => keys,
         (whole, _) => return type_keys(actor, aim, whole, session, cause).await,
     };
     let (begin, last) = match keys.split_last() {
-        // On the way to a date there are others, as 3 is to 31. A page that
+        // On the way to a date or a slider's value there are others, as 3 is to 31. A page that
         // leaves with one of those did not get this one.
         Some((last, begin)) if !text.is_empty() => (begin.to_vec(), vec![last.clone()]),
         _ => (Vec::new(), keys),
     };
     if !begin.is_empty() {
         let begun = perform_and_settle(actor, Input::Keys { keys: begin }, cause).await?;
-        if begun.navigated || actor.app.document().await? != aim.document {
+        if begun.navigated || !stands(actor, aim).await? {
             return Err(left_too_soon(aim, &text, session));
         }
     }
     let navigated = type_keys(actor, aim, Input::Keys { keys: last }, session, cause).await?;
     // Another page says nothing of this one's field.
-    if !navigated && actor.app.document().await? == aim.document {
+    if !navigated && stands(actor, aim).await? {
         check(actor, aim, &text).await?;
     }
     Ok(navigated)
@@ -49,13 +52,15 @@ async fn input(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<(Input, bo
     let Some(language) = actor.app.language().await? else {
         return Ok((as_it_is, false));
     };
+    let Place { frame, node, .. } = actor.tree.place(&aim.target);
     let asked = ProbeCommand::Fill {
-        node: aim.target.clone(),
+        node,
         text: text.into(),
         locale: Some(language).filter(|l| !l.is_empty()),
     };
-    let filling: Option<ProbeFilling> = serde_json::from_value(probe(actor, asked).await?)
-        .map_err(|e| tool_error(format!("the probe's answer to fill makes no sense: {e}")))?;
+    let filling: Option<ProbeFilling> =
+        serde_json::from_value(probe_in(actor, frame.as_deref(), asked).await?)
+            .map_err(|e| tool_error(format!("the probe's answer to fill makes no sense: {e}")))?;
     let Some(ProbeFilling { keys, takes }) = filling else {
         return Ok((as_it_is, false));
     };
@@ -70,20 +75,22 @@ async fn input(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<(Input, bo
             ),
         )),
         (None, None) => Err(tool_error(format!(
-            "nothing was typed into {role} \"{name}\": either no keys set it, as with a colour, \
-             or it did not get or keep the focus when it was pressed"
+            "nothing was typed into {role} \"{name}\": either no keys set it that Spul knows, as with \
+             a colour or a slider with too many steps, or it did not get or keep the focus when it \
+             was pressed"
         ))),
     }
 }
 
 /// An error if the field did not take the text, once its keys are pressed.
 async fn check(actor: &Actor<'_>, aim: &Aim, text: &str) -> ActResult<()> {
-    if probe(actor, ProbeCommand::Filled).await? == Value::Bool(true) {
+    let frame = aim.frame.as_ref().map(|f| f.frame.as_str());
+    if probe_in(actor, frame, ProbeCommand::Filled).await? == Value::Bool(true) {
         return Ok(());
     }
     Err(tool_error(format!(
         "{} \"{}\" did not take \"{text}\": the browser shows its parts in an order that Spul \
-         does not know, or the page kept the keys",
+         does not know, or the page kept the keys, drew the field again or set another value",
         aim.role, aim.name
     )))
 }

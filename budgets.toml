@@ -161,8 +161,14 @@ limit = { chrome = 85, firefox = 50 }
 margin = 0.3
 blocks = false
 
+# Most changes to the web probe add to it. Held against its base, its size is
+# no line for each of them to edit, which every two of them would clash over.
+# The limit is for what many of them add up to, and needs no edit before that.
+# A size has no noise to measure: this margin is above the 7% that the largest change so far
+# added at once.
 [budgets.web-probe-size]
 measures = "Script the web probe adds to a page"
 unit = "bytes"
-gate = "exact"
-limit = 205175
+gate = "compared"
+limit = 300000
+margin = 0.1

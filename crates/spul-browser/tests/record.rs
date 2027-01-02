@@ -187,9 +187,11 @@ async fn a_real_page_load_records_its_network_and_console_output() {
     };
     let timeline = Arc::new(FakeTimeline::default());
     let recorder = Recorder::start(browser.bidi().events(), timeline.clone());
-    within(record::subscribe(browser.bidi(), browser.context()))
-        .await
-        .unwrap();
+    let (bidi, context) = (browser.bidi(), browser.context());
+    let tree = bidi.command("browsingContext.getTree", json!({"root": context}));
+    let tree = within(tree).await.unwrap();
+    let user_context = tree["contexts"][0]["userContext"].as_str().unwrap();
+    within(record::subscribe(bidi, user_context)).await.unwrap();
     let url = serve("<script>console.info('hello from the page')</script>").await;
     within(browser.navigate(&url)).await.unwrap();
     // The navigation's own reply can arrive before its events, so capture

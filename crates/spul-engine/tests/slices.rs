@@ -6,7 +6,7 @@ use std::{path::Path, time::Duration};
 
 use common::free_port;
 use serde_json::{json, Value};
-use spul_browser::browser::LaunchOptions;
+use spul_browser::browser::{BrowserKind, LaunchOptions};
 use spul_build::driver::Driver;
 use spul_daemon::{
     engine::{Engine, ForkPoint, Session},
@@ -692,6 +692,95 @@ async fn a_request_to_another_host_that_nothing_answers_fails_the_test() {
     let named = "POST https://api.mail.test/email";
     assert!(detail.contains(named), "{detail}");
     assert_eq!(api.end().await.outcome, RunOutcome::Fail);
+}
+
+impl Api {
+    /// The requests of the session's run that `which` asks for.
+    async fn requests(&self, which: Value) -> Vec<Value> {
+        let mut params = which;
+        params["run"] = json!(self.run);
+        let listed = call(&self.daemon, Method::RequestList, params).await;
+        let listed = listed.unwrap();
+        let problems = errors(Schema::Protocol, "RequestListResult", &listed);
+        assert!(problems.is_empty(), "{problems:?}\n{listed:#}");
+        listed["requests"].as_array().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn a_test_reads_what_its_services_sent() {
+    let dir = repo(MAIL, "");
+    // A mail with a link in it, as a library would send it.
+    let app = dir.path().join("app.py");
+    let code = std::fs::read_to_string(&app).unwrap();
+    let link = r#"b'{"to": "ada@example.com", "link": "http://shop/reset?token=t1"}'"#;
+    let code = code.replacen(
+        "\"https://api.mail.test/email\", b\"{}\"",
+        &format!("\"https://api.mail.test/email\", {link}"),
+        1,
+    );
+    assert!(code.contains("token=t1"));
+    std::fs::write(&app, code).unwrap();
+    let api = start(dir.path()).await.unwrap();
+    assert_eq!(api.requests(json!({})).await, Vec::<Value>::new());
+    api.send("shop", "GET", "/mail").await;
+    api.send("shop", "POST", "/orders").await;
+
+    // While the session lives, and from its run once it has ended.
+    let mail = json!({"url": "https://api.mail.test/*", "method": "post"});
+    let sent = api.requests(mail.clone()).await;
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    let seq = sent[0]["seq"].clone();
+    let want = json!({
+        "seq": seq, "process": "service:shop", "method": "POST",
+        "url": "https://api.mail.test/email", "phase": "response", "status": 200,
+        "answered_by": {"kind": "fixture", "name": "mail"},
+        "json": {"to": "ada@example.com", "link": "http://shop/reset?token=t1"}
+    });
+    assert_eq!(sent[0], want);
+    let all: Vec<_> = api.requests(json!({})).await;
+    let all: Vec<_> = all
+        .iter()
+        .map(|r| (r["process"].clone(), r["url"].clone(), r["json"].clone()))
+        .collect();
+    let lines = json!({"lines": [1]});
+    let want = [
+        ("spul", "http://shop/mail", Value::Null),
+        (
+            "service:shop",
+            "https://api.mail.test/email",
+            sent[0]["json"].clone(),
+        ),
+        ("spul", "http://shop/orders", lines.clone()),
+        ("service:shop", "http://pricing/quote", lines),
+    ];
+    assert_eq!(
+        all,
+        want.map(|(from, url, body)| (json!(from), json!(url), body))
+    );
+    assert_eq!(
+        api.requests(json!({"method": "DELETE"})).await,
+        Vec::<Value>::new()
+    );
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    assert_eq!(api.requests(mail).await, sent);
+
+    let none = call(&api.daemon, Method::RequestList, json!({"run": "r-none"})).await;
+    assert_eq!(none.unwrap_err().data.kind, ErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn a_refused_request_is_listed_with_what_it_sent() {
+    let dir = repo(BOTH, "");
+    let api = start(dir.path()).await.unwrap();
+    api.send("shop", "GET", "/mail").await;
+    let sent = api.requests(json!({"url": "https://*"})).await;
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    assert_eq!(
+        (&sent[0]["phase"], &sent[0]["json"]),
+        (&json!("refused"), &json!({}))
+    );
+    api.end().await;
 }
 
 /// A shop in Node.js that sends its mail as a library with its own agent
@@ -1760,6 +1849,53 @@ async fn two_runs_with_bullmq_jobs_record_the_same_timeline() {
     assert!(result.first.is_none(), "{result:?}");
 }
 
+/// A shop that asks a queue of pricing's for messages all the while, which
+/// holds each request for 20 seconds, and does work that no probe reports.
+const ASKS_A_QUEUE: &str = r#"
+import { execFile } from "node:child_process";
+import http from "node:http";
+
+http.createServer((req, res) => {
+  if (req.url === "/queue") return setTimeout(() => res.end("[]"), 20_000);
+  if (req.url === "/work") return execFile("sleep", ["0.5"], () => res.end("done"));
+  if (req.url === "/wait") return setTimeout(() => res.end("waited"), 1_000);
+  res.end("{}");
+}).listen(Number(process.env.PORT));
+
+const pricing = process.env.SPUL_SERVICE_PRICING_URL;
+if (process.env.SPUL_SERVICE === "shop") {
+  // The two start together.
+  while (!(await fetch(`${pricing}/healthz`).catch(() => {}))) await new Promise(setImmediate);
+  for (;;) await (await fetch(`${pricing}/queue`)).text();
+}
+"#;
+
+#[tokio::test]
+async fn a_request_is_waited_for_beside_one_that_waits_for_the_clock_all_the_while() {
+    let polls = "[[world.polls]]\nurl = \"http://pricing/queue\"";
+    for declared in ["", polls] {
+        let dir = repo(&format!("{TIMED}\n{declared}"), "");
+        let config = dir.path().join("spul.toml");
+        let node = std::fs::read_to_string(&config)
+            .unwrap()
+            .replace("\"python3\", \"app.py\"", "\"node\", \"app.mjs\"")
+            .replace("runtime = \"python\"", "runtime = \"node\"");
+        std::fs::write(config, node).unwrap();
+        std::fs::write(dir.path().join("app.mjs"), ASKS_A_QUEUE).unwrap();
+        let api = start(dir.path()).await.unwrap();
+        for _ in 0..2 {
+            let reply = api.send("shop", "GET", "/work").await;
+            assert_eq!(reply["outcome"], "answered", "{declared}: {reply}");
+            api.call(Method::ClockAdvance, json!({"ms": 30_000}))
+                .await
+                .unwrap();
+        }
+        let waits = api.send("shop", "GET", "/wait").await;
+        assert_eq!(waits["outcome"], "pending", "{declared}: {waits}");
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
 /// What pricing's worker does: tells the shop that it is up, then asks it
 /// something a second later on its own clock, or ends if it is told to.
 const WORKER: &str = r#"
@@ -2151,6 +2287,80 @@ async fn what_a_service_does_as_it_is_stopped_is_no_part_of_the_run() {
     assert_eq!(calls.len(), 2, "{calls:#?}");
 }
 
+/// A service that asks two queues for messages, over and over. Each holds the
+/// request for 20 seconds when it has none, as SQS does.
+const QUEUES: &str = r#"
+import http from "node:http";
+
+http.createServer((req, res) => {
+  if (req.url.startsWith("/queue/")) return setTimeout(() => res.end("[]"), 20_000);
+  res.end("{}");
+}).listen(Number(process.env.PORT));
+
+const pricing = process.env.SPUL_SERVICE_PRICING_URL;
+async function poll(queue) {
+  // The two start together.
+  while (!(await fetch(`${pricing}/healthz`).catch(() => {}))) await new Promise(setImmediate);
+  for (;;) {
+    const answer = await fetch(`${pricing}/queue/${queue}`);
+    await answer.json();
+  }
+}
+if (process.env.SPUL_SERVICE === "shop") for (const queue of ["orders", "returns"]) poll(queue);
+"#;
+
+/// [`repo`] with both services in Node.js, running this.
+fn repo_in_node(world: &str, app: &str) -> tempfile::TempDir {
+    let dir = repo(world, "");
+    let config = dir.path().join("spul.toml");
+    let python = std::fs::read_to_string(&config).unwrap();
+    let node = python
+        .replace("\"python3\", \"app.py\"", "\"node\", \"app.mjs\"")
+        .replace("runtime = \"python\"", "runtime = \"node\"");
+    std::fs::write(config, node).unwrap();
+    std::fs::write(dir.path().join("app.mjs"), app).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_clock_moves_on_by_hours_while_a_service_asks_queues_for_messages() {
+    let dir = repo_in_node(TIMED, QUEUES);
+    let api = start(dir.path()).await.unwrap();
+    let hours = 7;
+    let params = json!({"ms": hours * 3_600_000});
+    let moved = api.call(Method::ClockAdvance, params).await.unwrap();
+    assert_eq!(moved["fired"], json!(hours * 3600 / 20 * 2), "{moved}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// A service that tries something five times, a second apart, and then does
+/// 40 ms of work that no probe sees, which it gives ten seconds.
+const TRIES_AGAIN: &str = r#"
+import http from "node:http";
+
+http.createServer(async (req, res) => {
+  if (req.url !== "/work") return res.end("{}");
+  for (let i = 0; i < 5; i++) await new Promise((next) => setTimeout(next, 1000));
+  const guard = setTimeout(() => res.end("gave up"), 10_000);
+  // The real time, whatever the clock says.
+  await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40).value;
+  clearTimeout(guard);
+  res.end("done");
+}).listen(Number(process.env.PORT));
+"#;
+
+#[tokio::test]
+async fn work_that_follows_the_same_wait_again_and_again_is_not_taken_for_one_more() {
+    let dir = repo_in_node(TIMED, TRIES_AGAIN);
+    let api = start(dir.path()).await.unwrap();
+    api.send("shop", "GET", "/work").await;
+    let params = json!({"ms": 20_000});
+    api.call(Method::ClockAdvance, params).await.unwrap();
+    let answered = api.events(Stream::Service).pop().unwrap();
+    assert_eq!(answered.t, 5_000_000_000, "{answered:?}");
+    api.end().await;
+}
+
 #[tokio::test]
 async fn on_real_time_the_clock_reads_what_events_are_stamped_with() {
     let dir = repo(&format!("{BOTH}\nclock = {{ mode = \"real\" }}"), "");
@@ -2440,6 +2650,104 @@ async fn a_poll_whose_answer_is_held_hides_no_other_work() {
     assert_eq!(reply["outcome"], "pending");
     // Ended with an answer still held.
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+/// A shop that asks pricing for something as it starts, `ASK` at a time, and is
+/// ready once it has the answers, whatever they are. It tells them at `/`, and
+/// asks again at `/again`.
+const ASKS_AS_IT_STARTS: &str = r#"
+import http.server, json, os, threading, urllib.error, urllib.request
+
+AT_ONCE = 1
+said = []
+pricing = os.environ.get("SPUL_SERVICE_PRICING_URL")
+def up():
+    try:
+        return urllib.request.urlopen(pricing + "/healthz")
+    except OSError:
+        return None
+def ask():
+    try:
+        said.append(urllib.request.urlopen(pricing + "/rate", timeout=5).status)
+    except urllib.error.HTTPError as e:
+        said.append(e.code)
+    except OSError:
+        os._exit(1)
+
+class Web(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        if self.path == "/again": ask()
+        body = json.dumps(said).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+if os.environ["SPUL_SERVICE"] == "shop":
+    while not up(): pass
+    for _ in range(2 // AT_ONCE):
+        asking = [threading.Thread(target=ask) for _ in range(AT_ONCE)]
+        for one in asking: one.start()
+        for one in asking: one.join()
+http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Web).serve_forever()
+"#;
+
+#[tokio::test]
+async fn a_fault_meets_what_a_service_asks_as_it_starts_if_it_says_so() {
+    // One count covers the start and the test.
+    for (from_start, heard) in [
+        ("", [200, 200, 503, 503, 503, 200]),
+        (", from_start = true", [503, 503, 503, 200, 200, 200]),
+    ] {
+        let fault = format!(
+            r#"{{ kind = "answer", status = 503, times = 3,
+                 match = {{ url = "http://pricing/rate" }}{from_start} }}"#
+        )
+        .replace('\n', " ");
+        let dir = repo(&format!("{TIMED}\nfaults = [{fault}]"), "");
+        std::fs::write(dir.path().join("app.py"), ASKS_AS_IT_STARTS).unwrap();
+        let api = start(dir.path()).await.unwrap();
+        let reply = api.send("shop", "GET", "/").await;
+        assert_eq!(reply["body"], json!(heard[..2]), "{reply}");
+        for asked in 3..=heard.len() {
+            let reply = api.send("shop", "GET", "/again").await;
+            assert_eq!(reply["body"], json!(heard[..asked]), "{reply}");
+        }
+        let met = |e: &&Event| e.body["faults"][0]["kind"] == "answer" && e.body["status"] == 503;
+        let events = api.events(Stream::Network);
+        assert_eq!(events.iter().filter(met).count(), 3);
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
+/// A `reorder` of the calls [`ASKS_AS_IT_STARTS`] makes, from the start.
+fn reordering_from_the_start(window: u64) -> tempfile::TempDir {
+    let fault = format!(
+        r#"faults = [{{ kind = "reorder", window = {window}, from_start = true, match = {{ url = "http://pricing/rate" }} }}]"#
+    );
+    let dir = repo(&format!("{TIMED}\n{fault}"), "");
+    let app = ASKS_AS_IT_STARTS.replace("AT_ONCE = 1", "AT_ONCE = 2");
+    std::fs::write(dir.path().join("app.py"), app).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_reorder_lets_a_full_window_go_while_the_services_start() {
+    let dir = reordering_from_the_start(2);
+    let api = start(dir.path()).await.unwrap();
+    let reply = api.send("shop", "GET", "/").await;
+    assert_eq!(reply["body"], json!([200, 200]), "{reply}");
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_service_that_waits_for_an_answer_a_fault_holds_says_so_as_it_fails_to_start() {
+    let dir = reordering_from_the_start(3);
+    let error = start(dir.path()).await.err().unwrap();
+    let wanted = "a fault holds the answer to GET http://pricing/rate";
+    assert!(error.message.contains(wanted), "{error:?}");
 }
 
 #[tokio::test]
@@ -3299,6 +3607,131 @@ async fn a_tap_reaches_every_service_behind_the_page_in_one_trace() {
     assert!(run.nondeterminism.is_empty(), "{:?}", run.nondeterminism);
 }
 
+/// A form without JavaScript sends its file as it loads the next page. Chrome
+/// does not tell a file's bytes of a request that it holds.
+#[tokio::test]
+async fn a_form_the_page_posts_itself_brings_its_file_to_the_service() {
+    let dir = repo(TIMED, "");
+    let page = APP
+        .replace(
+            "<button onclick=\"load('/asks.js')\">Data</button>",
+            "<form method=post enctype=multipart/form-data><input type=file name=photo aria-label=Photo>
+<button formaction=/sent#top>Send</button> <button formaction=/moved>Move</button> <button formaction=/kept>Keep</button>
+<button formaction=/broken>Break</button></form><script>
+const photo = new DataTransfer();
+photo.items.add(new File([new Uint8Array(300000).map((_, i) => i * 7)], 'mug.png'));
+document.querySelector('input').files = photo.files;
+</script>",
+        )
+        .replace(
+            "        if self.path == \"/orders\":
+            try:",
+            "        if self.path == \"/broken\":
+            return self.connection.shutdown(socket.SHUT_RDWR)
+        if self.path == \"/moved\":
+            self.send_response(307)
+            self.send_header(\"location\", \"/sent\")
+            self.send_header(\"content-length\", \"0\")
+            return self.end_headers()
+        if self.path in (\"/sent\", \"/kept\"):
+            photo = bytes(i * 7 % 256 for i in range(300000))
+            whole = b'filename=\"mug.png\"' in body and photo in body
+            if self.path == \"/sent\":
+                return self.answer(200, b\"<h1>Sent whole at 0</h1>\" if whole else b\"Cut\", \"text/html\")
+            self.send_response(303)
+            self.send_header(\"location\", \"/done\" if whole else \"/cut\")
+            self.send_header(\"content-length\", \"0\")
+            return self.end_headers()
+        if self.path == \"/orders\":
+            try:",
+        )
+        .replace(
+            "        if self.path == \"/next\":",
+            "        if self.path == \"/done\":
+            return self.answer(200, b\"<h1>Kept whole at 0</h1>\", \"text/html\")
+        if self.path == \"/next\":",
+        );
+    assert_eq!(page.matches("/done").count(), 2);
+    assert_eq!(page.matches("formaction").count(), 4);
+    std::fs::write(dir.path().join("app.py"), page).unwrap();
+    for (button, says, steps) in [
+        (
+            "Send",
+            "Sent whole at 0",
+            &[
+                ("POST", "/sent", Value::Null),
+                ("POST", "/sent", json!(200)),
+            ][..],
+        ),
+        (
+            "Move",
+            "Sent whole at 0",
+            &[
+                ("POST", "/moved", Value::Null),
+                ("POST", "/moved", json!(307)),
+                ("POST", "/sent", Value::Null),
+                ("POST", "/sent", json!(200)),
+            ],
+        ),
+        (
+            "Keep",
+            "Kept whole at 0",
+            &[
+                ("POST", "/kept", Value::Null),
+                ("POST", "/kept", json!(303)),
+                ("GET", "/done", Value::Null),
+                ("GET", "/done", json!(200)),
+            ],
+        ),
+    ] {
+        let Some(api) = behind(dir.path()).await else {
+            return;
+        };
+        let done = api.tap(button).await;
+        assert_eq!(done["outcome"], "pass", "{done:#}");
+        assert_eq!(api.says().await, [says]);
+        let tapped = api.events(Stream::Action).pop().unwrap().seq.to_string();
+        let calls = api.events(Stream::Network);
+        let calls: Vec<_> = calls
+            .iter()
+            .filter(|e| e.cause.as_deref() == Some(&*tapped))
+            .map(|e| {
+                let url = e.body["url"].as_str().unwrap();
+                let path = url.strip_prefix("http://shop").unwrap();
+                let path = path.trim_end_matches("#top");
+                (
+                    e.body["method"].as_str().unwrap(),
+                    path,
+                    e.body["status"].clone(),
+                )
+            })
+            .collect();
+        // Firefox does not tell of a redirect it was given:
+        // <https://bugzilla.mozilla.org/show_bug.cgi?id=2087477>.
+        let firefox = browser().is_some_and(|b| b.browser == BrowserKind::Firefox);
+        let steps = steps
+            .iter()
+            .filter(|s| !firefox || (s.2 != 303 && s.2 != 307));
+        assert_eq!(calls, steps.cloned().collect::<Vec<_>>());
+        let run = api.end().await;
+        assert_eq!(run.outcome, RunOutcome::Pass);
+        assert!(run.nondeterminism.is_empty(), "{:?}", run.nondeterminism);
+    }
+    // A service that hangs up fails the request, as it does any other.
+    let Some(api) = behind(dir.path()).await else {
+        return;
+    };
+    api.tap("Break").await;
+    let calls = api.events(Stream::Network);
+    let failed = calls.iter().find(|e| e.body["phase"] == "error").unwrap();
+    assert_eq!(failed.body["url"], "http://shop/broken");
+    assert!(
+        ["net::ERR_FAILED", "NS_ERROR_ABORT"].contains(&failed.body["error"].as_str().unwrap()),
+        "{failed:?}"
+    );
+    api.end().await;
+}
+
 /// The page's gate has no say over a call between services, so its error is
 /// written at once, and as the caller's.
 #[tokio::test]
@@ -4081,4 +4514,141 @@ async fn a_contract_holds_whatever_values_a_call_has() {
     std::fs::write(&path, tape.to_string()).unwrap();
     let checked = check(dir.path(), shop()).await.unwrap();
     assert_eq!(checked["outcome"], "pass", "{checked}");
+}
+
+/// Every file under `dir`, as text.
+fn files(dir: &Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.extend(files(&path));
+        } else {
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            all.push((path, text));
+        }
+    }
+    all
+}
+
+const SECRETS: &str = r#"
+[world.redact]
+headers = ["x-key"]
+query = ["token"]
+fields = ["password", "total"]
+"#;
+
+#[tokio::test]
+async fn what_the_world_redacts_is_in_no_run_and_on_no_tape() {
+    let dir = repo(&format!("{BOTH}\n{SECRETS}"), "");
+    let (tape, daemon) = recording(dir.path());
+    let api = start_on(daemon, dir.path()).await.unwrap();
+    let ask = |method: &str, path: &str, body: Value| {
+        let headers = json!({"x-key": "hidden-key"});
+        let mut params =
+            json!({"service": "shop", "method": method, "path": path, "headers": headers});
+        if !body.is_null() {
+            params["body"] = body;
+        }
+        api.call(Method::HttpSend, params)
+    };
+    let body = json!({"lines": [1], "user": {"password": "hidden-word"}});
+    // The services and the test see what was sent.
+    let reply = ask("POST", "/orders", body).await.unwrap();
+    assert_eq!(reply["body"], json!({"total": 40}), "{reply:#}");
+    ask("GET", "/slow?token=hidden-token", Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+
+    let kept = files(&dir.path().join(".spul/timelines"));
+    let all = kept.iter().map(|(path, text)| (path.clone(), text.clone()));
+    let taped = std::fs::read_to_string(&tape).unwrap();
+    for (path, text) in all.chain([(tape, taped.clone())]) {
+        for secret in ["hidden", r#""total":40"#, r#""total": 40"#] {
+            assert!(!text.contains(secret), "{}: {text}", path.display());
+        }
+    }
+    // What is not named is there.
+    let asked = r#"{"lines":[1],"user":{"password":"spul:redacted"}}"#;
+    assert!(kept.iter().any(|(_, text)| text == asked), "{kept:?}");
+    let sent = api.events(Stream::Action);
+    assert_eq!(sent[0].body["headers"]["x-key"], "spul:redacted");
+    assert_eq!(sent[0].body["body"]["user"]["password"], "spul:redacted");
+    assert_eq!(sent[1].body["path"], "/slow?token=spul:redacted");
+    let taped: Value = serde_json::from_str(&taped).unwrap();
+    assert_eq!(taped["entries"][0]["request"]["body"], asked);
+}
+
+/// A shop and a tape for it, recorded with secrets on it, in a repository
+/// whose world now redacts them.
+async fn redacting() -> tempfile::TempDir {
+    let dir = repo(BOTH, "");
+    record(dir.path(), "/orders").await;
+    let config = dir.path().join("spul.toml");
+    let toml = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{toml}\n{SECRETS}")).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_promoted_test_has_nothing_the_world_redacts() {
+    let dir = redacting().await;
+    let api = start(dir.path()).await.unwrap();
+    let send = json!({"service": "shop", "method": "POST", "path": "/orders?token=hidden",
+        "headers": {"x-key": "hidden"}, "body": {"password": "hidden", "lines": [1]}});
+    api.call(Method::HttpSend, send).await.unwrap();
+    let promote = json!({"name": "orders again", "language": "typescript"});
+    let promoted = api.call(Method::SessionPromote, promote).await.unwrap();
+    api.end().await;
+    let code = promoted["code"].as_str().unwrap();
+    assert!(!code.contains("hidden"), "{code}");
+    assert!(code.contains("spul:redacted"), "{code}");
+}
+
+#[tokio::test]
+async fn an_answer_stays_accepted_when_the_world_starts_to_redact() {
+    let dir = redacting().await;
+    let path = dir.path().join("web/tapes/orders.json");
+    let mut tape: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    tape["entries"][0]["provenance"]["status"] = json!("accepted");
+    tape["entries"][0]["provenance"]["accepted_by"] = json!("sam");
+    std::fs::write(&path, tape.to_string()).unwrap();
+    let again = record(dir.path(), "/orders").await;
+    let entry = &again["entries"][0];
+    assert_eq!(entry["provenance"]["accepted_by"], "sam", "{entry:#}");
+    assert_eq!(entry["response"]["body"], r#"{"total": "spul:redacted"}"#);
+}
+
+#[tokio::test]
+async fn a_run_is_kept_as_its_session_s_world_says() {
+    let dir = redacting().await;
+    let api = start(dir.path()).await.unwrap();
+    let send = json!({"service": "shop", "method": "GET", "path": "/up?token=hidden?token=b"});
+    api.call(Method::HttpSend, send).await.unwrap();
+    // An editor is half way through saving it.
+    std::fs::write(dir.path().join("spul.toml"), "[world").unwrap();
+    api.end().await;
+    let kept = dir.path().join(".spul/timelines/forks");
+    let kept = std::fs::read_to_string(kept.join(format!("{}.json", api.run))).unwrap();
+    assert!(kept.contains("/up?token=spul:redacted"), "{kept}");
+}
+
+#[tokio::test]
+async fn a_broken_contract_is_shown_without_what_the_world_redacts() {
+    let dir = redacting().await;
+    let gone = r#"{\"total\""#;
+    let with = r#"{\"gone\": 1, \"total\""#;
+    rewrite(dir.path(), "web/tapes/orders.json", gone, with);
+    let result = check(dir.path(), pricing()).await.unwrap();
+    let store = Store::open(dir.path().join(".spul/timelines")).unwrap();
+    for side in ["recorded", "actual"] {
+        let hash = result["findings"][0][side].as_str().unwrap();
+        let body = store
+            .blobs()
+            .get(&spul_timeline::Hash(hash.into()))
+            .unwrap();
+        let body = String::from_utf8(body).unwrap();
+        assert!(body.contains(r#""total": "spul:redacted""#), "{body}");
+    }
 }

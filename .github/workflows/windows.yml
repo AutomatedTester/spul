@@ -70,7 +70,7 @@ jobs:
         with:
           browser: ${{ env.BROWSER }}
           save-cache: ${{ matrix.part == 'spul ci' && inputs.browser == 'chrome' }}
-      - if: (matrix.part == 'spul ci' || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
+      - if: (matrix.part == 'probes' || startsWith(matrix.part, 'Rust engine')) && hashFiles('probe/ruby/Gemfile.lock') != ''
         uses: ./.github/actions/setup-ruby-probe
       # The tests that build and mount an Angular component, in spul-build and
       # spul-engine. It is a project of its own, too big for every job.
@@ -84,6 +84,16 @@ jobs:
           ./target/stage0/spul init --agents agents,claude
           git add --all AGENTS.md CLAUDE.md .agents .claude
           git diff --cached --exit-code -- AGENTS.md CLAUDE.md .agents .claude
+      # As in ci.yml. A test that hangs is stopped after five minutes and
+      # named, where the job's own limit would stop it without a result. The
+      # slowest takes a minute and a half in Chrome, and three in Firefox.
+      - name: Keep to this part's test files
+        if: matrix.tests
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          mkdir -p .config
+          printf "[profile.spul]\ndefault-filter = '%s'\nslow-timeout = { period = '60s', terminate-after = 5 }\n" "$TESTS" > .config/nextest.toml
       - name: "Stage 1: spul builds and tests its part"
         run: |
           mkdir -p target/spul

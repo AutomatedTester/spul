@@ -29,7 +29,7 @@
 // top document: a frame inside a frame, or inside a shadow root, that shows
 // a page the probe never reaches stays pending until the ceiling. While a
 // frame is pending, a hidden page looks again on a timer Chrome may
-// throttle to a second or more. Leaving the page is busy from the moment it
+// throttle to a second or more. Leaving a page, a frame's too, is busy from the moment it
 // sets off until the next page's probe takes over, or the daemon says that
 // no page is coming. A fetch stays pending until
 // its body is read. A wheel stays pending until the scroll it starts ends.
@@ -67,6 +67,7 @@
 // a timer due now waits or runs, or clock.advance runs what fell due. When
 // the next soon timer falls due goes with each report but the marks.
 
+import { trackDialogs, trackFiles } from "./files.ts";
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
 import { Answers, registerAnswers, trackScripts, type Taking } from "./taken.ts";
@@ -88,6 +89,13 @@ export const INPUT = "input";
 
 /** The busy reason a fresh page starts with, until its load event. */
 export const LOAD = "load";
+
+/**
+ * What a browser shows in place of a page or a frame that did not load. There
+ * is nothing of the app's to wait for in it. Firefox's has no load event, and
+ * Chrome's draws a game without end.
+ */
+const BROWSERS_OWN = /^(about:neterror|chrome-error:)/;
 
 /** What `loading` reports, as the tracker compares it. */
 const ONLY_LOADING = JSON.stringify([LOAD]);
@@ -116,8 +124,9 @@ export class IdleTracker {
   #marks = 0;
   #waits = 0;
   /** Where the page has set off for, and what ends each wait. */
-  readonly #leaving = new Set<{ url: string; end: () => void }>();
+  readonly #leaving = new Set<{ url: string; reason: string; end: () => void }>();
   readonly #stayed: Array<(url: string) => void> = [];
+  #ignoring = false;
   /** What was last reported: "idle", the busy reasons, or nothing yet. */
   #last: string | undefined = "idle";
 
@@ -191,11 +200,11 @@ export class IdleTracker {
   }
 
   /**
-   * Marks the page as on its way to `url`. Call the returned function if
-   * the page hears that this navigation is over.
+   * Marks the page as on its way to `url`, or as waiting for a file from
+   * there. Call the returned function if the page hears that it is over.
    */
-  leaving(url: string): () => void {
-    const leaving = { url, end: this.begin("navigation") };
+  leaving(url: string, reason = "navigation"): () => void {
+    const leaving = { url, reason, end: this.begin(reason) };
     this.#leaving.add(leaving);
     return () => {
       leaving.end();
@@ -208,6 +217,19 @@ export class IdleTracker {
     this.#stayed.push(then);
   }
 
+  /**
+   * A file from `url` is complete or given up: ends the first wait for it. A
+   * redirect can have led there, so with none it ends the first for any file.
+   */
+  downloaded(url: string): void {
+    const waits = [...this.#leaving];
+    const wait = waits.find((w) => w.url === url) ?? waits.find((w) => w.reason === DOWNLOAD);
+    this.#stayed.forEach((then) => then(url));
+    if (!wait) return;
+    wait.end();
+    this.#leaving.delete(wait);
+  }
+
   /** Ends the wait for `url`, or for every URL. */
   staying(url?: string): void {
     if (url !== undefined) this.#stayed.forEach((then) => then(url));
@@ -216,6 +238,12 @@ export class IdleTracker {
       leaving.end();
       this.#leaving.delete(leaving);
     }
+  }
+
+  /** Waits for nothing from now on, whatever is pending. */
+  ignore(): void {
+    this.#ignoring = true;
+    this.#schedule();
   }
 
   /** Says something that is no state of the page's. */
@@ -249,6 +277,12 @@ export class IdleTracker {
     this.#schedule();
   }
 
+  /** Re-checks soon, though a check is on its way: the page it was asked in has gone, and took it along. */
+  restart(): void {
+    this.#scheduled = this.#begun = this.#late = false;
+    this.#schedule();
+  }
+
   /** Re-checks after a frame of its own, though one may have begun. */
   observes(): void {
     this.#schedule();
@@ -273,7 +307,7 @@ export class IdleTracker {
   }
 
   #reasons(): string[] {
-    return [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
+    return this.#ignoring ? [] : [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
   }
 
   #schedule(): void {
@@ -318,6 +352,7 @@ export const LATE_CHECKS = 10;
 
 /** The parts of a window the instrumentation touches. */
 interface IdleWindow {
+  console?: { warn: (message: string) => void };
   fetch?: (input: unknown, init?: RequestInit) => Promise<unknown>;
   XMLHttpRequest?: { prototype: XMLHttpRequest };
   setTimeout: (cb: unknown, ms?: number, ...args: unknown[]) => number;
@@ -331,6 +366,9 @@ interface IdleWindow {
   MessagePort?: unknown;
   IntersectionObserver?: typeof IntersectionObserver;
   top?: unknown;
+  parent?: unknown;
+  name?: string;
+  open?: (...args: unknown[]) => unknown;
   closed?: boolean;
   postMessage?: (data: unknown, origin: string) => void;
   location?: { href: string };
@@ -356,8 +394,11 @@ interface IdleWindow {
     hidden?: boolean;
     querySelectorAll?: (selector: string) => ArrayLike<{ src?: unknown; href?: unknown }>;
     readyState?: string;
+    querySelector?: (selector: string) => object | null;
+    documentURI?: string;
     getElementsByTagName?: (name: "iframe") => ArrayLike<AddedFrame>;
     images?: ArrayLike<HTMLImageElement>;
+    scripts?: ArrayLike<unknown>;
     addEventListener?: (type: string, cb: (e?: unknown) => void, options?: unknown) => void;
     baseURI?: string;
     getAnimations?: () => Array<{
@@ -415,8 +456,10 @@ interface NavigateLike {
   destination: { url: string; sameDocument: boolean };
   hashChange?: boolean;
   navigationType?: string;
+  timeStamp: number;
   /** The file name a download link asks for; null if it is not one. */
   downloadRequest?: string | null;
+  defaultPrevented?: boolean;
   signal: { addEventListener: (type: string, cb: () => void) => void };
 }
 
@@ -444,12 +487,12 @@ function trackImages(
   later: (cb: () => void) => void,
   setTimeout: (cb: () => void, ms: number) => unknown,
 ): void {
-  const doc = win.document;
-  if (!doc?.images) return;
+  // A tab the page opens keeps its window as its first page comes.
+  if (!win.document?.images) return;
   const loads = lazyLoads(win, tracker, setTimeout);
   tracker.addCheck(() => {
     const reasons: string[] = [];
-    const images = doc.images!;
+    const images = win.document!.images!;
     for (let i = 0; i < images.length; i++) {
       const image = images[i]!;
       if (image.loading === "lazy" ? loads(image) : !image.complete) {
@@ -460,8 +503,8 @@ function trackImages(
     return reasons;
   });
   const settled = () => tracker.recheck();
-  doc.addEventListener?.("load", settled, { capture: true });
-  doc.addEventListener?.("error", settled, { capture: true });
+  onDocument(win, "load", settled);
+  onDocument(win, "error", settled);
 }
 
 /**
@@ -845,8 +888,8 @@ function trackCode(
     ran.add(script);
     for (const code of asked) if (code.there && bare(code.url) === bare(script.src)) isOver(code);
   };
-  doc?.addEventListener?.("load", heard, { capture: true });
-  doc?.addEventListener?.("error", heard, { capture: true });
+  onDocument(win, "load", heard);
+  onDocument(win, "error", heard);
   // One can be taken out before it loads.
   if (doc && win.MutationObserver) {
     const observer = new win.MutationObserver((changes) => {
@@ -858,7 +901,7 @@ function trackCode(
         for (const node of Array.from(addedNodes)) {
           if (!isNaming(node)) continue;
           name(node);
-          const added = doc.readyState !== "loading" ? addedByVite(node) : undefined;
+          const added = win.document?.readyState !== "loading" ? addedByVite(node) : undefined;
           if (added === "code") {
             bundled.add(bare(node.href)!);
             awaitBundled(node);
@@ -866,11 +909,13 @@ function trackCode(
           if (added === "style") {
             sheets.set(node, tracker.begin(`style sheet ${bare(node.href)}`));
           }
-          if (node.type === "module" && !node.src && doc.readyState !== "loading") inline = true;
+          if (node.type === "module" && !node.src && win.document?.readyState !== "loading") inline = true;
         }
       }
     });
-    observer.observe(doc, { childList: true, subtree: true });
+    const observe = () => observer.observe(win.document as unknown as Node, { childList: true, subtree: true });
+    observe();
+    onNextPage(win, observe);
   }
 
   return {
@@ -1101,15 +1146,36 @@ const BRINGS_A_FRAME = /^(https?|blob|data|about|javascript):/i;
 function onFrameLoad(win: IdleWindow, loaded: (frame: IdleWindow) => void): void {
   // Load events do not bubble, but they pass the document while capturing.
   // They never reach the window, whose own load event is another.
-  win.document?.addEventListener?.(
-    "load",
-    (e?: unknown) => {
-      const frame = (e as { target?: { contentWindow?: unknown } } | undefined)?.target
-        ?.contentWindow as IdleWindow | null | undefined;
-      if (frame) loaded(frame);
-    },
-    { capture: true },
-  );
+  onDocument(win, "load", (e?: unknown) => {
+    const frame = (e as { target?: { contentWindow?: unknown } } | undefined)?.target
+      ?.contentWindow as IdleWindow | null | undefined;
+    if (frame) loaded(frame);
+  });
+}
+
+/**
+ * Calls `then` once another document has taken the place of the window's: a
+ * tab that the page opens keeps its window, and with it this probe, as its
+ * first page comes. What listens on the window stays, but observers do not see
+ * the new document, and frames asked for never come. Chrome does not tell the
+ * window that such a page is parsed, only that it has loaded.
+ */
+function onNextPage(win: IdleWindow, then: () => void): void {
+  const first = win.document;
+  let over = false;
+  const look = () => {
+    if (over || win.document === first) return;
+    over = true;
+    then();
+  };
+  for (const type of ["DOMContentLoaded", "load"]) win.addEventListener(type, look, { capture: true });
+}
+
+/** Listens on the window's document, and on the one that takes its place. */
+function onDocument(win: IdleWindow, type: string, heard: (e?: unknown) => void): void {
+  const listen = () => win.document?.addEventListener?.(type, heard, { capture: true });
+  listen();
+  onNextPage(win, listen);
 }
 
 /** The probe of a frame that is of the page's own origin. */
@@ -1160,8 +1226,7 @@ function trackAddedFrames(
   /** Those waited for so far, and those no longer. */
   const seen = new WeakSet<object>();
   const started = new WeakSet<object>();
-  const doc = win.document;
-  const added = () => Array.from(doc?.getElementsByTagName?.("iframe") ?? []);
+  const added = () => Array.from(win.document?.getElementsByTagName?.("iframe") ?? []);
   const start = (frame: object) => {
     started.add(frame);
     tracker.recheck();
@@ -1181,7 +1246,7 @@ function trackAddedFrames(
   };
   onMessage(win, "spulAnswer", start);
   // The load events of those in a page that has loaded are past.
-  if (doc?.readyState === "complete") {
+  if (win.document?.readyState === "complete") {
     for (const { contentWindow } of added()) if (contentWindow) started.add(contentWindow);
   }
   tracker.addCheck(() => {
@@ -1240,6 +1305,9 @@ const BRINGS_A_PAGE = /^(https?|file|blob|about):/i;
 /** How many quiet frames a wheel that has scrolled nothing stays pending. */
 export const WHEEL_FRAMES = 2;
 
+/** How long after a finger lifts its click may come, in real time. */
+export const CLICK_AFTER_TOUCH_MS = 1000;
+
 /**
  * How many frames a wheel that should scroll something stays pending
  * before its scroll starts. Under load Firefox can start the scroll
@@ -1249,6 +1317,9 @@ export const WHEEL_SCROLL_FRAMES = 60;
 
 /** In Gecko, how many frames without a scroll event end a scroll. */
 export const SCROLL_QUIET_FRAMES = 5;
+
+/** The pending work of waiting for a file. */
+const DOWNLOAD = "download";
 
 /** Whether the page runs in Gecko (Firefox), which knows -moz- properties. */
 function isGecko(win: IdleWindow): boolean {
@@ -1476,6 +1547,7 @@ export function installIdle(
 ): Code {
   const win = target as unknown as IdleWindow;
   const isChild = win.top !== undefined && win.top !== target;
+  probeGlobal(target).late = (win.document?.scripts?.length ?? 0) > 0;
   // Under a virtual clock the clock probe owns timers and frames: it
   // reports "timer" while one is due now, and the rest wait for the clock.
   // Its preload may run before or after this one (see ClockLink).
@@ -1489,6 +1561,7 @@ export function installIdle(
   tracker.addSoon(() => clock.soonDue());
   const virtual = clock.virtual;
   const raf = clock.native?.requestAnimationFrame ?? win.requestAnimationFrame.bind(win);
+  trackFiles(target, tracker);
 
   // Every fresh probe marks its page, even one that has already loaded:
   // the daemon waits for the mark after each navigation. A frame's load is
@@ -1508,7 +1581,14 @@ export function installIdle(
       // that it was leaving.
       if (isChild) tracker.report();
     };
-    if (win.document.readyState !== "complete") {
+    if (BROWSERS_OWN.test(win.document.documentURI ?? "")) {
+      const shown = () => {
+        loaded();
+        tracker.ignore();
+      };
+      if (win.document.readyState === "loading") win.addEventListener("DOMContentLoaded", shown, { once: true });
+      else shown();
+    } else if (win.document.readyState !== "complete") {
       win.addEventListener("load", loaded, { once: true });
       // A page that was stopped is complete, but no load event follows.
       if (isChild) {
@@ -1519,9 +1599,13 @@ export function installIdle(
     } else if (!passing) end();
   }
 
+  // The frame that the next check waits for went with the old page.
+  onNextPage(win, () => tracker.restart());
+
   const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
   const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
   const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
+  trackDialogs(target, tracker, setTimeout);
   // Under a real clock nothing tells a timer due now from one due later.
   const isAtWork = () => hasTasks() || (clock.virtual && clock.reasons().length > 0);
   const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
@@ -1666,6 +1750,7 @@ export function installIdle(
       later,
       warn: (text) => tracker.say({ type: "log", level: "warn", text }),
       unknown: (framework, detail) => tracker.say({ type: "hydration.unknown", framework, detail }),
+      onNextPage: (then) => onNextPage(win, then),
     });
   }
   if (!isChild) hearFrames(win, tracker);
@@ -1765,24 +1850,52 @@ function trackTimers(
   };
 }
 
+/** How many downloads Chrome starts for a page before it looks at the time. */
+const BURST = 10;
+
+/**
+ * Says of each file that a page downloads whether Chrome leaves it out, which
+ * it tells nobody. It counts as `LocalFrame::ShouldThrottleDownload` does:
+ * after ten, no more until a second has passed since the first.
+ */
+function downloadLimit(): (at: number) => boolean {
+  let count = 0;
+  let first = 0;
+  return (at) => {
+    if (count >= BURST) {
+      if (at - first <= 1000) return true;
+      count = 0;
+    }
+    if (count++ === 0) first = at;
+    return false;
+  };
+}
+
 /**
  * The page is busy from the moment it sets off for another one: it goes on
  * running until the server answers, with nothing else pending. It hears of
  * a navigation that was aborted or that it handles itself, but not of one
- * that brings no page (a download, a 204), which the daemon passes on.
+ * that brings no page (a download, a 204), which the daemon passes on, for
+ * a download once the browser has the file.
  *
  * `setTimeout` must not be tracked work, and must run in a hidden page: a
  * form that opens a tab hides this one.
+ *
+ * A frame says "leaving" until it goes, and "navigation" from then on: the
+ * page around it waits for the server as long as it takes, but only
+ * FRAME_LOAD_MS for a page to speak up in the place of one that has gone.
  */
 function trackLeaving(
   win: IdleWindow,
   tracker: IdleTracker,
   setTimeout: (cb: () => void, ms: number) => unknown,
+  isChild: boolean,
 ): void {
   const navigation = win.navigation;
   if (!navigation) return;
   let settingOff: (() => void) | undefined;
   const leaving = new WeakMap<object, () => void>();
+  const leftOut = isGecko(win) ? () => false : downloadLimit();
   navigation.addEventListener("navigate", (e) => {
     if (e.destination.sameDocument) {
       // A link to a fragment has arrived; a script's `pushState` says
@@ -1795,11 +1908,22 @@ function trackLeaving(
       return;
     }
     settingOff?.();
-    if (typeof e.downloadRequest === "string" || !BRINGS_A_PAGE.test(e.destination.url)) return;
+    const downloads = typeof e.downloadRequest === "string";
+    if (!downloads && !BRINGS_A_PAGE.test(e.destination.url)) return;
+    if (downloads && leftOut(e.timeStamp)) {
+      win.console?.warn(
+        `Chrome saves at most ${BURST} files that a page downloads within a second. It left out ${e.destination.url}`,
+      );
+      return;
+    }
     // One that this one replaces hears that it was aborted.
-    const over = tracker.leaving(e.destination.url);
+    const away = isChild ? "leaving" : "navigation";
+    const over = tracker.leaving(e.destination.url, downloads ? DOWNLOAD : away);
     leaving.set(e, over);
-    e.signal.addEventListener("abort", over);
+    e.signal.addEventListener("abort", () => {
+      // Firefox says so of every download, and saves it all the same.
+      if (!downloads || e.defaultPrevented) over();
+    });
   });
   // A page that takes the navigation over is not leaving. What its handler
   // starts is tracked like any other work.
@@ -1870,12 +1994,121 @@ function trackLeaving(
   );
 }
 
-/** Whether a node of a click's path is a link that opens in this window. */
+/**
+ * The page is busy from when it opens a tab until the daemon knows of the tab,
+ * which the browser tells it a moment later. A frame's holds the page around
+ * it. `setTimeout` must run in a hidden page: the new tab hides this one.
+ */
+function trackTabs(
+  win: IdleWindow,
+  tracker: IdleTracker,
+  setTimeout: (cb: () => void, ms: number) => unknown,
+): void {
+  const holds: Array<() => void> = [];
+  const opening = () => {
+    const end = tracker.begin("tab");
+    const mine = () => {
+      const at = holds.indexOf(mine);
+      if (at < 0) return;
+      holds.splice(at, 1);
+      end();
+    };
+    holds.push(mine);
+    setTimeout(mine, OPENING_MS);
+    return mine;
+  };
+  probeGlobal(win).handlers["tab.opened"] = () => {
+    holds[0]?.();
+    return null;
+  };
+  // Once every handler has run: an app can take a link or a form over.
+  const unlessTakenOver = (event: { defaultPrevented: boolean }) => {
+    const over = opening();
+    setTimeout(() => {
+      if (event.defaultPrevented) over();
+    }, 0);
+  };
+  const capture = { capture: true, passive: true };
+  win.addEventListener(
+    "click",
+    (e?: unknown) => {
+      const click = e as { composedPath: () => unknown[]; defaultPrevented: boolean } | undefined;
+      const link = click?.composedPath().find(isLink);
+      if (click && link && !link.hasAttribute?.("download") && opensTab(win, link.target)) unlessTakenOver(click);
+    },
+    capture,
+  );
+  win.addEventListener(
+    "submit",
+    (e?: unknown) => {
+      const submit = e as
+        | { target?: { target?: unknown }; submitter?: { getAttribute?: (name: string) => string | null } | null; defaultPrevented: boolean }
+        | undefined;
+      const target = submit?.submitter?.getAttribute?.("formtarget") ?? submit?.target?.target;
+      if (submit && opensTab(win, target)) unlessTakenOver(submit);
+    },
+    capture,
+  );
+  const open = win.open;
+  if (!open) return;
+  const known = new WeakSet<object>();
+  win.open = function (this: unknown, ...args: unknown[]) {
+    const opened = open.apply(this, args) as { parent?: unknown } | null;
+    // One that is cut off from its opener is not said to be there.
+    const isCutOff = !opened && /\b(noopener|noreferrer)\b/.test(String(args[2] ?? ""));
+    const isNew = opened && !known.has(opened) && opened.parent === opened && opened !== (win.top as unknown);
+    if (opened) known.add(opened);
+    if (isCutOff || isNew) opening();
+    return opened;
+  };
+}
+
+/** How long a tab has to open: a browser can refuse, and the page is not told. */
+export const OPENING_MS = 1000;
+
+interface Link {
+  localName?: string;
+  target?: unknown;
+  hasAttribute?: (name: string) => boolean;
+}
+
+function isLink(n: unknown): n is Link {
+  const { localName, hasAttribute } = n as Link;
+  return (localName === "a" || localName === "area") && !!hasAttribute?.call(n, "href");
+}
+
+/** Whether this target of a link or form is a window that is not there yet, as far as the page can tell. */
+function opensTab(win: IdleWindow, target: unknown): boolean {
+  const base = () => (win.document?.querySelector?.("base[target]") as { target?: string } | null | undefined)?.target;
+  const name = (typeof target === "string" && target) || base() || "_self";
+  if (/^_(self|top|parent)$/i.test(name)) return false;
+  if (/^_blank$/i.test(name)) return true;
+  // A window or frame of that name may be there already: this page or one
+  // around it, or a frame in either. Those of another site do not say.
+  for (let w: IdleWindow | undefined = win; w; w = w.parent === w ? undefined : (w.parent as IdleWindow | undefined)) {
+    try {
+      if (w.name === name) return false;
+      const frames = Array.from(w.document?.querySelectorAll?.("iframe, frame") ?? []) as Array<{ name?: string }>;
+      if (frames.some((frame) => frame.name === name)) return false;
+    } catch {
+      continue;
+    }
+  }
+  return true;
+}
+
+/** Whether a node of a click's path is a link that opens, or downloads, in this window. */
 function isLinkHere(n: unknown): boolean {
   const link = n as { localName?: string; target?: unknown; hasAttribute?: (name: string) => boolean };
   if (link.localName !== "a" && link.localName !== "area") return false;
-  if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
+  if (!link.hasAttribute?.("href")) return false;
   return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
+}
+
+/** Whether a pointer event is of a person's finger. */
+function byFinger(e: unknown): boolean {
+  const pointer = e as { pointerType?: string; isTrusted?: boolean } | undefined;
+  return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
 }
 
 /**
@@ -1901,10 +2134,11 @@ function installInputs(
       capture,
     );
   }
+  trackTabs(win, tracker, setTimeout);
+  trackLeaving(win, tracker, setTimeout, isChild);
   // Frames post their inputs and their work here, to be counted as ours.
   if (!isChild) {
     trackAddedFrames(win, tracker, later, setTimeout, trackFrames(win, tracker, later, setTimeout));
-    trackLeaving(win, tracker, setTimeout);
   } else {
     const ask = (answered: () => void) =>
       tracker.after(ANSWER_CHECKS, () => {
@@ -1939,6 +2173,49 @@ function installInputs(
       );
     }
   };
+  // The browser makes the click of a finger only once it has lifted, in tasks
+  // of its own: it is pending until that click. A page that cancels the touch
+  // gets none, and nor does one whose finger moved: hence the limit.
+  let finger: { end: () => void; clicks: boolean } | undefined;
+  const lift = () => {
+    finger?.end();
+    finger = undefined;
+  };
+  win.addEventListener(
+    "pointerdown",
+    (e?: unknown) => {
+      if (byFinger(e)) finger ??= { end: tracker.begin("touch"), clicks: true };
+    },
+    capture,
+  );
+  for (const type of ["touchstart", "touchend"]) {
+    win.addEventListener(
+      type,
+      (e?: unknown) => {
+        const touched = finger;
+        if (!touched) return;
+        // Once every handler has run.
+        setTimeout(() => {
+          if (cancelled(e)) touched.clicks = false;
+          if (type === "touchend" && !touched.clicks && finger === touched) lift();
+        }, 0);
+        if (type === "touchend") {
+          setTimeout(() => {
+            if (finger === touched) lift();
+          }, CLICK_AFTER_TOUCH_MS);
+        }
+      },
+      capture,
+    );
+  }
+  win.addEventListener(
+    "click",
+    (e?: unknown) => {
+      if ((e as { isTrusted?: boolean } | undefined)?.isTrusted !== false) lift();
+    },
+    capture,
+  );
+  for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
   held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed");
   held("keydown", ["keyup", "pagehide"], "key pressed");
   // A scroll is pending until scrollend. Headless Firefox (no async
@@ -2440,8 +2717,11 @@ export function startIdle(
     code.ended(url, loaded);
     return null;
   };
-  // A frame that may not run scripts would never take a mark back.
-  registerIdleHandlers(probe, tracker, () => !inFrame || runsTasks);
+  registerIdleHandlers(probe, tracker, (reason) => {
+    tracker.mark(reason);
+    // A frame that may not run scripts never takes its mark back.
+    if (inFrame && !runsTasks) top.postMessage({ spulFrame: [] }, "*");
+  });
   return tracker;
 }
 
@@ -2454,20 +2734,22 @@ export type ProbeHandlers = ProbeGlobal;
  * it may have been told nothing of (`lifecycle`), and
  * `navigation.ended` says that no page is coming from a URL, for the page or
  * for a frame in it. Both reply null. A frame's mark holds the page around it
- * until the frame has looked at what it has pending. `marks` says whether
- * this document can.
+ * until the frame has looked at what it has pending. `mark` takes one in
+ * the document.
  */
 export function registerIdleHandlers(
   probe: ProbeHandlers,
   tracker: IdleTracker,
-  marks: () => boolean = () => true,
+  mark: (reason: string) => void = (reason) => tracker.mark(reason),
 ): void {
   probe.handlers["mark"] = (command) => {
-    if (marks()) tracker.mark((command as { reason?: string }).reason ?? INPUT);
+    mark((command as { reason?: string }).reason ?? INPUT);
     return null;
   };
   probe.handlers["navigation.ended"] = (command) => {
-    tracker.staying((command as { url: string }).url);
+    const { url, download } = command as { url: string; download?: boolean };
+    if (download) tracker.downloaded(url);
+    else tracker.staying(url);
     return null;
   };
 }

@@ -43,7 +43,7 @@ Keep these tests in Playwright. Spul has nothing for them yet:
 | Runs in WebKit | Spul runs in Chrome, Edge and Firefox |
 | Needs a phone's touch or user agent, as `devices["iPhone 15"]` gives | Spul sets the size of the page, the locale and the time zone |
 | Uploads or downloads a file, drags something, clicks twice or with the right button, or presses a key by itself | There is no such action. Enter works at the end of what you type: `type("mug\n")` |
-| Moves a slider, or picks a colour | `type()` does not set these |
+| Picks a colour | `type()` does not set one |
 | Sets a location, a permission, dark mode, cookies or headers, or goes offline | Spul has no setting for it |
 | Follows a link into a new tab in Chrome 159, unless the link has `rel="opener"` | The test ends with a tool error there. It works from Chrome 160 where a `[world]` answers the page, and in Firefox: [what Spul does not do](limits.md) says more |
 | Uses two pages at once | A test goes into the tab the app opens, and back when that closes, and to no other |

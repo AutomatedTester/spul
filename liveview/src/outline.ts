@@ -14,7 +14,10 @@ export interface AxNode {
   el?: VNode;
 }
 
-export type Locator = { role: string; name?: string; within?: Locator } | { handle: string; within?: Locator };
+export type Locator =
+  | { role: string; name?: string; contains?: never; within?: Locator }
+  | { role: string; contains: string; name?: never; within?: Locator }
+  | { handle: string; within?: Locator };
 
 const HEADINGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
 /** Roles whose name comes from their content when no label is given. */
@@ -123,7 +126,9 @@ export function outline(root: VNode): AxNode {
 
 function matches(node: AxNode, locator: Locator): boolean {
   if ("handle" in locator) return false;
-  return node.role === locator.role && (locator.name === undefined || node.name === locator.name);
+  if (node.role !== locator.role) return false;
+  if (locator.contains !== undefined) return node.name.includes(locator.contains.trim().replace(/\s+/g, " "));
+  return locator.name === undefined || node.name === locator.name;
 }
 
 function descendants(node: AxNode): AxNode[] {
@@ -131,7 +136,7 @@ function descendants(node: AxNode): AxNode[] {
 }
 
 /** Every node a locator matches, as the daemon would resolve it: exact role
- * and name, inside any match of its `within` locator. */
+ * and name, or a part of the name, inside any match of its `within` locator. */
 export function find(root: AxNode, locator: Locator): AxNode[] {
   const scopes = locator.within ? find(root, locator.within) : [root];
   const found = new Set<AxNode>();

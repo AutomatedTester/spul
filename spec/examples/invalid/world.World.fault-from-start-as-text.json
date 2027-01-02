@@ -1,0 +1,1 @@
+{ "faults": [{ "kind": "drop", "match": { "url": "http://queue/*" }, "from_start": "yes" }] }

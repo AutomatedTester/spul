@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { trackHydration } from "../src/hydration.ts";
 import {
+  CLICK_AFTER_TOUCH_MS,
   IdleTracker,
+  FRAME_LOAD_MS,
   frameSender,
   WHEEL_SCROLL_FRAMES,
   LATE_CHECKS,
@@ -14,6 +17,7 @@ import {
   PRELOAD_FRAMES,
   RUN_FRAMES,
   registerIdleHandlers,
+  OPENING_MS,
   SETTING_OFF_MS,
   STREAM_MS,
   STREAM_SILENCE_MS,
@@ -23,7 +27,7 @@ import {
   type ProbeHandlers,
   type IdleMessage,
 } from "../src/idle.ts";
-import { taskQueue } from "../src/probe.ts";
+import { probeGlobal, taskQueue } from "../src/probe.ts";
 
 /** Lets queued microtasks (the tracker's re-check) run. */
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -184,6 +188,19 @@ function installed() {
   return { ...w, t, sent };
 }
 
+test("a probe that comes after the page's scripts says that it was late", () => {
+  for (const [scripts, late] of [
+    [undefined, false],
+    [[], false],
+    [[{}], true],
+  ] as const) {
+    const { win } = fakeWindow();
+    Object.assign(win, { document: { readyState: "loading", scripts } });
+    installIdle(win as never, tracker().t);
+    assert.equal(probeGlobal(win).late, late);
+  }
+});
+
 test("a pending fetch is busy until it settles, named by method and URL", async () => {
   const p = installed();
   const pending = p.win.fetch("/api/orders", { method: "POST" });
@@ -236,8 +253,10 @@ test("an event the page dispatches itself is not marked as an input", async () =
 });
 
 /** A window with the Navigation API, and what fires its events. */
-function navigable() {
+function navigable(isFrame = false) {
   const w = fakeWindow();
+  const said: unknown[] = [];
+  if (isFrame) w.win["top"] = { postMessage: (data: unknown) => said.push(data) };
   const navigates: Array<(e?: unknown) => void> = [];
   class NavigateEvent {
     intercept(_options?: unknown) {}
@@ -258,21 +277,25 @@ function navigable() {
   };
   const timers: Array<{ cb: () => void; ms: number }> = [];
   w.win.setTimeout = (cb, ms = 0) => timers.push({ cb, ms });
-  const { t, sent } = tracker();
+  const { t: own, sent } = tracker();
+  const t = isFrame ? new IdleTracker(frameSender(w.win["top"] as never), () => 1, queueMicrotask) : own;
   installIdle(w.win as never, t);
   return {
     ...w,
     t,
     sent,
+    /** What a frame posts to the page around it. */
+    said,
     /** Runs the timers set for this long. */
     after: (ms: number) => timers.filter((timer) => timer.ms === ms).forEach((timer) => timer.cb()),
     /** Sets off for a URL; the event returned aborts it or takes it over. */
-    navigate: (url: string, more: { sameDocument?: boolean; hashChange?: boolean; navigationType?: string; downloadRequest?: string } = {}) => {
+    navigate: (url: string, more: { sameDocument?: boolean; hashChange?: boolean; navigationType?: string; downloadRequest?: string; timeStamp?: number } = {}) => {
       const event = Object.assign(new NavigateEvent(), {
         hashChange: more.hashChange ?? false,
         navigationType: more.navigationType ?? "push",
         destination: { url, sameDocument: more.sameDocument ?? false },
         downloadRequest: more.downloadRequest ?? null,
+        timeStamp: more.timeStamp ?? 0,
         abort: () => {},
         signal: { addEventListener: (_: string, cb: () => void) => (event.abort = cb) },
       });
@@ -293,6 +316,56 @@ function navigable() {
 
 const LEAVING = { type: "busy", reasons: ["navigation"] };
 const IDLE = { type: "idle", version: 1 };
+
+test("a page is busy with a download until the browser has the file", async () => {
+  const p = navigable();
+  const urls = ["http://a.test/file", "data:text/plain,x", "blob:http://a.test/1"];
+  for (const url of urls) p.navigate(url, { downloadRequest: "" });
+  await tick();
+  assert.deepEqual(p.sent, [{ type: "busy", reasons: ["download", "download", "download"] }]);
+  for (const url of urls) p.t.downloaded(url);
+  await tick();
+  assert.deepEqual(p.sent.at(-1), IDLE);
+});
+
+test("each finished file ends one wait, its own if there is one", async () => {
+  const p = navigable();
+  for (const url of ["/a", "/b", "/b"]) p.navigate(url, { downloadRequest: "" });
+  const pending = async () => {
+    await tick();
+    return (p.sent.at(-1) as { reasons?: string[] }).reasons?.length ?? 0;
+  };
+  assert.equal(await pending(), 3);
+  p.t.downloaded("/b");
+  assert.equal(await pending(), 2);
+  // Where a redirect led.
+  p.t.downloaded("/elsewhere");
+  assert.equal(await pending(), 1);
+  p.t.downloaded("/b");
+  assert.equal(await pending(), 0);
+  // The page's own way elsewhere is no file.
+  p.navigate("http://a.test/page");
+  p.t.downloaded("/elsewhere");
+  assert.equal(await pending(), 1);
+});
+
+test("a page does not wait for a file that Chrome leaves out", async () => {
+  const p = navigable();
+  const at = (timeStamp: number, n: number) => {
+    for (let i = 0; i < n; i++) p.navigate("/f", { downloadRequest: "", timeStamp });
+  };
+  const files = async (n: number) => {
+    await tick();
+    assert.equal((p.sent.at(-1) as { reasons?: string[] }).reasons?.length ?? 0, n);
+  };
+  at(0, 8);
+  at(900, 4);
+  await files(10);
+  at(1001, 10);
+  await files(20);
+  at(1500, 1);
+  await files(20);
+});
 
 test("a page on its way to another is busy until it hears it is staying", async () => {
   const p = navigable();
@@ -469,9 +542,12 @@ test("a clicked link is busy until it sets off, or the page cancels it", async (
   const q = navigable();
   q.click({ defaultPrevented: true });
   q.after(0);
-  q.click({ target: "_blank" });
   await tick();
   assert.deepEqual(q.sent.at(-1), IDLE);
+  // This page goes nowhere.
+  q.click({ target: "_blank" });
+  await tick();
+  assert.deepEqual(q.sent.at(-1), OPENING);
 });
 
 test("navigation.ended ends the wait for its own URL only", async () => {
@@ -499,10 +575,9 @@ test("a navigation that another replaces does not end the wait for that one", as
   assert.deepEqual(p.sent, [LEAVING]);
 });
 
-test("a change within the document, a download and another program are not leaving", async () => {
+test("a change within the document and another program are not leaving", async () => {
   const p = navigable();
   p.navigate("http://a.test/#x", { sameDocument: true });
-  p.navigate("http://a.test/file", { downloadRequest: "" });
   p.navigate("mailto:a@b.test");
   p.navigate("data:text/html,x");
   await tick();
@@ -535,6 +610,38 @@ test("a press stays busy until the button is released", async () => {
   p.fire("pointerup");
   await tick();
   assert.deepEqual(p.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a finger's tap stays busy until its click, unless the page takes the touch", async () => {
+  const p = installed();
+  const idle = { type: "idle", version: 1 };
+  const finger = { pointerType: "touch", isTrusted: true };
+  const lifts = async (touch: object) => {
+    p.fire("pointerdown", finger);
+    p.fire("touchstart", { isTrusted: true });
+    p.fire("pointerup", finger);
+    p.fire("touchend", touch);
+    p.runTimersOf(0);
+    await tick();
+  };
+  await lifts({ isTrusted: true });
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["touch"] });
+  // One that a script sends is not the browser's.
+  p.fire("click", { isTrusted: false, composedPath: () => [] });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["touch"] });
+  p.fire("click", { isTrusted: true, composedPath: () => [] });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), idle);
+
+  await lifts({ isTrusted: true, defaultPrevented: true });
+  assert.deepEqual(p.sent.at(-1), idle);
+
+  await lifts({ isTrusted: true });
+  assert.deepEqual(p.sent.at(-1), { type: "busy", reasons: ["touch"] });
+  p.runTimersOf(CLICK_AFTER_TOUCH_MS);
+  await tick();
+  assert.deepEqual(p.sent.at(-1), idle);
 });
 
 test("a key stays busy until it is released", async () => {
@@ -810,6 +917,25 @@ test("a page that has already loaded still sends its load mark, then idle", asyn
   assert.deepEqual(sent, [{ type: "busy", reasons: ["load"] }]);
   await tick();
   assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("what a browser shows for a page that did not load is not waited for", async () => {
+  for (const documentURI of ["about:neterror?e=netOffline", "chrome-error://chromewebdata/"]) {
+    const w = fakeWindow();
+    Object.assign(w.win.document as object, { readyState: "loading", documentURI });
+    const { t, sent } = tracker();
+    installIdle(w.win as never, t);
+    t.begin("render");
+    await tick();
+    assert.deepEqual(sent.at(-1), { type: "busy", reasons: ["load", "render"] });
+    w.fire("DOMContentLoaded");
+    await tick();
+    assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+    // It says what it hears of, as any page does.
+    t.mark("input");
+    await tick();
+    assert.deepEqual(sent.slice(-2), [{ type: "busy", reasons: ["input"] }, { type: "idle", version: 1 }]);
+  }
 });
 
 test("the blank page Firefox shows between two pages never says it is idle", async () => {
@@ -1381,6 +1507,34 @@ test("a frame that is removed before it loads, or that may never load, is not wa
 
 test("the frames of a page that had loaded before the probe came are not waited for", async () => {
   const top = withFrames([{ contentWindow: { closed: false } }], "complete");
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("a frame on its way to another page says so until it goes", async () => {
+  const p = navigable(true);
+  const event = p.navigate("http://a.test/x");
+  await tick();
+  assert.deepEqual(p.said.at(-1), { spulFrame: ["leaving"] });
+  event.abort();
+  await tick();
+  assert.deepEqual(p.said.at(-1), { spulFrame: [] });
+  p.navigate("http://a.test/x");
+  await tick();
+  p.fire("pagehide");
+  assert.deepEqual(p.said.at(-1), { spulFrame: ["navigation"] });
+});
+
+test("a page waits longer for a frame on its way than for one that has gone", async () => {
+  const top = withFrames([{ contentWindow: { closed: false } }], "complete");
+  const source = { closed: false };
+  top.fire("message", { data: { spulFrame: ["leaving"] }, source });
+  await tick();
+  top.runTimersOf(FRAME_LOAD_MS);
+  await tick();
+  assert.deepEqual(top.sent.at(-1), { type: "busy", reasons: ["frame leaving"] });
+  top.fire("message", { data: { spulFrame: ["navigation"] }, source });
+  top.runTimersOf(FRAME_LOAD_MS);
   await tick();
   assert.deepEqual(top.sent.at(-1), { type: "idle", version: 1 });
 });
@@ -2266,4 +2420,124 @@ test("a check whose frame begins nothing waits for no other", () => {
   assert.equal(sent.at(-1)!.type, "busy");
   checks.shift()!();
   assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+});
+
+const OPENING = { type: "busy", reasons: ["tab"] };
+
+/** Whether what this does keeps the page busy with a tab. */
+async function opens(act: (p: ReturnType<typeof navigable>) => void, p = navigable()): Promise<boolean> {
+  await tick();
+  p.sent.length = 0;
+  act(p);
+  // What was done has been handled.
+  p.after(0);
+  await tick();
+  return p.sent.some((m) => m.type === "busy" && m.reasons.includes("tab"));
+}
+
+test("a page that opens a tab is busy until the daemon knows of it", async () => {
+  const p = navigable();
+  p.click({ target: "_blank" });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), OPENING);
+  (p.win as unknown as { __spulProbe: { handlers: Record<string, (c: unknown) => unknown> } }).__spulProbe.handlers[
+    "tab.opened"
+  ]!({ type: "tab.opened" });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), IDLE);
+});
+
+test("a tab that never opens is not waited for for ever", async () => {
+  const p = navigable();
+  p.click({ target: "_blank" });
+  await tick();
+  p.after(OPENING_MS);
+  await tick();
+  assert.deepEqual(p.sent.at(-1), IDLE);
+});
+
+test("only what may open a tab waits for one", async () => {
+  const submit = (more: object) => (p: ReturnType<typeof navigable>) =>
+    p.fire("submit", { defaultPrevented: false, target: { target: "" }, submitter: null, ...more });
+  assert.equal(await opens((p) => p.click({ target: "help" })), true);
+  assert.equal(await opens((p) => p.click()), false);
+  assert.equal(await opens((p) => p.click({ target: "_top" })), false);
+  assert.equal(await opens(submit({ target: { target: "_blank" } })), true);
+  assert.equal(await opens(submit({ submitter: { getAttribute: () => "_blank" } })), true);
+  assert.equal(await opens(submit({})), false);
+});
+
+test("a link that the app takes over opens no tab", async () => {
+  const p = navigable();
+  p.click({ target: "_blank", defaultPrevented: true });
+  await tick();
+  assert.deepEqual(p.sent.at(-1), OPENING);
+  p.after(0);
+  await tick();
+  assert.deepEqual(p.sent.at(-1), IDLE);
+});
+
+test("window.open is waited for if it opens a tab", async () => {
+  const opened = (answer: (self: object) => unknown, ...args: unknown[]) => {
+    const tab: Record<string, unknown> = {};
+    tab["parent"] = tab;
+    const w = fakeWindow();
+    w.win.open = () => answer(tab);
+    const { t, sent } = tracker();
+    installIdle(w.win as never, t);
+    (w.win.open as (...args: unknown[]) => unknown)(...args);
+    return { w, sent };
+  };
+  const busy = async (p: ReturnType<typeof opened>) => {
+    await tick();
+    return p.sent.some((m) => m.type === "busy" && m.reasons.includes("tab"));
+  };
+  assert.equal(await busy(opened((tab) => tab)), true);
+  assert.equal(await busy(opened(() => null)), false, "refused");
+  assert.equal(await busy(opened(() => null, "/x", "_blank", "noopener")), true);
+  assert.equal(await busy(opened(() => ({ parent: {} }))), false, "a frame");
+});
+
+test("a tab that keeps its window as its first page comes still settles", async () => {
+  for (const heard of ["DOMContentLoaded", "load"]) {
+    const w = fakeWindow();
+    const lost: Array<() => void> = [];
+    const checks: Array<() => void> = [];
+    const sent: IdleMessage[] = [];
+    const t = new IdleTracker((m) => sent.push(m), () => 1, (cb) => checks.push(cb));
+    installIdle(w.win as never, t);
+    t.input();
+    // The blank page goes, with the frame that the check waits for.
+    lost.push(...checks.splice(0));
+    w.win.document = { getAnimations: () => [] };
+    w.fire(heard);
+    for (const check of checks.splice(0)) check();
+    assert.equal(lost.length, 1);
+    assert.deepEqual(sent.at(-1), { type: "idle", version: 1 }, heard);
+  }
+});
+
+test("a page that comes into a window whose blank page was checked is waited for as it hydrates", async () => {
+  const checks: Array<() => string[]> = [];
+  let next = () => {};
+  const page = (nuxt: object | null) => ({
+    readyState: "complete",
+    getElementById: (id: string) => (id === "__NUXT_DATA__" ? nuxt : null),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  const win = { document: page(null), addEventListener: () => {} };
+  trackHydration(win as never, {
+    pending: () => false,
+    addCheck: (check) => checks.push(check),
+    recheck: () => {},
+    later: () => {},
+    warn: () => {},
+    unknown: () => {},
+    onNextPage: (then) => (next = then),
+  });
+  assert.deepEqual(checks[0]!(), []);
+  win.document = page({ dataset: { ssr: "true" } });
+  next();
+  assert.deepEqual(checks[0]!(), ["hydration"]);
 });

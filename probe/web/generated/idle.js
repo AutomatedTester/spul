@@ -23,6 +23,7 @@ var __spulIdle = (() => {
   var idle_exports = {};
   __export(idle_exports, {
     AWAIT_FRAMES: () => AWAIT_FRAMES,
+    CLICK_AFTER_TOUCH_MS: () => CLICK_AFTER_TOUCH_MS,
     FRAME_ANSWER_MS: () => FRAME_ANSWER_MS,
     FRAME_LOAD_MS: () => FRAME_LOAD_MS,
     INPUT: () => INPUT,
@@ -30,6 +31,7 @@ var __spulIdle = (() => {
     LATE_CHECKS: () => LATE_CHECKS,
     LOAD: () => LOAD,
     MOVING_MS: () => MOVING_MS,
+    OPENING_MS: () => OPENING_MS,
     PRELOAD_FRAMES: () => PRELOAD_FRAMES,
     RUN_FRAMES: () => RUN_FRAMES,
     SCROLL_QUIET_FRAMES: () => SCROLL_QUIET_FRAMES,
@@ -50,6 +52,64 @@ var __spulIdle = (() => {
     startIdle: () => startIdle,
     viewReports: () => viewReports
   });
+
+  // src/files.ts
+  var READERS = ["readAsArrayBuffer", "readAsBinaryString", "readAsDataURL", "readAsText"];
+  var BLOB_READERS = ["arrayBuffer", "bytes", "text"];
+  var CLOSED_MS = 2e3;
+  function wrap(of, name, by) {
+    const native = of[name];
+    if (typeof native !== "function") return;
+    const value = by(native);
+    Object.defineProperty(of, name, { value, configurable: true, writable: true });
+  }
+  function until(tracker, native) {
+    return function(...args) {
+      const reading = Reflect.apply(native, this, args);
+      const end = tracker.begin("read file");
+      reading.then(end, end);
+      return reading;
+    };
+  }
+  function trackFiles(win, tracker) {
+    const { FileReader, Blob, createImageBitmap } = win;
+    for (const name of READERS) {
+      if (!FileReader) break;
+      wrap(FileReader.prototype, name, (native) => function(...args) {
+        Reflect.apply(native, this, args);
+        const end = tracker.begin("read file");
+        this.addEventListener("loadend", end, { once: true });
+      });
+    }
+    for (const name of BLOB_READERS) if (Blob) wrap(Blob.prototype, name, (native) => until(tracker, native));
+    if (createImageBitmap) wrap(win, "createImageBitmap", (native) => until(tracker, native));
+  }
+  var takesFiles = (el) => el?.localName === "input" && el.type === "file";
+  function trackDialogs(win, tracker, setTimeout) {
+    const opens = (input) => {
+      if (win.navigator?.userActivation?.isActive === false) return void 0;
+      const end = tracker.begin("pick file");
+      for (const type of ["cancel", "change"]) input.addEventListener(type, end, { once: true });
+      setTimeout(end, CLOSED_MS);
+      return end;
+    };
+    win.addEventListener?.("click", (e) => {
+      const input = e.composedPath()[0];
+      if (!takesFiles(input)) return;
+      const end = opens(input);
+      setTimeout(() => e.defaultPrevented && end?.(), 0);
+    }, true);
+    const { HTMLElement, HTMLInputElement } = win;
+    if (HTMLElement) wrap(HTMLElement.prototype, "click", (native) => function(...args) {
+      if (takesFiles(this) && !this.isConnected) opens(this);
+      return Reflect.apply(native, this, args);
+    });
+    if (HTMLInputElement) wrap(HTMLInputElement.prototype, "showPicker", (native) => function(...args) {
+      const result = Reflect.apply(native, this, args);
+      if (takesFiles(this)) opens(this);
+      return result;
+    });
+  }
 
   // src/hydration.ts
   var HYDRATION = "hydration";
@@ -254,6 +314,12 @@ var __spulIdle = (() => {
       over ||= !FRAMEWORKS.some((framework) => framework.grows?.(win));
       watch.recheck();
     };
+    watch.onNextPage(() => {
+      waiting = void 0;
+      over = false;
+      last = "";
+      still = 0;
+    });
     watch.addCheck(() => {
       if (!waiting && !over && win.document.readyState === "complete") {
         if (waiting === void 0 || FRAMEWORKS.some((f) => f.grows?.(win) && isOpen(f.state(win)))) {
@@ -446,13 +512,13 @@ var __spulIdle = (() => {
   var SILENCE_MS = 250;
   var WAIT_MS = 1e3;
   var Stream = globalThis.ReadableStream;
-  var READERS = ["getReader", "pipeThrough", "pipeTo", "tee", "cancel", "values", Symbol.asyncIterator];
+  var READERS2 = ["getReader", "pipeThrough", "pipeTo", "tee", "cancel", "values", Symbol.asyncIterator];
   function giveWhole(stream, setTimeout, clearTimeout, heard) {
     const native = Object.getPrototypeOf(stream);
     const isLocked = () => Reflect.get(native, "locked", stream);
     const getReader = stream.getReader.bind(stream);
     let whole;
-    for (const name of READERS) {
+    for (const name of READERS2) {
       const method = Reflect.get(native, name);
       if (!method) continue;
       const value = (...args) => {
@@ -721,6 +787,7 @@ var __spulIdle = (() => {
   // src/idle.ts
   var INPUT = "input";
   var LOAD = "load";
+  var BROWSERS_OWN = /^(about:neterror|chrome-error:)/;
   var ONLY_LOADING = JSON.stringify([LOAD]);
   var TIMER_HORIZON_MS = 5e3;
   var IdleTracker = class {
@@ -742,6 +809,7 @@ var __spulIdle = (() => {
     /** Where the page has set off for, and what ends each wait. */
     #leaving = /* @__PURE__ */ new Set();
     #stayed = [];
+    #ignoring = false;
     /** What was last reported: "idle", the busy reasons, or nothing yet. */
     #last = "idle";
     /**
@@ -802,11 +870,11 @@ var __spulIdle = (() => {
       return this.begin(LOAD);
     }
     /**
-     * Marks the page as on its way to `url`. Call the returned function if
-     * the page hears that this navigation is over.
+     * Marks the page as on its way to `url`, or as waiting for a file from
+     * there. Call the returned function if the page hears that it is over.
      */
-    leaving(url) {
-      const leaving = { url, end: this.begin("navigation") };
+    leaving(url, reason = "navigation") {
+      const leaving = { url, reason, end: this.begin(reason) };
       this.#leaving.add(leaving);
       return () => {
         leaving.end();
@@ -817,6 +885,18 @@ var __spulIdle = (() => {
     onStaying(then) {
       this.#stayed.push(then);
     }
+    /**
+     * A file from `url` is complete or given up: ends the first wait for it. A
+     * redirect can have led there, so with none it ends the first for any file.
+     */
+    downloaded(url) {
+      const waits = [...this.#leaving];
+      const wait = waits.find((w) => w.url === url) ?? waits.find((w) => w.reason === DOWNLOAD);
+      this.#stayed.forEach((then) => then(url));
+      if (!wait) return;
+      wait.end();
+      this.#leaving.delete(wait);
+    }
     /** Ends the wait for `url`, or for every URL. */
     staying(url) {
       if (url !== void 0) this.#stayed.forEach((then) => then(url));
@@ -825,6 +905,11 @@ var __spulIdle = (() => {
         leaving.end();
         this.#leaving.delete(leaving);
       }
+    }
+    /** Waits for nothing from now on, whatever is pending. */
+    ignore() {
+      this.#ignoring = true;
+      this.#schedule();
     }
     /** Says something that is no state of the page's. */
     say(message) {
@@ -853,6 +938,11 @@ var __spulIdle = (() => {
     recheck() {
       this.#schedule();
     }
+    /** Re-checks soon, though a check is on its way: the page it was asked in has gone, and took it along. */
+    restart() {
+      this.#scheduled = this.#begun = this.#late = false;
+      this.#schedule();
+    }
     /** Re-checks after a frame of its own, though one may have begun. */
     observes() {
       this.#schedule();
@@ -873,7 +963,7 @@ var __spulIdle = (() => {
       this.#schedule();
     }
     #reasons() {
-      return [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
+      return this.#ignoring ? [] : [...this.#work.values(), ...this.#checks.flatMap((c) => c())];
     }
     #schedule() {
       if (this.#begun) this.#late = true;
@@ -925,12 +1015,11 @@ var __spulIdle = (() => {
     return url.length > REASON_URL ? `${url.slice(0, REASON_URL)}…` : url;
   }
   function trackImages(win, tracker, later, setTimeout) {
-    const doc = win.document;
-    if (!doc?.images) return;
+    if (!win.document?.images) return;
     const loads = lazyLoads(win, tracker, setTimeout);
     tracker.addCheck(() => {
       const reasons = [];
-      const images = doc.images;
+      const images = win.document.images;
       for (let i = 0; i < images.length; i++) {
         const image = images[i];
         if (image.loading === "lazy" ? loads(image) : !image.complete) {
@@ -941,8 +1030,8 @@ var __spulIdle = (() => {
       return reasons;
     });
     const settled = () => tracker.recheck();
-    doc.addEventListener?.("load", settled, { capture: true });
-    doc.addEventListener?.("error", settled, { capture: true });
+    onDocument(win, "load", settled);
+    onDocument(win, "error", settled);
   }
   function lazyLoads(win, tracker, setTimeout) {
     const Observer = win.IntersectionObserver;
@@ -1157,8 +1246,8 @@ var __spulIdle = (() => {
       ran.add(script);
       for (const code of asked) if (code.there && bare(code.url) === bare(script.src)) isOver(code);
     };
-    doc?.addEventListener?.("load", heard, { capture: true });
-    doc?.addEventListener?.("error", heard, { capture: true });
+    onDocument(win, "load", heard);
+    onDocument(win, "error", heard);
     if (doc && win.MutationObserver) {
       const observer = new win.MutationObserver((changes) => {
         for (const { addedNodes, removedNodes } of changes) {
@@ -1169,7 +1258,7 @@ var __spulIdle = (() => {
           for (const node of Array.from(addedNodes)) {
             if (!isNaming(node)) continue;
             name(node);
-            const added = doc.readyState !== "loading" ? addedByVite(node) : void 0;
+            const added = win.document?.readyState !== "loading" ? addedByVite(node) : void 0;
             if (added === "code") {
               bundled.add(bare(node.href));
               awaitBundled(node);
@@ -1177,11 +1266,13 @@ var __spulIdle = (() => {
             if (added === "style") {
               sheets.set(node, tracker.begin(`style sheet ${bare(node.href)}`));
             }
-            if (node.type === "module" && !node.src && doc.readyState !== "loading") inline = true;
+            if (node.type === "module" && !node.src && win.document?.readyState !== "loading") inline = true;
           }
         }
       });
-      observer.observe(doc, { childList: true, subtree: true });
+      const observe = () => observer.observe(win.document, { childList: true, subtree: true });
+      observe();
+      onNextPage(win, observe);
     }
     return {
       started(url, called) {
@@ -1320,14 +1411,25 @@ var __spulIdle = (() => {
   var LOADING = /* @__PURE__ */ new Set([LOAD, "navigation"]);
   var BRINGS_A_FRAME = /^(https?|blob|data|about|javascript):/i;
   function onFrameLoad(win, loaded) {
-    win.document?.addEventListener?.(
-      "load",
-      (e) => {
-        const frame = e?.target?.contentWindow;
-        if (frame) loaded(frame);
-      },
-      { capture: true }
-    );
+    onDocument(win, "load", (e) => {
+      const frame = e?.target?.contentWindow;
+      if (frame) loaded(frame);
+    });
+  }
+  function onNextPage(win, then) {
+    const first = win.document;
+    let over = false;
+    const look = () => {
+      if (over || win.document === first) return;
+      over = true;
+      then();
+    };
+    for (const type of ["DOMContentLoaded", "load"]) win.addEventListener(type, look, { capture: true });
+  }
+  function onDocument(win, type, heard) {
+    const listen = () => win.document?.addEventListener?.(type, heard, { capture: true });
+    listen();
+    onNextPage(win, listen);
   }
   function ownProbe(frame) {
     try {
@@ -1351,8 +1453,7 @@ var __spulIdle = (() => {
   function trackAddedFrames(win, tracker, later, setTimeout, gaveUp) {
     const seen2 = /* @__PURE__ */ new WeakSet();
     const started = /* @__PURE__ */ new WeakSet();
-    const doc = win.document;
-    const added = () => Array.from(doc?.getElementsByTagName?.("iframe") ?? []);
+    const added = () => Array.from(win.document?.getElementsByTagName?.("iframe") ?? []);
     const start = (frame) => {
       started.add(frame);
       tracker.recheck();
@@ -1370,7 +1471,7 @@ var __spulIdle = (() => {
       setTimeout(() => start(frame), FRAME_ANSWER_MS);
     };
     onMessage(win, "spulAnswer", start);
-    if (doc?.readyState === "complete") {
+    if (win.document?.readyState === "complete") {
       for (const { contentWindow } of added()) if (contentWindow) started.add(contentWindow);
     }
     tracker.addCheck(() => {
@@ -1405,8 +1506,10 @@ var __spulIdle = (() => {
   var MOVING_MS = 1e3;
   var BRINGS_A_PAGE = /^(https?|file|blob|about):/i;
   var WHEEL_FRAMES = 2;
+  var CLICK_AFTER_TOUCH_MS = 1e3;
   var WHEEL_SCROLL_FRAMES = 60;
   var SCROLL_QUIET_FRAMES = 5;
+  var DOWNLOAD = "download";
   function isGecko(win) {
     return win.CSS?.supports?.("-moz-appearance", "none") === true;
   }
@@ -1543,6 +1646,7 @@ var __spulIdle = (() => {
   function installIdle(target, tracker, load = (url) => import(url)) {
     const win = target;
     const isChild = win.top !== void 0 && win.top !== target;
+    probeGlobal(target).late = (win.document?.scripts?.length ?? 0) > 0;
     const clock = clockLink(target);
     clock.changed = () => tracker.recheck();
     clock.mark = isChild ? () => tracker.recheck() : (reason) => tracker.mark(reason);
@@ -1552,6 +1656,7 @@ var __spulIdle = (() => {
     tracker.addSoon(() => clock.soonDue());
     const virtual = clock.virtual;
     const raf = clock.native?.requestAnimationFrame ?? win.requestAnimationFrame.bind(win);
+    trackFiles(target, tracker);
     if (win.document?.readyState !== void 0) {
       const end = isChild ? tracker.begin(LOAD) : tracker.loading();
       const passing = !isChild && win.location?.href === "";
@@ -1559,7 +1664,14 @@ var __spulIdle = (() => {
         end();
         if (isChild) tracker.report();
       };
-      if (win.document.readyState !== "complete") {
+      if (BROWSERS_OWN.test(win.document.documentURI ?? "")) {
+        const shown = () => {
+          loaded();
+          tracker.ignore();
+        };
+        if (win.document.readyState === "loading") win.addEventListener("DOMContentLoaded", shown, { once: true });
+        else shown();
+      } else if (win.document.readyState !== "complete") {
         win.addEventListener("load", loaded, { once: true });
         if (isChild) {
           win.document.addEventListener?.("readystatechange", () => {
@@ -1568,9 +1680,11 @@ var __spulIdle = (() => {
         }
       } else if (!passing) end();
     }
+    onNextPage(win, () => tracker.restart());
     const setTimeout = clock.native?.setTimeout ?? win.setTimeout.bind(win);
     const clearTimeout = clock.native?.clearTimeout ?? win.clearTimeout.bind(win);
     const { task, isAtWork: hasTasks } = trackTasks(win, tracker, setTimeout);
+    trackDialogs(target, tracker, setTimeout);
     const isAtWork = () => hasTasks() || clock.virtual && clock.reasons().length > 0;
     const answers = new Answers(() => win.document?.baseURI, task, isAtWork, setTimeout);
     registerAnswers(probeGlobal(target), answers);
@@ -1691,7 +1805,8 @@ var __spulIdle = (() => {
         recheck: () => tracker.recheck(),
         later,
         warn: (text) => tracker.say({ type: "log", level: "warn", text }),
-        unknown: (framework, detail) => tracker.say({ type: "hydration.unknown", framework, detail })
+        unknown: (framework, detail) => tracker.say({ type: "hydration.unknown", framework, detail }),
+        onNextPage: (then) => onNextPage(win, then)
       });
     }
     if (!isChild) hearFrames(win, tracker);
@@ -1772,11 +1887,25 @@ var __spulIdle = (() => {
       cancelAnimationFrame(id);
     };
   }
-  function trackLeaving(win, tracker, setTimeout) {
+  var BURST = 10;
+  function downloadLimit() {
+    let count = 0;
+    let first = 0;
+    return (at) => {
+      if (count >= BURST) {
+        if (at - first <= 1e3) return true;
+        count = 0;
+      }
+      if (count++ === 0) first = at;
+      return false;
+    };
+  }
+  function trackLeaving(win, tracker, setTimeout, isChild) {
     const navigation = win.navigation;
     if (!navigation) return;
     let settingOff;
     const leaving = /* @__PURE__ */ new WeakMap();
+    const leftOut = isGecko(win) ? () => false : downloadLimit();
     navigation.addEventListener("navigate", (e) => {
       if (e.destination.sameDocument) {
         if (e.hashChange) settingOff?.();
@@ -1786,10 +1915,20 @@ var __spulIdle = (() => {
         return;
       }
       settingOff?.();
-      if (typeof e.downloadRequest === "string" || !BRINGS_A_PAGE.test(e.destination.url)) return;
-      const over = tracker.leaving(e.destination.url);
+      const downloads = typeof e.downloadRequest === "string";
+      if (!downloads && !BRINGS_A_PAGE.test(e.destination.url)) return;
+      if (downloads && leftOut(e.timeStamp)) {
+        win.console?.warn(
+          `Chrome saves at most ${BURST} files that a page downloads within a second. It left out ${e.destination.url}`
+        );
+        return;
+      }
+      const away = isChild ? "leaving" : "navigation";
+      const over = tracker.leaving(e.destination.url, downloads ? DOWNLOAD : away);
       leaving.set(e, over);
-      e.signal.addEventListener("abort", over);
+      e.signal.addEventListener("abort", () => {
+        if (!downloads || e.defaultPrevented) over();
+      });
     });
     const event = win.NavigateEvent?.prototype;
     const intercept = event?.intercept;
@@ -1847,11 +1986,91 @@ var __spulIdle = (() => {
       capture
     );
   }
+  function trackTabs(win, tracker, setTimeout) {
+    const holds = [];
+    const opening = () => {
+      const end = tracker.begin("tab");
+      const mine = () => {
+        const at = holds.indexOf(mine);
+        if (at < 0) return;
+        holds.splice(at, 1);
+        end();
+      };
+      holds.push(mine);
+      setTimeout(mine, OPENING_MS);
+      return mine;
+    };
+    probeGlobal(win).handlers["tab.opened"] = () => {
+      holds[0]?.();
+      return null;
+    };
+    const unlessTakenOver = (event) => {
+      const over = opening();
+      setTimeout(() => {
+        if (event.defaultPrevented) over();
+      }, 0);
+    };
+    const capture = { capture: true, passive: true };
+    win.addEventListener(
+      "click",
+      (e) => {
+        const click = e;
+        const link = click?.composedPath().find(isLink);
+        if (click && link && !link.hasAttribute?.("download") && opensTab(win, link.target)) unlessTakenOver(click);
+      },
+      capture
+    );
+    win.addEventListener(
+      "submit",
+      (e) => {
+        const submit = e;
+        const target = submit?.submitter?.getAttribute?.("formtarget") ?? submit?.target?.target;
+        if (submit && opensTab(win, target)) unlessTakenOver(submit);
+      },
+      capture
+    );
+    const open = win.open;
+    if (!open) return;
+    const known = /* @__PURE__ */ new WeakSet();
+    win.open = function(...args) {
+      const opened = open.apply(this, args);
+      const isCutOff = !opened && /\b(noopener|noreferrer)\b/.test(String(args[2] ?? ""));
+      const isNew = opened && !known.has(opened) && opened.parent === opened && opened !== win.top;
+      if (opened) known.add(opened);
+      if (isCutOff || isNew) opening();
+      return opened;
+    };
+  }
+  var OPENING_MS = 1e3;
+  function isLink(n) {
+    const { localName, hasAttribute } = n;
+    return (localName === "a" || localName === "area") && !!hasAttribute?.call(n, "href");
+  }
+  function opensTab(win, target) {
+    const base = () => win.document?.querySelector?.("base[target]")?.target;
+    const name = typeof target === "string" && target || base() || "_self";
+    if (/^_(self|top|parent)$/i.test(name)) return false;
+    if (/^_blank$/i.test(name)) return true;
+    for (let w = win; w; w = w.parent === w ? void 0 : w.parent) {
+      try {
+        if (w.name === name) return false;
+        const frames = Array.from(w.document?.querySelectorAll?.("iframe, frame") ?? []);
+        if (frames.some((frame) => frame.name === name)) return false;
+      } catch {
+        continue;
+      }
+    }
+    return true;
+  }
   function isLinkHere(n) {
     const link = n;
     if (link.localName !== "a" && link.localName !== "area") return false;
-    if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
+    if (!link.hasAttribute?.("href")) return false;
     return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
+  }
+  function byFinger(e) {
+    const pointer = e;
+    return pointer?.pointerType === "touch" && pointer.isTrusted !== false;
   }
   function installInputs(win, tracker, isChild, later, setTimeout) {
     const capture = { capture: true, passive: true };
@@ -1864,9 +2083,10 @@ var __spulIdle = (() => {
         capture
       );
     }
+    trackTabs(win, tracker, setTimeout);
+    trackLeaving(win, tracker, setTimeout, isChild);
     if (!isChild) {
       trackAddedFrames(win, tracker, later, setTimeout, trackFrames(win, tracker, later, setTimeout));
-      trackLeaving(win, tracker, setTimeout);
     } else {
       const ask = (answered) => tracker.after(ANSWER_CHECKS, () => {
         tracker.report();
@@ -1897,6 +2117,45 @@ var __spulIdle = (() => {
         );
       }
     };
+    let finger;
+    const lift = () => {
+      finger?.end();
+      finger = void 0;
+    };
+    win.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (byFinger(e)) finger ??= { end: tracker.begin("touch"), clicks: true };
+      },
+      capture
+    );
+    for (const type of ["touchstart", "touchend"]) {
+      win.addEventListener(
+        type,
+        (e) => {
+          const touched = finger;
+          if (!touched) return;
+          setTimeout(() => {
+            if (cancelled(e)) touched.clicks = false;
+            if (type === "touchend" && !touched.clicks && finger === touched) lift();
+          }, 0);
+          if (type === "touchend") {
+            setTimeout(() => {
+              if (finger === touched) lift();
+            }, CLICK_AFTER_TOUCH_MS);
+          }
+        },
+        capture
+      );
+    }
+    win.addEventListener(
+      "click",
+      (e) => {
+        if (e?.isTrusted !== false) lift();
+      },
+      capture
+    );
+    for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
     held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed");
     held("keydown", ["keyup", "pagehide"], "key pressed");
     const quietEnds = isGecko(win);
@@ -2236,16 +2495,21 @@ var __spulIdle = (() => {
       code.ended(url, loaded);
       return null;
     };
-    registerIdleHandlers(probe, tracker, () => !inFrame || runsTasks);
+    registerIdleHandlers(probe, tracker, (reason) => {
+      tracker.mark(reason);
+      if (inFrame && !runsTasks) top.postMessage({ spulFrame: [] }, "*");
+    });
     return tracker;
   }
-  function registerIdleHandlers(probe, tracker, marks = () => true) {
+  function registerIdleHandlers(probe, tracker, mark = (reason) => tracker.mark(reason)) {
     probe.handlers["mark"] = (command) => {
-      if (marks()) tracker.mark(command.reason ?? INPUT);
+      mark(command.reason ?? INPUT);
       return null;
     };
     probe.handlers["navigation.ended"] = (command) => {
-      tracker.staying(command.url);
+      const { url, download } = command;
+      if (download) tracker.downloaded(url);
+      else tracker.staying(url);
       return null;
     };
   }

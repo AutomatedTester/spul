@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::lead::Lead;
+use crate::{lead::Lead, timing::Log};
 
 #[cfg_attr(windows, path = "commands/started_windows.rs")]
 #[cfg_attr(not(windows), path = "commands/started_unix.rs")]
@@ -125,11 +125,21 @@ impl Commands {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn output(&self, cmd: &mut Command, input: Option<&[u8]>) -> io::Result<Output> {
+        self.output_to(cmd, input, None)
+    }
+
     /// Runs `cmd` like [`Command::output`], with `input` on its stdin. An
     /// error once [`Commands::stop`] was called, however far it got: what a
     /// command that was cut off says is no result. The same once the limit
-    /// is up.
-    pub(crate) fn output(&self, cmd: &mut Command, input: Option<&[u8]>) -> io::Result<Output> {
+    /// is up. What it says goes to `log` too, as it says it.
+    pub(crate) fn output_to(
+        &self,
+        cmd: &mut Command,
+        input: Option<&[u8]>,
+        log: Option<Arc<Log>>,
+    ) -> io::Result<Output> {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(lead) = &self.lead {
             lead.apply(cmd);
@@ -153,7 +163,7 @@ impl Commands {
         };
         let group = child.id();
         let limit = self.limited().clone();
-        let out = self.finish(&mut child, input, limit.as_ref());
+        let out = self.finish(&mut child, input, limit.as_ref(), log);
         let mut running = self.lock();
         running.groups.remove(&group);
         // What a command with no limit leaves running goes on.
@@ -173,10 +183,11 @@ impl Commands {
         child: &mut Child,
         input: Option<&[u8]>,
         limit: Option<&Limit>,
+        log: Option<Arc<Log>>,
     ) -> io::Result<Output> {
         let most = limit.map(|_| MOST_KEPT);
-        let stdout = read(child.stdout.take(), most);
-        let stderr = read(child.stderr.take(), most);
+        let stdout = read(child.stdout.take(), most, log.clone());
+        let stderr = read(child.stderr.take(), most, log);
         // On a thread of its own, as one that never reads would hold it up.
         let written = child.stdin.take().zip(input).map(|(mut stdin, input)| {
             let input = input.to_vec();
@@ -305,7 +316,12 @@ impl Kept {
 }
 
 /// Reads `from` to its end on a thread of its own, and keeps `most` of it.
-fn read(from: Option<impl Read + Send + 'static>, most: Option<usize>) -> Said {
+/// All of it goes to `log`, too.
+fn read(
+    from: Option<impl Read + Send + 'static>,
+    most: Option<usize>,
+    log: Option<Arc<Log>>,
+) -> Said {
     let (tell, done) = mpsc::channel();
     let text = Arc::new(Mutex::new(Kept {
         most,
@@ -328,6 +344,9 @@ fn read(from: Option<impl Read + Send + 'static>, most: Option<usize>) -> Said {
                         break Ok(());
                     }
                     to.add(&part[..n]);
+                    if let Some(log) = &log {
+                        log.add(&part[..n]);
+                    }
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) => break Err(e),

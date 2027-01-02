@@ -75,6 +75,7 @@ globalThis.__spulProbe = {
   | `clock.advance` | `ProbeClockState`: `{ now_ms, fired, pending, next_due_ms }` |
   | `clock.now` | `ProbeClockState` |
   | `navigation.ended` | `null` |
+  | `tab.opened` | `null` |
   | `import.started` | `null` |
   | `import.ended` | `null` |
   | `answer.taken` | `true`, `false` or `null` |
@@ -158,6 +159,10 @@ globalThis.__spulProbe = {
   An order that the probe gets wrong gives another date: `filled` compares, and
   the daemon then says that it could not set the field.
 
+  A slider (`<input type=range>`) is set the same way, by the fewest keys: Home,
+  End, a page up or down, and the arrows. The press before them moves it to its
+  middle, and the page hears of each value on the way.
+
 - `drag.held`, `drag.released` and `drag.ended` follow a drag. The daemon
   presses the mouse button over an element, moves the mouse to another and
   releases it there, and lets the page settle after each step, so that the
@@ -181,6 +186,9 @@ globalThis.__spulProbe = {
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
+
+- `tab.opened` tells the top-level document that the daemon knows of a tab it
+  has opened (see "Opening a tab").
 
 - `import.started` tells a document that the browser reported a request of
   its own for `url`, code that it asked for after its HTML: a script, a
@@ -467,6 +475,16 @@ Only the top-level document waits for the files of its own links. One that a lin
 in a frame starts, or a page opened in another tab, is recorded when it comes,
 but no action waits for it.
 
+## Opening a tab
+
+A link, a form or `window.open` can open a tab. The browser tells the daemon of
+it a moment later, while the page has nothing left to do. So the probe of the
+document that opens it counts it as pending work, `tab`, from the click, the
+submit or the call until the daemon sends that document `tab.opened`, and for a
+second at most: a browser may refuse to open one, and the page does not hear of
+that. A frame's holds the page around it, as its other work does. What the daemon
+does then is in [platforms.md](platforms.md), "Tabs".
+
 ## The clock probe
 
 Under a virtual clock (`clock.mode = "virtual"` in `[world]`, see
@@ -552,6 +570,14 @@ the animations the page drives, `Math.random` and
   - A wait that moved the clock writes one `advance` event with the reason
     `settle` when it ends, also when it ends in `not_idle`: from where to
     where, how many timers fired in all, and the action as its cause.
+- **A page's own refresh.** A page with `<meta http-equiv="refresh">` loads
+  itself or another again by the browser's own timer, as a page without
+  scripts does that waits for work to be done. The probe puts it on the clock:
+  it is a timer set as the page has loaded, and the navigation that the
+  browser would begin on real time is cancelled. One due in 0 seconds is due
+  now, so the page it leads to is the one that settles. A `Refresh` header
+  stays on real time, since no script can read it, and so does an element in
+  a browser without the Navigation API, or one added after the page loaded.
 - **Moving.** `clock.advance` with `to_ms` runs every timer and animation
   frame due at or before `to_ms`, in due order (ties in the order they were
   scheduled), with the clock set to each one's due time while it runs, then
@@ -700,7 +726,7 @@ without a probe.
   A query's `statement` is the text the driver sends, with its parameters
   as the driver's placeholders and each run of whitespace as one space;
   literals written into the text stay as they are. A command to Redis is a
-  query as well (see "Redis" below).
+  query as well (see "Redis" below), and so is one to MongoDB (see "MongoDB").
 - `escaped`: a time source, thread or native extension the probe could not
   take over, once per kind. The daemon records it on the clock stream and
   declares it as nondeterminism.
@@ -739,6 +765,84 @@ A probe that knows the service's Redis client does this for each command:
   session is busy with it. To follow a job from one process to another, the
   probe may keep marks of its own in the app's Redis, in the job's options or
   under keys that expire.
+
+### MongoDB
+
+A probe that knows the service's MongoDB driver does this for each command:
+
+- **What it records.** A `query` once the command is answered. `statement` is
+  the command, the collection, and in braces the fields that its filter
+  names, each once and in the order the filter has them:
+  `find orders {customer, lines.sku}`. A field inside `$and`, `$or` or `$nor`
+  counts as one of the filter's own, and inside an `$elemMatch` it has the
+  path to it. An operator, a value and an update's new contents are left out,
+  as a value may be a secret and often holds a time or a random id. An
+  aggregation has its stages in place of the fields, each with those of a
+  `$match`: `aggregate orders [$match {status}, $group, $sort]`. A command
+  with no filter has none, as `insert orders`; one on no collection is its
+  name alone, as `commitTransaction`. A command with several filters, as an
+  `update` of several, has the fields of them all, each once. A `bulkWrite`,
+  which can be on several collections, names each once and no fields:
+  `bulkWrite orders, lines`.
+- **How many rows.** For a read, how many documents came in the answer, or how
+  many values for a `distinct`; a `count` has 1. For a write, the `n` of the
+  answer: how many it inserted, matched or deleted, those an upsert added
+  included. For a `findAndModify`, 1 or 0. A write that asks for no
+  acknowledgement has 0, and is over once it is sent. A cursor's next batch is
+  a `getMore` of its own.
+- **What it does not record.** A command that MongoDB answers with an error, a
+  write with errors whose `n` is 0, and an empty answer to a `getMore` that
+  waited for something new, as how many of those there are depends on real
+  time.
+- **Which database.** The probe gives the server's `host:port` as `database`,
+  and the daemon puts the name from `[databases]` in its place.
+- **What is work.** A command is work until it is answered, and so is waiting
+  for a connection to send it on, and the driver's wait before it tries
+  something again. A `getMore` that waits for something new,
+  of a change stream or a tailable cursor, is not.
+- **What the driver asks for itself** (`hello`, signing in, `ping`,
+  `endSessions`, `killCursors`) is neither recorded nor work.
+- **Time.** The driver's own timers, by which it watches the server and its
+  connections, keep to real time and are no timers of the session's clock.
+  Its ids (`ObjectId`) and the app's dates come from the session's clock, and
+  what is random in an id from the session's seed: where the driver draws that
+  from a source the probe does not take over, as PyMongo does, the probe seeds
+  the driver's own generator.
+  The ids by which MongoDB knows the driver's sessions (`lsid`) are never
+  seeded: it refuses a write from a session that seems to go back.
+
+### MySQL and MariaDB
+
+A query to one is recorded, and is work, as one to Postgres is, but for this:
+
+- **What it records.** `statement` is the text that the app gave its driver,
+  before any values are put into it: many drivers write those into the text
+  themselves, where they may be a secret, a time or a random id. So its
+  placeholders are the driver's own, `?` or `%s`. Each run of whitespace
+  outside quotes is one space. Quotes are `'`, `"` and backticks, and in the
+  first two a backslash keeps the character after it from ending them.
+  `database` is the name of the connection's database on the server, or `(none)`
+  if it has none.
+- **How many rows.** How many rows came, or for a statement that returns none
+  the number of affected rows in the server's answer. By that count an update
+  that changes nothing may have 0, or, if the driver asks for the rows it
+  found, 1, and an insert that turns into an update has 2.
+- **Time.** Under a virtual clock, a probe has each connection of the service
+  read the session's time: before a statement, it sends
+  `SET timestamp = <seconds since 1970, with a fraction>` on the same
+  connection if the clock has moved since it last did, or the connection is
+  new or was reset. So nothing comes between two statements while the clock
+  stands still, and `ROW_COUNT()` and `FOUND_ROWS()` answer for the statement
+  before them. These statements of the probe's own are neither recorded nor
+  work of their own.
+- **Times it cannot have.** A server takes 0 or less to mean the real time, and
+  some know no time after 2147483647, which is in January 2038. A probe sends
+  1 for an earlier time and 2147483647 for a later one, whatever the server,
+  and `escaped` once.
+
+What a driver asks for itself, such as signing in, choosing a character set or
+`COM_PING`, is neither recorded nor work, but opening a connection is work
+until it is open.
 
 ### What the daemon asks
 

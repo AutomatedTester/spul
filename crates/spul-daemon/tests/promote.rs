@@ -53,11 +53,11 @@ impl Engine for App {
     }
 
     async fn assert_state(&self, _: &Session, p: AssertStateParams) -> EngineResult<AssertResult> {
-        if p.locator.name.as_deref() == Some("Tool") {
+        if p.locator.as_ref().and_then(|l| l.name.as_deref()) == Some("Tool") {
             return Err(spul_protocol::tool::ToolError::Internal("probe gone".into()).into());
         }
         Ok(AssertResult {
-            outcome: if p.locator.name.as_deref() == Some("Broken") {
+            outcome: if p.locator.as_ref().and_then(|l| l.name.as_deref()) == Some("Broken") {
                 Outcome::Fail
             } else {
                 Outcome::Pass
@@ -196,6 +196,10 @@ async fn checkout(daemon: &Daemon, s: &str) {
             json!({"session": s, "intent": "press", "key": "Shift+Tab"}),
         ),
         (
+            Method::ActPerform,
+            json!({"session": s, "intent": "upload", "locator": {"role": "button", "name": "Scan card"}, "files": ["cards/front.png", "cards/back.png"]}),
+        ),
+        (
             Method::AppLifecycle,
             json!({"session": s, "event": "push", "payload": {"title": "Paid", "a-b": [1, null], "__proto__": {"x": true}}}),
         ),
@@ -243,6 +247,26 @@ async fn checkout(daemon: &Daemon, s: &str) {
         (
             Method::AssertState,
             json!({"session": s, "locator": {"role": "status"}, "expect": {"visible": true, "name": "Paid"}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "listitem", "within": {"role": "list", "contains": "Paid \"today\""}}, "expect": {"count": 2}}),
+        ),
+        (
+            Method::ActPerform,
+            json!({"session": s, "intent": "check", "locator": {"role": "checkbox", "name": "Gift"}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "checkbox", "name": "Gift"}, "expect": {"checked": true}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "tab", "name": "Card"}, "expect": {"selected": false}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "link", "name": "Checkout"}, "expect": {"current": true}}),
         ),
         (
             Method::AssertHistory,

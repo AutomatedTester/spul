@@ -15,7 +15,7 @@ line: read what each test is about, and write that.
 
    - WebKit, a phone's touch or user agent, or a site the project does not build;
    - a file upload or download, a drag, a double or right click, or a key by itself, but for Enter;
-   - a slider or a colour field: `type` does not set these;
+   - a colour field, or a slider that the page draws: `type` does not set these;
    - a location, a permission, dark mode, cookies, headers or being offline;
    - a link into a new tab in Chrome before 160 without `rel="opener"`, two pages at once, a yes to the
      browser's own `confirm`, compared screenshots, or Python, Java or C#: the client is TypeScript.
@@ -117,7 +117,7 @@ an `enum` an object `as const`, and a path alias an entry `#pages/*` of `imports
 | `a.getByRole`, `{{literal filter}}`, `first`, `nth` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
 | `click`, `check`, `uncheck` | `tap()`, which turns a checkbox to the other |
 | `hover`, `scrollIntoViewIfNeeded` | `hover()`, `scroll()` |
-| `fill(v)`, `clear()`, `press("Enter")` after typing | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")`. A date is `type("2026-12-31")` |
+| `fill(v)`, `clear()`, `press("Enter")` after typing | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")`. A date is `type("2026-12-31")`, a slider `type("70")` |
 | `selectOption(v)` | `choose(text)`: what the option says, not its `value` |
 | `frameLocator`, `waitForEvent("popup")`; `goBack`, `reload` | Nothing: an iframe is part of the page, and a tap that opens a tab leads into it, until `session.lifecycle({ event: "close_tab" })`; `session.lifecycle({ event: "back" })`, `session.open()` with the same address |
 | `waitFor...`, `expect.poll`, `toPass`, `retries`, a longer timeout | Nothing if it only waited. If it checks something, write the check |

@@ -279,6 +279,9 @@ fn is_for(reason: &str, made: &str, to: &str) -> bool {
 
 #[async_trait::async_trait]
 impl BrowserSession for Front<'_> {
+    fn touch(&self) -> bool {
+        self.page.touch()
+    }
     async fn navigate(&self, url: &str) -> ToolResult<()> {
         self.page.navigate(url).await
     }
@@ -297,6 +300,30 @@ impl BrowserSession for Front<'_> {
             self.holder.resume_responses();
         }
         reply
+    }
+    async fn probe_snapshot(
+        &self,
+        frame: Option<&str>,
+    ) -> ToolResult<Option<spul_browser::Snapshot>> {
+        self.page.probe_snapshot(frame).await
+    }
+    async fn probe_call_frame(&self, frame: &str, command: Value) -> ToolResult<Option<Value>> {
+        self.page.probe_call_frame(frame, command).await
+    }
+    async fn follow(&self) -> ToolResult<bool> {
+        self.page.follow().await
+    }
+    async fn watched(&self) -> ToolResult<()> {
+        self.page.watched().await
+    }
+    async fn close_tab(&self) -> ToolResult<bool> {
+        self.page.close_tab().await
+    }
+    fn in_front(&self) -> Option<String> {
+        self.page.in_front()
+    }
+    async fn frame_document(&self, frame: &str) -> ToolResult<Option<String>> {
+        self.page.frame_document(frame).await
     }
     async fn remove_preload_script(&self, id: &str) -> ToolResult<()> {
         self.page.remove_preload_script(id).await
@@ -338,6 +365,19 @@ impl BrowserSession for Front<'_> {
     }
     async fn perform_input(&self, actions: Value) -> ToolResult<()> {
         self.page.perform_input(actions).await
+    }
+    async fn file_dialog(
+        &self,
+        within: std::time::Duration,
+    ) -> ToolResult<Option<spul_browser::FileDialog>> {
+        self.page.file_dialog(within).await
+    }
+    async fn pick_files(
+        &self,
+        dialog: &spul_browser::FileDialog,
+        files: &[std::path::PathBuf],
+    ) -> ToolResult<()> {
+        self.page.pick_files(dialog, files).await
     }
     async fn capture_frame(&self) -> ToolResult<Vec<u8>> {
         self.page.capture_frame().await

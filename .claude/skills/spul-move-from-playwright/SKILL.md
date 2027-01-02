@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:3b71d74e3aacbd525a9f34c825f9cfc537e53d9b794f66fb676dee58959995c6
+# spul:generated sha256:2530f5f6a1d6c2793e938ee03987bf73fc3d0997e5890aa4cd2110792844e8ee
 name: spul-move-from-playwright
 description: "Move a project's Playwright tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace Playwright tests."
 license: Apache-2.0
@@ -18,7 +18,7 @@ line: read what each test is about, and write that.
 
    - WebKit, a phone's touch or user agent, or a site the project does not build;
    - a file upload or download, a drag, a double or right click, or a key by itself, but for Enter;
-   - a slider or a colour field: `type` does not set these;
+   - a colour field, or a slider that the page draws: `type` does not set these;
    - a location, a permission, dark mode, cookies, headers or being offline;
    - a link into a new tab in Chrome before 160 without `rel="opener"`, two pages at once, a yes to the
      browser's own `confirm`, compared screenshots, or Python, Java or C#: the client is TypeScript.
@@ -120,7 +120,7 @@ an `enum` an object `as const`, and a path alias an entry `#pages/*` of `imports
 | `a.getByRole`, `filter`, `first`, `nth` | Inside something with a name: `session.app.dialog("Payment").button("Pay")` |
 | `click`, `check`, `uncheck` | `tap()`, which turns a checkbox to the other |
 | `hover`, `scrollIntoViewIfNeeded` | `hover()`, `scroll()` |
-| `fill(v)`, `clear()`, `press("Enter")` after typing | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")`. A date is `type("2026-12-31")` |
+| `fill(v)`, `clear()`, `press("Enter")` after typing | `type(v)`, which replaces what is there; `type("")`; `type("mug\n")`. A date is `type("2026-12-31")`, a slider `type("70")` |
 | `selectOption(v)` | `choose(text)`: what the option says, not its `value` |
 | `frameLocator`, `waitForEvent("popup")`; `goBack`, `reload` | Nothing: an iframe is part of the page, and a tap that opens a tab leads into it, until `session.lifecycle({ event: "close_tab" })`; `session.lifecycle({ event: "back" })`, `session.open()` with the same address |
 | `waitFor...`, `expect.poll`, `toPass`, `retries`, a longer timeout | Nothing if it only waited. If it checks something, write the check |

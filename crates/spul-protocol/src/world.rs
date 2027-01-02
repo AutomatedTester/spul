@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::services::DatabaseEngine;
+
 pub use crate::timeline::ClockMode;
 
 /// The `[world]` table of `spul.toml`. Every field is optional.
@@ -28,6 +30,10 @@ pub struct World {
     pub seed: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<Device>,
+    /// Headers the app's servers get with each request of the browser, by
+    /// name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshots: Option<BTreeMap<String, SnapshotDecl>>,
     /// The snapshot each test starts from: a key of `snapshots`.
@@ -67,6 +73,10 @@ pub struct WorldOverride {
     pub seed: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<Device>,
+    /// Headers the app's servers get with each request of the browser, by
+    /// name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +107,8 @@ pub enum Fault {
         #[serde(rename = "match")]
         matches: FaultMatch,
         ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_start: Option<bool>,
     },
     /// The first `times` matching calls (all without it) fail as a reset
     /// connection.
@@ -105,6 +117,8 @@ pub enum Fault {
         matches: FaultMatch,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         times: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_start: Option<bool>,
     },
     /// The first `times` matching calls (all without it) get this answer
     /// before they reach the receiver. At most one of `body` and `json`.
@@ -125,6 +139,8 @@ pub enum Fault {
         json: Option<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         times: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_start: Option<bool>,
     },
     /// Up to `window` matching calls in flight together are answered in an
     /// order drawn from the seed.
@@ -132,12 +148,29 @@ pub enum Fault {
         #[serde(rename = "match")]
         matches: FaultMatch,
         window: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_start: Option<bool>,
     },
     /// The two sides (`browser` or service names) cannot reach each other.
-    Partition { between: [String; 2] },
+    Partition {
+        between: [String; 2],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_start: Option<bool>,
+    },
 }
 
 impl Fault {
+    /// Whether it also meets the calls that services make while the slice
+    /// starts, and not only those from when it is ready.
+    pub fn from_start(&self) -> bool {
+        let (Fault::Latency { from_start, .. }
+        | Fault::Drop { from_start, .. }
+        | Fault::Answer { from_start, .. }
+        | Fault::Reorder { from_start, .. }
+        | Fault::Partition { from_start, .. }) = self;
+        *from_start == Some(true)
+    }
+
     /// What is wrong with how the fields are put together, which the schema
     /// refuses too.
     pub fn problem(&self) -> Option<&'static str> {
@@ -331,6 +364,65 @@ pub struct Device {
     pub timezone: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewport: Option<Viewport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_scheme: Option<ColorScheme>,
+    /// Whether the person prefers less motion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reduced_motion: Option<bool>,
+    /// What the browser says it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+    /// A touch screen: a tap is a finger's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub touch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+    /// What the person answers when the app asks, by the permission's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permissions: Option<BTreeMap<String, PermissionAnswer>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorScheme {
+    Light,
+    Dark,
+}
+
+impl ColorScheme {
+    pub fn name(self) -> &'static str {
+        match self {
+            ColorScheme::Light => "light",
+            ColorScheme::Dark => "dark",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionAnswer {
+    Granted,
+    Denied,
+}
+
+impl PermissionAnswer {
+    pub fn name(self) -> &'static str {
+        match self {
+            PermissionAnswer::Granted => "granted",
+            PermissionAnswer::Denied => "denied",
+        }
+    }
+}
+
+/// Where the device is, in degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Location {
+    pub latitude: f64,
+    pub longitude: f64,
+    /// In metres; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -447,7 +539,8 @@ pub const DEFAULT_CLOCK_START: &str = "2000-01-01T00:00:00Z";
 /// with the test's device, clock and seed, since each can change what the
 /// setup function stores. `sha256:<hex>` of the lines
 /// `spul.snapshot-inputs.v1`, `setup=<hash>`, `locale=..`, `timezone=..`,
-/// `viewport=<w>x<h>[@<dpr>]`, `clock=<mode>@<start>` and `seed=<n>`,
+/// `viewport=<w>x<h>[@<dpr>]`, one for each other device field that is given,
+/// `clock=<mode>@<start>` and `seed=<n>`,
 /// joined by newlines, with absent device fields empty and the clock and
 /// seed at their defaults. See `spec/world.md`.
 pub fn snapshot_inputs(
@@ -455,6 +548,7 @@ pub fn snapshot_inputs(
     device: Option<&Device>,
     clock: Option<&ClockDecl>,
     seed: Option<u32>,
+    headers: Option<&BTreeMap<String, String>>,
 ) -> String {
     use sha2::{Digest, Sha256};
     let device = device.cloned().unwrap_or_default();
@@ -471,16 +565,37 @@ pub fn snapshot_inputs(
     };
     let start = clock.start.as_deref().unwrap_or(DEFAULT_CLOCK_START);
     let soon = clock.soon_ms.unwrap_or(SOON_MS);
-    let text = [
+    let mut lines = vec![
         "spul.snapshot-inputs.v1".to_string(),
         format!("setup={setup_hash}"),
         format!("locale={}", device.locale.unwrap_or_default()),
         format!("timezone={}", device.timezone.unwrap_or_default()),
         format!("viewport={viewport}"),
-        format!("clock={mode}@{start}+{soon}"),
-        format!("seed={}", seed.unwrap_or(0)),
-    ]
-    .join("\n");
+    ];
+    // Only where given, so that the snapshots of before keep their ids.
+    lines.extend(
+        device
+            .color_scheme
+            .map(|s| format!("color_scheme={}", s.name())),
+    );
+    lines.extend(device.reduced_motion.map(|r| format!("reduced_motion={r}")));
+    lines.extend(device.user_agent.map(|ua| format!("user_agent={ua}")));
+    lines.extend(device.touch.map(|t| format!("touch={t}")));
+    lines.extend(device.location.map(|l| {
+        let accuracy = l.accuracy.unwrap_or(1.0);
+        format!("location={},{},{accuracy}", l.latitude, l.longitude)
+    }));
+    for (name, answer) in device.permissions.iter().flatten() {
+        lines.push(format!("permission={name}:{}", answer.name()));
+    }
+    let headers = headers.into_iter().flatten();
+    let headers: BTreeMap<_, _> = headers.map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
+    for (name, value) in headers {
+        lines.push(format!("header={name}:{value}"));
+    }
+    lines.push(format!("clock={mode}@{start}+{soon}"));
+    lines.push(format!("seed={}", seed.unwrap_or(0)));
+    let text = lines.join("\n");
     let hex: String = Sha256::digest(text.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -512,6 +627,29 @@ pub fn database_inputs(migrations_hash: &str, seed_hash: Option<&str>) -> String
 /// `spec/world.md`.
 pub fn redis_inputs() -> String {
     sha256_of("spul.database-inputs.v1\nengine=redis")
+}
+
+/// The inputs of a database of `engine`. Those of Postgres and Redis are
+/// [`database_inputs`] and [`redis_inputs`]. Any other's: `sha256:<hex>` of
+/// `spul.database-inputs.v1`, `engine=<name>`, `migrations=<hash, or empty>`
+/// and `seed=<hash, or empty>`, joined by newlines. See `spec/world.md`.
+pub fn engine_inputs(
+    engine: DatabaseEngine,
+    migrations_hash: Option<&str>,
+    seed_hash: Option<&str>,
+) -> String {
+    let built = migrations_hash.unwrap_or_default();
+    match engine {
+        DatabaseEngine::Postgres => return database_inputs(built, seed_hash),
+        DatabaseEngine::Redis => return redis_inputs(),
+        DatabaseEngine::Mongodb | DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {}
+    }
+    sha256_of(&format!(
+        "spul.database-inputs.v1\nengine={}\nmigrations={}\nseed={}",
+        engine.name(),
+        built,
+        seed_hash.unwrap_or_default()
+    ))
 }
 
 /// A snapshot's inputs with the databases it captures folded in:

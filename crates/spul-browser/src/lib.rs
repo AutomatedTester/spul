@@ -12,22 +12,41 @@ mod classic;
 pub mod counts;
 mod cypress;
 pub mod endpoint;
+mod files;
 pub mod finder;
 mod history;
 mod input;
 mod leaving;
+mod offline;
 mod on_demand;
 pub mod record;
 pub mod server;
+mod stand_in;
+mod tabs;
 
+pub use files::FileDialog;
 pub use history::{HistoryStep, Traversed};
 
+use std::{path::PathBuf, time::Duration};
+
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{json, Value};
 use spul_protocol::{
-    protocol::ProbeMessage,
+    protocol::{ProbeCommand, ProbeMessage},
     tool::{ToolError, ToolResult},
 };
+
+/// What a document's probe says of its tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    /// The document, named as [`BrowserSession::document`] does.
+    pub document: Option<String>,
+    /// The probe's reply (`ProbeSnapshot`).
+    pub reply: Value,
+    /// The browsing contexts of the reply's `frames`, in the same order;
+    /// `None` for one that has gone.
+    pub frames: Vec<Option<String>>,
+}
 
 /// One browsing context in a daemon-owned browser.
 #[async_trait]
@@ -46,6 +65,33 @@ pub trait BrowserSession: Send + Sync {
     async fn probe_call_from(&self, command: Value) -> ToolResult<(Option<String>, Value)> {
         let document = self.document().await?;
         Ok((document, self.probe_call(command).await?))
+    }
+    /// Asks the probe of a frame, named by its browsing context, or of the
+    /// page for its tree, with the frames that are in it. `None` if no probe
+    /// is there: the frame is gone, or shows what has none. By default a page
+    /// has no frame that it can name.
+    async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<Option<Snapshot>> {
+        if frame.is_some() {
+            return Err(ToolError::NotImplemented("a frame's tree"));
+        }
+        let command = json!(ProbeCommand::Snapshot);
+        let (document, reply) = self.probe_call_from(command).await?;
+        Ok(Some(Snapshot {
+            document,
+            reply,
+            frames: Vec::new(),
+        }))
+    }
+    /// Sends a probe command to a frame, named by its browsing context.
+    /// `None` if no probe is there, as in
+    /// [`probe_snapshot`](Self::probe_snapshot).
+    async fn probe_call_frame(&self, _frame: &str, _command: Value) -> ToolResult<Option<Value>> {
+        Err(ToolError::NotImplemented("a frame's probe"))
+    }
+    /// Names the document a frame shows, as [`document`](Self::document) does
+    /// the page's. `None` if the frame is gone.
+    async fn frame_document(&self, _frame: &str) -> ToolResult<Option<String>> {
+        Err(ToolError::NotImplemented("a frame's document"))
     }
     /// Unregisters a script [`add_preload_script`](Self::add_preload_script)
     /// returned the id of. Pages already loaded keep it; new ones do not
@@ -86,6 +132,32 @@ pub trait BrowserSession: Send + Sync {
     /// before aiming at it. Chrome holds each pointer move to a hidden page
     /// for 5 seconds.
     async fn show(&self) -> ToolResult<bool>;
+    /// Brings a tab that the app has opened to the front, or the one before it
+    /// if the app has closed the one in front, and says whether another page
+    /// is in front now. That page is there, and may not have settled. By
+    /// default a session stays where it is.
+    async fn follow(&self) -> ToolResult<bool> {
+        Ok(false)
+    }
+    /// Fails if the page in front may have run scripts before the probe came:
+    /// what they set off is unseen, so nothing tells when it has settled.
+    async fn watched(&self) -> ToolResult<()> {
+        Ok(())
+    }
+    /// Closes the tab in front, and brings the one it was opened from to the
+    /// front again, which is marked with a `lifecycle` busy: settle from
+    /// there. Says whether there was one; without one nothing is done.
+    async fn close_tab(&self) -> ToolResult<bool> {
+        Err(ToolError::NotImplemented("close_tab"))
+    }
+    /// Names the tab in front, which can change with each input.
+    fn in_front(&self) -> Option<String> {
+        None
+    }
+    /// Whether a person presses here with a finger and not with a mouse.
+    fn touch(&self) -> bool {
+        false
+    }
     /// The language the browser draws its own controls in, such as `en-GB`,
     /// whatever the page is told. Empty if it does not say, and `None` if this
     /// is no browser.
@@ -101,6 +173,16 @@ pub trait BrowserSession: Send + Sync {
     }
     /// Dispatches primitive input as BiDi `input.performActions` sources.
     async fn perform_input(&self, actions: Value) -> ToolResult<()>;
+    /// The next dialog for picking files that the page opened, one it opened
+    /// before this was asked too, or `None` if none does `within` that time.
+    async fn file_dialog(&self, _within: Duration) -> ToolResult<Option<FileDialog>> {
+        Err(ToolError::NotImplemented("file_dialog"))
+    }
+    /// Picks files in that dialog, by their absolute paths. The page hears
+    /// `input` and `change` before this returns.
+    async fn pick_files(&self, _dialog: &FileDialog, _files: &[PathBuf]) -> ToolResult<()> {
+        Err(ToolError::NotImplemented("pick_files"))
+    }
     /// Captures the current frame as PNG bytes.
     async fn capture_frame(&self) -> ToolResult<Vec<u8>>;
 }

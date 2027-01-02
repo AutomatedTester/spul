@@ -8,6 +8,11 @@ export interface ProbeGlobal {
   handlers: Record<string, (command: unknown) => unknown>;
   call?(command: { type: string }): unknown;
   version?: number;
+  /**
+   * Not part of the contract: whether the page had scripts when the probe
+   * came, which then cannot know what they set off.
+   */
+  late?: boolean;
   /** Not part of the contract: how the clock and idle probes meet. */
   clock?: ClockLink;
   /**

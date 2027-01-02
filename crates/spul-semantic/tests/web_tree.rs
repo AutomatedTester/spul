@@ -101,6 +101,35 @@ paragraph ""
 "##,
     },
     Fixture {
+        name: "a space at the edge of an inline child stays in the name",
+        html: r##"<button>Change<span> plan</span></button>
+          <button><b>Save </b>all</button>
+          <button>Pay<span> </span>now</button>
+          <button> <span> Save <b>now</b></span> </button>
+          <a href="#x">Edit<span><span> this</span></span> <i>page</i></a>
+          <button>Sub<b>total</b></button>
+          <button>Buy<span><i> </i></span>now</button>
+          <button>Sign<span><br></span>in</button>
+          <button>Check<br hidden>out</button>
+          <button>Log<span><br hidden></span>out</button>
+          <button aria-labelledby="total"></button><span id="total">Total<b> due</b></span>"##,
+        tree: r##"
+button "Change plan" [focusable] {press}
+button "Save all" [focusable] {press}
+button "Pay now" [focusable] {press}
+button "Save now" [focusable] {press}
+link "Edit this page" [focusable] {press}
+button "Subtotal" [focusable] {press}
+button "Buy now" [focusable] {press}
+button "Sign in" [focusable] {press}
+button "Checkout" [focusable] {press}
+button "Logout" [focusable] {press}
+button "Total due" [focusable] {press}
+text "Total"
+text "due"
+"##,
+    },
+    Fixture {
         name: "an element between two texts keeps them apart",
         html: r##"<p>Added <b>2</b> mugs<br>to your basket</p>"##,
         tree: r##"
@@ -272,6 +301,23 @@ text "Free"
 "##,
     },
     Fixture {
+        name: "one partly ticked is mixed, and the current one of a set is current",
+        html: r##"<label><input type="checkbox" id="all" checked> All</label>
+       <div role="checkbox" aria-checked="mixed" tabindex="0">Some</div>
+       <nav><a href="#a" aria-current="page">Home</a> <a href="#b" aria-current="false">Help</a>
+       <a href="#c" aria-current="">Jobs</a></nav>
+       <script>document.getElementById("all").indeterminate = true</script>"##,
+        tree: r##"
+checkbox "All" [focusable mixed] {press}
+text "All"
+checkbox "Some" [focusable mixed] {press}
+navigation ""
+  link "Home" [focusable current] {press}
+  link "Help" [focusable] {press}
+  link "Jobs" [focusable] {press}
+"##,
+    },
+    Fixture {
         name: "a select is a combobox whose value is the chosen option",
         html: r##"<label for="c">Country</label>
        <select id="c"><option>France</option><option selected>Spain</option></select>"##,
@@ -333,7 +379,7 @@ form "Login"
        <progress aria-label="Upload" value="30" max="100"></progress>"##,
         tree: r##"
 spinbutton "Qty" = "2" [focusable] {type}
-slider "Volume" = "7" [focusable]
+slider "Volume" = "7" [focusable] {type}
 progressbar "Upload" = "30"
 "##,
     },
@@ -766,6 +812,9 @@ graphics-document "Mark"
         html: r##"<iframe title="Ad" srcdoc="<p>x</p>"></iframe>"##,
         tree: r##"
 iframe "Ad" [focusable]
+  document ""
+    paragraph ""
+      text "x"
 "##,
     },
     Fixture {
@@ -827,6 +876,11 @@ async fn every_fixture_produces_its_expected_tree() {
     let mut failures = Vec::new();
     for f in FIXTURES {
         page.load(f.html).await;
+        // A frame in it has loaded by then too.
+        page.eval(
+            "if (document.readyState !== 'complete') await new Promise((r) => addEventListener('load', r))",
+        )
+        .await;
         let (_, root) = within(page.tree.snapshot()).await.unwrap();
         let got = outline_children(&root);
         let want = expected(f, page.browser.kind()).trim_matches('\n');
@@ -1227,20 +1281,25 @@ async fn diffs_applied_in_order_by_the_daemon_store_rebuild_the_latest_tree() {
 }
 
 #[tokio::test]
-async fn only_the_top_level_document_runs_the_tree_probe() {
+async fn only_the_top_level_document_sends_diffs() {
     let Some(page) = Page::launch().await else {
         return;
     };
-    // Frames share the probe channel; their diffs could not be told apart
-    // from the page's, so the probe stays out of them.
+    // Frames share the probe channel, and their diffs could not be told
+    // apart from the page's.
     page.load(r#"<p>Top</p><iframe srcdoc="<button>In</button>"></iframe>"#)
         .await;
     page.eval(r#"await new Promise((r) => frames[0].document.readyState === "complete" ? r() : frames[0].addEventListener("load", r))"#)
         .await;
-    assert_eq!(
-        page.eval_value("typeof frames[0].__spulProbe").await,
-        "undefined"
-    );
+    let (v, root) = within(page.tree.snapshot()).await.unwrap();
+    assert!(format!("{root:?}").contains("\"In\""), "{root:?}");
+    page.eval(
+        r#"frames[0].document.querySelector("button").textContent = "Out"; await new Promise((r) => setTimeout(r, 50)); document.querySelector("p").textContent = "Changed""#,
+    )
+    .await;
+    let d = diffs_after(&page, v).await;
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(!format!("{d:?}").contains("Out"), "{d:?}");
     page.close().await;
 }
 

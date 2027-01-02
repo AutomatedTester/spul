@@ -1,0 +1,1 @@
+{"session":"s1","locator":{"role":"listitem","within":{"role":"list","name":"Basket"}},"expect":{"count":3}}
