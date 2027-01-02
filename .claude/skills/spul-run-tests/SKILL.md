@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:71fcb8c3fa00c164844060f368e7ab003ce1b97c34aac45c94f95872fdab962f
+# spul:generated sha256:9cbd64f4c8358cb373d52c1a8e0ba60b1b2aaedcfaa61340a6976e08194302b7
 name: spul-run-tests
 description: "Builds and tests a project through Spul and reads the outcome. Use whenever you would run a build or any test in a repository that uses Spul, and when Spul answers with a tool error."
 license: Apache-2.0
@@ -24,7 +24,11 @@ its mind.
    changed since it last passed. `--filter` keeps the
    targets whose id contains a text, such as a package's name. It does not
    look at the names of tests, and one that fits no target runs nothing, which
-   is a tool error.
+   is a tool error. While you work on one test, `--files` or
+   `--name` with `all` runs it
+   alone, and `failed` runs what failed last. None
+   of these says that the other tests pass: run the affected ones before you
+   call the change done.
 3. **Read what was cut.** A long reply, or one over
    `--max-bytes`, ends early. If there are any
    `handles`, a failed test may be missing from the list.

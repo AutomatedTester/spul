@@ -58,6 +58,27 @@ test("a tap adds one", async (session) => {
 
 `npx spul test` runs both. It builds the app first when a file of it changed.
 
+## Run one test
+
+While you write a test, run it alone:
+
+```sh
+npx spul test e2e/counter.test.ts        # the tests in a file, or in a directory
+npx spul test --name "a tap adds one"    # each test whose name has this text in it
+npx spul test --last-failed              # those that failed when they last ran
+```
+
+You can give a file and a name together. A name copied from the output of
+`spul test`, such as `my-app::a tap adds one`, picks that one test. The app is
+still built first when it changed.
+
+This works for your other tests too: those that Node.js's own runner, Vitest,
+Jest, pytest, Django, Minitest or RSpec runs.
+
+Before you commit, run `npx spul test`, or `npx spul test --affected` to leave out
+what has passed and not changed since. A test that passes alone does not say
+that the rest still do.
+
 ## Break it
 
 Change the app so that the button adds two, and run `npx spul test` again. The

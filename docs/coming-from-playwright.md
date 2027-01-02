@@ -325,6 +325,9 @@ shopTest("adds to the basket", async (shop) => {
 | `request.get("/api/products")` | `session.send("shop", { method: "GET", path: "/api/products" })` |
 | `test.skip()`, `test.fixme()` | `test("adds to the basket", { skip: "why" }, ...)` |
 | `test.describe()` | `describe()` from `node:test`, with Spul's `test` in it |
+| `npx playwright test basket.spec.ts` | `npx spul test e2e/basket.test.ts`. It takes directories too, but no line number |
+| `npx playwright test -g "adds a mug"` | `npx spul test --name "adds a mug"`: text as it is written, and not a pattern |
+| `npx playwright test --last-failed` | `npx spul test --last-failed` |
 | `projects`, for two browsers | A run for each: `npx spul test`, and `SPUL_BROWSER=firefox npx spul test` |
 | `viewport`, `locale`, `timezoneId` | `device = { viewport = { width = 390, height = 844 } }` in `[world]`, with `locale` and `timezone` |
 | `colorScheme`, `geolocation`, `permissions`, `userAgent`, `hasTouch`, `reducedMotion` | `color_scheme`, `location`, `permissions`, `user_agent`, `touch` and `reduced_motion` in the same `device`: see below |

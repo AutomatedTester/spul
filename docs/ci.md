@@ -177,6 +177,10 @@ Then run `npx spul ci --filter "${{ matrix.filter }}"`, and put
 The same works for a second browser, with `SPUL_BROWSER: ${{ matrix.browser }}` in
 the step's `env`. A run in one browser is only compared with runs in the same one.
 
+`--filter` picks packages, and not tests. To run a test that failed in CI on your
+own machine, copy its name: `npx spul test --name "my-app::a tap adds one"`. See
+[Run one test](first-test.md#run-one-test).
+
 ## Other CI systems
 
 They need the same four things: the whole git history, `npm ci`, `npx spul ci`,

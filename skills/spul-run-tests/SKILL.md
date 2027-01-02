@@ -21,7 +21,11 @@ its mind.
    changed since it last passed. `{{param test.run filter}}` keeps the
    targets whose id contains a text, such as a package's name. It does not
    look at the names of tests, and one that fits no target runs nothing, which
-   is a tool error.
+   is a tool error. While you work on one test, `{{param test.run files}}` or
+   `{{param test.run name}}` with `{{value test.run selection all}}` runs it
+   alone, and `{{value test.run selection failed}}` runs what failed last. None
+   of these says that the other tests pass: run the affected ones before you
+   call the change done.
 3. **Read what was cut.** A long reply, or one over
    `{{param test.run max_bytes}}`, ends early. If there are any
    `{{field test.run handles}}`, a failed test may be missing from the list.
