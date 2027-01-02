@@ -26,6 +26,7 @@ use tokio::time::{sleep, timeout, timeout_at, Instant};
 use crate::otlp;
 use crate::plan::{Member, Planned};
 use crate::system::CONNECT;
+use crate::wrong_port::WrongPort;
 
 #[cfg_attr(windows, path = "run/group_windows.rs")]
 #[cfg_attr(not(windows), path = "run/group_unix.rs")]
@@ -220,8 +221,10 @@ pub async fn start(
     // One that Spul gave it was free a moment ago.
     if service.port.is_some() && accepts(port).await.is_some() {
         return Err(ToolError::Internal(format!(
-            "service {}: port {} is already taken by another process",
-            planned.name, port
+            "service {0}: port {port} is already taken by another process, such as the app on its \
+             own or another Spul: stop it, or take the port out of [services.{0}] if the app can \
+             listen on the one that PORT names",
+            planned.name
         )));
     }
     let member = Member::start(&planned.name);
@@ -234,13 +237,22 @@ pub async fn start(
     let mut running = Running { member, process };
     running.process.group.listens_on(port);
     let deadline = Instant::now() + limit;
+    let mut wrong = WrongPort::of(planned, port, vars, limit / 4);
     loop {
         if let Some(why) = running.why_exited("before it was ready").await {
-            return Err(why);
+            return Err(match wrong.taken(&running.output()) {
+                Some(taken) => failed(&running.process, &format!("exited: it {taken}")),
+                None => why,
+            });
         }
         let ready = timeout_at(deadline, is_ready(port, service.ready.as_deref())).await;
         if ready == Ok(true) {
             return Ok(running);
+        }
+        if let Some(wrong) = wrong.look(&running.output()).await {
+            let _ = running.process.halt().await;
+            running.process.drain().await;
+            return Err(failed(&running.process, &wrong));
         }
         if Instant::now() >= deadline {
             let _ = running.process.halt().await;

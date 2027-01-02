@@ -11,7 +11,10 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
     world::{NetworkMode, World},
 };
-use spul_service::databases::{Databases, Shut};
+use spul_service::{
+    databases::{Databases, Shut},
+    turns::Turns,
+};
 use spul_world::{
     addresses::Addresses,
     gate::Mode,
@@ -27,6 +30,8 @@ const BUILDER: &str = "migrate";
 #[derive(Debug, Clone)]
 pub(crate) struct Shared {
     pub databases: Databases,
+    /// Whose turn it is on the ports that services have of their own.
+    pub turns: Turns,
     outside: Outsides,
 }
 
@@ -50,7 +55,11 @@ impl Shared {
             let (root, its) = (root.clone(), its.clone());
             Box::pin(async move { shut(root, its.get()?).await })
         });
-        Shared { databases, outside }
+        Shared {
+            databases,
+            turns: Turns::default(),
+            outside,
+        }
     }
 
     pub(crate) fn outside(&self) -> ToolResult<Arc<Outside>> {

@@ -54,6 +54,7 @@ use spul_service::{
     ports::{self, Port},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
+    turns::Turn,
     Clocks, DatabaseUrl, Recipe, Redis, Servers,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
@@ -602,8 +603,9 @@ pub(crate) struct Live {
     probe: ProbeAccess,
     gate: Arc<ServiceGate>,
     running: Mutex<Vec<Running>>,
-    /// Those that Spul gave its services, until they have stopped.
-    _ports: Vec<Port>,
+    /// The ports of its services, until they have stopped: those that Spul
+    /// gave them, and its turn on those they have of their own.
+    _ports: (Vec<Port>, Vec<Turn>),
     /// The slice's services, and those of them with a probe.
     services: Vec<String>,
     probed: BTreeSet<String>,
@@ -2177,6 +2179,7 @@ pub(crate) async fn code_of(root: &Path, slice: &str) -> EngineResult<String> {
 /// databases built, so that what is wrong with them is said before the
 /// session has a run.
 pub(crate) struct Prepared {
+    turns: Vec<Turn>,
     /// Answers for other hosts.
     outside: Arc<Outside>,
     root: PathBuf,
@@ -2244,7 +2247,15 @@ impl Prepared {
         let path = tape_path.as_deref().unwrap_or_default();
         let reliance = gate::Reliance::on(root, world, tape.as_ref(), path);
         let tape = (tape, tape_path, reliance);
-        Prepared::with((root, shared), world, config, planned, tape, recording).await
+        Prepared::with(
+            (root, shared, test),
+            world,
+            config,
+            planned,
+            tape,
+            recording,
+        )
+        .await
     }
 
     /// One service alone, with a tape that answers for the others.
@@ -2259,11 +2270,12 @@ impl Prepared {
         planned.retain(|p| p.name == service);
         let reliance = gate::Reliance::on_checked(Some(tape), path);
         let tape = (Some(tape.clone()), Some(path.to_owned()), reliance);
-        Prepared::with((root, shared), world, config, planned, tape, None).await
+        // A check is a session of no test.
+        Prepared::with((root, shared, None), world, config, planned, tape, None).await
     }
 
     async fn with(
-        (root, shared): (&Path, &Shared),
+        (root, shared, test): (&Path, &Shared, Option<&str>),
         world: &World,
         config: ServicesConfig,
         planned: Vec<Planned>,
@@ -2271,10 +2283,13 @@ impl Prepared {
         recording: Option<(gate::Recording, String)>,
     ) -> EngineResult<Prepared> {
         let load = probes(root, &planned)?;
+        // Before it has databases of its own, or a browser.
+        let turns = shared.turns.take(&planned, test).await?;
         let recipes = recipes(root, &config, &planned)?;
         let databases = shared.databases.servers(recipes);
         let (databases, redis) = tokio::try_join!(databases, redis(&config, &planned))?;
         Ok(Prepared {
+            turns,
             outside: shared.outside()?,
             root: root.to_path_buf(),
             world: world.clone(),
@@ -2294,6 +2309,7 @@ impl Prepared {
     /// settled. On an error nothing is left running.
     pub(crate) async fn raise(self, behind: Behind<'_>) -> EngineResult<Arc<Live>> {
         let Prepared {
+            turns,
             outside,
             root,
             world,
@@ -2555,7 +2571,7 @@ impl Prepared {
             probe,
             gate: Arc::new(gate),
             running: Mutex::new(running),
-            _ports: ports,
+            _ports: (ports, turns),
             services: planned.iter().map(|p| p.name.clone()).collect(),
             probed,
             probes,

@@ -1071,13 +1071,16 @@ async fn sessions_of_a_service_with_a_port_of_its_own_take_turns() {
     assert!(error.message.contains(why), "{}", error.message);
     assert!(error.message.contains("[services."), "{}", error.message);
 
-    let (second, third) = (tokio::spawn(new("two")), tokio::spawn(new("three")));
+    let mut others = tokio::task::JoinSet::new();
+    others.spawn(new("two"));
+    others.spawn(new("three"));
     // Long enough for either to have failed as the port was taken.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(!second.is_finished() && !third.is_finished());
+    assert!(others.try_join_next().is_none());
     end(first).await;
-    end(second.await.unwrap().unwrap()).await;
-    end(third.await.unwrap().unwrap()).await;
+    while let Some(next) = others.join_next().await {
+        end(next.unwrap().unwrap()).await;
+    }
 }
 
 #[tokio::test]
