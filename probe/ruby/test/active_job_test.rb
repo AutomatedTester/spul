@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "minitest/autorun"
+require "tmpdir"
 require_relative "fake_daemon"
 require_relative "postgres_server"
 
@@ -36,9 +37,10 @@ class ActiveJobTest < Minitest::Test
   # Yields what does a line of Ruby in the web server, its connection, and
   # the job runner's processes.
   def running(mode, more = {})
-    skip PostgresServer.missing if PostgresServer.missing
+    skip PostgresServer.missing if PostgresServer.missing && !more["DATABASE_URL"]
     skip "no fork here" if mode == "fork" && !Process.respond_to?(:fork)
-    env = { "DATABASE_URL" => PostgresServer.database("jobs_#{rand(1_000_000_000)}"), "MODE" => mode, **more }
+    env = { "MODE" => mode, **more }
+    env["DATABASE_URL"] ||= PostgresServer.database("jobs_#{rand(1_000_000_000)}")
     runner = FakeDaemon.new(clock: "virtual", seed: 0)
     # Rails takes a while to load, so both load at once.
     runner.start(nil, file: APP, args: ["jobs"], env:)
@@ -65,6 +67,26 @@ class ActiveJobTest < Minitest::Test
   # What the job runner recorded of the jobs of one class, or of one job.
   def steps(jobs, name, id = nil)
     jobs.bodies("job").map { |m| m["body"] }.select { |b| b["job"] == name && [nil, b["id"]].include?(id) }.map { |b| b["phase"] }
+  end
+
+  # Rails' own default for its jobs, where the clock is the probe's too.
+  %w[fork async].each do |mode|
+    define_method(:"test_a_job_in_sqlite_is_tried_again_once_the_clock_gets_there_#{mode}") do
+      Dir.mktmpdir do |dir|
+        running(mode, "DATABASE_URL" => "sqlite3:#{dir}/jobs.sqlite3?timeout=5000") do |act, web, jobs|
+          act.call("SpulProbe::Trace.in(SpulProbe::Trace.parse('#{TRACE}')) { ReceiptJob.perform_later(fails: true) }")
+          # In about ten minutes, as Active Job has it.
+          due = jobs.wait_for("queued").first.dig("body", "due_ms")
+          act.call("TimeJob.perform_later")
+          jobs.wait_for("finished", 1)
+          jobs.peers.dup.each { |peer| peer.ask("clock.advance", to_ms: due) }
+          receipts = jobs.wait_for("finished", 2).select { |m| m["body"]["job"] == "ReceiptJob" }
+          assert_equal [ID], receipts.map { |m| m["origin"]["trace_id"] }
+          # The jobs' own queries, and not those of the queue.
+          assert_equal ["SELECT datetime('now')", "SELECT 'sent'"], jobs.bodies("query").map { |m| m["body"]["statement"] }.grep(/\ASELECT/)
+        end
+      end
+    end
   end
 
   %w[fork async].each do |mode|
