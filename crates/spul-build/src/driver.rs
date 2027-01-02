@@ -22,7 +22,7 @@ use crate::components::Components;
 use crate::graph::Graph;
 use crate::lead::Lead;
 use crate::npm::Npm;
-use crate::pick::{self, Names, Pick};
+use crate::pick::{self, Language, Names, Pick};
 use crate::python::Python;
 use crate::ruby::Ruby;
 use crate::{files, services, world, BuildAdapter, Commands, Target};
@@ -467,7 +467,14 @@ impl Driver {
                             if let Some(picks) = picks {
                                 let nodes = members.iter().zip(&hashes).zip(&picks);
                                 return nodes
-                                    .map(|((m, hash), p)| (adapter.test_picked(m, hash, p), None))
+                                    .map(|((m, hash), pick)| {
+                                        // All of them is as without a pick.
+                                        if *pick == Pick::default() {
+                                            let mut ran = adapter.test_timed_nodes(&[*m], &[*hash]);
+                                            return ran.remove(0);
+                                        }
+                                        (adapter.test_picked(m, hash, pick), None)
+                                    })
                                     .collect();
                             }
                             adapter.test_timed_nodes(&members, &hashes)
@@ -545,7 +552,11 @@ impl Driver {
             }
         }
         // That a target's tests cannot be picked from matters only where the
-        // picked ones may be there: nothing else has them.
+        // picked ones may be there: nothing else has them, or its files or
+        // what failed in it were asked for.
+        if picking.as_ref().is_some_and(Picking::names_targets) {
+            unpicked.clear();
+        }
         let others = slots.iter().enumerate();
         let mut others = others.filter(|(slot, _)| !unpicked.contains(slot));
         if others.any(|(_, items)| items.as_ref().is_some_and(|i| !i.is_empty())) {
@@ -637,9 +648,11 @@ impl Driver {
         });
         picking.targets = of_package.filter(|ids| !ids.is_empty());
         if let Some(files) = &params.files {
-            let mut places = Vec::new();
+            // A directory can be in a project of each language.
+            let mut places: BTreeMap<Language, Vec<(String, PathBuf)>> = BTreeMap::new();
             for adapter in &self.adapters {
-                places.extend(adapter.places()?);
+                let of = places.entry(adapter.language()).or_default();
+                of.extend(adapter.places()?);
             }
             let root = world::normalize(&self.root);
             let mut by_target: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
@@ -657,7 +670,10 @@ impl Driver {
                 if !path.exists() {
                     return no_tests("is not in the repository");
                 }
-                let targets = pick::at(&places, &path);
+                let of_path = places.iter().filter(|(l, _)| l.can_be(&path));
+                let targets: BTreeSet<&str> = of_path
+                    .flat_map(|(_, places)| pick::at(places, &path))
+                    .collect();
                 if targets.is_empty() {
                     return no_tests("is in no project whose tests Spul can pick from");
                 }
@@ -805,6 +821,12 @@ impl Picking {
             }
         };
         Some(Pick { files, names })
+    }
+
+    /// Whether the targets it is for were asked for, and not looked through
+    /// for a name.
+    fn names_targets(&self) -> bool {
+        self.targets.is_some() || self.files.is_some() || self.failing.is_some()
     }
 
     /// Leaves only the test whose whole name was given, if there is one:
@@ -1207,10 +1229,11 @@ impl Results {
         failing.extend(failed.iter().cloned());
         let last = self.nodes.get_mut(&node.id);
         if let Some(last) = last.filter(|l| l.hash == node.hash) {
-            for item in items.iter().filter(|i| failed.contains(&i.name)) {
-                last.items.retain(|i| i.name != item.name);
-                last.items.push(item.clone());
-            }
+            // Two tests can have one name, and one of them can have passed.
+            let of_failed = |i: &RunItem| failed.contains(&i.name);
+            last.items.retain(|i| !of_failed(i));
+            last.items
+                .extend(items.iter().filter(|i| of_failed(i)).cloned());
         }
     }
 

@@ -44,7 +44,7 @@ use spul_protocol::{
 
 use crate::driver::Config;
 use crate::npm::{Npm, Reports};
-use crate::pick::Pick;
+use crate::pick::{covers_too_little, Pick};
 use crate::world::{closure, normalize};
 use crate::{
     angular, files, junit, one_by_one, vite, BuildAdapter, Commands, Target, TargetKind, Timed,
@@ -686,7 +686,10 @@ impl Components {
         let reports = Reports::new()?;
         let mut cmd = Command::new("node");
         cmd.arg("--test");
-        if let Some(pattern) = pick.and_then(|p| p.pattern(target)) {
+        // A test that another makes runs only if that one does, so each name's
+        // outermost suite or test is asked for.
+        let pattern = pick.and_then(|p| p.outermost(target).or_else(|| p.pattern(target)));
+        if let Some(pattern) = pattern {
             cmd.arg(format!("--test-name-pattern=/{pattern}/"));
         }
         cmd.arg(format!("--test-reporter={}", reports.reporter_url()))
@@ -710,8 +713,10 @@ impl Components {
             })?);
         }
         if let Some(pick) = pick {
+            // One that is not picked can have run too, and failed.
+            let told = found.iter().any(|i| i.outcome == ItemOutcome::Fail);
             found.retain(|i| pick.keeps(i, &root));
-            if found.is_empty() && !out.status.success() {
+            if !out.status.success() && !told && !covers_too_little(&out) {
                 found.push(item(target, ItemOutcome::Fail, Some(failure(&out))));
             }
         } else if found.is_empty() {

@@ -20,7 +20,7 @@ use spul_protocol::{
 use crate::built::{Built, Files};
 use crate::driver::Config;
 use crate::output::Written;
-use crate::pick::{is_whole, Pick};
+use crate::pick::{covers_too_little, Pick};
 use crate::projects::{self, Manager, Package};
 use crate::world::{normalize, resolve, Modules};
 use crate::{files, junit, one_by_one, runners, BuildAdapter, Commands, Target, TargetKind, Timed};
@@ -149,7 +149,10 @@ impl BuildAdapter for Npm {
     fn places(&self) -> ToolResult<Vec<(String, PathBuf)>> {
         let packages = self.packages()?;
         let place = |p: &Package| (format!("{PREFIX}{}", p.name), normalize(&p.dir));
-        Ok(packages.iter().map(place).collect())
+        let tested = packages
+            .iter()
+            .filter(|p| p.manifest.script(TEST).is_some());
+        Ok(tested.map(place).collect())
     }
 
     fn test_picked(&self, targets: &[String], hash: &str, pick: &Pick) -> ToolResult<Vec<RunItem>> {
@@ -688,29 +691,28 @@ impl Npm {
             }
             let asked = pick.map(|k| (k, k.pattern(&p.name)));
             let mut asked = asked.as_ref().map(|(k, names)| (*k, names.as_deref()));
-            let (reports, out, mut found) = self.run_tests(script, p, dep_hash, asked)?;
+            let (mut reports, mut out, mut found) = self.run_tests(script, p, dep_hash, asked)?;
             if let Some(pick) = pick {
-                let has = |found: &[RunItem]| {
-                    let mut tests = found.iter().filter(|i| !is_whole(&i.name));
-                    tests.any(|i| pick.keeps(i, &p.dir))
-                };
                 // A test that another made has not run, as that one's name
                 // is not asked for.
                 let wider = pick.outermost(&p.name);
-                if let Some(wider) = wider.as_deref().filter(|_| !has(&found)) {
-                    asked = Some((pick, Some(wider)));
-                    found = self.run_tests(script, p, dep_hash, asked)?.2;
+                if let Some(wider) = wider.filter(|_| !pick.is_found(&found, &p.dir)) {
+                    asked = Some((pick, Some(&wider)));
+                    (reports, out, found) = self.run_tests(script, p, dep_hash, asked)?;
                 }
-                if found.is_empty() && !reports.any() {
+                let failed = !out.status.success();
+                if found.is_empty() && !reports.any() && !failed {
                     return Err(ToolError::NotImplemented(
                         "running some of the tests of a package whose `test` script starts \
                          none of Node.js's test runner, Vitest and Jest",
                     ));
                 }
+                // One that is not picked can have run too, and failed.
+                let told = found
+                    .iter()
+                    .any(|i| matches!(i.outcome, ItemOutcome::Fail | ItemOutcome::ToolError));
                 found.retain(|i| pick.keeps(i, &p.dir));
-                // What the script says of its tests as a whole, such as how
-                // much of the code they cover, is of all of them.
-                if found.is_empty() && !out.status.success() {
+                if failed && !told && !covers_too_little(&out) {
                     found.push(item(t, ItemOutcome::Fail, Some(failure(&out))));
                 }
             } else if found.is_empty() {
