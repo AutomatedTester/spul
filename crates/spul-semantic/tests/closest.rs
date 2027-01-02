@@ -78,7 +78,7 @@ fn a_name_in_other_letter_case_or_only_a_part_of_one_comes_before_a_misspelt_one
         "document",
         "",
         vec![
-            leaf("near", "button", "Pays"),
+            leaf("near", "button", "Pey"),
             leaf("part", "button", "Pay now"),
             leaf("case", "button", "PAY"),
         ],
