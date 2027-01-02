@@ -19,7 +19,7 @@ ajv.addSchema(read(join(spec, "services.schema.json")) as object);
 
 const paramsDef: Record<Method, string> = {
   "session.new": "SessionNewParams",
-  "session.end": "SessionRef",
+  "session.end": "SessionEndParams",
   "app.open": "AppOpenParams",
   "act.perform": "ActPerformParams",
   "tree.get": "TreeGetParams",
