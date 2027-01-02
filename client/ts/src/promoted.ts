@@ -55,7 +55,7 @@ export async function runPromoted(
     }
     // The body's own error wins over one from ending the session.
     try {
-      await session.end();
+      await session.end({ failed: failed !== undefined && toolErrorOf(failed.error) === undefined });
     } catch (error) {
       if (!failed) throw error;
     }

@@ -139,6 +139,12 @@ pub trait Engine: Send + Sync + 'static {
         None
     }
 
+    /// The test of a session that is about to end failed, by its client's
+    /// account: on a check of its own, perhaps, which no call showed.
+    async fn session_failed(&self, _session: &Session) -> EngineResult<()> {
+        Ok(())
+    }
+
     /// A session was ended. Engines release what they opened.
     async fn session_ended(&self, _session: &Session) -> EngineResult<()> {
         Ok(())

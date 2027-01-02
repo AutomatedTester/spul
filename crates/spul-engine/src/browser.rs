@@ -1550,6 +1550,14 @@ impl Browsers {
         Ok(())
     }
 
+    /// Fails the session's run: its test failed. One that is already gone,
+    /// as at a shutdown, has its outcome.
+    pub(crate) fn fail(&self, session: &Session) {
+        if let Some(live) = self.live_of(&session.id) {
+            live.verdict.fail();
+        }
+    }
+
     pub(crate) async fn end(&self, session: &Session) -> EngineResult<()> {
         let _underway = match self.is_native(session) {
             true => Some(self.underway.read().await),

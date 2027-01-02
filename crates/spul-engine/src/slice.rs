@@ -1979,6 +1979,14 @@ impl Slices {
         }
     }
 
+    /// Fails the session's run: its test failed. One that is already gone,
+    /// as at a shutdown, has its outcome.
+    pub(crate) fn fail(&self, session: &Session) {
+        if let Ok(live) = self.live_of(session) {
+            live.scribe.verdict.fail();
+        }
+    }
+
     pub(crate) async fn end(&self, session: &Session) -> EngineResult<()> {
         let live = self.live.lock().expect("slices lock").remove(&session.id);
         match live {

@@ -653,6 +653,15 @@ impl Engine for Wired {
         Ok(Some(SessionSnapshot::new(&key, saved)))
     }
 
+    async fn session_failed(&self, session: &Session) -> EngineResult<()> {
+        if session.client == SessionClient::None {
+            self.slices.fail(session);
+        } else {
+            self.browsers.fail(session);
+        }
+        Ok(())
+    }
+
     async fn session_ended(&self, session: &Session) -> EngineResult<()> {
         if session.client == SessionClient::None {
             return self.slices.end(session).await;

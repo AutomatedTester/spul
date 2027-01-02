@@ -422,7 +422,10 @@ export class Session {
     return [...requests, ...(await readAll<SentRequest>(this.caller, handles))];
   }
 
-  async end(): Promise<void> {
-    await this.caller.call("session.end", { session: this.id });
+  /** `failed`: the session's test failed. Spul cannot see that when the
+   * check was the test's own, such as `node:assert`'s, and would record the
+   * run as a pass. Not for an error that is Spul's (`toolErrorOf`). */
+  async end(options: { failed?: boolean } = {}): Promise<void> {
+    await this.caller.call("session.end", { session: this.id, ...(options.failed && { failed: true }) });
   }
 }

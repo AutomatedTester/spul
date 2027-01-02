@@ -19,8 +19,8 @@ use spul_protocol::{
         ActPerformParams, ActPerformResult, Capability, DivergeParams, Error, ErrorKind,
         HandleReadParams, HttpSendParams, ItemOutcome, Method, NextCall, Node, Outcome,
         RequestListParams, RequestListResult, RunItem, RunPoint, RunResult, SentRequest,
-        SessionClient, SessionForkParams, SessionForkResult, SessionNewParams, SessionNewResult,
-        SessionPromoteParams, SessionPromoteResult, SessionRef, SessionSnapshot,
+        SessionClient, SessionEndParams, SessionForkParams, SessionForkResult, SessionNewParams,
+        SessionNewResult, SessionPromoteParams, SessionPromoteResult, SessionSnapshot,
         TimelineQueryParams, TreeGetParams, TreeOp,
     },
     timeline::{Event, Stream},
@@ -295,14 +295,15 @@ impl Daemon {
         error
     }
 
-    async fn session_end(&self, params: SessionRef) -> EngineResult<Value> {
+    async fn session_end(&self, params: SessionEndParams) -> EngineResult<Value> {
         let entry = self
             .sessions
             .lock()
             .expect("session map lock")
             .remove(&params.session)
             .ok_or_else(|| unknown_session(&params.session))?;
-        detached(end(self.engine.clone(), self.runs.clone(), entry)).await?;
+        let failed = params.failed == Some(true);
+        detached(end(self.engine.clone(), self.runs.clone(), entry, failed)).await?;
         Ok(json!({}))
     }
 
@@ -313,7 +314,7 @@ impl Daemon {
             sessions.drain().map(|(_, entry)| entry).collect()
         };
         for entry in left {
-            let _ = detached(end(self.engine.clone(), self.runs.clone(), entry)).await;
+            let _ = detached(end(self.engine.clone(), self.runs.clone(), entry, false)).await;
         }
     }
 
@@ -518,8 +519,9 @@ impl Daemon {
                 // Leave no half-replayed session behind.
                 guard.id = None;
                 let _ = self
-                    .session_end(SessionRef {
+                    .session_end(SessionEndParams {
                         session: session.id.clone(),
+                        failed: None,
                     })
                     .await;
                 if matches!(
@@ -1761,11 +1763,12 @@ fn ended_on(method: Method, events: &[Event]) -> Option<u64> {
 
 /// Ends a session the session map no longer holds: once its last call
 /// finishes, keeps its run's steps for `session.fork`, then lets the
-/// engine release it.
+/// engine release it. `failed` says that its client said its test failed.
 async fn end(
     engine: Arc<dyn Engine>,
     runs: Arc<Mutex<Runs>>,
     entry: Arc<Entry>,
+    failed: bool,
 ) -> EngineResult<()> {
     let _turn = entry.turn.lock().await;
     entry.ended.store(true, Ordering::SeqCst);
@@ -1791,7 +1794,12 @@ async fn end(
             kept
         })
     };
-    let ended = engine.session_ended(&entry.session).await;
+    let told = match failed {
+        true => engine.session_failed(&entry.session).await,
+        false => Ok(()),
+    };
+    // Whatever came of that, what the session holds is released.
+    let ended = engine.session_ended(&entry.session).await.and(told);
     // Beside the run, once the store has it finished, for a daemon that
     // did not run it. Failing to keep it costs only forks from elsewhere,
     // so the session still ends.
@@ -1824,7 +1832,7 @@ impl Drop for EndUnlessKept {
         if let Some(entry) = entry {
             let (engine, runs) = (self.engine.clone(), self.runs.clone());
             tokio::spawn(async move {
-                let _ = end(engine, runs, entry).await;
+                let _ = end(engine, runs, entry, false).await;
             });
         }
     }
@@ -1901,8 +1909,9 @@ mod tests {
         // The call found its entry, then lost the race to session.end.
         let stale = daemon.entry(&id).unwrap();
         daemon
-            .session_end(SessionRef {
+            .session_end(SessionEndParams {
                 session: id.clone(),
+                failed: None,
             })
             .await
             .unwrap();
@@ -1916,7 +1925,7 @@ mod tests {
     #[test]
     fn params_the_types_cannot_read_are_a_tool_error() {
         // The schema already accepted them, so the types and schema disagree.
-        let e = decode::<SessionRef>(Method::SessionNew, json!({})).unwrap_err();
+        let e = decode::<SessionEndParams>(Method::SessionNew, json!({})).unwrap_err();
         assert_eq!(e.data.kind, ErrorKind::ToolError);
     }
 
