@@ -403,5 +403,8 @@ mod tests {
         assert!(tells(r#"{"s":"E",  "msg":"Address already in use"}"#));
         assert!(tells(r#"{"s":"F",  "msg":"aborting"}"#));
         assert!(!tells(r#"{"s":"I",  "msg":"Shutting down"}"#));
+        // Where it crashed, which it does not call an error.
+        let frame = r#"{"s":"I",  "msg":"Frame","attr":{"frame":{"s":"main"}}}"#;
+        assert!(tells(frame));
     }
 }
