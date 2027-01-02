@@ -18,17 +18,21 @@ before you start.
   works out how to run it and writes a first test. [Your first
   test](https://github.com/spul-dev/spul/blob/trunk/docs/first-test.md) goes on
   from there.
-- It runs on Linux, macOS and Windows, with Node.js 22.18 or newer, in Chrome, Edge
-  and Firefox. It gets a browser when the machine has none.
+- It runs on Linux with glibc 2.28 or newer, macOS and Windows, with Node.js 22.18
+  or newer, in Chrome, Edge and Firefox. CI tests Chrome and Firefox on Linux and
+  Windows, and much less on macOS and in Edge. It gets a browser when the machine
+  has none.
 
 ### Tests
 
 - Tests find things by role and name, and act with real input. They have no waits
   and no retries: Spul goes on once the app has settled.
 - When a test fails that passed before, Spul names the first thing that differs
-  between the two runs, down to a service's database query.
-- Each test runs on a clock and a seed that Spul controls, and reaches only the
-  network that `spul.toml` names. Fixtures and recorded tapes answer the rest.
+  between the two runs, down to a database query where Spul records
+  them.
+- In a test with a `[world]`, which `spul init` writes, Spul controls the clock and
+  the seed. Requests go only to what `spul.toml` names: services, fixtures, recorded
+  tapes, and hosts that you let through.
 - One component can be tested alone, in a real browser.
 - `spul test --affected` runs only the tests that a change can reach, and `spul
   gaps` lists what a change leaves untested.

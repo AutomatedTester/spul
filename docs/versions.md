@@ -7,7 +7,8 @@ which changes an update may bring, and which it may not.
 
 - **A patch release**, such as 0.1.0 to 0.1.1, fixes things and may add to them. It
   does not change or take away anything in the list below on purpose. When it
-  does by mistake, that is a bug.
+  does by mistake, that is a bug. The one exception is a security fix
+  that cannot be made without it, and the changelog then says so.
 - **A minor release**, such as 0.1 to 0.2, may change or take away things in the
   list. The [changelog](../CHANGELOG.md) then says what, under "Breaking changes",
   and what to do about it.
@@ -19,16 +20,19 @@ minor ones. So you choose when a breaking change comes.
 
 - What `@spul/test` exports to your tests.
 - The settings in `spul.toml`.
-- The commands and options that `spul --help` lists, and their exit codes.
+- The commands that `spul --help` lists under "Commands", with their options, and
+  the exit codes. `mock-server` is for building clients, and may change.
 - The [error codes](errors), such as `no-browser`.
 
 ## What may change in any release
 
 - **The words and layout of what Spul prints**, and of the live view. In a script,
-  use exit codes and `--json`.
-- **The protocol**: the messages of the daemon, the tools of `spul mcp` and what
-  `--json` prints. Each is meant to last, but they still grow with what agents
-  need. The changelog names any change that breaks a client.
+  go by exit codes. If you need more, `spul test run --json` and the other commands
+  under "Protocol methods" print JSON, which the next point is about.
+- **The protocol**: the messages of the daemon, the tools of `spul mcp`, and the
+  commands under "Protocol methods" with what their `--json` prints. Each is
+  meant to last, but they still grow with what agents need. The changelog names any
+  change that breaks a client.
 - **The format of recordings** in `target/spul/`. Treat them as something to look at
   for a while, not as an archive. A new version may not read old ones, or may find
   no earlier pass to compare a failure with until the tests have passed once more.
@@ -45,8 +49,8 @@ no longer read yours is a minor one, and says how to record them again.
 
 Support for a version of Node.js, a browser or a framework can end in a minor
 release, and the changelog says so. [Supported frameworks](frameworks.md) has what
-CI tests now. Chrome and Firefox update by themselves, and Spul follows with patch
-releases.
+CI tests now. Browsers update by themselves. When an update breaks something in
+Spul, we fix it in a patch release where we can.
 
 ## From 1.0
 

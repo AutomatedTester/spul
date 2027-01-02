@@ -9,10 +9,10 @@ instead, where only Spul's maintainers can read it.
 Say which version of Spul, which system and which browser you use, and how to
 make the problem happen. A small example helps most.
 
-You get an answer within a week. We tell you whether we see it as a security
-problem, and then how the fix is going. Once the fix is released we publish an
-advisory, which names you if you like. Please keep the problem to yourself until
-then.
+We aim to answer within a week, and to say whether we see it as a security
+problem. When the fix for one is released, we publish an advisory, which names you
+if you like. Please keep the problem to yourself until then, or until a date that
+we agree on.
 
 ## Which versions get fixes
 
@@ -43,8 +43,8 @@ These are security problems, among others:
 - A web page from elsewhere can use the daemon, the live view or the WebDriver
   endpoint.
 - A session does what its capabilities do not allow.
-- A value that [`redact`](spec/world.md) names, or a password that Spul says it
-  leaves out, is in a recording or a tape.
+- A recording or a tape holds a value that [the rules for
+  redaction](spec/world.md#redaction) say is left out of it.
 - Spul sends something that [What Spul sends](docs/telemetry.md) does not name.
 
 A problem in Chrome, Edge, Firefox or Selenium Manager belongs with its makers.
