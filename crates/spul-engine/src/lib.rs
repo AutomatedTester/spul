@@ -1240,8 +1240,8 @@ fn first_divergences(
 /// failed on another, such as `node:assert`'s, ended as a pass: it would be
 /// shown as one, and be the baseline of later runs. Nothing says which run
 /// failed when the test also passed, as in a suite that runs in two
-/// browsers, and a run that failed already says it: those stay as they are.
-/// Best effort, as explaining is.
+/// browsers, and a run that failed, or that a tool error ended, already says
+/// what went wrong: those stay as they are. Best effort, as explaining is.
 fn fail_sessions(store: &Store, items: &[RunItem], made: &[String]) {
     let named = |outcome| -> HashSet<&str> {
         let of = items.iter().filter(|item| item.outcome == outcome);
@@ -1254,7 +1254,7 @@ fn fail_sessions(store: &Store, items: &[RunItem], made: &[String]) {
         .collect();
     for test in failed.difference(&passed) {
         let of_test = || runs.iter().filter(|r| r.test.as_deref() == Some(*test));
-        if of_test().all(|r| r.outcome != RunOutcome::Fail) {
+        if of_test().all(|r| r.outcome == RunOutcome::Pass) {
             for run in of_test() {
                 let _ = store.fail_passed(&run.id);
             }
