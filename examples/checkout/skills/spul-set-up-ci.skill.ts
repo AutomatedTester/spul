@@ -65,7 +65,7 @@ scenario("spul-set-up-ci", "tests that need files git ignores pass in CI too", {
       const unanswered = await inClone(project, async (clone) => {
         const { code, stdout } = await ci(agent, clone);
         if (code === 0) return "";
-        const run = / run (r-[\w-]+)/.exec(stdout)?.[1];
+        const run = /the run is (r-[\w-]+)/.exec(stdout)?.[1];
         assert.ok(run !== undefined, stdout);
         return (await agent.commandIn((args) => clone.spul(args), "query", run, "--stream", "network")).stdout;
       });
