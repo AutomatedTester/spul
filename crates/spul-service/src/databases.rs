@@ -730,7 +730,8 @@ mod tests {
             let (_dir, mut recipes) = from("one");
             recipes.insert("stock".into(), recipes["cart"].clone());
             let databases = Databases::default();
-            let served = databases.servers_of(recipes, |_| Ok(files)).await.unwrap();
+            let served = databases.servers_of(recipes, |_| Ok(files), None);
+            let served = served.await.unwrap();
             assert_eq!(files.built.lock().unwrap().len(), servers);
             let urls = served.urls();
             for name in ["cart", "stock"] {
@@ -739,6 +740,51 @@ mod tests {
                 assert!(urls[name]["QUEUE_URL"].ends_with(&format!("{name}_queue")));
             }
             assert!(served.stop().await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slice_starts_from_what_another_left_in_its_databases() {
+        for apart in [false, true] {
+            let files: &'static Files = Box::leak(Box::new(Files {
+                apart,
+                ..Files::default()
+            }));
+            let (_dir, mut recipes) = from("one");
+            recipes.insert("stock".into(), recipes["cart"].clone());
+            let databases = Databases::default();
+            let start = |saved| databases.servers_of(recipes.clone(), |_| Ok(files), saved);
+            let write = |servers: &Servers, text: &str| {
+                for (name, urls) in servers.urls() {
+                    let file = urls["QUEUE_URL"].strip_prefix("file:").unwrap().to_owned();
+                    std::fs::write(file, format!("{name} {text}")).unwrap();
+                }
+            };
+            let read = |servers: &Servers| {
+                let urls = servers.urls().into_values();
+                let files = urls.map(|urls| urls["QUEUE_URL"].clone());
+                let text = files.map(|f| std::fs::read_to_string(&f["file:".len()..]).unwrap());
+                text.collect::<Vec<_>>()
+            };
+            let first = start(None).await.unwrap();
+            write(&first, "signed in");
+            let saved = first.keep().await.unwrap();
+            let built = files.built.lock().unwrap().len();
+
+            // Twice, as the first changes only its own.
+            for _ in 0..2 {
+                let next = start(Some(&saved)).await.unwrap();
+                assert_eq!(read(&next), ["cart signed in", "stock signed in"]);
+                write(&next, "changed");
+            }
+            assert_eq!(files.built.lock().unwrap().len(), built);
+            assert_eq!(read(&start(None).await.unwrap()), ["", ""]);
+
+            // Never a start from half of it.
+            recipes.insert("later".into(), recipes["cart"].clone());
+            let start = databases.servers_of(recipes.clone(), |_| Ok(files), Some(&saved));
+            let why = start.await.unwrap_err().to_string();
+            assert!(why.contains("later"), "{why}");
         }
     }
 

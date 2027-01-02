@@ -197,3 +197,22 @@ async fn a_server_that_stops_or_is_dropped_leaves_nothing_behind() {
         assert!(!dir.exists());
     }
 }
+
+#[tokio::test]
+async fn a_server_starts_from_what_another_was_left_with() {
+    let databases = Databases::default();
+    let Some(one) = serve(&databases, &empty()).await else {
+        return;
+    };
+    let order = doc! {"insert": "orders", "documents": [{"_id": 1}]};
+    one.ask("shop", order).await.unwrap();
+    let saved = Box::new(one).keep().await.unwrap();
+    for _ in 0..2 {
+        let next = saved.clone().serve().await.unwrap();
+        let next = *next.into_any().downcast::<Mongodb>().unwrap();
+        assert_eq!(orders(&next).await, 1);
+        let order = doc! {"insert": "orders", "documents": [{"_id": 2}]};
+        next.ask("shop", order).await.unwrap();
+        next.stop().await.unwrap();
+    }
+}
