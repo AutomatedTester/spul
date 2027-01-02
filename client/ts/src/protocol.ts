@@ -967,8 +967,18 @@ export interface Methods {
   "build.run": { params: { targets?: string[]; filter?: string; max_bytes?: number }; result: RunResult };
   "test.run": {
     /** files: test files or directories, relative to the repository. name:
-     * what the names of the tests to run contain, as RunItem.name has them. */
-    params: { selection: "all" | "affected" | "failed"; filter?: string; files?: string[]; name?: string; max_bytes?: number };
+     * what the names of the tests to run contain, as RunItem.name has them.
+     * workers: how many test files run at once. shard: one of several parts
+     * of the tests, index counting from 1. */
+    params: {
+      selection: "all" | "affected" | "failed";
+      filter?: string;
+      files?: string[];
+      name?: string;
+      workers?: number;
+      shard?: { index: number; of: number };
+      max_bytes?: number;
+    };
     result: RunResult;
   };
   "clock.advance": {

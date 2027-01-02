@@ -55,7 +55,7 @@ it again after a change to `[world]` or an environment variable.
    slice = "shop"
    ```
 
-   A job runner goes in `workers`, such as `[["bin/jobs"]]`, a database in
+   A job runner goes in `{{literal workers}}`, such as `[["bin/jobs"]]`, a database in
    `[databases]`. If the project had no `[world]`, its tests now reach no other
    host without a fixture or a tape: tell the person.
 
@@ -133,7 +133,7 @@ Python has the same in the module `spul_probe`, with `async with job(...).run():
 and Ruby in `SpulProbe`, with `job(...).run { }`. Without Spul they don't exist,
 and the job must still run: branch on Python's import, or `defined?(SpulProbe)`.
 
-Queue and run a job in the same service, `workers` included, by the same queue,
+Queue and run a job in the same service, `{{literal workers}}` included, by the same queue,
 kind and id. One never run keeps tests waiting. So say when one is for later,
 with `queued({ due })`, Ruby's `queued(at: time)` or Python's `queued(ms)`, in
 milliseconds since 1970. For one taken off its queue, call `cancelled()`.

@@ -1152,6 +1152,8 @@
         "filter": { "description": "Runs only the tests of the targets it keeps: terms with commas between them, which a target's id contains, or must not where a term starts with !.", "type": "string" },
         "files": { "description": "Runs only the tests in these test files, or in those below these directories. Relative to the repository, with forward slashes. With files, name or selection failed, no static check runs.", "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
         "name": { "description": "Runs only the tests whose name contains this, as the name of an item gives it, in the same case. A name as it is in an item picks that test, and any other that has the same name.", "type": "string", "minLength": 1 },
+        "workers": { "description": "How many test files run at once. Takes the place of a count in the project's own test script. Absent, that count holds, or where there is none, one that leaves room for what the tests start.", "type": "integer", "minimum": 1 },
+        "shard": { "description": "Runs one of several parts of the tests and the static checks, so that as many machines can share them. The parts leave nothing out between them. index counts from 1, and is no more than of.", "type": "object", "required": ["index", "of"], "properties": { "index": { "type": "integer", "minimum": 1 }, "of": { "type": "integer", "minimum": 1 } }, "additionalProperties": false },
         "max_bytes": { "type": "integer", "minimum": 1 }
       },
       "additionalProperties": false
