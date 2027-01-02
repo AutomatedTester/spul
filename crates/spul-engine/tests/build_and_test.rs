@@ -14,6 +14,7 @@ use spul_protocol::{
     timeline::{RunOutcome, Stream},
     tool::{ToolError, ToolResult},
 };
+use spul_timeline::{RunOptions, Store, TimelineWriter};
 
 /// One library and its test target, with outcomes the test chooses.
 #[derive(Clone, Default)]
@@ -23,6 +24,13 @@ struct Fake {
     /// How many test calls were running at once, at most.
     max_overlap: Arc<std::sync::atomic::AtomicUsize>,
     running: Arc<std::sync::atomic::AtomicUsize>,
+    /// Sessions that a test call opens: the run's id, the test it names and
+    /// how the run ends.
+    sessions: Vec<(&'static str, &'static str, RunOutcome)>,
+    timelines: std::path::PathBuf,
+    /// The outcomes each target's test is reported with, in place of the
+    /// one in `test_outcome`.
+    outcomes: Vec<ItemOutcome>,
 }
 
 impl BuildAdapter for Fake {
@@ -69,14 +77,31 @@ impl BuildAdapter for Fake {
         self.max_overlap.fetch_max(now, SeqCst);
         std::thread::sleep(std::time::Duration::from_millis(20));
         self.running.fetch_sub(1, SeqCst);
+        let sessions = match targets.iter().any(|t| t == "fake:lib-tests") {
+            true => &self.sessions[..],
+            false => &[],
+        };
+        for (id, test, outcome) in sessions {
+            let options = RunOptions {
+                test: Some(test.to_string()),
+                ..RunOptions::default()
+            };
+            let run = Store::open(&self.timelines)?.create_run(id, options)?;
+            run.finish(*outcome)?;
+        }
         let outcome = self
             .test_outcome
             .lock()
             .unwrap()
             .unwrap_or(ItemOutcome::Pass);
+        let outcomes = match &self.outcomes[..] {
+            [] => &[outcome],
+            several => several,
+        };
         Ok(targets
             .iter()
-            .map(|t| RunItem {
+            .flat_map(|t| outcomes.iter().map(move |outcome| (t, *outcome)))
+            .map(|(t, outcome)| RunItem {
                 name: t.clone(),
                 outcome,
                 reason: Some("fake".into()),
@@ -136,6 +161,92 @@ async fn a_test_run_is_recorded_item_by_item_with_its_outcome() {
         assert_eq!(event.body["outcome"], "fail");
     }
     assert_eq!(e.run_info("r-1").unwrap().outcome, RunOutcome::Fail);
+}
+
+/// Spul sees only its own checks: a test that fails on one of its own, such
+/// as node:assert's, leaves a session where all went well.
+#[tokio::test]
+async fn the_sessions_of_a_failed_test_did_not_pass() {
+    use RunOutcome::{Fail, Pass};
+    for (of_test, expected) in [(ItemOutcome::Fail, Fail), (ItemOutcome::Pass, Pass)] {
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine(
+            &dir,
+            Fake {
+                test_outcome: Arc::new(Mutex::new(Some(of_test))),
+                sessions: vec![
+                    ("s-1", "fake:lib-tests", Pass),
+                    ("s-2", "another test", Pass),
+                ],
+                timelines: dir.path().join("timelines"),
+                ..Fake::default()
+            },
+        );
+        let earlier = RunOptions {
+            test: Some("fake:lib-tests".into()),
+            ..RunOptions::default()
+        };
+        let store = Store::open(dir.path().join("timelines")).unwrap();
+        let earlier = store.create_run("s-0", earlier).unwrap();
+        earlier.finish(Pass).unwrap();
+
+        let all = TestRunParams {
+            selection: Selection::All,
+            filter: None,
+            max_bytes: None,
+        };
+        e.test("r-1", all).await.unwrap();
+        let outcome = |id: &str| e.run_info(id).unwrap().outcome;
+        assert_eq!(outcome("s-1"), expected, "{of_test:?}");
+        // What is not this test's stays, and so does what is not this test
+        // run's.
+        assert_eq!(outcome("s-2"), Pass);
+        assert_eq!(outcome("s-0"), Pass);
+    }
+}
+
+/// A suite that runs in two browsers reports a test once for each, and a run
+/// that did not pass has said what went wrong.
+#[tokio::test]
+async fn a_pass_is_kept_where_the_failure_was_another_runs() {
+    use RunOutcome::{Fail, Pass, ToolError};
+    let (name, twice) = ("fake:lib-tests", [ItemOutcome::Pass, ItemOutcome::Fail]);
+    for (items, sessions) in [
+        (&twice[..], vec![("s-1", name, Pass), ("s-2", name, Pass)]),
+        (&twice[1..], vec![("s-1", name, Pass), ("s-2", name, Fail)]),
+        (
+            &twice[1..],
+            vec![("s-1", name, Pass), ("s-2", name, ToolError)],
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine(
+            &dir,
+            Fake {
+                outcomes: items.to_vec(),
+                sessions: sessions.clone(),
+                timelines: dir.path().join("timelines"),
+                ..Fake::default()
+            },
+        );
+        let all = TestRunParams {
+            selection: Selection::All,
+            filter: None,
+            max_bytes: None,
+        };
+        let reported = e.test("r-1", all).await.unwrap();
+        // The failure is explained by the run that went wrong.
+        let failed = reported.iter().rfind(|i| i.name == name).unwrap();
+        let reason = failed.reason.as_deref().unwrap();
+        assert!(reason.contains("run s-2"), "{reason}");
+        for (id, _, outcome) in sessions {
+            assert_eq!(
+                e.run_info(id).unwrap().outcome,
+                outcome,
+                "{id} of {items:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
