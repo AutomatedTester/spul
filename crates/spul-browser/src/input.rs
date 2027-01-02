@@ -39,12 +39,15 @@ use spul_protocol::tool::ToolResult;
 use tokio::sync::mpsc;
 
 use crate::{
-    bidi::{BidiClient, BidiEvent},
+    bidi::{BidiClient, BidiError, BidiEvent},
     browser::{internal, remote_value_to_json, user_context_of, CONTEXT_CREATED},
 };
 
 /// The sandbox the routing scripts run in, out of the page's reach.
 const SANDBOX: &str = "spul-input";
+
+/// How often a frame is looked at that changes its page each time.
+const LOOKS: usize = 5;
 
 /// How many frames deep routing looks before it stops.
 const MAX_DEPTH: usize = 16;
@@ -478,6 +481,13 @@ async fn find(
     Ok((context, actions))
 }
 
+/// Whether Chrome says with `e` that the page a script was for made way for
+/// another before the script ran.
+fn is_of_a_page_gone(e: &BidiError) -> bool {
+    matches!(e, BidiError::Command { message, .. }
+        if message.contains("Cannot find context with specified id"))
+}
+
 /// Calls a routing script in a context.
 async fn ask(
     bidi: &BidiClient,
@@ -489,17 +499,21 @@ async fn ask(
         .iter()
         .map(|n| json!({"type": "number", "value": n}))
         .collect();
-    let mut result = bidi
-        .command(
-            "script.callFunction",
-            json!({
-                "functionDeclaration": function,
-                "arguments": arguments,
-                "target": {"context": context, "sandbox": SANDBOX},
-                "awaitPromise": false,
-            }),
-        )
-        .await?;
+    let call = json!({
+        "functionDeclaration": function,
+        "arguments": arguments,
+        "target": {"context": context, "sandbox": SANDBOX},
+        "awaitPromise": false,
+    });
+    let mut looks = 1;
+    let mut result = loop {
+        match bidi.command("script.callFunction", call.clone()).await {
+            // The frame has its next page by now. Looking changes nothing, so
+            // it can be done again.
+            Err(e) if looks < LOOKS && is_of_a_page_gone(&e) => looks += 1,
+            result => break result?,
+        }
+    };
     if result["type"] == "exception" {
         return Err(internal(format!(
             "could not find the frame for input: {}",
