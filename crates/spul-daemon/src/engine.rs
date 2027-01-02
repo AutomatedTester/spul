@@ -80,6 +80,9 @@ pub struct Session {
 pub struct ForkPoint {
     pub run: String,
     pub seq: u64,
+    /// The snapshot the fork starts from, which the daemon has it restore
+    /// before the rest.
+    pub snapshot: Option<String>,
 }
 
 /// Where a promoted test goes, as [`Engine::promote_to`] decides.

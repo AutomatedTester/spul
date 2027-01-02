@@ -36,6 +36,7 @@ mod requests;
 mod shared;
 mod slice;
 mod snapshots;
+mod states;
 pub mod timed;
 mod trace;
 mod verdict;
@@ -69,8 +70,8 @@ use spul_protocol::{
         ComponentMountResult, ContractCheckParams, ContractCheckResult, DivergeParams,
         DivergeResult, Error, ErrorKind, HttpSendParams, HttpSendResult, ItemOutcome, Method,
         NextCall, Node, Outcome, ProbeAccess, RequestListParams, RunItem, SessionClient,
-        SessionPromoteParams, SessionSnapshot, SnapshotInfo, SnapshotKey, SnapshotRestoreParams,
-        SnapshotSaveParams, TestRunParams, TimelineQueryParams,
+        SessionPromoteParams, SessionSnapshot, SnapshotInfo, SnapshotKey, SnapshotReportParams,
+        SnapshotRestoreParams, SnapshotSaveParams, TestRunParams, TimelineQueryParams,
     },
     timeline::{Event, Run, RunOutcome, Stream},
     tool::{ToolError, ToolResult},
@@ -79,7 +80,10 @@ use spul_protocol::{
 use spul_timeline::{Hash, Query, RunOptions, Store, TimelineWriter};
 use spul_world::redact::Redactor;
 
-use crate::redact::Redacted;
+use crate::{
+    redact::Redacted,
+    states::{Asked, SavedState, Start, Turn},
+};
 
 /// How long a passing run that divergence no longer needs is kept, so a
 /// recent run can still be read back or compared by name.
@@ -340,33 +344,43 @@ impl Wired {
         self.store.run_info(run)
     }
 
-    /// The key of the snapshot `session`'s test starts from, if `world`
-    /// names one for it: the build graph gives the setup function's hash.
-    async fn snapshot_key(
+    /// The snapshot `session`'s test starts from, if `world` names one for
+    /// it: the build graph gives its key the hashes of its functions and of
+    /// the slice whose databases it holds.
+    async fn snapshot_of(
         &self,
         session: &Session,
         world: Option<&World>,
-    ) -> EngineResult<Option<SnapshotKey>> {
+    ) -> EngineResult<Option<Snapshot>> {
         let Some(world) = world::for_session(world, session.test.as_deref()) else {
             return Ok(None);
         };
+        // What runs in the session, which may record its tape.
+        let world::Admitted { world, .. } =
+            world::admit(session, Some(world), self.browsers.tapes())?;
+        let world = world.unwrap_or_default();
         let Some(name) = world.snapshot.clone() else {
             return Ok(None);
         };
-        let driver = self.driver.clone();
+        let declared = world.snapshots.as_ref().and_then(|all| all.get(&name));
+        let check = declared.and_then(|decl| decl.check.clone());
+        let slice = world.slice.is_some();
+        let (driver, client) = (self.driver.clone(), session.client);
         let key = tokio::task::spawn_blocking(move || {
-            driver.snapshot_key(
-                &name,
-                world.device.as_ref(),
-                world.clock.as_ref(),
-                world.seed,
-                world.headers.as_ref(),
-                world.cookies.as_ref(),
-            )
+            driver.snapshot_key(&name, &world, world.slice.as_deref(), client)
         })
         .await
         .unwrap_or_else(|e| Err(ToolError::Internal(format!("build driver panicked: {e}"))))?;
-        Ok(Some(key))
+        Ok(Some(Snapshot { key, check, slice }))
+    }
+
+    /// Whether `session`, a fork, runs the services of a slice.
+    fn runs_a_slice(&self, session: &Session, world: Option<&World>) -> bool {
+        if session.client == SessionClient::None {
+            return true;
+        }
+        let world = world::for_session(world, session.test.as_deref());
+        world.is_some_and(|world| world.slice.is_some())
     }
 
     /// The hash of the inputs `session` runs on: the one its test script
@@ -397,15 +411,24 @@ impl Wired {
     }
 
     /// Starts a browserless session's slice.
-    async fn slice_started(&self, session: &Session) -> EngineResult<()> {
+    async fn slice_started(
+        &self,
+        session: &Session,
+        world: Option<World>,
+        its: Role<'_>,
+    ) -> EngineResult<()> {
         let run = RunOptions {
-            test: session.test.clone(),
             dep_hash: self.dep_hash_of(session),
             ..self.run_options().await
         };
-        let world = self.world.now()?;
         let redactor = Redactor::of(world.as_ref());
-        self.slices.start(&self.store, session, run, world).await?;
+        let run = RunOptions {
+            test: session.test.clone().filter(|_| its.is_test),
+            ..run
+        };
+        self.slices
+            .start(&self.store, session, run, world, its)
+            .await?;
         self.redacting(session, redactor);
         Ok(())
     }
@@ -563,6 +586,7 @@ impl Engine for Wired {
             drop(asking.write());
         });
         // First, so that no session that starts waits for them.
+        self.shared.states.stop();
         self.shared.databases.stop().await;
         self.browsers.shutdown().await;
         self.slices.shutdown().await;
@@ -570,9 +594,11 @@ impl Engine for Wired {
         timed::note_end();
     }
 
-    /// Opens the session's browser. When the test's world names a
-    /// snapshot, restores it if it has been saved; if not, the session only
-    /// builds it, so its run is not recorded as a run of the test.
+    /// Starts the session. When the test's world names a snapshot, the
+    /// session starts from it if it has been saved; if not, the session only
+    /// builds it, and the first to start from one with a check only runs
+    /// that. Neither's run is recorded as a run of the test. A session waits
+    /// while another builds or checks its snapshot.
     ///
     /// A fork runs in its test's world and replays its tape, but its run
     /// is not the test's: the daemon replays the parent's snapshot.restore
@@ -582,82 +608,116 @@ impl Engine for Wired {
         if let Some(fresh) = &self.fresh {
             fresh.call_once(|| snapshots::forget_recordings(&self.store));
         }
-        if session.client == SessionClient::None {
-            return self.slice_started(session).await.map(|()| None);
-        }
+        let browserless = session.client == SessionClient::None;
         let world = self.world.now()?;
-        let redactor = Redactor::of(world.as_ref());
-        let forked = session.fork.is_some();
-        let key = if forked {
-            None
-        } else {
-            self.snapshot_key(session, world.as_ref()).await?
+        let snapshot = match session.fork {
+            Some(_) => None,
+            None => self.snapshot_of(session, world.as_ref()).await?,
         };
-        let saved = match &key {
-            None => false,
-            Some(key) => match snapshots::get(&self.store, self.browsers.tapes(), &key.id()) {
-                Ok(_) => true,
-                Err(e) if e.data.kind == ErrorKind::NotFound => false,
-                Err(e) => return Err(e),
-            },
+        let states = &self.shared.states;
+        let (start, turn) = match &snapshot {
+            None => (None, None),
+            Some(Snapshot { key, check, slice }) => {
+                let id = key.id();
+                let asked = Asked {
+                    session: &session.id,
+                    id: &id,
+                    name: &key.name,
+                    check: check.is_some(),
+                    slice: *slice,
+                };
+                let on_disk = || match snapshots::get(&self.store, self.browsers.tapes(), &id) {
+                    Ok(_) => Ok(true),
+                    Err(e) if e.data.kind == ErrorKind::NotFound => Ok(false),
+                    Err(e) => Err(e),
+                };
+                let start = states.begin(asked, on_disk).await?;
+                (Some(start), Some(Turn::of(states, &session.id)))
+            }
         };
-        let building = key.is_some() && !saved;
-        // Git takes about as long as a warm browser does: neither waits for
-        // the other. After the key, so that an edit made while that was
-        // worked out leaves the run of no commit.
-        let code = self.code();
-        let run = RunOptions {
-            test: if building || forked {
-                None
-            } else {
-                session.test.clone()
-            },
-            dep_hash: self.dep_hash_of(session),
-            started_at: now_rfc3339(),
-            ..RunOptions::default()
+        let forked_from = session.fork.as_ref().and_then(|f| f.snapshot.as_deref());
+        let held = match (&start, forked_from) {
+            (Some(start), _) => start.held().cloned(),
+            (None, Some(id)) if self.runs_a_slice(session, world.as_ref()) => {
+                Some(states.held(id)?)
+            }
+            _ => None,
         };
         // The session that builds a snapshot has the snapshot's own tape,
-        // `<package>::snapshot <name>`, so the test's tape holds only the
-        // test's requests.
-        let tape = match (&key, session.test.as_deref()) {
-            (Some(key), Some(test)) if building => {
-                let package = test.split_once("::").map_or(test, |(p, _)| p);
-                Some(format!("{package}::snapshot {}", key.name))
-            }
-            _ => session.test.clone(),
+        // `<package>::snapshot <name>`, and the one that checks it another,
+        // so the test's tape holds only the test's requests.
+        let package = session.test.as_deref();
+        let package = package.map(|test| test.split_once("::").map_or(test, |(p, _)| p));
+        let own_tape = |more: &str| {
+            let name = snapshot.as_ref().map(|s| &s.key.name);
+            Some(format!("{}::snapshot {}{more}", package?, name?))
         };
-        self.browsers
-            .start(&self.store, session, run, code, world, tape.as_deref())
-            .await?;
-        self.redacting(session, redactor);
-        let Some(key) = key else { return Ok(None) };
-        if saved {
+        let (is_test, tape) = match &start {
+            Some(Start::Build) => (false, own_tape("")),
+            Some(Start::Check(_)) => (false, own_tape(" check")),
+            Some(Start::From(_)) => (true, session.test.clone()),
+            None => (session.fork.is_none(), session.test.clone()),
+        };
+        let its = Role {
+            is_test,
+            tape: tape.as_deref(),
+            held: held.as_ref(),
+        };
+        if browserless {
+            self.slice_started(session, world, its).await?;
+        } else {
+            let redactor = Redactor::of(world.as_ref());
+            // Git takes about as long as a warm browser does: neither waits for
+            // the other. After the key, so that an edit made while that was
+            // worked out leaves the run of no commit.
+            let code = self.code();
+            let run = RunOptions {
+                test: session.test.clone().filter(|_| is_test),
+                dep_hash: self.dep_hash_of(session),
+                started_at: now_rfc3339(),
+                ..RunOptions::default()
+            };
+            self.browsers
+                .start(&self.store, session, run, code, world, its)
+                .await?;
+            self.redacting(session, redactor);
+        }
+        let (Some(Snapshot { key, check, .. }), Some(start)) = (snapshot, start) else {
+            return Ok(None);
+        };
+        let restored = !matches!(start, Start::Build);
+        if restored {
             let params = SnapshotRestoreParams {
                 session: session.id.clone(),
                 id: key.id(),
             };
-            if let Err(e) = self
-                .browsers
-                .snapshot_restore(&self.store, session, params)
-                .await
-            {
+            if let Err(e) = self.snapshot_restore(session, params).await {
                 // The caller never learns this session: close it.
                 self.redactors
                     .lock()
                     .expect("redactors lock")
                     .remove(&session.run);
-                let _ = self.browsers.end(session).await;
+                let _ = self.session_ended(session).await;
                 return Err(e);
             }
         }
-        Ok(Some(SessionSnapshot::new(&key, saved)))
+        if let Some(turn) = turn {
+            turn.started();
+        }
+        Ok(Some(SessionSnapshot {
+            check: check.filter(|_| matches!(start, Start::Check(_))),
+            ..SessionSnapshot::new(&key, restored)
+        }))
     }
 
     async fn session_ended(&self, session: &Session) -> EngineResult<()> {
-        if session.client == SessionClient::None {
-            return self.slices.end(session).await;
-        }
-        self.browsers.end(session).await
+        let ended = match session.client {
+            SessionClient::None => self.slices.end(session).await,
+            SessionClient::Browser => self.browsers.end(session).await,
+        };
+        // After its services, whose ports the next one may need.
+        self.shared.states.ended(&session.id);
+        ended
     }
 
     fn probe(&self, session: &Session) -> Option<ProbeAccess> {
@@ -798,9 +858,6 @@ impl Engine for Wired {
         session: &Session,
         params: SnapshotSaveParams,
     ) -> EngineResult<SnapshotInfo> {
-        if session.client == SessionClient::None {
-            return Err(ToolError::NotImplemented("snapshots in a browserless session").into());
-        }
         // A fork's state is a replay's: saved under its test's key, it
         // would replace the snapshot the test's own runs start from.
         if let Some(point) = &session.fork {
@@ -813,6 +870,12 @@ impl Engine for Wired {
                 ),
             ));
         }
+        if session.client == SessionClient::None {
+            return self
+                .slices
+                .snapshot_save(&self.store, session, params)
+                .await;
+        }
         self.browsers
             .snapshot_save(&self.store, session, params)
             .await
@@ -824,11 +887,23 @@ impl Engine for Wired {
         params: SnapshotRestoreParams,
     ) -> EngineResult<SnapshotInfo> {
         if session.client == SessionClient::None {
-            return Err(ToolError::NotImplemented("snapshots in a browserless session").into());
+            return self.slices.snapshot_restore(&self.store, session, params);
         }
         self.browsers
             .snapshot_restore(&self.store, session, params)
             .await
+    }
+
+    async fn snapshot_report(
+        &self,
+        session: &Session,
+        params: SnapshotReportParams,
+    ) -> EngineResult<()> {
+        let unfit = self.shared.states.report(&session.id, params.failed)?;
+        if let Some(id) = unfit {
+            snapshots::forget(&self.store, self.browsers.tapes(), &id)?;
+        }
+        Ok(())
     }
 
     async fn requests(&self, params: &RequestListParams) -> EngineResult<Vec<Sent>> {
@@ -1300,11 +1375,44 @@ fn changed_timeline(
     item
 }
 
+/// What a session is of its test.
+#[derive(Clone, Copy)]
+pub(crate) struct Role<'a> {
+    /// Whether its run is a run of the test.
+    pub is_test: bool,
+    /// The test whose tape answers its requests, or is recorded from them.
+    pub tape: Option<&'a str>,
+    /// What its slice's databases start with.
+    pub held: Option<&'a Arc<SavedState>>,
+}
+
+/// The snapshot a test starts from.
+struct Snapshot {
+    key: SnapshotKey,
+    /// Its check function, as `[world]` writes it.
+    check: Option<String>,
+    /// Whether it holds the databases of a slice.
+    slice: bool,
+}
+
 /// The current UTC time as RFC 3339, to the second.
 pub(crate) fn now_rfc3339() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    rfc3339(since.map_or(0, |d| d.as_secs()))
+}
+
+/// `ms` since 1970, a `Date.now` value, as RFC 3339. Never earlier than that.
+pub(crate) fn rfc3339_ms(ms: f64) -> String {
+    let ms = ms.max(0.0).ceil() as u64;
+    let whole = rfc3339(ms / 1000);
+    match ms % 1000 {
+        0 => whole,
+        ms => format!("{}.{ms:03}Z", whole.trim_end_matches('Z')),
+    }
+}
+
+/// `secs` since 1970 as RFC 3339.
+fn rfc3339(secs: u64) -> String {
     let (days, rem) = (secs / 86_400, secs % 86_400);
     let (y, m, d) = civil_from_days(days as i64);
     format!(

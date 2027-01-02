@@ -36,12 +36,13 @@ use spul_protocol::{
         AssertHistoryParams, AssertResult, Choice, ClockAdvanceParams, ClockAdvanceResult,
         ClockState, ClockTarget, Error, ErrorKind, HttpFailure, HttpOutcome, HttpSendParams,
         HttpSendResult, Outcome, ProbeAccess, ProbeClockState, ServiceWork, SessionClient,
-        WorkKind,
+        SnapshotInfo, SnapshotRestoreParams, SnapshotSaveParams, SnapshotState, WorkKind,
     },
     services::{DatabaseEngine, ServicesConfig},
     timeline::{
         trace_context, AdvanceReason, AnsweredBy, ClockBody, ClockMode, HttpSentBody,
-        HttpSentEvent, NetworkBody, NetworkPhase, Origin, RunOutcome, SpulSource, Stream,
+        HttpSentEvent, NetworkBody, NetworkPhase, Origin, RunOutcome, SnapshotRestoredBody,
+        SpulSource, Stream,
     },
     tool::{ToolError, ToolResult},
     world::{NetworkMode, Tape, TapeRequest, World},
@@ -73,6 +74,7 @@ use crate::{
     gate, quiet,
     redact::Redacted,
     shared::Shared,
+    states::{Left, SavedState, States},
     verdict::{self, Verdict},
     world::{self, Admitted, SessionClock},
 };
@@ -606,8 +608,14 @@ pub(crate) struct Live {
     probed: BTreeSet<String>,
     /// What each service with a probe runs, every one of which loads it.
     probes: BTreeSet<Member>,
-    databases: Servers,
-    redis: Vec<Redis>,
+    databases: Mutex<Servers>,
+    redis: Mutex<BTreeMap<String, Redis>>,
+    /// The names of them all.
+    holds: Vec<String>,
+    /// What they started with, if not as they are built.
+    held: Option<Arc<SavedState>>,
+    /// Whether they were saved in a snapshot, which ends the services.
+    saved: AtomicBool,
     /// What sets the time its databases read, unless time is real.
     database_clock: tokio::sync::Mutex<Option<Clocks>>,
     /// `None` when time is real.
@@ -1626,6 +1634,64 @@ impl Live {
         }
     }
 
+    /// The names of its databases, if it has any.
+    pub(crate) fn databases(&self) -> Option<Vec<String>> {
+        Some(self.holds.clone()).filter(|names| !names.is_empty())
+    }
+
+    /// Fails once its services have stopped to save their databases.
+    pub(crate) fn still_runs(&self) -> EngineResult<()> {
+        if !self.saved.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        Err(invalid(format!(
+            "session {} has saved its snapshot, and its services have stopped: end it, and \
+             start another from the snapshot",
+            self.session
+        )))
+    }
+
+    /// The snapshot `id`, which the slice has to have started from: its
+    /// databases are not replaced under its services.
+    pub(crate) fn started_from(&self, id: &str) -> EngineResult<Arc<SavedState>> {
+        let held = self.held.as_ref().filter(|held| held.info.id == id);
+        held.cloned().ok_or_else(|| SNAPSHOTS.into())
+    }
+
+    /// Stops the services, and keeps what their databases hold.
+    pub(crate) async fn save(&self) -> ToolResult<Left> {
+        // What the services do as they stop is no part of the run.
+        self.close().await;
+        self.saved.store(true, Ordering::SeqCst);
+        let running = std::mem::take(&mut *self.running.lock().expect("running lock"));
+        let mut stopping = JoinSet::new();
+        for service in running {
+            stopping.spawn(service.stop());
+        }
+        while let Some(stopped) = stopping.join_next().await {
+            stopped.map_err(|e| internal(format!("stopping a service: {e}")))??;
+        }
+        // It holds the databases open.
+        self.database_clock.lock().await.take();
+        let servers = std::mem::take(&mut *self.databases.lock().expect("databases lock"));
+        let redis = std::mem::take(&mut *self.redis.lock().expect("redis lock"));
+        let mut keeping = JoinSet::new();
+        for (name, redis) in redis {
+            keeping.spawn(async move { (name, redis.keep().await) });
+        }
+        let servers = servers.keep().await?;
+        let mut redis = BTreeMap::new();
+        while let Some(kept) = keeping.join_next().await {
+            let (name, kept) = kept.map_err(|e| internal(format!("keeping Redis: {e}")))?;
+            redis.insert(name, kept?);
+        }
+        Ok(Left {
+            servers,
+            redis,
+            clock_ms: self.clock.as_ref().map(|clock| clock.now()),
+        })
+    }
+
     /// Ends the slice: its probes, its services, then the calls between
     /// them, then its databases. Gives how its part of the run went.
     pub(crate) async fn stop(self) -> RunOutcome {
@@ -1656,10 +1722,11 @@ impl Live {
                 .scribe
                 .tool_error("a call was still using the services' gate when the session ended"),
         }
-        for e in self.databases.stop().await {
+        let databases = self.databases.into_inner().expect("databases lock");
+        for e in databases.stop().await {
             self.scribe.tool_error(&e.to_string());
         }
-        for redis in self.redis {
+        for redis in self.redis.into_inner().expect("redis lock").into_values() {
             if let Err(e) = redis.stop().await {
                 self.scribe.tool_error(&e.to_string());
             }
@@ -1720,8 +1787,8 @@ struct Asked {
 #[derive(Clone, Copy)]
 enum Part<'a> {
     /// A slice, for a test, whose tape answers for the services it does
-    /// not run.
-    Slice(&'a str, Option<&'a str>),
+    /// not run, and what its databases start with.
+    Slice(&'a str, Option<&'a str>, Option<&'a Arc<SavedState>>),
     /// One service, with the rest answered from a tape, by its path.
     Service(&'a str, &'a Tape, &'a str),
 }
@@ -1784,6 +1851,7 @@ impl Slices {
         session: &Session,
         run: RunOptions,
         world: Option<World>,
+        its: crate::Role<'_>,
     ) -> EngineResult<()> {
         let test = match &session.fork {
             Some(fork) => self
@@ -1795,7 +1863,7 @@ impl Slices {
             None => session.test.clone(),
         };
         let test = test.as_deref();
-        let world = world::for_session(world.as_ref(), test);
+        let world = world::from_held(world::for_session(world.as_ref(), test), its.held);
         let admitted = world::admit(session, world, self.tapes)?;
         let world = admitted.world.clone().unwrap_or_default();
         world::check_recorded_from(&self.root, &world)?;
@@ -1805,13 +1873,14 @@ impl Slices {
                  set slice in [world] or in one of its overrides",
             )
         })?;
-        if world.snapshot.is_some() {
-            return Err(SNAPSHOTS.into());
-        }
         if self.stopping.load(Ordering::SeqCst) {
             return Err(internal("the engine is shutting down: it starts no more sessions").into());
         }
-        let part = Part::Slice(slice, test);
+        let tape = match session.fork {
+            Some(_) => test,
+            None => its.tape,
+        };
+        let part = Part::Slice(slice, tape, its.held);
         let live = begin(
             (&self.root, &self.led, self.settle_within, &self.shared),
             store,
@@ -1841,7 +1910,8 @@ impl Slices {
         world: Option<World>,
     ) -> EngineResult<()> {
         if world.as_ref().is_some_and(|w| w.snapshot.is_some()) {
-            return Err(SNAPSHOTS.into());
+            let what = "a check of a service's contract in a world that starts from a snapshot";
+            return Err(ToolError::NotImplemented(what).into());
         }
         // Nothing but the tape and the world's fixtures answers it.
         let world = world.map(|world| World {
@@ -1893,6 +1963,61 @@ impl Slices {
             return Err(internal(why).into());
         }
         Ok(())
+    }
+
+    /// `snapshot.save`: what the databases of the session's slice hold. There
+    /// is no browser whose state goes with it.
+    pub(crate) async fn snapshot_save(
+        &self,
+        store: &Store,
+        session: &Session,
+        params: SnapshotSaveParams,
+    ) -> EngineResult<SnapshotInfo> {
+        let live = self.live_of(session)?;
+        let _turn = live.turn.lock().await;
+        live.still_runs()?;
+        let id = params.key().id();
+        builds(&self.shared.states, session, &id)?;
+        let result = async {
+            let state = serde_json::to_vec(&SnapshotState::default())
+                .map_err(|e| internal(format!("cannot write snapshot {}: {e}", params.name)))?;
+            let info = SnapshotInfo {
+                id: id.clone(),
+                name: params.name.clone(),
+                blob: store.blobs().put(&state)?.0,
+                bytes: state.len() as u64,
+                databases: live.databases(),
+            };
+            let held = SavedState {
+                info: info.clone(),
+                left: live.save().await?,
+                state,
+            };
+            self.shared.states.saved(&session.id, &id, Some(held));
+            EngineResult::Ok(info)
+        }
+        .await;
+        if let Err(e) = &result {
+            live.scribe.tool_error(&e.message);
+        }
+        result
+    }
+
+    /// `snapshot.restore`: notes on the run that its databases started from
+    /// the snapshot.
+    pub(crate) fn snapshot_restore(
+        &self,
+        store: &Store,
+        session: &Session,
+        params: SnapshotRestoreParams,
+    ) -> EngineResult<SnapshotInfo> {
+        let live = self.live_of(session)?;
+        let held = live.started_from(&params.id)?;
+        // Its state may have been pruned since.
+        store.blobs().put(&held.state)?;
+        let writer = &live.scribe.writer;
+        writer.append(Stream::Action, None, json!(restored(&held.info)))?;
+        Ok(held.info.clone())
     }
 
     fn live_of(&self, session: &Session) -> EngineResult<Arc<Live>> {
@@ -2011,6 +2136,7 @@ impl Slices {
     ) -> EngineResult<HttpSendResult> {
         let live = self.live_of(session)?;
         let _turn = live.turn.lock().await;
+        live.still_runs()?;
         live.http_send(params).await
     }
 
@@ -2022,6 +2148,7 @@ impl Slices {
     ) -> EngineResult<AssertResult> {
         let live = self.live_of(session)?;
         let _turn = live.turn.lock().await;
+        live.still_runs()?;
         let mut result = live
             .records(&params)
             .and_then(|()| spul_act::assert_history(store, &session.run, &params));
@@ -2043,6 +2170,7 @@ impl Slices {
     ) -> EngineResult<ClockAdvanceResult> {
         let live = self.live_of(session)?;
         let _turn = live.turn.lock().await;
+        live.still_runs()?;
         let result = live.clock_advance(&params).await;
         live.scribe.verdict.note(&result, |_| Outcome::Pass);
         result
@@ -2051,6 +2179,7 @@ impl Slices {
     pub(crate) async fn clock_now(&self, session: &Session) -> EngineResult<ClockState> {
         let live = self.live_of(session)?;
         let _turn = live.turn.lock().await;
+        live.still_runs()?;
         let result = live.clock_now().await;
         live.scribe.verdict.note(&result, |_| Outcome::Pass);
         result
@@ -2077,9 +2206,30 @@ pub(crate) async fn alone(live: Arc<Live>) -> EngineResult<Live> {
     Err(internal("the slice was still in use when its session ended").into())
 }
 
-/// What a session that runs a slice cannot do yet.
-pub(crate) const SNAPSHOTS: ToolError =
-    ToolError::NotImplemented("snapshots in a session that runs services");
+/// What a session that runs a slice cannot do.
+const SNAPSHOTS: ToolError = ToolError::NotImplemented(
+    "restoring a snapshot in a session whose services run on other databases",
+);
+
+/// Fails unless `session` is the one that builds the snapshot `id`.
+pub(crate) fn builds(states: &States, session: &Session, id: &str) -> EngineResult<()> {
+    if states.builds(&session.id, id) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "session {} does not build snapshot {id}: one that runs services saves the snapshot \
+         that session.new gave it to build, under that key",
+        session.id
+    )))
+}
+
+/// The record that a run started from a snapshot.
+pub(crate) fn restored(info: &SnapshotInfo) -> SnapshotRestoredBody {
+    SnapshotRestoredBody {
+        databases: info.databases.clone(),
+        ..SnapshotRestoredBody::new(&info.name, &info.id, &info.blob, info.bytes)
+    }
+}
 
 /// Starts a browserless session's run, and its slice.
 async fn begin(
@@ -2098,8 +2248,8 @@ async fn begin(
     let recording = admitted.recording && session.fork.is_none() && !open;
     let recording = recording.then_some(&*started_at);
     let prepared = match part {
-        Part::Slice(slice, test) => {
-            Prepared::new((root, shared), slice, test, world, recording).await?
+        Part::Slice(slice, test, held) => {
+            Prepared::new((root, shared), slice, test, world, recording, held).await?
         }
         Part::Service(service, tape, path) => {
             Prepared::alone((root, shared), service, (tape, path), world).await?
@@ -2191,6 +2341,8 @@ pub(crate) struct Prepared {
     databases: Servers,
     /// The Redis databases, by name, with the variable of each.
     redis: BTreeMap<String, (String, Redis)>,
+    /// What all of them started with, if not as they are built.
+    held: Option<Arc<SavedState>>,
 }
 
 /// The session a slice runs in.
@@ -2214,13 +2366,14 @@ pub(crate) struct Behind<'a> {
 impl Prepared {
     /// `test` finds the tape that answers for the services the slice does
     /// not run. With `recording`, when the session started, it is the one
-    /// to record instead.
+    /// to record instead. Its databases start with what `held` has, if given.
     pub(crate) async fn new(
         (root, shared): (&Path, &Shared),
         slice: &str,
         test: Option<&str>,
         world: &World,
         recording: Option<&str>,
+        held: Option<&Arc<SavedState>>,
     ) -> EngineResult<Prepared> {
         let config = world::services(root)?;
         let planned = plan(&config, Some(slice), root)?;
@@ -2238,7 +2391,16 @@ impl Prepared {
         let path = tape_path.as_deref().unwrap_or_default();
         let reliance = gate::Reliance::on(root, world, tape.as_ref(), path);
         let tape = (tape, tape_path, reliance);
-        Prepared::with((root, shared), world, config, planned, tape, recording).await
+        Prepared::with(
+            (root, shared),
+            world,
+            config,
+            planned,
+            tape,
+            recording,
+            held,
+        )
+        .await
     }
 
     /// One service alone, with a tape that answers for the others.
@@ -2253,7 +2415,7 @@ impl Prepared {
         planned.retain(|p| p.name == service);
         let reliance = gate::Reliance::on_checked(Some(tape), path);
         let tape = (Some(tape.clone()), Some(path.to_owned()), reliance);
-        Prepared::with((root, shared), world, config, planned, tape, None).await
+        Prepared::with((root, shared), world, config, planned, tape, None, None).await
     }
 
     async fn with(
@@ -2263,11 +2425,15 @@ impl Prepared {
         planned: Vec<Planned>,
         (tape, tape_path, reliance): (Option<Tape>, Option<String>, gate::Reliance),
         recording: Option<(gate::Recording, String)>,
+        held: Option<&Arc<SavedState>>,
     ) -> EngineResult<Prepared> {
+        let left = held.map(|held| &held.left);
         let load = probes(root, &planned)?;
         let recipes = recipes(root, &config, &planned)?;
-        let databases = shared.databases.servers(recipes, None);
-        let (databases, redis) = tokio::try_join!(databases, redis(&config, &planned))?;
+        let databases = shared
+            .databases
+            .servers(recipes, left.map(|left| &left.servers));
+        let (databases, redis) = tokio::try_join!(databases, redis(&config, &planned, held))?;
         Ok(Prepared {
             outside: shared.outside()?,
             root: root.to_path_buf(),
@@ -2281,6 +2447,7 @@ impl Prepared {
             load,
             databases,
             redis,
+            held: held.cloned(),
         })
     }
 
@@ -2300,6 +2467,7 @@ impl Prepared {
             load,
             databases,
             redis,
+            held,
         } = self;
         let (recording, code) = recording.unzip();
         let Behind {
@@ -2544,8 +2712,11 @@ impl Prepared {
             services: planned.iter().map(|p| p.name.clone()).collect(),
             probed,
             probes,
-            databases,
-            redis: redis.into_values().map(|(_, redis)| redis).collect(),
+            holds: names(&planned).cloned().collect(),
+            databases: Mutex::new(databases),
+            redis: Mutex::new(redis.into_iter().map(|(name, (_, r))| (name, r)).collect()),
+            held,
+            saved: AtomicBool::new(false),
             database_clock: tokio::sync::Mutex::new(database_clock),
             clock,
             seed,
@@ -2722,10 +2893,12 @@ fn names(planned: &[Planned]) -> impl Iterator<Item = &String> {
     names.into_iter()
 }
 
-/// A server for each Redis database among them, with its variable.
+/// A server for each Redis database among them, with its variable. Each has
+/// what `held` says, if given.
 async fn redis(
     config: &ServicesConfig,
     planned: &[Planned],
+    held: Option<&Arc<SavedState>>,
 ) -> ToolResult<BTreeMap<String, (String, Redis)>> {
     let declared = config.databases.iter().flatten();
     let used: BTreeSet<&String> = names(planned).collect();
@@ -2734,7 +2907,19 @@ async fn redis(
     let mut starting = JoinSet::new();
     for (name, database) in used {
         let (name, variable) = (name.clone(), database.url_variable().to_owned());
-        starting.spawn(async move { (Redis::start(&name).await, name, variable) });
+        let held = held.cloned();
+        starting.spawn(async move {
+            let redis = match &held {
+                None => Redis::start(&name).await,
+                Some(held) => match held.left.redis.get(&name) {
+                    Some(saved) => Redis::start_from(&name, saved).await,
+                    None => Err(internal(format!(
+                        "what was saved does not hold database {name}"
+                    ))),
+                },
+            };
+            (redis, name, variable)
+        });
     }
     let mut started = BTreeMap::new();
     while let Some(server) = starting.join_next().await {

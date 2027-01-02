@@ -52,7 +52,7 @@ use spul_protocol::{
     },
     timeline::{
         ClockBody, ClockMode, ComponentMountedBody, ComponentMountedEvent, LifecycleBody,
-        LifecycleEvent, Origin, RunOutcome, SnapshotRestoredBody, SpulSource, Stream,
+        LifecycleEvent, Origin, RunOutcome, SpulSource, Stream,
     },
     tool::{ToolError, ToolResult},
     world::{Device, World},
@@ -69,6 +69,7 @@ use crate::{
     redact::Redacted,
     shared::Shared,
     slice::{self, Prepared},
+    states::SavedState,
     trace::Traces,
     verdict::{self, Verdict},
     world::{self, Admitted, SessionClock},
@@ -1108,6 +1109,9 @@ impl Browsers {
                 format!("the engine has no app for session {}", session.id),
             )
         })?;
+        if let Some(slice) = live.slice() {
+            slice.still_runs()?;
+        }
         Ok(Held::take(live).await)
     }
 
@@ -1184,11 +1188,13 @@ impl Browsers {
         run: RunOptions,
         code: tokio::task::JoinHandle<CheckedOut>,
         world: Option<World>,
-        tape: Option<&str>,
+        its: crate::Role<'_>,
     ) -> EngineResult<()> {
+        let crate::Role { tape, held, .. } = its;
         let table = world;
         let redactor = Redactor::of(table.as_ref());
         let world = world::for_session(table.as_ref(), session.test.as_deref());
+        let world = world::from_held(world, held);
         // A fork only replays its test's tape: it never writes it.
         let tapes = if session.fork.is_some() {
             spul_world::gate::Mode::Replay
@@ -1253,13 +1259,19 @@ impl Browsers {
             return Err(ToolError::NotImplemented(what).into());
         }
         let slice = match world.as_ref().and_then(|w| Some((w, w.slice.as_deref()?))) {
-            Some((w, _)) if w.snapshot.is_some() => return Err(slice::SNAPSHOTS.into()),
             Some((world, name)) => {
                 let started_at =
                     (mode == spul_world::gate::Mode::Record).then_some(&*run.started_at);
                 Some(
-                    Prepared::new((&self.root, &self.shared), name, tape, world, started_at)
-                        .await?,
+                    Prepared::new(
+                        (&self.root, &self.shared),
+                        name,
+                        tape,
+                        world,
+                        started_at,
+                        held,
+                    )
+                    .await?,
                 )
             }
             None => None,
@@ -1960,8 +1972,10 @@ impl Browsers {
     ) -> EngineResult<SnapshotInfo> {
         let live = self.get(session).await?;
         let tab = &live.page("snapshot.save for a native app")?.tab;
-        if live.slice().is_some() {
-            return Err(slice::SNAPSHOTS.into());
+        let states = &self.shared.states;
+        let (id, slice) = (params.key().id(), live.slice());
+        if slice.is_some() {
+            slice::builds(states, session, &id)?;
         }
         let result = async {
             let state = spul_world::snapshot::capture(tab.bidi(), tab.user_context()).await?;
@@ -1969,13 +1983,24 @@ impl Browsers {
                 ToolError::Internal(format!("cannot write snapshot {}: {e}", params.name))
             })?;
             let info = SnapshotInfo {
-                id: params.key().id(),
+                id: id.clone(),
                 name: params.name.clone(),
                 blob: store.blobs().put(&bytes)?.0,
                 bytes: bytes.len() as u64,
-                databases: None,
+                databases: slice.as_ref().and_then(|slice| slice.databases()),
             };
-            crate::snapshots::put(store, self.tapes, &info)?;
+            let held = match &slice {
+                None => {
+                    crate::snapshots::put(store, self.tapes, &info)?;
+                    None
+                }
+                Some(slice) => Some(SavedState {
+                    info: info.clone(),
+                    left: slice.save().await?,
+                    state: bytes,
+                }),
+            };
+            states.saved(&session.id, &id, held);
             Ok(info)
         }
         .await;
@@ -1995,16 +2020,25 @@ impl Browsers {
     ) -> EngineResult<SnapshotInfo> {
         let live = self.get(session).await?;
         let page = live.page("snapshot.restore for a native app")?;
-        if live.slice().is_some() {
-            return Err(slice::SNAPSHOTS.into());
-        }
+        let started_from = match live.slice() {
+            Some(slice) => Some(slice.started_from(&params.id)?),
+            None => None,
+        };
         if live.opened.load(Ordering::SeqCst) {
             return Err(Error::new(
                 ErrorKind::InvalidParams,
                 "snapshot.restore comes before app.open: this session has opened the app",
             ));
         }
-        let (info, bytes) = match crate::snapshots::get(store, self.tapes, &params.id) {
+        let found = match &started_from {
+            // Its state may have been pruned since.
+            Some(held) => match store.blobs().put(&held.state) {
+                Ok(_) => Ok((held.info.clone(), held.state.clone())),
+                Err(e) => Err(e.into()),
+            },
+            None => crate::snapshots::get(store, self.tapes, &params.id),
+        };
+        let (info, bytes) = match found {
             Ok(found) => found,
             // An unsaved snapshot says nothing about the app; one Spul
             // cannot read is the tool's.
@@ -2036,7 +2070,7 @@ impl Browsers {
             };
             // Every event the restore caused is in before the run hears
             // again: the recorder handles this after them.
-            let body = SnapshotRestoredBody::new(&info.name, &info.id, &info.blob, info.bytes);
+            let body = slice::restored(&info);
             let body = serde_json::to_value(&body)
                 .map_err(|e| ToolError::Internal(format!("cannot write a restore record: {e}")));
             let recorded = match (restored, body) {

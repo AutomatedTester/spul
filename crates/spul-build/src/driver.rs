@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use spul_protocol::{
     protocol::{
-        BuildRunParams, ItemOutcome, Outcome, RunItem, RunResult, Selection, SnapshotKey,
-        TestRunParams,
+        BuildRunParams, ItemOutcome, Outcome, RunItem, RunResult, Selection, SessionClient,
+        SnapshotKey, TestRunParams,
     },
     services::{Database, Service, ServicesConfig, Slice},
     tool::{ToolError, ToolResult},
-    world::{snapshot_inputs, ClockDecl, Device, World},
+    world::{snapshot_inputs, snapshot_start_inputs, World},
 };
 
 use crate::cargo::Cargo;
@@ -228,19 +228,18 @@ impl Driver {
         &self.root
     }
 
-    /// The key of snapshot `name` for a test with this device, clock,
-    /// seed, headers and cookies: the setup hash is the hash of the snapshot's node.
+    /// The key of snapshot `name` for a test in `world`, driven by `client`:
+    /// the setup hash is the hash of the snapshot's node. With `slice`, the
+    /// one whose services run, the snapshot holds its databases.
     pub fn snapshot_key(
         &self,
         name: &str,
-        device: Option<&Device>,
-        clock: Option<&ClockDecl>,
-        seed: Option<u32>,
-        headers: Option<&BTreeMap<String, String>>,
-        cookies: Option<&BTreeMap<String, String>>,
+        world: &World,
+        slice: Option<&str>,
+        client: SessionClient,
     ) -> ToolResult<SnapshotKey> {
-        let world = self.config()?.world.unwrap_or_default();
-        let decl = world
+        let declared = self.config()?.world.unwrap_or_default();
+        let decl = declared
             .snapshots
             .as_ref()
             .and_then(|s| s.get(name))
@@ -250,13 +249,33 @@ impl Driver {
                 ))
             })?;
         let graph = self.graph()?;
-        let node = graph
-            .node_of(&format!("{}{name}", world::SNAPSHOT))
-            .ok_or_else(|| ToolError::Internal(format!("no graph node for snapshot {name}")))?;
+        let hash = |prefix: &str, name: &str| {
+            let node = graph.node_of(&format!("{prefix}{name}"));
+            let node = node.ok_or_else(|| {
+                ToolError::Internal(format!("no graph node {prefix}{name} for a snapshot"))
+            })?;
+            Ok::<_, ToolError>(node.hash.clone())
+        };
+        let setup = hash(world::SNAPSHOT, name)?;
+        let inputs = snapshot_inputs(
+            &setup,
+            world.device.as_ref(),
+            world.clock.as_ref(),
+            world.seed,
+            world.headers.as_ref(),
+            world.cookies.as_ref(),
+        );
+        let slice = slice
+            .map(|slice| hash(services::SLICE, slice))
+            .transpose()?;
+        let check = decl.check.as_ref();
+        let check = check
+            .map(|_| hash(world::SNAPSHOT_CHECK, name))
+            .transpose()?;
         Ok(SnapshotKey {
             name: name.to_string(),
             setup: decl.setup.clone(),
-            inputs: snapshot_inputs(&node.hash, device, clock, seed, headers, cookies),
+            inputs: snapshot_start_inputs(&inputs, slice.as_deref(), client, check.as_deref()),
         })
     }
 
@@ -2331,9 +2350,13 @@ mod tests {
             locale: Some("en-GB".into()),
             ..Default::default()
         };
-        let key = d
-            .snapshot_key("base", Some(&device), None, Some(3), None, None)
-            .unwrap();
+        let world = |seed| World {
+            device: Some(device.clone()),
+            seed: Some(seed),
+            ..World::default()
+        };
+        let browser = SessionClient::Browser;
+        let key = d.snapshot_key("base", &world(3), None, browser).unwrap();
         let setup_hash = d
             .graph()
             .unwrap()
@@ -2356,17 +2379,13 @@ mod tests {
         );
 
         fs::write(root.join("snap/helper.ts"), "export const h = 2;\n").unwrap();
-        let changed = d
-            .snapshot_key("base", Some(&device), None, Some(3), None, None)
-            .unwrap();
+        let changed = d.snapshot_key("base", &world(3), None, browser).unwrap();
         assert_ne!(changed.id(), key.id());
-        let other_seed = d
-            .snapshot_key("base", Some(&device), None, Some(4), None, None)
-            .unwrap();
+        let other_seed = d.snapshot_key("base", &world(4), None, browser).unwrap();
         assert_ne!(other_seed.id(), changed.id());
 
         let err = d
-            .snapshot_key("ghost", None, None, None, None, None)
+            .snapshot_key("ghost", &world(3), None, browser)
             .unwrap_err();
         assert!(matches!(err, ToolError::Internal(m) if m.contains("ghost")));
     }

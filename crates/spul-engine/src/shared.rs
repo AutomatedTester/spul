@@ -17,7 +17,7 @@ use spul_world::{
     services::{Options, Outside, Service, ServiceGate, Step},
 };
 
-use crate::world;
+use crate::{states::States, world};
 
 /// The name the gate has for what builds a database.
 const BUILDER: &str = "migrate";
@@ -26,6 +26,8 @@ const BUILDER: &str = "migrate";
 #[derive(Debug, Clone)]
 pub(crate) struct Shared {
     pub databases: Databases,
+    /// The snapshots its sessions start from.
+    pub states: Arc<States>,
     outside: Outsides,
 }
 
@@ -49,7 +51,11 @@ impl Shared {
             let (root, its) = (root.clone(), its.clone());
             Box::pin(async move { shut(root, its.get()?).await })
         });
-        Shared { databases, outside }
+        Shared {
+            databases,
+            states: Arc::default(),
+            outside,
+        }
     }
 
     pub(crate) fn outside(&self) -> ToolResult<Arc<Outside>> {

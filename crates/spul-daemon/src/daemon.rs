@@ -407,10 +407,6 @@ impl Daemon {
         let granted = grant(Some(wanted), &parent);
         let kept_browserless = kept.as_ref().is_some_and(|k| k.browserless);
         let finished = self.finished_steps(&params.run, kept)?;
-        let point = ForkPoint {
-            run: params.run.clone(),
-            seq: params.seq,
-        };
         let mut replay = Vec::new();
         for step in finished.steps.iter().filter(|s| s.replayed()) {
             match step.end {
@@ -454,6 +450,11 @@ impl Daemon {
             .and_then(|s| s.params.get("id"))
             .and_then(Value::as_str)
             .map(str::to_string);
+        let point = ForkPoint {
+            run: params.run.clone(),
+            seq: params.seq,
+            snapshot: snapshot.clone(),
+        };
         let browserless = {
             let runs = self.runs.lock().expect("run map lock");
             runs.browserless.contains(&params.run)

@@ -8,7 +8,10 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 use serde::Deserialize;
@@ -23,9 +26,11 @@ use spul_protocol::{
     services::{Service, ServicesConfig},
     timeline::ClockMode,
     tool::{ToolError, ToolResult},
-    world::{Fault, NetworkMode, World, DEFAULT_CLOCK_START, SOON_MS},
+    world::{ClockDecl, Fault, NetworkMode, World, DEFAULT_CLOCK_START, SOON_MS},
 };
 use spul_world::gate::Mode;
+
+use crate::states::SavedState;
 
 /// `spul.toml`, for the tables the engine reads. Other tables belong to
 /// other parts of Spul (`[build]` to the build driver) and are ignored.
@@ -259,6 +264,23 @@ pub(crate) fn for_session(world: Option<&World>, test: Option<&str>) -> Option<W
             overrides: None,
             ..world.clone()
         },
+    })
+}
+
+/// `world` for a session whose databases start with what `held` has: its
+/// clock, if it is a virtual one, goes on from where it stood then.
+pub(crate) fn from_held(world: Option<World>, held: Option<&Arc<SavedState>>) -> Option<World> {
+    let Some(now_ms) = held.and_then(|held| held.left.clock_ms) else {
+        return world;
+    };
+    let world = world?;
+    let clock = ClockDecl {
+        start: Some(crate::rfc3339_ms(now_ms)),
+        ..world.clock.clone().unwrap_or_default()
+    };
+    Some(World {
+        clock: Some(clock),
+        ..world
     })
 }
 

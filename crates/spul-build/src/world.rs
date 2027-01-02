@@ -9,6 +9,8 @@
 //!   workspace package counts as a whole, through its own node: a change
 //!   anywhere in it (or in the Node version the npm adapter stamps) gives
 //!   new snapshot ids, which is safe but not minimal.
+//! - `world:snapshot-check:<name>` stands for its check function, if it has
+//!   one, in the same way.
 //! - `world:fixture:<name>` stands for a fixture whose response is a file, or
 //!   any file of a directory.
 //! - `world:table` stands for the `[world]` table itself, so a changed
@@ -40,6 +42,8 @@ use crate::{Target, TargetKind};
 
 /// The id prefix of a snapshot's node.
 pub const SNAPSHOT: &str = "world:snapshot:";
+/// The id prefix of the node of a snapshot's check.
+pub const SNAPSHOT_CHECK: &str = "world:snapshot-check:";
 /// The id prefix of the node of a fixture that answers from files.
 pub const FIXTURE: &str = "world:fixture:";
 /// The id of the `[world]` table's node.
@@ -47,7 +51,8 @@ pub const TABLE: &str = "world:table";
 
 /// Whether a target id names a world node.
 pub fn is_world(id: &str) -> bool {
-    id == TABLE || id.starts_with(SNAPSHOT) || id.starts_with(FIXTURE)
+    let named = [SNAPSHOT, SNAPSHOT_CHECK, FIXTURE];
+    id == TABLE || named.iter().any(|prefix| id.starts_with(prefix))
 }
 
 /// The world's nodes, sorted by id. `known` are the adapters' target ids,
@@ -71,22 +76,30 @@ pub fn targets(root: &Path, world: &World, known: &BTreeSet<String>) -> ToolResu
     }
 
     let mut out = Vec::new();
-    for (name, decl) in &snapshots {
-        let module = setup_module(&decl.setup);
+    let functions = snapshots.iter().flat_map(|(name, decl)| {
+        let check = decl
+            .check
+            .iter()
+            .map(|check| (SNAPSHOT_CHECK, "check", check));
+        let all = [(SNAPSHOT, "setup", &decl.setup)].into_iter().chain(check);
+        all.map(move |(prefix, what, function)| (name, prefix, what, function))
+    });
+    for (name, prefix, what, function) in functions {
+        let module = setup_module(function);
         let entry = normalize(&root.join(module));
         if !entry.starts_with(normalize(root)) {
             return Err(internal(format!(
-                "spul.toml: the setup module of snapshot {name}, {module}, is outside the repository"
+                "spul.toml: the {what} module of snapshot {name}, {module}, is outside the repository"
             )));
         }
         if !entry.is_file() {
             return Err(internal(format!(
-                "spul.toml: the setup module of snapshot {name}, {module}, does not exist"
+                "spul.toml: the {what} module of snapshot {name}, {module}, does not exist"
             )));
         }
         let (inputs, packages) = closure(&normalize(root), [entry]);
         out.push(Target {
-            id: format!("{SNAPSHOT}{name}"),
+            id: format!("{prefix}{name}"),
             kind: TargetKind::Library,
             inputs,
             deps: packages
@@ -94,7 +107,7 @@ pub fn targets(root: &Path, world: &World, known: &BTreeSet<String>) -> ToolResu
                 .map(|p| format!("npm:{p}"))
                 .filter(|id| known.contains(id))
                 .collect(),
-            stamps: vec![format!("setup {}", decl.setup)],
+            stamps: vec![format!("{what} {function}")],
         });
     }
 
@@ -162,13 +175,17 @@ pub fn targets(root: &Path, world: &World, known: &BTreeSet<String>) -> ToolResu
 /// includes `world:table`.
 pub fn used_by(world: &World, target: &str) -> Vec<String> {
     let mut out = BTreeSet::from([TABLE.to_string()]);
-    if let Some(name) = &world.snapshot {
-        out.insert(format!("{SNAPSHOT}{name}"));
-    }
+    let snapshot = |name: &String| {
+        let decl = world.snapshots.as_ref().and_then(|all| all.get(name));
+        let check = decl.is_some_and(|decl| decl.check.is_some());
+        let check = check.then(|| format!("{SNAPSHOT_CHECK}{name}"));
+        [format!("{SNAPSHOT}{name}")].into_iter().chain(check)
+    };
+    out.extend(world.snapshot.iter().flat_map(snapshot));
     for o in world.overrides.iter().flatten() {
         if let Some(name) = &o.snapshot {
             if reaches(&o.tests, target) {
-                out.insert(format!("{SNAPSHOT}{name}"));
+                out.extend(snapshot(name));
             }
         }
     }
@@ -760,6 +777,31 @@ mod tests {
         assert!(
             matches!(&err, ToolError::Known { code: ErrorCode::MissingFixture, message: m } if m.contains("gone")),
             "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_snapshots_check_has_a_node_that_its_tests_use_too() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        write(root, "s/setup.ts", "export {};\n");
+        write(root, "s/check.ts", "import './orders.ts';\n");
+        write(root, "s/orders.ts", "export {};\n");
+        let toml = "[world]\nsnapshot = \"in\"\n[world.snapshots.in]\nsetup = \"s/setup.ts\"\n";
+        let w = world(&format!("{toml}check = \"s/check.ts#signedIn\""));
+        let found = targets(root, &w, &known(&[])).unwrap();
+        let of = |id: &str| rel(root, found.iter().find(|t| t.id == id).unwrap());
+        assert_eq!(of("world:snapshot:in"), ["s/setup.ts"]);
+        assert_eq!(of("world:snapshot-check:in"), ["s/check.ts", "s/orders.ts"]);
+        let checked = "world:snapshot-check:in";
+        assert!(is_world(checked));
+        assert!(used_by(&w, "npm:app").contains(&checked.to_string()));
+
+        let w = world(&format!("{toml}check = \"s/gone.ts\""));
+        let err = targets(root, &w, &known(&[])).unwrap_err().to_string();
+        assert!(
+            err.contains("check module") && err.contains("s/gone.ts"),
+            "{err}"
         );
     }
 

@@ -118,6 +118,16 @@ pub(crate) fn get(store: &Store, mode: Mode, id: &str) -> EngineResult<(Snapshot
     Ok((info, state))
 }
 
+/// Forgets the snapshot saved as `id` in `mode`, if it is there.
+pub(crate) fn forget(store: &Store, mode: Mode, id: &str) -> EngineResult<()> {
+    match std::fs::remove_file(path(store, mode, id)?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(ToolError::Internal(format!("cannot forget snapshot {id}: {e}")).into())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Forgets the snapshots saved while recording tapes. Best effort: one
 /// that cannot be removed is still found.
 pub(crate) fn forget_recordings(store: &Store) {

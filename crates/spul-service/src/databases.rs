@@ -432,7 +432,7 @@ pub struct Servers(Vec<Serving>);
 
 /// What the databases of a slice held when it ended, for others to start
 /// from. Deleted when dropped.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Saved(HashMap<Set, Arc<dyn Template>>);
 
 impl Saved {
