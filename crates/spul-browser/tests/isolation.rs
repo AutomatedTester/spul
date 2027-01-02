@@ -9,9 +9,16 @@ mod support;
 use std::sync::Arc;
 
 use serde_json::json;
-use spul_browser::BrowserSession;
-use spul_protocol::protocol::{LogLevel, ProbeMessage};
-use support::{launch, serve, within};
+use spul_browser::{
+    browser::BrowserKind,
+    record::{Recorder, EVENTS},
+    BrowserSession,
+};
+use spul_protocol::{
+    protocol::{LogLevel, ProbeMessage},
+    timeline::Stream,
+};
+use support::{launch, serve, within, FakeTimeline};
 
 fn log(text: &str) -> ProbeMessage {
     ProbeMessage::Log {
@@ -373,5 +380,76 @@ async fn a_closed_tab_leaves_no_subscription_or_preload_script_behind() {
                 .unwrap_err();
         }
     }
+    Arc::into_inner(browser).unwrap().close().await.unwrap();
+}
+
+/// A page that logs, throws, asks for its own title and saves it as a file.
+const BUSY: &str = "(async () => {
+    console.log(document.title);
+    await fetch('/asked-by-' + document.title).then(r => r.text());
+    new Worker(URL.createObjectURL(new Blob([`fetch('${location.origin}/worker-of-${document.title}')
+        .then(r => r.text()).then(() => postMessage(''))`]))).onmessage = () => {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([document.title]));
+        link.download = 'name.txt';
+        link.click();
+    };
+    return 'busy';
+})()";
+
+#[tokio::test]
+async fn each_tabs_recorder_hears_only_its_own_tab() {
+    let Some(browser) = launch().await else {
+        return;
+    };
+    let browser = Arc::new(browser);
+    // The network's events name their user context in Chrome alone, where
+    // sessions share a browser.
+    if browser.kind() == BrowserKind::Firefox {
+        return;
+    }
+    let url = serve("<script>document.title = location.search.slice(1)</script>").await;
+    let mut ended = browser
+        .bidi()
+        .events_where(|e| e.method == "browsingContext.downloadEnd");
+    let mut nameless = browser.bidi().events_where(|e| {
+        let recorded = EVENTS.contains(&&*e.method) || e.method.contains("download");
+        recorded && e.user_context().is_none()
+    });
+    let mut sessions = Vec::new();
+    for name in ["one", "two", "three"] {
+        let tab = within(browser.isolated()).await.unwrap();
+        let timeline = Arc::new(FakeTimeline::default());
+        let recorder = Recorder::of_tab(&tab, timeline.clone());
+        within(tab.record()).await.unwrap();
+        within(tab.save_downloads()).await.unwrap();
+        sessions.push((name, tab, timeline, recorder));
+    }
+    for (name, tab, ..) in &sessions {
+        within(tab.navigate(&format!("{url}?{name}")))
+            .await
+            .unwrap();
+    }
+    let busy = sessions.iter().map(|(_, tab, ..)| eval(tab, BUSY));
+    futures_util::future::join_all(busy).await;
+    for _ in &sessions {
+        within(ended.recv()).await.unwrap();
+    }
+
+    for (name, tab, timeline, recorder) in sessions {
+        within(recorder.stop()).await.unwrap();
+        let events = timeline.events();
+        let logs = events.iter().filter(|e| e.stream == Stream::Log);
+        let logs: Vec<_> = logs.map(|e| &e.body["text"]).collect();
+        assert_eq!(logs, [name, "name.txt"]);
+        assert_eq!(*timeline.blobs.lock().unwrap(), [name.as_bytes()]);
+        let asked = events.iter().filter(|e| e.body["phase"] == "request");
+        let asked: Vec<_> = asked.filter_map(|e| e.body["url"].as_str()).collect();
+        assert!(asked.contains(&&*format!("{url}asked-by-{name}")));
+        let own = |asked: &&str| asked.ends_with(name) || asked.starts_with("blob:");
+        assert!(asked.iter().all(own), "{name}: {asked:#?}");
+        within(tab.close()).await.unwrap();
+    }
+    assert_eq!(nameless.try_recv().ok(), None);
     Arc::into_inner(browser).unwrap().close().await.unwrap();
 }
