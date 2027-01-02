@@ -357,21 +357,6 @@ fn a_server_that_depends_on_the_tests_is_built_first() {
 /// Only what tests can open is built for them.
 #[test]
 fn a_build_that_no_test_opens_does_not_run() {
-    let broken = r#"{ "name": "broken", "scripts": { "build": "exit 1" } }"#;
-    let unit = r#"{ "name": "unit", "scripts": { "test": "node --test" }, "dependencies": { "broken": "*" } }"#;
-    let none = r#"{ "name": "none", "dependencies": { "broken": "*" } }"#;
-    let dir = repo(&[
-        ("packages/broken/package.json", broken),
-        ("packages/unit/package.json", unit),
-        (
-            "packages/unit/a.test.js",
-            "require('node:test')('a', () => {});",
-        ),
-        ("packages/none/package.json", none),
-    ]);
-    let report = run(dir.path(), None);
-    assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
-
     // A development server takes its sources, and one in Python has nothing
     // to do with the package.json of a directory above.
     let ui = TEST.replace("../web/dist", "../web/src");
@@ -397,4 +382,105 @@ fn a_build_that_no_test_opens_does_not_run() {
         let report = run(dir.path(), Some("npm:e2e"));
         assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
     }
+}
+
+/// A workspace where `app`'s unit tests need `lib` by way of `mid`, as built
+/// in `packages/lib/dist`, and pass while it says `ok`.
+fn library(files: &[(&str, &str)]) -> TempDir {
+    let lib = manifest("lib", &format!("\"build\": \"{BUILD}\""));
+    let app = r#"{ "name": "app", "scripts": { "test": "node --test" }, "dependencies": { "mid": "*" } }"#;
+    let mid = r#"{ "name": "mid", "dependencies": { "lib": "*" } }"#;
+    let unit = TEST
+        .replace("../web/dist", "../lib/dist")
+        .replace("@spul/test", "node:assert");
+    let base = [
+        ("spul.toml", ""),
+        ("e2e/page.test.mjs", ""),
+        ("packages/lib/package.json", &*lib),
+        ("packages/lib/src/index.html", "ok"),
+        ("packages/mid/package.json", mid),
+        ("packages/app/package.json", app),
+        ("packages/app/a.test.mjs", &*unit),
+    ];
+    repo(&[&base, files].concat())
+}
+
+fn outcomes(report: &Report) -> Vec<(&str, ItemOutcome)> {
+    let items = report.items.iter();
+    items.map(|i| (&*i.name, i.outcome)).collect()
+}
+
+const LIB: &str = "packages/lib/src/index.html";
+
+#[test]
+fn unit_tests_run_on_what_their_libraries_build_now() {
+    for selection in [Selection::Affected, Selection::All] {
+        let dir = library(&[]);
+        let root = dir.path();
+        let test = || {
+            let params = TestRunParams {
+                selection,
+                filter: Some("npm:app".into()),
+                max_bytes: None,
+            };
+            Driver::for_repo(root).test(&params).unwrap()
+        };
+        // Not built yet.
+        assert_eq!(outcomes(&test()), [("app::the page", ItemOutcome::Pass)]);
+        write(root, LIB, "wrong");
+        assert_eq!(outcomes(&test()), [("app::the page", ItemOutcome::Fail)]);
+        write(root, LIB, "ok");
+        assert_eq!(outcomes(&test()), [("app::the page", ItemOutcome::Pass)]);
+    }
+}
+
+/// They may read its sources, and then say something all the same. Their pass
+/// may also be of its last build, so it is not one to remember.
+#[test]
+fn a_library_that_does_not_build_fails_beside_the_tests_that_use_it() {
+    let dir = library(&[]);
+    let root = dir.path();
+    run(root, Some("npm:app"));
+    write(root, LIB, "ok, no build");
+    for _ in 0..2 {
+        let report = run(root, Some("npm:app"));
+        assert_eq!(report.outcome, Outcome::Fail);
+        assert_eq!(
+            outcomes(&report),
+            [
+                ("app::the page", ItemOutcome::Pass),
+                ("npm:lib", ItemOutcome::Fail)
+            ]
+        );
+        let why = report.items[1].reason.as_deref().unwrap();
+        assert!(why.contains("exited with code 1"), "{why}");
+    }
+    write(root, LIB, "ok");
+    let report = run(root, Some("npm:app"));
+    assert_eq!(outcomes(&report), [("app::the page", ItemOutcome::Pass)]);
+}
+
+#[test]
+fn a_library_that_does_not_build_is_said_once() {
+    let tested = format!(
+        r#"{{ "name": "lib", "scripts": {{ "build": "{BUILD}", "test": "node --test" }} }}"#
+    );
+    let dir = library(&[
+        ("packages/lib/package.json", &tested),
+        (LIB, "ok, no build"),
+    ]);
+    let report = run(dir.path(), None);
+    let of_lib = outcomes(&report)
+        .into_iter()
+        .filter(|(name, _)| *name == "npm:lib");
+    assert_eq!(of_lib.count(), 1, "{report:?}");
+}
+
+#[test]
+fn a_library_is_not_built_for_a_package_without_tests() {
+    let app = r#"{ "name": "app", "dependencies": { "lib": "*" } }"#;
+    let dir = library(&[("packages/app/package.json", app), (LIB, "ok, no build")]);
+    let report = run(dir.path(), None);
+    assert_eq!(report.outcome, Outcome::Pass, "{report:?}");
+    assert!(!dir.path().join("packages/lib/dist").exists());
 }
