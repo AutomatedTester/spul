@@ -113,3 +113,35 @@ fn a_test_that_fails_with_a_count_is_a_failure() {
     assert!(failed[0].1.contains("broken"), "{items:?}");
     assert!(!t.path().join("after").exists(), "the script went on");
 }
+
+/// What stops the runner by a signal, as a script of a project's own may, has
+/// only the process it started to send it to.
+#[test]
+#[cfg(unix)]
+fn the_runner_is_the_process_that_the_script_started() {
+    let t = tempfile::tempdir().unwrap();
+    write(
+        t.path(),
+        "package.json",
+        r#"{"name":"app","type":"module","scripts":{"test":"node start.js"}}"#,
+    );
+    write(
+        t.path(),
+        "start.js",
+        "import { spawn } from \"node:child_process\";\n\
+         import { writeFileSync } from \"node:fs\";\n\
+         const runner = spawn(\"node\", [\"--test\"], { stdio: \"inherit\" });\n\
+         writeFileSync(\"started\", String(runner.pid));\n\
+         runner.on(\"exit\", (code) => process.exit(code ?? 1));\n",
+    );
+    write(
+        t.path(),
+        "a.test.js",
+        "import test from \"node:test\";\n\
+         import { writeFileSync } from \"node:fs\";\n\
+         test(\"runs\", () => writeFileSync(\"runner\", String(process.ppid)));\n",
+    );
+    run(t.path(), Some(2));
+    let read = |name| fs::read_to_string(t.path().join(name)).unwrap();
+    assert_eq!(read("runner"), read("started"));
+}

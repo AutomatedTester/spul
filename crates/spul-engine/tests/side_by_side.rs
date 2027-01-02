@@ -83,6 +83,8 @@ impl Desk {
         world += &fixture("/page", PAGE);
         world += &fixture("/popup", "<title>Popup</title><h1>Popup</h1>");
         world += &fixture("/stock", "three");
+        world += "[[world.overrides]]\ntests = \"pastes\"\n\
+                  device = { permissions = { \"clipboard-read\" = \"granted\" } }\n";
         std::fs::write(dir.path().join("spul.toml"), world).unwrap();
         for number in 0..SESSIONS {
             std::fs::write(
@@ -191,6 +193,18 @@ async fn sessions_share_a_browser_and_its_next_ones_do_too() {
         assert_eq!(desk.launches.count(), desk.browsers(SESSIONS));
     }
     desk.daemon.shutdown().await;
+}
+
+/// The clipboard is one for the whole browser.
+#[tokio::test]
+async fn a_session_that_may_read_the_clipboard_has_a_browser_to_itself() {
+    let Some(desk) = Desk::new() else { return };
+    let pastes = json!({ "test": "pastes" });
+    for _ in 0..2 {
+        let new = desk.call(Method::SessionNew, pastes.clone()).await;
+        new.unwrap();
+    }
+    assert_eq!(desk.launches.count(), 2);
 }
 
 #[tokio::test]

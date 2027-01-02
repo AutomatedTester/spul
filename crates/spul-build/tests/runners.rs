@@ -449,6 +449,7 @@ fn vitest_and_jest_take_the_run_s_count_in_place_of_the_script_s() {
         "--maxWorkers 1",
         "--max-workers=1",
         "--no-file-parallelism",
+        "--fileParallelism false",
     ] {
         let args = vitest(v5, own);
         let said: Vec<_> = args
@@ -465,8 +466,37 @@ fn vitest_and_jest_take_the_run_s_count_in_place_of_the_script_s() {
     // Before 4, a project's fewest could be more than that.
     let args = vitest(r#"{"type":"module","version":"3.2.4"}"#, "");
     assert!(args.contains(&"--minWorkers=1".to_string()), "{args:?}");
+    // And what it says of one pool went before what is said of all.
+    for (own, flag) in [
+        (
+            "--poolOptions.forks.singleFork",
+            "--poolOptions.forks.single",
+        ),
+        (
+            "--poolOptions.threads.maxThreads 1",
+            "--poolOptions.threads.max",
+        ),
+    ] {
+        let args = vitest(r#"{"type":"module","version":"3.2.4"}"#, own);
+        let said = args.iter().filter(|a| a.starts_with(flag)).count();
+        assert_eq!((said, &*args[1]), (1, "src"), "{own}: {args:?}");
+    }
+    // The first ones have no such flag, and stop at one that they don't know.
+    let args = vitest(r#"{"type":"module","version":"1.0.4"}"#, "");
+    assert!(!args.iter().any(|a| a.contains("orkers")), "{args:?}");
 
-    for own in ["", "--maxWorkers 1", "-w 1", "--runInBand", "-i"] {
+    for own in [
+        "",
+        "--maxWorkers 1",
+        "--max-workers=1",
+        "-w 1",
+        "-w1",
+        "-iw 1",
+        "--runInBand",
+        "--run-in-band true",
+        "-i",
+        "-i true",
+    ] {
         let t = app(
             &format!("node {JEST} {own} src"),
             &[(JEST, &runner("--outputFile", PASSES))],
@@ -479,6 +509,13 @@ fn vitest_and_jest_take_the_run_s_count_in_place_of_the_script_s() {
         );
         assert_eq!(args.len(), 4, "{own}: {args:?}");
     }
+    let t = app(
+        &format!("node {JEST} -it adds -- -i"),
+        &[(JEST, &runner("--outputFile", PASSES))],
+    );
+    let args = with_workers(&t, 3);
+    assert_eq!(args[..2], ["-t", "adds"], "{args:?}");
+    assert_eq!(args.last().unwrap(), "-i", "{args:?}");
 }
 
 #[test]

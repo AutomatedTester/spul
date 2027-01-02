@@ -50,26 +50,58 @@ const has = (args, ...flags) => args.some((a) => flags.some((f) => a === f || a.
 // Commands of Vitest's that run no tests.
 const NO_TESTS = ["bench", "init", "list"];
 
+const end = (args) => (args.includes("--") ? args.indexOf("--") : args.length);
+
+// How many arguments the flag at `i`, which is on or off, takes up.
+const onOrOff = (args, i) => (/^(true|false)$/.test(args[i + 1]) ? 2 : 1);
+
 // Takes the flags out that are in `valued`, each with its value, or `bare`.
 const drop = (args, valued, bare) => {
-  for (let i = args.length - 1; i >= 0; i--) {
+  for (let i = end(args) - 1; i >= 0; i--) {
     const [flag, value] = args[i].split(/=(.*)/s);
     if (valued.includes(flag)) args.splice(i, value === undefined ? 2 : 1);
-    else if (bare.includes(flag)) args.splice(i, 1);
+    else if (bare.includes(flag)) args.splice(i, value === undefined ? onOrOff(args, i) : 1);
   }
 };
 
 const vitestWorkers = (args, program) => {
   if (NO_TESTS.includes(args.find((a) => !a.startsWith("-")))) return [];
-  drop(args, ["--maxWorkers", "--max-workers", "--minWorkers", "--min-workers"], ["--fileParallelism", "--file-parallelism", "--no-fileParallelism", "--no-file-parallelism"]);
   const { version } = JSON.parse(readFileSync(join(dirname(program), "package.json"), "utf8"));
-  // Without it, the fewest the project has can be more.
-  const fewest = parseInt(version) < 4 ? ["--minWorkers=1"] : [];
-  return [`--maxWorkers=${WORKERS}`, ...fewest, "--fileParallelism"];
+  const [major, minor] = version.split(".").map(Number);
+  // It has no flag for it.
+  if (major < 1 || (major === 1 && minor < 1)) return [];
+  drop(args, ["--maxWorkers", "--max-workers", "--minWorkers", "--min-workers"], ["--fileParallelism", "--file-parallelism", "--no-fileParallelism", "--no-file-parallelism"]);
+  const flags = [`--maxWorkers=${WORKERS}`, "--fileParallelism"];
+  if (major > 3) return flags;
+  // The fewest the project has can be more, and what it says of one pool goes
+  // before what is said of all.
+  flags.push("--minWorkers=1");
+  for (const [pool, one] of [["forks", "Fork"], ["threads", "Thread"], ["vmForks", "Fork"], ["vmThreads", "Thread"]]) {
+    const name = `--poolOptions.${pool}`;
+    drop(args, [`${name}.max${one}s`, `${name}.min${one}s`], [`${name}.single${one}`]);
+    flags.push(`${name}.max${one}s=${WORKERS}`, `${name}.min${one}s=1`);
+    if (!pool.startsWith("vm")) flags.push(`${name}.single${one}=false`);
+  }
+  return flags;
 };
 
 const jestWorkers = (args) => {
-  drop(args, ["--maxWorkers", "-w"], ["--runInBand", "-i"]);
+  drop(args, ["--maxWorkers", "--max-workers"], ["--runInBand", "--run-in-band"]);
+  // Short flags can be joined, as in `-it <name>` and `-w4`.
+  for (let i = end(args) - 1; i >= 0; i--) {
+    let [, letters, rest] = /^-([a-zA-Z]+)(.*)$/s.exec(args[i]) ?? [];
+    if (!letters) continue;
+    if (letters.endsWith("w")) {
+      if (!rest) args.splice(i + 1, 1);
+      [letters, rest] = [letters.slice(0, -1), ""];
+    } else if (letters.endsWith("i")) {
+      if (!rest) args.splice(i + 1, onOrOff(args, i) - 1);
+      rest = "";
+    }
+    letters = letters.replaceAll("i", "");
+    if (letters) args[i] = `-${letters}${rest}`;
+    else args.splice(i, 1);
+  }
   return [`--maxWorkers=${WORKERS}`];
 };
 
@@ -190,8 +222,8 @@ if (isMainThread && process.argv[1] && !inATest) {
       const count = WORKERS ? (runner[2]?.(args, program) ?? []) : [];
       process.argv.splice(2, process.argv.length, ...args);
       const flags = [...count, ...(await runner[1](args, program))];
-      const end = args.indexOf("--");
-      process.argv.splice(end < 0 ? process.argv.length : end + 2, 0, ...flags);
+      const at = args.indexOf("--");
+      process.argv.splice(at < 0 ? process.argv.length : at + 2, 0, ...flags);
       process.env.SPUL_IN_A_RUNNER = "1";
     }
   } catch {
