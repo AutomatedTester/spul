@@ -451,3 +451,33 @@ async fn a_new_tab_is_offline_as_the_first_one_is() {
     assert!(app.is_at("Terms").await.contains("Loaded"));
     app.end().await;
 }
+
+#[tokio::test]
+async fn the_address_and_a_reload_are_those_of_the_tab_in_front() {
+    let Some(app) = App::open().await else {
+        return;
+    };
+    let is_at = |url: &str| json!({"expect": {"url": url}});
+    app.tap("link", "Terms").await;
+    app.tap("button", "Agree").await;
+    for event in ["reload", "close_tab"] {
+        let here = app
+            .ok(Method::AssertState, is_at("http://shop.test/terms"))
+            .await;
+        assert_eq!(here["outcome"], "pass", "before {event}: {here}");
+        app.go(event).await.unwrap();
+        if event == "reload" {
+            let tree = app.is_at("Terms").await;
+            assert!(
+                tree.contains("Loaded") && !tree.contains("Agreed"),
+                "{tree}"
+            );
+        }
+    }
+    let back = app
+        .ok(Method::AssertState, is_at("http://shop.test/"))
+        .await;
+    assert_eq!(back["outcome"], "pass", "{back}");
+    app.is_at("Shop").await;
+    app.end().await;
+}
