@@ -263,15 +263,21 @@ impl Databases {
     }
 
     /// Starts the servers of `databases`: one for each engine, or for each
-    /// database where they do not share one. See [`Databases::serve`].
-    pub async fn servers(&self, databases: BTreeMap<String, Recipe>) -> ToolResult<Servers> {
-        self.servers_of(databases, engine::of).await
+    /// database where they do not share one. They have what `saved` holds, or
+    /// else what their recipes leave (see [`Databases::serve`]).
+    pub async fn servers(
+        &self,
+        databases: BTreeMap<String, Recipe>,
+        saved: Option<&Saved>,
+    ) -> ToolResult<Servers> {
+        self.servers_of(databases, engine::of, saved).await
     }
 
     async fn servers_of(
         &self,
         databases: BTreeMap<String, Recipe>,
         of: impl Fn(DatabaseEngine) -> ToolResult<&'static dyn Engine>,
+        saved: Option<&Saved>,
     ) -> ToolResult<Servers> {
         let mut engines = BTreeMap::new();
         for (name, recipe) in databases {
@@ -283,8 +289,15 @@ impl Databases {
             its.insert(name, recipe);
         }
         let starting = engines.into_values().map(|(engine, recipes)| async move {
-            let server = self.serve(engine, &recipes).await?;
-            Ok::<_, ToolError>(Serving { server, recipes })
+            let server = match saved {
+                Some(saved) => saved.of(engine.name(), &recipes)?.serve().await?,
+                None => self.serve(engine, &recipes).await?,
+            };
+            Ok::<_, ToolError>(Serving {
+                engine: engine.name(),
+                server,
+                recipes,
+            })
         });
         futures_util::future::try_join_all(starting)
             .await
@@ -417,9 +430,29 @@ impl Databases {
 #[derive(Debug, Default)]
 pub struct Servers(Vec<Serving>);
 
+/// What the databases of a slice held when it ended, for others to start
+/// from. Deleted when dropped.
+#[derive(Debug)]
+pub struct Saved(HashMap<Set, Arc<dyn Template>>);
+
+impl Saved {
+    fn of(
+        &self,
+        engine: &'static str,
+        databases: &BTreeMap<String, Recipe>,
+    ) -> ToolResult<Arc<dyn Template>> {
+        let set = (engine, databases.keys().cloned().collect());
+        self.0.get(&set).cloned().ok_or_else(|| {
+            let names = set.1.join(", ");
+            ToolError::Internal(format!("what was saved does not hold {engine}'s {names}"))
+        })
+    }
+}
+
 /// A server, and how the databases on it were built.
 #[derive(Debug)]
 struct Serving {
+    engine: &'static str,
     server: Box<dyn Server>,
     recipes: BTreeMap<String, Recipe>,
 }
@@ -461,6 +494,17 @@ impl Servers {
     pub async fn time_is_real(&self) -> ToolResult<()> {
         let told = self.0.iter().map(|serving| serving.server.time_is_real());
         futures_util::future::try_join_all(told).await.map(drop)
+    }
+
+    /// Stops them all and keeps what they hold, for others to start from.
+    /// Nothing may still use them.
+    pub async fn keep(self) -> ToolResult<Saved> {
+        let keeping = self.0.into_iter().map(|serving| async move {
+            let names = serving.recipes.into_keys().collect();
+            Ok::<_, ToolError>(((serving.engine, names), serving.server.keep().await?))
+        });
+        let kept = futures_util::future::try_join_all(keeping).await?;
+        Ok(Saved(kept.into_iter().collect()))
     }
 
     /// Stops them all, and gives what went wrong.
@@ -674,6 +718,7 @@ mod tests {
                 let file = file.unwrap();
                 std::fs::rename(file.path(), dir.path().join(file.file_name())).unwrap();
             }
+            std::fs::remove_dir(dir.path().join("copy")).unwrap();
             Ok(Box::new(Kept(dir)))
         }
     }
@@ -730,7 +775,8 @@ mod tests {
             let (_dir, mut recipes) = from("one");
             recipes.insert("stock".into(), recipes["cart"].clone());
             let databases = Databases::default();
-            let served = databases.servers_of(recipes, |_| Ok(files)).await.unwrap();
+            let served = databases.servers_of(recipes, |_| Ok(files), None);
+            let served = served.await.unwrap();
             assert_eq!(files.built.lock().unwrap().len(), servers);
             let urls = served.urls();
             for name in ["cart", "stock"] {
@@ -739,6 +785,51 @@ mod tests {
                 assert!(urls[name]["QUEUE_URL"].ends_with(&format!("{name}_queue")));
             }
             assert!(served.stop().await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slice_starts_from_what_another_left_in_its_databases() {
+        for apart in [false, true] {
+            let files: &'static Files = Box::leak(Box::new(Files {
+                apart,
+                ..Files::default()
+            }));
+            let (_dir, mut recipes) = from("one");
+            recipes.insert("stock".into(), recipes["cart"].clone());
+            let databases = Databases::default();
+            let start = |saved| databases.servers_of(recipes.clone(), |_| Ok(files), saved);
+            let write = |servers: &Servers, text: &str| {
+                for (name, urls) in servers.urls() {
+                    let file = urls["QUEUE_URL"].strip_prefix("file:").unwrap().to_owned();
+                    std::fs::write(file, format!("{name} {text}")).unwrap();
+                }
+            };
+            let read = |servers: &Servers| {
+                let urls = servers.urls().into_values();
+                let files = urls.map(|urls| urls["QUEUE_URL"].clone());
+                let text = files.map(|f| std::fs::read_to_string(&f["file:".len()..]).unwrap());
+                text.collect::<Vec<_>>()
+            };
+            let first = start(None).await.unwrap();
+            write(&first, "signed in");
+            let saved = first.keep().await.unwrap();
+            let built = files.built.lock().unwrap().len();
+
+            // Twice, as the first changes only its own.
+            for _ in 0..2 {
+                let next = start(Some(&saved)).await.unwrap();
+                assert_eq!(read(&next), ["cart signed in", "stock signed in"]);
+                write(&next, "changed");
+            }
+            assert_eq!(files.built.lock().unwrap().len(), built);
+            assert_eq!(read(&start(None).await.unwrap()), ["", ""]);
+
+            // Never a start from half of it.
+            recipes.insert("later".into(), recipes["cart"].clone());
+            let start = databases.servers_of(recipes.clone(), |_| Ok(files), Some(&saved));
+            let why = start.await.unwrap_err().to_string();
+            assert!(why.contains("later"), "{why}");
         }
     }
 

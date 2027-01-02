@@ -2267,7 +2267,7 @@ impl Prepared {
     ) -> EngineResult<Prepared> {
         let load = probes(root, &planned)?;
         let recipes = recipes(root, &config, &planned)?;
-        let databases = shared.databases.servers(recipes);
+        let databases = shared.databases.servers(recipes, None);
         let (databases, redis) = tokio::try_join!(databases, redis(&config, &planned))?;
         Ok(Prepared {
             outside: shared.outside()?,

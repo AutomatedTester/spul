@@ -777,3 +777,47 @@ async fn the_clock_is_not_in_the_way_of_what_an_app_does_with_its_databases() {
     drop((clock, others));
     pg.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_server_starts_from_what_another_was_left_with() {
+    let databases = Databases::default();
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "001_users.sql",
+        "CREATE TABLE sessions (id serial, name text, at timestamptz DEFAULT now());",
+    );
+    let from = migrations("shop", dir.path());
+    let Some(one) = serve(&databases, &from).await else {
+        return;
+    };
+    let sign_in = "INSERT INTO sessions (name) VALUES ('ada')";
+    let mut clock = clock_of(&one, &["shop"]);
+    clock.set(1_767_258_000_000.0).await.unwrap();
+    one.query("shop", sign_in).await.unwrap();
+    one.query("postgres", "CREATE DATABASE made_by_the_app")
+        .await
+        .unwrap();
+    drop(clock);
+    let saved = Box::new(one).keep().await.unwrap();
+
+    let next = || async {
+        let server = saved.clone().serve().await.unwrap();
+        *server.into_any().downcast::<Postgres>().unwrap()
+    };
+    let (two, three) = (next().await, next().await);
+    // The next id and the next time go on from there too.
+    let mut clock = clock_of(&two, &["shop"]);
+    clock.set(1_767_258_060_000.0).await.unwrap();
+    two.query("shop", sign_in).await.unwrap();
+    let all = "SELECT id, name, extract(epoch from at)::bigint FROM sessions ORDER BY id";
+    assert_eq!(
+        two.query("shop", all).await.unwrap(),
+        "1|ada|1767258000\n2|ada|1767258060"
+    );
+    assert_eq!(three.query("shop", all).await.unwrap(), "1|ada|1767258000");
+    three.query("made_by_the_app", "SELECT 1").await.unwrap();
+    drop(clock);
+    two.stop().await.unwrap();
+    three.stop().await.unwrap();
+}

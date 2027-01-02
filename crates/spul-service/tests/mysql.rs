@@ -195,7 +195,7 @@ async fn a_projects_command_finds_its_databases_in_the_form_it_reads() {
         assert_eq!(urls[3], urls[0]);
         assert_eq!(urls[0], format!("jdbc:mysql://{}?user=spul", urls[2]));
         // A service has the same of a slice's own server.
-        let servers = databases.servers(from).await.unwrap();
+        let servers = databases.servers(from, None).await.unwrap();
         let referred = &servers.referred()["shop"];
         assert_eq!(referred.given, servers.urls()["shop"]["DATABASE_URL"]);
         assert!(referred.usual.starts_with("mysql://spul@127.0.0.1:"));
@@ -246,6 +246,30 @@ async fn a_connection_told_the_time_reads_it_everywhere() {
         let read = server.query("shop", read).await.unwrap();
         assert_eq!(read, ["2020-01-02 03:04:05.500"; 5].join("\t"));
         server.stop().await.unwrap();
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_server_starts_from_what_another_was_left_with() {
+    on_both(|flavour, name| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let users = "CREATE TABLE sessions (id int AUTO_INCREMENT PRIMARY KEY, name text);";
+        write(dir.path(), "001_users.sql", users);
+        let from = recipe(dir.path(), name, json!({"migrations": "."}));
+        let one = serve(flavour, &Databases::default(), &from).await?;
+        let sign_in = "INSERT INTO sessions (name) VALUES ('ada')";
+        one.query("shop", sign_in).await?;
+        let saved = Box::new(one).keep().await?;
+        for _ in 0..2 {
+            let next = saved.clone().serve().await?;
+            let next = *next.into_any().downcast::<Mysql>().expect("this engine");
+            next.query("shop", sign_in).await?;
+            let all = next.query("shop", "SELECT id, name FROM sessions").await?;
+            assert_eq!(all, "1\tada\n2\tada");
+            next.stop().await?;
+        }
         Ok(())
     })
     .await;
