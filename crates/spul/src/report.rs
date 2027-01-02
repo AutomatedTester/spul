@@ -6,6 +6,7 @@
 
 use std::{collections::BTreeSet, fmt::Write as _, io::Write as _, time::Duration};
 
+use serde_json::Value;
 use spul_protocol::{
     codes::ErrorCode,
     protocol::{
@@ -29,12 +30,34 @@ const MOST_CANDIDATES: usize = 5;
 /// is set. Returns the exit code for the run's outcome.
 pub(crate) fn print(label: &str, result: &RunResult, took: Duration) -> u8 {
     // A closed pipe is not a failure.
-    let _ = anstream::stdout().write_all(text(label, result, took).as_bytes());
+    let _ = anstream::stdout().write_all(text(label, &printable(result), took).as_bytes());
     match result.outcome {
         Outcome::Pass => 0,
         Outcome::Fail => FAIL,
         Outcome::ToolError => TOOL_ERROR,
     }
+}
+
+/// `result` with nothing in it that moves a terminal's cursor, or colours
+/// what comes after it: a test can print anything.
+fn printable(result: &RunResult) -> RunResult {
+    fn clean(value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                let odd = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
+                if text.contains(odd) {
+                    *text = text.replace("\r\n", "\n").replace('\r', "\n");
+                    *text = text.replace(odd, "\u{fffd}");
+                }
+            }
+            Value::Array(all) => all.iter_mut().for_each(clean),
+            Value::Object(all) => all.values_mut().for_each(clean),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(result).expect("results always serialize");
+    clean(&mut value);
+    serde_json::from_value(value).expect("a result with other texts is one")
 }
 
 fn text(label: &str, result: &RunResult, took: Duration) -> String {
@@ -181,30 +204,52 @@ fn said(item: &RunItem, details: &ItemDetails) -> (Option<String>, Option<String
     let Some(reason) = item.reason.as_deref() else {
         return (details.message.clone(), None);
     };
-    let (own, added) = match &details.message {
-        // The reason is the message on one line, with the rest after it.
-        Some(message) => match one_line(reason).strip_prefix(&one_line(message)) {
-            Some(added) => (message.clone(), added.to_owned()),
-            None => (message.clone(), String::new()),
-        },
+    // The reason says the message first, on one line, which can be cut.
+    let message = details.message.as_deref();
+    let (own, added) = match message.and_then(|m| Some((m, after(reason, m)?))) {
+        Some(found) => found,
         None => match reason.find("first divergence from ") {
-            Some(at) if details.changed.is_some() => {
-                (reason[..at].to_owned(), reason[at..].to_owned())
-            }
-            _ => (reason.to_owned(), String::new()),
+            Some(at) if details.changed.is_some() => reason.split_at(at),
+            _ => (reason, ""),
         },
     };
     let added = match &details.changed {
-        Some(changed) => added
-            .split_once(&one_line(&changed.line))
-            .map_or("", |(_, after)| after),
-        None => &added,
+        Some(changed) => after(added, &changed.line).unwrap_or_default(),
+        None => added,
     };
     let text = |s: &str| {
         let s = s.trim().trim_matches(';').trim();
         (!s.is_empty()).then(|| s.to_owned())
     };
-    (text(&own), text(added))
+    (text(own), text(added))
+}
+
+/// What `reason` says after `text`, whatever space either has between words.
+/// `None` when it does not say that.
+fn after<'a>(reason: &'a str, text: &str) -> Option<&'a str> {
+    let solid: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+    // A panic's message comes after where it was.
+    let starts = reason.match_indices("; ").map(|(at, _)| at + 2);
+    let places = reason.match_indices(": ").map(|(at, _)| at + 2);
+    [0].into_iter()
+        .chain(starts)
+        .chain(places)
+        .find_map(|start| {
+            let mut left = solid.iter().copied();
+            let mut rest = reason[start..].char_indices();
+            loop {
+                let Some(want) = left.next() else {
+                    return Some(rest.as_str());
+                };
+                let (_, got) = rest.find(|(_, c)| !c.is_whitespace())?;
+                if got == '…' && want != '…' {
+                    return Some(rest.as_str());
+                }
+                if got != want {
+                    return None;
+                }
+            }
+        })
 }
 
 /// `No button is called "Pay".`, or `None` for a test handle.

@@ -67,12 +67,12 @@ If your main branch has another name, change it in `branches`. If your
 It does three things beyond running the tests:
 
 - **It keeps the runs that passed on your main branch.** A test that fails is
-  compared with its last pass at the nearest earlier commit, and its line in
-  the log names the first thing that differs. That needs the earlier commits
+  compared with its last pass at the nearest earlier commit, and the log names
+  the first thing that differs. That needs the earlier commits
   too, which `fetch-depth: 0` gets: without it, there is nothing to
   compare with. Nor is there before the workflow has passed once on your main
-  branch, or when it has not run for a week. The log then says that there is no
-  accepted baseline. Runs older than a week are dropped, so that the cache does
+  branch, or when it has not run for a week. The log then has
+  what the test did not find, and no first divergence. Runs older than a week are dropped, so that the cache does
   not keep growing.
 - **It keeps the recording when something fails** or runs out of time, for 14
   days.
