@@ -210,6 +210,9 @@ starter each night, and has Spul build and test it unchanged
 from, and tries them on machines with no browser and none of this repository
 ([packaging](packaging/README.md)): on Linux and Windows for a pull request that
 changes them, and on every system each night.
+`.github/workflows/release.yml` sends them to npm, where a maintainer approves
+them. Started without `stage`, it is a rehearsal and sends nothing
+([Releasing](packaging/README.md#releasing)).
 `.github/workflows/android.yml` tests the checkout's Android app
 (`examples/checkout/android`) on the machine and in an emulator. A pull request
 that changes the app or the tapes that answer it is tested on Android 16, the

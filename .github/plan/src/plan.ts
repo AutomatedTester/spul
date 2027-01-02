@@ -22,7 +22,7 @@ export type Reach = "everything" | string[];
 export const CHECKS = "repo:checks";
 
 /** The workflows that no pull request runs. */
-const NOT_FOR_PULL_REQUESTS = /^\.github\/workflows\/(mac-nightly|shops-newest|skills-live|skills-replays|speed-nightly|speed-noise|starters|tapes-drift)\.yml$/;
+const NOT_FOR_PULL_REQUESTS = /^\.github\/workflows\/(mac-nightly|release|shops-newest|skills-live|skills-replays|speed-nightly|speed-noise|starters|tapes-drift)\.yml$/;
 
 /**
  * Spul itself, what builds it, and what decides or sets up the jobs. The graph

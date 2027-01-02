@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { released, sectionOf } from "../src/changelog.ts";
-import { type Found, type Packed, inLock, inManifest, left, obstacles, ordered, tagOf } from "../src/releases.ts";
+import { type Found, type Packed, claims, inLock, inManifest, left, obstacles, ordered, publisher, tagOf } from "../src/releases.ts";
 import { packageOf, systems } from "../src/systems.ts";
 
 const changelog = `# Changelog
@@ -94,4 +96,19 @@ test("a run that is started again leaves out what npm has, if it is the same", (
   const same = packed("@spul/linux-x64").integrity;
   assert.deepEqual(left(all, has(same)).map((p) => p.manifest.name), names.filter((n) => n !== "@spul/linux-x64"));
   assert.throws(() => left(all, has("sha512-other")), /npm has another @spul\/linux-x64 0\.1\.0/);
+});
+
+test("takes the names npm does not know, and then lets the workflow stage all of them", () => {
+  const found = new Map<string, Found>([...ready.found, ["@spul/test", undefined]]);
+  const [name, ...trust] = claims(found, address);
+  assert.deepEqual(name, { name: "@spul/test", args: ["publish", "--access", "public"] });
+  assert.deepEqual(trust.map((t) => t.name), names);
+  for (const { name, args } of trust) {
+    assert.equal(args.join(" "), `trust github ${name} --file release.yml --repository spul-dev/spul --environment npm --allow-stage-publish --yes`);
+  }
+});
+
+test("npm is told the workflow's file and environment as they are", () => {
+  const workflow = readFileSync(join(resolve(import.meta.dirname, "../.."), ".github/workflows", publisher.file), "utf8");
+  assert.match(workflow, new RegExp(`^    environment: ${publisher.environment}$`, "m"));
 });
