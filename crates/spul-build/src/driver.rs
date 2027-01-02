@@ -407,7 +407,8 @@ impl Driver {
         // The nodes tested without a library that did not build, and what each
         // such library said.
         let mut unsure: BTreeSet<String> = BTreeSet::new();
-        let mut libraries: BTreeMap<String, RunItem> = BTreeMap::new();
+        let mut libraries: Vec<RunItem> = Vec::new();
+        let mut not_built: BTreeMap<String, RunItem> = BTreeMap::new();
         for mut runs in waves {
             if params.selection == Selection::Affected {
                 let blocked = below(&graph, &failed);
@@ -423,7 +424,7 @@ impl Driver {
                 runs.retain(|_, nodes| !nodes.is_empty());
             }
             let nodes = runs.values().flatten().map(|(_, node)| *node);
-            let unbuilt = self.build_needed(&graph, &owner, nodes)?;
+            let unbuilt = self.build_needed(&graph, &owner, nodes, &mut not_built)?;
             for nodes in runs.values_mut() {
                 nodes.retain(|(slot, node)| {
                     let Some(item) = unbuilt.stopped.get(&node.id) else {
@@ -438,7 +439,9 @@ impl Driver {
             runs.retain(|_, nodes| !nodes.is_empty());
             unsure.extend(unbuilt.unsure);
             for item in unbuilt.libraries {
-                libraries.entry(item.name.clone()).or_insert(item);
+                if libraries.iter().all(|i| i.name != item.name) {
+                    libraries.push(item);
+                }
             }
             // Each adapter gets all its nodes at once, so a tool that can
             // share one build and one pool of workers across them does, and
@@ -542,9 +545,10 @@ impl Driver {
             }
         }
         results.nodes.retain(|id, _| !unsure.contains(id));
-        // One that has tests too has said so already.
-        libraries.retain(|name, _| items.iter().all(|i| i.name != *name));
-        items.extend(libraries.into_values());
+        // One whose own tests ran has said so already.
+        let wrong = |i: &&RunItem| matches!(i.outcome, ItemOutcome::Fail | ItemOutcome::ToolError);
+        libraries.retain(|l| items.iter().filter(wrong).all(|i| i.name != l.name));
+        items.extend(libraries);
         self.save(&results)?;
         // Testing all of a target checks it too.
         if params.selection == Selection::All && filter.keeps_checks() {
@@ -632,12 +636,15 @@ impl Driver {
 
     /// Builds what the tests of `nodes` run on that testing them does not
     /// build: what they depend on, and can open in the world, where the
-    /// adapter [leaves output](BuildAdapter::leaves_output).
+    /// adapter [leaves output](BuildAdapter::leaves_output). `failed` has what
+    /// each target said that did not build earlier in this run, which is not
+    /// tried again, and gets those that do not now.
     fn build_needed<'n>(
         &self,
         graph: &Graph,
         owner: &BTreeMap<String, usize>,
         nodes: impl Iterator<Item = &'n crate::graph::Node>,
+        failed: &mut BTreeMap<String, RunItem>,
     ) -> ToolResult<Unbuilt> {
         let mut nodes: Vec<_> = nodes.collect();
         if nodes.is_empty() {
@@ -653,7 +660,12 @@ impl Driver {
             }
         }
         nodes.retain(|n| n.members.iter().any(|m| tested.contains(m)));
-        let opened = self.opened(graph, owner)?;
+        let in_world = |n: &crate::graph::Node| n.deps.iter().any(|d| d == world::TABLE);
+        let opened = if nodes.iter().any(|n| in_world(n)) {
+            self.opened(graph, owner)?
+        } else {
+            Opened::new()
+        };
         // Each node, and all that its tests run on.
         let needs: Vec<(&crate::graph::Node, BTreeSet<&str>)> = nodes
             .into_iter()
@@ -672,8 +684,13 @@ impl Driver {
                         needs.extend(below.deps.iter().map(String::as_str));
                     }
                 }
-                // Testing a node builds its own package.
-                needs.remove(node.id.as_str());
+                // Testing a package builds it, but not those it is in a cycle
+                // with.
+                if node.members.len() > 1 {
+                    needs.insert(&node.id);
+                } else {
+                    needs.remove(node.id.as_str());
+                }
                 (node, needs)
             })
             .collect();
@@ -684,9 +701,11 @@ impl Driver {
             let index = owner.get(*t);
             index.is_some_and(|i| self.adapters[*i].leaves_output())
         };
-        let targets: Vec<String> = members.filter(leaves).cloned().collect();
-        // What each node that did not build said.
-        let mut unbuilt: BTreeMap<&str, RunItem> = BTreeMap::new();
+        let targets: Vec<String> = members
+            .filter(leaves)
+            .filter(|t| !failed.contains_key(*t))
+            .cloned()
+            .collect();
         for ((_, index), mine) in in_turns(graph, owner, &targets) {
             let hash = |t: &String| graph.node_of(t).map_or("", |n| n.hash.as_str());
             let hashes: Vec<&str> = mine.iter().map(hash).collect();
@@ -694,26 +713,31 @@ impl Driver {
                 Ok(items) => items,
                 Err(e) => mine.iter().map(|t| tool_error(t, &e)).collect(),
             };
-            for item in items {
-                let failed = matches!(item.outcome, ItemOutcome::Fail | ItemOutcome::ToolError);
-                if let Some(node) = graph.node_of(&item.name).filter(|_| failed) {
-                    unbuilt.entry(&node.id).or_insert(item);
-                }
-            }
+            let wrong =
+                |i: &RunItem| matches!(i.outcome, ItemOutcome::Fail | ItemOutcome::ToolError);
+            let items = items.into_iter().filter(wrong);
+            failed.extend(items.map(|item| (item.name.clone(), item)));
         }
         let mut out = Unbuilt::default();
+        let order: Vec<&String> = graph.nodes().flat_map(|n| &n.members).collect();
         let mut libraries: BTreeSet<&str> = BTreeSet::new();
         for (node, needs) in &needs {
-            // In dependency order: what failed first is the cause.
-            let failed = graph.nodes().map(|n| n.id.as_str());
-            let failed = failed.filter(|id| needs.contains(id) && unbuilt.contains_key(id));
-            let failed: Vec<&str> = failed.collect();
-            let Some(item) = failed.first().map(|id| &unbuilt[id]) else {
+            // In dependency order, so the first may be the cause of the rest.
+            let of = |t: &str| {
+                graph
+                    .node_of(t)
+                    .is_some_and(|n| needs.contains(n.id.as_str()))
+            };
+            let mut unbuilt = order
+                .iter()
+                .filter(|t| of(t))
+                .filter_map(|t| failed.get(*t));
+            let Some(item) = unbuilt.next() else {
                 continue;
             };
-            if !node.deps.iter().any(|d| d == world::TABLE) {
+            if !in_world(node) {
                 out.unsure.insert(node.id.clone());
-                libraries.extend(failed);
+                libraries.extend([item].into_iter().chain(unbuilt).map(|i| i.name.as_str()));
                 continue;
             }
             let why = item.reason.as_deref().unwrap_or("its build failed");
@@ -724,8 +748,9 @@ impl Driver {
             };
             out.stopped.insert(node.id.clone(), item);
         }
-        let said = libraries.into_iter().map(|id| {
-            let item = &unbuilt[id];
+        let said = order.iter().filter(|t| libraries.contains(t.as_str()));
+        let said = said.map(|t| {
+            let item = &failed[*t];
             let why = item.reason.as_deref().unwrap_or("it gave no reason");
             RunItem {
                 reason: Some(format!("build failed: {why}")),

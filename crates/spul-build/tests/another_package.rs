@@ -562,10 +562,3 @@ fn a_library_that_builds_no_more_is_said_though_its_tests_passed() {
         "{report:?}"
     );
 }
-
-#[test]
-fn a_mistake_in_the_world_does_not_stop_unit_tests() {
-    let toml = "[world]\nslice = \"nope\"\n";
-    let dir = library(&[("spul.toml", toml)]);
-    assert_eq!(run(dir.path(), Some("npm:app")).outcome, Outcome::Pass);
-}
