@@ -668,7 +668,7 @@ async fn tests_that_ran_and_recorded_no_screens_say_so_only_if_they_used_to() {
     let run = |filter: &str| TestRunParams {
         selection: Selection::Affected,
         filter: Some(filter.into()),
-        max_bytes: None,
+        ..Default::default()
     };
     r.engine.test("t1", run("npm:shop")).await.unwrap();
     assert_eq!(lines(&r.unexercised().await), [""; 0], "it has none");
@@ -737,7 +737,7 @@ async fn one_failure_is_one_blocked_finding_however_many_tests_it_kept() {
     let affected = || TestRunParams {
         selection: Selection::Affected,
         filter: None,
-        max_bytes: None,
+        ..Default::default()
     };
     let world = ["shop", "tool"]
         .map(|n| format!("[build.targets.\"npm:{n}\"]\nworld = true\ndeps = [\"npm:lib\"]\n"));
@@ -838,7 +838,7 @@ async fn a_changed_function_no_test_checks_is_unverified() {
     let affected = || TestRunParams {
         selection: Selection::Affected,
         filter: None,
-        max_bytes: None,
+        ..Default::default()
     };
     let unverified = || async {
         let params = against("trunk", &[GapList::Unverified]);
@@ -926,7 +926,7 @@ async fn changed_code_that_no_test_reaches_is_unverified_and_lost_lines_are_a_ch
     let all = TestRunParams {
         selection: Selection::All,
         filter: None,
-        max_bytes: None,
+        ..Default::default()
     };
     engine.test("t1", all).await.unwrap();
     let params = against("trunk", &[GapList::Unverified]);
@@ -983,7 +983,7 @@ async fn a_shutdown_stops_the_tests_that_look_for_unverified_functions() {
     let all = TestRunParams {
         selection: Selection::All,
         filter: None,
-        max_bytes: None,
+        ..Default::default()
     };
     engine.test("t1", all).await.unwrap();
     let asked = engine.clone();
@@ -1128,7 +1128,7 @@ response = { file = "shop/main.js", headers = { content-type = "text/javascript;
     let all = TestRunParams {
         selection: Selection::All,
         filter: None,
-        max_bytes: None,
+        ..Default::default()
     };
     let ran = engine.test("t1", all).await.unwrap();
     assert!(
@@ -1236,7 +1236,7 @@ clock = {{ mode = "real" }}
     let all = TestRunParams {
         selection: Selection::All,
         filter: None,
-        max_bytes: None,
+        ..Default::default()
     };
     engine.test("t1", all).await.unwrap();
     let params = against("trunk", &[GapList::Unverified]);

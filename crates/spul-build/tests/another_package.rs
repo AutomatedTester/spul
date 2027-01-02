@@ -73,7 +73,7 @@ fn test(root: &Path, selection: Selection) -> Report {
     let params = TestRunParams {
         selection,
         filter: Some("npm:e2e".into()),
-        max_bytes: None,
+        ..Default::default()
     };
     Driver::for_repo(root).test(&params).unwrap()
 }
@@ -266,7 +266,7 @@ fn run(root: &Path, filter: Option<&str>) -> Report {
     let params = TestRunParams {
         selection: Selection::Affected,
         filter: filter.map(Into::into),
-        max_bytes: None,
+        ..Default::default()
     };
     Driver::for_repo(root).test(&params).unwrap()
 }

@@ -87,6 +87,7 @@ fn roundtrip(def: &str, value: &Value) -> Value {
         "TreeGetResult" => roundtrip_as::<TreeGetResult>(value),
         "AssertHistoryParams" => roundtrip_as::<AssertHistoryParams>(value),
         "BuildRunParams" => roundtrip_as::<spul_protocol::protocol::BuildRunParams>(value),
+        "TestRunParams" => roundtrip_as::<spul_protocol::protocol::TestRunParams>(value),
         "RequestListParams" => roundtrip_as::<RequestListParams>(value),
         "RequestListResult" => roundtrip_as::<RequestListResult>(value),
         "RunResult" => roundtrip_as::<RunResult>(value),

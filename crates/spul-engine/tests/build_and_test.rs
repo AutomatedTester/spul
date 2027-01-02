@@ -139,7 +139,7 @@ async fn a_test_run_is_recorded_item_by_item_with_its_outcome() {
             TestRunParams {
                 selection: Selection::All,
                 filter: None,
-                max_bytes: None,
+                ..Default::default()
             },
         )
         .await
@@ -193,7 +193,7 @@ async fn the_sessions_of_a_failed_test_did_not_pass() {
         let all = TestRunParams {
             selection: Selection::All,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         };
         e.test("r-1", all).await.unwrap();
         let outcome = |id: &str| e.run_info(id).unwrap().outcome;
@@ -232,7 +232,7 @@ async fn a_pass_is_kept_where_the_failure_was_another_runs() {
         let all = TestRunParams {
             selection: Selection::All,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         };
         let reported = e.test("r-1", all).await.unwrap();
         // The failure is explained by the run that went wrong.
@@ -326,7 +326,7 @@ async fn runs_on_one_engine_take_turns_on_the_driver() {
     let all = || TestRunParams {
         selection: Selection::All,
         filter: None,
-        max_bytes: None,
+        ..Default::default()
     };
     let (x, y) = tokio::join!(
         tokio::spawn(async move { a.test("r-6", all()).await }),
@@ -391,7 +391,7 @@ async fn a_session_starts_while_a_test_run_is_running() {
                 TestRunParams {
                     selection: Selection::All,
                     filter: None,
-                    max_bytes: None,
+                    ..Default::default()
                 },
             )
             .await
@@ -470,7 +470,7 @@ started.stdout.once("data", () => writeFileSync("pids", `${process.pid} ${starte
         let params = TestRunParams {
             selection: Selection::All,
             filter: None,
-            max_bytes: None,
+            ..Default::default()
         };
         testing.test("r1", params).await
     });
