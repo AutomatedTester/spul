@@ -866,6 +866,38 @@ async fn a_file_is_picked_in_a_frame_of_another_site() {
     app.close().await;
 }
 
+#[tokio::test]
+async fn what_a_frame_does_on_a_hover_is_waited_for() {
+    let hovered = "<!doctype html><button onmouseover=\"setTimeout(async () => {\
+        tip.textContent = await (await fetch('/slow-tip')).text() }, 20)\">Help</button><p id=tip></p>";
+    for src in ["SITE/hovered", "/hovered"] {
+        let page = format!("<!doctype html><h1>Shop</h1><iframe src='{src}'></iframe>");
+        let pages = [
+            ("page", page.as_str()),
+            ("hovered", hovered),
+            ("slow-tip", "Ask us"),
+        ];
+        let Some(app) = App::open(&pages).await else {
+            return;
+        };
+        app.act(Intent::Hover, "button", "Help", None).await;
+        app.says("Ask us").await;
+        app.close().await;
+    }
+}
+
+/// Its probe can look at nothing later, such as what it has pending.
+#[tokio::test]
+async fn a_hover_in_a_frame_without_scripts_settles() {
+    let page = "<!doctype html><h1>Shop</h1>\
+        <iframe sandbox srcdoc='<style>a:hover{color:red}</style><a href=x>Offer</a>'></iframe>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    app.act(Intent::Hover, "link", "Offer", None).await;
+    app.close().await;
+}
+
 /// A list that sorts itself by the mouse, and a box that takes what the browser
 /// drags. Both are lower in the frame than it shows.
 const BOARD: &str = "<!doctype html><div style='height: 500px'></div>\

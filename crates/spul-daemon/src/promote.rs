@@ -9,8 +9,8 @@ use spul_protocol::protocol::{Error, ErrorKind, Locator, Method, SessionClient};
 
 /// One call the session made that a fork or a promoted test repeats: a
 /// call that changes the app or its world, or an assertion, that passed;
-/// or a `component.mount` or `app.lifecycle` that failed as the app's failure,
-/// which only a fork replays.
+/// or a `component.mount`, an `app.lifecycle` or an action begun that failed as
+/// the app's failure, which only a fork replays.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub method: Method,
@@ -20,8 +20,8 @@ pub struct Step {
     /// before its point.
     pub end: Option<u64>,
     /// The call failed (`not_actionable`), and a fork replays it whichever
-    /// way it goes now. A `component.mount` still changed the page, so a
-    /// session holding one cannot be promoted: its test could not repeat it.
+    /// way it goes now. A `component.mount` or an action still changed the
+    /// page, so a session holding one cannot be promoted: its test could not repeat it.
     /// An `app.lifecycle` changed nothing, and its test leaves it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
@@ -232,6 +232,17 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
             }
             if let Some(name) = expect.get("name").and_then(Value::as_str) {
                 lines.push(check(format!("toHaveName({})", lit(name))));
+            }
+            for (state, matcher) in [
+                ("checked", "toBeChecked"),
+                ("selected", "toBeSelected"),
+                ("current", "toBeCurrent"),
+            ] {
+                match expect.get(state).and_then(Value::as_bool) {
+                    Some(true) => lines.push(check(format!("{matcher}()"))),
+                    Some(false) => lines.push(check(format!("{matcher}(false)"))),
+                    None => {}
+                }
             }
             if let Some(count) = expect.get("count").and_then(Value::as_u64) {
                 lines.push(check(format!("toHaveCount({count})")));

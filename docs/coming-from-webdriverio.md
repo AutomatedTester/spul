@@ -230,6 +230,7 @@ load. `node e2e/basket.test.ts` says why.
 | `selectByVisibleText("Next day")` | `choose("Next day")` |
 | `moveTo()`, `scrollIntoView()` | `hover()`, `scroll()` |
 | `browser.back()` | `session.lifecycle({ event: "back" })` |
+| Reading a download from its folder | `const { downloads } = await link("Export").tap()`, then `downloads[0].name` and `await downloads[0].text()` |
 | `waitForDisplayed()`, `waitUntil()`, `pause()` | Nothing, if it only waited. If it is what the test is about, `toBeVisible()`, or `toBeHidden()` with `reverse: true` |
 | `pause(3000)`, for a timer of the app | `session.caller.call("clock.advance", { session: session.id, ms: 3000 })` |
 | `expect(el).toBeDisplayed()` | `expect(el).toBeVisible()` |

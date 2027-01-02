@@ -257,6 +257,22 @@ async fn checkout(daemon: &Daemon, s: &str) {
             json!({"session": s, "locator": {"role": "listitem", "within": {"role": "list", "contains": "Paid \"today\""}}, "expect": {"count": 2}}),
         ),
         (
+            Method::ActPerform,
+            json!({"session": s, "intent": "check", "locator": {"role": "checkbox", "name": "Gift"}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "checkbox", "name": "Gift"}, "expect": {"checked": true}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "tab", "name": "Card"}, "expect": {"selected": false}}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "locator": {"role": "link", "name": "Checkout"}, "expect": {"current": true}}),
+        ),
+        (
             Method::AssertHistory,
             json!({"session": s, "predicate": "once", "subject": {"stream": "network", "method": "POST", "url": "/api/pay"}}),
         ),

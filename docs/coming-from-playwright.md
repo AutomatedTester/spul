@@ -43,7 +43,7 @@ Keep these tests in Playwright. Spul has nothing for them yet:
 | Runs in WebKit | Spul runs in Chrome, Edge and Firefox |
 | Needs a phone's touch or user agent, as `devices["iPhone 15"]` gives | Spul sets the size of the page, the locale and the time zone |
 | Downloads a file, clicks twice or with the right button, drags by a number of pixels, or drops a file on the page from outside | There is no such action. A drag goes from one element to another, and a file is picked in the browser's own dialog |
-| Moves a slider, or picks a colour | `type()` does not set these |
+| Picks a colour | `type()` does not set one |
 | Sets a location, a permission, dark mode, cookies or headers, or goes offline | Spul has no setting for it |
 | Works inside an iframe | Spul sees the frame, and not what is in it |
 | Follows a link that opens a new tab, or uses two pages at once | A test has one page |
