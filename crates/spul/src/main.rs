@@ -492,7 +492,12 @@ async fn start_view(
         spul_engine::view::url(addr)
     );
     let assets = assets.unwrap_or_else(|| liveview_assets(root));
-    Ok(spul_engine::view::serve(listener, timelines, assets))
+    Ok(spul_engine::view::serve(
+        listener,
+        root.into(),
+        timelines,
+        assets,
+    ))
 }
 
 /// Whether the timelines have a run of this id. An id is a plain name, so

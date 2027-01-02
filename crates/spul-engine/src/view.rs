@@ -9,6 +9,7 @@
 //! | `/timelines/index.json` | `{"runs": [...]}`, newest first |
 //! | `/timelines/<run>/run.json` | the run's record, read as it is written |
 //! | `/timelines/<run>/events.jsonl` | the run's events, read as they are written |
+//! | `/timelines/<run>/diverge.json` | a finished run's first divergence from its baseline, if it has one |
 //! | `/timelines/blobs/<hex>` | a blob, served as inert content |
 //!
 //! Read-only, `GET` and `HEAD` only, and only for local host names, so a web
@@ -17,6 +18,10 @@
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use serde_json::json;
+use spul_protocol::{
+    protocol::{DivergeParams, ErrorKind},
+    timeline::RunOutcome,
+};
 use spul_timeline::Store;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -30,6 +35,8 @@ const BLOB_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 const MAX_HEAD: usize = 16 * 1024;
 
 struct View {
+    /// The repository the runs are of, whose history has their baselines.
+    root: PathBuf,
     timelines: PathBuf,
     assets: PathBuf,
     port: u16,
@@ -39,25 +46,29 @@ struct View {
 /// How long a client may take to send its request.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// Serves the live view on `listener` until accepting fails.
+/// Serves the live view of the repository at `root` on `listener` until
+/// accepting fails.
 pub async fn serve(
     listener: TcpListener,
+    root: PathBuf,
     timelines: PathBuf,
     assets: PathBuf,
 ) -> std::io::Result<()> {
-    serve_with_patience(listener, timelines, assets, PATIENCE).await
+    serve_with_patience(listener, root, timelines, assets, PATIENCE).await
 }
 
 /// Like [`serve`], but drops a client that has not sent its whole request
 /// within `patience`.
 pub async fn serve_with_patience(
     listener: TcpListener,
+    root: PathBuf,
     timelines: PathBuf,
     assets: PathBuf,
     patience: Duration,
 ) -> std::io::Result<()> {
     let port = listener.local_addr()?.port();
     let view = Arc::new(View {
+        root,
         timelines,
         assets,
         port,
@@ -218,6 +229,7 @@ impl View {
                     Err(_) => Reply::not_found(),
                 }
             }
+            ["timelines", run, "diverge.json"] if is_run_id(run) => self.divergence(run).await,
             _ => Reply::not_found(),
         };
         (method, reply)
@@ -259,6 +271,42 @@ impl View {
             ),
             Ok(Err(e)) => Reply::text(503, &format!("cannot list runs: {e}\n")),
             Err(e) => Reply::text(503, &format!("cannot list runs: {e}\n")),
+        }
+    }
+
+    /// The run's first divergence, as `timeline.diverge` answers it but
+    /// whole: cutting it would write what was cut to the store.
+    async fn divergence(&self, run: &str) -> Reply {
+        let (timelines, root, run) = (self.timelines.clone(), self.root.clone(), run.to_owned());
+        let found = tokio::task::spawn_blocking(move || {
+            // Opening a store creates it; a read-only view must not.
+            if !timelines.join("runs").join(&run).is_dir() {
+                return Ok(None);
+            }
+            let store = Store::open(timelines)?;
+            if store.run_info(&run)?.outcome == RunOutcome::Running {
+                return Ok(None);
+            }
+            let params = DivergeParams {
+                run,
+                baseline: None,
+                max_bytes: Some(u64::MAX),
+            };
+            match crate::diverge(&store, &root, &params) {
+                Ok(result) => Ok(Some(result)),
+                Err(e) if e.data.kind == ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
+        .await;
+        match found {
+            Ok(Ok(Some(result))) => Reply::ok(
+                "application/json; charset=utf-8",
+                json!(result).to_string().into_bytes(),
+            ),
+            Ok(Ok(None)) => Reply::not_found(),
+            Ok(Err(e)) => Reply::text(503, &format!("cannot compare the run: {}\n", e.message)),
+            Err(e) => Reply::text(503, &format!("cannot compare the run: {e}\n")),
         }
     }
 
