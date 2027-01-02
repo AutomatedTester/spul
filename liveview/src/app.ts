@@ -30,10 +30,15 @@ async function openRun(id: string, seq?: number): Promise<void> {
   if (!run) {
     // The run may be newer than the list: a link to it opens in this page
     // when only the hash changes.
-    const runs = await source.runs().catch(() => state.runs);
-    if (load !== loads) return;
-    state = { ...state, runs };
-    run = runs.find((r) => r.id === id);
+    try {
+      const runs = await source.runs();
+      if (load !== loads) return;
+      state = { ...state, runs };
+      run = runs.find((r) => r.id === id);
+    } catch (e) {
+      if (load === loads) show({ ...state, error: `Could not load runs: ${(e as Error).message}` });
+      return;
+    }
   }
   if (!run) return show({ ...state, error: `No run named ${id}` });
   try {
