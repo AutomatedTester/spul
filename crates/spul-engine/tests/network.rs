@@ -686,7 +686,12 @@ fn sender(requests: &str) -> String {
 /// `taped`: each a method, a path, the request's body and its media type.
 /// Each answer is its entry's index. `tapes` is the `[world]`'s.
 fn sending(requests: &str, tapes: &str, taped: &[(&str, &str, &str, &str)]) -> tempfile::TempDir {
-    let page = page_fixture("page", "http://app.test/", &sender(requests));
+    with_tape(&sender(requests), tapes, taped)
+}
+
+/// A page whose test `sends` has a tape of these requests.
+fn with_tape(html: &str, tapes: &str, taped: &[(&str, &str, &str, &str)]) -> tempfile::TempDir {
+    let page = page_fixture("page", "http://app.test/", html);
     let dir = repo(&format!("{tapes}\n{page}"));
     let entries = taped.iter().enumerate();
     let entries: Vec<_> = entries
@@ -1566,4 +1571,24 @@ async fn the_icon_that_a_page_names_is_the_browsers_to_ask_for() {
             assert_eq!(c.outcome(&run), RunOutcome::Pass);
         }
     }
+}
+
+/// A tape has one answer for each time the page asked.
+#[tokio::test]
+async fn the_browsers_request_for_an_icon_leaves_the_tape_to_the_page() {
+    let Some(options) = browser() else { return };
+    let html = "<link rel=icon href=/icon.svg><p id=out></p><button onclick=\"\
+        fetch('/icon.svg').then((r) => r.text()).then((text) => out.textContent = 'Got ' + text)\
+        \">Load</button>";
+    let dir = with_tape(html, "", &[("GET", "/icon.svg", "", "")]);
+    let c = Client::new(dir.path(), options, false);
+    let (s, run) = c.open("@x/app::sends", "http://app.test/").await;
+    // Nothing says when the browser has asked.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let load =
+        json!({"session": s, "intent": "tap", "locator": {"role": "button", "name": "Load"}});
+    c.ok(Method::ActPerform, load).await;
+    assert_eq!(c.says(&s, "Got 0").await["outcome"], "pass");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    assert_eq!(c.outcome(&run), RunOutcome::Pass);
 }
