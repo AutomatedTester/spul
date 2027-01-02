@@ -118,7 +118,8 @@ test("adds to the basket", async (session) => {
 
 - **Every test starts in a new browser.** WebdriverIO keeps one session for a whole
   spec file, so a test can lean on the one before it. Here each test does its own
-  setting up. Turn a `before` into a function that each test calls, as above.
+  setting up. Turn a `before` into a function that each test calls, as above. For a
+  sign-in that many tests need, Spul can [save it once](signing-in.md).
 - **There is no waiting.** Each line runs once the app has finished with the one
   before. Delete `waitFor...`, `waitUntil` and `pause`. Where one was the check
   itself, write the check.

@@ -22,6 +22,7 @@ Chrome, which Spul downloads if you have none, or in Edge or Firefox with
 - [Your first test](docs/first-test.md): what those commands did, a test that
   uses the app, and what a failure looks like.
 - [Adopting Spul](docs/adopting.md): bringing in an app that has tests already.
+- [Signing in](docs/signing-in.md): once, for all the tests that need it.
 - [Spul in CI](docs/ci.md): a GitHub Actions workflow to copy, and how to look at
   a run that failed there.
 - [Frameworks](docs/frameworks.md): what CI tests Spul with, and where.

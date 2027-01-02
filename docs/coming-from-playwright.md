@@ -166,9 +166,10 @@ test("adds to the basket", async (session) => {
   found needs a role and a name.
 - **Time stands still** unless a test moves it. A wait of up to 300 ms, such as that
   of a search box, is run for you. The clock starts on 1 January 2000.
-- **Each test signs in.** Every test starts in a new browser context, as in Playwright,
-  and nothing takes the place of `storageState`. Turn a `beforeEach` or a fixture of your
-  own into a function that each test calls, as above.
+- **`storageState` is a snapshot.** Every test starts in a new browser context, as in
+  Playwright. What a setup project did once, a function named in `spul.toml` does, and
+  it saves your app's databases too: see [Signing in](signing-in.md). A `beforeEach` or a
+  fixture of your own becomes a function that each test calls, as above.
 
 ### When a control has no name
 
@@ -321,6 +322,7 @@ shopTest("adds to the basket", async (shop) => {
 | `toHaveURL()`, any other `toHaveAttribute()`, `toHaveClass()` | Nothing. Check what the page shows for it |
 | `toHaveCount(3)` | The same, of what a person can see. Playwright also counts what is transparent or scrolled out of a carousel, so the number can differ |
 | `page.evaluate()`, `toHaveCSS()` | Nothing. Check what a person would see |
+| `storageState`, in `use` or as a file | `snapshot = "signed-in"` in `[world]`, for all tests or in an override for some: see [Signing in](signing-in.md) |
 | `page.route(url, ...)` | An answer in `spul.toml`: see below |
 | `request.get("/api/products")` | `session.send("shop", { method: "GET", path: "/api/products" })` |
 | `test.skip()`, `test.fixme()` | `test("adds to the basket", { skip: "why" }, ...)` |

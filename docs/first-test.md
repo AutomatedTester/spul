@@ -96,5 +96,6 @@ as well.
 ## Next
 
 - [Adopting Spul](adopting.md): databases, services and tests you have already.
+- [Signing in](signing-in.md): once, for all the tests that need it.
 - [Spul in CI](ci.md): a workflow to copy.
 - [The settings in full](../spec/world.md).

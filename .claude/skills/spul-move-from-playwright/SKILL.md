@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:2b229f0047995f0e38bf49ae1421031d2150186d7cce9985ba62ce4d00a3cdf4
+# spul:generated sha256:17f6c1beb5b5060902398baaa8d017b7dc4d5390a11be52308bbf1c55dfc3bb4
 name: spul-move-from-playwright
 description: "Move a project's Playwright tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace Playwright tests."
 license: Apache-2.0
@@ -79,8 +79,9 @@ line: read what each test is about, and write that.
 
    If the project has a helper for Spul tests, use that. Page objects stay page objects: see
    below. `expect` takes an element, and has no `.not`: for any other value use
-   `node:assert`. Each test starts afresh: what a `beforeEach`, a fixture or `storageState` did,
-   it does itself, through a function they share. `toBeHidden()` passes for a name that was never
+   `node:assert`. Each test starts afresh: what a `beforeEach` or a fixture did, it does itself,
+   through a function they share. What `storageState` did, `[world.snapshots]` in `spul.toml` can: its
+   `setup` names a function that signs in, and `snapshot` says which tests start from it. `toBeHidden()` passes for a name that was never
    there, so first check the same element with `toBeVisible()`, while it is.
 
 7. **Run it.** `spul test run --selection affected --json`. Each test you wrote must be in

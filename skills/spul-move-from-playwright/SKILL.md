@@ -76,8 +76,9 @@ line: read what each test is about, and write that.
 
    If the project has a helper for Spul tests, use that. Page objects stay page objects: see
    below. `{{literal expect}}` takes an element, and has no `.not`: for any other value use
-   `node:assert`. Each test starts afresh: what a `beforeEach`, a fixture or `storageState` did,
-   it does itself, through a function they share. `toBeHidden()` passes for a name that was never
+   `node:assert`. Each test starts afresh: what a `beforeEach` or a fixture did, it does itself,
+   through a function they share. What `storageState` did, `[world.snapshots]` in `spul.toml` can: its
+   `{{literal setup}}` names a function that signs in, and `{{literal snapshot}}` says which tests start from it. `toBeHidden()` passes for a name that was never
    there, so first check the same element with `toBeVisible()`, while it is.
 
 7. **Run it.** `{{call test.run {"selection": "affected"}}}`. Each test you wrote must be in
