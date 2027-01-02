@@ -119,6 +119,8 @@ export interface ClockWindow {
   Intl?: typeof Intl;
   navigator?: { serviceWorker?: { register?: (...args: unknown[]) => unknown } };
   document?: { getAnimations?: () => ClockAnimation[]; timeline?: { currentTime: unknown } };
+  Document?: { prototype: object };
+  CookieStore?: { prototype: { set?: (...args: unknown[]) => Promise<void> } };
   Worker?: unknown;
   SharedWorker?: unknown;
 }
@@ -579,7 +581,10 @@ export function installClockOn(
     return clock.reasons();
   };
 
+  // The browser's own clock, for what it keeps by that.
+  const realDate = win.Date;
   installDate(win, () => Math.floor(clock.now));
+  installCookies(win, () => clock.now, () => realDate.now());
   if (win.performance) {
     Object.defineProperty(win.performance, "now", {
       value: () => clock.sinceStart,
@@ -623,6 +628,47 @@ export function installClockOn(
 /** Takes over this window's clock: the clock probe's preload calls it. */
 export function installClock(send: (m: ClockMessage) => void, config: ClockConfig): VirtualClock {
   return installClockOn(globalThis as unknown as ClockWindow, send, config);
+}
+
+/** Cookies that last as long as the page meant. The browser keeps real time,
+ * so one that expires by the page's clock would be over at once, or last for
+ * years: it is told how long that is from now. */
+function installCookies(win: ClockWindow, now: () => number, realNow: () => number): void {
+  const proto = win.Document?.prototype;
+  const own = proto && Object.getOwnPropertyDescriptor(proto, "cookie");
+  const write = own?.set;
+  if (own && write) {
+    Object.defineProperty(proto, "cookie", {
+      ...own,
+      set(this: unknown, value: unknown) {
+        write.call(this, lasting(String(value), now()));
+      },
+    });
+  }
+  const store = win.CookieStore?.prototype;
+  const set = store?.set;
+  if (store && set) {
+    store.set = function (this: unknown, ...args: unknown[]) {
+      const given = args[0] as { expires?: unknown } | undefined;
+      if (typeof given === "object" && typeof given?.expires === "number") {
+        args = [{ ...given, expires: realNow() + given.expires - now() }];
+      }
+      return set.apply(this, args);
+    };
+  }
+}
+
+/** `cookie`, as `document.cookie` is given it, with a `max-age` in place of
+ * what its `expires` says at `now`. Browsers go by `max-age` over `expires`. */
+function lasting(cookie: string, now: number): string {
+  let at = NaN;
+  for (const attribute of cookie.split(";").slice(1)) {
+    const [name = "", ...value] = attribute.split("=");
+    const called = name.trim().toLowerCase();
+    if (called === "max-age") return cookie;
+    if (called === "expires") at = Date.parse(value.join("="));
+  }
+  return Number.isNaN(at) ? cookie : `${cookie}; max-age=${Math.max(0, Math.ceil((at - now) / 1000))}`;
 }
 
 /** `Date` reading the clock: `new Date()`, `Date()` and `Date.now()`. */
