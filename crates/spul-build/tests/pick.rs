@@ -314,3 +314,144 @@ test("starts one", () => {
     assert!(got.contains(&("shop::starts one".into(), Pass)), "{got:?}");
     assert!(ran(t.path()).contains("tip"), "{}", ran(t.path()));
 }
+
+#[test]
+fn a_failure_counts_though_another_test_of_its_name_passes() {
+    let t = shop();
+    let works = |body: &str| {
+        format!("import {{ test }} from 'node:test';\ntest('works', () => {{ {body} }});\n")
+    };
+    write(
+        t.path(),
+        &[
+            ("test/[id]/pay.test.mjs", &works("throw new Error('no')")),
+            ("test/cart.test.mjs", &works("")),
+        ],
+    );
+    let both = items([("shop::works", Fail), ("shop::works", Pass)]);
+    let sorted = |params| {
+        let mut got = run(t.path(), &params);
+        got.sort_by_key(|(_, outcome)| *outcome != Fail);
+        got
+    };
+    assert_eq!(sorted(TestRunParams::default()), both);
+    assert_eq!(sorted(failed()), both);
+    assert_eq!(sorted(affected()), both);
+}
+
+#[test]
+fn a_test_made_in_another_runs_again_beside_one_that_is_not() {
+    let t = shop();
+    let tests = |a: &str| {
+        format!(
+            "import {{ test }} from 'node:test';\ntest('a', () => {{ {a} }});\n\
+             test('b', async (t) => {{ await t.test('c', () => {{ throw new Error('c'); }}); }});\n"
+        )
+    };
+    write(
+        t.path(),
+        &[("test/cart.test.mjs", &tests("throw new Error('a')"))],
+    );
+    run(t.path(), &TestRunParams::default());
+    let of = |a| items([("shop::a", a), ("shop::b", Fail), ("shop::b > c", Fail)]);
+    assert_eq!(run(t.path(), &failed()), of(Fail));
+    write(t.path(), &[("test/cart.test.mjs", &tests(""))]);
+    assert_eq!(run(t.path(), &failed()), of(Pass));
+    assert_eq!(run(t.path(), &failed()).len(), 2, "c still fails");
+}
+
+/// Two packages with the same test, of which `a` runs `check.mjs` first.
+fn checked() -> TempDir {
+    let t = tempfile::tempdir().unwrap();
+    let root = r#"{"name":"root","private":true,"workspaces":["p/a","p/b"]}"#;
+    let a = r#"{"name":"a","scripts":{"test":"node check.mjs && node --test"}}"#;
+    let b = r#"{"name":"b","scripts":{"test":"node --test"}}"#;
+    write(
+        t.path(),
+        &[
+            ("package.json", root),
+            ("p/a/package.json", a),
+            (
+                "p/a/check.mjs",
+                "console.error('a type is wrong'); process.exit(1);",
+            ),
+            ("p/a/x.test.mjs", PAY),
+            ("p/b/package.json", b),
+            ("p/b/x.test.mjs", PAY),
+        ],
+    );
+    t
+}
+
+#[test]
+fn a_script_that_fails_before_its_tests_is_a_failure_of_a_picked_run() {
+    let t = checked();
+    let got = items([("npm:a", Fail), ("b::adds a tip", Pass)]);
+    assert_eq!(run(t.path(), &named("adds a tip")), got);
+    assert_eq!(run(t.path(), &in_files(&["p"])), got);
+    assert_eq!(run(t.path(), &failed()), items([("npm:a", Fail)]));
+}
+
+#[test]
+fn a_package_that_cannot_be_picked_from_is_told_of_where_it_was_asked_for() {
+    let t = checked();
+    let a = r#"{"name":"a","scripts":{"test":"echo fine"}}"#;
+    write(t.path(), &[("p/a/package.json", a)]);
+    let got = run(t.path(), &in_files(&["p"]));
+    assert_eq!(
+        got,
+        items([("npm:a", ItemOutcome::ToolError), ("b::adds a tip", Pass)])
+    );
+    // All of its tests can run again.
+    let a = r#"{"name":"a","scripts":{"test":"exit 1"}}"#;
+    write(t.path(), &[("p/a/package.json", a)]);
+    run(t.path(), &TestRunParams::default());
+    assert_eq!(run(t.path(), &failed()), items([("npm:a", Fail)]));
+}
+
+#[test]
+fn a_script_that_fails_with_no_failed_test_fails_a_picked_run() {
+    let t = shop();
+    let script = |after: &str| {
+        let manifest =
+            format!(r#"{{"name":"shop","scripts":{{"test":"node --test && node {after}.mjs"}}}}"#);
+        write(t.path(), &[("package.json", manifest.as_str())]);
+    };
+    let say = |what: &str| format!("console.error('{what}'); process.exit(1);");
+    write(
+        t.path(),
+        &[
+            ("leaks.mjs", &say("something was left open")),
+            (
+                "covers.mjs",
+                &say("Coverage for lines (9%) does not meet global threshold (90%)"),
+            ),
+        ],
+    );
+    let tip = "shop::adds a tip";
+    script("leaks");
+    let got = items([("npm:shop", Fail), (tip, Pass)]);
+    assert_eq!(run(t.path(), &named(tip)), got);
+    assert!(run(t.path(), &failed()).contains(&("npm:shop".into(), Fail)));
+    // How much of the code they cover is of all the tests.
+    script("covers");
+    assert_eq!(run(t.path(), &named(tip)), items([(tip, Pass)]));
+}
+
+#[test]
+fn a_package_without_tests_has_no_say_in_whose_a_file_is() {
+    let t = shop();
+    write(
+        t.path(),
+        &[
+            (
+                "package.json",
+                r#"{"name":"shop","workspaces":["api"],"scripts":{"test":"node --test"}}"#,
+            ),
+            ("api/package.json", r#"{"name":"api"}"#),
+            ("api/z.test.mjs", PAY),
+        ],
+    );
+    let got = run(t.path(), &in_files(&["api/z.test.mjs"]));
+    assert_eq!(got, items([("shop::adds a tip", Pass)]));
+}
