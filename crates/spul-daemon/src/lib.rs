@@ -12,6 +12,7 @@
 //! at a time. Closing a connection cancels every call it has in flight.
 
 pub mod bound;
+mod caller;
 mod daemon;
 pub mod engine;
 pub mod handle;
@@ -95,7 +96,7 @@ pub const MAX_CALLS_PER_CONNECTION: usize = 64;
 /// Accepts WebSocket connections for as long as the process runs. Each
 /// connection is served on its own task. A failed accept, such as running
 /// out of file descriptors, is reported and retried rather than ending
-/// every session.
+/// every session. A web page is refused unless this machine serves it (`caller.rs`).
 pub async fn serve(listener: TcpListener, dispatch: Arc<dyn Dispatch>) -> std::io::Result<()> {
     loop {
         match listener.accept().await {
@@ -111,7 +112,7 @@ pub async fn serve(listener: TcpListener, dispatch: Arc<dyn Dispatch>) -> std::i
 }
 
 async fn connection(stream: TcpStream, dispatch: Arc<dyn Dispatch>) {
-    let Ok(socket) = tokio_tungstenite::accept_async(stream).await else {
+    let Ok(socket) = tokio_tungstenite::accept_hdr_async(stream, caller::check).await else {
         return;
     };
     let (mut sink, mut source) = socket.split();
