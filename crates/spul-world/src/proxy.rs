@@ -45,8 +45,8 @@ const TLS_HANDSHAKE: u8 = 0x16;
 const SILENCE: Duration = Duration::from_secs(5);
 
 /// The same at a port of the web, where it is always the client that speaks
-/// first: one that is silent is slow. It is less than a service gets to
-/// settle, so that the test still hears which host it was.
+/// first: one that is silent is slow. An action on a page that waits for it
+/// gives up sooner, and says that it could not tell.
 const SLOW: Duration = Duration::from_secs(20);
 
 fn patience(host: &Host) -> Duration {

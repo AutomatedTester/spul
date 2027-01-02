@@ -211,7 +211,6 @@ async fn connect(stream: &mut TcpStream, to: &str) -> (String, String) {
     (status.to_owned(), headers.to_owned())
 }
 
-/// The whole answer, or nothing when the connection closed without one.
 async fn secure(
     tunnel: TcpStream,
     name: &str,
@@ -223,6 +222,7 @@ async fn secure(
     TlsConnector::from(config).connect(name, tunnel).await
 }
 
+/// The whole answer, or nothing when the connection closed without one.
 async fn ask(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &str) -> String {
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut answer = Vec::new();
@@ -579,6 +579,8 @@ async fn a_client_on_a_machine_that_stood_still_is_still_heard() {
     let answer = ask(early.unwrap(), &post("")).await;
     assert!(answer.ends_with("sent"), "{answer}");
     let late = its.secured(to, "api.mail.test", ours, b"http/1.1").await;
+    // The proxy is done with TLS by then, and waits for the request.
+    tokio::time::sleep(Duration::from_millis(200)).await;
     the_machine_stands_still().await;
     let answer = ask(late.unwrap(), &post("")).await;
     assert!(answer.ends_with("sent"), "{answer}");
