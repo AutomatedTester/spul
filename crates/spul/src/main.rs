@@ -86,7 +86,7 @@ enum Command {
     /// WebDriver to the address in SPUL_WEBDRIVER_URL, which Spul sets for
     /// the command. Exits with the command's own code, or 3 when it passed
     /// but its recording is missing or not complete. How to set up WebdriverIO:
-    /// https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md
+    /// https://github.com/spul-dev/spul/blob/trunk/docs/adopting.md
     Record {
         /// Open the browsers on this Selenium Grid instead of on this machine,
         /// such as http://grid.example:4444, or http://user:password@host if
@@ -205,7 +205,7 @@ enum Command {
         /// harm may be what is broken. To use other services, set the
         /// variables that name them on this command or, with --daemon, on
         /// the `spul up` that started the daemon. More:
-        /// https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md
+        /// https://github.com/spul-dev/spul/blob/trunk/docs/adopting.md
         #[arg(long)]
         unverified: bool,
         /// Byte budget for the reply.
