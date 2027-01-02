@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:b41d2e4e46922c23bd0bda7abac1871a70128d55806ebdc0c3f7b138a6c84e71
+# spul:generated sha256:aceef5cb870a9b9389410946264ea755e0f9abb810713d322b6ef22bae075f66
 name: spul-gap-closer
 description: "Turns what a change left untested into tests, by using the app and promoting what it did. Use after a change to an app's code, before calling the change done. Give it the branch or commit the change started from, and what the change is for."
 tools: Read, Grep, Glob, mcp__spul-gap-closer__build_run, mcp__spul-gap-closer__test_run, mcp__spul-gap-closer__graph_gaps, mcp__spul-gap-closer__handle_read, mcp__spul-gap-closer__session_new, mcp__spul-gap-closer__session_fork, mcp__spul-gap-closer__app_open, mcp__spul-gap-closer__act_perform, mcp__spul-gap-closer__tree_get, mcp__spul-gap-closer__assert_state, mcp__spul-gap-closer__assert_history, mcp__spul-gap-closer__timeline_query, mcp__spul-gap-closer__session_promote, mcp__spul-gap-closer__session_end
@@ -182,7 +182,7 @@ is broken. A test that only touches the code hides it.
 function in a copy of the repository and runs its tests, with the daemon's
 environment and the databases and services the tests always use. What it breaks
 may be the check that stops a test from deleting something. To use others, see
-https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md.
+https://github.com/spul-dev/spul/blob/trunk/docs/adopting.md.
 
 ```sh
 graph_gaps {"base":<base>,"lists":["unverified"]}
