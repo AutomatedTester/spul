@@ -187,6 +187,11 @@ globalThis.__spulProbe = {
   a browser would never end one, and the page then hear of no more input, the
   probe cancels the `dragstart`, after the page had its turn to.
 
+  A browser also scrolls a page by itself while a drag is near its edge, and may
+  take where to drop from under the mouse. It sends no `scrollend` for that. After
+  such a scroll `drag.ended` is `true` only if the `drop` came to what the mouse was
+  over before it.
+
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").
 
