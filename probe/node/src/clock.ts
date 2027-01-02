@@ -478,7 +478,7 @@ export class VirtualClock {
 // A library that waits so for a server to answer, or to close a connection.
 // BullMQ keeps its hold on a job so too, which Redis lets go of on real time,
 // and pg-boss gives its listening connection a time to answer in.
-const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:(?:pg|pg-pool|ioredis|@redis[\\/]client|bullmq|mongodb)[\\/]|pg-boss[\\/]dist[\\/]db\.js:)/;
+const DATABASE_DRIVER = /[\\/]node_modules[\\/](?:(?:pg|pg-pool|mysql2|mariadb|ioredis|@redis[\\/]client|bullmq|mongodb)[\\/]|pg-boss[\\/]dist[\\/]db\.js:)/;
 const MONGODB_DRIVER = /[\\/]node_modules[\\/]mongodb[\\/]/;
 // A library that does things in the background: maintenance, heartbeats.
 const IN_THE_BACKGROUND = /[\\/]node_modules[\\/]pg-boss[\\/]/;

@@ -177,6 +177,23 @@ with 4.17, 5.9, 6.22, 7.10 and 8.0), or through
   from MongoDB for a while. It goes by the driver alone here, as the session's
   clock can go on by a day at once.
 
+The statements a service runs on MySQL or MariaDB with
+[mysql2](https://github.com/sidorares/node-mysql2) (tested with 3.9 and 3.27) or
+[MariaDB's own driver](https://github.com/mariadb-corporation/mariadb-connector-nodejs)
+(`mariadb`, with 3.4 and 3.5) are recorded as the service wrote them, with
+their placeholders and without the values given for them.
+
+- SQL reads the session's clock: `NOW()`, a column's `DEFAULT CURRENT_TIMESTAMP`
+  and the like. The probe tells a connection the time, with `SET timestamp`,
+  before its next statement once the clock has moved. MySQL and MariaDB have no
+  time before 1970 or after 19 January 2038, so there it is the nearest that
+  they have, and the run says so.
+- A batch is one statement where the driver sends it as one, and one for each
+  row where it does not.
+- A statement that fails is not recorded, nor is what the driver asks to set up
+  its connection.
+- Either driver may be bundled into the service's own files.
+
 What a service asks SQLite is recorded too, through
 [better-sqlite3](https://github.com/WiseLibs/better-sqlite3) (tested with 13.2),
 Node.js's own `node:sqlite`, [`@libsql/client`](https://github.com/tursodatabase/libsql-client-ts)
@@ -203,7 +220,8 @@ on a file (with 0.18) and [sqlite3](https://github.com/TryGhost/node-sqlite3)
 Not yet: `node:sqlite`'s tagged statements (`createTagStore`), an iterator that
 is dropped before its end, Prisma's own
 engine, `pg` cursors and streams, older clients for Redis (`redis` before 5),
-any of these clients bundled into the application's own files, and `http2` servers.
+either client for Redis, or the one for MongoDB, bundled into the application's
+own files, and `http2` servers.
 
 ```sh
 npm run build -w probe/node     # dist/probe.js, what Spul loads
