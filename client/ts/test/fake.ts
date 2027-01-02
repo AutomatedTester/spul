@@ -32,6 +32,7 @@ const paramsDef: Record<Method, string> = {
   "clock.now": "SessionRef",
   "snapshot.save": "SnapshotSaveParams",
   "snapshot.restore": "SnapshotRestoreParams",
+  "snapshot.report": "SnapshotReportParams",
   "timeline.diverge": "DivergeParams",
   "contract.check": "ContractCheckParams",
   "handle.read": "HandleReadParams",

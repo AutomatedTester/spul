@@ -6,7 +6,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormatsModule from "ajv-formats";
-import { BLOCK_MARKERS, BOUNDED_METHODS, BUDGET_UNITS, BUDGET_GATES, BUSY_REASONS, CAPABILITIES, FORMS, LIFECYCLE_EVENTS, OWNERS, PLATFORM_NAMES, METHODS, cliCommand, mcpToolName, methodOfMcpTool, databaseInputs, foldDatabases, engineInputs, redisInputs, PROBE_CHANNEL, PROBE_GLOBAL, SERVICE_PROBE_ENV, request, snapshotId, snapshotInputs, traceContext } from "../src/index.ts";
+import { BLOCK_MARKERS, BOUNDED_METHODS, BUDGET_UNITS, BUDGET_GATES, BUSY_REASONS, CAPABILITIES, FORMS, LIFECYCLE_EVENTS, OWNERS, PLATFORM_NAMES, METHODS, cliCommand, mcpToolName, methodOfMcpTool, PROBE_CHANNEL, PROBE_GLOBAL, SERVICE_PROBE_ENV, request, snapshotId, snapshotInputs, snapshotStartInputs, traceContext } from "../src/index.ts";
 import type { Subagent } from "../src/index.ts";
 import type { BudgetResult, BudgetsConfig } from "../src/index.ts";
 import type { DivergeResult, Locator, Methods, Run, SnapshotKey, SnapshotState } from "../src/index.ts";
@@ -394,21 +394,14 @@ test("the services types describe schema-valid tables, probe messages and events
   assert.ok(validate("protocol", "DivergeResult", diverged));
 });
 
-test("database inputs fold into a snapshot's inputs, as in Rust", async () => {
-  const migrations = `sha256:${"ab".repeat(32)}`;
-  const checkout = await databaseInputs(migrations, `sha256:${"cd".repeat(32)}`);
-  assert.equal(checkout, "sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713");
-  assert.equal(await redisInputs(), "sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956");
-  assert.equal(await engineInputs("mongodb", migrations), "sha256:39d2324d568155bc02031232f89f5c6ae6ccfa5814672ad3042d5311412f4b1c");
-  assert.equal(await engineInputs("mongodb"), "sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4");
-  assert.equal(await engineInputs("mysql", migrations), "sha256:cd6c9a91e916e79edfa5e36c6d9b734d4bf4c58bea50b29be75f40f21e0541d8");
-  assert.equal(await engineInputs("mariadb", migrations), "sha256:f5f5a6f8df477cb289f421f5ef5889c89cd0bfcbfd3d64b0c2f474d9cf661203");
-  assert.equal(await engineInputs("sqlite", migrations), "sha256:4c4df4daba67da3fabf648dd11cd4167d88a44f76fd2247c09b00693734fb0bf");
-  const audit = await databaseInputs(migrations);
-  assert.equal(audit, "sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b");
+test("a slice and a check fold into a snapshot's inputs, as in Rust", async () => {
   const inputs = "sha256:24001651b8ec4f10c819a99a2b48932c0e6c89ade65b2341287845bb57db7115";
-  assert.equal(await foldDatabases(inputs, { checkout }), "sha256:0dcfde8d1b25ce45fda31855d775c5cd61554e414a8c6ffa712e4d01366682ba");
-  assert.equal(await foldDatabases(inputs, { checkout, audit }), "sha256:24e8a63e3a3e004b943893868ff08c7833068aafc8f666dc75cf2b8ce18281c2");
+  const slice = `sha256:${"ab".repeat(32)}`;
+  const check = `sha256:${"cd".repeat(32)}`;
+  assert.equal(await snapshotStartInputs(inputs, {}), inputs);
+  assert.equal(await snapshotStartInputs(inputs, { slice }), "sha256:65443450e1567bacab5a5ee433b61f86b0e48230338eb13948f5447bc3c5f31f");
+  assert.equal(await snapshotStartInputs(inputs, { slice, client: "none", check }), "sha256:dec178aa1b32e4a565f0d4cd3b65045c00b04ca4478c7ae781f96aac5dfcab77");
+  assert.equal(await snapshotStartInputs(inputs, { check }), "sha256:776f4d7018a942846206406dca769ce94c48a9fd35e5dac7cd015f798d419564");
 });
 
 test("contract.check and the world for services are schema-valid", () => {
@@ -423,7 +416,7 @@ test("contract.check and the world for services are schema-valid", () => {
       { kind: "answer", match: { url: "http://cart/*", from: "browser" }, status: 503, json: null, times: 1 },
     ],
     redact: { headers: ["authorization"], query: ["token"], fields: ["card.number"], fill: { authorization: "TOKEN" } },
-    snapshots: { cart: { setup: "s.ts", databases: ["checkout"] } },
+    snapshots: { cart: { setup: "s.ts", check: "examples/checkout/snapshots/cart.ts#has3Items" } },
   };
   assert.ok(validate("world", "World", world));
 });

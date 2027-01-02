@@ -230,7 +230,8 @@ before its first `::`: the package's name as Spul tells packages apart, or
 result is named without repeating it. A forked session's test replays the parent's actions, then the
 fork's own. A session whose browser was restored from a snapshot, as it
 started, by its fork or by `snapshot.restore`, cannot be promoted: it fails
-with `invalid_params`. A snapshot is kept only on the machine that saved it
+with `invalid_params`. A snapshot is kept only on the machine that saved it,
+or with databases only by the daemon that did,
 and is built by a setup function of the project's own harness, so on any
 other machine the test would find none. The error's next call is
 `session.new`, to repeat the steps from an empty browser: for the same
