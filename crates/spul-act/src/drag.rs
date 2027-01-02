@@ -10,7 +10,7 @@ use spul_semantic::Place;
 
 use crate::{
     pipeline::{
-        choose, describe, landed_elsewhere, not_actionable, probe, probe_in, settle_and_log,
+        choose, describe, find, landed_elsewhere, not_actionable, probe, probe_in, settle_and_log,
         stands, tell, visible, Aim, Chosen,
     },
     view::{centre, cut},
@@ -20,6 +20,9 @@ use crate::{
 /// How far the first move goes. Pages take a press that moves less for a
 /// click, most of them up to 3 to 8 pixels.
 const LIFT: f64 = 10.0;
+
+/// How often the mouse goes after what to drop on, as the page scrolls by itself.
+const FOLLOWS: usize = 3;
 
 /// Where to let go.
 pub(crate) struct Landing {
@@ -255,13 +258,55 @@ async fn carry(
             describe(now)
         )));
     }
-    // A page looks at where the mouse is as it moves, and may have changed for
-    // it: it is told once more.
-    let nudged = (at.0, at.1 + if at.1 > from.1 { -1.0 } else { 1.0 });
-    for to in [nudged, at] {
-        step(Input::Carry { to }).await?;
+    let mut stood = both(&look.root, aim, drop);
+    let mut at = at;
+    'follow: for _ in 0..FOLLOWS {
+        // A page looks at where the mouse is as it moves, and may have changed
+        // for it: it is told once more.
+        let nudged = (at.0, at.1 + if at.1 > from.1 { -1.0 } else { 1.0 });
+        for to in [nudged, at] {
+            step(Input::Carry { to }).await?;
+            let look = actor.tree.look().await?;
+            let stand = both(&look.root, aim, drop);
+            let Some(by) = scrolled(stood, stand) else {
+                continue;
+            };
+            at = (at.0 + by.0, at.1 + by.1);
+            let view = &look.root.bounds;
+            if at.0 < 0.0 || at.1 < 0.0 || at.0 >= view.width || at.1 >= view.height {
+                break 'follow;
+            }
+            stood = stand;
+            continue 'follow;
+        }
+        return Ok(());
     }
-    Ok(())
+    Err(Error::new(
+        ErrorKind::ToolError,
+        format!(
+            "{} \"{}\" was not dropped: where to drop it is near the edge of the page, and the \
+             browser scrolled the page by itself as the mouse came there, and took it away from \
+             the mouse",
+            aim.role, aim.name
+        ),
+    ))
+}
+
+/// How far the page went by itself, which the browser scrolls while a drag is near
+/// its edge: both went the same way, and the mouse is over something else. A page
+/// that makes room for what is dragged moves one of them alone.
+fn scrolled(before: Option<(Bounds, Bounds)>, now: Option<(Bounds, Bounds)>) -> Option<(f64, f64)> {
+    let ((item, place), (item_now, place_now)) = (before?, now?);
+    let by = (place_now.x - place.x, place_now.y - place.y);
+    let item_by = (item_now.x - item.x, item_now.y - item.y);
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1.0 && (a.1 - b.1).abs() < 1.0;
+    (near(by, item_by) && !near(by, (0.0, 0.0))).then_some(by)
+}
+
+/// Where what is dragged and what to drop it on are, if both are still there.
+fn both(root: &Node, aim: &Aim, drop: &Landing) -> Option<(Bounds, Bounds)> {
+    let at = |id| find(root, id).map(|n| n.bounds);
+    Some((at(&aim.target)?, at(&drop.node.id)?))
 }
 
 /// Sends one input of the drag, tells the probe of it, and settles.
