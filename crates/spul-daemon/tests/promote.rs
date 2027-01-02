@@ -269,6 +269,14 @@ async fn checkout(daemon: &Daemon, s: &str) {
             json!({"session": s, "locator": {"role": "link", "name": "Checkout"}, "expect": {"current": true}}),
         ),
         (
+            Method::AppLifecycle,
+            json!({"session": s, "event": "reload"}),
+        ),
+        (
+            Method::AssertState,
+            json!({"session": s, "expect": {"url": "/checkout?step=*"}}),
+        ),
+        (
             Method::AssertHistory,
             json!({"session": s, "predicate": "once", "subject": {"stream": "network", "method": "POST", "url": "/api/pay"}}),
         ),

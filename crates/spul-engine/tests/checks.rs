@@ -68,6 +68,25 @@ const SETTINGS: &str = "<!doctype html><title>Settings</title>\
     });\
     </script>";
 
+/// Saves nothing, and starts from other values the second time. The status
+/// says what the page before had in the field as it went.
+const FORM: &str = "<!doctype html><title>Form</title><script>\
+    const again = 'gone' in sessionStorage;\
+    document.write(`<label>Name <input value='${again ? 'Bea' : ''}'></label>\
+      <label>Note <textarea>${again ? 'Hi' : ''}</textarea></label>\
+      <label><input type=checkbox>News</label>\
+      <label><input type=checkbox ${again && 'checked'}>Terms</label>\
+      <label>Kind <select><option>Coffee<option>Tea<option ${again && 'selected'}>Milk</select></label>\
+      <p role=status>${sessionStorage.gone}</p>`);\
+    addEventListener('pagehide', () => {\
+      sessionStorage.gone = document.querySelector('input').value;\
+    });\
+    </script>";
+
+/// Leads on without another page.
+const STEPS: &str = "<!doctype html><title>Steps</title>\
+    <button onclick=\"history.pushState(null, '', '/steps/2?from=basket&n=1#pay')\">Next</button>";
+
 /// Lists whose rows are drawn again in place, each row with what comes at its
 /// place now: what is done sinks to the end, or leaves. And ways to say that
 /// something is checked, or to hide the box that does.
@@ -126,6 +145,7 @@ async fn serve(page: &'static str) -> String {
 struct App {
     daemon: Daemon,
     session: String,
+    url: String,
     _dir: tempfile::TempDir,
 }
 
@@ -149,12 +169,12 @@ impl App {
         let mut app = App {
             daemon: Daemon::new(engine),
             session: String::new(),
+            url: serve(page).await,
             _dir: dir,
         };
         let new = app.call(Method::SessionNew, json!({})).await.unwrap();
         app.session = new["session"].as_str().unwrap().to_owned();
-        let url = serve(page).await;
-        app.call(Method::AppOpen, json!({"url": url}))
+        app.call(Method::AppOpen, json!({"url": app.url}))
             .await
             .unwrap();
         Some(app)
@@ -349,6 +369,47 @@ async fn a_partly_ticked_box_is_neither_and_the_page_says_what_is_selected() {
 }
 
 #[tokio::test]
+async fn the_pages_address_is_checked_whole_or_from_its_path() {
+    let Some(app) = App::start(STEPS).await else {
+        return;
+    };
+    let at = |url: &str| json!({"expect": {"url": url}});
+    let check = |params: Value| app.call(Method::AssertState, params);
+    assert_eq!(check(at("/")).await.unwrap()["outcome"], "pass");
+    let next = json!({"role": "button", "name": "Next"});
+    app.act("tap", next.clone()).await.unwrap();
+    let whole = format!("{}/steps/2?from=basket&n=1#pay", app.url);
+    for url in [
+        "/steps/2?from=basket&n=1#pay",
+        "/steps/2*",
+        "*?from=basket*",
+        "http://127.0.0.1:*/steps/*",
+        whole.as_str(),
+    ] {
+        let got = check(at(url)).await.unwrap();
+        assert_eq!(got["outcome"], "pass", "{url}: {got}");
+    }
+    for url in ["/steps/2", "/steps/3*", "/", "steps/2*", "https://*"] {
+        let got = check(at(url)).await.unwrap();
+        assert_eq!(got["outcome"], "fail", "{url}: {got}");
+        // It says where the page is.
+        let detail = got["detail"].as_str().unwrap();
+        assert!(detail.contains("/steps/2?from=basket&n=1#pay"), "{detail}");
+    }
+
+    // It is of the page, not of an element.
+    for params in [
+        json!({"expect": {"url": "/"}, "locator": next}),
+        json!({"expect": {"url": "/", "visible": true}}),
+        json!({"expect": {"visible": true}}),
+    ] {
+        let e = check(params.clone()).await.expect_err("refused");
+        assert_eq!(e.data.kind, ErrorKind::InvalidParams, "{params}: {e:?}");
+    }
+    app.end().await;
+}
+
+#[tokio::test]
 async fn a_row_drawn_in_another_ones_place_is_not_taken_for_it() {
     let Some(app) = App::start(LISTS).await else {
         return;
@@ -393,5 +454,57 @@ async fn a_box_hidden_behind_one_the_page_draws_says_so() {
     };
     app.cannot("check", "checkbox", "Drawn", "behind its own drawing")
         .await;
+    app.end().await;
+}
+
+#[tokio::test]
+async fn before_the_app_is_open_its_address_cannot_be_checked() {
+    let Some(app) = App::start(STEPS).await else {
+        return;
+    };
+    let new = app.daemon.call(Method::SessionNew, json!({})).await;
+    let session = new.unwrap()["session"].clone();
+    let params = json!({"session": session, "expect": {"url": "*"}});
+    let e = app.daemon.call(Method::AssertState, params).await;
+    let e = e.unwrap_err();
+    assert_eq!(e.data.kind, ErrorKind::NotActionable, "{e:?}");
+    assert!(e.message.contains("no page"), "{}", e.message);
+    app.end().await;
+}
+
+/// Else a test would pass on an app that saved nothing.
+#[tokio::test]
+async fn a_reload_forgets_what_was_typed_and_checked() {
+    let Some(app) = App::start(FORM).await else {
+        return;
+    };
+    let name = json!({"role": "textbox", "name": "Name"});
+    let news = json!({"role": "checkbox", "name": "News"});
+    let kind = json!({"role": "combobox", "name": "Kind"});
+    let note = json!({"role": "textbox", "name": "Note"});
+    let terms = json!({"role": "checkbox", "name": "Terms"});
+    for (intent, locator, text) in [
+        ("type", &name, Some("Ada")),
+        ("type", &note, Some("Bye")),
+        ("check", &news, None),
+        ("choose", &kind, Some("Tea")),
+    ] {
+        let mut params = json!({"intent": intent, "locator": locator});
+        if let Some(text) = text {
+            params["text"] = json!(text);
+        }
+        app.call(Method::ActPerform, params).await.unwrap();
+    }
+    app.holds(&name, json!({"value": "Ada"})).await;
+    let reload = json!({"event": "reload"});
+    app.call(Method::AppLifecycle, reload).await.unwrap();
+    app.holds(&name, json!({"value": "Bea"})).await;
+    app.holds(&note, json!({"value": "Hi"})).await;
+    app.holds(&news, json!({"checked": false})).await;
+    app.holds(&terms, json!({"checked": true})).await;
+    app.holds(&kind, json!({"value": "Milk"})).await;
+    // The page still had it all when it went.
+    let gone = json!({"role": "text", "name": "Ada"});
+    app.holds(&gone, json!({"visible": true})).await;
     app.end().await;
 }
