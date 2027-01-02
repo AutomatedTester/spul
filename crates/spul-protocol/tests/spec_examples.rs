@@ -13,11 +13,11 @@ use spul_protocol::{
         ClockAdvanceResult, ClockState, ContractCheckParams, ContractCheckResult, DivergeParams,
         DivergeResult, GraphGapsParams, GraphGapsResult, HandleReadParams, HandleReadResult,
         Locator, Node, ProbeChoice, ProbeClockConfig, ProbeClockState, ProbeCommand, ProbeFilling,
-        ProbeFrame, ProbeHitTest, ProbeMessage, ProbeSnapshot, ProbeWheel, Request, Response,
-        RunResult, ServiceProbeCommand, ServiceProbeMessage, SessionForkParams, SessionForkResult,
-        SessionNewParams, SessionNewResult, SessionPromoteParams, SessionPromoteResult,
-        SnapshotInfo, SnapshotKey, SnapshotRestoreParams, SnapshotSaveParams, SnapshotState,
-        TreeDiff, TreeGetResult,
+        ProbeFrame, ProbeHitTest, ProbeMessage, ProbeSnapshot, ProbeWheel, Request,
+        RequestListParams, RequestListResult, Response, RunResult, ServiceProbeCommand,
+        ServiceProbeMessage, SessionForkParams, SessionForkResult, SessionNewParams,
+        SessionNewResult, SessionPromoteParams, SessionPromoteResult, SnapshotInfo, SnapshotKey,
+        SnapshotRestoreParams, SnapshotSaveParams, SnapshotState, TreeDiff, TreeGetResult,
     },
     services::{Service, ServicesConfig},
     skills::{SkillHeader, Subagent, BLOCK_MARKERS},
@@ -86,6 +86,8 @@ fn roundtrip(def: &str, value: &Value) -> Value {
         "TreeGetResult" => roundtrip_as::<TreeGetResult>(value),
         "AssertHistoryParams" => roundtrip_as::<AssertHistoryParams>(value),
         "BuildRunParams" => roundtrip_as::<spul_protocol::protocol::BuildRunParams>(value),
+        "RequestListParams" => roundtrip_as::<RequestListParams>(value),
+        "RequestListResult" => roundtrip_as::<RequestListResult>(value),
         "RunResult" => roundtrip_as::<RunResult>(value),
         "AssertResult" => roundtrip_as::<spul_protocol::protocol::AssertResult>(value),
         "ClockAdvanceParams" => roundtrip_as::<ClockAdvanceParams>(value),
@@ -606,6 +608,14 @@ fn database_inputs_fold_into_a_snapshots_inputs() {
     assert_eq!(
         engine_inputs(mongodb, None, None),
         "sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4"
+    );
+    assert_eq!(
+        engine_inputs(DatabaseEngine::Mysql, Some(&migrations), None),
+        "sha256:cd6c9a91e916e79edfa5e36c6d9b734d4bf4c58bea50b29be75f40f21e0541d8"
+    );
+    assert_eq!(
+        engine_inputs(DatabaseEngine::Mariadb, Some(&migrations), None),
+        "sha256:f5f5a6f8df477cb289f421f5ef5889c89cd0bfcbfd3d64b0c2f474d9cf661203"
     );
     let audit = database_inputs(&migrations, None);
     assert_eq!(

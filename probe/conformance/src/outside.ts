@@ -11,7 +11,7 @@ import { TLSSocket } from "node:tls";
 
 const file = (name: string) => fileURLToPath(new URL(`../fixtures/outside/${name}`, import.meta.url));
 
-/** How long the answer to a URL that ends in `/large` is. One that ends in `/never` has none, and one that ends in `/reset` has its connection reset once its client, answered, writes again, as Windows has any that is closed as its client still writes. */
+/** How long the answer to a URL that ends in `/large` is. One that ends in `/never` has none, and one that ends in `/kept` leaves its connection open, and one that ends in `/reset` has its connection reset once its client, answered, writes again, as Windows has any that is closed as its client still writes. */
 export const LARGE = 1_000_000;
 
 /** A certificate no host here has: the list of a client that trusts only its own. */
@@ -46,6 +46,7 @@ export class Proxy {
         res.writeHead(200, { "content-length": asked.length }).end(asked);
         return;
       }
+      if (req.url!.endsWith("/kept")) return void res.writeHead(200, { "content-length": asked.length }).end(asked);
       res.writeHead(200, { connection: "close" }).end(req.url!.endsWith("/large") ? "x".repeat(LARGE) : asked);
     });
     server.on("connect", (req: IncomingMessage, socket: Socket) => {

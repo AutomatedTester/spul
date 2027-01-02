@@ -63,7 +63,8 @@
         "graph.gaps",
         "app.lifecycle",
         "http.send",
-        "component.mount"
+        "component.mount",
+        "request.list"
       ]
     },
     "McpToolName": {
@@ -73,7 +74,7 @@
     },
     "BoundedMethods": {
       "description": "The methods whose replies can grow. Each takes max_bytes (262144 when absent) and its reply reports bytes and lists handles for the parts it cut, which handle.read returns. See spec/agents.md.",
-      "const": ["act.perform", "http.send", "tree.get", "timeline.query", "timeline.diverge", "contract.check", "build.run", "test.run", "handle.read", "graph.gaps"]
+      "const": ["act.perform", "http.send", "tree.get", "timeline.query", "timeline.diverge", "contract.check", "build.run", "test.run", "handle.read", "graph.gaps", "request.list"]
     },
     "Error": {
       "description": "Every error is actionable: it says what kind of failure it is, lists candidates where a choice was ambiguous, and lists the valid next calls.",
@@ -544,7 +545,7 @@
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
         },
-        "takes": { "description": "Such as 2026-12-31.", "type": "string", "minLength": 1 }
+        "takes": { "description": "Such as 2026-12-31, or 70 for a slider.", "type": "string", "minLength": 1 }
       },
       "additionalProperties": false
     },
@@ -1079,6 +1080,54 @@
       },
       "additionalProperties": false
     },
+    "RequestListParams": {
+      "description": "Lists the HTTP requests of a run so far, each once, in the order they were sent: those of the app's page, of its services, and of http.send. With url or method, only the ones that match both. See \"What the app sent\" in spec/agents.md.",
+      "type": "object",
+      "required": ["run"],
+      "properties": {
+        "run": { "type": "string" },
+        "url": { "description": "The request's whole URL, where * matches any run of characters.", "$ref": "world.schema.json#/$defs/UrlGlob" },
+        "method": { "description": "Compared without regard to case.", "type": "string", "minLength": 1 },
+        "max_bytes": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "RequestListResult": {
+      "description": "The requests. When they do not all fit max_bytes, handles read the rest.",
+      "type": "object",
+      "required": ["requests", "bytes", "handles"],
+      "properties": {
+        "requests": { "type": "array", "items": { "$ref": "#/$defs/SentRequest" } },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "handles": { "type": "array", "items": { "$ref": "#/$defs/Handle" } }
+      },
+      "additionalProperties": false
+    },
+    "SentRequest": {
+      "description": "One request the app sent, and how it ended. Each hop of a redirect is a request of its own. seq is its first event's, and process where it came from (timeline Process), such as service:orders or browser. phase is the last step the run has of it: request when nothing has answered it yet. What it sent is in json when that is a JSON object or array, and in text when it is other text. handle reads it, in base64 (handle.read), when it is not text or is longer than half of max_bytes. With none of them it sent no body, or unread says that Spul could not tell.",
+      "type": "object",
+      "required": ["seq", "method", "url", "phase"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "process": { "$ref": "timeline.schema.json#/$defs/Process" },
+        "method": { "type": "string" },
+        "url": { "type": "string" },
+        "phase": { "enum": ["request", "response", "error", "refused"] },
+        "status": { "type": "integer", "minimum": 0, "maximum": 599 },
+        "answered_by": { "$ref": "timeline.schema.json#/$defs/AnsweredBy" },
+        "json": { "type": ["object", "array"] },
+        "text": { "type": "string", "minLength": 1 },
+        "handle": { "$ref": "#/$defs/Handle" },
+        "unread": { "description": "The request may have sent a body, and the run does not have it.", "const": true }
+      },
+      "allOf": [
+        { "not": { "required": ["json", "text"] } },
+        { "not": { "required": ["json", "handle"] } },
+        { "not": { "required": ["text", "handle"] } },
+        { "if": { "required": ["unread"] }, "then": { "not": { "anyOf": [{ "required": ["json"] }, { "required": ["text"] }, { "required": ["handle"] }] } } }
+      ],
+      "additionalProperties": false
+    },
     "BuildRunParams": {
       "type": "object",
       "properties": {
@@ -1215,7 +1264,7 @@
       "additionalProperties": false
     },
     "DatabaseSnapshot": {
-      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a Redis or a MongoDB database, template names the file with what it held, which restore puts back instead.",
+      "description": "A database saved in a snapshot: its name, its inputs, and the template database restore clones it from (CREATE DATABASE ... TEMPLATE). template is spul_, the first 16 hex digits of the snapshot's id, _ and the database's position among the snapshot's databases sorted by name, from 0, so each snapshot has its own templates whatever its databases are called. For a database of any other engine than Postgres, template names the file with what it held, which restore puts back instead.",
       "type": "object",
       "required": ["name", "inputs", "template"],
       "properties": {

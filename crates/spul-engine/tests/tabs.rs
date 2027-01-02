@@ -540,3 +540,22 @@ async fn a_tab_with_a_pdf_can_be_closed() {
     assert!(app.is_at("Shop").await.contains("Tapped true"));
     app.end().await;
 }
+
+#[tokio::test]
+async fn a_new_tab_is_offline_as_the_first_one_is() {
+    let Some(app) = App::open().await else {
+        return;
+    };
+    app.go("offline").await.unwrap();
+    let start = std::time::Instant::now();
+    app.tap("link", "Terms").await;
+    assert_ne!(app.page().await.0, "Shop");
+    // The browser's own error page never finishes loading in Firefox.
+    assert!(start.elapsed() < Duration::from_secs(15));
+    app.close_tab().await.unwrap();
+    app.is_at("Shop").await;
+    app.go("online").await.unwrap();
+    app.tap("link", "Terms").await;
+    assert!(app.is_at("Terms").await.contains("Loaded"));
+    app.end().await;
+}

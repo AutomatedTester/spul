@@ -20,6 +20,18 @@ runs:
     - name: Leave out debug information, which nothing reads and takes long to write
       shell: bash
       run: echo "CARGO_PROFILE_DEV_DEBUG=0" >> "$GITHUB_ENV"
+    # Windows keeps temporary files on C:, which on these machines is several
+    # times slower than the checkout's disk. The nightly run, in Firefox, leaves
+    # them there, on another disk than the checkout and under a short name
+    # (RUNNER~1), as Spul has to cope with both.
+    - name: Keep temporary files on the faster disk
+      if: inputs.browser == 'chrome'
+      shell: bash
+      run: |
+        {
+          echo "TEMP=$RUNNER_TEMP"
+          echo "TMP=$RUNNER_TEMP"
+        } >> "$GITHUB_ENV"
     - name: Install toolchain from rust-toolchain.toml
       shell: bash
       run: rustup show active-toolchain || rustup toolchain install
@@ -58,6 +70,8 @@ runs:
           echo "SPUL_REQUIRE_BROWSER=1"
           echo "SPUL_REQUIRE_POSTGRES=1"
           echo "SPUL_POSTGRES_BIN=$PGBIN"
+          # On the runner's PATH.
+          echo "SPUL_REQUIRE_MYSQL=1"
           echo "SPUL_TIMINGS=1"
           echo "SPUL_LOG_DIR=$GITHUB_WORKSPACE\\target\\spul\\logs"
         } >> "$GITHUB_ENV"

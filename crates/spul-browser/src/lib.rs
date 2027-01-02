@@ -12,17 +12,22 @@ mod classic;
 pub mod counts;
 mod cypress;
 pub mod endpoint;
+mod files;
 pub mod finder;
 mod history;
 mod input;
 mod leaving;
+mod offline;
 mod on_demand;
 pub mod record;
 pub mod server;
 mod stand_in;
 mod tabs;
 
+pub use files::FileDialog;
 pub use history::{HistoryStep, Traversed};
+
+use std::{path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -149,6 +154,10 @@ pub trait BrowserSession: Send + Sync {
     fn in_front(&self) -> Option<String> {
         None
     }
+    /// Whether a person presses here with a finger and not with a mouse.
+    fn touch(&self) -> bool {
+        false
+    }
     /// The language the browser draws its own controls in, such as `en-GB`,
     /// whatever the page is told. Empty if it does not say, and `None` if this
     /// is no browser.
@@ -164,6 +173,16 @@ pub trait BrowserSession: Send + Sync {
     }
     /// Dispatches primitive input as BiDi `input.performActions` sources.
     async fn perform_input(&self, actions: Value) -> ToolResult<()>;
+    /// The next dialog for picking files that the page opened, one it opened
+    /// before this was asked too, or `None` if none does `within` that time.
+    async fn file_dialog(&self, _within: Duration) -> ToolResult<Option<FileDialog>> {
+        Err(ToolError::NotImplemented("file_dialog"))
+    }
+    /// Picks files in that dialog, by their absolute paths. The page hears
+    /// `input` and `change` before this returns.
+    async fn pick_files(&self, _dialog: &FileDialog, _files: &[PathBuf]) -> ToolResult<()> {
+        Err(ToolError::NotImplemented("pick_files"))
+    }
     /// Captures the current frame as PNG bytes.
     async fn capture_frame(&self) -> ToolResult<Vec<u8>>;
 }

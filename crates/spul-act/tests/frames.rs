@@ -76,7 +76,7 @@ const CARD: &str = "<!doctype html><title>Card</title>\
         log.textContent = `${type} ${e.isTrusted} ${e.target.value}`; })</script>";
 
 /// Serves each page at its name, on any host. `SITE` in one stands for this
-/// server at `localhost`. One whose name starts with `slow` takes a second,
+/// server at `localhost`, and `PORT` for its port. One whose name starts with `slow` takes a second,
 /// and one that is `none` brings no page.
 async fn serve(pages: &[(&'static str, &str)]) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -86,7 +86,10 @@ async fn serve(pages: &[(&'static str, &str)]) -> String {
         pages
             .iter()
             .chain(&[("card", CARD)])
-            .map(|(name, html)| (format!("/{name}"), html.replace("SITE", &site)))
+            .map(|(name, html)| {
+                let html = html.replace("SITE", &site);
+                (format!("/{name}"), html.replace("PORT", &port.to_string()))
+            })
             .collect(),
     );
     tokio::spawn(async move {
@@ -336,6 +339,96 @@ async fn a_form_in_a_scaled_frame_in_a_shadow_root_is_filled_in() {
     let Some(app) = App::open(&[("page", page)]).await else {
         return;
     };
+    pay(&app).await;
+    app.close().await;
+}
+
+/// How a page shows a frame larger than it is.
+const LARGER: &str = "style='width:300px;height:200px;margin:9px;transform:scale(1.5);\
+    transform-origin:0 0'";
+
+#[tokio::test]
+async fn a_form_in_a_scaled_frame_of_the_same_site_is_filled_in() {
+    let page = format!("<!doctype html><iframe src='/card' {LARGER}></iframe>");
+    let Some(app) = App::open(&[("page", &page)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_form_in_a_zoomed_frame_of_the_same_site_is_filled_in() {
+    let page = "<!doctype html><iframe src='/card' style='zoom:1.5;margin:9px'></iframe>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_form_in_a_scaled_frame_below_what_may_be_the_same_site_is_filled_in() {
+    let page = "<!doctype html><iframe src='http://shop.test.localhost:PORT/outer' width=600 \
+        height=450></iframe>";
+    let outer = "<!doctype html><iframe src='http://pay.test.localhost:PORT/bank' width=560 \
+        height=400></iframe>";
+    let bank = format!("<!doctype html><iframe src='/card' {LARGER}></iframe>");
+    let Some(app) = App::open(&[("page", page), ("outer", outer), ("bank", &bank)]).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_form_in_scaled_frames_of_two_sites_is_filled_in() {
+    let page = format!("<!doctype html><iframe src='/middle' {LARGER}></iframe>");
+    let middle = format!("<!doctype html><iframe src='SITE/outer' {LARGER}></iframe>");
+    let outer = "<!doctype html><iframe src='/card' style='zoom:.8;border:5px solid'></iframe>";
+    let pages = [("page", &*page), ("middle", &middle), ("outer", outer)];
+    let Some(app) = App::open(&pages).await else {
+        return;
+    };
+    pay(&app).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn a_scaled_frame_of_the_same_site_is_scrolled() {
+    let page = format!("<!doctype html><iframe src='/long' {LARGER}></iframe>");
+    let long = "<!doctype html><div style='height:900px'>Terms</div><button>Agree</button>\
+        <p id=log></p><script>document.querySelector('button').onclick = (e) => {\
+          log.textContent = `agreed ${e.isTrusted}`; }</script>";
+    let Some(app) = App::open(&[("page", &page), ("long", long)]).await else {
+        return;
+    };
+    app.act(Intent::Tap, "button", "Agree", None).await;
+    app.says("agreed true").await;
+    app.close().await;
+}
+
+/// The browsers know whether these are one site, and do not say.
+#[tokio::test]
+async fn a_tap_in_a_scaled_frame_of_what_may_be_the_same_site_is_a_tool_error() {
+    let page = "<!doctype html><iframe src='http://shop.test.localhost:PORT/outer' width=600 \
+        height=400></iframe>";
+    let frame = |style| {
+        format!(
+            "<!doctype html><iframe src='http://pay.test.localhost:PORT/card' {style}></iframe>"
+        )
+    };
+    let Some(app) = App::open(&[("page", page), ("outer", &frame(LARGER))]).await else {
+        return;
+    };
+    let error = app.try_act(Intent::Tap, "button", "Pay", None).await;
+    let error = error.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::ToolError);
+    assert!(error.message.contains("pay.test.localhost"), "{error:?}");
+    app.close().await;
+    // One that is as large as it says needs no answer.
+    let pages = [("page", page), ("outer", &*frame(""))];
+    let app = App::open(&pages).await.unwrap();
     pay(&app).await;
     app.close().await;
 }
@@ -738,5 +831,69 @@ async fn a_date_in_a_frame_of_another_site_is_typed_as_its_value() {
     app.says("2026-12-31 true").await;
     let wrong = app.try_act(Intent::Type, "textbox", "Day", Some("New year"));
     assert_eq!(wrong.await.unwrap_err().data.kind, ErrorKind::InvalidParams);
+    app.close().await;
+}
+
+/// The frame reads the file as it hears of it, which the page around the
+/// frame has to wait for.
+#[tokio::test]
+async fn a_file_is_picked_in_a_frame_of_another_site() {
+    let page = "<!doctype html><title>Shop</title><h1>Shop</h1>\
+        <iframe src='SITE/photo'></iframe>";
+    let photo = "<!doctype html><button onclick='file.click()'>Add photo</button>\
+        <input id=file type=file hidden><p id=log></p>\
+        <script>file.onchange = async (e) => {\
+          const [photo] = file.files;\
+          for (let i = 0; i < 50; i++) await photo.text();\
+          log.textContent = `${photo.name} ${photo.size} ${e.isTrusted}`; }</script>";
+    let Some(app) = App::open(&[("page", page), ("photo", photo)]).await else {
+        return;
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut actor = Actor::new(app.browser.as_ref(), &app.tree, &Discard);
+    actor.config.idle_ceiling = CEILING;
+    actor.repository = Some(root);
+    within(actor.perform(&ActPerformParams {
+        intent: Intent::Upload,
+        files: Some(vec!["Cargo.toml".into()]),
+        locator: Some(locator("button", "Add photo")),
+        ..ActPerformParams::default()
+    }))
+    .await
+    .unwrap();
+    let size = std::fs::metadata(root.join("Cargo.toml")).unwrap().len();
+    app.says(&format!("Cargo.toml {size} true")).await;
+    app.close().await;
+}
+
+#[tokio::test]
+async fn what_a_frame_does_on_a_hover_is_waited_for() {
+    let hovered = "<!doctype html><button onmouseover=\"setTimeout(async () => {\
+        tip.textContent = await (await fetch('/slow-tip')).text() }, 20)\">Help</button><p id=tip></p>";
+    for src in ["SITE/hovered", "/hovered"] {
+        let page = format!("<!doctype html><h1>Shop</h1><iframe src='{src}'></iframe>");
+        let pages = [
+            ("page", page.as_str()),
+            ("hovered", hovered),
+            ("slow-tip", "Ask us"),
+        ];
+        let Some(app) = App::open(&pages).await else {
+            return;
+        };
+        app.act(Intent::Hover, "button", "Help", None).await;
+        app.says("Ask us").await;
+        app.close().await;
+    }
+}
+
+/// Its probe can look at nothing later, such as what it has pending.
+#[tokio::test]
+async fn a_hover_in_a_frame_without_scripts_settles() {
+    let page = "<!doctype html><h1>Shop</h1>\
+        <iframe sandbox srcdoc='<style>a:hover{color:red}</style><a href=x>Offer</a>'></iframe>";
+    let Some(app) = App::open(&[("page", page)]).await else {
+        return;
+    };
+    app.act(Intent::Hover, "link", "Offer", None).await;
     app.close().await;
 }

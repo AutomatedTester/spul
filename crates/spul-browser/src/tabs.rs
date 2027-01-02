@@ -33,6 +33,8 @@ struct State {
     aside: Vec<String>,
     /// Those whose first page ran scripts before the probe came.
     unwatched: Vec<String>,
+    /// Those that have closed since this was last asked for.
+    gone: Vec<String>,
     /// The tab that closed last while it was in front.
     closed: Option<String>,
     /// The one in front has come back, and not been heard to since: what it
@@ -169,6 +171,11 @@ impl Tabs {
         Some(behind)
     }
 
+    /// The tabs that have closed since this was last asked.
+    pub(crate) fn take_gone(&self) -> Vec<String> {
+        std::mem::take(&mut self.state().gone)
+    }
+
     /// Every tab but the one in front.
     pub(crate) fn others(&self) -> Vec<String> {
         let state = self.state();
@@ -213,6 +220,7 @@ impl State {
                 by: by.map(str::to_owned),
             });
         }
+        self.gone.push(context.to_owned());
         self.opened.retain(|c| c != context);
         self.aside.retain(|c| c != context);
         self.behind.retain(|b| b.context != context);

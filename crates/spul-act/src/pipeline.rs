@@ -1,6 +1,8 @@
 //! The input pipeline: resolve, check, scroll into view, aim, move, press
 //! on an unchanged tree of the same page, confirm, settle, diff.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use spul_protocol::{
     codes::ErrorCode,
@@ -16,7 +18,8 @@ use spul_semantic::{Look, Place, Resolution};
 use crate::{
     closest,
     diff::diff,
-    filling, keys,
+    filling, keys, tick,
+    upload::{self, File},
     view::{
         centre, clip, cut, cut_part, inside, over_frame, pages, seen_around, shown, Around, Cut,
     },
@@ -66,16 +69,17 @@ pub(crate) async fn perform(
             "type needs the text to type",
         ));
     }
-    if matches!(
-        params.intent,
-        Intent::Upload | Intent::Drag | Intent::Check | Intent::Uncheck
-    ) {
+    if params.intent == Intent::Drag {
         return Err(ToolError::NotImplemented("this intent").into());
     }
     let session = params.session.as_str();
     let keys = match params.intent {
         Intent::Press => Some(keys::chord(params.key.as_deref())?),
         _ => None,
+    };
+    let files = match params.intent {
+        Intent::Upload => upload::files(actor.repository, params.files.as_deref())?,
+        _ => Vec::new(),
     };
     let locator = match (params.intent, &params.locator) {
         (Intent::Press, None) => None,
@@ -140,6 +144,23 @@ pub(crate) async fn perform(
             Intent::Choose => option_of(actor, &root, target, params)?,
             _ => (target, None),
         };
+        match tick::to_press(target, params.intent) {
+            Ok(true) => {}
+            Ok(false) => {
+                check_visible(target, params.intent, session)?;
+                break Aim {
+                    target: target.id.clone(),
+                    ancestors: ancestors(&root, &target.id),
+                    role: target.role.clone(),
+                    name: target.name.clone(),
+                    point: None,
+                    is_select: false,
+                    document,
+                    frame: InFrame::of(&actor.tree.place(&target.id)),
+                };
+            }
+            Err(why) => return Err(not_actionable(why, session)),
+        }
         check_actionable(target, params.intent, session)?;
 
         // What is out of view is brought there in the page or the frame it is in.
@@ -314,11 +335,16 @@ pub(crate) async fn perform(
     if let (Intent::Press, Some(key)) = (params.intent, &params.key) {
         record["key"] = json!(key);
     }
+    if params.intent == Intent::Upload {
+        record["files"] = files.iter().map(|f| f.record.clone()).collect();
+    }
     let action = actor.timeline.append(Stream::Action, None, record)?;
     let cause = action.to_string();
 
     let navigated = match params.intent {
         Intent::Choose if aim.is_select => select(actor, &aim, params, &mut chosen, &cause).await?,
+        // It is as asked already.
+        Intent::Check | Intent::Uncheck if aim.point.is_none() => false,
         Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => {
             press(actor, &aim, session, &cause).await?
         }
@@ -336,17 +362,18 @@ pub(crate) async fn perform(
             let keys = keys.expect("a press has its keys");
             type_keys(actor, &aim, Input::Chord { keys }, session, &cause).await?
         }
+        Intent::Upload => pick(actor, &aim, &files, session, &cause).await?,
         Intent::Hover => {
             if let Some(at) = aim.point {
                 actor.app.input(Input::Hover { at }).await?;
             }
             // The probe marks no pointer move, and a browser sends none
             // when the pointer is already there: ask it to mark this one.
-            mark(actor).await?;
+            mark_where(actor, &aim).await?;
             settle_and_log(actor, 1, Some(&cause)).await?.navigated
         }
         // Scroll already settled after each wheel turn.
-        Intent::Scroll | Intent::Upload | Intent::Drag => false,
+        Intent::Scroll | Intent::Drag => false,
     };
     // The action goes on in the tab it opened.
     let mut followed = actor.follow(Some(&cause)).await?;
@@ -365,6 +392,13 @@ pub(crate) async fn perform(
     } = look?;
     let (first_document, from_version, before) =
         first.expect("the loop takes at least one snapshot");
+    let unticked = match params.intent {
+        Intent::Check | Intent::Uncheck if aim.point.is_some() => {
+            let page = (&after, &document);
+            not_ticked(actor, page, &aim, params, &mut chosen)?
+        }
+        _ => None,
+    };
     let diff = if navigated || followed || document != first_document {
         // A new page: its probe numbered its nodes afresh, so ids shared
         // with the last page mean nothing. The whole new tree, alone.
@@ -379,6 +413,9 @@ pub(crate) async fn perform(
     actor
         .timeline
         .append(Stream::Tree, Some(&cause), json!({ "diff": diff }))?;
+    if let Some(why) = unticked {
+        return Err(not_actionable(why, session));
+    }
 
     Ok(ActPerformResult {
         outcome: Outcome::Pass,
@@ -390,10 +427,62 @@ pub(crate) async fn perform(
     })
 }
 
+/// Why the box that was pressed is not as asked, on the settled page, or that
+/// it is not there to tell. The page may have drawn it again, or have led to
+/// another page that has it. The node pressed can by now be another item's, in
+/// a list drawn again in place, so it is looked up as at first.
+fn not_ticked(
+    actor: &Actor<'_>,
+    (root, document): (&Node, &Option<String>),
+    aim: &Aim,
+    params: &ActPerformParams,
+    chosen: &mut Option<Chosen>,
+) -> ActResult<Option<String>> {
+    let locator = params.locator()?;
+    // A handle names a node of the page, or of the frame's, it was read from.
+    let new_page = *document != aim.document
+        || (aim.frame.is_some() && InFrame::of(&actor.tree.place(&aim.target)) != aim.frame);
+    let now = if new_page && by_handle(locator) {
+        None
+    } else {
+        let session = params.session.as_str();
+        match choose(actor, root, document, locator, session, chosen) {
+            Ok(node) => Some(node),
+            Err(e) if e.data.kind == ErrorKind::ToolError => return Err(e),
+            Err(_) => None,
+        }
+    };
+    Ok(match now {
+        Some(node) => tick::still(node, params.intent),
+        None => Some(format!(
+            "{} \"{}\" was pressed, but it is no longer there, so nothing says whether it is \
+             checked; use tap where that is what the app does",
+            aim.role, aim.name
+        )),
+    })
+}
+
+fn by_handle(l: &Locator) -> bool {
+    l.handle.is_some() || l.within.as_deref().is_some_and(by_handle)
+}
+
 /// Asks the probe to mark an input it cannot see for itself.
 async fn mark(actor: &Actor<'_>) -> ActResult<()> {
     probe(actor, ProbeCommand::Mark { reason: None }).await?;
     Ok(())
+}
+
+/// The same, for what happened in the frame aimed at, if it is in one: the
+/// page waits for what the frame does about it.
+async fn mark_where(actor: &Actor<'_>, aim: &Aim) -> ActResult<()> {
+    if let Some(InFrame { frame, .. }) = &aim.frame {
+        probe_in(actor, Some(frame), ProbeCommand::Mark { reason: None }).await?;
+        // One that went on to another page may have said nothing.
+        if stands(actor, aim).await? {
+            return Ok(());
+        }
+    }
+    mark(actor).await
 }
 
 /// Whether the page aimed at is there, and the frame aimed at in it still
@@ -447,6 +536,50 @@ async fn press(actor: &Actor<'_>, aim: &Aim, session: &str, cause: &str) -> ActR
         ));
     }
     Ok(settled.navigated)
+}
+
+/// How long the dialog for picking files may take to open once the app has
+/// settled after the press. The browser says so on its own, and is on time
+/// unless there is none.
+const DIALOG: Duration = Duration::from_secs(3);
+
+/// Presses what opens the dialog for picking files, picks them there and
+/// settles; says whether that loaded a new page.
+async fn pick(
+    actor: &Actor<'_>,
+    aim: &Aim,
+    files: &[File],
+    session: &str,
+    cause: &str,
+) -> ActResult<bool> {
+    // One that an earlier action opened and left is not this one's.
+    while actor.app.file_dialog(Duration::ZERO).await?.is_some() {}
+    let navigated = press(actor, aim, session, cause).await?;
+    let not_picked = |why: &str| {
+        not_actionable(
+            format!("no file was picked: {} \"{}\" {why}", aim.role, aim.name),
+            session,
+        )
+    };
+    if navigated {
+        return Err(not_picked("led to a new page when it was pressed"));
+    }
+    let Some(dialog) = actor.app.file_dialog(DIALOG).await? else {
+        return Err(not_picked(
+            "opened no dialog for picking files when it was pressed",
+        ));
+    };
+    if files.len() > 1 && !dialog.multiple {
+        return Err(not_picked(&format!(
+            "takes one file at a time, and there are {}",
+            files.len()
+        )));
+    }
+    let paths: Vec<_> = files.iter().map(|f| f.at.clone()).collect();
+    actor.app.pick_files(&dialog, &paths).await?;
+    // The page has heard of the files by now, and the probe of nothing.
+    mark_where(actor, aim).await?;
+    Ok(settle_and_log(actor, 1, Some(cause)).await?.navigated)
 }
 
 /// Presses a field so that the keys that come next go to it.
@@ -599,7 +732,7 @@ async fn choose_with_keys(
         }
         // The page hears nothing if the option was chosen already.
         if marks == 0 {
-            mark(actor).await?;
+            mark_where(actor, aim).await?;
         }
         let settled = settle_and_log(actor, marks.max(1), Some(cause)).await?;
         if landed_elsewhere(&settled, aim) {
@@ -861,22 +994,33 @@ fn disabled(n: &Node, session: &str) -> Error {
     not_actionable(format!("{} is disabled", describe(n)), session)
 }
 
+fn check_visible(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
+    if visible(n) {
+        return Ok(());
+    }
+    // Pages often hide the browser's own box or file input behind a label.
+    let hint = match intent {
+        Intent::Check | Intent::Uncheck => {
+            "; one that the page hides behind its own drawing cannot be pressed yet"
+        }
+        Intent::Upload => {
+            ": upload to what a person presses instead, such as the text of its label"
+        }
+        _ => "",
+    };
+    Err(not_actionable(
+        format!("{} is not visible{hint}", describe(n)),
+        session,
+    ))
+}
+
 fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
-    if !visible(n) {
-        return Err(not_actionable(
-            format!("{} is not visible", describe(n)),
-            session,
-        ));
+    check_visible(n, intent, session)?;
+    if intent == Intent::Upload && has(&n.states, "disabled") {
+        return Err(disabled(n, session));
     }
     if intent == Intent::Press && !has(&n.actions, "type") {
-        return Err(not_actionable(
-            format!(
-                "{} does not have the focus, so the key would go elsewhere: tap it first, or \
-                 press Tab until it has the focus",
-                describe(n)
-            ),
-            session,
-        ));
+        return Err(unfocused(n, session));
     }
     let needs = match intent {
         Intent::Tap | Intent::Choose | Intent::Check | Intent::Uncheck => Some("press"),
@@ -894,7 +1038,22 @@ fn check_actionable(n: &Node, intent: Intent, session: &str) -> ActResult<()> {
             ));
         }
     }
+    // A press would move a slider, before the key does.
+    if intent == Intent::Press && n.role == "slider" {
+        return Err(unfocused(n, session));
+    }
     Ok(())
+}
+
+fn unfocused(n: &Node, session: &str) -> Error {
+    not_actionable(
+        format!(
+            "{} does not have the focus, so the key would go elsewhere: tap it first, or \
+             press Tab until it has the focus",
+            describe(n)
+        ),
+        session,
+    )
 }
 
 /// Visible: not hidden, and its box has an area.
@@ -1172,6 +1331,7 @@ mod tests {
             },
             soon: None,
             beside: None,
+            repository: None,
         }
     }
 

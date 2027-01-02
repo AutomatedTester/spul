@@ -1,0 +1,1 @@
+{"engine": "postgres", "migrations": "db", "url": "postgresql+psycopg://{host}:{port}/{database}"}

@@ -1412,7 +1412,8 @@ Promise.all(asks).then(() => {
 /// A script can wait for what the gate answers only after it: a module for its
 /// imports, one in the page's text for the style sheet before it. Others never
 /// run, are asked for twice or come from a preload. If Spul waited in vain for
-/// one kind, that would take some seconds.
+/// one kind, each time would take the gate's `RESPONSE_GRACE`, a second. Most
+/// have to be quicker, as a busy machine can hold up any one of them.
 #[tokio::test]
 async fn no_kind_of_script_holds_up_the_answers_after_it() {
     let Some(options) = browser() else { return };
@@ -1458,12 +1459,13 @@ const kinds = {
 addEventListener('load', async () => {
   const slow = [];
   for (const [kind, run] of Object.entries(kinds)) {
-    const from = performance.now();
+    const took = [];
     for (let i = 1; i <= 5; i++) {
+      const from = performance.now();
       await Promise.all([run(i), fetch(`/value?${kind}${i}`).then((r) => r.json())]);
+      took.push(performance.now() - from);
     }
-    const took = performance.now() - from;
-    if (took > 2000) slow.push(`${kind} took ${took} ms`);
+    if (took.toSorted((a, b) => a - b)[2] > 900) slow.push(`${kind} took ${took.join(', ')} ms`);
   }
   document.getElementById('out').textContent = slow.join(', ') || 'Quick';
 });
@@ -1502,4 +1504,32 @@ addEventListener('load', async () => {
     let c = Client::new(dir.path(), options, false);
     let (s, _) = c.open("npm:@x/app::scripts", "http://app.test/").await;
     c.is_quick(&s).await;
+}
+
+#[tokio::test]
+async fn a_tape_with_a_redacted_url_answers_the_request_it_was_recorded_from() {
+    let Some(options) = browser() else { return };
+    let origin = serve(page("/api/data?token=hidden")).await;
+    let dir = repo("[world.redact]\nquery = [\"token\"]\n");
+    let c = Client::new(dir.path(), options, true);
+    let (s, _) = c.open("@x/app::shows data", &format!("{origin}/")).await;
+    // Answered with a page, which is no JSON.
+    assert_eq!(c.says(&s, "Failed").await["outcome"], "pass");
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    let tape = std::fs::read_to_string(dir.path().join("app/tapes/shows-data.json")).unwrap();
+    assert!(
+        tape.contains("{app}/api/data?token=spul:redacted"),
+        "{tape}"
+    );
+
+    let c = Client::new(dir.path(), browser().unwrap(), false);
+    let (s, run) = c
+        .open("@x/app::shows data", "http://replayed.test:8123/")
+        .await;
+    c.ok(Method::SessionEnd, json!({"session": s})).await;
+    assert_eq!(c.outcome(&run), RunOutcome::Pass);
+    let urls = c.network(&run).await;
+    let urls: Vec<_> = urls.iter().filter_map(|e| e["url"].as_str()).collect();
+    let data = "http://replayed.test:8123/api/data?token=spul:redacted";
+    assert!(urls.contains(&data), "{urls:?}");
 }

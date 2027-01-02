@@ -13,7 +13,7 @@
 //! the virtual clock.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
@@ -53,11 +53,12 @@ use spul_service::{
     plan::{plan, Member, Planned},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
-    DatabaseClock, Postgres, Recipe, Redis,
+    Clocks, Recipe, Redis, Servers,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
     gate::Mode,
+    redact::Redactor,
     services::{
         Answer, Failure, Held, Observer, OpenCall, Options, Outgoing, Outside, SendError, Service,
         ServiceGate, Step, BROWSER, EDGE,
@@ -70,6 +71,7 @@ use tokio::{
 
 use crate::{
     gate, quiet,
+    redact::Redacted,
     shared::Shared,
     verdict::{self, Verdict},
     world::{self, Admitted, SessionClock},
@@ -90,6 +92,14 @@ const STILL: Duration = Duration::from_millis(100);
 /// a job no worker has taken in this time, when a worker has a timer or a job
 /// under way.
 const STILL_UNSURE: Duration = Duration::from_secs(3);
+
+/// The same as [`STILL`], on the way through a `clock.advance`, once the same
+/// work has stayed as it was for all of it [`STOOD`] times. A service that asks
+/// a queue every 20 seconds does so 180 times an hour.
+const STILL_AGAIN: Duration = Duration::from_millis(10);
+
+/// How many times in a row the same work has to have stayed as it was.
+const STOOD: u32 = 3;
 
 /// The same, before a `reorder` that holds fewer answers than its window
 /// lets one go. No probe says that a thread is about to make the call it
@@ -116,7 +126,7 @@ const RUNS_EVERY: Duration = Duration::from_millis(50);
 const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 /// How long one `clock.advance` may take, on real time.
-const ADVANCE_CEILING: Duration = Duration::from_secs(120);
+const ADVANCE_CEILING: Duration = Duration::from_secs(300);
 
 /// How many timers one `clock.advance` stops at, at most.
 const MAX_STEPS: usize = 100_000;
@@ -175,6 +185,8 @@ impl spul_timeline::Clock for RunClock {
 /// Writes what the slice does to the session's run.
 struct Scribe {
     writer: Arc<dyn TimelineWriter>,
+    /// For what a test sends in: see [`Redactor::sent`].
+    redactor: Redactor,
     /// The cause a trace of the page's stands for.
     page: Option<Causes>,
     /// Each request sent in, by its trace.
@@ -567,6 +579,15 @@ impl Next {
     }
 }
 
+/// Whether it is what a service was asked to do, rather than a message on its
+/// way or a timer.
+fn is_work(work: &ServiceWork) -> bool {
+    matches!(
+        work.kind,
+        WorkKind::Request | WorkKind::Job | WorkKind::Other
+    )
+}
+
 /// One running slice.
 pub(crate) struct Live {
     session: String,
@@ -585,10 +606,10 @@ pub(crate) struct Live {
     probed: BTreeSet<String>,
     /// What each service with a probe runs, every one of which loads it.
     probes: BTreeSet<Member>,
-    postgres: Option<Postgres>,
+    databases: Servers,
     redis: Vec<Redis>,
     /// What sets the time its databases read, unless time is real.
-    database_clock: tokio::sync::Mutex<Option<DatabaseClock>>,
+    database_clock: tokio::sync::Mutex<Option<Clocks>>,
     /// `None` when time is real.
     clock: Option<Arc<Position>>,
     seed: u32,
@@ -603,14 +624,29 @@ pub(crate) struct Live {
     /// Which calls that fail the test a check has already named.
     told: verdict::Told,
     turn: Arc<tokio::sync::Mutex<()>>,
-    /// How many timers each process had set when the slice last settled
-    /// with nothing under way.
+    /// How many timers each process had set when its service last stood still
+    /// with no request or job under way. What sets them is no request: one may
+    /// ask a queue for messages all the while.
     idle_timers: Mutex<BTreeMap<(String, u64), u64>>,
+    /// The calls each service had open then, by request.
+    idle_calls: Mutex<HashSet<String>>,
     /// What the hub's and the gate's changes read when the slice was last
     /// sure to stand still. Until one moves on, or a timer runs, it still
     /// does.
     still_at: Mutex<Option<(u64, u64)>>,
+    /// How many times in a row each set of work and timers turned out to wait
+    /// for the clock, when it was watched for as long as that takes.
+    stood: Mutex<HashMap<Shape, u32>>,
 }
+
+/// What is under way in a slice, but for the names each run of it has: the
+/// work, the calls, how many timers each process has, and in how many ms the
+/// next one is due. A timer of another length is not the same wait again.
+type Shape = (
+    Vec<(String, String, Option<String>)>,
+    Vec<(String, String, String)>,
+    Vec<(String, u64, u64, Option<i64>)>,
+);
 
 impl Live {
     /// The work under way in the services and the calls open between them,
@@ -637,9 +673,9 @@ impl Live {
         (busy, calls)
     }
 
-    /// Whether each service has had as many timers set since the slice last
-    /// stood idle as it has requests, jobs and pieces of declared work under
-    /// way that wait for no other service: one of them each, as far as Spul
+    /// Whether each service has had as many timers set since it last stood
+    /// idle as it has requests, jobs and pieces of declared work under
+    /// way that wait for no other service, in a call made since then: one of them each, as far as Spul
     /// can tell. The same goes for the jobs a process runs and the timers set
     /// in it: one that the web server set for a request is none that the job
     /// it queued waits for in a worker.
@@ -656,10 +692,14 @@ impl Live {
             let its = sets.iter().filter(|((name, _), _)| name == service);
             its.map(|(_, set)| set).sum::<usize>()
         };
-        let asking = |service: &str| calls.iter().filter(|c| c.from == service).count();
+        let idle_calls = self.idle_calls.lock().expect("calls lock");
+        let asking = |service: &str| {
+            let its = calls.iter().filter(|c| c.from == service);
+            its.filter(|c| !idle_calls.contains(&c.request)).count()
+        };
         let mut work: BTreeMap<&str, usize> = BTreeMap::new();
         for (service, w) in &busy {
-            if matches!(w.kind, WorkKind::Request | WorkKind::Job | WorkKind::Other) {
+            if is_work(w) {
                 *work.entry(service).or_default() += 1;
             }
         }
@@ -671,6 +711,22 @@ impl Live {
             let set = sets.get(&process).copied().unwrap_or(0);
             set >= running.saturating_sub(asking(&process.0))
         })
+    }
+
+    /// Notes the timers and calls of each service that has no work under way.
+    fn note_idle(&self, states: Vec<(String, u64, ProbeClockState)>) {
+        let (busy, calls) = self.under_way(false);
+        let works = |service: &str| busy.iter().any(|(of, w)| of == service && is_work(w));
+        let mut timers = self.idle_timers.lock().expect("timers lock");
+        for (service, pid, state) in states {
+            if !works(&service) {
+                timers.insert((service, pid), state.pending);
+            }
+        }
+        let mut idle = self.idle_calls.lock().expect("calls lock");
+        idle.retain(|request| calls.iter().any(|c| c.request == *request));
+        let its = calls.into_iter().filter(|c| !works(&c.from));
+        idle.extend(its.map(|c| c.request));
     }
 
     pub(crate) fn standing(&self) -> Standing {
@@ -783,6 +839,28 @@ impl Live {
         whys.collect::<Vec<_>>().join("\n")
     }
 
+    /// What is under way now, and the timers of each process.
+    fn shape(&self, states: &[(String, u64, ProbeClockState)]) -> Shape {
+        let (busy, calls) = self.under_way(false);
+        let busy = busy.into_iter();
+        let mut busy: Vec<_> = busy
+            .map(|(service, w)| (service, format!("{:?} {:?}", w.kind, w.queued), w.detail))
+            .collect();
+        let calls = calls.into_iter();
+        let mut calls: Vec<_> = calls.map(|c| (c.from, c.method, c.url)).collect();
+        let timers = states.iter();
+        let mut timers: Vec<_> = timers
+            .map(|(s, pid, c)| {
+                let next = c.next_due_ms.map(|due| (due - c.now_ms).round() as i64);
+                (s.clone(), *pid, c.pending, next)
+            })
+            .collect();
+        busy.sort();
+        calls.sort();
+        timers.sort();
+        (busy, calls, timers)
+    }
+
     /// The calls whose answers a `reorder` holds.
     fn reordered(&self) -> Vec<String> {
         let calls = self.gate.open_calls().into_iter();
@@ -881,10 +959,28 @@ impl Live {
                 Standing::Waiting => STILL,
                 _ => Duration::ZERO,
             };
-            tokio::select! {
+            // Only what stood still for as long as it takes, again and again,
+            // is believed sooner; once it did not, it starts anew.
+            let shape = (matches!(next, Next::Due(_)) && !short && still >= STILL)
+                .then(|| self.shape(&states));
+            let stood = |shape: &Shape| self.stood.lock().expect("stood lock").get(shape).copied();
+            let stood = shape.as_ref().and_then(stood).unwrap_or(0);
+            let watch = match still {
+                _ if stood < STOOD => still,
+                STILL => STILL_AGAIN,
+                _ => STILL,
+            };
+            let changed = tokio::select! {
                 biased;
-                () = changed => continue,
-                () = quiet::passes(still) => {}
+                () = changed => true,
+                () = quiet::passes(watch) => false,
+            };
+            if let Some(shape) = shape {
+                let times = if changed { 0 } else { STOOD.min(stood + 1) };
+                self.stood.lock().expect("stood lock").insert(shape, times);
+            }
+            if changed {
+                continue;
             }
             self.reports.drain();
             if more {
@@ -893,10 +989,7 @@ impl Live {
             if self.gate.release_reordered() {
                 continue;
             }
-            if standing == Standing::Idle {
-                let timers = states.into_iter().map(|(s, pid, c)| ((s, pid), c.pending));
-                *self.idle_timers.lock().expect("timers lock") = timers.collect();
-            }
+            self.note_idle(states);
             *self.still_at.lock().expect("still lock") = Some(seen);
             return Ok(());
         }
@@ -965,9 +1058,11 @@ impl Live {
     /// Lets go of the services' databases once the clock has moved, so that
     /// an app may drop or copy one.
     pub(crate) fn clock_rests(&self) {
+        // The next advance finds out for itself what waits for the clock.
+        self.stood.lock().expect("stood lock").clear();
         // One that is being set is in use, and rests after that.
         if let Ok(mut databases) = self.database_clock.try_lock() {
-            databases.iter_mut().for_each(DatabaseClock::rest);
+            databases.iter_mut().for_each(Clocks::rest);
         }
     }
 
@@ -1151,12 +1246,10 @@ impl Live {
             body: params.body,
             text: params.text,
         };
-        let seq = self.scribe.writer.append_from(
-            Stream::Action,
-            Some(&cause),
-            Some(&origin),
-            json!(record),
-        )?;
+        let mut record = json!(record);
+        self.scribe.redactor.sent(&mut record);
+        let writer = &self.scribe.writer;
+        let seq = writer.append_from(Stream::Action, Some(&cause), Some(&origin), record)?;
         let out = Outgoing {
             service: params.service,
             method: params.method,
@@ -1563,10 +1656,8 @@ impl Live {
                 .scribe
                 .tool_error("a call was still using the services' gate when the session ended"),
         }
-        if let Some(postgres) = self.postgres {
-            if let Err(e) = postgres.stop().await {
-                self.scribe.tool_error(&e.to_string());
-            }
+        for e in self.databases.stop().await {
+            self.scribe.tool_error(&e.to_string());
         }
         for redis in self.redis {
             if let Err(e) = redis.stop().await {
@@ -2037,7 +2128,11 @@ async fn begin(
     run.client = Some(SessionClient::None);
     // Just before the run's own clock starts, so the two agree.
     let started = Instant::now();
-    let writer: Arc<dyn TimelineWriter> = Arc::new(store.create_run(&session.run, run)?);
+    let writer = Redacted::new(
+        store.create_run(&session.run, run)?,
+        Redactor::of(Some(world)),
+    );
+    let writer: Arc<dyn TimelineWriter> = Arc::new(writer);
     let live = async {
         writer.append(Stream::Clock, None, json!(start_body))?;
         if !admitted.closed.is_empty() {
@@ -2092,9 +2187,8 @@ pub(crate) struct Prepared {
     /// The tape to record, and the hash of the code it is recorded from.
     recording: Option<(gate::Recording, String)>,
     load: ProbeLoad,
-    /// How the databases on `postgres` were built, by name.
-    recipes: BTreeMap<String, Recipe>,
-    postgres: Option<Postgres>,
+    /// The servers of all databases but Redis's.
+    databases: Servers,
     /// The Redis databases, by name, with the variable of each.
     redis: BTreeMap<String, (String, Redis)>,
 }
@@ -2172,13 +2266,8 @@ impl Prepared {
     ) -> EngineResult<Prepared> {
         let load = probes(root, &planned)?;
         let recipes = recipes(root, &config, &planned)?;
-        let postgres = async {
-            match recipes.is_empty() {
-                true => Ok(None),
-                false => shared.databases.serve(&recipes).await.map(Some),
-            }
-        };
-        let (postgres, redis) = tokio::try_join!(postgres, redis(&config, &planned))?;
+        let databases = shared.databases.servers(recipes);
+        let (databases, redis) = tokio::try_join!(databases, redis(&config, &planned))?;
         Ok(Prepared {
             outside: shared.outside()?,
             root: root.to_path_buf(),
@@ -2190,8 +2279,7 @@ impl Prepared {
             reliance,
             recording,
             load,
-            recipes,
-            postgres,
+            databases,
             redis,
         })
     }
@@ -2210,8 +2298,7 @@ impl Prepared {
             reliance,
             recording,
             load,
-            recipes,
-            postgres,
+            databases,
             redis,
         } = self;
         let (recording, code) = recording.unzip();
@@ -2232,6 +2319,7 @@ impl Prepared {
         };
         let scribe = Arc::new(Scribe {
             writer,
+            redactor: Redactor::of(Some(&world)),
             page: causes,
             sent: Mutex::new(HashMap::new()),
             passed_through: AtomicBool::new(false),
@@ -2339,27 +2427,21 @@ impl Prepared {
         .await?;
 
         // Before the services start, which may write to them as they do.
-        let database_clock = match (&postgres, &clock) {
-            (Some(postgres), Some(clock)) => {
-                let mut databases = postgres.clock(&recipes);
+        let database_clock = match &clock {
+            Some(clock) => {
+                let mut databases = databases.clock();
                 databases.set(clock.now()).await?;
                 databases.rest();
                 Some(databases)
             }
-            _ => None,
+            None => None,
         };
         let environment = Environment {
             databases: {
-                let postgres = postgres.iter().flat_map(|postgres| {
-                    let urls = |(name, recipe): (&String, &Recipe)| {
-                        (name.clone(), recipe.urls(name, postgres))
-                    };
-                    recipes.iter().map(urls)
-                });
                 let redis = redis.iter().map(|(name, (variable, redis))| {
                     (name.clone(), [(variable.clone(), redis.url())].into())
                 });
-                postgres.chain(redis).collect()
+                databases.urls().into_iter().chain(redis).collect()
             },
             inherited: spul_service::INHERITED
                 .iter()
@@ -2403,12 +2485,21 @@ impl Prepared {
         }
         let mut ready = Vec::new();
         let mut failed = None;
-        while let Some(started) = starting.join_next().await {
+        let mut holding = Holding::default();
+        let mut calls = gate.changes();
+        loop {
+            calls.borrow_and_update();
+            holding.look(&gate).await;
+            let started = tokio::select! {
+                started = starting.join_next() => started,
+                Ok(()) = calls.changed() => continue,
+            };
+            let Some(started) = started else { break };
             let started = started.map_err(|e| internal(format!("starting a service: {e}")));
             let (order, service, planned, workers) = started?;
             match service {
                 Ok(service) => ready.push((order, service, planned, workers)),
-                Err(e) => failed = failed.or(Some(e)),
+                Err(e) => failed = failed.or_else(|| Some(holding.explain(e))),
             }
         }
         ready.sort_by_key(|(order, ..)| *order);
@@ -2441,7 +2532,7 @@ impl Prepared {
             services: planned.iter().map(|p| p.name.clone()).collect(),
             probed,
             probes,
-            postgres,
+            databases,
             redis: redis.into_values().map(|(_, redis)| redis).collect(),
             database_clock: tokio::sync::Mutex::new(database_clock),
             clock,
@@ -2453,7 +2544,9 @@ impl Prepared {
             told: verdict::Told::default(),
             turn: Arc::new(tokio::sync::Mutex::new(())),
             idle_timers: Mutex::new(BTreeMap::new()),
+            idle_calls: Mutex::default(),
             still_at: Mutex::new(None),
+            stood: Mutex::default(),
             recording,
             reliance,
         };
@@ -2573,6 +2666,44 @@ impl Live {
     }
 }
 
+/// The answers that faults hold while a slice's services start.
+#[derive(Default)]
+struct Holding(BTreeSet<String>);
+
+impl Holding {
+    /// Lets the answers of a `reorder` with a full window go, and notes what
+    /// is held still. Of a call that its service gave up on, it keeps the
+    /// note: that is why the service did not start.
+    async fn look(&mut self, gate: &ServiceGate) {
+        while !gate.reorder_short() && gate.release_reordered() {
+            self.0.clear();
+            // Whoever asked has it before the next one goes.
+            tokio::time::sleep(STILL).await;
+        }
+        let calls = gate.open_calls().into_iter();
+        let held = calls.filter(|c| c.held.is_some());
+        self.0
+            .extend(held.map(|c| format!("{} {}", c.method, c.url)));
+    }
+
+    /// Says so of a service that did not start.
+    fn explain(&self, error: ToolError) -> ToolError {
+        if self.0.is_empty() {
+            return error;
+        }
+        let held: Vec<_> = self.0.iter().map(String::as_str).collect();
+        let why = format!(
+            "{error}\na fault holds the answer to {}, which waits for the clock or for more \
+             answers, and the clock stands still while the services start",
+            held.join(", ")
+        );
+        match error.code() {
+            Some(code) => ToolError::known(code, why),
+            None => ToolError::Internal(why),
+        }
+    }
+}
+
 /// The databases the slice's services use, each once.
 fn names(planned: &[Planned]) -> impl Iterator<Item = &String> {
     let names: BTreeSet<&String> = planned.iter().flat_map(|p| p.service.databases()).collect();
@@ -2602,7 +2733,7 @@ async fn redis(
     Ok(started)
 }
 
-/// How each Postgres database among them is built.
+/// How each database among them is built, but Redis's, which start empty.
 fn recipes(
     root: &Path,
     config: &ServicesConfig,
@@ -2612,7 +2743,7 @@ fn recipes(
     let declared = names(planned)
         .filter_map(|name| Some((name, config.databases.as_ref().and_then(|d| d.get(name))?)));
     declared
-        .filter(|(_, database)| database.engine == DatabaseEngine::Postgres)
+        .filter(|(_, database)| database.engine != DatabaseEngine::Redis)
         .map(|(name, database)| Ok((name.clone(), Recipe::new(name, database, root)?)))
         .collect()
 }

@@ -90,8 +90,14 @@ function fail(kind: ErrorKind, message: string, candidates: Candidate[] = []): n
   throw new SpulError({ code: CODES[kind], message, data: { kind, candidates, next: [{ method: "tree.get" }] } });
 }
 
+function named(locator: Locator): string {
+  if ("handle" in locator) return "";
+  if (locator.contains !== undefined) return ` containing "${locator.contains}"`;
+  return locator.name === undefined ? "" : ` "${locator.name}"`;
+}
+
 function describe(locator: Locator): string {
-  const self = "handle" in locator ? `handle "${locator.handle}"` : `${locator.role}${locator.name === undefined ? "" : ` "${locator.name}"`}`;
+  const self = "handle" in locator ? `handle "${locator.handle}"` : `${locator.role}${named(locator)}`;
   return locator.within ? `${self} in ${describe(locator.within)}` : self;
 }
 
@@ -225,9 +231,15 @@ export class SimDaemon implements Caller {
   }
 
   #act(params: Methods["act.perform"]["params"]): Methods["act.perform"]["result"] {
-    if (params.intent !== "tap") fail("not_implemented", `${params.intent} is not simulated; the live view only needs tap`);
-    if (!params.locator) fail("invalid_params", "tap needs a locator");
+    const ticks = params.intent === "check" || params.intent === "uncheck";
+    if (params.intent !== "tap" && !ticks) fail("not_implemented", `${params.intent} is not simulated; the live view only needs tap, check and uncheck`);
+    if (!params.locator) fail("invalid_params", `${params.intent} needs a locator`);
     const node = this.#one(params.locator);
+    if (ticks && node.role !== "checkbox") fail("not_actionable", `a ${node.role} is never checked`);
+    if (ticks && node.states.includes("checked") === (params.intent === "check")) {
+      this.#actions.push(params.locator);
+      return { outcome: "pass", received_by: "sim", diff: { from_version: this.#version, to_version: this.#version, ops: [] } };
+    }
     const msg = node.el?.onClick;
     if (!msg) fail("not_actionable", `${describe(params.locator)} has no tap action`);
     this.#actions.push(params.locator);
@@ -238,8 +250,13 @@ export class SimDaemon implements Caller {
   }
 
   #assertState({ locator, expect }: Methods["assert.state"]["params"]): AssertResult {
-    if (locator === undefined || "count" in expect || "url" in expect) return fail("not_implemented", "only an element's state is simulated");
+    if (locator === undefined || "url" in expect) return fail("not_implemented", "only an element's state is simulated");
     const found = find(this.#tree(), locator);
+    if ("count" in expect) {
+      return found.length === expect.count
+        ? { outcome: "pass", detail: `found ${expect.count} of ${describe(locator)}` }
+        : { outcome: "fail", detail: `expected ${expect.count} of ${describe(locator)}, found ${found.length}` };
+    }
     if (expect.visible === false) {
       return found.length === 0
         ? { outcome: "pass", detail: `no ${describe(locator)}` }
@@ -251,6 +268,10 @@ export class SimDaemon implements Caller {
     if (expect.enabled !== undefined && expect.enabled === node.states.includes("disabled")) {
       problems.push(expect.enabled ? "is disabled" : "is enabled");
     }
+    if (expect.checked !== undefined && node.role !== "checkbox") problems.push(`is a ${node.role}, which is never checked`);
+    else if (expect.checked !== undefined && expect.checked !== node.states.includes("checked")) problems.push(expect.checked ? "is not checked" : "is checked");
+    if (expect.selected !== undefined) problems.push("is never selected in the live view");
+    if (expect.current !== undefined && expect.current !== node.states.includes("current")) problems.push(expect.current ? "is not current" : "is current");
     if (expect.name !== undefined && node.name !== expect.name) problems.push(`is named ${JSON.stringify(node.name)}`);
     if (expect.value !== undefined) problems.push("has no value in the live view");
     return problems.length === 0

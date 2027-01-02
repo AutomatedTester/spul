@@ -189,6 +189,21 @@ Procrastinate's connector for Django queues jobs in one for this, so Django logs
   process that queued it first.
 - A message of Celery's that a task puts back with `reject(requeue=True)`.
 
+What a service asks SQLite through Python's own `sqlite3` is recorded too, also by
+Django, SQLAlchemy (2.1 is tested) and aiosqlite (0.22):
+
+- A statement that answers rows is recorded once it has given the last, once its
+  cursor is closed or dropped, or once the service asks something else after it
+  took single rows. `executescript` is one record, and a `PRAGMA` is none.
+- Only what aiosqlite asks is work, as it asks on a thread of its own.
+- Under the virtual clock, `CURRENT_TIMESTAMP`, `datetime('now')`, `unixepoch()` and
+  SQLite's other functions for the time give the session's time, in a column's default, a
+  trigger and a view too. The probe keeps `PRAGMA trusted_schema` on for this.
+  SQLite refuses `date('now')` in an index, but not under this clock.
+- `sqlite3.Connection` and `sqlite3.Cursor` are subclasses of Python's own.
+- Not recorded: the `BEGIN` and `COMMIT` that `sqlite3` sends by itself, or for `commit()`.
+- Not followed: a second copy of SQLite, such as `pysqlite3` or `sqlcipher3`.
+
 Not yet: other ASGI and WSGI servers (hypercorn, daphne, uWSGI), asyncpg's
 `executemany`, cursors and `copy_*`, psycopg's server-side cursors,
 pipelines the application opens, `stream` and `copy`, and psycopg 2.
@@ -196,7 +211,7 @@ pipelines the application opens, `stream` and `copy`, and psycopg 2.
 It is a standard Python package (`pyproject.toml`), built and tested the
 way a Python project is. The probe itself needs only the standard
 library; the `test` extra adds pytest and the libraries it instruments
-(aiohttp, asyncpg, celery, django-tasks-db, httpx, procrastinate, psycopg, requests, stripe, gevent, eventlet, and the web servers),
+(aiohttp, aiosqlite, asyncpg, celery, django-tasks-db, httpx, procrastinate, psycopg, requests, SQLAlchemy, stripe, gevent, eventlet, and the web servers),
 which its tests use (those of `test_postgres.py` also need a Postgres server's programs,
 and a user other than root):
 
