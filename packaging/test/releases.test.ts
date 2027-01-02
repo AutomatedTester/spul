@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { released, sectionOf } from "../src/changelog.ts";
+import { released, sectionOf, unwrapped } from "../src/changelog.ts";
 import { type Found, type Packed, claims, inLock, inManifest, left, obstacles, ordered, publisher, tagOf } from "../src/releases.ts";
 import { packageOf, systems } from "../src/systems.ts";
 
@@ -37,6 +37,12 @@ test("a release takes what was under Unreleased, and leaves that empty", () => {
   assert.ok(after.endsWith("## 0.1.0 (2027-01-11)\n\nThe first release.\n"));
   assert.throws(() => released(after, "0.3.0", "2027-03-01"), /nothing under "## Unreleased"/);
   assert.throws(() => released(changelog, "0.1.0", "2027-02-01"), /has a section for 0\.1\.0/);
+});
+
+test("a release's notes on GitHub have no line breaks but those that Markdown has", () => {
+  const wrapped = "First [a\nlink](https://x.test)\ngoes on.\n\n### Added\n\n- One\n  thing.\n- Another.\n  - Inside\n    it.\n1. Last.\n\n```sh\na\nb\n```\n\nEnd\nit.";
+  const whole = "First [a link](https://x.test) goes on.\n\n### Added\n\n- One thing.\n- Another.\n  - Inside it.\n1. Last.\n\n```sh\na\nb\n```\n\nEnd it.";
+  assert.equal(unwrapped(wrapped), whole);
 });
 
 test("a new version is Spul's crates' alone", () => {
