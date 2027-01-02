@@ -17,6 +17,7 @@ export const STYLE = `
   --mark: light-dark(#8f1105, #f6b01e);
   --differs: light-dark(#8f1105, #ff9d8a);
   --film: light-dark(#3b1712, #57302a);
+  --on-film: light-dark(#fff6e6, #fff6e6);
   --pass: light-dark(#bfe3ee, #bfe3ee);
   --on-pass: light-dark(#3b1712, #3b1712);
   --fail: light-dark(#d8321c, #d8321c);
@@ -44,8 +45,8 @@ h1::before {
     radial-gradient(circle at 0.7em 0.9em, #3b1712 0.6em, transparent 0.62em),
     #f6b01e;
 }
-.layout { flex: 1; display: grid; grid-template-columns: 22rem minmax(0, 1fr); }
-main { padding: 1.5rem 2rem 4rem; }
+.layout { flex: 1; display: grid; grid-template-columns: clamp(16rem, 27vw, 22rem) minmax(0, 1fr); }
+main { padding: 1.5rem clamp(1rem, 2.5vw, 2rem) 4rem; }
 main h2 { margin: 0 0 0.25rem; font-size: 1.75rem; overflow-wrap: anywhere; text-wrap: balance; }
 main h3 { margin: 2rem 0 0.5rem; font-size: 1.2rem; overflow-wrap: anywhere; }
 main h4 { margin: 1.25rem 0 0.4rem; font-size: 1rem; }
@@ -83,7 +84,7 @@ main .outcome { margin: 0.6rem 0; padding: 0.15rem 0.8rem; font-size: 0.95rem; }
 .causes li { margin: 0.4rem 0; }
 .causes button { margin: 0; padding-block: 0; }
 /* A strip of film, with the frame where the run differs marked. */
-.frames { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 0.75rem; padding: 0.75rem; border-radius: 0.4rem; background: var(--film); }
+.frames { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 0.75rem; padding: 0.75rem; border-radius: 0.4rem; background: var(--film); color: var(--on-film); }
 .frames:empty { display: none; }
 .frames img.frame { flex: 0 1 22rem; min-width: 0; border: 0; }
 .frames img.frame[alt^="This run after"] { outline: 4px solid var(--fail); }
@@ -93,6 +94,8 @@ main .outcome { margin: 0.6rem 0; padding: 0.15rem 0.8rem; font-size: 0.95rem; }
 input { accent-color: var(--mark); }
 table { border-collapse: collapse; width: 100%; margin: 0.5rem 0; }
 .events td:nth-child(-n+2), .events button { white-space: nowrap; }
+section.network { overflow-x: auto; }
+.events td:last-child { overflow-wrap: anywhere; }
 th, td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-size: 0.85rem; color: var(--quiet); }
 tr.selected, .trace li.selected { background: var(--chosen); }
@@ -105,7 +108,7 @@ tr.failed, .refused, .nondeterminism { color: var(--differs); font-weight: 600; 
 .lanes button.traced { background: var(--pass); color: var(--on-pass); border-color: var(--on-pass); }
 .lanes button[aria-current="true"] { background: var(--chosen); color: var(--ink); outline: 2px solid var(--mark); }
 .lanes button.span { border-style: dashed; }
-.lanes button.later { opacity: 0.45; }
+.lanes button.later { opacity: 0.75; }
 .trace ol, .trace ul { list-style: none; padding-left: 1rem; }
 /* An event in a lane has its stream as its class: tree, frame, network. */
 ul.tree, .tree ul { list-style: none; padding-left: 1.1rem; }
@@ -115,6 +118,12 @@ img.frame { max-width: min(480px, 100%); border: 1px solid var(--line); border-r
 ul.tree, .body { font: 0.85rem/1.6 "Spline Sans Mono", ui-monospace, monospace; }
 .body { margin: 0; padding: 0.75rem 1rem; border-radius: 0.4rem; background: var(--side); overflow: auto; }
 .error { margin: 0; padding: 0.75rem 1.5rem; background: var(--fail); color: var(--on-fail); font-weight: 600; }
+/* Forced colours paint over the grounds and borders that say what is chosen. */
+@media (forced-colors: active) {
+  .runs button { border-left-color: Canvas; }
+  button[aria-current="true"] { outline: 2px solid Highlight; }
+  :focus-visible { outline: 3px solid Highlight; }
+}
 @media (max-width: 45rem) {
   .layout { grid-template-columns: minmax(0, 1fr); align-content: start; }
   header { padding-inline: 1rem; }
@@ -122,9 +131,7 @@ ul.tree, .body { font: 0.85rem/1.6 "Spline Sans Mono", ui-monospace, monospace; 
   main { padding: 1.25rem 1rem 3rem; overflow-wrap: anywhere; }
   main h2 { font-size: 1.4rem; }
   th, td { padding: 0.25rem; overflow-wrap: break-word; }
-  .events td:last-child { overflow-wrap: anywhere; }
   .events button { padding-inline: 0.4rem; }
-  section.network { overflow-x: auto; }
   .network td:nth-child(3) { min-width: 12rem; }
 }
 `;

@@ -75,6 +75,7 @@ for (const [text, ground] of [
   ["--quiet", "--ground"],
   ["--quiet", "--side"],
   ["--differs", "--ground"],
+  ["--on-film", "--film"],
   ["--on-pass", "--pass"],
   ["--on-fail", "--fail"],
   ["--on-unsure", "--unsure"],
