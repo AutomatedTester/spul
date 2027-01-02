@@ -70,7 +70,10 @@ pub struct Target {
     pub kind: TargetKind,
     /// Files whose content feeds this target's hash.
     pub inputs: Vec<PathBuf>,
-    /// Ids of targets this one depends on.
+    /// Ids of targets this one depends on. An adapter names
+    /// [`world::TABLE`] for one whose tests use Spul: they run in the
+    /// `[world]`, if `spul.toml` has one and does not say otherwise, and
+    /// then depend on all of it that they can use.
     pub deps: Vec<String>,
     /// Facts outside the files that change what the target does, such as a
     /// compiler version or an environment variable, also fed to its hash.
@@ -117,6 +120,12 @@ pub trait BuildAdapter: Send + Sync {
     fn build_hashed(&self, targets: &[String], hashes: &[&str]) -> ToolResult<Vec<RunItem>> {
         let _ = hashes;
         self.build(targets)
+    }
+    /// Whether tests of other targets run on what the last build of this
+    /// adapter's left, with no sign that it is old. Those targets are then
+    /// built before such tests run.
+    fn leaves_output(&self) -> bool {
+        false
     }
     /// Has the next build of these targets run, whatever is known of their
     /// last one.

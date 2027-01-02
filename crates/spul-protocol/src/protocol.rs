@@ -61,6 +61,8 @@ pub enum Method {
     SnapshotSave,
     #[serde(rename = "snapshot.restore")]
     SnapshotRestore,
+    #[serde(rename = "snapshot.report")]
+    SnapshotReport,
     #[serde(rename = "timeline.diverge")]
     TimelineDiverge,
     #[serde(rename = "contract.check")]
@@ -84,7 +86,7 @@ pub enum Method {
 }
 
 impl Method {
-    pub const ALL: [Method; 24] = [
+    pub const ALL: [Method; 25] = [
         Method::SessionNew,
         Method::SessionEnd,
         Method::AppOpen,
@@ -99,6 +101,7 @@ impl Method {
         Method::ClockNow,
         Method::SnapshotSave,
         Method::SnapshotRestore,
+        Method::SnapshotReport,
         Method::TimelineDiverge,
         Method::ContractCheck,
         Method::HandleRead,
@@ -129,6 +132,7 @@ impl Method {
             Method::ClockNow => Some("SessionRef"),
             Method::SnapshotSave => Some("SnapshotSaveParams"),
             Method::SnapshotRestore => Some("SnapshotRestoreParams"),
+            Method::SnapshotReport => Some("SnapshotReportParams"),
             Method::TimelineDiverge => Some("DivergeParams"),
             Method::ContractCheck => Some("ContractCheckParams"),
             Method::HandleRead => Some("HandleReadParams"),
@@ -147,7 +151,7 @@ impl Method {
     pub fn result_def(self) -> Option<&'static str> {
         match self {
             Method::SessionNew => Some("SessionNewResult"),
-            Method::SessionEnd => None,
+            Method::SessionEnd | Method::SnapshotReport => None,
             Method::AppOpen => Some("AppOpenResult"),
             Method::ActPerform => Some("ActPerformResult"),
             Method::TreeGet => Some("TreeGetResult"),
@@ -187,6 +191,7 @@ impl Method {
             Method::ClockNow => "clock.now",
             Method::SnapshotSave => "snapshot.save",
             Method::SnapshotRestore => "snapshot.restore",
+            Method::SnapshotReport => "snapshot.report",
             Method::TimelineDiverge => "timeline.diverge",
             Method::ContractCheck => "contract.check",
             Method::HandleRead => "handle.read",
@@ -1070,6 +1075,10 @@ pub struct SessionSnapshot {
     pub inputs: String,
     pub id: String,
     pub restored: bool,
+    /// The snapshot's check function, when this session only runs it: the
+    /// client calls it, and says how it went with `snapshot.report`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
 }
 
 impl SessionSnapshot {
@@ -1081,6 +1090,7 @@ impl SessionSnapshot {
             inputs: key.inputs.clone(),
             id: key.id(),
             restored,
+            check: None,
         }
     }
 
@@ -1648,28 +1658,6 @@ pub struct SnapshotSaveParams {
     pub name: String,
     pub setup: String,
     pub inputs: String,
-    /// The databases to capture with the browser state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub databases: Option<Vec<DatabaseKey>>,
-}
-
-/// A database to capture in a snapshot: its name in `[databases]` and its
-/// inputs (`world::database_inputs`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DatabaseKey {
-    pub name: String,
-    pub inputs: String,
-}
-
-/// A database saved in a snapshot, and the template database a restore
-/// clones it from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DatabaseSnapshot {
-    pub name: String,
-    pub inputs: String,
-    pub template: String,
 }
 
 /// Which way `contract.check` checks a service.
@@ -1751,6 +1739,17 @@ pub struct SnapshotRestoreParams {
     pub id: String,
 }
 
+/// How a session's work on its test's snapshot went: its check passed, or
+/// its check or the setup function failed, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotReportParams {
+    pub session: String,
+    /// The reason, in one line. Absent when the check passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
 /// A saved snapshot and the blob that holds its [`SnapshotState`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1759,9 +1758,9 @@ pub struct SnapshotInfo {
     pub name: String,
     pub blob: String,
     pub bytes: u64,
-    /// The databases saved with it.
+    /// The names of the databases saved with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub databases: Option<Vec<DatabaseSnapshot>>,
+    pub databases: Option<Vec<String>>,
 }
 
 /// The browser state a snapshot holds.

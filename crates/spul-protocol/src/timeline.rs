@@ -356,9 +356,9 @@ pub struct SnapshotRestoredBody {
     pub id: String,
     pub state: String,
     pub bytes: u64,
-    /// The databases restored with it.
+    /// The names of the databases the session started with from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub databases: Option<Vec<crate::protocol::DatabaseSnapshot>>,
+    pub databases: Option<Vec<String>>,
 }
 
 /// Spul's record, on the action stream, of a lifecycle event it sent the

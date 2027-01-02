@@ -16,6 +16,7 @@ export const METHODS = [
   "clock.now",
   "snapshot.save",
   "snapshot.restore",
+  "snapshot.report",
   "timeline.diverge",
   "contract.check",
   "handle.read",
@@ -504,8 +505,8 @@ export interface SnapshotRestoredBody {
   id: string;
   state: string;
   bytes: number;
-  /** The databases restored with it. */
-  databases?: DatabaseSnapshot[];
+  /** The names of the databases the session started with from it. */
+  databases?: string[];
 }
 
 /** A run's record. test and commit let divergence find the accepted baseline. */
@@ -801,11 +802,15 @@ export interface SnapshotKey {
  * builds it (its run is not recorded as a run of the test): build the state
  * with the setup function in this session, save it with snapshot.save and
  * this key, end this session, and start a new session for the test, which
- * is restored from it.
+ * is restored from it. When check is given, this session is restored only
+ * to run that function: call it, say how it went with snapshot.report, end
+ * this session, and start a new one for the test.
  */
 export interface SessionSnapshot extends SnapshotKey {
   id: string;
   restored: boolean;
+  /** A module path relative to spul.toml, optionally #export. */
+  check?: string;
 }
 
 /** A snapshot's id: sha256 of "spul.snapshot.v1", name, setup and inputs, joined by newlines. */
@@ -816,24 +821,13 @@ export async function snapshotId(key: SnapshotKey): Promise<string> {
   return `sha256:${hex}`;
 }
 
-/** A database to capture in a snapshot: its name in [databases] and its inputs (databaseInputs). */
-export interface DatabaseKey {
-  name: string;
-  inputs: string;
-}
-
-/** A database saved in a snapshot, and the template database a restore clones it from. */
-export interface DatabaseSnapshot extends DatabaseKey {
-  template: string;
-}
-
-/** A saved snapshot, the blob holding its SnapshotState, and the databases saved with it. */
+/** A saved snapshot, the blob holding its SnapshotState, and the names of the databases saved with it. */
 export interface SnapshotInfo {
   id: string;
   name: string;
   blob: string;
   bytes: number;
-  databases?: DatabaseSnapshot[];
+  databases?: string[];
 }
 
 /** One exchange that broke its contract: recorded and actual are blob hashes of the bodies. */
@@ -1005,9 +999,10 @@ export interface Methods {
     result: ClockAdvanceResult;
   };
   "clock.now": { params: { session: string }; result: ClockState };
-  /** databases, when given, is not empty. */
-  "snapshot.save": { params: SnapshotKey & { session: string; databases?: DatabaseKey[] }; result: SnapshotInfo };
+  "snapshot.save": { params: SnapshotKey & { session: string }; result: SnapshotInfo };
   "snapshot.restore": { params: { session: string; id: string }; result: SnapshotInfo };
+  /** failed: why the check, or the setup function, failed, in one line. Absent when the check passed. */
+  "snapshot.report": { params: { session: string; failed?: string }; result: Record<string, never> };
   "timeline.diverge": { params: { run: string; baseline?: string; max_bytes?: number }; result: DivergeResult };
   "contract.check": {
     params: ContractCheckParams;
