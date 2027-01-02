@@ -460,8 +460,8 @@ impl Wired {
                     .map(|r| r.id.clone())
                     .filter(|id| !before.contains(id))
                     .collect();
-                report.items = first_divergences(&store, &root, report.items, &made, Some(&all));
                 fail_sessions(&store, &report.items, &made);
+                report.items = first_divergences(&store, &root, report.items, &made, Some(&all));
             }
             drop(turn);
             Ok(report)
@@ -1238,18 +1238,26 @@ fn first_divergences(
 /// Records as failed the runs among `made` that passed in a test that
 /// failed. Spul sees only its own checks, so the session of a test that
 /// failed on another, such as `node:assert`'s, ended as a pass: it would be
-/// shown as one, and be the baseline of later runs. Best effort, as
-/// explaining is.
+/// shown as one, and be the baseline of later runs. Nothing says which run
+/// failed when the test also passed, as in a suite that runs in two
+/// browsers, and a run that failed already says it: those stay as they are.
+/// Best effort, as explaining is.
 fn fail_sessions(store: &Store, items: &[RunItem], made: &[String]) {
-    let failed: HashSet<&str> = items
+    let named = |outcome| -> HashSet<&str> {
+        let of = items.iter().filter(|item| item.outcome == outcome);
+        of.map(|item| item.name.as_str()).collect()
+    };
+    let (failed, passed) = (named(ItemOutcome::Fail), named(ItemOutcome::Pass));
+    let runs: Vec<Run> = made
         .iter()
-        .filter(|item| item.outcome == ItemOutcome::Fail)
-        .map(|item| item.name.as_str())
+        .filter_map(|id| store.run_info(id).ok())
         .collect();
-    for id in made {
-        let of_failed = |run: &Run| run.test.as_deref().is_some_and(|t| failed.contains(t));
-        if store.run_info(id).is_ok_and(|run| of_failed(&run)) {
-            let _ = store.fail_passed(id);
+    for test in failed.difference(&passed) {
+        let of_test = || runs.iter().filter(|r| r.test.as_deref() == Some(*test));
+        if of_test().all(|r| r.outcome != RunOutcome::Fail) {
+            for run in of_test() {
+                let _ = store.fail_passed(&run.id);
+            }
         }
     }
 }
