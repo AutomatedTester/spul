@@ -466,6 +466,74 @@ fn testing_a_component_builds_its_page_and_runs_its_tests() {
     assert_eq!(failed, ["component:badge::shows the outcome"]);
 }
 
+/// Passes once as many components' tests run at the same time as `together`
+/// says, and fails if they never do.
+const MEETS: &str = r#"
+import test from "node:test";
+import { setTimeout as later } from "node:timers/promises";
+import { strictEqual } from "node:assert";
+import { readdirSync, rmSync, writeFileSync } from "node:fs";
+const here = new URL("here/", import.meta.url);
+const mine = new URL(process.env.SPUL_PACKAGE.replace(":", "-"), here);
+test("meets the others", async () => {
+  writeFileSync(mine, "");
+  let most = 0;
+  for (let i = 0; i < 400 && most < TOGETHER; i++) {
+    most = Math.max(most, readdirSync(here).length);
+    await later(25);
+  }
+  // Long enough for the others to see this one.
+  await later(200);
+  rmSync(mine);
+  strictEqual(most, TOGETHER);
+});
+"#;
+
+/// Three components whose tests see how many of them run at once.
+fn meeting(together: usize) -> tempfile::TempDir {
+    let t = repo();
+    let toml: String = ["badge", "chip", "mark"]
+        .iter()
+        .map(|name| {
+            TOML.replace("badge]", &format!("{name}]"))
+                .replace("badge.component", &format!("{name}.component"))
+        })
+        .collect();
+    write(t.path(), "spul.toml", &toml);
+    write(t.path(), "web/test/here/.keep", "");
+    fs::remove_file(t.path().join("web/test/here/.keep")).unwrap();
+    for name in ["badge", "chip", "mark"] {
+        let test = MEETS.replace("TOGETHER", &together.to_string());
+        write(t.path(), &format!("web/test/{name}.component.mjs"), &test);
+    }
+    t
+}
+
+#[test]
+fn the_tests_of_components_run_side_by_side() {
+    for (workers, together) in [(3, 3), (1, 1)] {
+        let t = meeting(together);
+        let components = Components::new(t.path()).with_workers(workers);
+        let driver = Driver::new(t.path()).with_adapter(components);
+        let report = driver
+            .test(&spul_protocol::protocol::TestRunParams {
+                selection: spul_protocol::protocol::Selection::Affected,
+                filter: None,
+                max_bytes: None,
+            })
+            .unwrap();
+        let ran: Vec<_> = report.items.iter().map(|i| (&*i.name, i.outcome)).collect();
+        let passes = ["badge", "chip", "mark"].map(|name| {
+            (
+                format!("component:{name}::meets the others"),
+                ItemOutcome::Pass,
+            )
+        });
+        let passes: Vec<_> = passes.iter().map(|(name, o)| (&**name, *o)).collect();
+        assert_eq!(ran, passes, "{workers} workers: {:?}", report.items);
+    }
+}
+
 #[test]
 fn a_page_that_does_not_build_fails_its_tests_without_running_them() {
     let t = repo();
