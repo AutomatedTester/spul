@@ -1,0 +1,110 @@
+# Releases Spul on npm: makes the packages for every system and tries them
+# (packages.yml), then has npm keep them aside until a maintainer approves each
+# on npmjs.com. Unless told to stage them, it is a rehearsal: it does all the
+# rest, and sends nothing to npm. packaging/README.md says how to release.
+#
+# npm knows this workflow by its file's name and the environment `npm`. A new
+# name for either needs new trusted publishers.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Send the packages to npm, to wait for approval. Otherwise this is a rehearsal.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  ready:
+    name: Is anything in the way
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.ready.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: ready
+        run: node packaging/src/release.ts ready ${{ !inputs.stage && '--rehearse' || '' }}
+
+  packages:
+    name: Packages
+    needs: ready
+    uses: ./.github/workflows/packages.yml
+    with:
+      fresh: true
+
+  rehearse:
+    name: All but sending them
+    needs: packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+      - &node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # The first with `npm stage` is 11.15.
+      - &npm
+        run: npm install --global npm@12.2.3
+      - &packages
+        uses: actions/download-artifact@v4
+        with:
+          name: npm-packages
+          path: npm-packages
+      - run: node packaging/src/release.ts stage --packages npm-packages --rehearse
+
+  stage:
+    name: Send them to npm, to wait for approval
+    if: inputs.stage
+    needs: rehearse
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      # How npm knows that it is this workflow. There is no token to keep.
+      id-token: write
+    steps:
+      - *checkout
+      - *node
+      - *npm
+      - *packages
+      - run: node packaging/src/release.ts stage --packages npm-packages
+
+  notes:
+    name: Draft the release on GitHub
+    if: inputs.stage && !contains(needs.ready.outputs.version, '-')
+    needs: [ready, stage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ needs.ready.outputs.version }}
+    steps:
+      - *checkout
+      - *node
+      # A person publishes it once npm has the packages. That makes the tag.
+      - run: node packaging/src/release.ts notes > notes.md
+      # A draft left by an earlier try is of other code.
+      - run: |
+          args=(--draft --target "$GITHUB_SHA" --title "Spul ${TAG#v}" --notes-file notes.md)
+          case "$(gh release view "$TAG" --json isDraft --jq .isDraft || echo none)" in
+            true) gh release edit "$TAG" "${args[@]}" ;;
+            none) gh release create "$TAG" "${args[@]}" ;;
+            *) echo "::error::$TAG is released on GitHub already"; exit 1 ;;
+          esac

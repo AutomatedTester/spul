@@ -10,15 +10,31 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { Manifest } from "./packages.ts";
+import type { Found } from "./releases.ts";
 
 const NPM = "https://registry.npmjs.org";
 
 /** The package.json in a package file. */
-function manifestIn(dir: string, file: string): Manifest {
+export function manifestIn(dir: string, file: string): Manifest {
   // By name in its directory: GNU tar takes the C: of a path for a host.
   const { stdout, stderr, status } = spawnSync("tar", ["-xzOf", file, "package/package.json"], { cwd: dir, encoding: "utf8" });
   if (status !== 0) throw new Error(`cannot read ${file}: ${stderr}`);
   return JSON.parse(stdout) as Manifest;
+}
+
+/** A package file's hash, as npm gives it. */
+export const integrityOf = (bytes: Buffer): string => `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+
+/** What npm has of each package now. */
+export async function onNpm(names: readonly string[]): Promise<Map<string, Found>> {
+  const found = names.map(async (name): Promise<[string, Found]> => {
+    const response = await fetch(`${NPM}/${name}`, { headers: { "cache-control": "no-cache" } });
+    if (response.status === 404) return [name, undefined];
+    if (!response.ok) throw new Error(`npm answered ${response.status} about ${name}`);
+    const { versions = {} } = (await response.json()) as { versions?: Record<string, { dist: { integrity: string } }> };
+    return [name, Object.fromEntries(Object.entries(versions).map(([v, { dist }]) => [v, dist.integrity]))];
+  });
+  return new Map(await Promise.all(found));
 }
 
 export interface Registry {
@@ -37,7 +53,7 @@ export async function serve(dir: string): Promise<Registry> {
       const bytes = readFileSync(join(dir, file));
       const dist = {
         tarball: `http://${request.headers.host}/-files/${file}`,
-        integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+        integrity: integrityOf(bytes),
         shasum: createHash("sha1").update(bytes).digest("hex"),
       };
       const { name, version } = manifest;

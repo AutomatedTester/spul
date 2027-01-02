@@ -2,7 +2,8 @@
 # on machines with no browser and nothing of this repository: installs Spul by
 # name, tests a small app, breaks it and opens the live view. It also runs the
 # README's commands on new apps, which may take five minutes at most, and plays
-# the workflow of docs/ci.md on them. It publishes nothing.
+# the workflow of docs/ci.md on them. It publishes nothing: release.yml has it
+# make the packages, and then hands them to npm.
 #
 # Mac runners are scarce, so a pull request tries Linux and Windows alone, and
 # all systems are tried each night on trunk. To try them on a branch:
@@ -13,6 +14,12 @@ on:
   schedule:
     - cron: "23 3 * * *" # nightly, 03:23 UTC
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      fresh:
+        description: Build without what earlier runs left in a cache
+        type: boolean
+        default: false
   pull_request:
     branches: [trunk]
     paths:
@@ -34,7 +41,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: packages-${{ github.ref }}
+  # A release calls this workflow, and does not wait for the nightly run.
+  group: packages-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -70,7 +78,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add "$TARGET" $ALSO
-      - uses: Swatinem/rust-cache@v2
+      - if: ${{ !inputs.fresh }}
+        uses: Swatinem/rust-cache@v2
         with:
           shared-key: packages-${{ matrix.system }}
           save-if: ${{ github.ref == 'refs/heads/trunk' }}
@@ -113,7 +122,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
+          cache: ${{ !inputs.fresh && 'npm' || '' }}
       - run: npm ci
       - run: npm run build -w client/ts -w probe/node -w liveview
       - uses: actions/download-artifact@v4

@@ -32,7 +32,7 @@ env = ["SPUL_BIN"]
 [build.targets."npm:@spul/packaging"]
 # The tests it writes import the client; its own do not.
 world = false
-inputs = ["Cargo.toml", "LICENSE", "README.md", "docs/ci.md", "docs/first-test.md", ".agents/skills/spul-set-up-ci", "crates/spul-engine/src/slice.rs"]
+inputs = ["Cargo.toml", "LICENSE", "README.md", "docs/ci.md", "docs/first-test.md", ".agents/skills/spul-set-up-ci", "crates/spul-engine/src/slice.rs", ".github/workflows/release.yml"]
 
 # The e2e suite drives the live view through the spul binary: its mock
 # server, and a real daemon that opens Chrome or Firefox (SPUL_BROWSER) over
