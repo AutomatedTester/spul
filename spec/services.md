@@ -98,8 +98,9 @@ same time. An app takes it from wherever it takes its port now:
 
 With `port`, sessions that run the service take turns: one that starts while
 another has the port waits until that one has ended. A session of the same
-test would wait for itself, so it is a tool error, as is a port that a program
-of no session has. Other services of the slice can have free ports.
+test would wait for itself, so it is a tool error, as is a second session of
+no test. So is one that would have to wait while another session of its test
+has a port, and a port that a program of no session has. Other services of the slice can have free ports.
 
 A test never needs the port. The page and `http.send` reach a service by its
 name, `http://<service>/`, in every session, and that is the address its
