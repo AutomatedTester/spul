@@ -9,7 +9,7 @@ next.
 | 2: Probe | Spul's probe in the page, and tests moved to Spul's client one by one | Nothing, unless it has background work of its own to declare | Tests that know when the app is settled, with no waits or retries |
 | 3: Network | Tapes, recorded once and then replayed | A back end that tapes can stand in for | Runs that do not need live services |
 | 4: Clock and data | A virtual clock. Also a saved starting state for each test, [unless Spul starts your app's server](limits.md#your-tests) | Time read through the platform's own calls | Runs that repeat exactly, and the first divergence when one fails |
-| 5: Impact graph | Nothing for Cargo, npm workspaces, Python projects and Ruby projects with a `Gemfile`, which Spul reads as they are. A line in `spul.toml` if [the tests are in another package than the app](#tests-in-another-package-than-the-app) | A build that can say what depends on what, and [service addresses read from the environment](#service-addresses-come-from-the-environment) | Only the tests a change reaches, and what the change leaves untested |
+| 5: Impact graph | Nothing for Cargo, npm workspaces, Python projects and Ruby projects with a `Gemfile`, which Spul reads as they are. | A build that can say what depends on what, and [service addresses read from the environment](#service-addresses-come-from-the-environment) | Only the tests a change reaches, and what the change leaves untested |
 
 ## Record the suite you have
 
@@ -151,22 +151,6 @@ Do not fall back to a live address when the variable is missing: with its name
 misspelt on the command, the tests would use that address without a word. A
 `.env` file is such a fallback too, so name only services there that broken
 code may reach.
-
-## Tests in another package than the app
-
-`spul test --affected` leaves out the packages that a change does not reach. It
-goes by their files, and by the packages they depend on. Tests that open an app
-from a package of its own, such as those in `e2e/` of a server in `api/`, do not
-depend on it that way. Say in `spul.toml` that they use what it starts:
-
-```toml
-[build.targets."npm:e2e"]
-world = true
-```
-
-The name is the one that `spul build` prints for the package of the tests.
-Without this, `--affected` and `spul watch` skip them when only the app has
-changed. `spul ci`, and `spul test` by itself, always run them.
 
 ## Setting up an app in a web framework
 
