@@ -503,6 +503,13 @@ snapshot's cookie of the same name, host and path.
 State that takes signing in belongs in a snapshot, whose setup function does
 that through the app.
 
+A cookie's `Expires`, in a service's answer or set by the page's scripts, is a time
+on the session's clock, as the code that wrote it read that clock. The browser
+judges it by the machine's, so on a virtual clock Spul gives the browser the
+time the cookie has left as `Max-Age`, which takes the place of `Expires`. One
+that is over on the session's clock is removed, and a cookie with a `Max-Age`
+of its own is left as it is.
+
 ### Snapshots
 
 `snapshots` names each snapshot and its setup function: a module path
@@ -581,89 +588,78 @@ the app's. A cookie keeps the time it had left when the snapshot was saved
 has its cookies, each for the time it had left. `snapshot.restore` answers
 `not_found` (next: `snapshot.save`) for an id nothing has saved.
 
-### Database snapshots
+### Snapshots of a slice
 
-A snapshot can capture databases too: `databases` in its `SnapshotDecl`
-lists keys of `[databases]` ([`services.md`](services.md)). In record mode
-the slice below is the recording slice. In replay, a database that no
-service in `slice` uses is neither captured nor restored, since the tape
-holds what its services answered; the snapshot's key folds in every database
-it declares all the same, in both modes. Its setup
-function then runs in a session whose slice's services are up, on
-databases fresh from their migrations and seed, so it can build server
-state through the app as a user would. A Postgres database's inputs are the hashes
-the build graph gives what builds it (its migrations directory, or its
-`migrate` table and the inputs that names) and its seed module:
-`sha256:` and the hex SHA-256 of
+When the slice a test's world names runs services, its snapshot holds the
+slice's databases beside the browser state, so it can be a sign-in, or an
+order already placed, that the server knows about too:
 
-```
-spul.database-inputs.v1
-migrations=<the migrations' dependency hash>
-seed=<the seed module's dependency hash, or empty>
+```toml
+[world.snapshots.signed-in]
+setup = "tests/signed-in.ts#signIn"
+check = "tests/signed-in.ts#stillSignedIn"
 ```
 
-joined by `\n`. When a snapshot captures databases, its key's `inputs`
-folds theirs into the inputs above: `sha256:` and the hex SHA-256 of
+In record mode the slice is the recording slice. In replay, services that
+only the tape answers for have no databases to hold.
+
+**What it holds.** Every database of the slice, whole, with no list to keep:
+one left out would start each test with half of what the setup function did.
+For Redis that is each key with the time it had left. It does not hold what a
+service keeps in its memory or writes to files, since a service is a new
+process in each session. An app that keeps its sign-ins in memory therefore
+cannot start signed in, and `check` is how that is found out.
+
+**Saving.** The setup function runs in a session whose services are up, on
+databases fresh from their migrations and seed, so it builds server state
+through the app as a user would. `snapshot.save` takes the browser state,
+stops the services, and keeps what each database server held. That session can
+then only be ended: another call that needs its app fails with
+`invalid_params`.
+
+**Starting from it.** `session.new` starts each database server with a copy
+of what was kept, then the services, then puts the browser state back. Databases
+are never replaced under running services, which would meet
+closed connections and hold on to what they had read. So no service can tell
+such a start from any other, and `DATABASE_URL` is what it always is for the
+session. The session's clock starts where the setup function's stopped, as the
+times in the databases and in the services' tokens are on that clock.
+For the same reason `snapshot.restore` in a session that runs services
+answers `not_implemented`, unless the session started from that snapshot, as a
+fork of its run does: then it puts the browser state back.
+
+**Its key** folds into the inputs above what else decides what it holds: the
+slice, by the dependency hash the build graph gives it (the code and the
+settings of its services, and its databases with their migrations and seeds), and
+whether a browser drives the session. A browserless session, which has no
+browser state, has snapshots of its own. The hash of the `check` function's module folds
+in too, in any world. `inputs` is then `sha256:` and the hex SHA-256 of these
+lines, joined by `\n`:
 
 ```
-spul.snapshot-databases.v1
+spul.snapshot-start.v1
 inputs=<the snapshot's inputs, as above>
-<name>=<that database's inputs>               (one line per database, by name)
+slice=<the slice's dependency hash, or empty>
+client=<browser or none>
+check=<the check module's dependency hash, or empty>
 ```
 
-A Redis database is built from nothing: its inputs are the hash of
-`spul.database-inputs.v1` and `engine=redis`, joined by `\n`:
-`sha256:76425d09b2fce9a97e08c994d36b3b15c6d20db73a6476ebec80d20992683956`.
-Names are distinct. So with migrations `sha256:abab…ab` and seed
-`sha256:cdcd…cd`, a Postgres database's inputs are
-`sha256:18d25bd7bf4b74c8bd703eb0f286c6269d7e58992e3c0472dd3181e9d6496713`
-(`sha256:8ed8a1c34f4fa10522370a6e99a8b114ae888c34c6da5b7105e32f18cc227f0b`
-with no seed). Folding that database as `checkout` into the first inputs
-example above gives
-`sha256:0dcfde8d1b25ce45fda31855d775c5cd61554e414a8c6ffa712e4d01366682ba`;
-adding a seedless `audit` database as well gives
-`sha256:24e8a63e3a3e004b943893868ff08c7833068aafc8f666dc75cf2b8ce18281c2`.
-A database of any other engine names it before what builds it: its inputs are
-the hash of
+With neither a slice nor a check, the inputs are not folded. With the first
+inputs example above, slice `sha256:abab…ab` and a browser it is
+`sha256:65443450e1567bacab5a5ee433b61f86b0e48230338eb13948f5447bc3c5f31f`; for a
+browserless session, with check `sha256:cdcd…cd` besides,
+`sha256:dec178aa1b32e4a565f0d4cd3b65045c00b04ca4478c7ae781f96aac5dfcab77`; and
+with that check, a browser and no slice
+`sha256:776f4d7018a942846206406dca769ce94c48a9fd35e5dac7cd015f798d419564`.
+`world::snapshot_start_inputs` in Rust and `snapshotStartInputs` in
+`client/ts` compute it.
 
-```
-spul.database-inputs.v1
-engine=<the engine's name, such as mongodb or mysql>
-migrations=<the hash of what builds it, as above, or empty>
-seed=<the seed module's dependency hash, or empty>
-```
+**How long it lasts.** A snapshot with databases lasts as long as the daemon
+that saved it, which is one `spul test` or one `spul watch`, and is never
+written where a later run finds it. So forking a run that started from
+one works while that daemon is up, and answers `not_found` afterwards.
 
-joined by `\n`. For a MongoDB database that starts empty that is
-`sha256:737db473c43f44440f830b726e5554c2a83ea3e5e735c75ea31cc5c9d14e73b4`,
-and for a SQLite one with the migrations above
-`sha256:4c4df4daba67da3fabf648dd11cd4167d88a44f76fd2247c09b00693734fb0bf`.
-
-`world::database_inputs`, `world::redis_inputs`, `world::engine_inputs` and
-`world::fold_databases` in Rust, and `databaseInputs`, `redisInputs`,
-`engineInputs` and `foldDatabases` in `client/ts`, compute them. A snapshot
-with no `databases` is not folded.
-
-`snapshot.save` with `databases` (`DatabaseKey`) checks that `inputs` is
-the folded hash (`invalid_params` otherwise), then copies each database
-into a template database named `spul_`, the first 16 hex digits of the
-snapshot's id, `_` and the database's position among the snapshot's
-databases by name (`DatabaseSnapshot`), so two snapshots never share a
-template. `snapshot.restore` closes the services' connections, replaces
-each database with a clone of its template under its own name
-(`CREATE DATABASE … TEMPLATE`), so `DATABASE_URL` does not change and the
-services reconnect, and the restored record lists the templates. Cloning
-needs no open connection to the template, and stays inside the reset
-budget of under a second on Postgres 15 and later with
-`STRATEGY FILE_COPY` for small databases. For a Redis
-database the template is a file with each key, its value and the time it had
-left, which a restore puts into the emptied database. For a MongoDB database
-it is a file with every database on its server but MongoDB's own: their
-collections and views, the options and indexes of each, and the documents. For
-a MySQL or MariaDB database it is a file with the statements that make it again,
-as the server's own dump program writes them, with its triggers, routines and
-events. For a SQLite database it is a copy of its file, which a restore writes
-back through SQLite, with the connections left open. A
-snapshot without `databases` holds browser state only, and server state comes from tapes.
+### Starting a test from a snapshot
 
 The `[world]` table's `snapshot`, after the test's overrides, names the
 snapshot a session's test starts from. `session.new` computes its key from
@@ -674,11 +670,34 @@ baseline. The client builds the state with the setup function in that
 session, saves it with `snapshot.save` and that key, ends the session and
 starts a new one for the test, which is restored from it.
 
+A snapshot's `check`, written as `setup` is, names a function that looks at
+the app as a test would find it, such as one that opens the orders page and
+asserts that its heading is visible. Once in each daemon, before any test
+starts from the snapshot, `session.new` answers with `restored` true and
+`check`: the session is restored, and only for the check, so its run is not
+recorded as a run of the test. The client calls the function, says how it went
+with `snapshot.report`, ends the session and starts a new one for the test.
+If the check throws, the client gives `failed`, the reason in one line, and the
+snapshot is not kept. The client reports a setup function that throws the same
+way.
+
+Tests that start side by side from one snapshot build it once. While a session
+builds or checks it, `session.new` for another test that starts from it
+waits, without taking the place of a session that could run.
+
+- When it is saved, and its check passed, they all start from it.
+- When `snapshot.report` says it failed, each `session.new` that was waiting
+  fails with `not_found` and that reason. That is the app's failure, not
+  Spul's. One that comes later builds the snapshot again.
+- When that session ends with neither, the next one that waits takes over its
+  work.
+
 A run that starts from a snapshot records it on the action stream when the
 restore finishes, before the app opens: `SnapshotRestoredBody` in
 [`timeline.schema.json`](timeline.schema.json), `{"source": "spul",
 "event": "snapshot.restored"}` with the snapshot's name and id, `state`
-(the blob holding its `SnapshotState`) and that blob's size in `bytes`.
+(the blob holding its `SnapshotState`) and that blob's size in `bytes`. When
+the session's databases started from it too, `databases` names them.
 
 ## Changing it
 
