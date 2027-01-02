@@ -153,7 +153,7 @@ impl Pick {
         let mut all = BTreeSet::new();
         for w in &wanted {
             let Some((first, _)) = w.text.split_once(SUITE) else {
-                all.insert(w.pattern());
+                all.insert(w.pattern("$"));
                 continue;
             };
             all.insert(

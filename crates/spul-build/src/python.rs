@@ -1680,10 +1680,38 @@ mod tests {
         assert_eq!(of(&["app/tests/more"], Names::Any), others);
         let exactly = Names::Exactly(vec![others[1].into()]);
         assert_eq!(of(&[], exactly), others[1..]);
+        // A file that does not load can have any test, but for another's.
+        let torn = "app::tests.test_torn";
+        assert!(of(&[], containing("adds")).contains(&torn.into()));
+        let was = Names::Exactly(vec![format!("{torn}.test_now")]);
+        assert_eq!(of(&[], was), [torn]);
         // One that did not load, and now does.
-        let torn = Names::Exactly(vec!["app::tests.test_torn".into()]);
+        let torn = Names::Exactly(vec![torn.into()]);
         write(t.path(), "app/tests/test_torn.py", "def test_now(): pass\n");
         assert_eq!(of(&[], torn), ["app::tests.test_torn.test_now"]);
+    }
+
+    #[test]
+    fn a_picked_run_of_pytest_that_fails_outside_its_tests_fails() {
+        let t = tested();
+        let conftest = |said: &str| {
+            let text = format!(
+                "import os\ndef pytest_sessionstart(session):\n    \
+                 # As pytest-xdist starts the processes that collect.\n    \
+                 assert os.environ['SPUL_PICK']\n\
+                 def pytest_runtest_setup(item):\n    assert 'SPUL_PICK' not in os.environ\n\
+                 def pytest_sessionfinish(session):\n    \
+                 print({said:?})\n    session.exitstatus = 1\n"
+            );
+            write(t.path(), "app/tests/conftest.py", &text);
+        };
+        let adds = "app::tests.test_app.test_adds";
+        let of = || picked(t.path(), "py:app", &[], containing(adds));
+        conftest("a thread was left");
+        assert_eq!(of(), [adds, "py:app"]);
+        // That is of all the tests.
+        conftest("FAIL Required test coverage of 80% not reached.");
+        assert_eq!(of(), [adds]);
     }
 
     #[test]

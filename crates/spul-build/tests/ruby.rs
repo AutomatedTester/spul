@@ -515,6 +515,23 @@ fn minitest_runs_the_picked_tests_only() {
 }
 
 #[test]
+fn a_picked_run_that_fails_outside_its_tests_fails() {
+    let t = tempfile::tempdir().unwrap();
+    project(t.path(), "cart", "gem \"minitest\", \"~> 5.20\"\n");
+    let ruby = installed(t.path());
+    let adds = "cart::CartTest#test_adds";
+    let of = |said: &str| {
+        let ends = format!("{CART_TEST}\nMinitest.after_run {{ puts \"{said}\"; exit! 1 }}\n");
+        write(t.path(), "cart/test/cart_test.rb", &ends);
+        picked(&ruby, t.path(), &[], Names::Containing(adds.into()))
+    };
+    assert_eq!(of("a thread was left"), [adds, "rb:cart"]);
+    // That is of all the tests.
+    let covers = "Line coverage (9.00%) is below the expected minimum coverage (90.00%).";
+    assert_eq!(of(covers), [adds]);
+}
+
+#[test]
 fn rspec_runs_the_picked_examples_only() {
     let t = tempfile::tempdir().unwrap();
     project(t.path(), "cart", "gem \"rspec\"\n");
