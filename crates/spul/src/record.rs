@@ -224,7 +224,7 @@ fn say(program: &str, recorded: &Recorded, outcome: RunOutcome, on_a_grid: bool)
         0 => eprintln!(
             "spul: recorded nothing: {program} opened no browser session at the address in \
              {URL}. Have its settings use that address, or run Cypress {cypress}: \
-             https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md"
+             https://github.com/spul-dev/spul/blob/trunk/docs/adopting.md"
         ),
         n => {
             if n > 1 && outcome == RunOutcome::Fail {
