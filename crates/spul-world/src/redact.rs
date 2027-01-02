@@ -125,7 +125,7 @@ impl Redactor {
     /// its `content_type`, and the name of a service in place of its address.
     /// The rest of it stays byte for byte.
     pub fn body<'a>(&self, body: &'a [u8], content_type: Option<&str>) -> Cow<'a, [u8]> {
-        match self.addresses.named(body) {
+        match self.addresses.named_body(body) {
             Cow::Borrowed(body) => self.fields(body, content_type),
             Cow::Owned(named) => Cow::Owned(self.fields(&named, content_type).into_owned()),
         }
