@@ -10,6 +10,7 @@ use spul_protocol::tool::{ToolError, ToolResult};
 
 use crate::databases::beside;
 use crate::env::env_name;
+use crate::refs::{self, Kind};
 
 /// One service the slice runs: its name, its table and its directory.
 #[derive(Debug, Clone, PartialEq)]
@@ -103,13 +104,14 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                     )));
                 };
                 match database.engine {
+                    DatabaseEngine::Sqlite => {
+                        return Err(ToolError::NotImplemented("SQLite databases"));
+                    }
                     DatabaseEngine::Postgres
                     | DatabaseEngine::Redis
                     | DatabaseEngine::Mysql
                     | DatabaseEngine::Mariadb => {}
-                    DatabaseEngine::Mongodb => {
-                        return Err(ToolError::NotImplemented("MongoDB databases"));
-                    }
+                    DatabaseEngine::Mongodb => {}
                 }
             }
             let dir = match &service.dir {
@@ -182,6 +184,46 @@ fn reserved(name: &str) -> bool {
     RESERVED.contains(&name) || name.starts_with("SPUL_")
 }
 
+/// Checks what the `env` of services and of `migrate` commands refer to. What
+/// a URL lacks is known only once there is one.
+fn check_references(config: &ServicesConfig) -> ToolResult<()> {
+    let declared = |name: &str| config.services.iter().any(|all| all.contains_key(name));
+    for (name, service) in config.services.iter().flatten() {
+        let give = |kind, to: &str, part: &str| {
+            match kind {
+                Kind::Service if to == name => {
+                    return Err("that is the service itself".into());
+                }
+                Kind::Service if !declared(to) => {
+                    return Err(format!("there is no service called {to}"));
+                }
+                Kind::Database if !service.databases().iter().any(|db| db == to) => {
+                    return Err(format!("the service does not name database {to}"));
+                }
+                _ => refs::check_part(kind, part)?,
+            }
+            Ok(String::new())
+        };
+        let env = service.env.iter().flatten();
+        for (var, value) in env {
+            refs::expand(&format!("service {name}"), var, value, give)?;
+        }
+    }
+    for (name, database) in config.databases.iter().flatten() {
+        let give = |kind, to: &str, part: &str| {
+            if kind != Kind::Database || to != name {
+                return Err("the command of a database can refer only to itself".into());
+            }
+            refs::check_part(kind, part).map(|()| String::new())
+        };
+        let env = database.migrate.iter().flat_map(|m| m.env.iter().flatten());
+        for (var, value) in env {
+            refs::expand(&format!("database {name}"), var, value, give)?;
+        }
+    }
+    Ok(())
+}
+
 /// The databases that a MySQL or a MariaDB server keeps for itself.
 const MYSQLS_OWN: [&str; 4] = ["mysql", "sys", "information_schema", "performance_schema"];
 
@@ -205,6 +247,11 @@ fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
     for (name, database) in config.databases.iter().flatten() {
         if database.engine.is_sql() && database.built_by().is_none() {
             return Err(bad(unbuilt(name)));
+        }
+        if database.migrations.is_some() && database.migrate.is_some() {
+            return Err(bad(format!(
+                "database {name} can have migrations or migrate, and not both"
+            )));
         }
         let env = database.migrate.iter().flat_map(|m| m.env.iter().flatten());
         let env = || env.clone().map(|(var, _)| var);
@@ -233,8 +280,8 @@ fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
                 "database {name}: its URL and also both set {var}: give it another variable"
             )));
         }
-        // It has a server of its own.
-        if !database.engine.is_sql() {
+        // It has a server of its own. A SQLite one is a file beside the others.
+        if !database.engine.is_sql() && database.engine != DatabaseEngine::Sqlite {
             continue;
         }
         let others: BTreeSet<String> = also().map(|(_, other)| beside(name, other)).collect();
@@ -253,7 +300,7 @@ fn check_databases(config: &ServicesConfig) -> ToolResult<()> {
             }
             if let Some(other) = on_server.insert(named.clone(), name) {
                 return Err(bad(format!(
-                    "databases {other} and {name} both have one called {named} on the server"
+                    "databases {other} and {name} both have one called {named}"
                 )));
             }
         }
@@ -315,11 +362,26 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
             also,
             seed,
         } = database;
+        let sqlite = *engine == DatabaseEngine::Sqlite;
+        if sqlite && seed.is_some() {
+            return Err(bad(format!(
+                "database {name}: a SQLite database is built by migrations or migrate, so it has \
+                 no seed"
+            )));
+        }
+        if let Some(url) = url.as_ref().filter(|_| sqlite) {
+            if url.matches("{path}").count() != 1 || !is_form(url, &["path"]) {
+                return Err(bad(format!(
+                    "database {name}: url needs {{path}} once, and nothing else in braces, not \
+                     {url:?}"
+                )));
+            }
+        }
         let mysql = matches!(engine, DatabaseEngine::Mysql | DatabaseEngine::Mariadb);
-        if let Some(url) = url {
+        if let Some(url) = url.as_ref().filter(|_| !sqlite) {
             if !mysql {
                 return Err(bad(format!(
-                    "database {name}: only a MySQL or a MariaDB database has a url"
+                    "database {name}: only a MySQL, a MariaDB or a SQLite database has a url"
                 )));
             }
             let lacks = ["{port}", "{database}"].iter().any(|p| !url.contains(p));
@@ -402,6 +464,7 @@ fn check(config: &ServicesConfig) -> ToolResult<()> {
         }
     }
     check_databases(config)?;
+    check_references(config)?;
     for (slice, s) in config.slices.iter().flatten() {
         for name in &s.services {
             if !services.contains_key(name) {
@@ -434,9 +497,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mongodb_database_is_said_to_be_missing_and_not_run_as_another() {
-        let mongodb = refused(json!({"engine": "mongodb"}), json!("jobs"));
-        assert!(mongodb.contains("MongoDB databases"), "{mongodb}");
+    fn a_mongodb_database_has_no_migrations() {
         let files = json!({"engine": "mongodb", "migrations": "db"});
         let files = refused(files, json!("jobs"));
         assert!(files.contains("no migrations"), "{files}");
@@ -472,6 +533,32 @@ mod tests {
     }
 
     #[test]
+    fn a_sqlite_database_is_checked_and_said_to_be_missing() {
+        let sqlite = |more: serde_json::Value| {
+            let mut database = json!({"engine": "sqlite"});
+            let fields = database.as_object_mut().unwrap();
+            fields.extend(more.as_object().unwrap().clone());
+            refused(database, json!("jobs"))
+        };
+        for good in [
+            json!({}),
+            json!({"migrations": "db", "url": "file:{path}", "also": {"QUEUE_URL": "queue"}}),
+        ] {
+            let good = sqlite(good);
+            assert!(good.contains("SQLite databases"), "{good}");
+        }
+        for url in ["file:shop.db", "{path}{path}", "{path}?{mode}"] {
+            let url = sqlite(json!({"url": url}));
+            assert!(url.contains("needs {path} once"), "{url}");
+        }
+        let seed = sqlite(json!({"seed": "seed.ts"}));
+        assert!(seed.contains("no seed"), "{seed}");
+        let migrate = json!({"command": ["m"], "inputs": ["db"]});
+        let both = sqlite(json!({"migrations": "db", "migrate": migrate}));
+        assert!(both.contains("and not both"), "{both}");
+    }
+
+    #[test]
     fn a_mysql_database_has_no_name_of_the_servers_own_or_of_another_database() {
         let planned = |databases: serde_json::Value| {
             let config = json!({
@@ -502,10 +589,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mongodb_database_that_a_service_of_the_slice_names_stops_it() {
+    fn a_mongodb_database_is_not_called_as_one_of_mongodbs_own() {
         let planned = |name: &str| {
             let config = json!({
-                "services": {"shop": {"start": ["s"], "runtime": "other", "port": 1}},
+                "services": {"shop": {
+                    "start": ["s"], "runtime": "other", "port": 1, "database": name,
+                }},
                 "databases": {name: {"engine": "mongodb"}},
             });
             let config: ServicesConfig = serde_json::from_value(config).unwrap();

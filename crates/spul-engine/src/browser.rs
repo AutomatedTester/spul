@@ -1254,6 +1254,9 @@ impl Browsers {
             false => tapes,
         };
         let gated = world.is_some() && (services || !open);
+        if world.as_ref().is_some_and(|w| w.cookies.is_some()) {
+            return Err(ToolError::NotImplemented("a [world] with cookies").into());
+        }
         let headers = world.as_ref().and_then(|w| w.headers.as_ref());
         if !gated && headers.is_some_and(|h| !h.is_empty()) {
             let what = "headers in a world whose network is open, but in front of a slice,";

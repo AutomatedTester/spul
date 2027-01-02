@@ -53,7 +53,7 @@ use spul_service::{
     plan::{plan, Member, Planned},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
-    Clocks, Recipe, Redis, Servers,
+    Clocks, DatabaseUrl, Recipe, Redis, Servers,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
 use spul_world::{
@@ -2456,9 +2456,18 @@ impl Prepared {
                 databases.rest();
                 Some(databases)
             }
-            None => None,
+            None => {
+                databases.time_is_real().await?;
+                None
+            }
         };
         let environment = Environment {
+            database_urls: {
+                let redis = redis.iter();
+                let redis =
+                    redis.map(|(name, (_, redis))| (name.clone(), DatabaseUrl::usual(redis.url())));
+                databases.referred().into_iter().chain(redis).collect()
+            },
             databases: {
                 let redis = redis.iter().map(|(name, (variable, redis))| {
                     (name.clone(), [(variable.clone(), redis.url())].into())
@@ -2479,7 +2488,7 @@ impl Prepared {
         };
         let load = ProbeLoad { url, ..load };
         let environment = environment.with_probe(load, hub.key().clone(), session);
-        let mut starting = JoinSet::new();
+        let mut starts = Vec::new();
         for (order, planned) in planned.iter().cloned().enumerate() {
             let callees = config.services.iter().flatten().map(|(name, _)| name);
             let environment = Environment {
@@ -2500,11 +2509,14 @@ impl Prepared {
             let workers = 0..planned.workers().len();
             let workers = workers.map(|n| environment.for_worker(&planned, n).map(with_shared));
             let workers = workers.collect::<ToolResult<Vec<_>>>()?;
-            starting.spawn(async move {
+            starts.push(async move {
                 let service = start(&planned, &vars, READY_TIMEOUT).await;
                 (order, service, planned, workers)
             });
         }
+        // Only now: what one's variables refer to and is not there is an error
+        // before any of them starts.
+        let mut starting: JoinSet<_> = starts.into_iter().collect();
         let mut ready = Vec::new();
         let mut failed = None;
         let mut holding = Holding::default();
