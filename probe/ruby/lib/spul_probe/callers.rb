@@ -14,7 +14,7 @@ module SpulProbe
     REAL_TIME = %w[
       activerecord async concurrent-ruby connection_pool eventmachine excon good_job http httpx io-event
       listen net-http net-protocol pg puma rack-timeout redis-client resolv sidekiq solid_cable solid_cache
-      solid_queue timeout
+      solid_queue sqlite3 timeout
     ].to_h { |name| [name, true] }.freeze
 
     LIBRARY = "#{RbConfig::CONFIG["rubylibdir"]}/"

@@ -447,6 +447,13 @@
           "additionalProperties": false
         },
         {
+          "description": "Puts the virtual clock of a page that began at an earlier time at to_ms (a Date.now value), as if it had begun that much later. Runs nothing: each pending timer and animation frame has as long to go as before. to_ms before the clock's position is a tool error. Replies ProbeClockState.",
+          "type": "object",
+          "required": ["type", "to_ms"],
+          "properties": { "type": { "const": "clock.set" }, "to_ms": { "type": "number" } },
+          "additionalProperties": false
+        },
+        {
           "description": "Reads the page's virtual clock. Replies ProbeClockState.",
           "type": "object",
           "required": ["type"],

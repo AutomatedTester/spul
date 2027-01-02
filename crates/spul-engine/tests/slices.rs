@@ -25,7 +25,7 @@ mod common;
 /// A service of the standard library alone. The shop asks pricing for each
 /// quote; pricing's `/slow` answers a second later on its own clock.
 const APP: &str = r#"
-import asyncio, http.client, http.server, json, os, signal, socket, subprocess, sys, threading, time, urllib.parse, urllib.request
+import asyncio, http.client, http.server, json, os, signal, socket, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
 
 # The first request would build this, which takes most of a second on
 # Windows. Spul cannot see a request that a thread has yet to send, so it
@@ -169,6 +169,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/databases":
             named = {k: v.rsplit("/", 1)[1] for k, v in os.environ.items() if k.endswith("DATABASE_URL")}
             return self.answer(200, named)
+        if self.path == "/expires":
+            # Whether MongoDB deletes, by its own clock, what has expired.
+            ask = b"\x10getParameter\0\1\0\0\0\x10ttlMonitorEnabled\0\1\0\0\0\x02$db\0\6\0\0\0admin\0\0"
+            ask = bytes(5) + struct.pack("<i", len(ask) + 4) + ask
+            to = urllib.parse.urlsplit(os.environ["SHOP_DATABASE_URL"])
+            with socket.create_connection((to.hostname, to.port)) as mongo:
+                mongo.sendall(struct.pack("<4i", len(ask) + 16, 1, 0, 2013) + ask)
+                said = mongo.recv(4096).split(b"ttlMonitorEnabled\0")[1]
+                return self.answer(200, {"expires": said[0] == 1})
         if self.path == "/ping":
             # Whether each of its databases answers: Postgres, then Redis.
             read = subprocess.run([os.environ["PSQL"], "-XAt", "-c", "SELECT 1", os.environ["DATABASE_URL"]], capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -1088,6 +1097,89 @@ async fn a_timer_finds_the_database_at_the_time_it_is_due() {
     api.end().await;
 }
 
+/// The shop of the probe conformance suite on this driver, with a database of
+/// this engine.
+fn shop_on_mysql(engine: &str, driver: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let shop = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../probe/conformance/fixtures/mysql")
+        .join(driver);
+    std::fs::create_dir(dir.path().join("db")).unwrap();
+    let tables = "CREATE TABLE orders (id int PRIMARY KEY AUTO_INCREMENT, item text,\n  \
+                  card text, at datetime(3) DEFAULT CURRENT_TIMESTAMP(3));\n";
+    std::fs::write(dir.path().join("db/001_orders.sql"), tables).unwrap();
+    let toml = format!(
+        r#"
+[services.shop]
+start = ["node", '{}']
+runtime = "node"
+port = {}
+database = "shop"
+
+[databases.shop]
+engine = "{engine}"
+migrations = "db"
+
+[slices.shop]
+services = ["shop"]
+
+[world]
+slice = "shop"
+"#,
+        shop.display(),
+        free_port(),
+    );
+    std::fs::write(dir.path().join("spul.toml"), toml).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn a_service_has_a_mysql_or_mariadb_of_its_own_on_the_sessions_clock() {
+    let both = [
+        ("mysql", "mysql2.mjs", "SPUL_REQUIRE_MYSQL"),
+        ("mariadb", "mariadb.mjs", "SPUL_REQUIRE_MARIADB"),
+    ];
+    for (engine, driver, required) in both {
+        let dir = shop_on_mysql(engine, driver);
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => {
+                let cannot = ["found for the slice", "as root"];
+                let cannot = cannot.iter().any(|why| e.message.contains(why));
+                let required = std::env::var(required).as_deref() == Ok("1");
+                assert!(cannot && !required, "{}", e.message);
+                eprintln!("skipped: {}", e.message);
+                continue;
+            }
+        };
+        let began = api.call(Method::ClockNow, json!({})).await.unwrap();
+        let began = began["wall_ms"].as_f64().unwrap() as u64;
+        api.post("/later", json!({"ms": 5000})).await;
+        // Past the timer: the clock stops there on its way.
+        let further = json!({"ms": 60_000});
+        api.call(Method::ClockAdvance, further).await.unwrap();
+        let ats = api.post("/ats", json!({})).await;
+        assert_eq!(ats[0]["item"], "later", "{ats:#}");
+        let at = ats[0]["at"].as_str().unwrap();
+        let second = (began / 1000 + 5) % 86_400;
+        let (h, m, s) = (second / 3600, second / 60 % 60, second % 60);
+        let ms = began % 1000;
+        assert!(
+            at.ends_with(&format!(" {h:02}:{m:02}:{s:02}.{ms:03}000")),
+            "{at}, from {began}"
+        );
+        let queries = api.events(Stream::Service).into_iter();
+        let queries: Vec<_> = queries.filter(|e| e.body["kind"] == "query").collect();
+        assert_eq!(queries.len(), 2, "{queries:#?}");
+        assert_eq!(queries[0].body["database"], "shop");
+        assert_eq!(
+            queries[0].body["statement"],
+            "INSERT INTO orders (item) VALUES ('later')"
+        );
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+}
+
 /// The shop queues a job in a file for each `/order/<id>`, and its worker
 /// looks for one over and over on real time, as a queue's library does. The
 /// job asks pricing something. `BEATS` gives the shop's processes timers of
@@ -1795,6 +1887,29 @@ slice = "shop"
 }
 
 #[tokio::test]
+async fn a_service_finds_another_and_its_database_by_names_of_its_own() {
+    let dir = repo(
+        BOTH,
+        "database = \"queue\"\n\n[databases.queue]\nengine = \"redis\"\n\n\
+         [services.pricing.env]\n\
+         OWN = \"${services.shop.url}/x ${databases.queue.host}:${databases.queue.port}\"",
+    );
+    let check = r#"
+own = os.environ.get("OWN", "")
+if own and own != os.environ["SPUL_SERVICE_SHOP_URL"] + "/x " + os.environ["REDIS_URL"][8:]:
+    sys.exit("not where they are: " + own)
+
+class "#;
+    let app = APP.replacen("class ", check, 1);
+    std::fs::write(dir.path().join("app.py"), app).unwrap();
+    let api = match start(dir.path()).await {
+        Ok(api) => api,
+        Err(e) => return cannot_run_redis(&e),
+    };
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
 async fn a_service_has_databases_on_postgres_and_redis_at_once() {
     let bin = std::env::var_os("SPUL_POSTGRES_BIN").unwrap_or_default();
     let psql = Path::new(&bin).join("psql");
@@ -1816,6 +1931,31 @@ async fn a_service_has_databases_on_postgres_and_redis_at_once() {
     let reply = api.send("pricing", "GET", "/ping").await;
     assert_eq!(reply["body"], json!({"orders": "1", "queue": "+PONG"}));
     assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn a_service_has_two_mongodb_databases_on_a_virtual_clock_or_in_real_time() {
+    let databases = "database = [\"shop\", \"stock\"]\n\n\
+                     [databases.shop]\nengine = \"mongodb\"\nvariable = \"SHOP_DATABASE_URL\"\n\n\
+                     [databases.stock]\nengine = \"mongodb\"\nvariable = \"STOCK_DATABASE_URL\"";
+    for (clock, expires) in [("", false), ("\nclock = { mode = \"real\" }", true)] {
+        let dir = repo(&format!("{BOTH}{clock}"), databases);
+        let api = match start(dir.path()).await {
+            Ok(api) => api,
+            Err(e) => {
+                let required = std::env::var("SPUL_REQUIRE_MONGODB").as_deref() == Ok("1");
+                let cannot = e.message.contains("no MongoDB found");
+                assert!(cannot && !required, "{}", e.message);
+                return eprintln!("skipped: {}", e.message);
+            }
+        };
+        let reply = api.send("pricing", "GET", "/databases").await;
+        let wanted = json!({"SHOP_DATABASE_URL": "shop", "STOCK_DATABASE_URL": "stock"});
+        assert_eq!(reply["body"], wanted);
+        let reply = api.send("pricing", "GET", "/expires").await;
+        assert_eq!(reply["body"], json!({"expires": expires}));
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
 }
 
 #[tokio::test]
