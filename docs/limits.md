@@ -63,10 +63,11 @@ and where, is in [Supported frameworks](frameworks.md).
   `test` script, `--test-concurrency=1` sees to that. Tests of a page that
   needs no service can run at the same time.
 - **No saved sign-in for an app whose server Spul starts.** A test cannot start
-  from a saved state there, so each test signs in. It can where fixtures or
-  tapes stand in for the server.
-- **`spul test` runs whole packages**, or only the tests that a change reaches.
-  You cannot name one test to run, and the browser has no window to watch.
+  from a saved state there, so each test signs in. It can where fixtures
+  stand in for the server, or tapes of one that Spul did not start.
+- **`spul test` runs whole packages.** `--filter` picks them by name, and
+  `--affected` leaves out those that a change does not reach. You cannot name
+  one test to run, and the browser has no window to watch.
   Afterwards, `spul view` shows what it did.
 - **Spul's client finds elements by role and name.** There are no CSS
   selectors, XPath or test ids. A control that has no accessible name needs one,
