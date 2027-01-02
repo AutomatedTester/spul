@@ -360,10 +360,11 @@ async fn a_wheel_over_a_frame_scrolls_the_page(frame: &'static str) {
          addEventListener('message', (e) => note(e.data)); \
          addEventListener('scroll', () => note(`scroll to ${scrollY}`)); \
          requestAnimationFrame(() => note('first frame')); \
+         const report = () => scrollY || [...seen, `${document.scrollingElement.scrollHeight} px high`, \
+           document.visibilityState].join(', '); \
          globalThis.__spulProbe = { call: () => scrollY > 0 ? scrollY : new Promise((r) => { \
-           note('asked'); addEventListener('scroll', () => r(scrollY), {once: true}); \
-           setTimeout(() => r(scrollY || [...seen, `${document.scrollingElement.scrollHeight} px high`, \
-             document.visibilityState].join(', ')), 2000); }) } }",
+           note('asked'); addEventListener('scroll', () => r(report()), {once: true}); \
+           setTimeout(() => r(report()), 2000); }) } }",
     ))
     .await
     .unwrap();
