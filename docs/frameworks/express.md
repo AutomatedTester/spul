@@ -13,7 +13,6 @@ returns](../../probe/conformance/samples/express/).
 [services.sample-express]
 start = ["node", "dist/server.js"]
 runtime = "node"
-port = 4001
 env = { NODE_ENV = "production" }
 
 [slices.sample-express]

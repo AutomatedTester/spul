@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:2156fd3ed0ab9bff97d8080e36d0a1414c5db6da3f4ac9def1d082dd0479536e
+# spul:generated sha256:837253d12956d23eb16f1bab511226eacabdb483f52b55c8d85a083c870684f5
 name: spul-move-from-webdriverio
 description: "Move a project's WebdriverIO tests to Spul, one spec file at a time, and show that each new test catches what the old one did. Use when a person asks to convert, port or replace WebdriverIO tests."
 license: Apache-2.0
@@ -33,13 +33,14 @@ line: read what each test is about, and write that.
 
 3. **Let Spul start the app.** If `spul.toml` runs it already, skip this. Otherwise
    `spul init --config` writes the tables for the web frameworks it knows. In a project
-   without a `spul.toml` it also writes a first test and the `test` script, unless one
-   is there. For another app, write a `[services.<name>]` with `start`, `runtime` and `port`, a
+   without a `spul.toml` it also writes a first test and the `test` script, unless
+   one is there. For another app, write a `[services.<name>]` with `start` and `runtime`, a
    `[slices.<name>]` that lists it, and `slice` in `[world]`. That is what `baseUrl` and
-   `onPrepare` did. Tests open the app at `http://<name>/`. Spul runs the `test`
-   script of `package.json`. If that is WebdriverIO, name it `test:wdio` and give
-   `test` to the new tests: `node --test --test-concurrency=1 "e2e/**/*.test.ts"`. If
-   it runs unit tests, keep them: put `&&` and that command after them.
+   `onPrepare` did. Tests open the app at `http://<name>/`. Spul gives the app a port, as `PORT`
+   and for `${port}` in `start` and `env`. If it can use only its own, add `port`. Spul runs the
+   `test` script of `package.json`. If that is WebdriverIO, name it `test:wdio` and
+   give `test` to the new tests: `node --test "e2e/**/*.test.ts"`. If it runs unit
+   tests, keep them: put `&&` and that command after them.
 
 4. **Read the page.** Do what the test does, one action at a time, and read the roles and names
    that are there:

@@ -10,7 +10,6 @@ when it is done. The service was not started.
 [services.api]
 start = ["node", "server.js"]
 runtime = "node"
-port = 4801
 
 [slices.api]
 services = ["api"]

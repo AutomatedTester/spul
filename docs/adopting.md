@@ -59,6 +59,32 @@ complete.
 A Playwright suite cannot be recorded. [Coming from
 Playwright](coming-from-playwright.md) says how to move its tests.
 
+## Tests run side by side
+
+Each test has services of its own, with a copy of each database, and nothing one
+test does reaches another. So test files run at the same time.
+
+For that, each service needs a port that no other test has. Spul finds a free one
+and gives it to the app, in the place the app takes its port from now:
+
+| The app has its port from | Write in `spul.toml` |
+| --- | --- |
+| `PORT` | nothing |
+| another variable | `env = { APP_PORT = "${port}" }` |
+| its command | `start = ["node", "server.js", "--port", "${port}"]` |
+| its own code | `port = 3000`, the same one |
+
+With `port`, the tests that run that service take turns. Let the app read its port
+from `PORT` to have them run side by side.
+
+No test needs to know the port. The app is at `http://<service>/` in every one. Where
+a page or a mail has the app's own address, such as `http://localhost:23041/reset`,
+what Spul records has `http://<service>/reset`. A port with no host before it stays,
+so a page that shows only "23041" differs from one run to the next.
+
+How many files run at once is up to your test runner. To have them run one by one,
+add `--test-concurrency=1` to `node --test` in your `test` script.
+
 ## Service addresses come from the environment
 
 **A rule of rung 5:** the app and its tests read the address of each service

@@ -14,7 +14,6 @@ the pages of a React app.
 [services.shop-fastapi]
 start = [".venv/bin/python", "-m", "fastapi", "run"]
 runtime = "python"
-port = 4001
 database = "shop-fastapi"
 
 [databases.shop-fastapi]

@@ -13,7 +13,6 @@ tests is [a shop](../../examples/shop-django/) on templates and htmx.
 [services.shop-django]
 start = [".venv/bin/python", "-m", "gunicorn", "config.wsgi"]
 runtime = "python"
-port = 4001
 workers = [[".venv/bin/python", "manage.py", "db_worker"]]
 database = "shop-django"
 

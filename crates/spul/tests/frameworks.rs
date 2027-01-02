@@ -498,7 +498,7 @@ fn what_spul_toml_holds_stays_and_names_an_app() {
     );
     let table = tables(&text);
     assert_eq!(table["world"]["seed"].as_integer(), Some(7));
-    assert_eq!(table["services"]["new"]["port"].as_integer(), Some(4002));
+    assert!(table["services"]["new"].get("port").is_none());
     assert_eq!(table["slices"]["new"]["services"][0].as_str(), Some("new"));
     assert!(table["world"]["fixtures"].get("web-2").is_some());
 }

@@ -50,9 +50,8 @@ Keep these tests in WebdriverIO. Spul has nothing for them yet:
 
    ```toml
    [services.shop]
-   start = ["node", "server.js"]   # it has to listen on the port in PORT
+   start = ["node", "server.js"]   # it listens on the port in PORT
    runtime = "node"
-   port = 4001
 
    [slices.shop]
    services = ["shop"]
@@ -61,13 +60,16 @@ Keep these tests in WebdriverIO. Spul has nothing for them yet:
    slice = "shop"
    ```
 
+   Each test has a server of its own, on a free port, so tests run [side by
+   side](adopting.md#tests-run-side-by-side).
+
    It takes the place of `baseUrl`, and of what `onPrepare` or a service in
    `wdio.conf.js` started. A test opens the app at `http://shop/`.
 
 3. **Give the new tests a script and a directory of their own:**
 
    ```json
-   "test": "node --test --test-concurrency=1 \"e2e/**/*.test.ts\""
+   "test": "node --test \"e2e/**/*.test.ts\""
    ```
 
    If `test` runs your unit tests, keep them there too: `"vitest run && node --test ..."`.
@@ -296,7 +298,7 @@ For anything else, add a reporter of Node.js's test runner to the `test` script.
 JUnit is built in. `npx spul test` then writes `junit.xml`:
 
 ```json
-"test": "node --test --test-concurrency=1 --test-reporter=junit --test-reporter-destination=junit.xml \"e2e/**/*.test.ts\""
+"test": "node --test --test-reporter=junit --test-reporter-destination=junit.xml \"e2e/**/*.test.ts\""
 ```
 
 Allure has [a package for it](https://www.npmjs.com/package/allure-node-test). A

@@ -32,14 +32,15 @@ line: read what each test is about, and write that.
 
 3. **Let Spul start the app.** If `spul.toml` runs it already, skip this. Otherwise
    `{{command init --config}}` writes the tables for the web frameworks it knows. In a project
-   without a `spul.toml` it also writes a first test and the `{{literal test}}` script, unless one
-   is there. For another app, write a `[services.<name>]` with `start`, `runtime` and `port`, a
+   without a `spul.toml` it also writes a first test and the `{{literal test}}` script, unless
+   one is there. For another app, write a `[services.<name>]` with `start` and `runtime`, a
    `[slices.<name>]` that lists it, and `slice` in `[world]`. That is what `webServer` and
-   `baseURL` did. Tests open the app at `http://<name>/`. Spul runs the `{{literal test}}` script
-   of `package.json`. If that is Playwright, name it `test:playwright` and give `{{literal test}}`
-   to the new tests: `node --test --test-concurrency=1 "e2e/**/*.test.ts"`, in a directory that is
-   not Playwright's `testDir`. If it runs unit tests, keep them: put `&&` and that command after
-   them, and have them leave out that directory (Vitest: `--exclude 'e2e/**'`).
+   `baseURL` did. Tests open the app at `http://<name>/`. Spul gives the app a port, as `PORT`
+   and for `${port}` in `start` and `env`. If it can use only its own, add `port`. Spul runs the
+   `{{literal test}}` script of `package.json`. If that is Playwright, name it `test:playwright`
+   and give `{{literal test}}` to the new tests: `node --test "e2e/**/*.test.ts"`, in a directory
+   that is not Playwright's `testDir`. If it runs unit tests, keep them: put `&&` and that
+   command after them, and have them leave out that directory (Vitest: `--exclude 'e2e/**'`).
 
 4. **Read the page.** Do what the test does, one action at a time, and read the roles and names
    that are there:
