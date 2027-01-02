@@ -128,7 +128,7 @@ and stop it at the end.
 function in a copy of the repository and runs its tests, with the daemon's
 environment and the databases and services the tests always use. What it breaks
 may be the check that stops a test from deleting something. To use others, see
-https://github.com/AutomatedTester/spul/blob/trunk/docs/adopting.md.
+https://github.com/spul-dev/spul/blob/trunk/docs/adopting.md.
 
 ```sh
 {{call graph.gaps {"base": "<base>", "lists": ["unverified"]}}}

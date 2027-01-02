@@ -231,7 +231,7 @@ test("the scripts that each shop's job runs, run every shop", () => {
 });
 
 test("a workflow that runs only by night or by hand runs nothing, and pull requests run no other", () => {
-  for (const name of ["speed-nightly", "skills-replays"]) assert.deepEqual(ruled(`.github/workflows/${name}.yml`), []);
+  for (const name of ["speed-nightly", "skills-replays", "site-publish"]) assert.deepEqual(ruled(`.github/workflows/${name}.yml`), []);
   const called = [...readFileSync(join(root, ".github/workflows/ci.yml"), "utf8").matchAll(/uses: \.\/(\.github\/workflows\/\S+)/g)].map((m) => m[1]!);
   assert.ok(called.length >= 2);
   for (const file of called) assert.equal(ruled(file), "everything", file);

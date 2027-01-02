@@ -51,9 +51,12 @@ test("a tap adds one", async (session) => {
 ```
 
 - **Find things as a person does:** by what they are (`button`, `heading`,
-  `link`, `textbox`, `checkbox`) and the name they show.
-- **Do things to them:** `tap()`, `type("text")`, `choose("option")`, `scroll()`
-  and `hover()`.
+  `link`, `textbox`, `checkbox`) and the name they show. For a part of the name,
+  write `button({ contains: "Count" })`.
+- **Do things to them:** `tap()`, `type("text")`, `choose("option")`, `check()`,
+  `uncheck()`, `scroll()` and `hover()`. `session.reload()` loads the page again.
+- **Say what should be so:** `toBeVisible()`, `toBeChecked()`, `toHaveCount(3)`
+  and more on what you found, and `expect(session).toHaveURL("/cart")`.
 - **Never wait.** Each line runs once the app has finished with the one before.
 
 `npx spul test` runs both. It builds the app first when a file of it changed.

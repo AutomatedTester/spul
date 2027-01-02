@@ -196,6 +196,17 @@ impl Store {
         serde_json::from_slice(&bytes).map_err(internal("parse run record"))
     }
 
+    /// Makes a run that ended as a pass a fail, when what drove it says that
+    /// it failed after all. Leaves every other run as it is.
+    pub fn fail_passed(&self, id: &str) -> ToolResult<()> {
+        let mut run = self.run_info(id)?;
+        if run.outcome != RunOutcome::Pass {
+            return Ok(());
+        }
+        run.outcome = RunOutcome::Fail;
+        write_run(&self.run_dir(id)?, &run)
+    }
+
     /// Every readable run in the store, ordered by id. A run whose record
     /// cannot be read is left out; [`Store::run_info`] reports why.
     pub fn runs(&self) -> ToolResult<Vec<Run>> {

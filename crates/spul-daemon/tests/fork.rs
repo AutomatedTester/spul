@@ -72,6 +72,7 @@ impl Engine for App {
             inputs: format!("sha256:{}", "c".repeat(64)),
             id: snapshot_id(),
             restored,
+            check: None,
         }))
     }
 

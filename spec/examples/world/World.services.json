@@ -1,7 +1,7 @@
 {
   "tapes": { "slice": "checkout" },
   "snapshots": {
-    "cart-with-3-items": { "setup": "examples/checkout/snapshots/cart.ts#cartWith3Items", "databases": ["checkout"] }
+    "cart-with-3-items": { "setup": "examples/checkout/snapshots/cart.ts#cartWith3Items", "check": "examples/checkout/snapshots/cart.ts#has3Items" }
   },
   "faults": [
     { "kind": "latency", "match": { "url": "http://pricing/*", "from": "cart" }, "ms": 1500 },
