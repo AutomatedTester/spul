@@ -23,6 +23,7 @@ function page() {
     button,
     starts,
     drops: () => heard["drop"]!({ isTrusted: true }),
+    scrolls: () => heard["scroll"]!({}),
     presses: () => newPress(),
     ends: () => item.dispatchEvent(new Event("dragend")),
     busy: () => tracker.pending((reason) => reason === "drag"),
@@ -113,5 +114,24 @@ test("one that the browser never ends is forgotten at the next press", () => {
   presses();
   ask("drag.released");
   assert.equal(busy(), false);
+  assert.equal(ask("drag.ended"), true);
+});
+
+test("a drag that the page scrolled under and that came to no drop is not over", () => {
+  const { starts, scrolls, drops, ends, presses, ask } = page();
+  starts();
+  scrolls();
+  ends();
+  ask("drag.released");
+  assert.equal(ask("drag.ended"), false);
+  presses();
+  starts();
+  scrolls();
+  drops();
+  ends();
+  assert.equal(ask("drag.ended"), true);
+  // The page carries it by itself.
+  starts(true);
+  scrolls();
   assert.equal(ask("drag.ended"), true);
 });

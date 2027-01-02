@@ -382,93 +382,21 @@ async fn a_page_that_scrolls_as_a_drag_is_near_its_edge_settles() {
         let first = page
             .act(drag(by("button", "Item"), by("button", "Bin")))
             .await;
-        // The page around the frame is at its end by then, and the bin is gone.
-        let dropped = match place {
-            "in a frame" => {
-                let error = first.unwrap_err();
-                assert_eq!(error.data.kind, ErrorKind::ToolError);
-                assert!(error.message.contains("the page moved"), "{error:?}");
-                vec![]
-            }
-            _ => vec!["dropped"],
-        };
-        assert_eq!(page.log().await, dropped, "{place}");
+        // By then the page has taken the bin from under the mouse, unless that
+        // stays where it is.
+        if place == "fixed" {
+            first.unwrap();
+            assert_eq!(page.log().await, ["dropped"]);
+        } else {
+            let error = first.unwrap_err();
+            assert_eq!(error.data.kind, ErrorKind::ToolError, "{error:?}");
+            assert!(page.log().await.is_empty(), "{place}");
+        }
         // It is at rest again, and hears what comes next.
         page.act(drag(by("button", "Item"), by("button", "Bin")))
             .await
             .unwrap();
-        assert_eq!(
-            page.log().await,
-            [dropped, vec!["dropped"]].concat(),
-            "{place}"
-        );
+        assert_eq!(page.log().await.last().unwrap(), "dropped", "{place}");
         page.close().await;
     }
-}
-
-/// Pages that move as a drag comes over what to drop it on.
-#[tokio::test]
-async fn a_page_that_moves_under_a_drag_gets_its_drop() {
-    if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
-        return;
-    }
-    let tall = edge("height: 160px !important; position: absolute");
-    let pushes = "let pad = 0; addEventListener('dragover', () => {
-           document.body.style.paddingTop = `${pad += 4}px`; }); bin.ondragover =";
-    for (why, html) in [
-        // By a few pixels at a time, and the mouse stays over it.
-        ("a little", tall.replace("bin.ondragover =", pushes)),
-        // What is dragged moves first, and by itself.
-        (
-            "the item first",
-            edge("position: absolute").replace(
-                "bin.ondragenter = () => {",
-                "bin.ondragenter = () => { item.style.marginLeft = '40px';",
-            ),
-        ),
-        // A look at a page this large takes longer than the browser waits before
-        // it scrolls.
-        (
-            "a large page",
-            edge("position: absolute")
-                .replace("=> {}, 700", "=> {}, 0")
-                .replace(
-                    "<script>",
-                    &format!("{}<script>", "<p>More</p>".repeat(2500)),
-                ),
-        ),
-    ] {
-        let Some(page) = Page::open(&html).await else {
-            return;
-        };
-        page.act(drag(by("button", "Item"), by("button", "Bin")))
-            .await
-            .unwrap();
-        assert_eq!(page.log().await, ["dropped"], "{why}");
-        page.close().await;
-    }
-}
-
-/// The bin is smaller once the page has moved, or its panel no longer shows it.
-#[tokio::test]
-async fn a_drop_that_a_moving_page_took_away_is_told() {
-    if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
-        return;
-    }
-    let shrinks = edge("height: 160px !important; position: absolute").replace(
-        "bin.ondragenter = () => {",
-        "bin.ondragenter = () => { document.body.style.marginTop = '-170px';
-           bin.style.setProperty('height', '40px', 'important'); bin.style.bottom = '120px';",
-    );
-    let Some(page) = Page::open(&shrinks).await else {
-        return;
-    };
-    let error = page
-        .act(drag(by("button", "Item"), by("button", "Bin")))
-        .await
-        .unwrap_err();
-    assert_eq!(error.data.kind, ErrorKind::ToolError);
-    assert!(error.message.contains("the page moved"), "{error:?}");
-    assert!(page.log().await.is_empty());
-    page.close().await;
 }

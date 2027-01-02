@@ -10,7 +10,7 @@ use spul_semantic::Place;
 
 use crate::{
     pipeline::{
-        choose, describe, find, landed_elsewhere, not_actionable, probe, probe_in, settle_and_log,
+        choose, describe, landed_elsewhere, not_actionable, probe, probe_in, settle_and_log,
         stands, tell, visible, Aim, Chosen,
     },
     view::{centre, cut},
@@ -20,9 +20,6 @@ use crate::{
 /// How far the first move goes. Pages take a press that moves less for a
 /// click, most of them up to 3 to 8 pixels.
 const LIFT: f64 = 10.0;
-
-/// How often the mouse goes after what to drop on, as the page scrolls by itself.
-const FOLLOWS: usize = 3;
 
 /// Where to let go.
 pub(crate) struct Landing {
@@ -258,78 +255,13 @@ async fn carry(
             describe(now)
         )));
     }
-    // The point in what to drop on, wherever that goes.
-    let inside = (at.0 - now.bounds.x, at.1 - now.bounds.y);
-    let mut place = now.clone();
-    let mut stood = both(&look.root, aim, drop);
-    let mut at = at;
-    'follow: for _ in 0..FOLLOWS {
-        // A page looks at where the mouse is as it moves, and may have changed
-        // for it: it is told once more.
-        let nudged = (at.0, at.1 + if at.1 > from.1 { -1.0 } else { 1.0 });
-        for to in [nudged, at] {
-            step(Input::Carry { to }).await?;
-            // Only then look at the page: on a large one that takes so long that
-            // the browser begins to scroll.
-            if over(actor, &place, at).await? {
-                continue;
-            }
-            let look = actor.tree.look().await?;
-            let stand = both(&look.root, aim, drop);
-            let (true, Some((_, b))) = (moved_together(stood, stand), stand) else {
-                continue;
-            };
-            let Some(went) = find(&look.root, &drop.node.id) else {
-                continue;
-            };
-            at = (b.x + inside.0, b.y + inside.1);
-            // It may have shrunk, or gone out of its panel's view.
-            if !within(at, &look.root.bounds) || !over(actor, went, at).await? {
-                break 'follow;
-            }
-            place = went.clone();
-            stood = stand;
-            continue 'follow;
-        }
-        return Ok(());
+    // A page looks at where the mouse is as it moves, and may have changed for
+    // it: it is told once more.
+    let nudged = (at.0, at.1 + if at.1 > from.1 { -1.0 } else { 1.0 });
+    for to in [nudged, at] {
+        step(Input::Carry { to }).await?;
     }
-    Err(Error::new(
-        ErrorKind::ToolError,
-        format!(
-            "{} \"{}\" was not dropped: the page moved as the mouse came to where to drop it, and \
-             took that away from the mouse. A browser scrolls a page by itself while a drag is \
-             near its edge",
-            aim.role, aim.name
-        ),
-    ))
-}
-
-/// Whether the mouse at that point is over the node, or something in it.
-async fn over(actor: &Actor<'_>, node: &Node, at: (f64, f64)) -> ActResult<bool> {
-    let hit = actor.tree.hit_test(at.0, at.1).await?;
-    Ok(hit.is_some_and(|id| find(node, &id).is_some()))
-}
-
-/// Whether both went the same way, across or down, as when the browser scrolls a
-/// page while a drag is near its edge. A page that makes room for what is dragged
-/// moves one of them alone.
-fn moved_together(before: Option<(Bounds, Bounds)>, now: Option<(Bounds, Bounds)>) -> bool {
-    let (Some((item, place)), Some((item_now, place_now))) = (before, now) else {
-        return false;
-    };
-    let same = |item_by: f64, by: f64| by.abs() >= 1.0 && (by - item_by).abs() < 1.0;
-    same(item_now.x - item.x, place_now.x - place.x)
-        || same(item_now.y - item.y, place_now.y - place.y)
-}
-
-fn within(at: (f64, f64), b: &Bounds) -> bool {
-    at.0 >= b.x && at.1 >= b.y && at.0 < b.x + b.width && at.1 < b.y + b.height
-}
-
-/// Where what is dragged and what to drop it on are, if both are still there.
-fn both(root: &Node, aim: &Aim, drop: &Landing) -> Option<(Bounds, Bounds)> {
-    let at = |id| find(root, id).map(|n| n.bounds);
-    Some((at(&aim.target)?, at(&drop.node.id)?))
+    Ok(())
 }
 
 /// Sends one input of the drag, tells the probe of it, and settles.
