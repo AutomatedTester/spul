@@ -5,7 +5,7 @@
 //! These need that browser (see `LaunchOptions::try_from_env`). Without it
 //! a test says so and passes, unless `SPUL_REQUIRE_BROWSER` is set, as in CI.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use serde_json::{json, Value};
 use spul_browser::browser::LaunchOptions;
@@ -16,6 +16,7 @@ use spul_protocol::protocol::{Error, ErrorKind, Method};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
+    sync::Semaphore,
 };
 
 /// Says whether it is online, a while after it hears so, and asks for its
@@ -35,21 +36,45 @@ const PAGE: &str = "<!doctype html><title>Shop</title>\
     const ask = () => fetch('/stock').then((r) => r.text()).then((t) => say('h2', t), () => say('h2', 'Failed'));\
     </script>";
 
+/// Has a service worker that answers for it from the next load on, with or
+/// without a network. Its own request ends once the worker is active, so that
+/// it has settled by then.
+const WORKING: &str = "<!doctype html><title>Shop</title><h1>Sent</h1><h2>None</h2>\
+    <script>\
+    fetch('/active');\
+    navigator.serviceWorker.register('/worker.js');\
+    </script>";
+const WORKER: &str = "\
+    addEventListener('install', () => skipWaiting());\
+    addEventListener('activate', (e) => e.waitUntil(fetch('/activated')));\
+    addEventListener('fetch', (e) => e.respondWith(new Response('<h1>Kept</h1><h2>None</h2>',\
+      { headers: { 'content-type': 'text/html' } })));";
+
 /// Serves the page, and what is in stock.
 async fn serve() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    let activated = Arc::new(Semaphore::new(0));
     tokio::spawn(async move {
         while let Ok((mut tcp, _)) = listener.accept().await {
+            let activated = activated.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let n = tcp.read(&mut buf).await.unwrap_or(0);
                 let asked = String::from_utf8_lossy(&buf[..n]).into_owned();
-                let body = match asked.starts_with("GET /stock") {
-                    true => "Three",
-                    false => PAGE,
+                if asked.starts_with("GET /activated") {
+                    activated.add_permits(1);
+                } else if asked.starts_with("GET /active") {
+                    drop(activated.acquire().await);
+                }
+                let (kind, body) = match asked.split(' ').nth(1) {
+                    Some("/stock") => ("text/html", "Three"),
+                    Some("/working") => ("text/html", WORKING),
+                    Some("/worker.js") => ("text/javascript", WORKER),
+                    _ => ("text/html", PAGE),
                 };
-                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\nconnection: close\r\n";
+                let head =
+                    format!("HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\nconnection: close\r\n");
                 let reply = format!("{head}content-length: {}\r\n\r\n{body}", body.len());
                 let _ = tcp.write_all(reply.as_bytes()).await;
             });
@@ -218,5 +243,48 @@ async fn an_app_may_load_again_once_it_is_online() {
         app.shows(["false Offline", "None"]).await;
         app.goes("online").await;
         app.shows(["Online", "None"]).await;
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_is_offline_does_not_load_again() {
+    let Some(app) = App::start("").await else {
+        return;
+    };
+    app.open(&serve().await).await.unwrap();
+    app.tap("button", "Ask").await.unwrap();
+    app.goes("offline").await;
+    let gone = app.call(Method::AppLifecycle, json!({"event": "reload"}));
+    let gone = gone.await.unwrap_err();
+    assert_eq!(gone.data.kind, ErrorKind::NotActionable, "{gone:?}");
+    assert!(gone.message.contains("offline"), "{}", gone.message);
+    app.goes("online").await;
+    app.goes("reload").await;
+    app.shows(["Online", "None"]).await;
+}
+
+/// Firefox would load it past its worker, and then Spul cannot tell.
+#[tokio::test]
+async fn an_app_with_a_service_worker_may_load_again_offline() {
+    for loads_again_first in [false, true] {
+        let Some(app) = App::start("").await else {
+            return;
+        };
+        let url = format!("{}/working", serve().await);
+        app.open(&url).await.unwrap();
+        app.shows(["Sent", "None"]).await;
+        if loads_again_first {
+            app.goes("reload").await;
+        }
+        app.goes("offline").await;
+        let again = app.call(Method::AppLifecycle, json!({"event": "reload"}));
+        let again = again.await;
+        if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
+            let refused = again.unwrap_err();
+            assert_eq!(refused.data.kind, ErrorKind::NotImplemented, "{refused:?}");
+        } else {
+            again.unwrap();
+            app.shows(["Kept", "None"]).await;
+        }
     }
 }
