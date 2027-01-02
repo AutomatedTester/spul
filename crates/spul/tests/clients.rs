@@ -756,6 +756,175 @@ fn a_failing_test_exits_one_and_says_why() {
     );
 }
 
+/// A test that failed, with what is known of it.
+fn failed(name: &str, reason: &str, details: Value) -> RunItem {
+    let mut failed = item(name, ItemOutcome::Fail, Some(reason));
+    failed.details = Some(serde_json::from_value(details).unwrap());
+    failed
+}
+
+/// A daemon whose tests are one that passed, and `items`.
+fn with_failures(items: Vec<RunItem>) -> String {
+    let mut test_items = items;
+    test_items.push(item("shop::opens", ItemOutcome::Pass, None));
+    daemon(Arc::new(Fake {
+        test_items,
+        ..Fake::default()
+    }))
+}
+
+const NO_BASKETT: &str = r#"nothing matches {"role":"button","name":"Add to baskett"}"#;
+
+fn no_baskett() -> RunItem {
+    let in_item = |item: &str| {
+        json!({
+            "locator": {"role": "button", "name": "Add to basket", "within": {"role": "listitem", "name": item}},
+            "code": format!("listitem({item:?}).button(\"Add to basket\")")
+        })
+    };
+    let mut failed = failed(
+        "shop::adds a mug to the basket",
+        NO_BASKETT,
+        json!({
+            "message": NO_BASKETT,
+            "at": {"file": "e2e/basket.test.ts", "line": 12, "source": "await session.app.button(\"Add to baskett\").tap();"},
+            "looked_for": {"role": "button", "name": "Add to baskett"},
+            "matched": 0,
+            "candidates": [in_item("Oak board"), in_item("Mug"), in_item("Spoon")],
+            "run": "r-3-1",
+            "output": "the shop has 3 things\n\nall in stock\n"
+        }),
+    );
+    failed.error_code = Some("element-not-found".into());
+    failed
+}
+
+#[test]
+fn a_failed_test_comes_last_with_its_line_and_what_the_page_has() {
+    let url = with_failures(vec![no_baskett()]);
+    let (code, out, _) = run(&["test", "--daemon", &url]);
+    assert_eq!(code, 1, "{out}");
+    let (text, end) = out.trim_end().rsplit_once('\n').unwrap();
+    assert_eq!(
+        text,
+        r#"pass       shop::opens
+
+✗ fail shop::adds a mug to the basket
+  e2e/basket.test.ts:12
+
+  > 12 | await session.app.button("Add to baskett").tap();
+
+  No button is called "Add to baskett".
+  Closest on the page: 3 buttons called "Add to basket"
+    listitem("Oak board").button("Add to basket")
+    listitem("Mug").button("Add to basket")
+    listitem("Spoon").button("Add to basket")
+
+  It printed:
+    the shop has 3 things
+
+    all in stock
+
+  See it: npx spul view (the run is r-3-1)
+
+more: spul explain element-not-found"#
+    );
+    assert!(
+        end.starts_with("test fail: 1 failed, 1 passed in "),
+        "{end}"
+    );
+}
+
+#[test]
+fn a_test_that_passed_before_shows_what_changed_in_place_of_near_names() {
+    let line = r#"event 12 (tree): tree.children[3].name is "Count is 2"; the baseline r-2-2 had "Count is 1" at event 11; because of POST /count"#;
+    let said = r#"nothing matches {"role":"button","name":"Count is 1"}"#;
+    let changed = failed(
+        "app::a tap adds one",
+        &format!("{said}; first divergence from r-2-2 in run r-3-2: {line}; undeclared nondeterminism: same inputs, another outcome"),
+        json!({
+            "message": said,
+            "looked_for": {"role": "button", "name": "Count is 1"},
+            "matched": 0,
+            "candidates": [{"locator": {"role": "button", "name": "Count is 2"}, "code": "button(\"Count is 2\")"}],
+            "run": "r-3-2",
+            "changed": {"baseline": "r-2-2", "line": line, "now": "\"Count is 2\"", "was": "\"Count is 1\""}
+        }),
+    );
+    let url = with_failures(vec![changed]);
+    let (_, out, _) = run(&["test", "--daemon", &url]);
+    let block = r#"
+✗ fail app::a tap adds one
+  No button is called "Count is 1".
+
+  First divergence from r-2-2 in run r-3-2:
+    event 12 (tree): tree.children[3].name
+    - was "Count is 1"
+    + now "Count is 2"
+    because of POST /count
+  undeclared nondeterminism: same inputs, another outcome
+
+  See it: npx spul view (the run is r-3-2)
+"#;
+    assert!(out.contains(block), "{out}");
+}
+
+#[test]
+fn a_locator_that_matches_several_lists_what_tells_them_apart() {
+    let said = r#"3 elements match {"role":"textbox","contains":"Name","within":{"role":"form"}}"#;
+    let several = failed(
+        "app::signs up",
+        said,
+        json!({
+            "message": said,
+            "looked_for": {"role": "textbox", "contains": "Name", "within": {"role": "form"}},
+            "matched": 2,
+            "candidates": [
+                {"locator": {"role": "textbox", "name": "First name"}, "code": "textbox(\"First name\")"},
+                {"locator": {"handle": "n14"}}
+            ]
+        }),
+    );
+    let url = with_failures(vec![several]);
+    let (_, out, _) = run(&["test", "--daemon", &url]);
+    let block = r#"
+  There are 2 textboxes whose name has "Name" in the form.
+  Say which one:
+    textbox("First name")
+    {"handle":"n14"}
+"#;
+    assert!(out.contains(block), "{out}");
+}
+
+#[test]
+fn colours_are_for_a_terminal_and_go_with_no_color() {
+    let url = with_failures(vec![no_baskett()]);
+    let said = |set: &[(&str, &str)]| {
+        let mut test = spul();
+        for name in ["NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE"] {
+            test.env_remove(name);
+        }
+        let out = test
+            .args(["test", "--daemon", &url])
+            .envs(set.iter().copied())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // A test has no terminal: this asks for what one would get.
+    let forced = ("CLICOLOR_FORCE", "1");
+    let coloured = said(&[forced]);
+    for part in [
+        "\x1b[32mpass      \x1b[0m shop::opens",
+        "\x1b[31m✗ fail\x1b[0m ",
+        "\x1b[31m1 failed\x1b[0m, \x1b[32m1 passed\x1b[0m",
+    ] {
+        assert!(coloured.contains(part), "no {part:?} in {coloured:?}");
+    }
+    assert!(!said(&[]).contains('\x1b'));
+    assert!(!said(&[forced, ("NO_COLOR", "1")]).contains('\x1b'));
+}
+
 #[test]
 fn a_tool_error_is_neither_pass_nor_fail() {
     let url = daemon(Arc::new(Fake {
@@ -1125,8 +1294,13 @@ fn without_daemon_the_cli_tests_the_repo_it_is_run_in_and_records_the_run() {
     assert_eq!(code, 0, "{out}{err}");
     let run = out
         .lines()
-        .find_map(|l| l.strip_prefix("test "))
-        .and_then(|l| l.split(':').next())
+        .last()
+        .and_then(|l| {
+            l.strip_prefix("test pass: ")?
+                .split_once('(')?
+                .1
+                .strip_suffix(')')
+        })
         .unwrap_or_else(|| panic!("no run id in {out}"))
         .to_string();
 
@@ -1261,7 +1435,7 @@ fn watch_sends_each_change_to_the_daemon_as_a_build_then_its_affected_tests() {
 
     let first = watch.step();
     assert!(first.contains("changed: cargo:tiny"), "{first}");
-    assert!(first.contains("test r-"), "{first}");
+    assert!(first.contains("test pass: "), "{first}");
     assert_eq!(
         std::mem::take(&mut *fake.calls.lock().unwrap()),
         [
@@ -1297,7 +1471,7 @@ fn watch_does_not_test_a_broken_build() {
     let mut watch = Watch::start(repo.path(), &["--daemon", &url]);
 
     let step = watch.step();
-    assert!(step.contains("fail       cargo:tiny: E0308"), "{step}");
+    assert!(step.contains("✗ fail cargo:tiny\n  E0308\n"), "{step}");
     assert_eq!(
         *fake.calls.lock().unwrap(),
         [r#"build.run {"targets":["cargo:tiny"]}"#]
@@ -1310,7 +1484,7 @@ fn without_daemon_watch_records_each_run_in_the_repo() {
     let mut watch = Watch::start(repo.path(), &[]);
     let step = watch.step();
     assert!(
-        step.contains("build r-") && step.contains(": pass"),
+        step.contains("build pass: ") && step.contains("(r-"),
         "{step}"
     );
     drop(watch);

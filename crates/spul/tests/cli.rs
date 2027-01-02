@@ -282,7 +282,7 @@ fn test_run_without_json_prints_the_run_summary() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
-        "test mock-run-1: pass (no items)\n"
+        "test pass: no items in 0.0 s (mock-run-1)\n"
     );
 }
 
@@ -486,8 +486,13 @@ fn a_test_that_could_not_run_is_never_a_pass() {
     let out = spul().arg("test").current_dir(dir.path()).output().unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(3), "{said}");
-    assert!(said.contains("tool_error app::opens: no browser"), "{said}");
-    assert!(said.contains(": tool_error (1 could not run)"), "{said}");
+    assert!(said.contains("? tool_error app::opens\n"), "{said}");
+    assert!(said.contains("\n  no browser\n"), "{said}");
+    let end = last(&said);
+    assert!(
+        end.starts_with("test tool_error: 1 could not run in "),
+        "{said}"
+    );
 }
 
 #[test]
@@ -497,11 +502,13 @@ fn a_test_run_with_no_tests_says_what_to_add() {
     let said = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(3), "{said}");
     assert!(said.contains("\"test\" script"), "{said}");
-    assert!(said.contains("\nerror[no-tests]: found no tests"), "{said}");
     assert!(
-        said.ends_with("\n  more: spul explain no-tests\n"),
+        said.starts_with("error[no-tests]: found no tests"),
         "{said}"
     );
+    assert!(said.contains("\nmore: spul explain no-tests\n"), "{said}");
+    let end = last(&said);
+    assert!(end.starts_with("test tool_error: no items in "), "{said}");
 }
 
 #[test]
@@ -516,17 +523,24 @@ test("later", () => { throw new Error("error[from-a-newer-spul]: what is new");"
     let out = spul().arg("test").current_dir(dir.path()).output().unwrap();
     let said = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(1), "{said}");
-    for line in [
-        "tool_error app::opens: error[no-browser]: found none",
-        "fail       app::pays: error[element-not-found]: no button",
-        "fail       app::ships: error[element-not-found]: no link",
-        "fail       app::later: error[from-a-newer-spul]: what is new",
+    for (head, why) in [
+        ("? tool_error app::opens", "error[no-browser]: found none"),
+        ("✗ fail app::pays", "error[element-not-found]: no button"),
+        ("✗ fail app::ships", "error[element-not-found]: no link"),
+        ("✗ fail app::later", "error[from-a-newer-spul]: what is new"),
     ] {
-        assert!(said.contains(line), "no {line:?} in {said}");
+        let (_, rest) = said.split_once(&format!("{head}\n")).expect(&said);
+        let block = rest.split("\n✗ ").next().unwrap();
+        assert!(block.contains(&format!("  {why}\n")), "{head}: {said}");
     }
-    let end = "(3 failed, 1 could not run)\n  more: spul explain element-not-found\n  \
-               more: spul explain no-browser\n";
-    assert!(said.ends_with(end), "{said}");
+    let more = "\nmore: spul explain element-not-found\nmore: spul explain no-browser\n\
+                test fail: 3 failed, 1 could not run in ";
+    assert!(said.contains(more), "{said}");
+}
+
+/// The last line of what a command said.
+fn last(said: &str) -> &str {
+    said.lines().last().unwrap_or_default()
 }
 
 /// A package with more tests than fit in one of the daemon's replies, the
@@ -557,11 +571,11 @@ fn a_run_too_long_for_one_reply_is_printed_whole() {
         let end = said.lines().last().unwrap_or_default();
         assert_eq!(out.status.code(), Some(1), "{command:?}: {end}");
         assert!(
-            end.contains("fail (401 passed, 1 failed)"),
+            end.starts_with("test fail: 1 failed, 401 passed in "),
             "{command:?}: {end}"
         );
         assert!(
-            said.contains("fail       app::the last: "),
+            said.contains("✗ fail app::the last\n"),
             "{command:?}: {end}"
         );
     }
@@ -578,7 +592,7 @@ fn a_run_cut_to_the_bytes_asked_for_says_that_there_is_more() {
     let said = String::from_utf8(out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(1), "{said}");
     assert!(
-        said.ends_with("\n  not all of it is listed: the daemon cut the rest\n"),
+        said.contains("\nnot all of it is listed: the daemon cut the rest\n"),
         "{said}"
     );
 }
