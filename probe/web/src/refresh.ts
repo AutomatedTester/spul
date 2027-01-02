@@ -50,11 +50,18 @@ const EARLY_MS = 50;
 
 /** Whether a script's call led to what this is called from, rather than the browser. */
 function scripted(): boolean {
-  const stack = new Error().stack;
-  // Chrome begins with a line that says what the error is. Then there are this
-  // function and the listener.
-  const frames = typeof stack === "string" ? stack.split("\n").filter((l) => l && !/^\w*Error/.test(l)) : [];
-  return frames.length > 2;
+  const { stack } = new Error();
+  return typeof stack === "string" && calledByScript(stack);
+}
+
+/** Whether `scripted` and the listener that asks it were called by a script, by the `stack` of an error in it. */
+export function calledByScript(stack: string): boolean {
+  // Chrome begins with a line that says what the error is.
+  const frames = stack.split("\n").filter((l) => l && !/^\w*Error/.test(l));
+  // While Firefox is being driven, what set the listener comes after what called
+  // it. The first line of that says how: "EventListener.handleEvent*install@...".
+  const earlier = frames.findIndex((l) => /^[^@]*\*/.test(l));
+  return (earlier < 0 ? frames.length : earlier) > 2;
 }
 
 /**
