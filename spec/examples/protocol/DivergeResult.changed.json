@@ -7,6 +7,8 @@
   "first": {
     "kind": "changed",
     "line": "event 41 (tree): the status of run r2 is \"passed\" in green; the baseline r7 had \"failed\" in red at event 41",
+    "now": "\"passed\" in green",
+    "was": "\"failed\" in red",
     "event": { "seq": 41, "t": 2000000000, "stream": "tree", "run": "r9", "cause": "a4",
       "body": { "diff": { "from_version": 6, "to_version": 7, "ops": [{ "op": "change", "id": "n12", "fields": { "name": "passed" } }] } } },
     "counterpart": { "seq": 41, "t": 2000000000, "stream": "tree", "run": "r7", "cause": "a4",

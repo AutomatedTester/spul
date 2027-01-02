@@ -67,7 +67,7 @@
 // a timer due now waits or runs, or clock.advance runs what fell due. When
 // the next soon timer falls due goes with each report but the marks.
 
-import { trackDrags } from "./drag.ts";
+import { neverEnds, trackDrags } from "./drag.ts";
 import { trackDialogs, trackFiles } from "./files.ts";
 import { HYDRATION, trackHydration } from "./hydration.ts";
 import { clockLink, probeGlobal, taskQueue, type ClockLink, type ProbeGlobal } from "./probe.ts";
@@ -2075,7 +2075,9 @@ function installInputs(
     capture,
   );
   for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
-  const newPress = trackDrags(win as unknown as Window, probeGlobal(win), tracker, () => letGo(), setTimeout);
+  const page = win as unknown as Window;
+  const endless = () => !isGecko(win) && neverEnds(page);
+  const newPress = trackDrags(page, probeGlobal(win), tracker, () => letGo(), setTimeout, endless);
   const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
   held("keydown", ["keyup", "pagehide"], "key pressed");
   // A scroll is pending until scrollend. Headless Firefox (no async

@@ -98,7 +98,7 @@ impl Environment {
     /// database with no URL here is a tool error.
     pub fn for_service(&self, planned: &Planned) -> ToolResult<BTreeMap<String, String>> {
         let mut vars = self.shared(planned, &Member::start(&planned.name))?;
-        vars.insert("PORT".into(), planned.service.port.to_string());
+        vars.insert("PORT".into(), planned.port.to_string());
         Ok(vars)
     }
 

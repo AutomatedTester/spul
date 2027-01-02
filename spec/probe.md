@@ -183,7 +183,9 @@ globalThis.__spulProbe = {
 
   `drag.ended` then replies whether that drag is over: `true` if there was none,
   or if a `drop` or its `dragend` came. `false` says that the browser never let
-  go, which is a tool error.
+  go, which is a tool error. So it is for a drag that the probe called off: where
+  a browser would never end one, and the page then hear of no more input, the
+  probe cancels the `dragstart`, after the page had its turn to.
 
 - `navigation.ended` tells the top-level document that its navigation to
   `url` is over and brought no new page (see "Leaving the page").

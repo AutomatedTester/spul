@@ -183,6 +183,7 @@ impl Engine for Fake {
             detail: "Pay is disabled".into(),
             events: None,
             error_code: None,
+            candidates: None,
         })
     }
     async fn assert_history(
@@ -222,6 +223,7 @@ fn item(name: &str, outcome: ItemOutcome) -> RunItem {
         outcome,
         reason: None,
         error_code: None,
+        details: None,
     }
 }
 
@@ -339,6 +341,7 @@ async fn an_unwired_daemon_answers_every_method_with_not_implemented() {
             "snapshot.restore",
             json!({"session": s, "id": format!("sha256:{}", "cd".repeat(32))}),
         ),
+        ("snapshot.report", json!({"session": s})),
     ];
     for (method, params) in calls {
         let e = err(rpc(&daemon, method, params).await);

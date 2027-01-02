@@ -200,6 +200,7 @@ async fn a_failure_on_changed_files_is_compared_with_the_last_pass_on_them() {
         name: "t".into(),
         outcome: spul_protocol::protocol::ItemOutcome::Fail,
         reason: Some("no such text".into()),
+        details: None,
     };
     let runs = ["r2", "r3"].map(String::from);
     let items = r.engine.first_divergences(vec![failed], &runs).await;
@@ -374,6 +375,7 @@ fn item(
         outcome,
         reason: Some("it broke".into()),
         error_code: None,
+        details: None,
     }
 }
 
@@ -459,6 +461,7 @@ async fn a_passing_test_whose_timeline_changed_on_the_same_inputs_says_so() {
         outcome: ItemOutcome::Pass,
         reason: None,
         error_code: None,
+        details: None,
     };
     let items = ["t", "u", "v", "w"].map(passed).to_vec();
     let runs = ["t1", "u1", "v1", "w1"].map(String::from);

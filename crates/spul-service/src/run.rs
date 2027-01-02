@@ -216,22 +216,22 @@ pub async fn start(
     limit: Duration,
 ) -> ToolResult<Running> {
     let service = &planned.service;
-    if accepts(service.port).await.is_some() {
+    if accepts(planned.port).await.is_some() {
         return Err(ToolError::Internal(format!(
             "service {}: port {} is already taken by another process",
-            planned.name, service.port
+            planned.name, planned.port
         )));
     }
     let member = Member::start(&planned.name);
     let process = Process::spawn(member.to_string(), &service.start, &planned.dir, vars)?;
     let mut running = Running { member, process };
-    running.process.group.listens_on(service.port);
+    running.process.group.listens_on(planned.port);
     let deadline = Instant::now() + limit;
     loop {
         if let Some(why) = running.why_exited("before it was ready").await {
             return Err(why);
         }
-        let ready = timeout_at(deadline, is_ready(service.port, service.ready.as_deref())).await;
+        let ready = timeout_at(deadline, is_ready(planned.port, service.ready.as_deref())).await;
         if ready == Ok(true) {
             return Ok(running);
         }

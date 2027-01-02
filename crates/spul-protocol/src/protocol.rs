@@ -61,6 +61,8 @@ pub enum Method {
     SnapshotSave,
     #[serde(rename = "snapshot.restore")]
     SnapshotRestore,
+    #[serde(rename = "snapshot.report")]
+    SnapshotReport,
     #[serde(rename = "timeline.diverge")]
     TimelineDiverge,
     #[serde(rename = "contract.check")]
@@ -84,7 +86,7 @@ pub enum Method {
 }
 
 impl Method {
-    pub const ALL: [Method; 24] = [
+    pub const ALL: [Method; 25] = [
         Method::SessionNew,
         Method::SessionEnd,
         Method::AppOpen,
@@ -99,6 +101,7 @@ impl Method {
         Method::ClockNow,
         Method::SnapshotSave,
         Method::SnapshotRestore,
+        Method::SnapshotReport,
         Method::TimelineDiverge,
         Method::ContractCheck,
         Method::HandleRead,
@@ -129,6 +132,7 @@ impl Method {
             Method::ClockNow => Some("SessionRef"),
             Method::SnapshotSave => Some("SnapshotSaveParams"),
             Method::SnapshotRestore => Some("SnapshotRestoreParams"),
+            Method::SnapshotReport => Some("SnapshotReportParams"),
             Method::TimelineDiverge => Some("DivergeParams"),
             Method::ContractCheck => Some("ContractCheckParams"),
             Method::HandleRead => Some("HandleReadParams"),
@@ -147,7 +151,7 @@ impl Method {
     pub fn result_def(self) -> Option<&'static str> {
         match self {
             Method::SessionNew => Some("SessionNewResult"),
-            Method::SessionEnd => None,
+            Method::SessionEnd | Method::SnapshotReport => None,
             Method::AppOpen => Some("AppOpenResult"),
             Method::ActPerform => Some("ActPerformResult"),
             Method::TreeGet => Some("TreeGetResult"),
@@ -187,6 +191,7 @@ impl Method {
             Method::ClockNow => "clock.now",
             Method::SnapshotSave => "snapshot.save",
             Method::SnapshotRestore => "snapshot.restore",
+            Method::SnapshotReport => "snapshot.report",
             Method::TimelineDiverge => "timeline.diverge",
             Method::ContractCheck => "contract.check",
             Method::HandleRead => "handle.read",
@@ -1070,6 +1075,10 @@ pub struct SessionSnapshot {
     pub inputs: String,
     pub id: String,
     pub restored: bool,
+    /// The snapshot's check function, when this session only runs it: the
+    /// client calls it, and says how it went with `snapshot.report`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<String>,
 }
 
 impl SessionSnapshot {
@@ -1081,6 +1090,7 @@ impl SessionSnapshot {
             inputs: key.inputs.clone(),
             id: key.id(),
             restored,
+            check: None,
         }
     }
 
@@ -1344,6 +1354,9 @@ pub struct AssertResult {
     /// code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// When nothing matches the locator: what is closest to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<Vec<Candidate>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1477,6 +1490,73 @@ pub struct RunItem {
     /// The problem, in words, such as `no-browser`, when it has a code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
+    /// What is known of one that did not pass, beside the line of `reason`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<Box<ItemDetails>>,
+}
+
+/// What is known of a test that did not pass, in parts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemDetails {
+    /// What the test's own error said, with its line breaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The line of the test that failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Place>,
+    /// The locator that did not find one element.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looked_for: Option<Locator>,
+    /// How many it matched: 0, or 2 and up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched: Option<u64>,
+    /// What the test can look for instead, closest first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<Vec<Suggestion>>,
+    /// The run the test's own session recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<FirstChange>,
+    /// What the test printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+}
+
+/// A line of the project's own code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    /// From the repository's root, `/`-separated.
+    pub file: String,
+    pub line: u64,
+    /// The line itself, without its indent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// An element a test can look for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Suggestion {
+    pub locator: Locator,
+    /// As a test written with the client says it, from the app on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// The first difference between a failing test's run and the last that
+/// passed, as `timeline.diverge` gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FirstChange {
+    pub baseline: String,
+    pub line: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1578,28 +1658,6 @@ pub struct SnapshotSaveParams {
     pub name: String,
     pub setup: String,
     pub inputs: String,
-    /// The databases to capture with the browser state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub databases: Option<Vec<DatabaseKey>>,
-}
-
-/// A database to capture in a snapshot: its name in `[databases]` and its
-/// inputs (`world::database_inputs`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DatabaseKey {
-    pub name: String,
-    pub inputs: String,
-}
-
-/// A database saved in a snapshot, and the template database a restore
-/// clones it from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DatabaseSnapshot {
-    pub name: String,
-    pub inputs: String,
-    pub template: String,
 }
 
 /// Which way `contract.check` checks a service.
@@ -1681,6 +1739,17 @@ pub struct SnapshotRestoreParams {
     pub id: String,
 }
 
+/// How a session's work on its test's snapshot went: its check passed, or
+/// its check or the setup function failed, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotReportParams {
+    pub session: String,
+    /// The reason, in one line. Absent when the check passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
 /// A saved snapshot and the blob that holds its [`SnapshotState`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1689,9 +1758,9 @@ pub struct SnapshotInfo {
     pub name: String,
     pub blob: String,
     pub bytes: u64,
-    /// The databases saved with it.
+    /// The names of the databases saved with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub databases: Option<Vec<DatabaseSnapshot>>,
+    pub databases: Option<Vec<String>>,
 }
 
 /// The browser state a snapshot holds.
@@ -1857,6 +1926,11 @@ pub struct Divergence {
     pub kind: DivergenceKind,
     /// The one-line report CI prints.
     pub line: String,
+    /// The value that differs, in this run and in the baseline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
     /// This run's event; absent when the kind is `missing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event: Option<Event>,

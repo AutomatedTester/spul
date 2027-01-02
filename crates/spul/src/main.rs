@@ -57,7 +57,9 @@ struct Cli {
 enum Command {
     /// Start the daemon and serve the protocol until stopped.
     Up {
-        /// Address to listen on. Port 0 picks a free port.
+        /// Address to listen on. Port 0 picks a free port. Clients connect to
+        /// localhost or an IP address: a connection to any other name is
+        /// refused.
         #[arg(long, default_value = "127.0.0.1:7777")]
         listen: SocketAddr,
         /// Also serve the live view on this address, as `spul view` does.

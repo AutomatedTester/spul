@@ -198,6 +198,7 @@ pub(crate) fn parse(report: &str, package: &str, dir: &Path) -> ToolResult<Vec<R
                     _ => None,
                 },
                 error_code: None,
+                details: None,
             });
         }
         // One that did not load has no tests to fail, or an error outside them.
@@ -210,6 +211,7 @@ pub(crate) fn parse(report: &str, package: &str, dir: &Path) -> ToolResult<Vec<R
                 outcome: ItemOutcome::Fail,
                 reason: Some(reason(file.message.as_deref().unwrap_or_default())),
                 error_code: None,
+                details: None,
             });
         }
     }

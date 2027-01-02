@@ -43,6 +43,7 @@ pub(crate) async fn assert_state(
         detail,
         events: None,
         error_code: None,
+        candidates: None,
     };
     if let Some(want) = e.count {
         let alone = StateExpectation {
@@ -263,6 +264,7 @@ pub fn assert_history(
         detail,
         events: Some(events),
         error_code: None,
+        candidates: None,
     })
 }
 

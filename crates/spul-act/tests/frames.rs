@@ -951,6 +951,54 @@ async fn what_a_frame_shows_is_dragged_in_it() {
     }
 }
 
+/// As Chrome on a Mac never ends a drag in a frame of another site, the probe
+/// calls it off. The page says here that it is on one.
+#[tokio::test]
+async fn a_drag_that_would_never_end_is_called_off_once_the_page_had_its_turn() {
+    if std::env::var("SPUL_BROWSER").as_deref() == Ok("firefox") {
+        return;
+    }
+    for (listeners, carries) in [
+        ("", false),
+        // The page stops the event, so nothing above hears of it.
+        ("on(carried, (e) => e.stopPropagation())", false),
+        ("on(carried, (e) => { e.cancelBubble = true; })", false),
+        ("on(carried, (e) => e.stopImmediatePropagation())", false),
+        ("on(document, (e) => e.stopPropagation(), true)", false),
+        // The page cancels it, to carry it out by itself.
+        ("carried.ondragstart = () => false", true),
+        ("on(window, (e) => e.preventDefault())", true),
+        (
+            "on(carried, (e) => e.stopPropagation()); on(carried, (e) => e.preventDefault())",
+            true,
+        ),
+    ] {
+        let board = BOARD.replace(
+            "</script>",
+            &format!(
+                "Object.defineProperty(navigator, 'platform', {{ value: 'MacIntel' }});\
+                 const on = (at, cb, capture) => at.addEventListener('dragstart', cb, capture);\
+                 on(window, (e) => setTimeout(() => {{\
+                   log.textContent = `Cancelled: ${{e.defaultPrevented}}`; }}), true);\
+                 {listeners}; </script>"
+            ),
+        );
+        let page = "<!doctype html><title>Shop</title>\
+            <iframe src='SITE/board' width=300 height=800></iframe>";
+        let Some(app) = App::open(&[("page", page), ("board", &board)]).await else {
+            return;
+        };
+        let carried = drag(&app, "Carried", "Box").await;
+        let kind = carried.err().map(|e| e.data.kind);
+        let expected = (!carries).then_some(ErrorKind::ToolError);
+        assert_eq!(kind, expected, "{listeners}");
+        app.says("Cancelled: true").await;
+        drag(&app, "One", "Three").await.unwrap();
+        app.says("One on Three").await;
+        app.close().await;
+    }
+}
+
 async fn drag(app: &App, from: &str, to: &str) -> ActResult<()> {
     let mut actor = Actor::new(app.browser.as_ref(), &app.tree, &Discard);
     actor.config.idle_ceiling = CEILING;
