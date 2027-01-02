@@ -12,9 +12,11 @@ use std::path::Path;
 
 use serde::Deserialize;
 use spul_protocol::{
-    protocol::{ItemOutcome, RunItem},
+    protocol::{ItemDetails, ItemOutcome, RunItem},
     tool::{ToolError, ToolResult},
 };
+
+use crate::junit::{self, Code};
 
 /// Adds the flags, each run's report being a file of its own in `DIR`.
 ///
@@ -158,9 +160,10 @@ struct Test {
 /// The tests of `package`, at `dir`, in a report. Each is named
 /// `<package>::<file> > <suite> > <test>`: unlike `node:test`'s, tests here
 /// are told apart by their file, and two files often have a test of one name.
-pub(crate) fn parse(report: &str, package: &str, dir: &Path) -> ToolResult<Vec<RunItem>> {
+pub(crate) fn parse(report: &str, package: &str, code: &Code) -> ToolResult<Vec<RunItem>> {
     let report: Report = serde_json::from_str(report)
         .map_err(|e| ToolError::Internal(format!("unreadable test report: {e}")))?;
+    let dir = code.dir;
     let real = dir.canonicalize().ok();
     let mut items = Vec::new();
     for file in report.test_results {
@@ -189,16 +192,20 @@ pub(crate) fn parse(report: &str, package: &str, dir: &Path) -> ToolResult<Vec<R
             name.extend(test.ancestor_titles.into_iter().filter(|t| !t.is_empty()));
             name.push(test.title);
             let why = test.failure_messages.unwrap_or_default();
+            let why = why.first().map_or("", String::as_str);
             items.push(RunItem {
                 name: format!("{package}::{}", name.join(" > ")),
                 outcome,
                 reason: match outcome {
-                    ItemOutcome::Fail => Some(reason(why.first().map_or("", String::as_str))),
+                    ItemOutcome::Fail => Some(reason(why)),
                     ItemOutcome::Skipped if test.status == "todo" => Some("todo".into()),
                     _ => None,
                 },
                 error_code: None,
-                details: None,
+                details: match outcome {
+                    ItemOutcome::Fail => details(why, code),
+                    _ => None,
+                },
             });
         }
         // One that did not load has no tests to fail, or an error outside them.
@@ -206,16 +213,31 @@ pub(crate) fn parse(report: &str, package: &str, dir: &Path) -> ToolResult<Vec<R
             .iter()
             .any(|i| i.outcome == ItemOutcome::Fail);
         if file.status == "failed" && !failed {
+            let why = file.message.as_deref().unwrap_or_default();
             items.push(RunItem {
                 name: format!("{package}::{path}"),
                 outcome: ItemOutcome::Fail,
-                reason: Some(reason(file.message.as_deref().unwrap_or_default())),
+                reason: Some(reason(why)),
                 error_code: None,
-                details: None,
+                details: details(why, code),
             });
         }
     }
     Ok(items)
+}
+
+/// An error's whole message and the line it is from.
+fn details(message: &str, code: &Code) -> Option<Box<ItemDetails>> {
+    let plain = uncoloured(message);
+    let said: Vec<&str> = plain
+        .lines()
+        .take_while(|l| !l.trim_start().starts_with("at "))
+        .collect();
+    junit::some(ItemDetails {
+        message: Some(said.join("\n").trim().to_owned()).filter(|m| !m.is_empty()),
+        at: code.place(&plain),
+        ..ItemDetails::default()
+    })
 }
 
 /// What an error says, up to its stack, on one line and without its colours.
@@ -250,6 +272,14 @@ pub(crate) fn uncoloured(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn code(dir: &Path) -> Code<'_> {
+        Code {
+            root: dir,
+            dir,
+            innermost: junit::Innermost::First,
+        }
+    }
+
     /// A runner may name a file by another spelling of its directory than the
     /// one Spul has: through a link, or on Windows without `\\?\` or with a
     /// short name such as `RUNNER~1`.
@@ -266,7 +296,7 @@ mod tests {
             "assertionResults": [{ "ancestorTitles": [], "title": "adds", "status": "passed" }],
         }] });
         let dir = package.canonicalize().unwrap();
-        let items = parse(&report.to_string(), "app", &dir).unwrap();
+        let items = parse(&report.to_string(), "app", &code(&dir)).unwrap();
         assert_eq!(items[0].name, "app::src/app.test.ts > adds");
     }
 
@@ -287,7 +317,7 @@ mod tests {
                 "status": "passed",
                 "assertionResults": [{ "ancestorTitles": [], "title": "adds", "status": "passed" }],
             }] });
-            let items = parse(&report.to_string(), "app", &temp.join(spul)).unwrap();
+            let items = parse(&report.to_string(), "app", &code(&temp.join(spul))).unwrap();
             assert_eq!(items[0].name, "app::src/a.test.ts > adds");
         }
     }

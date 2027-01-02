@@ -43,6 +43,7 @@ use spul_protocol::{
 };
 
 use crate::driver::Config;
+use crate::junit::{Code, Innermost};
 use crate::npm::{Npm, Reports};
 use crate::world::{closure, normalize};
 use crate::{
@@ -695,8 +696,13 @@ impl Components {
         let out = crate::timing::output(&self.commands, "node", &mut cmd, None)
             .map_err(|e| internal(format!("cannot run node: {e}")))?;
         let mut found = Vec::new();
+        let code = Code {
+            root: &self.root,
+            dir: &self.root,
+            innermost: Innermost::First,
+        };
         for xml in reports.read() {
-            found.extend(junit::parse_named(&xml, |case| {
+            found.extend(junit::parse_named(&xml, Some(&code), |case| {
                 let mut parts = case.suites.to_vec();
                 parts.push(case.name);
                 format!("{target}::{}", parts.join(" > "))

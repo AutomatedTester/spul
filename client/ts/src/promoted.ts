@@ -4,6 +4,7 @@
 // TODO, never a pass or a fail of the app.
 import { test as nodeTest } from "node:test";
 import { SpulClient, SpulError } from "./client.ts";
+import { withOutput } from "./printed.ts";
 import type { ErrorKind, Methods, SessionClient } from "./protocol.ts";
 import { SpulToolError, Session, type Caller } from "./session.ts";
 
@@ -91,7 +92,7 @@ export async function inSession(
   }
   try {
     const depHash = process.env["SPUL_DEP_HASH"];
-    await runPromoted(t, client, name, depHash ? { depHash, ...options } : options, body);
+    await withOutput(() => runPromoted(t, client, name, depHash ? { depHash, ...options } : options, body));
   } finally {
     client.close();
   }

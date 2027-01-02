@@ -30,7 +30,16 @@ module SpulReport
     end
 
     def one_line(text)
-      utf8(text.to_s).gsub(/\e\[[\d;]*m/, "").strip.gsub(/\s*\n\s*/, " ")
+      plain(text).strip.gsub(/\s*\n\s*/, " ")
+    end
+
+    # All that an error said, and where it was raised.
+    def details(error)
+      { "message" => plain(error.message), "stack" => Array(error.backtrace).first(100).join("\n") }
+    end
+
+    def plain(text)
+      utf8(text.to_s).gsub(/\e\[[\d;]*m/, "")
     end
 
     private
@@ -74,16 +83,22 @@ module SpulReport
         elsif result.skipped? then "skipped"
         else "fail"
         end
+      failed = outcome == "fail" && result.failure ? SpulReport.details(error(result.failure)) : {}
       SpulReport.write(
         "name" => "#{klass}##{result.name}",
         "outcome" => outcome,
-        "reason" => (reason(result.failure) if result.failure)
+        "reason" => (reason(result.failure) if result.failure),
+        **failed
       )
     end
 
     private
+      def error(failure)
+        failure.respond_to?(:error) ? failure.error : failure
+      end
+
       def reason(failure)
-        error = failure.respond_to?(:error) ? failure.error : failure
+        error = error(failure)
         said = SpulReport.one_line(error.message)
         # An assertion says all there is; an error is known by its class.
         error.is_a?(Minitest::Assertion) ? said : "#{error.class}: #{said}"

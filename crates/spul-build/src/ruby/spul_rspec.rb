@@ -31,14 +31,14 @@ class SpulRspec
     error = notification.example.execution_result.exception
     said = SpulReport.one_line(error.message)
     expected = defined?(RSpec::Expectations) && error.is_a?(RSpec::Expectations::ExpectationNotMetError)
-    write(notification.example, "fail", expected ? said : "#{error.class}: #{said}")
+    write(notification.example, "fail", expected ? said : "#{error.class}: #{said}", SpulReport.details(error))
   end
 
   private
-    def write(example, outcome, reason = nil)
+    def write(example, outcome, reason = nil, details = {})
       @running -= 1
       name = SpulReport.one_line(example.full_description)
       name = example.location if name.empty?
-      SpulReport.write("name" => name, "outcome" => outcome, "reason" => reason)
+      SpulReport.write("name" => name, "outcome" => outcome, "reason" => reason, **details)
     end
 end

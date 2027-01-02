@@ -27,11 +27,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Deserialize;
 use spul_protocol::{
-    protocol::{ItemOutcome, RunItem},
+    protocol::{ItemDetails, ItemOutcome, RunItem},
     tool::{ToolError, ToolResult},
 };
 
-use crate::{files, one_by_one, system, BuildAdapter, Commands, Target, TargetKind, Timed};
+use crate::{files, junit, one_by_one, system, BuildAdapter, Commands, Target, TargetKind, Timed};
 
 const PREFIX: &str = "rb:";
 
@@ -412,6 +412,9 @@ enum Reported {
         name: String,
         outcome: ItemOutcome,
         reason: Option<String>,
+        /// All of the error's message, and its backtrace.
+        message: Option<String>,
+        stack: Option<String>,
     },
     Ran {
         #[serde(rename = "ran")]
@@ -638,6 +641,11 @@ impl Ruby {
         }
         let out = self.run(&mut cmd, None)?;
         let mut report = Report::default();
+        let code = junit::Code {
+            root: &self.root,
+            dir: &p.dir,
+            innermost: junit::Innermost::First,
+        };
         for file in files::walk(&scratch.0, &[])? {
             if !file.extension().is_some_and(|e| e == "jsonl") {
                 continue;
@@ -652,11 +660,20 @@ impl Ruby {
                         name,
                         outcome,
                         reason,
-                    } => report.items.push(item(
-                        &format!("{}::{name}", p.name),
-                        outcome,
-                        reason.map(|r| clip(&r)),
-                    )),
+                        message,
+                        stack,
+                    } => report.items.push(RunItem {
+                        details: junit::some(ItemDetails {
+                            message: message.map(|m| clip(m.trim())).filter(|m| !m.is_empty()),
+                            at: stack.and_then(|stack| code.place(&stack)),
+                            ..ItemDetails::default()
+                        }),
+                        ..item(
+                            &format!("{}::{name}", p.name),
+                            outcome,
+                            reason.map(|r| clip(&r)),
+                        )
+                    }),
                     Reported::Ran { .. } => report.ran += 1,
                     Reported::Finished { .. } => report.finished += 1,
                 }

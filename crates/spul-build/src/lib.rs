@@ -30,6 +30,7 @@ mod lead;
 mod lock;
 pub mod npm;
 mod output;
+mod place;
 mod projects;
 pub mod python;
 pub mod rerun;

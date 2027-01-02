@@ -1121,6 +1121,10 @@ fn take_code(item: &mut RunItem) {
             .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()));
     if starts && labels.trim_end().split(": ").all(one_word) && is_code {
         item.error_code = Some(code.to_string());
+        let coded = format!("error[{code}]: ");
+        if let Some(said) = item.details.as_mut().and_then(|d| d.message.as_mut()) {
+            *said = said.replacen(&coded, "", 1);
+        }
         item.reason = Some(format!("{before}{message}"));
     }
 }

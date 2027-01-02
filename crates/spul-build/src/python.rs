@@ -36,6 +36,7 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 
+use crate::junit::{Code, Innermost};
 use crate::{files, junit, one_by_one, system, BuildAdapter, Commands, Target, TargetKind, Timed};
 
 const PREFIX: &str = "py:";
@@ -708,6 +709,8 @@ impl Python {
         let report = dir.0.join("report.xml");
         let mut cmd = self.in_venv(p, dep_hash);
         cmd.args(["-m", "pytest", "-q", "-p", "no:cacheprovider"])
+            // What a failed test printed.
+            .args(["-o", "junit_logging=all"])
             .arg(format!("--junitxml={}", report.display()));
         // A nested project's tests are its own.
         for n in &p.nested {
@@ -718,7 +721,7 @@ impl Python {
         if out.status.code() == Some(5) {
             return Ok(Vec::new());
         }
-        reported(p, &report, &out)
+        reported(&self.root, p, &report, &out)
     }
 
     /// The project's tests as Django runs them, with the project's own test
@@ -747,18 +750,23 @@ impl Python {
                 p.dir.display()
             )));
         }
-        reported(p, &report, &out)
+        reported(&self.root, p, &report, &out)
     }
 }
 
 /// The items a run of `p`'s tests reported, and one for the project when the
 /// run failed and no test says so.
-fn reported(p: &Project, report: &Path, out: &Output) -> ToolResult<Vec<RunItem>> {
+fn reported(root: &Path, p: &Project, report: &Path, out: &Output) -> ToolResult<Vec<RunItem>> {
     let xml = std::fs::read_to_string(report).unwrap_or_default();
     let mut found = if xml.trim().is_empty() {
         Vec::new()
     } else {
-        junit::parse_named(&xml, |case| match case.class {
+        let code = Code {
+            root,
+            dir: &p.dir,
+            innermost: Innermost::Last,
+        };
+        junit::parse_named(&xml, Some(&code), |case| match case.class {
             Some(class) if !class.is_empty() => format!("{}::{class}.{}", p.name, case.name),
             _ => format!("{}::{}", p.name, case.name),
         })?

@@ -24,7 +24,16 @@ export class SpulError extends Error {
   }
 }
 
+/** `error`, as if thrown where `site` was. */
+function from(site: { stack?: string }, error: Error): Error {
+  const frames = site.stack?.split("\n").filter((line) => /^\s+at /.test(line)) ?? [];
+  if (frames.length > 0) error.stack = [`${error.name}: ${error.message}`, ...frames].join("\n");
+  return error;
+}
+
 interface Pending {
+  /** Where the call was made. */
+  site: { stack?: string };
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
 }
@@ -51,8 +60,11 @@ export class SpulClient implements Caller {
 
   call<M extends Method>(method: M, params: Methods[M]["params"]): Promise<Methods[M]["result"]> {
     const id = this.#nextId++;
+    // The reply's own stack has nothing of the test that asked.
+    const site: Pending["site"] = {};
+    Error.captureStackTrace(site, this.call);
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      this.#pending.set(id, { site, resolve: resolve as (v: unknown) => void, reject });
       this.#socket.send(JSON.stringify(request(id, method, params)));
     });
   }
@@ -70,7 +82,7 @@ export class SpulClient implements Caller {
     const pending = this.#pending.get(reply.id);
     if (!pending) return;
     this.#pending.delete(reply.id);
-    if ("error" in reply) pending.reject(new SpulError(reply.error));
+    if ("error" in reply) pending.reject(from(pending.site, new SpulError(reply.error)));
     else pending.resolve(reply.result);
   }
 

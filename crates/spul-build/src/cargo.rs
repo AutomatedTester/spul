@@ -15,6 +15,7 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 
+use crate::junit::{Code, Innermost};
 use crate::{files, junit, one_by_one, system, BuildAdapter, Commands, Target, TargetKind, Timed};
 
 /// Files at the workspace root that feed every crate's hash.
@@ -588,7 +589,12 @@ impl Cargo {
         let out = self.run(&nextest_args(packages, &config))?;
         match std::fs::read_to_string(&report) {
             Ok(xml) => {
-                let mut items = junit::parse(&xml)?;
+                let code = Code {
+                    root: &self.root,
+                    dir: &self.root,
+                    innermost: Innermost::First,
+                };
+                let mut items = junit::parse_of(&xml, Some(&code))?;
                 items.sort_by(|a, b| a.name.cmp(&b.name));
                 Ok((Some(items), out))
             }

@@ -19,6 +19,7 @@ use spul_protocol::{
 
 use crate::built::{Built, Files};
 use crate::driver::Config;
+use crate::junit::{Code, Innermost};
 use crate::output::Written;
 use crate::projects::{self, Manager, Package};
 use crate::world::{normalize, resolve, Modules};
@@ -676,15 +677,20 @@ impl Npm {
             let reports = Reports::new()?;
             let out = self.script(script, p, Some((&reports, dep_hash)))?;
             let mut found = Vec::new();
+            let code = Code {
+                root: &self.root,
+                dir: &p.dir,
+                innermost: Innermost::First,
+            };
             for xml in reports.read() {
-                found.extend(junit::parse_named(&xml, |case| {
+                found.extend(junit::parse_named(&xml, Some(&code), |case| {
                     let mut parts = case.suites.to_vec();
                     parts.push(case.name);
                     format!("{}::{}", p.name, parts.join(" > "))
                 })?);
             }
             for json in reports.read_all("json") {
-                found.extend(runners::parse(&json, &p.name, &p.dir)?);
+                found.extend(runners::parse(&json, &p.name, &code)?);
             }
             if found.is_empty() {
                 // No report: the script's exit status is the result.
@@ -755,6 +761,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect, stripVTControlCharacters } from "node:util";
 const DIR = __DIR__;
+const KNOWN = __KNOWN__;
 const oneLine = (said) => said.trim().replace(/\s*\n\s*/g, " ");
 // Anything can be thrown, also what is no text and can't be made into it.
 const text = (thrown) => oneLine([thrown, thrown?.message].find((t) => typeof t === "string" && t) ?? inspect(thrown));
@@ -817,7 +824,28 @@ const ended = ({ exitCode, signal }, stderr, diagnostics) => {
   return `exited with code ${exitCode}${hangs ? `: ${hangs.trim()}` : ""}`;
 };
 
+// As much of what a test printed as is kept: the end.
+const MOST = 16 * 1024;
+const end = (said) => {
+  const plain = stripVTControlCharacters(said);
+  if (plain.length <= MOST) return plain;
+  const kept = plain.slice(-MOST);
+  return `…\n${kept.slice(kept.indexOf("\n") + 1)}`;
+};
+
+// What Node warns of is no test's doing.
+const own = (stderr) => stderr.replace(/^\(node:\d+\) .*Warning: .*\n(?:\(Use `node --trace-.*\n)?/gm, "");
+
+// Has the report give what is known of an error in place of the error, in JSON
+// (junit.rs reads it): junit asks an error itself how it reads.
+const tell = (error, known) => {
+  const json = KNOWN + JSON.stringify(known);
+  Object.defineProperty(error, inspect.custom, { value: () => json, configurable: true });
+};
+
 async function* withReasons(source) {
+  const printed = new Map();
+  const tests = new Map();
   const events = [];
   const stderr = new Map();
   const diagnostics = new Map();
@@ -827,6 +855,12 @@ async function* withReasons(source) {
     if (!file) continue;
     const path = resolve(file);
     if (event.type === "test:stderr") stderr.set(path, (stderr.get(path) ?? "") + message);
+    if (event.type === "test:stderr" || event.type === "test:stdout") {
+      const said = event.type === "test:stderr" ? own(message) : message;
+      printed.set(path, ((printed.get(path) ?? "") + said).slice(-2 * MOST));
+    }
+    const ends = event.type === "test:pass" || event.type === "test:fail";
+    if (ends && event.data.details?.type !== "suite") tests.set(path, (tests.get(path) ?? 0) + 1);
     if (event.type === "test:diagnostic") diagnostics.set(path, [...(diagnostics.get(path) ?? []), message]);
   }
   for (const event of events) {
@@ -839,7 +873,27 @@ async function* withReasons(source) {
     // Only the error of a file's process has an exit code.
     if (error?.message === "test failed" && error.exitCode !== undefined) {
       const path = resolve(event.data.name);
-      error.message = ended(error, stderr.get(path) ?? "", diagnostics.get(path) ?? []);
+      const said = stderr.get(path) ?? "";
+      error.message = ended(error, said, diagnostics.get(path) ?? []);
+      // The stack is in what it wrote.
+      tell(error, { message: error.message, stack: said, output: end(printed.get(path) ?? "") });
+    } else if (error && error.failureType !== "subtestsFailed") {
+      const { cause } = error;
+      const message = error.failureType === "hookFailed" ? error.message : cause?.message;
+      // Spul's client knows what each test printed. Of another test, only what
+      // its whole file did, which is said once.
+      let output = cause?.spulOutput;
+      const path = event.data.file && resolve(event.data.file);
+      if (typeof output !== "string" && printed.has(path)) {
+        output = printed.get(path);
+        if (output.trim() && tests.get(path) > 1) output = `(from all the tests in ${where(`${path}:1`)?.slice(0, -2)})\n${output}`;
+        printed.delete(path);
+      }
+      tell(error, {
+        message: stripVTControlCharacters(typeof message === "string" && message ? message : error.message),
+        stack: typeof cause?.stack === "string" ? cause.stack : undefined,
+        output: typeof output === "string" ? end(output) : undefined,
+      });
     }
     yield event;
   }
@@ -867,7 +921,9 @@ impl Reports {
                 serde_json::to_string(&dir.to_string_lossy()).map_err(std::io::Error::other)?;
             std::fs::write(
                 dir.join("reporter.mjs"),
-                REPORTER.replace("__DIR__", &quoted),
+                REPORTER
+                    .replace("__DIR__", &quoted)
+                    .replace("__KNOWN__", &format!("{:?}", junit::KNOWN)),
             )?;
             std::fs::write(
                 dir.join("ask.mjs"),

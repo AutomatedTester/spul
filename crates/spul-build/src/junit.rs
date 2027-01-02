@@ -3,16 +3,24 @@
 
 use std::time::Duration;
 
+use serde::Deserialize;
 use spul_protocol::{
-    protocol::{ItemOutcome, RunItem},
+    protocol::{ItemDetails, ItemOutcome, RunItem},
     tool::{ToolError, ToolResult},
 };
+
+pub use crate::place::{Code, Innermost};
 
 /// Reads every `<testcase>` in the document, however deeply its suites
 /// nest. Items are named `classname::name`, or just `name` when the case
 /// has no class name.
 pub fn parse(xml: &str) -> ToolResult<Vec<RunItem>> {
-    parse_named(xml, |case| match case.class {
+    parse_of(xml, None)
+}
+
+/// Like [`parse`], of a report of the tests of `code`.
+pub(crate) fn parse_of(xml: &str, code: Option<&Code>) -> ToolResult<Vec<RunItem>> {
+    parse_named(xml, code, |case| match case.class {
         Some(class) if !class.is_empty() => format!("{class}::{}", case.name),
         _ => case.name.to_string(),
     })
@@ -47,8 +55,13 @@ pub struct Case<'a> {
     pub name: &'a str,
 }
 
-/// Like [`parse`], naming each item with `item_name`.
-pub fn parse_named(xml: &str, item_name: impl Fn(Case) -> String) -> ToolResult<Vec<RunItem>> {
+/// Like [`parse`], naming each item with `item_name`. Given whose tests they
+/// are, one that failed has details too.
+pub fn parse_named(
+    xml: &str,
+    code: Option<&Code>,
+    item_name: impl Fn(Case) -> String,
+) -> ToolResult<Vec<RunItem>> {
     let doc = roxmltree::Document::parse(xml)
         .map_err(|e| ToolError::Internal(format!("unreadable JUnit report: {e}")))?;
     let items = doc
@@ -67,7 +80,9 @@ pub fn parse_named(xml: &str, item_name: impl Fn(Case) -> String) -> ToolResult<
                 name: case.attribute("name").unwrap_or_default(),
             });
             let child = |tag: &str| case.children().find(|c| c.has_tag_name(tag));
+            let mut details = None;
             let (outcome, reason) = if let Some(f) = child("failure").or_else(|| child("error")) {
+                details = code.and_then(|code| self::details(f, case, code));
                 let output = [Some(f), child("system-err"), child("system-out")];
                 (
                     ItemOutcome::Fail,
@@ -92,11 +107,70 @@ pub fn parse_named(xml: &str, item_name: impl Fn(Case) -> String) -> ToolResult<
                 outcome,
                 reason,
                 error_code: None,
-                details: None,
+                details,
             }
         })
         .collect();
     Ok(items)
+}
+
+/// What the text of a failure starts with when it is not for people: the
+/// reporter that `npm.rs` gives Node.js writes what it knows in JSON there,
+/// as an attribute of the report would lose the line breaks.
+pub(crate) const KNOWN: &str = "spul-knows:";
+
+/// What the reporter writes after [`KNOWN`].
+#[derive(Deserialize)]
+struct Known {
+    message: Option<String>,
+    stack: Option<String>,
+    output: Option<String>,
+}
+
+/// What the report says of a failure, `f` of `case`, beside its reason.
+fn details(
+    f: roxmltree::Node<'_, '_>,
+    case: roxmltree::Node<'_, '_>,
+    code: &Code,
+) -> Option<Box<ItemDetails>> {
+    let text = f.text().unwrap_or_default();
+    let known = text.trim_start().strip_prefix(KNOWN);
+    let known = known.and_then(|json| serde_json::from_str(json).ok());
+    let known = known.unwrap_or_else(|| Known {
+        message: f.attribute("message").map(str::to_owned),
+        stack: Some(text.to_owned()),
+        output: printed(case),
+    });
+    some(ItemDetails {
+        message: known.message.filter(|m| !m.trim().is_empty()),
+        at: known.stack.and_then(|stack| code.place(&stack)),
+        output: known.output.filter(|o| !o.trim().is_empty()),
+        ..ItemDetails::default()
+    })
+}
+
+/// `details`, unless there are none.
+pub(crate) fn some(details: ItemDetails) -> Option<Box<ItemDetails>> {
+    (details != ItemDetails::default()).then(|| Box::new(details))
+}
+
+/// What pytest kept of what a test wrote, without the line above each part.
+/// Of other reports nothing is taken: nextest's has the whole of a run.
+fn printed(case: roxmltree::Node<'_, '_>) -> Option<String> {
+    let outputs = case
+        .children()
+        .filter(|c| c.has_tag_name("system-out") || c.has_tag_name("system-err"));
+    let mut said = String::new();
+    for text in outputs.filter_map(|c| c.text()) {
+        let Some((heading, rest)) = text.trim_start().split_once('\n') else {
+            continue;
+        };
+        let heading = heading.trim_matches(['-', ' ']);
+        if matches!(heading, "Captured Out" | "Captured Err" | "Captured Log") {
+            said += rest;
+        }
+    }
+    Some(crate::runners::uncoloured(&said)).filter(|s| !s.trim().is_empty())
 }
 
 /// Why Spul could not run a test, when that is why it was skipped. A test
@@ -478,7 +552,7 @@ note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose bac
           <testsuite name="Y"><testsuite name="inner"><testcase name="same" classname="test"/></testsuite></testsuite>
           <testcase name="top" classname="test"/>
         </testsuites>"#;
-        let items = parse_named(xml, |case| {
+        let items = parse_named(xml, None, |case| {
             let mut parts: Vec<&str> = case.suites.to_vec();
             parts.push(case.name);
             parts.join(" > ")
