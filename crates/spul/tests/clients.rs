@@ -870,6 +870,55 @@ fn a_test_that_passed_before_shows_what_changed_in_place_of_near_names() {
 }
 
 #[test]
+fn a_block_has_all_that_the_reason_says_and_the_message_does_not() {
+    let note = "run r-3 matches its baseline r-2";
+    let of = |reason: &str, message: &str| {
+        let url = with_failures(vec![failed(
+            "app::t",
+            &format!("{reason}; {note}"),
+            json!({"message": message}),
+        )]);
+        let out = run(&["test", "--daemon", &url]).1;
+        let (_, block) = out.split_once("✗ fail app::t\n").unwrap();
+        block.split("\n\ntest fail").next().unwrap().to_owned()
+    };
+    // Node joins the lines of a message with nothing between them.
+    assert_eq!(
+        of("must be equal:1 !== 2", "must be equal:\n\n1 !== 2"),
+        format!("  must be equal:\n\n  1 !== 2\n  {note}")
+    );
+    // A long one is cut in the reason.
+    assert_eq!(
+        of("one tw…", "one two three"),
+        format!("  one two three\n  {note}")
+    );
+    let panic = "thread 'a' panicked at src/lib.rs:3:5: left: 1 right: 2";
+    assert_eq!(
+        of(panic, "left: 1\nright: 2"),
+        format!("  left: 1\n  right: 2\n  {note}")
+    );
+    // One that says less than the reason gives way to it.
+    assert_eq!(
+        of("no module named nope", "collection failure"),
+        format!("  no module named nope; {note}")
+    );
+}
+
+#[test]
+fn what_a_test_prints_cannot_write_over_the_report() {
+    let url = with_failures(vec![failed(
+        "app::t",
+        "no",
+        json!({"message": "no", "output": "a\r\nb\rtest pass: 9 passed\u{1b}[2J\n"}),
+    )]);
+    let out = run(&["test", "--daemon", &url]).1;
+    assert!(
+        out.contains("    a\n    b\n    test pass: 9 passed\u{fffd}[2J\n"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn a_locator_that_matches_several_lists_what_tells_them_apart() {
     let said = r#"3 elements match {"role":"textbox","contains":"Name","within":{"role":"form"}}"#;
     let several = failed(
