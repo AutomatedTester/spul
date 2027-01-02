@@ -1039,3 +1039,25 @@ async fn a_drop_that_only_a_frame_of_another_site_hears_is_not_denied() {
     assert!(failed.message.contains("cannot tell"), "{failed:?}");
     app.close().await;
 }
+
+#[tokio::test]
+async fn zz_called_off() {
+    for (how, kind) in [
+        ("", "err"),
+        ("carried.addEventListener('dragstart', (e) => e.stopPropagation());", "err"),
+        ("carried.addEventListener('dragstart', (e) => e.stopImmediatePropagation());", "err"),
+        ("carried.ondragstart = () => false;", "ok"),
+        ("window.addEventListener('dragstart', (e) => e.preventDefault());", "ok"),
+        ("carried.ondragstart = (e) => { e.stopPropagation(); e.preventDefault(); };", "ok"),
+    ] {
+        let board = BOARD.replace("</script>", &format!("{how} let n = 0; ondragend = () => log.title = 'end'; </script>"));
+        let page = "<!doctype html><title>Shop</title><iframe src='SITE/board' width=300 height=800></iframe>";
+        let Some(app) = App::open(&[("page", page), ("board", &board)]).await else { return; };
+        let t = std::time::Instant::now();
+        let r = drag(&app, "Carried", "Box").await;
+        println!("{how:?} want {kind} got {:?} {:?}", r.as_ref().map(|_| ()).map_err(|e| &e.data.kind), t.elapsed());
+        drag(&app, "One", "Three").await.unwrap();
+        app.says("One on Three").await;
+        app.close().await;
+    }
+}
