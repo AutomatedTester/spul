@@ -1,0 +1,50 @@
+{
+  "services": {
+    "shop": {
+      "start": [
+        "node",
+        "src/server.js"
+      ],
+      "runtime": "node",
+      "env": {
+        "APP_PORT": "${port}",
+        "METRICS": "http://localhost:${port}/metrics"
+      }
+    },
+    "pricing": {
+      "start": [
+        ".venv/bin/python",
+        "-m",
+        "uvicorn",
+        "pricing:app",
+        "--port",
+        "${port}"
+      ],
+      "runtime": "python",
+      "workers": [
+        [
+          ".venv/bin/python",
+          "-m",
+          "pricing.jobs",
+          "--api=http://localhost:${port}"
+        ]
+      ]
+    },
+    "ledger": {
+      "start": [
+        "./bin/ledger"
+      ],
+      "runtime": "other",
+      "port": 3002
+    }
+  },
+  "slices": {
+    "shop": {
+      "services": [
+        "shop",
+        "pricing",
+        "ledger"
+      ]
+    }
+  }
+}

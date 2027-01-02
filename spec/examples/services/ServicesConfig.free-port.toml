@@ -1,0 +1,20 @@
+# The TOML twin of ServicesConfig.free-port.json: each session gives shop and
+# pricing free ports of their own, and ledger takes only the one it is written
+# for.
+[services.shop]
+start = ["node", "src/server.js"]
+runtime = "node"
+env = { APP_PORT = "${port}", METRICS = "http://localhost:${port}/metrics" }
+
+[services.pricing]
+start = [".venv/bin/python", "-m", "uvicorn", "pricing:app", "--port", "${port}"]
+runtime = "python"
+workers = [[".venv/bin/python", "-m", "pricing.jobs", "--api=http://localhost:${port}"]]
+
+[services.ledger]
+start = ["./bin/ledger"]
+runtime = "other"
+port = 3002
+
+[slices.shop]
+services = ["shop", "pricing", "ledger"]
