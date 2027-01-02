@@ -978,6 +978,8 @@ async fn a_drag_that_would_never_end_is_called_off_once_the_page_had_its_turn() 
             &format!(
                 "Object.defineProperty(navigator, 'platform', {{ value: 'MacIntel' }});\
                  const on = (at, cb, capture) => at.addEventListener('dragstart', cb, capture);\
+                 on(window, (e) => setTimeout(() => {{\
+                   log.textContent = `Cancelled: ${{e.defaultPrevented}}`; }}), true);\
                  {listeners}; </script>"
             ),
         );
@@ -990,6 +992,7 @@ async fn a_drag_that_would_never_end_is_called_off_once_the_page_had_its_turn() 
         let kind = carried.err().map(|e| e.data.kind);
         let expected = (!carries).then_some(ErrorKind::ToolError);
         assert_eq!(kind, expected, "{listeners}");
+        app.says("Cancelled: true").await;
         drag(&app, "One", "Three").await.unwrap();
         app.says("One on Three").await;
         app.close().await;
