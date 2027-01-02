@@ -106,7 +106,10 @@ and where, is in [Supported frameworks](frameworks.md).
 - **A service worker or shared worker may still reach the network** of an app that
   is offline. Chrome stops theirs only in a test with a `[world]`, and Firefox
   not at all. In Firefox, a request that another worker makes in such a test never
-  ends while the app is offline, if the app is at an `http:` address.
+  ends while the app is offline. In Chrome, in a test
+  without a `[world]`, going offline and back online does not reach a worker that
+  another worker started. Nor does being offline reach the worker of a page that
+  the app goes back to meanwhile.
 
 ## Runs that repeat
 

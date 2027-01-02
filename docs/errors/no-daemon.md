@@ -14,7 +14,8 @@ spul test --daemon ws://127.0.0.1:7777
 
 `--daemon` makes a command use a daemon that already runs. The daemon may have
 been stopped, may listen on another port, or may be on a machine that this one
-cannot reach.
+cannot reach. A daemon also refuses a connection to a name other than `localhost`,
+such as `ws://buildbox:7777`, and the message then says so.
 
 ## Fix
 
@@ -25,3 +26,4 @@ cannot reach.
   ```sh
   spul up
   ```
+- To reach one on another machine, use that machine's IP address.
