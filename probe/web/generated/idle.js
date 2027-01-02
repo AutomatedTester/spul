@@ -74,7 +74,7 @@ var __spulIdle = (() => {
       "dragstart",
       (e) => {
         if (!e.isTrusted) return;
-        const now = { start: e, dropped: false, ended: false, cut: false, scrolled: false };
+        const now = { start: e, dropped: false, ended: false, cut: false, scrolled: false, over: null, hit: false };
         carried = now;
         const ended = () => {
           now.ended = true;
@@ -84,14 +84,29 @@ var __spulIdle = (() => {
       },
       { capture: true }
     );
-    win.addEventListener("scroll", () => {
-      if (carried) carried.scrolled = true;
+    win.addEventListener(
+      "dragenter",
+      (e) => {
+        if (e.isTrusted && carried && !carried.scrolled) carried.over = e.target;
+      },
+      { capture: true }
+    );
+    win.addEventListener(
+      "scroll",
+      () => {
+        if (carried && !carried.ended && !carried.dropped) carried.scrolled = true;
+      },
+      { capture: true }
+    );
+    win.addEventListener("scrollend", () => {
+      if (carried) carried.scrolled = false;
     }, { capture: true });
     win.addEventListener(
       "drop",
       (e) => {
         if (!e.isTrusted || !carried) return;
         carried.dropped = true;
+        carried.hit = e.target === carried.over;
         overAfter(DROPPED_MS);
       },
       { capture: true }
@@ -112,7 +127,7 @@ var __spulIdle = (() => {
       return null;
     };
     probe.handlers["drag.ended"] = () => {
-      const missed = carried?.scrolled && !carried.dropped && !carried.start.defaultPrevented;
+      const missed = carried?.scrolled && !carried.hit && !carried.start.defaultPrevented;
       const ended = !carried?.cut && !missed && (!carries() || carried?.dropped === true);
       carried = void 0;
       return ended;
