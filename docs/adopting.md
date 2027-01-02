@@ -154,11 +154,11 @@ code may reach.
 
 ## A server that reads what another package builds
 
-`spul test --affected` and `spul watch` run a package's tests again when its own
-files change, when a package it depends on does, or when the app that `[world]`
-starts for them does. What they cannot see is a server that reads the files of
-another package without a word in `spul.toml`, such as one in Express that
-serves `../web/dist`. Say so for the package of the tests:
+When the app that `[world]` starts or serves changes, `spul test --affected` and
+`spul watch` build it and run the tests that open it. What they cannot see is a server that reads the files of another package
+by their path, when neither `spul.toml` nor the server's own `package.json` names
+that package. One in Express that serves `../web/dist` is like that. Say so for
+the package of the tests:
 
 ```toml
 [build.targets."npm:e2e"]
