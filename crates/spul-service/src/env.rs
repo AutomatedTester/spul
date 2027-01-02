@@ -98,7 +98,7 @@ impl Environment {
     /// database with no URL here is a tool error.
     pub fn for_service(&self, planned: &Planned) -> ToolResult<BTreeMap<String, String>> {
         let mut vars = self.shared(planned, &Member::start(&planned.name))?;
-        vars.insert("PORT".into(), planned.port.to_string());
+        vars.insert("PORT".into(), planned.port()?.to_string());
         Ok(vars)
     }
 
@@ -122,6 +122,10 @@ impl Environment {
             |kind, name, part| {
                 let none = "it has no URL";
                 match kind {
+                    Kind::Port => planned
+                        .port()
+                        .map(|port| port.to_string())
+                        .map_err(|e| e.to_string()),
                     Kind::Service => refs::part(self.service_urls.get(name).ok_or(none)?, part),
                     Kind::Database => self.database_urls.get(name).ok_or(none)?.part(part),
                 }

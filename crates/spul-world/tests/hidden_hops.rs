@@ -181,6 +181,7 @@ fn options(world: World) -> Options {
 async fn services(world: &World, port: u16) -> Arc<ServiceGate> {
     let service = Service {
         port,
+        given: false,
         in_slice: true,
     };
     let services = services::Options {

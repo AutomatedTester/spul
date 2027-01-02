@@ -71,6 +71,7 @@ async fn shut(root: PathBuf, outside: Arc<Outside>) -> ToolResult<Shut> {
     };
     let builder = Service {
         port: 0,
+        given: false,
         in_slice: true,
     };
     let options = Options {

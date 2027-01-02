@@ -17,6 +17,7 @@ pub mod mongodb;
 pub mod mysql;
 pub mod otlp;
 pub mod plan;
+pub mod ports;
 pub mod postgres;
 pub mod redis;
 mod refs;

@@ -51,6 +51,7 @@ use spul_service::{
     hub::{Admits, Hub, HubEvent, Listener, SessionClock as HubClock},
     otlp,
     plan::{plan, Member, Planned},
+    ports::{self, Port},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
     Clocks, DatabaseUrl, Recipe, Redis, Servers,
@@ -601,6 +602,8 @@ pub(crate) struct Live {
     probe: ProbeAccess,
     gate: Arc<ServiceGate>,
     running: Mutex<Vec<Running>>,
+    /// Those that Spul gave its services, until they have stopped.
+    _ports: Vec<Port>,
     /// The slice's services, and those of them with a probe.
     services: Vec<String>,
     probed: BTreeSet<String>,
@@ -2292,7 +2295,7 @@ impl Prepared {
             root,
             world,
             config,
-            planned,
+            mut planned,
             tape,
             tape_path,
             reliance,
@@ -2301,6 +2304,7 @@ impl Prepared {
             databases,
             redis,
         } = self;
+        let ports = ports::give(&mut planned).await?;
         let (recording, code) = recording.unzip();
         let Behind {
             session,
@@ -2394,10 +2398,11 @@ impl Prepared {
         }
         let declared = config.services.iter().flatten();
         let services = declared.map(|(name, service)| {
+            let runs = planned.iter().find(|p| p.name == *name);
             let service = Service {
-                // None listens where one has no port: the slice does not run it.
-                port: service.port.unwrap_or_default(),
-                in_slice: planned.iter().any(|p| p.name == *name),
+                port: runs.map_or(service.port, |p| p.port).unwrap_or_default(),
+                given: service.port.is_none(),
+                in_slice: runs.is_some(),
             };
             (name.clone(), service)
         });
@@ -2542,6 +2547,7 @@ impl Prepared {
             probe,
             gate: Arc::new(gate),
             running: Mutex::new(running),
+            _ports: ports,
             services: planned.iter().map(|p| p.name.clone()).collect(),
             probed,
             probes,

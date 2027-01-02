@@ -125,6 +125,7 @@ fn options(world: World, mode: Mode, tape: Option<Tape>, pricing: Service) -> Op
                 CART.into(),
                 Service {
                     port: 1,
+                    given: false,
                     in_slice: true,
                 },
             ),
@@ -160,6 +161,7 @@ async fn a_call_to_a_service_in_the_slice_reaches_it_and_is_recorded_in_its_trac
     let (port, got) = service(r#"{"total":40}"#).await;
     let live = Service {
         port,
+        given: false,
         in_slice: true,
     };
     let (gate, steps) = gate(World::default(), Mode::Replay, None, live).await;
@@ -240,6 +242,7 @@ async fn a_call_to_a_service_outside_the_slice_is_answered_by_the_world_or_refus
     };
     let away = Service {
         port: 1,
+        given: false,
         in_slice: false,
     };
     let (gate, steps) = gate(world, Mode::Replay, Some(tape), away).await;
@@ -302,6 +305,7 @@ async fn recording_tapes_each_answer_with_the_service_that_gave_it() {
     let (port, _) = service("{}").await;
     let live = Service {
         port,
+        given: false,
         in_slice: true,
     };
     let (gate, steps) = gate(World::default(), Mode::Record, None, live).await;
@@ -335,6 +339,7 @@ async fn what_a_fixture_answers_in_replay_is_not_taped() {
     let (port, _) = service("{}").await;
     let live = Service {
         port,
+        given: false,
         in_slice: true,
     };
     let fixture = serde_json::json!({"fixtures": {"quote": {
@@ -361,6 +366,7 @@ async fn a_service_is_never_answered_from_a_built_app() {
         let world: World = serde_json::from_value(fixture).unwrap();
         let away = Service {
             port: 1,
+            given: false,
             in_slice: false,
         };
         let (gate, steps) = gate(world.clone(), Mode::Replay, None, away).await;
@@ -373,6 +379,7 @@ async fn a_service_is_never_answered_from_a_built_app() {
         let (port, _) = service("{}").await;
         let live = Service {
             port,
+            given: false,
             in_slice: true,
         };
         let (gate, _) = self::gate(world, Mode::Record, None, live).await;
@@ -387,6 +394,7 @@ async fn a_service_is_never_answered_from_a_built_app() {
 async fn a_service_that_cannot_be_reached_fails_the_call() {
     let gone = Service {
         port: 1,
+        given: false,
         in_slice: true,
     };
     let (gate, steps) = gate(World::default(), Mode::Record, None, gone).await;
@@ -410,6 +418,7 @@ async fn spul_sends_a_request_in_at_the_edge() {
     let (port, got) = service("[1]").await;
     let live = Service {
         port,
+        given: false,
         in_slice: true,
     };
     // A fixture that fits is not asked: the request is for the service.
@@ -475,6 +484,7 @@ async fn a_call_is_open_until_it_is_answered_or_its_caller_goes_away() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let live = Service {
         port: listener.local_addr().unwrap().port(),
+        given: false,
         in_slice: true,
     };
     let (gate, steps) = gate(World::default(), Mode::Replay, None, live).await;
@@ -510,6 +520,7 @@ async fn an_answer_from_outside_the_slice_is_not_taped() {
     let (port, _) = service("{}").await;
     let away = Service {
         port,
+        given: false,
         in_slice: false,
     };
     let (gate, _) = gate(World::default(), Mode::Record, None, away).await;
@@ -528,6 +539,7 @@ async fn a_recording_ends_when_it_is_taken() {
     let (port, _) = service("{}").await;
     let live = Service {
         port,
+        given: false,
         in_slice: true,
     };
     let (gate, _) = gate(World::default(), Mode::Record, None, live).await;
@@ -549,7 +561,17 @@ async fn an_open_world_is_never_taped() {
             network: Some(NetworkMode::Open),
             ..Default::default()
         };
-        let (gate, _) = gate(world, Mode::Record, None, Service { port, in_slice }).await;
+        let (gate, _) = gate(
+            world,
+            Mode::Record,
+            None,
+            Service {
+                port,
+                given: false,
+                in_slice,
+            },
+        )
+        .await;
         let answer = call(&gate.url(CART, PRICING).unwrap(), "GET", "/quote", "", "").await;
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         assert!(gate.stop().await.recorded.is_empty());
@@ -562,6 +584,7 @@ async fn stopping_ends_the_calls_under_way_and_tells_their_last_step_first() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let live = Service {
         port: listener.local_addr().unwrap().port(),
+        given: false,
         in_slice: true,
     };
     let (gate, steps) = gate(World::default(), Mode::Record, None, live).await;
@@ -606,6 +629,7 @@ async fn an_answer_the_world_cannot_give_is_spuls_failure() {
     };
     let away = Service {
         port: 1,
+        given: false,
         in_slice: false,
     };
     let (gate, _) = gate(missing, Mode::Replay, Some(tape), away).await;
@@ -646,6 +670,7 @@ async fn the_observer_can_hear_what_a_service_did_before_each_step() {
     let (port, _) = service("{}").await;
     let live = Service {
         port,
+        given: false,
         in_slice: true,
     };
     let waits = Arc::new(Waits::default());
@@ -663,6 +688,7 @@ async fn the_observer_hears_of_a_service_that_took_a_call_and_hung_up() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let live = Service {
         port: listener.local_addr().unwrap().port(),
+        given: false,
         in_slice: true,
     };
     let waits = Arc::new(Waits::default());
@@ -689,6 +715,7 @@ async fn faulty(faults: serde_json::Value) -> (Arc<ServiceGate>, Steps, Arc<Mute
     let (port, got) = service("{}").await;
     let live = Service {
         port,
+        given: false,
         in_slice: true,
     };
     let steps: Steps = Arc::default();
@@ -811,6 +838,7 @@ async fn a_page_s_request_meets_a_fault_by_either_name_of_its_service() {
     let (port, _) = service("{}").await;
     let live = Service {
         port,
+        given: false,
         in_slice: true,
     };
     for url in [
@@ -905,6 +933,7 @@ async fn a_faulted_call_is_never_taped() {
     let (port, _) = service("{}").await;
     let live = Service {
         port,
+        given: false,
         in_slice: true,
     };
     let once = json!([{"kind": "latency", "ms": 1, "match": {"url": "*/slow"}}]);
@@ -925,6 +954,7 @@ async fn faults_begin_when_told_so_that_services_can_start() {
     let (port, _) = service("{}").await;
     let live = Service {
         port,
+        given: false,
         in_slice: true,
     };
     let first = json!([{"kind": "drop", "times": 1, "match": {"url": "*"}}]);
@@ -939,6 +969,7 @@ async fn faults_begin_when_told_so_that_services_can_start() {
 async fn a_fault_that_names_no_declared_service_is_a_tool_error() {
     let away = Service {
         port: 1,
+        given: false,
         in_slice: false,
     };
     for fault in [

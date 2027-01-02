@@ -216,22 +216,29 @@ pub async fn start(
     limit: Duration,
 ) -> ToolResult<Running> {
     let service = &planned.service;
-    if accepts(planned.port).await.is_some() {
+    let port = planned.port()?;
+    // One that Spul gave it was free a moment ago.
+    if service.port.is_some() && accepts(port).await.is_some() {
         return Err(ToolError::Internal(format!(
             "service {}: port {} is already taken by another process",
-            planned.name, planned.port
+            planned.name, port
         )));
     }
     let member = Member::start(&planned.name);
-    let process = Process::spawn(member.to_string(), &service.start, &planned.dir, vars)?;
+    let process = Process::spawn(
+        member.to_string(),
+        &planned.with_port(&service.start)?,
+        &planned.dir,
+        vars,
+    )?;
     let mut running = Running { member, process };
-    running.process.group.listens_on(planned.port);
+    running.process.group.listens_on(port);
     let deadline = Instant::now() + limit;
     loop {
         if let Some(why) = running.why_exited("before it was ready").await {
             return Err(why);
         }
-        let ready = timeout_at(deadline, is_ready(planned.port, service.ready.as_deref())).await;
+        let ready = timeout_at(deadline, is_ready(port, service.ready.as_deref())).await;
         if ready == Ok(true) {
             return Ok(running);
         }
@@ -257,7 +264,8 @@ pub fn start_worker(
     let member = Member::worker(&planned.name, worker);
     let command = planned.workers().get(worker);
     let command = command.map(Vec::as_slice).unwrap_or_default();
-    let process = Process::spawn(member.to_string(), command, &planned.dir, vars)?;
+    let command = planned.with_port(command)?;
+    let process = Process::spawn(member.to_string(), &command, &planned.dir, vars)?;
     Ok(Running { member, process })
 }
 
@@ -385,7 +393,7 @@ fn keep(stream: impl AsyncRead + Unpin + Send + 'static, output: Output) -> Join
 }
 
 /// A connection to `port` on the loopback, IPv4 or IPv6, if it accepts one.
-async fn accepts(port: u16) -> Option<TcpStream> {
+pub(crate) async fn accepts(port: u16) -> Option<TcpStream> {
     for host in ["127.0.0.1", "::1"] {
         if let Ok(Ok(stream)) = timeout(CONNECT, TcpStream::connect((host, port))).await {
             return Some(stream);

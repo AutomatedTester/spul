@@ -300,6 +300,10 @@ fn an_app_has_its_own_names_for_where_its_database_and_services_are() {
             "postgres://ada%40home@127.0.0.1:5433/checkout",
         ),
         ("${HOME} ${services} $${x}", "${HOME} ${services} $${x}"),
+        (
+            "http://localhost:${port}/${portal}?${port}",
+            "http://localhost:4001/${portal}?4001",
+        ),
     ] {
         assert_eq!(given(value), want);
     }

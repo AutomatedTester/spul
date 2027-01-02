@@ -63,6 +63,7 @@ async fn trusts(
     let sink = steps.clone();
     let service = |port| Service {
         port,
+        given: false,
         in_slice: port == 1,
     };
     let options = Options {

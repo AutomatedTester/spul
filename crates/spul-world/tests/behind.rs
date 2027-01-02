@@ -122,7 +122,11 @@ async fn behind_with(
     let heard = Arc::default();
     let port = echo_to(Arc::clone(&heard)).await;
     let world: World = serde_json::from_value(world).unwrap();
-    let service = |port, in_slice| Service { port, in_slice };
+    let service = |port, in_slice| Service {
+        port,
+        given: false,
+        in_slice,
+    };
     let gate = ServiceGate::start(
         services::Options {
             world: world.clone(),

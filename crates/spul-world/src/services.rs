@@ -95,8 +95,12 @@ const HOP_HEADERS: [&str; 10] = [
 /// A declared service, as the gate sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Service {
-    /// The port it listens on, on the loopback.
+    /// The port it listens on, on the loopback, or 0 where it has none.
     pub port: u16,
+    /// Whether the port is one that Spul gave it for this session. What other
+    /// services and a test send it then has its name as the `Host`, which is
+    /// the same in the next.
+    pub given: bool,
     /// Whether the test's slice runs it.
     pub in_slice: bool,
 }
@@ -671,8 +675,8 @@ impl ServiceGate {
     }
 
     /// The service of the slice that `url` names, and the path asked of it:
-    /// `http://<service>/...`, as services know each other, or its declared
-    /// port on this machine.
+    /// `http://<service>/...`, as services know each other, or its port on
+    /// this machine.
     pub fn names(&self, url: &str) -> Option<(String, String)> {
         self.declared(url)
             .filter(|(name, _)| self.shared.in_slice(name))
@@ -1317,19 +1321,20 @@ impl Shared {
         }
     }
 
-    /// Asks the real service, on its declared port, or the real host.
+    /// Asks the real service, on its port, or the real host.
     async fn forward(&self, asked: &Asked) -> Result<Answer, Trouble> {
         if let Some(host) = &asked.outside {
             return self.outside().forward(asked, host).await;
         }
         const REFUSED: Trouble = Trouble::Service(Failure::Refused);
-        let port = match self.options.services.get(&asked.to) {
-            Some(service) => service.port,
-            None => return Err(REFUSED),
-        };
+        let service = self.options.services.get(&asked.to).ok_or(REFUSED)?;
+        let port = service.port;
         let stream = connect(port).await.ok_or(REFUSED)?;
         let mut headers = HeaderMap::new();
-        let own = || HttpValue::from_str(&format!("localhost:{port}")).ok();
+        let own = || match service.given {
+            true => HttpValue::from_str(&asked.to).ok(),
+            false => HttpValue::from_str(&format!("localhost:{port}")).ok(),
+        };
         if let Some(host) = asked.host.clone().or_else(own) {
             headers.insert("host", host);
         }
