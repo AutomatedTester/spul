@@ -863,11 +863,11 @@ var __spulIdle = (() => {
       return this.begin(LOAD);
     }
     /**
-     * Marks the page as on its way to `url`. Call the returned function if
-     * the page hears that this navigation is over.
+     * Marks the page as on its way to `url`, or as waiting for a file from
+     * there. Call the returned function if the page hears that it is over.
      */
     leaving(url, reason = "navigation") {
-      const leaving = { url, end: this.begin(reason) };
+      const leaving = { url, reason, end: this.begin(reason) };
       this.#leaving.add(leaving);
       return () => {
         leaving.end();
@@ -877,6 +877,18 @@ var __spulIdle = (() => {
     /** Calls `then` with each URL that turns out to bring no page. */
     onStaying(then) {
       this.#stayed.push(then);
+    }
+    /**
+     * A file from `url` is complete or given up: ends the first wait for it. A
+     * redirect can have led there, so with none it ends the first for any file.
+     */
+    downloaded(url) {
+      const waits = [...this.#leaving];
+      const wait = waits.find((w) => w.url === url) ?? waits.find((w) => w.reason === DOWNLOAD);
+      this.#stayed.forEach((then) => then(url));
+      if (!wait) return;
+      wait.end();
+      this.#leaving.delete(wait);
     }
     /** Ends the wait for `url`, or for every URL. */
     staying(url) {
@@ -1474,6 +1486,7 @@ var __spulIdle = (() => {
   var CLICK_AFTER_TOUCH_MS = 1e3;
   var WHEEL_SCROLL_FRAMES = 60;
   var SCROLL_QUIET_FRAMES = 5;
+  var DOWNLOAD = "download";
   function isGecko(win) {
     return win.CSS?.supports?.("-moz-appearance", "none") === true;
   }
@@ -1848,11 +1861,25 @@ var __spulIdle = (() => {
       cancelAnimationFrame(id);
     };
   }
+  var BURST = 10;
+  function downloadLimit() {
+    let count = 0;
+    let first = 0;
+    return (at) => {
+      if (count >= BURST) {
+        if (at - first <= 1e3) return true;
+        count = 0;
+      }
+      if (count++ === 0) first = at;
+      return false;
+    };
+  }
   function trackLeaving(win, tracker, setTimeout, isChild) {
     const navigation = win.navigation;
     if (!navigation) return;
     let settingOff;
     const leaving = /* @__PURE__ */ new WeakMap();
+    const leftOut = isGecko(win) ? () => false : downloadLimit();
     navigation.addEventListener("navigate", (e) => {
       if (e.destination.sameDocument) {
         if (e.hashChange) settingOff?.();
@@ -1862,10 +1889,20 @@ var __spulIdle = (() => {
         return;
       }
       settingOff?.();
-      if (typeof e.downloadRequest === "string" || !BRINGS_A_PAGE.test(e.destination.url)) return;
-      const over = tracker.leaving(e.destination.url, isChild ? "leaving" : "navigation");
+      const downloads = typeof e.downloadRequest === "string";
+      if (!downloads && !BRINGS_A_PAGE.test(e.destination.url)) return;
+      if (downloads && leftOut(e.timeStamp)) {
+        win.console?.warn(
+          `Chrome saves at most ${BURST} files that a page downloads within a second. It left out ${e.destination.url}`
+        );
+        return;
+      }
+      const away = isChild ? "leaving" : "navigation";
+      const over = tracker.leaving(e.destination.url, downloads ? DOWNLOAD : away);
       leaving.set(e, over);
-      e.signal.addEventListener("abort", over);
+      e.signal.addEventListener("abort", () => {
+        if (!downloads || e.defaultPrevented) over();
+      });
     });
     const event = win.NavigateEvent?.prototype;
     const intercept = event?.intercept;
@@ -1926,7 +1963,7 @@ var __spulIdle = (() => {
   function isLinkHere(n) {
     const link = n;
     if (link.localName !== "a" && link.localName !== "area") return false;
-    if (!link.hasAttribute?.("href") || link.hasAttribute("download")) return false;
+    if (!link.hasAttribute?.("href")) return false;
     return typeof link.target !== "string" || /^(_self|_top|_parent)?$/i.test(link.target);
   }
   function byFinger(e) {
@@ -2367,7 +2404,9 @@ var __spulIdle = (() => {
       return null;
     };
     probe.handlers["navigation.ended"] = (command) => {
-      tracker.staying(command.url);
+      const { url, download } = command;
+      if (download) tracker.downloaded(url);
+      else tracker.staying(url);
       return null;
     };
   }

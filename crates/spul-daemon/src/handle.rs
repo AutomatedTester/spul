@@ -11,6 +11,8 @@
 //!   `timeline.query` would select them. It lasts as long as the run.
 //! - `h:f.<run>.<seq>`: the image of a run's frame event `seq`, read
 //!   whole. It lasts as long as the run.
+//! - `h:d.<run>.<seq>`: the file that a run's log event `seq` says was
+//!   downloaded, read whole. It lasts as long as the run.
 //! - `h:b.<run>.<seq>`: what the request that begins at a run's event `seq`
 //!   sent, read whole. It lasts as long as the run.
 //! - `h:s.<daemon>.<n>.<offset>`: a cut list from `offset` on, kept in
@@ -46,6 +48,10 @@ pub enum Handle {
         streams: Option<Vec<Stream>>,
     },
     Frame {
+        run: String,
+        seq: u64,
+    },
+    Download {
         run: String,
         seq: u64,
     },
@@ -128,6 +134,7 @@ impl Handle {
                 format!("h:e.{}.{from}.{to}.{mask}", hex(run))
             }
             Handle::Frame { run, seq } => format!("h:f.{}.{seq}", hex(run)),
+            Handle::Download { run, seq } => format!("h:d.{}.{seq}", hex(run)),
             Handle::Body { run, seq } => format!("h:b.{}.{seq}", hex(run)),
             Handle::Stash { daemon, n, offset } => format!("h:s.{daemon}.{n}.{offset}"),
         }
@@ -184,11 +191,12 @@ impl Handle {
                     streams,
                 })
             }
-            "f" => {
+            "f" | "d" => {
                 let (run, seq) = rest.split_once('.')?;
-                Some(Handle::Frame {
-                    run: unhex(run)?,
-                    seq: number(seq)?,
+                let (run, seq) = (unhex(run)?, number(seq)?);
+                Some(match kind {
+                    "f" => Handle::Frame { run, seq },
+                    _ => Handle::Download { run, seq },
                 })
             }
             "b" => {
@@ -344,6 +352,10 @@ mod tests {
                 from: 0,
                 to: None,
                 streams: None,
+            },
+            Handle::Download {
+                run: "run-1".into(),
+                seq: 3,
             },
             Handle::Frame {
                 run: "r-18f.p1-3".into(),

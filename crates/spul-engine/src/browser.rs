@@ -32,20 +32,23 @@ use spul_browser::{
     browser::{Browser, BrowserKind, LaunchOptions},
     counts,
     finder::Finder,
-    record::Recorder,
+    record::{Recorder, NAME_SHARED},
     BrowserSession, HistoryStep, Traversed,
 };
 use spul_build::components::page_url;
-use spul_daemon::engine::{EngineResult, Session};
+use spul_daemon::{
+    engine::{EngineResult, Session},
+    handle::Handle,
+};
 use spul_diverge::baseline::CheckedOut;
 use spul_protocol::{
     protocol::{
         ActPerformParams, ActPerformResult, AppLifecycleParams, AppLifecycleResult, AppOpenParams,
         AppOpenResult, AssertHistoryParams, AssertResult, AssertStateParams, Choice,
         ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
-        ComponentMountResult, Error, ErrorKind, EventMatcher, HttpSendParams, HttpSendResult,
-        Lifecycle, Node, Outcome, Platform, PlatformName, ProbeClockConfig, SnapshotInfo,
-        SnapshotRestoreParams, SnapshotSaveParams, SnapshotState,
+        ComponentMountResult, Download, Error, ErrorKind, EventMatcher, HttpSendParams,
+        HttpSendResult, Lifecycle, Node, Outcome, Platform, PlatformName, ProbeClockConfig,
+        SnapshotInfo, SnapshotRestoreParams, SnapshotSaveParams, SnapshotState,
     },
     timeline::{
         ClockBody, ClockMode, ComponentMountedBody, ComponentMountedEvent, LifecycleBody,
@@ -150,6 +153,10 @@ const FRAME_CEILING: Duration = Duration::from_secs(5);
 struct Tracked {
     inner: Arc<dyn TimelineWriter>,
     last_action: Mutex<Option<u64>>,
+    /// The files downloaded since they were last asked for.
+    downloads: Mutex<Vec<Download>>,
+    /// The name of one of them that another took the place of.
+    replaced: Mutex<Option<String>>,
     /// The gate's decisions, once the session's network is gated: network
     /// events are written with them (see [`gate::Annotator`]).
     annotator: std::sync::OnceLock<gate::Annotator>,
@@ -171,6 +178,8 @@ impl Tracked {
         Tracked {
             inner: Arc::new(run),
             last_action: Mutex::new(None),
+            downloads: Mutex::default(),
+            replaced: Mutex::default(),
             annotator: std::sync::OnceLock::new(),
             undecided: Mutex::default(),
             quiet: std::sync::atomic::AtomicBool::new(false),
@@ -185,6 +194,21 @@ impl Tracked {
             // One the run cannot take fails its next event too, which the
             // recorder reports.
             let _ = self.append_from(Stream::Network, cause.as_deref(), None, body);
+        }
+    }
+
+    fn take_downloads(&self) -> EngineResult<Vec<Download>> {
+        let downloads = std::mem::take(&mut *self.downloads.lock().expect("downloads lock"));
+        let replaced = self.replaced.lock().expect("replaced lock").take();
+        match replaced {
+            None => Ok(downloads),
+            Some(name) => Err(Error::new(
+                ErrorKind::ToolError,
+                format!(
+                    "the action downloaded more than one file named {name:?} at once, and the \
+                     browser saved each over the last: Spul cannot tell what was in them"
+                ),
+            )),
         }
     }
 
@@ -223,6 +247,14 @@ impl TimelineWriter for Tracked {
                 annotator.annotate(&mut body);
             }
         }
+        if stream == Stream::Log && body["error"] == NAME_SHARED {
+            let name = body["text"].as_str().map(str::to_owned);
+            *self.replaced.lock().expect("replaced lock") = name;
+        }
+        let saved = body["bytes"].as_u64().filter(|_| {
+            stream == Stream::Log && body["source"] == "download" && body["file"].is_string()
+        });
+        let saved = saved.zip(body["text"].as_str().map(str::to_owned));
         let mut traces = self.traces.lock().expect("traces lock");
         let (traces, next) = &mut *traces;
         // A writer that knows its event's origin (a service's) says so.
@@ -234,6 +266,16 @@ impl TimelineWriter for Tracked {
                 .append_from(stream, cause.as_deref(), Some(&origin), body)?
         };
         *next = seq + 1;
+        if let Some((bytes, name)) = saved {
+            let (run, seq) = (self.run().to_owned(), seq);
+            let handle = Handle::Download { run, seq }.render();
+            let mut downloads = self.downloads.lock().expect("downloads lock");
+            downloads.push(Download {
+                name,
+                bytes,
+                handle,
+            });
+        }
         if stream == Stream::Action {
             *self.last_action.lock().expect("last action lock") = Some(seq);
         }
@@ -505,6 +547,16 @@ impl Live {
                 self.note(&result, |_: &&Page| Outcome::Pass);
                 result
             }
+        }
+    }
+
+    /// Keeps the files that the page downloads from now on. An app's can as it
+    /// opens. A mounted component's do once something is done to it, so a
+    /// session that only looks at one never asks the browser for this.
+    async fn save_downloads(&self) -> ToolResult<()> {
+        match &self.place {
+            Place::Page(page) => page.tab.save_downloads().await,
+            Place::Native(_) => Ok(()),
         }
     }
 
@@ -1247,7 +1299,7 @@ impl Browsers {
         let started = Instant::now();
         let run = Redacted::new(store.create_run(&session.run, run)?, redactor);
         let writer = Arc::new(Tracked::new(run, seed));
-        let recorder = Recorder::start(browser.bidi().events(), writer.clone());
+        let recorder = Recorder::saving(browser.bidi().events(), writer.clone(), tab.downloads());
         let running = Mutex::new(None);
         let probes = async {
             if !closed.is_empty() {
@@ -1632,6 +1684,7 @@ impl Browsers {
         params: AppOpenParams,
     ) -> EngineResult<AppOpenResult> {
         let live = self.get(session).await?;
+        live.save_downloads().await?;
         live.opened.store(true, Ordering::SeqCst);
         if let Some(gate) = live.gate.lock().await.as_ref() {
             gate.opening_app(&params.url);
@@ -1672,6 +1725,9 @@ impl Browsers {
     ) -> EngineResult<ActPerformResult> {
         let live = self.get(session).await?;
         live.writer.trace(Traces::acting);
+        live.save_downloads().await?;
+        // What came between two actions is no doing of this one's.
+        let _ = live.writer.take_downloads();
         let result = {
             // Only borrowed while the holder is taken: the gate stays free
             // for the rest of the session while the action runs.
@@ -1703,6 +1759,12 @@ impl Browsers {
         };
         let result = live.unless_misled(result).await;
         live.end_trace().await;
+        let result = result.and_then(|done: ActPerformResult| {
+            Ok(ActPerformResult {
+                downloads: Some(live.writer.take_downloads()?).filter(|d| !d.is_empty()),
+                ..done
+            })
+        });
         live.note(&result, |r| r.outcome);
         let cause = live
             .writer
@@ -1977,6 +2039,7 @@ impl Browsers {
         let (Some(clock), Some(documents)) = (&live.clock, live.documents()) else {
             return Err(real_clock(&live.place));
         };
+        live.save_downloads().await?;
         // What the timers that fall due lead to.
         live.writer.trace(|t| t.calling("clock"));
         let front = live.front().await;
