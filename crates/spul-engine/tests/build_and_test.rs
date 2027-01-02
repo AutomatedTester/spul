@@ -28,6 +28,9 @@ struct Fake {
     /// how the run ends.
     sessions: Vec<(&'static str, &'static str, RunOutcome)>,
     timelines: std::path::PathBuf,
+    /// The outcomes each target's test is reported with, in place of the
+    /// one in `test_outcome`.
+    outcomes: Vec<ItemOutcome>,
 }
 
 impl BuildAdapter for Fake {
@@ -91,9 +94,14 @@ impl BuildAdapter for Fake {
             .lock()
             .unwrap()
             .unwrap_or(ItemOutcome::Pass);
+        let outcomes = match &self.outcomes[..] {
+            [] => &[outcome],
+            several => several,
+        };
         Ok(targets
             .iter()
-            .map(|t| RunItem {
+            .flat_map(|t| outcomes.iter().map(move |outcome| (t, *outcome)))
+            .map(|(t, outcome)| RunItem {
                 name: t.clone(),
                 outcome,
                 reason: Some("fake".into()),
@@ -196,6 +204,42 @@ async fn the_sessions_of_a_failed_test_did_not_pass() {
         assert_eq!(outcome("s-2"), ToolError);
         assert_eq!(outcome("s-3"), Pass);
         assert_eq!(outcome("s-0"), Pass);
+    }
+}
+
+/// A suite that runs in two browsers reports a test once for each, and one
+/// that saw the app fail has said which run that was.
+#[tokio::test]
+async fn a_pass_is_kept_where_the_failure_was_another_runs() {
+    use RunOutcome::{Fail, Pass};
+    let (name, twice) = ("fake:lib-tests", [ItemOutcome::Pass, ItemOutcome::Fail]);
+    for (items, sessions) in [
+        (&twice[..], vec![("s-1", name, Pass), ("s-2", name, Pass)]),
+        (&twice[1..], vec![("s-1", name, Pass), ("s-2", name, Fail)]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine(
+            &dir,
+            Fake {
+                outcomes: items.to_vec(),
+                sessions: sessions.clone(),
+                timelines: dir.path().join("timelines"),
+                ..Fake::default()
+            },
+        );
+        let all = TestRunParams {
+            selection: Selection::All,
+            filter: None,
+            max_bytes: None,
+        };
+        e.test("r-1", all).await.unwrap();
+        for (id, _, outcome) in sessions {
+            assert_eq!(
+                e.run_info(id).unwrap().outcome,
+                outcome,
+                "{id} of {items:?}"
+            );
+        }
     }
 }
 
