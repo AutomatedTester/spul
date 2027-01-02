@@ -376,6 +376,7 @@ impl Driver {
                                 outcome: ItemOutcome::Skipped,
                                 reason: Some(reason.clone()),
                                 error_code: None,
+                                details: None,
                             })
                             .collect(),
                     ));
@@ -1003,6 +1004,7 @@ impl Results {
                 outcome: ItemOutcome::Skipped,
                 reason: Some(reason.clone()),
                 error_code: None,
+                details: None,
             })
             .collect()
     }
@@ -1081,6 +1083,7 @@ fn tool_error(name: &str, e: &ToolError) -> RunItem {
         outcome: ItemOutcome::ToolError,
         reason: Some(e.to_string()),
         error_code: e.code().map(|c| c.to_string()),
+        details: None,
     }
 }
 
@@ -1216,6 +1219,7 @@ mod tests {
                     outcome: self.outcome(t),
                     reason: None,
                     error_code: None,
+                    details: None,
                 })
                 .collect())
         }
@@ -1259,6 +1263,7 @@ mod tests {
                 outcome: ItemOutcome::Pass,
                 reason: None,
                 error_code: None,
+                details: None,
             }])
         }
     }
@@ -1280,12 +1285,14 @@ mod tests {
                             outcome,
                             reason: Some(why.to_string()),
                             error_code: None,
+                            details: None,
                         },
                         _ => RunItem {
                             name: format!("{t}::{n}"),
                             outcome: self.outcome(t),
                             reason: None,
                             error_code: None,
+                            details: None,
                         },
                     })
                 })
@@ -1691,6 +1698,7 @@ mod tests {
             name: name.into(),
             outcome,
             reason: None,
+            details: None,
         };
         let result = NodeResult {
             hash: String::new(),
@@ -1712,6 +1720,7 @@ mod tests {
                 outcome,
                 reason: Some(reason.into()),
                 error_code: None,
+                details: None,
             };
             take_code(&mut item);
             (item.error_code, item.reason.unwrap())
@@ -2115,6 +2124,7 @@ mod tests {
                 outcome: ItemOutcome::Pass,
                 reason: None,
                 error_code: None,
+                details: None,
             }])
         }
     }
@@ -2428,6 +2438,7 @@ mod tests {
             outcome: o,
             reason: None,
             error_code: None,
+            details: None,
         };
         use ItemOutcome::*;
         let o = |v: Vec<ItemOutcome>| Report::from_items(v.into_iter().map(item).collect()).outcome;

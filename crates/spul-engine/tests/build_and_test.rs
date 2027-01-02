@@ -60,6 +60,7 @@ impl BuildAdapter for Fake {
                 outcome: ItemOutcome::Pass,
                 reason: None,
                 error_code: None,
+                details: None,
             })
             .collect())
     }
@@ -81,6 +82,7 @@ impl BuildAdapter for Fake {
                 outcome,
                 reason: Some("fake".into()),
                 error_code: None,
+                details: None,
             })
             .collect())
     }
