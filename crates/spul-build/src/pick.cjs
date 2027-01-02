@@ -43,7 +43,10 @@ const known = parseInt(process.versions.node) >= 22;
 const first = known && isMainThread && runs && !process.env.NODE_TEST_CONTEXT && !process.env.SPUL_IN_A_RUNNER;
 const flags = first ? counted(process.execArgv) : undefined;
 if (flags) {
-  const { status, signal, error } = spawnSync(process.execPath, [...flags, ...process.argv.slice(1)], { stdio: "inherit" });
+  const args = [...flags, ...process.argv.slice(1)];
+  // In this process's place, so that a signal to it reaches the runner.
+  if (process.execve && process.platform !== "win32") process.execve(process.execPath, [process.execPath, ...args], process.env);
+  const { status, signal, error } = spawnSync(process.execPath, args, { stdio: "inherit" });
   if (error) throw error;
   if (signal) process.kill(process.pid, signal);
   process.exit(status ?? 1);
