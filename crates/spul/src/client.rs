@@ -8,7 +8,10 @@ use spul_protocol::{
     tool::ToolError,
 };
 use tokio::net::TcpStream;
-use tokio_tungstenite::{tungstenite::Message, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{
+    tungstenite::{Error as WsError, Message},
+    MaybeTlsStream, WebSocketStream,
+};
 
 /// Why a call produced no result.
 #[derive(Debug)]
@@ -128,7 +131,13 @@ pub struct Client {
 impl Client {
     pub async fn connect(url: &str) -> Result<Client, Failure> {
         let (socket, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| {
-            let why = format!("cannot reach the daemon at {url}: {e}");
+            let said = match &e {
+                // Why it refused.
+                WsError::Http(answer) => answer.body().as_deref().map(String::from_utf8_lossy),
+                _ => None,
+            };
+            let said = said.unwrap_or_else(|| e.to_string().into());
+            let why = format!("cannot reach the daemon at {url}: {}", said.trim());
             Failure::Rpc(ToolError::known(ErrorCode::NoDaemon, why).into())
         })?;
         Ok(Client { socket, next_id: 1 })
@@ -278,5 +287,23 @@ mod tests {
             Failure::Rpc(error).report(),
             "spul: not granted fork\n  next: spul session new --capabilities '[\"fork\"]'"
         );
+    }
+
+    #[tokio::test]
+    async fn a_daemon_that_refuses_is_heard_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0; 4096]).await;
+            let answer = b"HTTP/1.1 403 Forbidden\r\ncontent-length: 9\r\n\r\nnot you\n\n";
+            stream.write_all(answer).await.unwrap();
+        });
+        let Err(Failure::Rpc(error)) = Client::connect(&url).await else {
+            panic!("it was let in");
+        };
+        let said = format!("cannot reach the daemon at {url}: not you");
+        assert!(error.message.ends_with(&said), "{}", error.message);
     }
 }
