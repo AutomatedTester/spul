@@ -98,7 +98,6 @@ fn a_next_app_is_a_service_with_its_worker_and_database() {
         [services.web]
         start = ["node", "node_modules/next/dist/bin/next", "start"]
         runtime = "node"
-        port = 4001
         database = "web"
         env = { NODE_ENV = "production" }
         workers = [["node", "--import", "tsx", "src/worker.ts"]]
@@ -186,7 +185,6 @@ fn a_nuxt_app_is_the_server_it_builds() {
         [services.shop]
         start = ["node", ".output/server/index.mjs"]
         runtime = "node"
-        port = 4001
         database = "shop"
         env = { NODE_ENV = "production" }
 
@@ -240,7 +238,6 @@ fn a_single_page_app_is_served_beside_its_back_end() {
         start = [".venv/bin/python", "-m", "fastapi", "run"]
         dir = "api"
         runtime = "python"
-        port = 4001
         database = "api"
 
         [databases.api]
@@ -328,7 +325,6 @@ fn a_django_project_is_served_and_migrated_as_its_manage_py_says() {
         [services.shop]
         start = [".venv/bin/python", "-m", "gunicorn", "config.wsgi"]
         runtime = "python"
-        port = 4001
         database = "shop"
         workers = [[".venv/bin/python", "manage.py", "db_worker"]]
 
@@ -367,7 +363,6 @@ fn a_rails_app_has_its_other_databases_and_its_jobs() {
         [services.shop]
         start = ["ruby", "bin/rails", "server"]
         runtime = "ruby"
-        port = 4001
         ready = "/up"
         database = "shop"
         env = { RAILS_ENV = "production", SECRET_KEY_BASE_DUMMY = "1", SOLID_QUEUE_SUPERVISOR_MODE = "async" }
@@ -411,14 +406,12 @@ fn a_nest_app_and_an_express_app_start_as_their_scripts_do() {
         start = ["node", "dist/main"]
         dir = "a"
         runtime = "node"
-        port = 4001
         env = { NODE_ENV = "production" }
 
         [services.mail]
         start = ["node", "src/server.js"]
         dir = "b"
         runtime = "node"
-        port = 4002
         env = { NODE_ENV = "production" }
 
         [slices.app]
