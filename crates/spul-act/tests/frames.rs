@@ -968,10 +968,7 @@ async fn a_drag_that_would_never_end_is_called_off_once_the_page_had_its_turn() 
         // The page cancels it, to carry it out by itself.
         ("carried.ondragstart = () => false", true),
         ("on(window, (e) => e.preventDefault())", true),
-        (
-            "on(carried, (e) => e.stopPropagation()); on(carried, (e) => e.preventDefault())",
-            true,
-        ),
+        ("on(carried, (e) => e.stopPropagation()); on(carried, (e) => e.preventDefault())", true),
     ] {
         let board = BOARD.replace(
             "</script>",
@@ -1083,4 +1080,44 @@ async fn a_drop_that_only_a_frame_of_another_site_hears_is_not_denied() {
     assert_eq!(failed.data.kind, ErrorKind::ToolError, "{failed:?}");
     assert!(failed.message.contains("cannot tell"), "{failed:?}");
     app.close().await;
+}
+
+#[tokio::test]
+async fn zz_kinds() {
+    let size = "width=300 height=700";
+    let nested = format!("<!doctype html><iframe src='http://127.0.0.1:PORT/board' {size}></iframe>");
+    for off in [true, false] {
+        let board = if off {
+            BOARD.replace("</script>", "Object.defineProperty(navigator, 'platform', { value: 'none' });</script>")
+        } else { BOARD.to_owned() };
+        let data = format!("data:text/html;base64,{}", {
+            const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::new();
+            for c in board.as_bytes().chunks(3) {
+                let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+                for i in 0..4 { out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' }); }
+            }
+            out
+        });
+        let srcdoc = board.replace('&', "&amp;").replace('"', "&quot;");
+        let srcdoc_in = format!("<!doctype html><iframe srcdoc=\"{srcdoc}\" {size}></iframe>");
+        for (kind, frame) in [
+            ("same site", format!("<iframe src='board' {size}></iframe>")),
+            ("other site", format!("<iframe src='SITE/board' {size}></iframe>")),
+            ("ours in other", format!("<iframe src='SITE/nested' width=400 height=750></iframe>")),
+            ("sandboxed, same site", format!("<iframe sandbox='allow-scripts' src='board' {size}></iframe>")),
+            ("data", format!("<iframe src='{data}' {size}></iframe>")),
+            ("srcdoc", format!("<iframe srcdoc=\"{srcdoc}\" {size}></iframe>")),
+            ("srcdoc in other", format!("<iframe src='SITE/srcdocin' width=400 height=750></iframe>")),
+        ] {
+            let page = format!("<!doctype html><title>Shop</title>{frame}");
+            let Some(app) = App::open(&[("page", &page), ("board", &board), ("nested", &nested), ("srcdocin", &srcdoc_in)]).await else { return; };
+            let say = |r: ActResult<()>| r.map_err(|e| format!("{:?} {}", e.data.kind, e.message.chars().take(60).collect::<String>()));
+            let first = say(drag(&app, "One", "Three").await);
+            let native = say(drag(&app, "Carried", "Box").await);
+            let after = say(drag(&app, "One", "Three").await);
+            println!("LOOK off={off} {kind}: first {first:?} | native {native:?} | after {after:?}");
+            app.close().await;
+        }
+    }
 }
