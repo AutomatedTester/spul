@@ -14,8 +14,8 @@
 //! - `world:table` stands for the `[world]` table itself, so a changed
 //!   device, clock, seed or inline fixture changes it.
 //!
-//! A target's tests run in the world when they use Spul, which the npm and
-//! components adapters tell by a dependency on `world:table`, or when its
+//! A target's tests run in the world when they use Spul, which the npm
+//! adapter tells by a dependency on `world:table`, or when its
 //! `[build]` entry has `world = true`; `world = false` there says that they do
 //! not. It then depends on `world:table`, every file fixture,
 //! and each snapshot its tests can start from: the default `snapshot`, and

@@ -231,22 +231,40 @@ struct Reads {
     deps: BTreeSet<String>,
     /// Whether it has Spul's client, by its manifest or its imports.
     spul: bool,
+    /// Whether code of it that is no test imports the client, and so may open
+    /// the app for the tests of other packages.
+    helps: bool,
 }
 
-/// Those of the targets that have Spul's client, or that depend on one that
-/// does: a package of helpers can open the app for its tests.
+/// Whether the file at `path` in the package at `dir` is a test, or there for
+/// its tests, by its name or its directory's.
+fn is_for_tests(dir: &Path, path: &Path) -> bool {
+    let path = path.strip_prefix(dir).unwrap_or(path);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let marks = [".test.", ".spec.", ".component."];
+    let dirs = ["test", "tests", "__tests__", "spec", "e2e"];
+    let mut above = path.parent().into_iter().flat_map(Path::components);
+    marks.iter().any(|mark| name.contains(mark))
+        || above.any(|part| dirs.iter().any(|d| part.as_os_str() == *d))
+}
+
+/// Those of the targets whose tests can use Spul: they have its client, or
+/// depend on a package of helpers that does.
 fn using_spul(read: &BTreeMap<String, &Reads>) -> BTreeSet<String> {
-    let has = read.iter().filter(|(_, r)| r.spul);
-    let mut using: BTreeSet<String> = has.map(|(id, _)| id.clone()).collect();
+    let ids = |of: fn(&Reads) -> bool| {
+        let found = read.iter().filter(move |(_, r)| of(r));
+        found.map(|(id, _)| id.clone()).collect::<BTreeSet<_>>()
+    };
+    let mut helped = ids(|r| r.helps);
     loop {
-        let more = read
-            .iter()
-            .filter(|(id, r)| !using.contains(*id) && r.deps.iter().any(|dep| using.contains(dep)));
+        let more = read.iter().filter(|(id, r)| {
+            !helped.contains(*id) && r.deps.iter().any(|dep| helped.contains(dep))
+        });
         let more: Vec<String> = more.map(|(id, _)| id.clone()).collect();
         if more.is_empty() {
-            return using;
+            return &helped | &ids(|r| r.spul);
         }
-        using.extend(more);
+        helped.extend(more);
     }
 }
 
@@ -317,6 +335,7 @@ impl<'p> Tree<'p> {
             let real = wanted.strip_prefix("npm:").and_then(package_version);
             CLIENTS.contains(&real.unwrap_or(name))
         });
+        let mut helps = false;
         // What its manifest takes from a directory, whatever it is called.
         for (_, wanted) in p.manifest.declared() {
             let kinds = ["file:", "link:", "portal:"];
@@ -344,7 +363,10 @@ impl<'p> Tree<'p> {
                 // By name it is the package as built, wherever an editor is
                 // told to look for its sources.
                 if let Some(name) = package_of(&spec) {
-                    spul |= CLIENTS.contains(&name);
+                    if CLIENTS.contains(&name) {
+                        spul = true;
+                        helps |= !is_for_tests(&normalize(&p.dir), f);
+                    }
                     deps.extend(names.get(name).cloned());
                 }
                 let mut paths = self.modules.aliases.paths(dir, &spec);
@@ -380,12 +402,19 @@ impl<'p> Tree<'p> {
         if !outside.is_empty() {
             let (read, imported) = self.modules.closure(outside);
             files.extend(read);
-            spul |= CLIENTS.iter().any(|client| imported.contains(*client));
+            if CLIENTS.iter().any(|client| imported.contains(*client)) {
+                (spul, helps) = (true, true);
+            }
             let imported = imported.iter();
             deps.extend(imported.filter_map(|name| names.get(name.as_str()).cloned()));
         }
         deps.remove(&format!("{PREFIX}{}", p.name));
-        Ok(Reads { files, deps, spul })
+        Ok(Reads {
+            files,
+            deps,
+            spul,
+            helps,
+        })
     }
 }
 

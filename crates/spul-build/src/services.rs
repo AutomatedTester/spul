@@ -28,7 +28,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use spul_protocol::{
-    services::{unbuilt, BuiltBy, Database, DatabaseEngine, Service, ServicesConfig, Slice},
+    services::{
+        unbuilt, BuiltBy, Database, DatabaseEngine, Runtime, Service, ServicesConfig, Slice,
+    },
     tool::{ToolError, ToolResult},
     world::{TapesDecl, World},
 };
@@ -145,15 +147,22 @@ pub fn used_by(world: &World, config: &ServicesConfig, target: &str) -> ToolResu
         .collect()
 }
 
-/// The npm packages with a build script that the services of `slices` are
-/// part of. A service can run what that script writes, and its node goes by
-/// the sources alone.
-pub(crate) fn built_by(
+/// The npm package that a service is part of.
+pub(crate) enum Package {
+    /// The service can run what it builds.
+    Built(String),
+    /// The service runs its sources, with what the packages it depends on
+    /// build.
+    Source(String),
+}
+
+/// The packages that the services of `slices` are part of.
+pub(crate) fn packages(
     root: &Path,
     config: &ServicesConfig,
     slices: &[String],
     known: &BTreeSet<String>,
-) -> BTreeSet<String> {
+) -> Vec<Package> {
     let root = normalize(root);
     let named = slices.iter().filter_map(|slice| {
         let name = slice.strip_prefix(SLICE)?;
@@ -167,13 +176,23 @@ pub(crate) fn built_by(
             let dir = normalize(&root.join(service.dir.as_deref().unwrap_or(".")));
             // It may be written by the build, and not be there yet.
             if let Some(package) = building_package(&root, &dir.join("built"), known) {
-                return Some(package);
+                return Some(Package::Built(package));
             }
             let mut above = dir.ancestors().take_while(|d| d.starts_with(&root));
-            let dir = above.find(|d| d.join("package.json").is_file())?;
-            let manifest = manifest_at(dir)?;
-            manifest["scripts"]["build"].as_str()?;
-            package_at(&root, dir, &manifest, known)
+            let at = above.find(|d| d.join("package.json").is_file())?;
+            // One in another language can have a package of its own for its
+            // styles and scripts. One further up is some other project's.
+            if service.runtime != Runtime::Node && at != dir {
+                return None;
+            }
+            let package = package_at(&root, at, &manifest_at(at)?, known)?;
+            // As `next dev` and `npm run dev` do.
+            let develops = service.start.iter().any(|arg| arg == "dev");
+            Some(if develops {
+                Package::Source(package)
+            } else {
+                Package::Built(package)
+            })
         })
         .collect()
 }

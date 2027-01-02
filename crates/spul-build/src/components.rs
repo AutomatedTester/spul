@@ -44,7 +44,7 @@ use spul_protocol::{
 
 use crate::driver::Config;
 use crate::npm::{Npm, Reports};
-use crate::world::{self, closure, normalize};
+use crate::world::{closure, normalize};
 use crate::{
     angular, files, junit, one_by_one, vite, BuildAdapter, Commands, Target, TargetKind, Timed,
 };
@@ -837,15 +837,10 @@ impl BuildAdapter for Components {
                     deps.push(format!("npm:{package}"));
                 }
             }
-            let tested = c.tests.as_ref().is_some_and(|t| !t.is_empty());
-            // They mount it in a session of Spul's.
-            if tested {
-                deps.push(world::TABLE.into());
-            }
             let decl = serde_json::to_string(c).map_err(|e| internal(e.to_string()))?;
             out.push(Target {
                 id: format!("{PREFIX}{name}"),
-                kind: if tested {
+                kind: if c.tests.as_ref().is_some_and(|t| !t.is_empty()) {
                     TargetKind::Test
                 } else {
                     TargetKind::Library
