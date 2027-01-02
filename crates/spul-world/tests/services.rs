@@ -16,6 +16,7 @@ use spul_protocol::{
     },
 };
 use spul_world::{
+    addresses::Addresses,
     gate::Mode,
     services::{Failure, Options, Outgoing, SendError, Service, ServiceGate, Step},
 };
@@ -134,6 +135,7 @@ fn options(world: World, mode: Mode, tape: Option<Tape>, pricing: Service) -> Op
         code: Some(format!("sha256:{}", "ab".repeat(32))),
         now_ms: None,
         outside: None,
+        addresses: Addresses::default(),
     }
 }
 
@@ -723,6 +725,7 @@ async fn faulty(faults: serde_json::Value) -> (Arc<ServiceGate>, Steps, Arc<Mute
     let options = Options {
         now_ms: Some(1000.0),
         outside: None,
+        addresses: Addresses::default(),
         ..options(with_faults(faults), Mode::Replay, None, live)
     };
     let gate = ServiceGate::start(

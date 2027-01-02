@@ -19,6 +19,7 @@ use spul_protocol::{
     world::{Fixture, FixtureResponse, NetworkMode, RequestMatch, Tape, World},
 };
 use spul_world::{
+    addresses::Addresses,
     authority::Authority,
     gate::Mode,
     internet::Internet,
@@ -76,6 +77,7 @@ async fn trusts(
         code: None,
         now_ms: None,
         outside: Some(Arc::new(Outside::with(authority.clone(), internet))),
+        addresses: Addresses::default(),
     };
     let sink = Arc::new(move |step: Step| sink.lock().unwrap().push(step));
     let gate = ServiceGate::start(options, sink).await.unwrap();

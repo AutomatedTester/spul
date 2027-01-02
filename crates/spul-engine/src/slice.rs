@@ -1786,7 +1786,7 @@ impl Slices {
         store: &Store,
         session: &Session,
         run: RunOptions,
-        world: Option<World>,
+        (world, redactor): (Option<World>, Redactor),
     ) -> EngineResult<()> {
         let test = match &session.fork {
             Some(fork) => self
@@ -1821,7 +1821,7 @@ impl Slices {
             session,
             run,
             part,
-            &world,
+            (&world, redactor),
             &admitted,
         )
         .await?;
@@ -1870,7 +1870,7 @@ impl Slices {
             session,
             run,
             part,
-            &world,
+            (&world, Redactor::of(Some(&world))),
             &admitted,
         )
         .await?;
@@ -2091,7 +2091,7 @@ async fn begin(
     session: &Session,
     mut run: RunOptions,
     part: Part<'_>,
-    world: &World,
+    (world, redactor): (&World, Redactor),
     admitted: &Admitted,
 ) -> EngineResult<Arc<Live>> {
     let started_at = run.started_at.clone();
@@ -2102,6 +2102,7 @@ async fn begin(
     let recording = recording.then_some(&*started_at);
     let prepared = match part {
         Part::Slice(slice, test) => {
+            let world = (world, &redactor);
             Prepared::new((root, shared), slice, test, world, recording).await?
         }
         Part::Service(service, tape, path) => {
@@ -2131,10 +2132,7 @@ async fn begin(
     run.client = Some(SessionClient::None);
     // Just before the run's own clock starts, so the two agree.
     let started = Instant::now();
-    let writer = Redacted::new(
-        store.create_run(&session.run, run)?,
-        Redactor::of(Some(world)),
-    );
+    let writer = Redacted::new(store.create_run(&session.run, run)?, redactor.clone());
     let writer: Arc<dyn TimelineWriter> = Arc::new(writer);
     let live = async {
         writer.append(Stream::Clock, None, json!(start_body))?;
@@ -2145,6 +2143,7 @@ async fn begin(
         let behind = Behind {
             session: &session.id,
             writer: writer.clone(),
+            redactor,
             causes: None,
             clock,
             open: admitted.world.is_none(),
@@ -2201,6 +2200,9 @@ pub(crate) struct Behind<'a> {
     pub(crate) session: &'a str,
     /// The session's run, which has started: it holds the clock's start.
     pub(crate) writer: Arc<dyn TimelineWriter>,
+    /// What the session leaves out of what it writes. It has names for the
+    /// services once they have addresses.
+    pub(crate) redactor: Redactor,
     /// What the traces of the page's requests come from.
     pub(crate) causes: Option<Causes>,
     /// `None` when time is real.
@@ -2222,14 +2224,15 @@ impl Prepared {
         (root, shared): (&Path, &Shared),
         slice: &str,
         test: Option<&str>,
-        world: &World,
+        (world, redactor): (&World, &Redactor),
         recording: Option<&str>,
     ) -> EngineResult<Prepared> {
         let config = world::services(root)?;
         let planned = plan(&config, Some(slice), root)?;
         let recording = match recording {
             Some(started_at) => {
-                let recording = gate::Recording::new(root, world, test, started_at)?;
+                let recording =
+                    gate::Recording::new(root, world, test, started_at, redactor.clone())?;
                 Some((recording, code_of(root, slice).await?))
             }
             None => None,
@@ -2309,6 +2312,7 @@ impl Prepared {
         let Behind {
             session,
             writer,
+            redactor,
             causes,
             clock,
             open,
@@ -2316,6 +2320,9 @@ impl Prepared {
             started,
             settle_within,
         } = behind;
+        for port in &ports {
+            redactor.addresses().insert(port.number(), port.service());
+        }
         let seed = world.seed.unwrap_or(0);
         let mode = match clock {
             Some(_) => ClockMode::Virtual,
@@ -2323,7 +2330,7 @@ impl Prepared {
         };
         let scribe = Arc::new(Scribe {
             writer,
-            redactor: Redactor::of(Some(&world)),
+            redactor: redactor.clone(),
             page: causes,
             sent: Mutex::new(HashMap::new()),
             passed_through: AtomicBool::new(false),
@@ -2427,6 +2434,7 @@ impl Prepared {
                 code,
                 now_ms: clock.as_ref().map(|c| c.now()),
                 outside: Some(outside),
+                addresses: redactor.addresses().clone(),
             },
             Arc::new(steps),
         )

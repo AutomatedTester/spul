@@ -2,13 +2,19 @@
 //! "Answering a request"): a fixture, then a pass-through host, then the
 //! test's tape, and otherwise nothing, so the request is refused.
 
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 use spul_protocol::world::{
     Fixture, FixtureResponse, NetworkMode, RequestMatch, Tape, TapeRequest, World,
 };
 
-use crate::{built, glob, host::HostPattern, redact::Redactor, requests::Rules, WorldError};
+use crate::{
+    addresses::Addresses, built, glob, host::HostPattern, redact::Redactor, requests::Rules,
+    WorldError,
+};
 
 /// Whether the test replays its tape or records a new one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +119,19 @@ impl Gate {
         self
     }
 
+    /// The same gate, for a session whose services are at `addresses`, which a
+    /// tape has names for.
+    pub fn naming(mut self, addresses: &Addresses) -> Self {
+        self.redactor = self.redactor.naming(addresses);
+        self.rules = self.rules.naming(addresses);
+        self
+    }
+
+    /// The app's origin, as the tape is asked for it.
+    fn app(&self) -> Option<Cow<'_, str>> {
+        self.app.as_deref().map(|app| self.redactor.urls(app))
+    }
+
     /// Sets the app's origin, from the URL the session opens the app at:
     /// tape entries under `{app}` answer requests to it.
     pub fn set_app_origin(&mut self, origin: &str) {
@@ -166,10 +185,8 @@ impl Gate {
             // 4. Nothing declared answers it.
             return Ok(Decision::Refused);
         };
-        let differs = |at: usize| {
-            let app = self.app.as_deref();
-            self.rules.differs(&self.tape[at], sent?, app)
-        };
+        let app = self.app();
+        let differs = |at: usize| self.rules.differs(&self.tape[at], sent?, app.as_deref());
         let (entry, differs) = match differs(first) {
             None => (first, None),
             how => match like.find(|at| differs(*at).is_none()) {
@@ -177,7 +194,7 @@ impl Gate {
                 None => (first, how),
             },
         };
-        drop(like);
+        drop((like, app));
         self.used[entry] = true;
         Ok(Decision::Tape { entry, differs })
     }
@@ -223,7 +240,7 @@ impl Gate {
     /// before tapes wrote `{app}`, names it as it was.
     fn like<'a>(&'a self, method: &'a str, url: &'a str) -> impl Iterator<Item = usize> + 'a {
         let url = self.redactor.urls(url);
-        let taped = crate::tape::to_taped(&url, self.app.as_deref());
+        let taped = crate::tape::to_taped(&url, self.app().as_deref());
         let entries = self.tape.iter().enumerate();
         entries
             .filter(move |(i, r)| {

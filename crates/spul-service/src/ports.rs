@@ -38,12 +38,21 @@ static NEXT: LazyLock<AtomicU16> = LazyLock::new(|| {
 /// is dropped.
 #[derive(Debug)]
 pub struct Port {
+    service: String,
     number: u16,
     _held: TcpListener,
 }
 
 impl Port {
-    async fn free() -> Option<Port> {
+    pub fn service(&self) -> &str {
+        &self.service
+    }
+
+    pub fn number(&self) -> u16 {
+        self.number
+    }
+
+    async fn free(service: &str) -> Option<Port> {
         for _ in GIVEN {
             let turn = NEXT.fetch_add(1, Ordering::Relaxed);
             let number = GIVEN.start + turn % GIVEN.len() as u16;
@@ -52,6 +61,7 @@ impl Port {
             };
             if is_free(number).await {
                 return Some(Port {
+                    service: service.to_owned(),
                     number,
                     _held: held,
                 });
@@ -81,7 +91,7 @@ async fn is_free(port: u16) -> bool {
 pub async fn give(planned: &mut [Planned]) -> ToolResult<Vec<Port>> {
     let mut given = Vec::new();
     for service in planned.iter_mut().filter(|p| p.port.is_none()) {
-        let port = Port::free().await.ok_or_else(|| {
+        let port = Port::free(&service.name).await.ok_or_else(|| {
             ToolError::Internal(format!(
                 "service {}: no port from {} to {} is free",
                 service.name,
@@ -101,13 +111,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_port_is_given_once_and_not_where_something_listens() {
-        let first = Port::free().await.unwrap();
+        let first = Port::free("shop").await.unwrap();
         // Whatever comes before it has been passed by.
         let next = GIVEN.start + NEXT.load(Ordering::Relaxed) % GIVEN.len() as u16;
         let listens = TcpListener::bind(("127.0.0.1", next));
         let held = first.number;
         assert!(TcpListener::bind(("127.0.0.1", held + ABOVE)).is_err());
-        let second = Port::free().await.unwrap();
+        let second = Port::free("shop").await.unwrap();
         assert_ne!(second.number, held);
         assert_ne!(second.number, next);
         drop((listens, first));

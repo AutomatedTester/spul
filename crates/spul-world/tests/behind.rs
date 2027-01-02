@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use spul_browser::browser::{Browser, BrowserKind};
 use spul_protocol::world::World;
 use spul_world::{
+    addresses::Addresses,
     gate::Mode,
     network::{Interceptor, Options, Verdict},
     services::{self, Observer, Service, ServiceGate, Step},
@@ -141,6 +142,7 @@ async fn behind_with(
             code: (mode == Mode::Record).then(|| "sha256:c0de".into()),
             now_ms: Some(0.0),
             outside: None,
+            addresses: Addresses::default(),
         },
         observer,
     )

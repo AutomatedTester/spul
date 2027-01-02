@@ -1025,8 +1025,8 @@ async fn sessions_of_one_slice_run_at_the_same_time_each_on_ports_of_its_own() {
         // Not the port, which is another in the next run.
         assert_eq!(shop["host"], "shop");
         assert_eq!(pricing["host"], "pricing");
-        let own = format!("http://localhost:{}/a", pricing["port"]);
-        assert_eq!(pricing["own"], json!(own));
+        // It had its port, in whose place a test reads its name.
+        assert_eq!(pricing["own"], "http://pricing/a");
     }
     for api in &all {
         assert_eq!(api.end().await.outcome, RunOutcome::Pass);

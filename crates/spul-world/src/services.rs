@@ -21,6 +21,7 @@
 //! complete.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
@@ -54,6 +55,7 @@ use tokio::{
 };
 
 use crate::{
+    addresses::Addresses,
     faults::{self, Applied, Faults},
     gate::{Decision, Gate, Mode},
     internet::{Host, Io},
@@ -130,6 +132,9 @@ pub struct Options {
     /// services have no proxy, and what they ask of other hosts is not
     /// seen.
     pub outside: Option<Arc<Outside>>,
+    /// Where the services are, with what this session chose for them so far.
+    /// The gate adds the addresses at which it listens for them.
+    pub addresses: Addresses,
 }
 
 /// One step of one call.
@@ -504,8 +509,9 @@ impl ServiceGate {
     /// can call every other through the world.
     pub async fn start(options: Options, sink: Sink) -> ToolResult<ServiceGate> {
         check_faults(&options)?;
-        let gate =
-            Gate::new(&options.world, options.mode, options.tape.as_ref())?.between_services();
+        let gate = Gate::new(&options.world, options.mode, options.tape.as_ref())?
+            .between_services()
+            .naming(&options.addresses);
         let (changed, _) = watch::channel(0);
         let faults = options.world.faults.clone().unwrap_or_default();
         let shared = Arc::new(Shared {
@@ -526,7 +532,7 @@ impl ServiceGate {
                 releasing: Vec::new(),
                 rounds: 0,
             }),
-            redactor: Redactor::of(Some(&options.world)),
+            redactor: Redactor::of(Some(&options.world)).naming(&options.addresses),
             options,
             sink,
             changed,
@@ -539,6 +545,7 @@ impl ServiceGate {
             listeners: Vec::new(),
             stopping: watch::channel(false).0,
         };
+        let at = |port: u16| format!("http://127.0.0.1:{port}");
         let names: Vec<&String> = shared.options.services.keys().collect();
         // Only a service the slice runs calls anything.
         let callers = shared.options.services.iter().filter(|(_, s)| s.in_slice);
@@ -546,9 +553,10 @@ impl ServiceGate {
             for to in names.iter().filter(|to| **to != from) {
                 let pair = (from.clone(), (*to).clone());
                 let shared = shared.clone();
-                let url = me.listen(move |stream| called(shared.clone(), stream, pair.clone()));
-                let url = url.await?;
-                me.urls.insert((from.clone(), (*to).clone()), url);
+                let port = me.listen(move |stream| called(shared.clone(), stream, pair.clone()));
+                let port = port.await?;
+                me.addresses().insert(port, to);
+                me.urls.insert((from.clone(), (*to).clone()), at(port));
             }
             if shared.options.outside.is_some() {
                 let answers = Arc::new(outside::Proxy {
@@ -556,19 +564,19 @@ impl ServiceGate {
                     from: from.clone(),
                 });
                 let serve = move |stream| proxy::serve(answers.clone(), stream);
-                let url = me.listen(serve).await?;
-                me.proxies.insert(from.clone(), url);
+                let port = me.listen(serve).await?;
+                me.proxies.insert(from.clone(), at(port));
             }
         }
         Ok(me)
     }
 
     /// Serves each connection to a new address with `serve`, until the gate
-    /// stops. The URL is that of the address.
+    /// stops. It gives the port of this machine that it is at.
     async fn listen<S>(
         &mut self,
         serve: impl Fn(TcpStream) -> S + Send + 'static,
-    ) -> ToolResult<String>
+    ) -> ToolResult<u16>
     where
         S: std::future::Future<Output = ()> + Send + 'static,
     {
@@ -579,7 +587,7 @@ impl ServiceGate {
         let stopping = self.stopping.subscribe();
         self.listeners
             .push(tokio::spawn(accept(listener, serve, stopping)));
-        Ok(format!("http://127.0.0.1:{port}"))
+        Ok(port)
     }
 
     /// The URL `from` reaches `to` at, for its `SPUL_SERVICE_<TO>_URL`.
@@ -588,8 +596,29 @@ impl ServiceGate {
         self.urls.get(&(from.to_owned(), to.to_owned())).cloned()
     }
 
+    fn named(&self, mut answer: Answer) -> Answer {
+        let addresses = self.addresses();
+        if let Cow::Owned(named) = addresses.named(&answer.body) {
+            answer.body = named.into();
+        }
+        for value in answer.headers.values_mut() {
+            if let Cow::Owned(named) = addresses.named(value.as_bytes()) {
+                if let Ok(named) = HttpValue::from_bytes(&named) {
+                    *value = named;
+                }
+            }
+        }
+        answer
+    }
+
+    /// Where the services are, for what the session writes.
+    pub(crate) fn addresses(&self) -> &Addresses {
+        &self.shared.options.addresses
+    }
+
     /// Sends one request in at the edge of the slice, straight to its
-    /// service: no fixture or tape answers it, and it is never taped.
+    /// service: no fixture or tape answers it, and it is never taped. A test
+    /// reads the answer as the run has it, with names in place of addresses.
     pub async fn send(&self, out: Outgoing) -> Result<Answer, SendError> {
         if !self.shared.in_slice(&out.service) {
             return Err(SendError::NotInSlice(out.service));
@@ -657,7 +686,7 @@ impl ServiceGate {
             Ok(answer) => {
                 call.hold(&asked).await;
                 call.answered(&answer, None);
-                Ok(answer)
+                Ok(self.named(answer))
             }
             Err(Trouble::Service(failure)) => {
                 call.failed(&failure.to_string());

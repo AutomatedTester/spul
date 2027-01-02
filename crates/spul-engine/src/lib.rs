@@ -405,7 +405,9 @@ impl Wired {
         };
         let world = self.world.now()?;
         let redactor = Redactor::of(world.as_ref());
-        self.slices.start(&self.store, session, run, world).await?;
+        self.slices
+            .start(&self.store, session, run, (world, redactor.clone()))
+            .await?;
         self.redacting(session, redactor);
         Ok(())
     }
@@ -627,7 +629,14 @@ impl Engine for Wired {
             _ => session.test.clone(),
         };
         self.browsers
-            .start(&self.store, session, run, code, world, tape.as_deref())
+            .start(
+                &self.store,
+                session,
+                run,
+                code,
+                (world, redactor.clone()),
+                tape.as_deref(),
+            )
             .await?;
         self.redacting(session, redactor);
         let Some(key) = key else { return Ok(None) };

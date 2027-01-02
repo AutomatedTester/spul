@@ -1,4 +1,5 @@
-//! Keeping secrets out of what Spul writes (spec/world.md, "Redaction").
+//! Keeping secrets out of what Spul writes (spec/world.md, "Redaction"), and
+//! the addresses of one session ([`crate::addresses`]).
 
 use std::{borrow::Cow, ops::Range};
 
@@ -8,12 +9,14 @@ use serde_json::Value;
 use spul_protocol::world::{BodyEncoding, HeaderValue, Tape, TapeHeaders, World, REDACTED};
 
 use crate::{
+    addresses::Addresses,
     requests::{decoded, is_form},
     services::tape_body,
     tape,
 };
 
-/// Replaces the values that a world's `redact` names.
+/// Replaces the values that a world's `redact` names, and the addresses of a
+/// session's services.
 #[derive(Debug, Clone, Default)]
 pub struct Redactor {
     headers: Vec<String>,
@@ -22,6 +25,7 @@ pub struct Redactor {
     anywhere: Vec<String>,
     /// The dotted paths, which match from the root.
     paths: Vec<Vec<String>>,
+    addresses: Addresses,
 }
 
 impl Redactor {
@@ -40,12 +44,31 @@ impl Redactor {
             query: redact.query.unwrap_or_default(),
             anywhere,
             paths: paths.into_iter().map(path).collect(),
+            addresses: Addresses::default(),
         }
     }
 
+    /// The same, for a session whose services are at `addresses`.
+    pub fn naming(mut self, addresses: &Addresses) -> Redactor {
+        self.addresses = addresses.clone();
+        self
+    }
+
+    /// Where the services are that it has names for.
+    pub fn addresses(&self) -> &Addresses {
+        &self.addresses
+    }
+
     /// `text` with the value of each named query parameter replaced, in every
-    /// URL it has.
+    /// URL it has, and the name of a service in place of its address.
     pub fn urls<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        match self.addresses.named_text(text) {
+            Cow::Borrowed(text) => self.queries(text),
+            Cow::Owned(named) => Cow::Owned(self.queries(&named).into_owned()),
+        }
+    }
+
+    fn queries<'a>(&self, text: &'a str) -> Cow<'a, str> {
         if self.query.is_empty() {
             return Cow::Borrowed(text);
         }
@@ -75,9 +98,6 @@ impl Redactor {
 
     /// The same for every text of `value`.
     pub fn urls_in(&self, value: &mut Value) {
-        if self.query.is_empty() {
-            return;
-        }
         match value {
             Value::String(text) => {
                 if let Cow::Owned(redacted) = self.urls(text) {
@@ -102,8 +122,16 @@ impl Redactor {
     }
 
     /// `body` with each named field replaced, when it is JSON, or a form by
-    /// its `content_type`. The rest of it stays byte for byte.
+    /// its `content_type`, and the name of a service in place of its address.
+    /// The rest of it stays byte for byte.
     pub fn body<'a>(&self, body: &'a [u8], content_type: Option<&str>) -> Cow<'a, [u8]> {
+        match self.addresses.named(body) {
+            Cow::Borrowed(body) => self.fields(body, content_type),
+            Cow::Owned(named) => Cow::Owned(self.fields(&named, content_type).into_owned()),
+        }
+    }
+
+    fn fields<'a>(&self, body: &'a [u8], content_type: Option<&str>) -> Cow<'a, [u8]> {
         if self.anywhere.is_empty() && self.paths.is_empty() {
             return Cow::Borrowed(body);
         }

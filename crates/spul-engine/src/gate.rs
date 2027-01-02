@@ -60,6 +60,7 @@ impl Recording {
         world: &World,
         test: Option<&str>,
         started_at: &str,
+        redactor: Redactor,
     ) -> ToolResult<Recording> {
         let tape = match test {
             Some(test) => tape_file(root, world, test, Mode::Record)?,
@@ -69,7 +70,7 @@ impl Recording {
             tape,
             recorded_at: started_at.to_owned(),
             test: test.map(str::to_owned),
-            redactor: Redactor::of(Some(world)),
+            redactor,
         })
     }
 
@@ -296,7 +297,8 @@ impl SessionGate {
         let (recording, (tape, tape_path)) = match (mode, test) {
             (Mode::Record, _) if services.is_some() => (None, (None, None)),
             (Mode::Record, _) => {
-                let recording = Recording::new(root, world, test, started_at)?;
+                let redactor = Redactor::of(Some(world));
+                let recording = Recording::new(root, world, test, started_at, redactor)?;
                 let path = recording.tape.as_ref().map(|t| t.name.clone());
                 (Some(recording), (None, path))
             }

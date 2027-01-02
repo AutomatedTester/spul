@@ -1183,11 +1183,9 @@ impl Browsers {
         session: &Session,
         run: RunOptions,
         code: tokio::task::JoinHandle<CheckedOut>,
-        world: Option<World>,
+        (table, redactor): (Option<World>, Redactor),
         tape: Option<&str>,
     ) -> EngineResult<()> {
-        let table = world;
-        let redactor = Redactor::of(table.as_ref());
         let world = world::for_session(table.as_ref(), session.test.as_deref());
         // A fork only replays its test's tape: it never writes it.
         let tapes = if session.fork.is_some() {
@@ -1258,8 +1256,14 @@ impl Browsers {
                 let started_at =
                     (mode == spul_world::gate::Mode::Record).then_some(&*run.started_at);
                 Some(
-                    Prepared::new((&self.root, &self.shared), name, tape, world, started_at)
-                        .await?,
+                    Prepared::new(
+                        (&self.root, &self.shared),
+                        name,
+                        tape,
+                        (world, &redactor),
+                        started_at,
+                    )
+                    .await?,
                 )
             }
             None => None,
@@ -1307,7 +1311,7 @@ impl Browsers {
         let seed = world.as_ref().and_then(|w| w.seed).unwrap_or(0);
         let started_at = run.started_at.clone();
         let started = Instant::now();
-        let run = Redacted::new(store.create_run(&session.run, run)?, redactor);
+        let run = Redacted::new(store.create_run(&session.run, run)?, redactor.clone());
         let writer = Arc::new(Tracked::new(run, seed));
         let recorder = Recorder::saving(browser.bidi().events(), writer.clone(), tab.downloads());
         let running = Mutex::new(None);
@@ -1324,6 +1328,7 @@ impl Browsers {
                     let behind = slice::Behind {
                         session: &session.id,
                         writer: writer.clone(),
+                        redactor,
                         causes: Some(Box::new(move |trace| {
                             let writer = traced.upgrade()?;
                             let traces = writer.traces.lock().expect("traces lock");

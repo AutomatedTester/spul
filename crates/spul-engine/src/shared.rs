@@ -13,6 +13,7 @@ use spul_protocol::{
 };
 use spul_service::databases::{Databases, Shut};
 use spul_world::{
+    addresses::Addresses,
     gate::Mode,
     services::{Options, Outside, Service, ServiceGate, Step},
 };
@@ -84,6 +85,7 @@ async fn shut(root: PathBuf, outside: Arc<Outside>) -> ToolResult<Shut> {
         code: None,
         now_ms: None,
         outside: Some(outside),
+        addresses: Addresses::default(),
     };
     let gate = ServiceGate::start(options, Arc::new(|_: Step| {})).await?;
     let vars = gate.outside(BUILDER)?.ok_or_else(|| {
