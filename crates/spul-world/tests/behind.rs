@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use spul_browser::browser::{Browser, BrowserKind};
 use spul_protocol::world::World;
 use spul_world::{
+    addresses::Addresses,
     gate::Mode,
     network::{Interceptor, Options, Verdict},
     services::{self, Observer, Service, ServiceGate, Step},
@@ -131,7 +132,11 @@ async fn behind_with(
     let heard = Arc::default();
     let port = echo_to(Arc::clone(&heard)).await;
     let world: World = serde_json::from_value(world).unwrap();
-    let service = |port, in_slice| Service { port, in_slice };
+    let service = |port, in_slice| Service {
+        port,
+        given: false,
+        in_slice,
+    };
     let gate = ServiceGate::start(
         services::Options {
             world: world.clone(),
@@ -148,6 +153,7 @@ async fn behind_with(
             now_ms: Some(0.0),
             real_time: ["clockless".to_owned()].into(),
             outside: None,
+            addresses: Addresses::default(),
         },
         observer,
     )

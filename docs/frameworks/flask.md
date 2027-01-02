@@ -17,9 +17,8 @@ This is all that API needs:
 
 ```toml
 [services.returns]
-start = [".venv/bin/python", "-m", "waitress", "--listen=127.0.0.1:4001", "--call", "returns_api:create_app"]
+start = [".venv/bin/python", "-m", "waitress", "--listen=127.0.0.1:${port}", "--call", "returns_api:create_app"]
 runtime = "python"
-port = 4001
 database = "returns"
 ready = "/healthz"
 
@@ -41,7 +40,8 @@ match = { method = "POST", url = "https://api.parcels.example/v1/labels" }
 response = { status = 201, json = { label_url = "https://labels.parcels.example/PX-1.pdf" } }
 ```
 
-- **`start`** is your production server, on the service's port. Leave out `ready` if
+- **`start`** is your production server, on `${port}`, the
+  one that Spul gives it in each test. Leave out `ready` if
   the app has no such path.
 - **`migrate`** is Flask-Migrate's own command.
 - **Postgres**, 13 or later, installed on your machine. Spul starts a server of its

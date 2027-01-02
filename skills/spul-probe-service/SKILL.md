@@ -43,10 +43,9 @@ it again after a change to `[world]` or an environment variable.
 
    ```toml
    [services.pricing]
-   start = ["python", "-m", "pricing"] # run in dir, without a shell
+   start = ["python", "-m", "pricing"] # run in dir, without a shell; it listens on PORT
    dir = "services/pricing"
    runtime = "python" # or "node" or "ruby"; "other" has no probe
-   port = 4002 # Spul sets PORT to it
 
    [slices.shop]
    services = ["pricing"]

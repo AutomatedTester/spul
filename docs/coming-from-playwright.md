@@ -80,9 +80,8 @@ Keep these tests in Playwright. Spul has nothing for them yet:
 
    ```toml
    [services.shop]
-   start = ["node", "server.js"]   # it has to listen on the port in PORT
+   start = ["node", "server.js"]   # it listens on the port in PORT
    runtime = "node"
-   port = 4001
 
    [slices.shop]
    services = ["shop"]
@@ -91,6 +90,9 @@ Keep these tests in Playwright. Spul has nothing for them yet:
    slice = "shop"
    ```
 
+   Each test has a server of its own, on a free port, so tests run [side by
+   side](adopting.md#tests-run-side-by-side).
+
    It takes the place of `webServer` and `baseURL` in `playwright.config.ts`. A test
    opens the app at `http://shop/`.
 
@@ -98,7 +100,7 @@ Keep these tests in Playwright. Spul has nothing for them yet:
    Playwright's `testDir`:
 
    ```json
-   "test": "node --test --test-concurrency=1 \"e2e/**/*.test.ts\""
+   "test": "node --test \"e2e/**/*.test.ts\""
    ```
 
    If `test` runs your unit tests, keep them there too, and have them leave out the new

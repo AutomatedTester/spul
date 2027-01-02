@@ -870,6 +870,51 @@ impl Engine for SharedFake {
     }
 }
 
+/// An engine whose sessions start when the test says.
+#[derive(Default)]
+struct Queue {
+    turn: tokio::sync::Notify,
+    asked: tokio::sync::Notify,
+    ended: tokio::sync::Notify,
+}
+
+struct SharedQueue(Arc<Queue>);
+
+#[async_trait]
+impl Engine for SharedQueue {
+    async fn session_started(
+        &self,
+        _: &Session,
+    ) -> EngineResult<Option<spul_protocol::protocol::SessionSnapshot>> {
+        self.0.asked.notify_one();
+        self.0.turn.notified().await;
+        Ok(None)
+    }
+    async fn session_ended(&self, _: &Session) -> EngineResult<()> {
+        self.0.ended.notify_one();
+        Ok(())
+    }
+}
+
+/// It would keep its port, and nobody knows its id to end it.
+#[tokio::test]
+async fn a_session_whose_client_left_before_it_started_ends() {
+    let queue = Arc::new(Queue::default());
+    let daemon = Arc::new(Daemon::new(SharedQueue(queue.clone())));
+    let asks = {
+        let daemon = daemon.clone();
+        tokio::spawn(async move { daemon.call(Method::SessionNew, json!({})).await })
+    };
+    queue.asked.notified().await;
+    asks.abort();
+    assert!(asks.await.unwrap_err().is_cancelled());
+    queue.turn.notify_one();
+    let ended = queue.ended.notified();
+    tokio::time::timeout(std::time::Duration::from_secs(10), ended)
+        .await
+        .expect("the session has not ended");
+}
+
 // ---------------------------------------------------------------- in process
 
 #[tokio::test]

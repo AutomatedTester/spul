@@ -13,7 +13,6 @@ returns](../../probe/conformance/samples/nest/).
 [services.sample-nest]
 start = ["node", "dist/main.js"]
 runtime = "node"
-port = 4001
 env = { NODE_ENV = "production" }
 
 [slices.sample-nest]

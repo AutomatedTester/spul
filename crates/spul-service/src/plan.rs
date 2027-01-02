@@ -10,15 +10,16 @@ use spul_protocol::tool::{ToolError, ToolResult};
 
 use crate::databases::beside;
 use crate::env::env_name;
-use crate::refs::{self, Kind};
+use crate::refs::{self, Kind, PORT};
 
 /// One service the slice runs: its name, its table and its directory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Planned {
     pub name: String,
     pub service: Service,
-    /// The port it listens on in this session.
-    pub port: u16,
+    /// The port it listens on in this session: its table's, or the one that
+    /// [`crate::ports::give`] gives it.
+    pub port: Option<u16>,
     /// `dir` resolved against the directory of `spul.toml`.
     pub dir: PathBuf,
 }
@@ -58,6 +59,19 @@ impl std::fmt::Display for Member {
 }
 
 impl Planned {
+    /// The port it listens on.
+    pub(crate) fn port(&self) -> ToolResult<u16> {
+        self.port
+            .ok_or_else(|| bad(format!("service {} was given no port", self.name)))
+    }
+
+    /// `command` with the port in place of each `${port}`.
+    pub(crate) fn with_port(&self, command: &[String]) -> ToolResult<Vec<String>> {
+        let port = self.port()?.to_string();
+        let given = |argument: &String| argument.replace(PORT, &port);
+        Ok(command.iter().map(given).collect())
+    }
+
     /// Its workers, in the order the table has them.
     pub fn workers(&self) -> &[Vec<String>] {
         self.service.workers.as_deref().unwrap_or_default()
@@ -116,17 +130,14 @@ pub fn plan(config: &ServicesConfig, slice: Option<&str>, root: &Path) -> ToolRe
                     DatabaseEngine::Mongodb => {}
                 }
             }
-            let port = service
-                .port
-                .ok_or(ToolError::NotImplemented("a service with no port"))?;
             let dir = match &service.dir {
                 Some(dir) => root.join(dir),
                 None => root.to_path_buf(),
             };
             Ok(Planned {
                 name,
+                port: service.port,
                 service: service.clone(),
-                port,
                 dir,
             })
         })
@@ -197,6 +208,7 @@ fn check_references(config: &ServicesConfig) -> ToolResult<()> {
     for (name, service) in config.services.iter().flatten() {
         let give = |kind, to: &str, part: &str| {
             match kind {
+                Kind::Port => {}
                 Kind::Service if to == name => {
                     return Err("that is the service itself".into());
                 }

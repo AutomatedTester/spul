@@ -620,8 +620,11 @@ impl Interceptor {
         if options.world.network == Some(NetworkMode::Open) && services.is_none() {
             return Ok(me);
         }
-        let gate = Gate::new(&options.world, options.mode, options.tape.as_ref())?
+        let mut gate = Gate::new(&options.world, options.mode, options.tape.as_ref())?
             .in_repository(&options.root);
+        if let Some(services) = &services {
+            gate = gate.naming(services.addresses());
+        }
         let bidi = owner.bidi();
         let paused = Paused::default();
         let hearing = paused.clone();

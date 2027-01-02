@@ -32,9 +32,8 @@ const LONG: usize = 80;
 /// How many things on a page are tried.
 const TRIES: usize = 20;
 
-/// Runs every test in `e2e/`, whichever way it is spelt. One file at a time,
-/// as each starts the app's services on the ports `spul.toml` gives them.
-const SCRIPT: &str = "node --test --test-concurrency=1 \"e2e/**/*.test.{ts,mts,js,mjs}\"";
+/// Runs every test in `e2e/`, whichever way it is spelt.
+const SCRIPT: &str = "node --test \"e2e/**/*.test.{ts,mts,js,mjs}\"";
 
 /// The script `npm init` writes, which is no test.
 const NPM_TEST: &str = "echo \"Error: no test specified\" && exit 1";

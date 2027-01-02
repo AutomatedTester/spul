@@ -1,4 +1,5 @@
-//! A run without the secrets the world names (spec/world.md, "Redaction").
+//! A run without the secrets the world names (spec/world.md, "Redaction"), and
+//! with the names of its services in place of their addresses.
 
 use serde_json::Value;
 use spul_protocol::{
@@ -8,8 +9,9 @@ use spul_protocol::{
 use spul_timeline::{Hash, TimelineWriter};
 use spul_world::redact::Redactor;
 
-/// A run whose events have no secret in their URLs. The bodies of requests
-/// reach it redacted: only who stores one knows what it is.
+/// A run whose events have no secret in their URLs, and which has no address
+/// that its session chose. The bodies of requests reach it redacted: only who
+/// stores one knows what it is.
 pub(crate) struct Redacted<W> {
     inner: W,
     redactor: Redactor,
@@ -41,7 +43,8 @@ impl<W: TimelineWriter> TimelineWriter for Redacted<W> {
         self.inner.append_from(stream, cause, origin, body)
     }
     fn put_blob(&self, bytes: &[u8]) -> ToolResult<Hash> {
-        self.inner.put_blob(bytes)
+        self.inner
+            .put_blob(&self.redactor.addresses().named_body(bytes))
     }
     fn declare_nondeterminism(&self, what: &str) -> ToolResult<()> {
         self.inner.declare_nondeterminism(&self.redactor.urls(what))

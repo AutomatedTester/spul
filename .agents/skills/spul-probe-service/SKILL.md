@@ -1,5 +1,5 @@
 ---
-# spul:generated sha256:1007865714b18fb7a118c7ac249209c460c5bd187c4636ad810648d4e29bdd46
+# spul:generated sha256:3c475199dfd36aa3445dfc526196229ea56690d64ca9bcfaf6fd1a8e82c635c0
 name: spul-probe-service
 description: "Give a service its Spul probe, so that runs record what it does and tests wait until it is done. Use when a run says a service has no probe, when Spul refuses a check because nothing records what a service does, or when you add a Node.js, Python or Ruby service or web framework to spul.toml."
 license: Apache-2.0
@@ -43,10 +43,9 @@ it again after a change to `[world]` or an environment variable.
 
    ```toml
    [services.pricing]
-   start = ["python", "-m", "pricing"] # run in dir, without a shell
+   start = ["python", "-m", "pricing"] # run in dir, without a shell; it listens on PORT
    dir = "services/pricing"
    runtime = "python" # or "node" or "ruby"; "other" has no probe
-   port = 4002 # Spul sets PORT to it
 
    [slices.shop]
    services = ["pricing"]

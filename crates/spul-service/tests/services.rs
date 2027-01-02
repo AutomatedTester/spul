@@ -300,6 +300,10 @@ fn an_app_has_its_own_names_for_where_its_database_and_services_are() {
             "postgres://ada%40home@127.0.0.1:5433/checkout",
         ),
         ("${HOME} ${services} $${x}", "${HOME} ${services} $${x}"),
+        (
+            "http://localhost:${port}/${portal}?${port}",
+            "http://localhost:4001/${portal}?4001",
+        ),
     ] {
         assert_eq!(given(value), want);
     }
@@ -642,9 +646,9 @@ fn a_token_keeps_the_session_and_service_apart() {
 fn free_port() -> u16 {
     static NEXT: AtomicU16 = AtomicU16::new(0);
     static HELD: Mutex<Vec<TcpListener>> = Mutex::new(Vec::new());
-    let base = (std::process::id() % 1000) as u16 * 20;
+    let base = (std::process::id() % 500) as u16 * 20;
     loop {
-        let port = 10_000 + (base + NEXT.fetch_add(1, Ordering::Relaxed)) % 20_000;
+        let port = 10_000 + (base + NEXT.fetch_add(1, Ordering::Relaxed)) % 10_000;
         let Ok(held) = TcpListener::bind(("127.0.0.1", port + 20_000)) else {
             continue;
         };
@@ -852,6 +856,63 @@ async fn a_port_already_taken_is_a_tool_error() {
         .await
         .unwrap_err();
     assert!(format!("{e:?}").contains("already"), "{e:?}");
+}
+
+/// The server, on `port` whatever it is told, as an app is that has its port
+/// in its code.
+fn deaf(port: u16) -> String {
+    let server = SERVER.replace("int(os.environ[\"PORT\"])", &port.to_string());
+    let says = "print('Local: \\x1b[36mhttp://localhost:\\x1b[1m{}\\x1b[22m/')";
+    server.replacen(
+        "print(",
+        &format!("{}\nprint(", says.replace("{}", &port.to_string())),
+        1,
+    )
+}
+
+#[tokio::test]
+async fn a_service_on_another_port_than_it_was_told_is_a_tool_error_that_names_both() {
+    let (told, own) = (free_port(), free_port());
+    let (_dir, mut planned) = python_service(told, None, &deaf(own));
+    let vars = Environment::default().for_service(&planned).unwrap();
+    let limit = Duration::from_secs(12);
+    let began = std::time::Instant::now();
+    let declared = start(&planned, &vars, limit).await.unwrap_err();
+    let declared = declared.to_string();
+    let why = format!("listens on port {own}, and its table has port = {told}");
+    assert!(declared.contains(&why), "{declared}");
+
+    // Long before it gives up on one that says nothing.
+    assert!(began.elapsed() < limit, "{:?}", began.elapsed());
+
+    // As one that Spul gave its port.
+    planned.service.port = None;
+    let given = start(&planned, &vars, limit).await.unwrap_err().to_string();
+    let why = format!("listens on port {own}, not on {told}, which Spul gave it as PORT");
+    assert!(given.contains(&why), "{given}");
+    assert!(given.contains(&format!("port = {own}")), "{given}");
+
+    // Another session of the same app has the port already.
+    let _taken = TcpListener::bind(("127.0.0.1", own)).unwrap();
+    let taken = start(&planned, &vars, limit).await.unwrap_err().to_string();
+    assert!(taken.contains("exited"), "{taken}");
+    assert!(taken.contains(&format!("port = {own}")), "{taken}");
+}
+
+#[tokio::test]
+async fn a_port_of_something_else_that_a_slow_service_names_is_not_its_own() {
+    let other = TcpListener::bind("127.0.0.1:0").unwrap();
+    let other = other.local_addr().unwrap().port();
+    let queue = format!("redis://127.0.0.1:{other}/0");
+    let says =
+        format!("import time\nprint('queue at {queue}', flush=True)\ntime.sleep(4)\n{SERVER}");
+    let (_dir, planned) = python_service(free_port(), None, &says);
+    let mut vars = Environment::default().for_service(&planned).unwrap();
+    vars.insert("QUEUE".into(), queue);
+    let running = start(&planned, &vars, Duration::from_secs(12))
+        .await
+        .unwrap();
+    running.stop().await.unwrap();
 }
 
 #[tokio::test]

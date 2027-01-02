@@ -1,6 +1,7 @@
-//! The references a value of `env` can hold: `${services.<name>.<part>}` and
-//! `${databases.<name>.<part>}` (`spec/services.md`, "The names an app has for
-//! an address").
+//! The references a value of `env` can hold: `${port}`,
+//! `${services.<name>.<part>}` and `${databases.<name>.<part>}`
+//! (`spec/services.md`, "The port a service listens on" and "The names an app
+//! has for an address").
 
 use std::collections::BTreeMap;
 
@@ -11,11 +12,17 @@ use url::Url;
 /// What a reference names.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Kind {
+    /// The port of the service whose `env` it is: it has no name or part.
+    Port,
     Service,
     Database,
 }
 
-const KINDS: [(&str, Kind); 2] = [
+/// The port a service listens on.
+pub(crate) const PORT: &str = "${port}";
+
+const KINDS: [(&str, Kind); 3] = [
+    (PORT, Kind::Port),
     ("${services.", Kind::Service),
     ("${databases.", Kind::Database),
 ];
@@ -45,7 +52,7 @@ pub(crate) fn expand(
         let Some(end) = found.find('}') else {
             return Err(refused(found, "it has no closing }"));
         };
-        let inner = &found[opens.len()..end];
+        let inner = found.get(opens.len()..end).unwrap_or_default();
         let (name, part) = inner.split_once('.').unwrap_or((inner, ""));
         let what = &found[..=end];
         given.push_str(&give(kind, name, part).map_err(|why| refused(what, &why))?);
@@ -67,6 +74,7 @@ pub(crate) fn expand_all(
 /// Whether what `kind` names has such a part, or why not.
 pub(crate) fn check_part(kind: Kind, part: &str) -> Result<(), String> {
     let (parts, all): (&[&str], _) = match kind {
+        Kind::Port => return Ok(()),
         Kind::Service => (&["url", "host", "port"], "url, host or port"),
         Kind::Database => (
             &["url", "host", "port", "user", "password", "name"],

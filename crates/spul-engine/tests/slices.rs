@@ -2,7 +2,7 @@
 //! tests"): the daemon's methods over a slice of real services, in the
 //! world, with the Python probe in those that carry one.
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use common::free_port;
 use serde_json::{json, Value};
@@ -297,6 +297,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self.answer(200, json.loads(answer.read()))
             except Exception as e:
                 return self.answer(502, {"error": type(e).__name__})
+        if self.path == "/told":
+            return self.answer(200, {"host": self.headers["host"], "port": int(os.environ["PORT"]),
+                "own": os.environ.get("OWN"), "args": sys.argv[1:]})
+        if self.path == "/linked":
+            own = "http://localhost:" + os.environ["PORT"]
+            print("serving", own, flush=True)
+            back = "/echo?back=" + urllib.parse.quote(own + "/back", safe="")
+            sent = json.dumps({"hook": own + "/hook"}).encode()
+            return self.answer(200, {"own": own, "pricing": os.environ["SPUL_SERVICE_PRICING_URL"],
+                "answer": self.pricing(back, sent)})
+        if self.path == "/ask/told":
+            return self.answer(200, self.pricing("/told"))
         if self.path == "/ask/quick":
             return self.answer(200, self.pricing("/quick"))
         if self.path == "/ask":
@@ -313,6 +325,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(502, {"error": type(e).__name__})
         if self.path == "/publish":
             on_loop(news.set)
+        if self.path.startswith("/echo"):
+            return self.answer(200, {"back": self.path, "sent": json.loads(body),
+                "own": "http://127.0.0.1:" + os.environ["PORT"] + "/a"})
         self.answer(200, {"total": 40})
 
 def stopping(*args):
@@ -337,6 +352,17 @@ if "SAYS_GOODBYE" in os.environ:
 
 http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 "#;
+
+/// The same repository, with no port in its tables.
+fn repo_without_ports(world: &str, pricing: &str) -> tempfile::TempDir {
+    let dir = repo(world, pricing);
+    let config = dir.path().join("spul.toml");
+    let whole = std::fs::read_to_string(&config).unwrap();
+    let lines = whole.lines().filter(|line| !line.starts_with("port = "));
+    let without: String = lines.flat_map(|line| [line, "\n"]).collect();
+    std::fs::write(&config, without).unwrap();
+    dir
+}
 
 /// A repository with a shop and a pricing service, whose `[world]` table
 /// goes on with `world`. Pricing's table goes on with `pricing`.
@@ -383,7 +409,7 @@ services = ["pricing"]
 const BOTH: &str = "slice = \"both\"";
 
 struct Api {
-    daemon: Daemon,
+    daemon: Arc<Daemon>,
     session: String,
     run: String,
     reply: Value,
@@ -437,7 +463,8 @@ async fn start(dir: &Path) -> Result<Api, Error> {
     start_on(daemon(dir), dir).await
 }
 
-async fn start_on(daemon: Daemon, dir: &Path) -> Result<Api, Error> {
+async fn start_on(daemon: impl Into<Arc<Daemon>>, dir: &Path) -> Result<Api, Error> {
+    let daemon = daemon.into();
     let params = json!({"client": "none", "test": "@acme/shop::orders"});
     let reply = call(&daemon, Method::SessionNew, params).await?;
     Ok(Api {
@@ -955,6 +982,168 @@ async fn an_ended_session_leaves_its_ports_free_for_the_next() {
         api.send("shop", "POST", "/orders").await;
         assert_eq!(api.end().await.outcome, RunOutcome::Pass);
     }
+}
+
+#[tokio::test]
+async fn sessions_of_one_slice_run_at_the_same_time_each_on_ports_of_its_own() {
+    let dir = repo_without_ports(
+        BOTH,
+        "workers = [[\"python3\", \"worker.py\", \"${port}\"]]\n\
+         env = { OWN = \"http://localhost:${port}/a\" }",
+    );
+    let config = dir.path().join("spul.toml");
+    let whole = std::fs::read_to_string(&config).unwrap();
+    let start_with = "start = [\"python3\", \"app.py\", \"--port=${port}\", \"${PORT}\"]";
+    let given = whole.replace("start = [\"python3\", \"app.py\"]", start_with);
+    std::fs::write(&config, given).unwrap();
+    std::fs::write(
+        dir.path().join("worker.py"),
+        "import pathlib, sys, time\n\
+         pathlib.Path('worker-' + sys.argv[1]).touch()\n\
+         while True: time.sleep(1)\n",
+    )
+    .unwrap();
+    // One daemon for both, as a project's tests have, and one of its own for
+    // the third, as another project on the machine has.
+    let shared = Arc::new(daemon(dir.path()));
+    let (one, two) = tokio::join!(
+        start_on(shared.clone(), dir.path()),
+        start_on(shared, dir.path())
+    );
+    let all = [one.unwrap(), two.unwrap(), start(dir.path()).await.unwrap()];
+    let mut ports = Vec::new();
+    for api in &all {
+        api.send("shop", "POST", "/orders").await;
+        let shop = api.send("shop", "GET", "/told").await["body"].clone();
+        let pricing = api.send("shop", "GET", "/ask/told").await["body"].clone();
+        for told in [&shop, &pricing] {
+            let port = told["port"].as_u64().unwrap();
+            assert!((20_000..25_000).contains(&port), "{told}");
+            assert_eq!(told["args"], json!([format!("--port={port}"), "${PORT}"]));
+            ports.push(port);
+        }
+        // Not the port, which is another in the next run.
+        assert_eq!(shop["host"], "shop");
+        assert_eq!(pricing["host"], "pricing");
+        // It had its port, in whose place a test reads its name.
+        assert_eq!(pricing["own"], "http://pricing/a");
+    }
+    for api in &all {
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+    }
+    for pricing in ports.iter().skip(1).step_by(2) {
+        assert!(dir.path().join(format!("worker-{pricing}")).exists());
+    }
+    ports.sort_unstable();
+    ports.dedup();
+    assert_eq!(ports.len(), 6, "{ports:?}");
+}
+
+#[tokio::test]
+async fn a_service_with_a_port_of_its_own_is_called_by_it() {
+    let dir = repo(BOTH, "");
+    let api = start(dir.path()).await.unwrap();
+    let told = api.send("shop", "GET", "/ask/told").await["body"].clone();
+    let host = format!("localhost:{}", told["port"]);
+    assert_eq!(told["host"], json!(host));
+    assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+}
+
+#[tokio::test]
+async fn sessions_of_a_service_with_a_port_of_its_own_take_turns() {
+    let dir = repo(BOTH, "");
+    let daemon = Arc::new(daemon(dir.path()));
+    let new = |test: &str| {
+        let (daemon, test) = (daemon.clone(), format!("@acme/shop::{test}"));
+        let params = json!({"client": "none", "test": test});
+        async move { call(&daemon, Method::SessionNew, params).await }
+    };
+    let end = |new: Value| {
+        let (daemon, params) = (daemon.clone(), json!({"session": new["session"]}));
+        async move { call(&daemon, Method::SessionEnd, params).await.unwrap() }
+    };
+    let first = new("one").await.unwrap();
+
+    // It would wait for itself.
+    let error = new("one").await.unwrap_err();
+    assert_eq!(error.data.kind, ErrorKind::ToolError);
+    let why = "another session of the same test has";
+    assert!(error.message.contains(why), "{}", error.message);
+    assert!(error.message.contains("[services."), "{}", error.message);
+
+    let mut others = tokio::task::JoinSet::new();
+    others.spawn(new("two"));
+    others.spawn(new("three"));
+    // Long enough for either to have failed as the port was taken.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(others.try_join_next().is_none());
+    end(first).await;
+    while let Some(next) = others.join_next().await {
+        end(next.unwrap().unwrap()).await;
+    }
+}
+
+#[tokio::test]
+async fn a_run_has_names_where_its_session_had_addresses() {
+    let dir = repo_without_ports(BOTH, "");
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let api = start(dir.path()).await.unwrap();
+        // What a test reads of an answer is what its run has.
+        let reply = api.send("shop", "GET", "/linked").await;
+        let want = json!({
+            "own": "http://shop",
+            "pricing": "http://pricing",
+            "answer": {
+                "back": "/echo?back=http%3A%2F%2Fshop%2Fback",
+                "sent": {"hook": "http://shop/hook"},
+                "own": "http://pricing/a",
+            },
+        });
+        assert_eq!(reply["body"], want);
+        assert_eq!(api.end().await.outcome, RunOutcome::Pass);
+        let run = api.store.run_info(&api.run).unwrap();
+        let events = api.store.events(&api.run, &Query::default()).unwrap();
+        for event in &events {
+            let text = event.body.to_string();
+            assert!(!text.contains("localhost:"), "{text}");
+        }
+        runs.push((run, events));
+    }
+    let side = |i: usize| spul_diverge::Side {
+        run: &runs[i].0,
+        events: &runs[i].1,
+    };
+    let result = spul_diverge::compare(side(0), side(1));
+    assert!(result.first.is_none(), "{result:?}");
+}
+
+#[tokio::test]
+async fn a_tape_has_names_where_its_session_had_addresses_and_answers_the_next() {
+    let dir = repo_without_ports(BOTH, "");
+    let tape = record(dir.path(), "/linked").await;
+    let request = &tape["entries"][0]["request"];
+    assert_eq!(
+        request["url"],
+        "http://pricing/echo?back=http%3A%2F%2Fshop%2Fback"
+    );
+    assert_eq!(request["body"], r#"{"hook": "http://shop/hook"}"#);
+
+    let config = dir.path().join("spul.toml");
+    let toml = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, toml.replace(BOTH, "slice = \"shop\"")).unwrap();
+    let api = start(dir.path()).await.unwrap();
+    let reply = api.send("shop", "GET", "/linked").await;
+    let answer = &reply["body"]["answer"];
+    assert_eq!(answer["own"], "http://pricing/a", "{reply:#}");
+    let run = api.end().await;
+    assert_eq!(run.outcome, RunOutcome::Pass);
+    let differs = |said: &String| said.contains("did not record");
+    assert!(
+        !run.nondeterminism.iter().any(differs),
+        "{:?}",
+        run.nondeterminism
+    );
 }
 
 #[tokio::test]
@@ -3529,7 +3718,7 @@ async fn behind_on(engine: Wired, dir: &Path) -> Option<Api> {
     let params = json!({"test": "@acme/shop::orders"});
     let reply = call(&daemon, Method::SessionNew, params).await.unwrap();
     let api = Api {
-        daemon,
+        daemon: daemon.into(),
         session: reply["session"].as_str().unwrap().into(),
         run: reply["run"].as_str().unwrap().into(),
         reply,

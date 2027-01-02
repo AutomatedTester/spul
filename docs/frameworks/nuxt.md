@@ -13,7 +13,6 @@ and Drizzle.
 [services.shop-nuxt]
 start = ["node", ".output/server/index.mjs"]
 runtime = "node"
-port = 4001
 env = { NODE_ENV = "production" }
 database = "shop-nuxt"
 

@@ -11,8 +11,12 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
     world::{NetworkMode, World},
 };
-use spul_service::databases::{Databases, Shut};
+use spul_service::{
+    databases::{Databases, Shut},
+    turns::Turns,
+};
 use spul_world::{
+    addresses::Addresses,
     gate::Mode,
     services::{Options, Outside, Service, ServiceGate, Step},
 };
@@ -26,6 +30,8 @@ const BUILDER: &str = "migrate";
 #[derive(Debug, Clone)]
 pub(crate) struct Shared {
     pub databases: Databases,
+    /// Whose turn it is on the ports that services have of their own.
+    pub turns: Turns,
     outside: Outsides,
 }
 
@@ -49,7 +55,11 @@ impl Shared {
             let (root, its) = (root.clone(), its.clone());
             Box::pin(async move { shut(root, its.get()?).await })
         });
-        Shared { databases, outside }
+        Shared {
+            databases,
+            turns: Turns::default(),
+            outside,
+        }
     }
 
     pub(crate) fn outside(&self) -> ToolResult<Arc<Outside>> {
@@ -71,6 +81,7 @@ async fn shut(root: PathBuf, outside: Arc<Outside>) -> ToolResult<Shut> {
     };
     let builder = Service {
         port: 0,
+        given: false,
         in_slice: true,
     };
     let options = Options {
@@ -84,6 +95,7 @@ async fn shut(root: PathBuf, outside: Arc<Outside>) -> ToolResult<Shut> {
         now_ms: None,
         real_time: Default::default(),
         outside: Some(outside),
+        addresses: Addresses::default(),
     };
     let gate = ServiceGate::start(options, Arc::new(|_: Step| {})).await?;
     let vars = gate.outside(BUILDER)?.ok_or_else(|| {

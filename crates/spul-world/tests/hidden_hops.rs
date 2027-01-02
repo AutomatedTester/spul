@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use spul_browser::bidi::{BidiClient, BidiEvent};
 use spul_protocol::world::World;
 use spul_world::{
+    addresses::Addresses,
     catcher::Catcher,
     gate::Mode,
     network::{Interceptor, Options},
@@ -181,6 +182,7 @@ fn options(world: World) -> Options {
 async fn services(world: &World, port: u16) -> Arc<ServiceGate> {
     let service = Service {
         port,
+        given: false,
         in_slice: true,
     };
     let services = services::Options {
@@ -194,6 +196,7 @@ async fn services(world: &World, port: u16) -> Arc<ServiceGate> {
         now_ms: Some(0.0),
         real_time: Default::default(),
         outside: None,
+        addresses: Addresses::default(),
     };
     let services = ServiceGate::start(services, Arc::new(|_: Step| {})).await;
     Arc::new(services.unwrap())

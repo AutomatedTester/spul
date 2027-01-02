@@ -44,9 +44,6 @@ const LOCKFILES: &[&str] = &[
 /// What the Python adapter puts a project's packages in.
 const PYTHON: &str = ".venv/bin/python";
 
-/// The first port given out, as development servers sit on 3000 and 8000.
-const FIRST_PORT: i64 = 4001;
-
 /// One app, found by its framework.
 #[derive(Debug)]
 pub struct App {
@@ -225,9 +222,8 @@ pub fn tables<'a>(apps: &'a [App], config: &toml::Table) -> (String, Vec<(&'a Ap
     for app in apps {
         if let Runs::Service(service) = &app.runs {
             let name = taken.name(&app.name);
-            let port = taken.port();
             opens.push((app, app.heading(&mut out, &name)));
-            write_service(&mut out, &name, &app.dir, port, service);
+            write_service(&mut out, &name, &app.dir, service);
             services.push(name);
         }
     }
@@ -324,19 +320,13 @@ impl App {
     }
 }
 
-fn write_service(out: &mut String, name: &str, dir: &str, port: i64, service: &Service) {
+fn write_service(out: &mut String, name: &str, dir: &str, service: &Service) {
     out.push_str(&format!("[services.{name}]\n"));
-    let port_said = port.to_string();
-    let start = service
-        .start
-        .iter()
-        .map(|word| word.replace(PORT, &port_said));
-    out.push_str(&format!("start = {}\n", list(start)));
+    out.push_str(&format!("start = {}\n", list(service.start.iter())));
     if !dir.is_empty() {
         out.push_str(&format!("dir = {}\n", quoted(dir)));
     }
     out.push_str(&format!("runtime = {}\n", quoted(service.runtime)));
-    out.push_str(&format!("port = {port}\n"));
     if let Some(ready) = service.ready {
         out.push_str(&format!("ready = {}\n", quoted(ready)));
     }
@@ -450,13 +440,12 @@ fn entries<'t>(
     table.into_iter().flatten()
 }
 
-/// The names and ports in use.
+/// The names in use.
 struct Taken {
     /// Of services and databases, which share theirs here.
     names: BTreeSet<String>,
     slices: BTreeSet<String>,
     fixtures: BTreeSet<String>,
-    ports: BTreeSet<i64>,
 }
 
 impl Taken {
@@ -478,9 +467,6 @@ impl Taken {
                 .flatten()
                 .map(|f| f.0.clone())
                 .collect(),
-            ports: entries(config, "services")
-                .filter_map(|(_, service)| service.get("port")?.as_integer())
-                .collect(),
         }
     }
 
@@ -499,13 +485,6 @@ impl Taken {
         let name = free(&mut taken, name);
         self.fixtures.insert(name.clone());
         name
-    }
-
-    fn port(&mut self) -> i64 {
-        let port = (FIRST_PORT..).find(|port| !self.ports.contains(port));
-        let port = port.unwrap_or(FIRST_PORT);
-        self.ports.insert(port);
-        port
     }
 }
 
@@ -1522,8 +1501,8 @@ fn fastapi(
     Some(service)
 }
 
-/// Stands for the service's port in a command that has to name it.
-const PORT: &str = "{port}";
+/// The port a session gives the service, in a command that has to name it.
+const PORT: &str = "${port}";
 
 /// The packages a project needs to run, by their normal names, and what is
 /// asked of each.

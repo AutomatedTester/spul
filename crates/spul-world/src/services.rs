@@ -21,6 +21,7 @@
 //! complete.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
@@ -54,6 +55,7 @@ use tokio::{
 };
 
 use crate::{
+    addresses::Addresses,
     cookies,
     faults::{self, Applied, Faults},
     gate::{Decision, Gate, Mode},
@@ -96,8 +98,12 @@ const HOP_HEADERS: [&str; 10] = [
 /// A declared service, as the gate sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Service {
-    /// The port it listens on, on the loopback.
+    /// The port it listens on, on the loopback, or 0 where it has none.
     pub port: u16,
+    /// Whether the port is one that Spul gave it for this session. What other
+    /// services and a test send it then has its name as the `Host`, which is
+    /// the same in the next.
+    pub given: bool,
     /// Whether the test's slice runs it.
     pub in_slice: bool,
 }
@@ -129,6 +135,9 @@ pub struct Options {
     /// services have no proxy, and what they ask of other hosts is not
     /// seen.
     pub outside: Option<Arc<Outside>>,
+    /// Where the services are, with what this session chose for them so far.
+    /// The gate adds the addresses at which it listens for them.
+    pub addresses: Addresses,
 }
 
 /// One step of one call.
@@ -522,8 +531,9 @@ impl ServiceGate {
     /// can call every other through the world.
     pub async fn start(options: Options, sink: Sink) -> ToolResult<ServiceGate> {
         check_faults(&options)?;
-        let gate =
-            Gate::new(&options.world, options.mode, options.tape.as_ref())?.between_services();
+        let gate = Gate::new(&options.world, options.mode, options.tape.as_ref())?
+            .between_services()
+            .naming(&options.addresses);
         let (changed, _) = watch::channel(0);
         let faults = options.world.faults.clone().unwrap_or_default();
         let shared = Arc::new(Shared {
@@ -544,7 +554,7 @@ impl ServiceGate {
                 releasing: Vec::new(),
                 rounds: 0,
             }),
-            redactor: Redactor::of(Some(&options.world)),
+            redactor: Redactor::of(Some(&options.world)).naming(&options.addresses),
             options,
             sink,
             changed,
@@ -557,6 +567,7 @@ impl ServiceGate {
             listeners: Vec::new(),
             stopping: watch::channel(false).0,
         };
+        let at = |port: u16| format!("http://127.0.0.1:{port}");
         let names: Vec<&String> = shared.options.services.keys().collect();
         // Only a service the slice runs calls anything.
         let callers = shared.options.services.iter().filter(|(_, s)| s.in_slice);
@@ -564,9 +575,10 @@ impl ServiceGate {
             for to in names.iter().filter(|to| **to != from) {
                 let pair = (from.clone(), (*to).clone());
                 let shared = shared.clone();
-                let url = me.listen(move |stream| called(shared.clone(), stream, pair.clone()));
-                let url = url.await?;
-                me.urls.insert((from.clone(), (*to).clone()), url);
+                let port = me.listen(move |stream| called(shared.clone(), stream, pair.clone()));
+                let port = port.await?;
+                me.addresses().insert(port, to);
+                me.urls.insert((from.clone(), (*to).clone()), at(port));
             }
             if shared.options.outside.is_some() {
                 let answers = Arc::new(outside::Proxy {
@@ -574,19 +586,19 @@ impl ServiceGate {
                     from: from.clone(),
                 });
                 let serve = move |stream| proxy::serve(answers.clone(), stream);
-                let url = me.listen(serve).await?;
-                me.proxies.insert(from.clone(), url);
+                let port = me.listen(serve).await?;
+                me.proxies.insert(from.clone(), at(port));
             }
         }
         Ok(me)
     }
 
     /// Serves each connection to a new address with `serve`, until the gate
-    /// stops. The URL is that of the address.
+    /// stops. It gives the port of this machine that it is at.
     async fn listen<S>(
         &mut self,
         serve: impl Fn(TcpStream) -> S + Send + 'static,
-    ) -> ToolResult<String>
+    ) -> ToolResult<u16>
     where
         S: std::future::Future<Output = ()> + Send + 'static,
     {
@@ -597,7 +609,7 @@ impl ServiceGate {
         let stopping = self.stopping.subscribe();
         self.listeners
             .push(tokio::spawn(accept(listener, serve, stopping)));
-        Ok(format!("http://127.0.0.1:{port}"))
+        Ok(port)
     }
 
     /// The URL `from` reaches `to` at, for its `SPUL_SERVICE_<TO>_URL`.
@@ -606,8 +618,29 @@ impl ServiceGate {
         self.urls.get(&(from.to_owned(), to.to_owned())).cloned()
     }
 
+    fn named(&self, mut answer: Answer) -> Answer {
+        let addresses = self.addresses();
+        if let Cow::Owned(named) = addresses.named_body(&answer.body) {
+            answer.body = named.into();
+        }
+        for value in answer.headers.values_mut() {
+            if let Cow::Owned(named) = addresses.named(value.as_bytes()) {
+                if let Ok(named) = HttpValue::from_bytes(&named) {
+                    *value = named;
+                }
+            }
+        }
+        answer
+    }
+
+    /// Where the services are, for what the session writes.
+    pub(crate) fn addresses(&self) -> &Addresses {
+        &self.shared.options.addresses
+    }
+
     /// Sends one request in at the edge of the slice, straight to its
-    /// service: no fixture or tape answers it, and it is never taped.
+    /// service: no fixture or tape answers it, and it is never taped. A test
+    /// reads the answer as the run has it, with names in place of addresses.
     pub async fn send(&self, out: Outgoing) -> Result<Answer, SendError> {
         if !self.shared.in_slice(&out.service) {
             return Err(SendError::NotInSlice(out.service));
@@ -678,7 +711,7 @@ impl ServiceGate {
                     self.shared.lasting(&asked.to, &mut answer.headers);
                 }
                 call.answered(&answer, None);
-                Ok(answer)
+                Ok(self.named(answer))
             }
             Err(Trouble::Service(failure)) => {
                 call.failed(&failure.to_string());
@@ -696,8 +729,8 @@ impl ServiceGate {
     }
 
     /// The service of the slice that `url` names, and the path asked of it:
-    /// `http://<service>/...`, as services know each other, or its declared
-    /// port on this machine.
+    /// `http://<service>/...`, as services know each other, or its port on
+    /// this machine.
     pub fn names(&self, url: &str) -> Option<(String, String)> {
         self.declared(url)
             .filter(|(name, _)| self.shared.in_slice(name))
@@ -971,7 +1004,26 @@ impl ServiceGate {
     pub fn asked_of_tape(&self, seen: usize) -> Vec<(usize, TapeRequest)> {
         let state = self.shared.lock();
         let given = state.from_tape.iter().skip(seen);
-        given.map(|g| (g.entry, g.request.clone())).collect()
+        let named = |mut request: TapeRequest| {
+            let addresses = self.addresses();
+            let name = |text: &mut String| {
+                if let Cow::Owned(named) = addresses.named_text(text) {
+                    *text = named;
+                }
+            };
+            name(&mut request.url);
+            if request.encoding.is_none() {
+                request.body.iter_mut().for_each(name);
+            }
+            for value in request.headers.iter_mut().flat_map(|h| h.values_mut()) {
+                match value {
+                    HeaderValue::One(one) => name(one),
+                    HeaderValue::Many(many) => many.iter_mut().for_each(name),
+                }
+            }
+            request
+        };
+        given.map(|g| (g.entry, named(g.request.clone()))).collect()
     }
 
     /// The place on the tape of a request asked now, among the calls this
@@ -1342,19 +1394,20 @@ impl Shared {
         }
     }
 
-    /// Asks the real service, on its declared port, or the real host.
+    /// Asks the real service, on its port, or the real host.
     async fn forward(&self, asked: &Asked) -> Result<Answer, Trouble> {
         if let Some(host) = &asked.outside {
             return self.outside().forward(asked, host).await;
         }
         const REFUSED: Trouble = Trouble::Service(Failure::Refused);
-        let port = match self.options.services.get(&asked.to) {
-            Some(service) => service.port,
-            None => return Err(REFUSED),
-        };
+        let service = self.options.services.get(&asked.to).ok_or(REFUSED)?;
+        let port = service.port;
         let stream = connect(port).await.ok_or(REFUSED)?;
         let mut headers = HeaderMap::new();
-        let own = || HttpValue::from_str(&format!("localhost:{port}")).ok();
+        let own = || match service.given {
+            true => HttpValue::from_str(&asked.to).ok(),
+            false => HttpValue::from_str(&format!("localhost:{port}")).ok(),
+        };
         if let Some(host) = asked.host.clone().or_else(own) {
             headers.insert("host", host);
         }

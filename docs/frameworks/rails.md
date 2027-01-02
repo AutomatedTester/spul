@@ -14,7 +14,6 @@ map, Propshaft and Solid Queue.
 [services.shop-rails]
 start = ["ruby", "bin/rails", "server"]
 runtime = "ruby"
-port = 4001
 ready = "/up"
 env = { RAILS_ENV = "production", SECRET_KEY_BASE_DUMMY = "1", SOLID_QUEUE_SUPERVISOR_MODE = "async" }
 workers = [["ruby", "bin/jobs"]]

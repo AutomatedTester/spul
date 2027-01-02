@@ -51,8 +51,10 @@ use spul_service::{
     hub::{Admits, Hub, HubEvent, Listener, SessionClock as HubClock},
     otlp,
     plan::{plan, Member, Planned},
+    ports::{self, Port},
     run::{start, start_worker, Running, READY_TIMEOUT, READY_TRACE_ID},
     token::TokenKey,
+    turns::Turn,
     Clocks, DatabaseUrl, Recipe, Redis, Servers,
 };
 use spul_timeline::{RunOptions, Store, TimelineWriter};
@@ -602,6 +604,9 @@ pub(crate) struct Live {
     probe: ProbeAccess,
     gate: Arc<ServiceGate>,
     running: Mutex<Vec<Running>>,
+    /// The ports of its services, until they have stopped: those that Spul
+    /// gave them, and its turn on those they have of their own.
+    _ports: (Vec<Port>, Vec<Turn>),
     /// The slice's services, and those of them with a probe.
     services: Vec<String>,
     probed: BTreeSet<String>,
@@ -1784,7 +1789,7 @@ impl Slices {
         store: &Store,
         session: &Session,
         run: RunOptions,
-        world: Option<World>,
+        (world, redactor): (Option<World>, Redactor),
     ) -> EngineResult<()> {
         let test = match &session.fork {
             Some(fork) => self
@@ -1819,7 +1824,7 @@ impl Slices {
             session,
             run,
             part,
-            &world,
+            (&world, redactor),
             &admitted,
         )
         .await?;
@@ -1868,7 +1873,7 @@ impl Slices {
             session,
             run,
             part,
-            &world,
+            (&world, Redactor::of(Some(&world))),
             &admitted,
         )
         .await?;
@@ -2089,7 +2094,7 @@ async fn begin(
     session: &Session,
     mut run: RunOptions,
     part: Part<'_>,
-    world: &World,
+    (world, redactor): (&World, Redactor),
     admitted: &Admitted,
 ) -> EngineResult<Arc<Live>> {
     let started_at = run.started_at.clone();
@@ -2100,6 +2105,7 @@ async fn begin(
     let recording = recording.then_some(&*started_at);
     let prepared = match part {
         Part::Slice(slice, test) => {
+            let world = (world, &redactor);
             Prepared::new((root, shared), slice, test, world, recording).await?
         }
         Part::Service(service, tape, path) => {
@@ -2129,10 +2135,7 @@ async fn begin(
     run.client = Some(SessionClient::None);
     // Just before the run's own clock starts, so the two agree.
     let started = Instant::now();
-    let writer = Redacted::new(
-        store.create_run(&session.run, run)?,
-        Redactor::of(Some(world)),
-    );
+    let writer = Redacted::new(store.create_run(&session.run, run)?, redactor.clone());
     let writer: Arc<dyn TimelineWriter> = Arc::new(writer);
     let live = async {
         writer.append(Stream::Clock, None, json!(start_body))?;
@@ -2143,6 +2146,7 @@ async fn begin(
         let behind = Behind {
             session: &session.id,
             writer: writer.clone(),
+            redactor,
             causes: None,
             clock,
             open: admitted.world.is_none(),
@@ -2176,6 +2180,7 @@ pub(crate) async fn code_of(root: &Path, slice: &str) -> EngineResult<String> {
 /// databases built, so that what is wrong with them is said before the
 /// session has a run.
 pub(crate) struct Prepared {
+    turns: Vec<Turn>,
     /// Answers for other hosts.
     outside: Arc<Outside>,
     root: PathBuf,
@@ -2199,6 +2204,9 @@ pub(crate) struct Behind<'a> {
     pub(crate) session: &'a str,
     /// The session's run, which has started: it holds the clock's start.
     pub(crate) writer: Arc<dyn TimelineWriter>,
+    /// What the session leaves out of what it writes. It has names for the
+    /// services once they have addresses.
+    pub(crate) redactor: Redactor,
     /// What the traces of the page's requests come from.
     pub(crate) causes: Option<Causes>,
     /// `None` when time is real.
@@ -2220,14 +2228,15 @@ impl Prepared {
         (root, shared): (&Path, &Shared),
         slice: &str,
         test: Option<&str>,
-        world: &World,
+        (world, redactor): (&World, &Redactor),
         recording: Option<&str>,
     ) -> EngineResult<Prepared> {
         let config = world::services(root)?;
         let planned = plan(&config, Some(slice), root)?;
         let recording = match recording {
             Some(started_at) => {
-                let recording = gate::Recording::new(root, world, test, started_at)?;
+                let recording =
+                    gate::Recording::new(root, world, test, started_at, redactor.clone())?;
                 Some((recording, code_of(root, slice).await?))
             }
             None => None,
@@ -2239,7 +2248,15 @@ impl Prepared {
         let path = tape_path.as_deref().unwrap_or_default();
         let reliance = gate::Reliance::on(root, world, tape.as_ref(), path);
         let tape = (tape, tape_path, reliance);
-        Prepared::with((root, shared), world, config, planned, tape, recording).await
+        Prepared::with(
+            (root, shared, test),
+            world,
+            config,
+            planned,
+            tape,
+            recording,
+        )
+        .await
     }
 
     /// One service alone, with a tape that answers for the others.
@@ -2254,11 +2271,12 @@ impl Prepared {
         planned.retain(|p| p.name == service);
         let reliance = gate::Reliance::on_checked(Some(tape), path);
         let tape = (Some(tape.clone()), Some(path.to_owned()), reliance);
-        Prepared::with((root, shared), world, config, planned, tape, None).await
+        // A check is a session of no test.
+        Prepared::with((root, shared, None), world, config, planned, tape, None).await
     }
 
     async fn with(
-        (root, shared): (&Path, &Shared),
+        (root, shared, test): (&Path, &Shared, Option<&str>),
         world: &World,
         config: ServicesConfig,
         planned: Vec<Planned>,
@@ -2266,10 +2284,13 @@ impl Prepared {
         recording: Option<(gate::Recording, String)>,
     ) -> EngineResult<Prepared> {
         let load = probes(root, &planned)?;
+        // Before it has databases of its own, or a browser.
+        let turns = shared.turns.take(&planned, test).await?;
         let recipes = recipes(root, &config, &planned)?;
         let databases = shared.databases.servers(recipes);
         let (databases, redis) = tokio::try_join!(databases, redis(&config, &planned))?;
         Ok(Prepared {
+            turns,
             outside: shared.outside()?,
             root: root.to_path_buf(),
             world: world.clone(),
@@ -2289,11 +2310,12 @@ impl Prepared {
     /// settled. On an error nothing is left running.
     pub(crate) async fn raise(self, behind: Behind<'_>) -> EngineResult<Arc<Live>> {
         let Prepared {
+            turns,
             outside,
             root,
             world,
             config,
-            planned,
+            mut planned,
             tape,
             tape_path,
             reliance,
@@ -2302,10 +2324,14 @@ impl Prepared {
             databases,
             redis,
         } = self;
+        let declared = config.services.iter().flat_map(|all| all.values());
+        let declared: Vec<u16> = declared.filter_map(|s| s.port).collect();
+        let ports = ports::give(&mut planned, &declared).await?;
         let (recording, code) = recording.unzip();
         let Behind {
             session,
             writer,
+            redactor,
             causes,
             clock,
             open,
@@ -2313,6 +2339,9 @@ impl Prepared {
             started,
             settle_within,
         } = behind;
+        for port in &ports {
+            redactor.addresses().insert(port.number(), port.service());
+        }
         let seed = world.seed.unwrap_or(0);
         let mode = match clock {
             Some(_) => ClockMode::Virtual,
@@ -2320,7 +2349,7 @@ impl Prepared {
         };
         let scribe = Arc::new(Scribe {
             writer,
-            redactor: Redactor::of(Some(&world)),
+            redactor: redactor.clone(),
             page: causes,
             sent: Mutex::new(HashMap::new()),
             passed_through: AtomicBool::new(false),
@@ -2395,10 +2424,11 @@ impl Prepared {
         }
         let declared = config.services.iter().flatten();
         let services = declared.map(|(name, service)| {
+            let runs = planned.iter().find(|p| p.name == *name);
             let service = Service {
-                // None listens where one has no port: the slice does not run it.
-                port: service.port.unwrap_or_default(),
-                in_slice: planned.iter().any(|p| p.name == *name),
+                port: runs.map_or(service.port, |p| p.port).unwrap_or_default(),
+                given: service.port.is_none(),
+                in_slice: runs.is_some(),
             };
             (name.clone(), service)
         });
@@ -2428,6 +2458,7 @@ impl Prepared {
                     .map(|p| p.name.clone())
                     .collect(),
                 outside: Some(outside),
+                addresses: redactor.addresses().clone(),
             },
             Arc::new(steps),
         )
@@ -2548,6 +2579,7 @@ impl Prepared {
             probe,
             gate: Arc::new(gate),
             running: Mutex::new(running),
+            _ports: (ports, turns),
             services: planned.iter().map(|p| p.name.clone()).collect(),
             probed,
             probes,

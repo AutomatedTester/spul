@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 use spul_protocol::world::{TapeRequest, World};
 
 use crate::{
+    addresses::Addresses,
     redact::{self, Redactor},
     tape,
 };
@@ -32,6 +33,12 @@ impl Rules {
             varies: varies.unwrap_or_default(),
             redactor: Redactor::of(Some(world)),
         }
+    }
+
+    /// The same, for a session whose services are at `addresses`.
+    pub fn naming(mut self, addresses: &Addresses) -> Rules {
+        self.redactor = self.redactor.naming(addresses);
+        self
     }
 
     /// The first way the body of `now` differs from that of `taped`, if it

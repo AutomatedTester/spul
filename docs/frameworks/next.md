@@ -14,7 +14,6 @@ shop](../../examples/shop-next/) on the App Router, with a second one on the
 [services.shop-next]
 start = ["node", "node_modules/next/dist/bin/next", "start"]
 runtime = "node"
-port = 4001
 env = { NODE_ENV = "production" }
 workers = [["node", "--import", "tsx", "src/worker.ts"]]
 database = "shop-next"
