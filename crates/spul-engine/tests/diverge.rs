@@ -432,9 +432,32 @@ async fn a_failing_test_names_its_first_divergence_from_its_baseline() {
              undeclared nondeterminism: same inputs, another outcome"
         )
     );
-    // No passing run of u to compare with: it says why.
+    let details = items[0].details.as_ref().unwrap();
+    assert_eq!(details.run.as_deref(), Some("r2"));
+    let changed = details.changed.as_ref().unwrap();
+    assert_eq!(changed.baseline, "r1");
+    assert!(changed.line.starts_with("event 2 (tree)"), "{changed:?}");
+    assert_eq!(changed.now.as_deref(), Some("\"failed\""));
+    assert_eq!(changed.was.as_deref(), Some("\"passed\""));
+    // u has never passed: there is nothing to say of that, but its run.
+    assert_eq!(items[1].reason.as_deref(), Some("it broke"));
+    let details = items[1].details.as_ref().unwrap();
+    assert_eq!(details.run.as_deref(), Some("r3"));
+    assert_eq!(details.changed, None);
+    // One that passed, but on code this is not from, says why it is no help.
+    let elsewhere = "f".repeat(40);
+    record(
+        &r.store,
+        "r0",
+        Some("u"),
+        Some(&elsewhere),
+        "passed",
+        RunOutcome::Pass,
+    );
+    let u = vec![item("u", ItemOutcome::Fail)];
+    let u = r.engine.first_divergences(u, &runs).await;
     assert_eq!(
-        items[1].reason.as_deref(),
+        u[0].reason.as_deref(),
         Some("it broke; run r3 has no accepted baseline: no passing run of \"u\" at its commit or an ancestor, nor on files changed from one")
     );
     // A passing item is left as it was.

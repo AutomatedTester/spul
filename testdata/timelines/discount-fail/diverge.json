@@ -1,8 +1,10 @@
 {
   "aligned": 11,
   "baseline": "discount-pass",
-  "bytes": 1700,
+  "bytes": 1752,
   "first": {
+    "now": "\"Total £42.00\"",
+    "was": "\"Total £40.00\"",
     "causes": [
       {
         "baseline_seq": 13,

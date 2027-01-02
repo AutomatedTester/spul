@@ -5,6 +5,8 @@
   "aligned": 10,
   "same_inputs": false,
   "first": {
+    "now": "502",
+    "was": "200",
     "kind": "changed",
     "line": "event 12 (network): POST /api/pay: status is 502; the baseline checkout-pass had 200 at event 12",
     "event": {
@@ -60,5 +62,5 @@
       }
     }
   },
-  "bytes": 1159
+  "bytes": 1183
 }
