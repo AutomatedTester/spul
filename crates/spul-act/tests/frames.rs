@@ -31,7 +31,7 @@ use tokio::{
 const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
 
 /// The ceiling an action settles within.
-const CEILING: Duration = Duration::from_secs(30);
+const CEILING: Duration = Duration::from_secs(8);
 
 /// A timeline that keeps nothing: these tests read the page, not the run.
 struct Discard;
@@ -61,7 +61,7 @@ impl TimelineWriter for Discard {
 }
 
 async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
-    timeout(Duration::from_secs(60), f)
+    timeout(Duration::from_secs(120), f)
         .await
         .expect("timed out")
 }
@@ -1113,10 +1113,11 @@ async fn zz_kinds() {
             let page = format!("<!doctype html><title>Shop</title>{frame}");
             let Some(app) = App::open(&[("page", &page), ("board", &board), ("nested", &nested), ("srcdocin", &srcdoc_in)]).await else { return; };
             let say = |r: ActResult<()>| r.map_err(|e| format!("{:?} {}", e.data.kind, e.message.chars().take(60).collect::<String>()));
-            let first = say(drag(&app, "One", "Three").await);
-            let native = say(drag(&app, "Carried", "Box").await);
-            let after = say(drag(&app, "One", "Three").await);
-            println!("LOOK off={off} {kind}: first {first:?} | native {native:?} | after {after:?}");
+            for (from, to) in [("One", "Three"), ("Carried", "Box"), ("One", "Three")] {
+                let t = std::time::Instant::now();
+                let r = say(drag(&app, from, to).await);
+                println!("LOOK off={off} {kind}: {from} {r:?} {:?}", t.elapsed());
+            }
             app.close().await;
         }
     }
