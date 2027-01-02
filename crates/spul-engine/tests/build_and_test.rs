@@ -14,6 +14,7 @@ use spul_protocol::{
     timeline::{RunOutcome, Stream},
     tool::{ToolError, ToolResult},
 };
+use spul_timeline::{RunOptions, Store, TimelineWriter};
 
 /// One library and its test target, with outcomes the test chooses.
 #[derive(Clone, Default)]
@@ -23,6 +24,10 @@ struct Fake {
     /// How many test calls were running at once, at most.
     max_overlap: Arc<std::sync::atomic::AtomicUsize>,
     running: Arc<std::sync::atomic::AtomicUsize>,
+    /// Sessions that a test call opens: the run's id, the test it names and
+    /// how the run ends.
+    sessions: Vec<(&'static str, &'static str, RunOutcome)>,
+    timelines: std::path::PathBuf,
 }
 
 impl BuildAdapter for Fake {
@@ -69,6 +74,18 @@ impl BuildAdapter for Fake {
         self.max_overlap.fetch_max(now, SeqCst);
         std::thread::sleep(std::time::Duration::from_millis(20));
         self.running.fetch_sub(1, SeqCst);
+        let sessions = match targets.iter().any(|t| t == "fake:lib-tests") {
+            true => &self.sessions[..],
+            false => &[],
+        };
+        for (id, test, outcome) in sessions {
+            let options = RunOptions {
+                test: Some(test.to_string()),
+                ..RunOptions::default()
+            };
+            let run = Store::open(&self.timelines)?.create_run(id, options)?;
+            run.finish(*outcome)?;
+        }
         let outcome = self
             .test_outcome
             .lock()
@@ -136,6 +153,50 @@ async fn a_test_run_is_recorded_item_by_item_with_its_outcome() {
         assert_eq!(event.body["outcome"], "fail");
     }
     assert_eq!(e.run_info("r-1").unwrap().outcome, RunOutcome::Fail);
+}
+
+/// Spul sees only its own checks: a test that fails on one of its own, such
+/// as node:assert's, leaves a session where all went well.
+#[tokio::test]
+async fn the_sessions_of_a_failed_test_did_not_pass() {
+    use RunOutcome::{Fail, Pass, ToolError};
+    for (of_test, expected) in [(ItemOutcome::Fail, Fail), (ItemOutcome::Pass, Pass)] {
+        let dir = tempfile::tempdir().unwrap();
+        let e = engine(
+            &dir,
+            Fake {
+                test_outcome: Arc::new(Mutex::new(Some(of_test))),
+                sessions: vec![
+                    ("s-1", "fake:lib-tests", Pass),
+                    ("s-2", "fake:lib-tests", ToolError),
+                    ("s-3", "another test", Pass),
+                ],
+                timelines: dir.path().join("timelines"),
+                ..Fake::default()
+            },
+        );
+        let earlier = RunOptions {
+            test: Some("fake:lib-tests".into()),
+            ..RunOptions::default()
+        };
+        let store = Store::open(dir.path().join("timelines")).unwrap();
+        let earlier = store.create_run("s-0", earlier).unwrap();
+        earlier.finish(Pass).unwrap();
+
+        let all = TestRunParams {
+            selection: Selection::All,
+            filter: None,
+            max_bytes: None,
+        };
+        e.test("r-1", all).await.unwrap();
+        let outcome = |id: &str| e.run_info(id).unwrap().outcome;
+        assert_eq!(outcome("s-1"), expected, "{of_test:?}");
+        // What the session itself found stays, and so does what is not this
+        // test run's or not this test's.
+        assert_eq!(outcome("s-2"), ToolError);
+        assert_eq!(outcome("s-3"), Pass);
+        assert_eq!(outcome("s-0"), Pass);
+    }
 }
 
 #[tokio::test]
