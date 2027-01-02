@@ -60,6 +60,7 @@ jobs:
         uses: actions/upload-pages-artifact@v5
         with:
           path: site/dist
+          retention-days: 7 # for as long as it may wait to be approved
 
   publish:
     name: Publish it

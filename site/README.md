@@ -74,11 +74,12 @@ The repository and the domain need this once, in this order:
 
 1. Verify `spul.dev` in the organisation's settings, under Pages, so that nobody
    else can serve a site from it.
-2. In the repository's settings, under Pages, choose GitHub Actions as the source,
-   and give `spul.dev` as the custom domain. Without it, the site would be below
-   `/spul/`, and its links would lead nowhere.
-3. Under Environments, in `github-pages`, name who has to approve each time, and
-   allow only `trunk`.
+2. In the repository's settings, under Environments, make `github-pages` if it is
+   not there. Name who has to approve each time, allow only `trunk`, and do not let
+   administrators bypass it. This is what keeps another branch from publishing.
+3. Under Pages, choose GitHub Actions as the source, and give `spul.dev` as the
+   custom domain. Without it, the site would be below `/spul/`, and its links would
+   lead nowhere.
 4. At the domain's DNS, add [GitHub's addresses][dns] for `spul.dev`, and a `CNAME`
    from `www` to `spul-dev.github.io`. At Cloudflare, set each to "DNS only".
 5. Enforce HTTPS under Pages, once GitHub offers it. Browsers open a `.dev`
