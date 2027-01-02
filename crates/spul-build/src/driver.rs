@@ -625,8 +625,14 @@ impl Driver {
     fn save(&self, results: &Results) -> ToolResult<()> {
         let io = |e: std::io::Error| ToolError::Internal(format!("cannot save test results: {e}"));
         std::fs::create_dir_all(&self.state_dir).map_err(io)?;
+        // What a test said and printed is for who asked for this run, and can
+        // hold what nobody meant to keep. Nothing reads it back.
+        let mut results = results.clone();
+        for item in results.nodes.values_mut().flat_map(|n| &mut n.items) {
+            item.details = None;
+        }
         let json =
-            serde_json::to_vec_pretty(results).map_err(|e| ToolError::Internal(e.to_string()))?;
+            serde_json::to_vec_pretty(&results).map_err(|e| ToolError::Internal(e.to_string()))?;
         // Write then rename, so an interrupted run never leaves half a file.
         let tmp = self
             .results_path()
@@ -946,7 +952,7 @@ impl Config {
 }
 
 /// The last test result of each node, kept between runs.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Results {
     pub(crate) nodes: BTreeMap<String, NodeResult>,
     /// The nodes not run because a node they depend on failed first.
@@ -1693,6 +1699,35 @@ mod tests {
         repo.fake.calls();
         d.test(&affected()).unwrap();
         assert_eq!(repo.fake.calls().len(), 3);
+    }
+
+    #[test]
+    fn what_a_failed_test_said_and_printed_is_not_kept() {
+        let repo = Repo::new();
+        let d = repo.driver();
+        let item = RunItem {
+            name: "a".into(),
+            outcome: ItemOutcome::Fail,
+            reason: Some("no".into()),
+            error_code: None,
+            details: Some(Box::new(spul_protocol::protocol::ItemDetails {
+                output: Some("the token is abc".into()),
+                ..Default::default()
+            })),
+        };
+        let result = NodeResult {
+            hash: "h".into(),
+            items: vec![item],
+            millis: None,
+        };
+        let mut results = Results::default();
+        results.nodes.insert("n".into(), result);
+        d.save(&results).unwrap();
+        let saved = fs::read_to_string(d.results_path()).unwrap();
+        assert!(
+            saved.contains("\"no\"") && !saved.contains("token"),
+            "{saved}"
+        );
     }
 
     #[test]

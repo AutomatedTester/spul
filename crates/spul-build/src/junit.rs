@@ -137,7 +137,7 @@ fn details(
     let known = text.trim_start().strip_prefix(KNOWN);
     let known = known.and_then(|json| serde_json::from_str(json).ok());
     let known = known.unwrap_or_else(|| Known {
-        message: f.attribute("message").map(str::to_owned),
+        message: f.attribute("message").map(|m| message(m.trim(), f, case)),
         stack: Some(text.to_owned()),
         output: printed(case),
     });
@@ -149,8 +149,43 @@ fn details(
     })
 }
 
+/// All that a failure says, where its message `m` is not that.
+fn message<'a, 'i: 'a>(
+    m: &str,
+    f: roxmltree::Node<'a, 'i>,
+    case: roxmltree::Node<'a, 'i>,
+) -> String {
+    if m == "collection failure" {
+        return not_collected(m, f.text().unwrap_or_default());
+    }
+    let others = ["system-err", "system-out"]
+        .into_iter()
+        .filter_map(|tag| case.children().find(|c| c.has_tag_name(tag)));
+    match panicked(m, std::iter::once(f).chain(others)) {
+        Some(why) => why.join("\n"),
+        None => m.to_owned(),
+    }
+}
+
+/// The most that is kept of a message, from its start, and of what a test
+/// printed, from its end. Runners have no limit of their own.
+const MOST: usize = 16 * 1024;
+
 /// `details`, unless there are none.
-pub(crate) fn some(details: ItemDetails) -> Option<Box<ItemDetails>> {
+pub(crate) fn some(mut details: ItemDetails) -> Option<Box<ItemDetails>> {
+    details.message = details.message.map(|m| clip_at(&m, MOST));
+    details.output = details.output.map(|o| {
+        if o.len() <= MOST + 8 {
+            return o;
+        }
+        let mut start = o.len() - MOST;
+        while !o.is_char_boundary(start) {
+            start += 1;
+        }
+        let kept = &o[start..];
+        let line = kept.find('\n').filter(|at| at + 1 < kept.len());
+        format!("…\n{}", &kept[line.map_or(0, |at| at + 1)..])
+    });
     (details != ItemDetails::default()).then(|| Box::new(details))
 }
 
@@ -160,17 +195,27 @@ fn printed(case: roxmltree::Node<'_, '_>) -> Option<String> {
     let outputs = case
         .children()
         .filter(|c| c.has_tag_name("system-out") || c.has_tag_name("system-err"));
+    let heading = |line: &str| {
+        line.starts_with("---")
+            && line.ends_with("---")
+            && line
+                .trim_matches(['-', ' '])
+                .strip_prefix("Captured ")
+                .is_some_and(|of| matches!(of, "Out" | "Err" | "Log"))
+    };
     let mut said = String::new();
     for text in outputs.filter_map(|c| c.text()) {
-        let Some((heading, rest)) = text.trim_start().split_once('\n') else {
+        if !text.trim_start().lines().next().is_some_and(heading) {
             continue;
-        };
-        let heading = heading.trim_matches(['-', ' ']);
-        if matches!(heading, "Captured Out" | "Captured Err" | "Captured Log") {
-            said += rest;
+        }
+        for line in text.lines().filter(|l| !heading(l)) {
+            said += line;
+            said.push('\n');
         }
     }
-    Some(crate::runners::uncoloured(&said)).filter(|s| !s.trim().is_empty())
+    // pytest writes what XML cannot hold in this form.
+    let said = crate::runners::uncoloured(&said.replace("#x1B[", "\u{1b}["));
+    Some(said).filter(|s| !s.trim().is_empty())
 }
 
 /// Why Spul could not run a test, when that is why it was skipped. A test
@@ -211,8 +256,19 @@ fn reason<'a, 'i: 'a>(
     if m == "collection failure" {
         return not_collected(m, n.text().unwrap_or_default());
     }
+    match panicked(m, output) {
+        Some(why) => clip(&format!("{m}: {}", why.join(" "))),
+        None => m.to_string(),
+    }
+}
+
+/// The lines of the panic that `m` says the place of, from `output`.
+fn panicked<'a, 'i: 'a>(
+    m: &str,
+    output: impl Iterator<Item = roxmltree::Node<'a, 'i>>,
+) -> Option<Vec<&'a str>> {
     if !m.contains(" panicked at ") {
-        return m.to_string();
+        return None;
     }
     let header = format!("{m}:");
     for node in output {
@@ -227,11 +283,11 @@ fn reason<'a, 'i: 'a>(
                 .filter(|l| !l.is_empty())
                 .collect();
             if !why.is_empty() {
-                return clip(&format!("{m}: {}", why.join(" ")));
+                return Some(why);
             }
         }
     }
-    m.to_string()
+    None
 }
 
 /// Why pytest could not collect the tests of a file, and where. Its message,
@@ -288,14 +344,18 @@ const MAX_REASON: usize = 2000;
 
 /// `reason`, cut at [`MAX_REASON`] bytes on a character boundary.
 fn clip(reason: &str) -> String {
-    if reason.len() <= MAX_REASON {
-        return reason.to_string();
+    clip_at(reason, MAX_REASON)
+}
+
+fn clip_at(text: &str, most: usize) -> String {
+    if text.len() <= most {
+        return text.to_string();
     }
-    let mut end = MAX_REASON;
-    while !reason.is_char_boundary(end) {
+    let mut end = most;
+    while !text.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}…", &reason[..end])
+    format!("{}…", &text[..end])
 }
 
 #[cfg(test)]

@@ -33,9 +33,11 @@ module SpulReport
       plain(text).strip.gsub(/\s*\n\s*/, " ")
     end
 
-    # All that an error said, and where it was raised.
-    def details(error)
-      { "message" => plain(error.message), "stack" => Array(error.backtrace).first(100).join("\n") }
+    # All that an error said, and where it was raised. An assertion says all
+    # there is; an error is known by its class.
+    def details(error, assertion)
+      said = plain(error.message)
+      { "message" => assertion ? said : "#{error.class}: #{said}", "stack" => Array(error.backtrace).first(100).join("\n") }
     end
 
     def plain(text)
@@ -83,7 +85,7 @@ module SpulReport
         elsif result.skipped? then "skipped"
         else "fail"
         end
-      failed = outcome == "fail" && result.failure ? SpulReport.details(error(result.failure)) : {}
+      failed = outcome == "fail" && result.failure ? SpulReport.details(error(result.failure), error(result.failure).is_a?(Minitest::Assertion)) : {}
       SpulReport.write(
         "name" => "#{klass}##{result.name}",
         "outcome" => outcome,
@@ -100,7 +102,6 @@ module SpulReport
       def reason(failure)
         error = error(failure)
         said = SpulReport.one_line(error.message)
-        # An assertion says all there is; an error is known by its class.
         error.is_a?(Minitest::Assertion) ? said : "#{error.class}: #{said}"
       end
   end
