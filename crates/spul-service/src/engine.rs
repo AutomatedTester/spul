@@ -110,6 +110,7 @@ pub trait Clock: Debug + Send + Sync {
 pub(crate) fn of(engine: DatabaseEngine) -> ToolResult<&'static dyn Engine> {
     match engine {
         DatabaseEngine::Postgres => Ok(&postgres::Engine),
+        DatabaseEngine::Sqlite => Err(ToolError::NotImplemented("SQLite databases")),
         DatabaseEngine::Mysql => Ok(&mysql::Engine(mysql::Flavour::Mysql)),
         DatabaseEngine::Mariadb => Ok(&mysql::Engine(mysql::Flavour::Mariadb)),
         DatabaseEngine::Mongodb => Ok(&mongodb::Engine),

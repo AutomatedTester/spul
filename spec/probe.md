@@ -726,7 +726,8 @@ without a probe.
   A query's `statement` is the text the driver sends, with its parameters
   as the driver's placeholders and each run of whitespace as one space;
   literals written into the text stay as they are. A command to Redis is a
-  query as well (see "Redis" below), and so is one to MongoDB (see "MongoDB").
+  query as well (see "Redis" below), and so is one to MongoDB (see "MongoDB"). SQLite runs
+  inside the service, which changes what is work (see "SQLite").
 - `escaped`: a time source, thread or native extension the probe could not
   take over, once per kind. The daemon records it on the clock stream and
   declares it as nondeterminism.
@@ -843,6 +844,40 @@ A query to one is recorded, and is work, as one to Postgres is, but for this:
 What a driver asks for itself, such as signing in, choosing a character set or
 `COM_PING`, is neither recorded nor work, but opening a connection is work
 until it is open.
+
+### SQLite
+
+SQLite is a library in the service's own process. A probe that knows the
+library through which the service uses it does this for each connection:
+
+- **What it records.** A `query` for each statement that ran, as for any
+  other database. A statement that answers rows gives them one at a time, so
+  it is recorded once it has given the last, or once the service is done with
+  it: it closes, resets or drops it, or runs another statement after it took
+  single rows of this one. `rows` is how many it gave by then, or how many it
+  changed. A text of several statements that is run in one call is one record,
+  with `rows` 0. A statement that failed is not recorded, and neither is a
+  `PRAGMA`, as how many there are depends on how many connections a pool
+  opened.
+- **Which database.** The probe gives the file's absolute path, with its links
+  followed, as `database`; of a file that is not made yet, with those of its
+  directory followed. The daemon puts the name from `[databases]` in its place,
+  and for another file inside the service's working directory its path from
+  there, with `/` between its parts. A database in memory is `:memory:`.
+- **What is work.** A statement that the service's own thread runs is none: the
+  service does nothing else meanwhile, and what it was asked for is work
+  already. One that a library runs on another thread is work until it is
+  answered, and so is opening such a connection.
+- **Time.** In a session with a virtual clock the probe puts functions of its
+  own in the place of SQLite's functions for the time, and of the ones behind
+  `CURRENT_TIMESTAMP`, `CURRENT_DATE` and `CURRENT_TIME`, before the service's
+  first statement on the connection. They give what SQLite's own give for the
+  session's time wherever those read the clock: for `'now'`, for no time at
+  all, and for `'subsec'` or `'subsecond'` in the time's place. The probe keeps `trusted_schema` on, as SQLite otherwise
+  refuses such a function in a default or a trigger. A function of the same
+  name that the service defines itself comes first. A library that takes no
+  functions keeps the real time, which the probe reports as `escaped`. The
+  time SQLite waits for a lock is real.
 
 ### What the daemon asks
 

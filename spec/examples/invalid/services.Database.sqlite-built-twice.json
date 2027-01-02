@@ -1,0 +1,1 @@
+{"engine": "sqlite", "migrations": "db", "migrate": {"command": ["m"], "inputs": ["db"]}}
