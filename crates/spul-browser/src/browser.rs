@@ -58,6 +58,7 @@ use crate::{
     files::{self, FileDialog, FileDialogs, FILE_DIALOG_OPENED},
     history::{History, HistoryStep, Traversed},
     leaving::{self, Navigations},
+    offline,
     on_demand::{self, Imports, Lane, News, Round},
     BrowserSession, Snapshot,
 };
@@ -1088,6 +1089,11 @@ pub struct Tab {
     browser: Arc<Browser>,
     user_context: String,
     context: String,
+    /// Where the browser saves what the tab's pages download, until the
+    /// recorder has read it.
+    downloads: tempfile::TempDir,
+    /// Whether the browser has been told of that.
+    saving: tokio::sync::OnceCell<()>,
     probe: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
     navigations: Mutex<Navigations>,
     realms: Mutex<mpsc::UnboundedReceiver<BidiEvent>>,
@@ -1162,10 +1168,16 @@ impl Browser {
                 ))
             })?
             .to_owned();
+        let downloads = tempfile::Builder::new()
+            .prefix("spul-downloads-")
+            .tempdir()
+            .map_err(|e| internal(format!("cannot make a directory for downloads: {e}")))?;
         // From here on, dropping the tab removes the user context.
         let owned = user_context.clone();
         let mut tab = Tab {
             browser: Arc::clone(self),
+            downloads,
+            saving: tokio::sync::OnceCell::new(),
             probe: Mutex::new(
                 self.bidi
                     .events_where(move |e| is_probe_message_from(e, &owned)),
@@ -1227,6 +1239,25 @@ impl Tab {
         &self.browser
     }
 
+    /// Takes the network away from the tab's session, or gives it back, and
+    /// marks the page with a `lifecycle` busy once it has heard of it. A page
+    /// that leaves for another at that has the other's `load` instead. So
+    /// settle from either.
+    pub async fn set_offline(&self, offline: bool) -> ToolResult<()> {
+        let tab = self.driving();
+        // As before a step in the history: what the page has said so far is
+        // not about this.
+        let _ = tab.document().await;
+        self.history
+            .a_step_comes_next(&mut *self.probe.lock().await);
+        offline::set_offline(self.bidi(), &self.user_context, &self.context, offline).await?;
+        let mark = json!(ProbeCommand::Mark {
+            reason: Some(MarkReason::Lifecycle),
+        });
+        let _ = tab.probe_call(mark).await;
+        Ok(())
+    }
+
     /// The user context this tab owns.
     pub fn user_context(&self) -> &str {
         &self.user_context
@@ -1235,6 +1266,33 @@ impl Tab {
     /// The tab's top-level browsing context.
     pub fn context(&self) -> &str {
         &self.context
+    }
+
+    /// Where the browser saves what the tab's pages download. It goes with the
+    /// tab.
+    pub fn downloads(&self) -> &Path {
+        self.downloads.path()
+    }
+
+    /// Has the browser save in [`Tab::downloads`] what the pages download from
+    /// now on. It is told once, and only where a download can follow, as each
+    /// command takes the browser a while. Not together with the command that
+    /// makes the tab: Firefox then answers neither.
+    pub async fn save_downloads(&self) -> ToolResult<()> {
+        let tell = || async {
+            let params = json!({
+                "downloadBehavior": {
+                    "type": "allowed",
+                    "destinationFolder": self.downloads.path(),
+                },
+                "userContexts": [self.user_context],
+            });
+            self.bidi()
+                .command("browser.setDownloadBehavior", params)
+                .await
+                .map(drop)
+        };
+        Ok(self.saving.get_or_try_init(tell).await.copied()?)
     }
 
     /// Asks for the events a [`Recorder`](crate::record::Recorder) needs of
@@ -1974,7 +2032,10 @@ impl Driving<'_> {
                     self.tell(&mut imports, news);
                 },
                 stayed = navigations.stayed(self.context) => {
-                    let ended = ProbeCommand::NavigationEnded { url: stayed.url, download: None };
+                    let ended = ProbeCommand::NavigationEnded {
+                        url: stayed.url,
+                        download: stayed.download.then_some(true),
+                    };
                     // A page with no probe is not waiting for it either.
                     for context in &stayed.contexts {
                         self.bidi.send_and_forget(

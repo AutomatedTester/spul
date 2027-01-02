@@ -273,12 +273,13 @@ function navigable(isFrame = false) {
     /** Runs the timers set for this long. */
     after: (ms: number) => timers.filter((timer) => timer.ms === ms).forEach((timer) => timer.cb()),
     /** Sets off for a URL; the event returned aborts it or takes it over. */
-    navigate: (url: string, more: { sameDocument?: boolean; hashChange?: boolean; navigationType?: string; downloadRequest?: string } = {}) => {
+    navigate: (url: string, more: { sameDocument?: boolean; hashChange?: boolean; navigationType?: string; downloadRequest?: string; timeStamp?: number } = {}) => {
       const event = Object.assign(new NavigateEvent(), {
         hashChange: more.hashChange ?? false,
         navigationType: more.navigationType ?? "push",
         destination: { url, sameDocument: more.sameDocument ?? false },
         downloadRequest: more.downloadRequest ?? null,
+        timeStamp: more.timeStamp ?? 0,
         abort: () => {},
         signal: { addEventListener: (_: string, cb: () => void) => (event.abort = cb) },
       });
@@ -299,6 +300,56 @@ function navigable(isFrame = false) {
 
 const LEAVING = { type: "busy", reasons: ["navigation"] };
 const IDLE = { type: "idle", version: 1 };
+
+test("a page is busy with a download until the browser has the file", async () => {
+  const p = navigable();
+  const urls = ["http://a.test/file", "data:text/plain,x", "blob:http://a.test/1"];
+  for (const url of urls) p.navigate(url, { downloadRequest: "" });
+  await tick();
+  assert.deepEqual(p.sent, [{ type: "busy", reasons: ["download", "download", "download"] }]);
+  for (const url of urls) p.t.downloaded(url);
+  await tick();
+  assert.deepEqual(p.sent.at(-1), IDLE);
+});
+
+test("each finished file ends one wait, its own if there is one", async () => {
+  const p = navigable();
+  for (const url of ["/a", "/b", "/b"]) p.navigate(url, { downloadRequest: "" });
+  const pending = async () => {
+    await tick();
+    return (p.sent.at(-1) as { reasons?: string[] }).reasons?.length ?? 0;
+  };
+  assert.equal(await pending(), 3);
+  p.t.downloaded("/b");
+  assert.equal(await pending(), 2);
+  // Where a redirect led.
+  p.t.downloaded("/elsewhere");
+  assert.equal(await pending(), 1);
+  p.t.downloaded("/b");
+  assert.equal(await pending(), 0);
+  // The page's own way elsewhere is no file.
+  p.navigate("http://a.test/page");
+  p.t.downloaded("/elsewhere");
+  assert.equal(await pending(), 1);
+});
+
+test("a page does not wait for a file that Chrome leaves out", async () => {
+  const p = navigable();
+  const at = (timeStamp: number, n: number) => {
+    for (let i = 0; i < n; i++) p.navigate("/f", { downloadRequest: "", timeStamp });
+  };
+  const files = async (n: number) => {
+    await tick();
+    assert.equal((p.sent.at(-1) as { reasons?: string[] }).reasons?.length ?? 0, n);
+  };
+  at(0, 8);
+  at(900, 4);
+  await files(10);
+  at(1001, 10);
+  await files(20);
+  at(1500, 1);
+  await files(20);
+});
 
 test("a page on its way to another is busy until it hears it is staying", async () => {
   const p = navigable();
@@ -505,10 +556,9 @@ test("a navigation that another replaces does not end the wait for that one", as
   assert.deepEqual(p.sent, [LEAVING]);
 });
 
-test("a change within the document, a download and another program are not leaving", async () => {
+test("a change within the document and another program are not leaving", async () => {
   const p = navigable();
   p.navigate("http://a.test/#x", { sameDocument: true });
-  p.navigate("http://a.test/file", { downloadRequest: "" });
   p.navigate("mailto:a@b.test");
   p.navigate("data:text/html,x");
   await tick();
@@ -848,6 +898,25 @@ test("a page that has already loaded still sends its load mark, then idle", asyn
   assert.deepEqual(sent, [{ type: "busy", reasons: ["load"] }]);
   await tick();
   assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+});
+
+test("what a browser shows for a page that did not load is not waited for", async () => {
+  for (const documentURI of ["about:neterror?e=netOffline", "chrome-error://chromewebdata/"]) {
+    const w = fakeWindow();
+    Object.assign(w.win.document as object, { readyState: "loading", documentURI });
+    const { t, sent } = tracker();
+    installIdle(w.win as never, t);
+    t.begin("render");
+    await tick();
+    assert.deepEqual(sent.at(-1), { type: "busy", reasons: ["load", "render"] });
+    w.fire("DOMContentLoaded");
+    await tick();
+    assert.deepEqual(sent.at(-1), { type: "idle", version: 1 });
+    // It says what it hears of, as any page does.
+    t.mark("input");
+    await tick();
+    assert.deepEqual(sent.slice(-2), [{ type: "busy", reasons: ["input"] }, { type: "idle", version: 1 }]);
+  }
 });
 
 test("the blank page Firefox shows between two pages never says it is idle", async () => {
