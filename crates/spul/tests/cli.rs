@@ -636,3 +636,33 @@ fn a_choice_of_no_tests_says_why() {
     let (code, said) = test_in(dir.path(), &["--last-failed", "--affected"]);
     assert_eq!(code, Some(2), "{said}");
 }
+
+#[test]
+fn a_browser_with_a_window_is_for_a_daemon_of_the_commands_own() {
+    let dir = package(r#""test":"node --test""#, "");
+    let (code, said) = test_in(dir.path(), &["--headed", "--daemon", "ws://127.0.0.1:7777"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("spul up --headed"), "{said}");
+    // There is nothing to slow down for when nobody can see it.
+    let (code, said) = test_in(dir.path(), &["--slow", "100"]);
+    assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("--headed"), "{said}");
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_window_on_a_machine_with_no_screen_is_refused_before_any_test_runs() {
+    let dir = package(r#""test":"node --test""#, "");
+    let out = spul()
+        .args(["test", "--headed"])
+        .current_dir(dir.path())
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("no screen"), "{said}");
+    assert!(said.contains("xvfb-run"), "{said}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+}
