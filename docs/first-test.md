@@ -75,6 +75,20 @@ still built first when it changed.
 This works for your other tests too: those that Node.js's own runner, Vitest,
 Jest, pytest, Django, Minitest or RSpec runs.
 
+To watch the test in the browser, add `--headed`:
+
+```sh
+npx spul test e2e/counter.test.ts --headed --slow 500
+```
+
+`--slow 500` waits half a second after each step, as Spul is otherwise too quick to
+follow. The app cannot tell: its clock does not count the wait. Each test opens a
+window of its own, which closes when the test ends. The page is as large as it is
+without a window.
+
+Keep the window in front, as a page is told when its window loses the focus. Some
+pages close a menu at that.
+
 Before you commit, run `npx spul test`, or `npx spul test --affected` to leave out
 what has passed and not changed since. A test that passes alone does not say
 that the rest still do.

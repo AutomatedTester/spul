@@ -405,7 +405,7 @@ request.
 
 The browser tests drive a real headless browser over WebDriver BiDi:
 Chrome by default, or Edge or Firefox with `SPUL_BROWSER=edge` or
-`SPUL_BROWSER=firefox`.
+`SPUL_BROWSER=firefox`. `SPUL_HEADED=1` gives it a window to watch.
 
 - Chrome runs through chromedriver, whose major version must match
   Chrome's. The tests look for `chromedriver` on `PATH`, or take
