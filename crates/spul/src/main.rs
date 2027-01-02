@@ -110,8 +110,21 @@ enum Command {
         #[command(flatten)]
         daemon: DaemonArg,
     },
-    /// Run tests.
+    /// Run tests: all of them, or the files, the names or the packages given.
     Test {
+        /// Run only the tests in these test files, or in those below these
+        /// directories.
+        #[arg(value_name = "FILE")]
+        files: Vec<std::path::PathBuf>,
+        /// Run only the tests whose name contains this text. The names of
+        /// its suites are part of a test's name, as in `cart > adds a mug`.
+        /// A name as a run prints it picks that one test.
+        #[arg(long, value_name = "TEXT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        name: Option<String>,
+        /// Run only the tests that failed, or that Spul could not run, when
+        /// they last ran.
+        #[arg(long, conflicts_with = "affected")]
+        last_failed: bool,
         /// Run only tests whose dependency hash changed.
         #[arg(long)]
         affected: bool,
@@ -459,6 +472,34 @@ fn here_root() -> std::path::PathBuf {
     repo_root(&here).to_path_buf()
 }
 
+/// The path from the repository's root, as the protocol has it, of `file`,
+/// which is from the current directory.
+fn in_repository(file: &std::path::Path) -> Result<String, String> {
+    let here =
+        std::env::current_dir().map_err(|e| format!("cannot read the current directory: {e}"))?;
+    let mut path = std::path::PathBuf::new();
+    for part in here.join(file).components() {
+        match part {
+            std::path::Component::ParentDir => drop(path.pop()),
+            std::path::Component::CurDir => {}
+            part => path.push(part),
+        }
+    }
+    if !path.exists() {
+        return Err(format!("there is no {}", file.display()));
+    }
+    let root = repo_root(&here);
+    let inside = path
+        .strip_prefix(root)
+        .map_err(|_| format!("{} is outside {}", file.display(), root.display()))?;
+    let inside = inside.to_string_lossy().replace('\\', "/");
+    Ok(if inside.is_empty() {
+        ".".into()
+    } else {
+        inside
+    })
+}
+
 /// Binds the live view for the repo at `root` and says where it is. The
 /// returned future serves it.
 async fn start_view(
@@ -716,11 +757,33 @@ async fn main() -> ExitCode {
             .await
         }
         Command::Test {
+            files,
+            name,
+            last_failed,
             affected,
             filter,
             daemon,
         } => {
-            let mut params = json!({"selection": if affected { "affected" } else { "all" }});
+            let selection = match (affected, last_failed) {
+                (true, _) => "affected",
+                (_, true) => "failed",
+                _ => "all",
+            };
+            let mut params = json!({ "selection": selection });
+            if !files.is_empty() {
+                let files: Result<Vec<String>, String> =
+                    files.iter().map(|f| in_repository(f)).collect();
+                match files {
+                    Ok(files) => params["files"] = json!(files),
+                    Err(e) => {
+                        eprintln!("spul: {e}");
+                        return ExitCode::from(BAD_REQUEST);
+                    }
+                }
+            }
+            if let Some(name) = name {
+                params["name"] = json!(name);
+            }
             if let Some(f) = filter {
                 params["filter"] = json!(f);
             }
