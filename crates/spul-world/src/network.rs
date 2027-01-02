@@ -244,6 +244,8 @@ struct State {
     /// Fixtures added while gating, for the task to hand its gate before
     /// it decides the next request.
     added: Vec<(String, Fixture)>,
+    /// Whether the app has no network: see [`Interceptor::set_offline`].
+    offline: bool,
     /// Record mode: one slot per request sent, filled when it completes.
     slots: Vec<Option<TapeEntry>>,
     /// In front of services, each slot's place on their recording.
@@ -569,6 +571,7 @@ fn is_network_event(event: &BidiEvent) -> bool {
             | "network.responseStarted"
             | "network.responseCompleted"
             | "network.fetchError"
+            | "browsingContext.downloadWillBegin"
     )
 }
 
@@ -750,6 +753,8 @@ impl Interceptor {
             collector: me.collector.clone(),
             request_bodies,
             fixtures: Fixtures { root: options.root },
+            headers: options.world.headers.unwrap_or_default(),
+            carries: HashSet::new(),
             bodies: JoinSet::new(),
             seen: HashMap::new(),
             sizes: HashMap::new(),
@@ -820,6 +825,13 @@ impl Interceptor {
     /// they answer nothing.
     pub fn add_fixtures(&self, fixtures: impl IntoIterator<Item = (String, Fixture)>) {
         lock(&self.state).added.extend(fixtures);
+    }
+
+    /// Fails each request the browser sends from now on, whatever would have
+    /// answered it, or answers them again. A browser that is offline still
+    /// takes an answer from the gate.
+    pub fn set_offline(&self, offline: bool) {
+        lock(&self.state).offline = offline;
     }
 
     /// Holds, or resumes releasing, the responses the gate gives: see
@@ -1225,20 +1237,42 @@ impl Fixtures {
 /// The parameters that let `request` go on to the network, in the trace
 /// `traceparent` names. Headers given to `network.continueRequest` replace
 /// all of the request's, so its own go along.
-fn continue_with(request: &str, headers: &Value, traceparent: Option<&str>) -> Value {
-    let (Some(traceparent), Some(headers)) = (traceparent, headers.as_array()) else {
+///
+/// `changed` says whether `headers` differ from those the browser has.
+fn continue_with(
+    request: &str,
+    headers: &Value,
+    changed: bool,
+    traceparent: Option<&str>,
+) -> Value {
+    if !headers.is_array() || (traceparent.is_none() && !changed) {
         return json!({"request": request});
-    };
-    let own = headers.iter().filter(|h| {
-        let name = h["name"].as_str().unwrap_or_default();
-        !name.eq_ignore_ascii_case("traceparent")
-    });
-    let mut headers: Vec<Value> = own.cloned().collect();
-    headers.push(json!({
-        "name": "traceparent",
-        "value": {"type": "string", "value": traceparent},
-    }));
+    }
+    let mut headers = headers.clone();
+    if let Some(traceparent) = traceparent {
+        set_header(&mut headers, "traceparent", traceparent);
+    }
     json!({"request": request, "headers": headers})
+}
+
+/// Gives a request the header `name`, in place of its own of that name.
+/// `headers` are as BiDi has them.
+fn set_header(headers: &mut Value, name: &str, value: &str) {
+    let Some(headers) = headers.as_array_mut() else {
+        return;
+    };
+    headers.retain(|h| !is_named(h, name));
+    headers.push(json!({"name": name, "value": {"type": "string", "value": value}}));
+}
+
+fn is_named(header: &Value, name: &str) -> bool {
+    let its = header["name"].as_str().unwrap_or_default();
+    its.eq_ignore_ascii_case(name)
+}
+
+/// Whether `url` is of the app's origin, if it has one yet.
+fn is_of(url: &str, app: Option<&str>) -> bool {
+    app.is_some() && tape::app_origin(url).as_deref() == app
 }
 
 /// Whether a `network.beforeRequestSent` is a network request that no
@@ -1485,7 +1519,7 @@ fn bytes_text(v: &Value) -> Option<String> {
 }
 
 /// Whether a request with this method can carry a body worth taping.
-fn has_request_body(method: &str) -> bool {
+pub fn has_request_body(method: &str) -> bool {
     !["GET", "HEAD", "OPTIONS"]
         .iter()
         .any(|m| m.eq_ignore_ascii_case(method))
@@ -1863,6 +1897,10 @@ struct Task {
     /// Whether the collector keeps request data.
     request_bodies: bool,
     fixtures: Fixtures,
+    /// What the app's own servers get with each request, by name.
+    headers: BTreeMap<String, String>,
+    /// The requests that have been given those, by id.
+    carries: HashSet<String>,
     /// Record mode: response bodies being fetched, off the event path so a
     /// slow `network.getData` never holds up answering a request.
     bodies: JoinSet<()>,
@@ -2050,6 +2088,10 @@ impl Task {
     async fn handle(&mut self, event: BidiEvent) {
         {
             let result = match event.method.as_str() {
+                "browsingContext.downloadWillBegin" => {
+                    self.download(&event.params);
+                    Ok(())
+                }
                 "network.beforeRequestSent" => self.before_request(&event.params).await,
                 "network.responseCompleted" => {
                     self.was_at_hand(&event.params);
@@ -2111,6 +2153,37 @@ impl Task {
         })
     }
 
+    /// The headers a request goes on with, given its own, and whether they are
+    /// others. One `to_app`, to the app's own servers, gets the world's. The
+    /// browser may take those along to where a redirect leads, and they are
+    /// for no one else.
+    fn with_the_worlds(&mut self, id: &str, own: &Value, to_app: bool) -> (Value, bool) {
+        let mut headers = own.clone();
+        if self.headers.is_empty() {
+            return (headers, false);
+        }
+        if to_app {
+            for (name, value) in &self.headers {
+                set_header(&mut headers, name, value);
+            }
+            self.carries.insert(id.to_owned());
+            return (headers, true);
+        }
+        let (true, Some(all)) = (self.carries.contains(id), headers.as_array_mut()) else {
+            return (headers, false);
+        };
+        let before = all.len();
+        all.retain(|h| {
+            let value = bytes_text(&h["value"]);
+            let ours = |(name, ours): (&String, &String)| {
+                is_named(h, name) && value.as_deref() == Some(ours)
+            };
+            !self.headers.iter().any(ours)
+        });
+        let changed = all.len() != before;
+        (headers, changed)
+    }
+
     async fn before_request(&mut self, params: &Value) -> ToolResult<()> {
         let hop = (
             params["request"]["request"]
@@ -2167,14 +2240,18 @@ impl Task {
         let url = request["url"].as_str().unwrap_or_default().to_owned();
         let redirect_count = params["redirectCount"].as_u64().unwrap_or(0);
         let periodic = self.gate.is_poll(&method, &url);
-        let (app, added, tracer) = {
+        let (app, added, tracer, offline) = {
             let mut state = lock(&self.state);
             let added = std::mem::take(&mut state.added);
-            (state.app_origin.clone(), added, state.tracer.clone())
+            (
+                state.app_origin.clone(),
+                added,
+                state.tracer.clone(),
+                state.offline,
+            )
         };
         // Asked with the state unlocked: it may wait on another lock.
         let traceparent = tracer.and_then(|t| (t.0)(&id));
-        let onwards = || continue_with(&id, &request["headers"], traceparent.as_deref());
         if let (Some(app), None) = (&app, self.gate.app_origin()) {
             self.gate.set_app_origin(app);
         }
@@ -2186,7 +2263,7 @@ impl Task {
         let services = self
             .services
             .clone()
-            .filter(|_| !is_browser_favicon(params));
+            .filter(|_| !offline && !is_browser_favicon(params));
         let from_file = self.gate.serves_file(&method, &url, navigation);
         let faults = services
             .as_ref()
@@ -2202,6 +2279,11 @@ impl Task {
         let by_fault = services
             .as_ref()
             .and_then(|s| by_fault((&id, &method), s, &faults, service.is_some(), navigation));
+        let by_fault = if offline {
+            Some(ByFault::Now("network.failRequest", json!({"request": id})))
+        } else {
+            by_fault
+        };
         let service = match (&by_fault, services) {
             (None, _) => service,
             // The gate keeps the answer, and shows what waits for it.
@@ -2211,6 +2293,9 @@ impl Task {
             }
             (Some(_), _) => None,
         };
+        let to_app = service.is_some() || is_of(&url, app.as_deref());
+        let (headers, changed) = self.with_the_worlds(&id, &request["headers"], to_app);
+        let onwards = || continue_with(&id, &headers, changed, traceparent.as_deref());
         let (mut differs, mut unread) = (None, false);
         let decision = match &service {
             // Nothing else answers for it.
@@ -2294,7 +2379,7 @@ impl Task {
                 let slot = state.slots.len();
                 state.slots.push(None);
                 state.places.extend(place);
-                let headers = recorded_request_headers(&request["headers"]);
+                let headers = recorded_request_headers(&headers);
                 if posts_file(request) {
                     state.tool_errors.push(format!(
                         "{method} {url}: its request body could not be taped, as the \
@@ -2398,7 +2483,7 @@ impl Task {
                 service: named.0,
                 path: named.1,
                 redirected: redirect_count > 0,
-                headers: page_headers(&request["headers"], &asked.1, traceparent.as_deref()),
+                headers: page_headers(&headers, &asked.1, traceparent.as_deref()),
                 body: Bytes::new(),
                 taped_as: taped.then(|| tape::to_taped(&asked.1, app.as_deref())),
                 method: asked.0,
@@ -2514,6 +2599,35 @@ impl Task {
                 let answer = Err(SendError::Spul(why));
                 let _ = self.answers.send(Answered { key, answer, index });
             }
+        }
+    }
+
+    /// Chrome tells nothing of the request for the file of a link with a
+    /// `download` attribute, and holds none. Nothing but the network or a
+    /// service can answer it, then: a catcher stops one to another host that
+    /// it can read.
+    fn download(&self, params: &Value) {
+        let url = params["url"].as_str().unwrap_or_default();
+        let told = params["navigation"].is_string();
+        if told || !on_the_network(url) {
+            return;
+        }
+        if self
+            .services
+            .as_ref()
+            .is_some_and(|s| s.names(url).is_some())
+        {
+            return;
+        }
+        let decision = self.gate.clone().decide_sent("GET", url, false, None);
+        if !matches!(decision, Ok(Decision::Open | Decision::PassThrough { .. })) {
+            let why = format!(
+                "GET {url}: Chrome asks for the file of a link with a download attribute without \
+                 saying so, and Spul could not answer it (a browser gap)"
+            );
+            let mut state = lock(&self.state);
+            state.escaped.push(why.clone());
+            state.tool_errors.push(why);
         }
     }
 
@@ -2928,6 +3042,13 @@ impl Task {
         // be as one: a directory may answer it.
         let asked = json!({"request": {"method": method, "url": url}, "navigation": ""});
         if self.held_back(&method, &url, true).is_none() || self.to_record(&asked) {
+            // It has gone past the point where it would get them.
+            let mut state = lock(&self.state);
+            if !self.headers.is_empty() && is_of(&url, state.app_origin.as_deref()) {
+                state.tool_errors.push(format!(
+                    "{method} {url} reached the app without the world's headers (a browser gap)"
+                ));
+            }
             let _ = reply.send(Reply::Forward);
             return;
         }
