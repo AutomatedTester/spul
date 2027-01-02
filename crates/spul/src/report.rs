@@ -371,10 +371,6 @@ fn told(code: Option<&str>, reason: Option<&str>) -> Option<String> {
     }
 }
 
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 /// Adds `text` with no colour left on after it.
 fn line(out: &mut String, text: &str) {
     let end = if text.contains('\x1b') { PLAIN } else { "" };
