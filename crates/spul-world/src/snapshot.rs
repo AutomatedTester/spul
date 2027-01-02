@@ -508,6 +508,26 @@ mod tests {
     }
 
     #[test]
+    fn the_time_a_cookie_has_left_does_not_say_how_fast_the_setup_ran() {
+        let left = |secs: u64| {
+            let bidi = json!({
+                "name": "n", "value": {"type": "string", "value": "v"}, "domain": "x.test",
+                "path": "/", "sameSite": "none", "expiry": 1000 + secs,
+            });
+            cookie_from_bidi(&bidi, 1000).unwrap().expires_in.unwrap()
+        };
+        for secs in [3601, 3600, 3599, 3585] {
+            assert_eq!(left(secs), 3600, "{secs}");
+        }
+        for secs in [301, 300, 296] {
+            assert_eq!(left(secs), 300, "{secs}");
+        }
+        for secs in [59, 1, 0] {
+            assert_eq!(left(secs), secs);
+        }
+    }
+
+    #[test]
     fn a_session_cookie_stays_one() {
         let bidi = json!({
             "name": "n", "value": {"type": "string", "value": "v"}, "domain": "x.test",
