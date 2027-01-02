@@ -338,7 +338,7 @@ fn the_variable_of_a_database_reaches_the_services_on_it() {
         write(
             dir.path(),
             "spul.toml",
-            &format!("{toml}\n[databases.jobs]\nengine = \"redis\"\n[databases.orders]\nengine = \"mongodb\"\n"),
+            &format!("{toml}\n[databases.jobs]\nengine = \"redis\"\n[databases.orders]\nengine = \"mongodb\"\n[databases.notes]\nengine = \"sqlite\"\n"),
         );
         let graph = graph(dir.path()).unwrap();
         ["database:cart", "database:jobs", "service:cart"]
@@ -352,6 +352,43 @@ fn the_variable_of_a_database_reaches_the_services_on_it() {
     let queued = hashes("", "database = [\"cart\", \"jobs\"]");
     assert_eq!(before[..2], queued[..2]);
     assert_ne!(before[2], queued[2]);
+}
+
+/// The databases beside one reach the service, whether or not it is built.
+#[test]
+fn a_database_beside_an_unbuilt_one_reaches_the_service() {
+    let hash = |more: &str| {
+        let dir = repo();
+        let toml = TOML
+            .replace("database = \"cart\"", "database = \"notes\"")
+            .replace(
+                "[slices.all]",
+                &format!("[databases.notes]\nengine = \"sqlite\"\n{more}\n[slices.all]"),
+            );
+        write(dir.path(), "spul.toml", &toml);
+        let graph = graph(dir.path()).unwrap();
+        graph.node_of("database:notes").unwrap().hash.clone()
+    };
+    let alone = hash("");
+    let queued = hash("also = { QUEUE_URL = \"queue\" }");
+    assert_ne!(alone, queued);
+    assert_ne!(queued, hash("also = { JOBS_URL = \"queue\" }"));
+}
+
+/// So does the form of its URL, which the service and the command read.
+#[test]
+fn the_form_of_a_databases_url_reaches_what_reads_it() {
+    let hashes = |more: &str| {
+        let dir = repo();
+        let built = "migrate = { command = [\"bin/migrate\"], inputs = [\"app/db\"] }";
+        let toml = TOML.replace("migrations = \"app/db\"", &format!("{built}{more}"));
+        write(dir.path(), "spul.toml", &toml);
+        let graph = graph(dir.path()).unwrap();
+        ["database:cart", "service:cart"].map(|id| graph.node_of(id).unwrap().hash.clone())
+    };
+    let (before, after) = (hashes(""), hashes("\nurl = \"file:{path}\""));
+    assert_ne!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
 }
 
 #[test]

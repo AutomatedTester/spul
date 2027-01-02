@@ -209,8 +209,8 @@ worked before may not load:
 | `enum Size { Small = "small" }` | `const Size = { Small: "small" } as const` |
 | `from "@pages/base"`, a path of `tsconfig.json` | `from "#pages/base.ts"`, with `"imports": { "#pages/*": "./e2e/pages/*" }` in `package.json` |
 
-A result that has the name of a file, and says only "test failed", is a file that did not
-load. `node e2e/basket.test.ts` says why.
+A result that has the name of a file, such as `my-app::e2e/basket.test.ts`, is a file that
+did not load. It says why.
 
 ## Command by command
 

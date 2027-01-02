@@ -30,8 +30,8 @@ and where, is in [Supported frameworks](frameworks.md).
 - **Databases.** Spul starts the Postgres (13 or later), MySQL (8.0 or later),
   MariaDB (10.11 or later) and Redis that are installed on your machine, and
   gives each test its own data. It does neither for SQLite, MongoDB or any
-  other. Queries to MySQL and MariaDB are not recorded yet, and these two keep
-  the real time.
+  other. Queries to MySQL and MariaDB are recorded, and read the session's
+  clock, from Node.js alone so far.
 - **Queues.** It follows jobs on pg-boss, BullMQ, Celery, Procrastinate,
   Django's own tasks, Active Job and Sidekiq without a change to your app. For
   another queue, your app says when a job is queued and when it runs.
@@ -62,8 +62,9 @@ and where, is in [Supported frameworks](frameworks.md).
   selectors, XPath or test ids. A control that has no accessible name needs one,
   unless it is the only one of its role. A test cannot take the first or the
   third of several matches: it says which one it means.
-- **Its actions are tap, type, choose, check, uncheck, scroll and hover.** There is none yet to
-  drag something, to choose a file for an upload or to press a key by itself.
+- **Its actions are tap, type, choose, check, uncheck, press, upload, scroll and
+  hover.** There is none yet to drag something, or to click twice, with the right
+  button or with a key held.
 - **A checkbox that the page hides behind its own drawing** cannot be tapped or
   checked, as some switches are made. One that lies over the drawing and is only
   transparent can.

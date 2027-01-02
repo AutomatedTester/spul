@@ -1878,10 +1878,24 @@ struct Driving<'a> {
     touch: bool,
 }
 
+/// Releases the mouse's button, where it is.
+fn button_up() -> Value {
+    json!([{
+        "type": "pointer",
+        "id": "spul-mouse",
+        "parameters": {"pointerType": "mouse"},
+        "actions": [{"type": "pointerUp", "button": 0}],
+    }])
+}
+
 impl Driving<'_> {
     /// Waits until the new document is interactive (DOMContentLoaded).
     /// Settling beyond that is the probe's job.
     async fn navigate(&self, url: &str) -> ToolResult<()> {
+        // The next page is not to hear of a button that this one saw pressed.
+        if self.input.button_down() {
+            let _ = self.perform_input(button_up()).await;
+        }
         self.input.reset();
         self.history.forget();
         self.bidi
@@ -2260,6 +2274,7 @@ impl Driving<'_> {
         // Firefox delivers input only to the frame it is sent to, and
         // Chrome on macOS only sometimes reaches a cross-origin frame.
         let (context, actions) = self.input.route(self.bidi, self.context, actions).await?;
+        self.input.sending(&actions);
         let performed = self.bidi.command(
             "input.performActions",
             json!({"context": context, "actions": actions}),
@@ -2272,6 +2287,13 @@ impl Driving<'_> {
                 None => performed.await,
             },
         };
+        if performed.is_err() && self.input.left_held(&actions) {
+            // The frame it was pressed in is gone, and the page around it is
+            // not: there the button is still down.
+            let up = json!({"context": self.context, "actions": button_up()});
+            let _ = self.bidi.command("input.performActions", up).await;
+        }
+        self.input.sent(&actions);
         Ok(performed.map(drop)?)
     }
 
@@ -2365,6 +2387,15 @@ macro_rules! drive_session {
             }
             async fn perform_input(&self, actions: Value) -> ToolResult<()> {
                 self.driving().perform_input(actions).await
+            }
+            fn button_down(&self) -> bool {
+                self.driving().input.button_down()
+            }
+            /// Firefox takes no point outside the frame that input is sent to, and
+            /// Chrome none above or left of it.
+            fn drags_out_to(&self, to: (f64, f64)) -> bool {
+                let driving = self.driving();
+                driving.kind != BrowserKind::Firefox && driving.input.below_start(to)
             }
             async fn file_dialog(&self, within: Duration) -> ToolResult<Option<FileDialog>> {
                 self.driving().dialogs.next(within).await

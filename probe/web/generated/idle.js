@@ -52,6 +52,72 @@ var __spulIdle = (() => {
     viewReports: () => viewReports
   });
 
+  // src/drag.ts
+  var DRAG_END_MS = 1e3;
+  var DROPPED_MS = 100;
+  function trackDrags(win, probe, tracker, letGo, setTimeout) {
+    let carried;
+    let end;
+    const over = () => {
+      end?.();
+      end = void 0;
+    };
+    const overAfter = (ms) => {
+      const now = carried;
+      setTimeout(() => {
+        if (carried === now) over();
+      }, ms);
+    };
+    const carries = () => carried !== void 0 && !carried.start.defaultPrevented && !carried.ended;
+    win.addEventListener(
+      "dragstart",
+      (e) => {
+        if (!e.isTrusted) return;
+        const now = { start: e, dropped: false, ended: false, cut: false };
+        carried = now;
+        const ended = () => {
+          now.ended = true;
+          if (carried === now) over();
+        };
+        e.composedPath()[0]?.addEventListener("dragend", ended, { once: true });
+      },
+      { capture: true }
+    );
+    win.addEventListener(
+      "drop",
+      (e) => {
+        if (!e.isTrusted || !carried) return;
+        carried.dropped = true;
+        overAfter(DROPPED_MS);
+      },
+      { capture: true }
+    );
+    probe.handlers["drag.held"] = () => {
+      if (carried?.ended && !carried.dropped && !carried.start.defaultPrevented) carried.cut = true;
+      tracker.mark(INPUT);
+      letGo();
+      return null;
+    };
+    probe.handlers["drag.released"] = () => {
+      tracker.mark(INPUT);
+      letGo();
+      if (carries()) {
+        end ??= tracker.begin("drag");
+        overAfter(carried?.dropped ? DROPPED_MS : DRAG_END_MS);
+      }
+      return null;
+    };
+    probe.handlers["drag.ended"] = () => {
+      const ended = !carried?.cut && (!carries() || carried?.dropped === true);
+      carried = void 0;
+      return ended;
+    };
+    return () => {
+      carried = void 0;
+      over();
+    };
+  }
+
   // src/files.ts
   var READERS = ["readAsArrayBuffer", "readAsBinaryString", "readAsDataURL", "readAsText"];
   var BLOB_READERS = ["arrayBuffer", "bytes", "text"];
@@ -1994,25 +2060,23 @@ var __spulIdle = (() => {
       trackAddedFrames(win, tracker, later, setTimeout, () => {
       });
     }
-    const held = (press, releases, reason) => {
+    const held = (press, releases, reason, pressed = () => {
+    }) => {
       let release;
+      const released = () => {
+        release?.();
+        release = void 0;
+      };
       win.addEventListener(
         press,
         () => {
           release ??= tracker.begin(reason);
+          pressed();
         },
         capture
       );
-      for (const type of releases) {
-        win.addEventListener(
-          type,
-          () => {
-            release?.();
-            release = void 0;
-          },
-          capture
-        );
-      }
+      for (const type of releases) win.addEventListener(type, released, capture);
+      return released;
     };
     let finger;
     const lift = () => {
@@ -2053,7 +2117,8 @@ var __spulIdle = (() => {
       capture
     );
     for (const type of ["pointercancel", "pagehide"]) win.addEventListener(type, lift, capture);
-    held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed");
+    const newPress = trackDrags(win, probeGlobal(win), tracker, () => letGo(), setTimeout);
+    const letGo = held("pointerdown", ["pointerup", "pointercancel", "pagehide"], "pointer pressed", newPress);
     held("keydown", ["keyup", "pagehide"], "key pressed");
     const quietEnds = isGecko(win);
     let scroll;
