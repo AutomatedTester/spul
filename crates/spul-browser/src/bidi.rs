@@ -52,9 +52,9 @@ pub struct BidiEvent {
     pub params: Value,
 }
 
-/// Whether a network event is of the browser's own favicon request: an
-/// image fetch of `/favicon.ico` that no element, script or navigation
-/// started.
+/// Whether a network event is of the browser's own request for a page's icon,
+/// which it makes when it likes: one for `/favicon.ico` that no element, script
+/// or navigation started, or Chrome's for the icon that the page names.
 pub fn is_browser_favicon(params: &Value) -> bool {
     let request = &params["request"];
     let url = request["url"].as_str().unwrap_or_default();
@@ -62,10 +62,32 @@ pub fn is_browser_favicon(params: &Value) -> bool {
         .split_once("://")
         .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
         .unwrap_or_default();
-    path == "/favicon.ico"
-        && request["destination"].as_str() == Some("image")
-        && request["initiatorType"].is_null()
-        && params["navigation"].is_null()
+    let has_no_source = request["initiatorType"].is_null() && params["navigation"].is_null();
+    let of_an_image = request["destination"].as_str() == Some("image");
+    has_no_source && (path == "/favicon.ico" && of_an_image || is_chromes_icon(request, url))
+}
+
+/// Whether Chrome made this request, which nothing in the page started, for
+/// the page's icon. It says so of no request, and this is all that tells one
+/// from others: it takes images, but is no image's. A `<use>` in an SVG that a
+/// script adds can look the same, but for the part of the file it names.
+fn is_chromes_icon(request: &Value, url: &str) -> bool {
+    let headers = request["headers"].as_array().into_iter().flatten();
+    let takes_images = || {
+        headers
+            .filter(|h| {
+                h["name"]
+                    .as_str()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("accept"))
+            })
+            .filter_map(|h| h["value"]["value"].as_str())
+            .any(|accept| accept.starts_with("image/"))
+    };
+    request["goog:resourceType"] == "Other"
+        && request["goog:resourceInitiator"]["type"] == "other"
+        && request["destination"] == ""
+        && !url.contains('#')
+        && takes_images()
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -639,5 +661,39 @@ mod tests {
             "http://app.test/favicon.ico?v=2",
             Value::Null
         )));
+    }
+
+    /// A request with an address of its own, as Chrome tells of an icon's.
+    fn icon_event(initiator: &str, accept: &str, url: &str) -> Value {
+        json!({
+            "navigation": null,
+            "request": {
+                "url": url,
+                "destination": "",
+                "initiatorType": null,
+                "goog:resourceType": "Other",
+                "goog:resourceInitiator": {"type": initiator},
+                "headers": [{"name": "Accept", "value": {"type": "string", "value": accept}}],
+            },
+        })
+    }
+
+    #[test]
+    fn the_icon_that_chrome_asks_for_is_recognised() {
+        let (icon, images) = ("http://app.test/icon.svg", "image/avif,image/*,*/*;q=0.8");
+        assert!(is_browser_favicon(&icon_event("other", images, icon)));
+        // `<use href>`, written in the page and added by a script without one.
+        assert!(!is_browser_favicon(&icon_event("parser", images, icon)));
+        let part = "http://app.test/icons.svg#cart";
+        assert!(!is_browser_favicon(&icon_event("other", images, part)));
+        // A prefetch takes pages too.
+        let pages = "text/html,image/avif,*/*;q=0.8";
+        assert!(!is_browser_favicon(&icon_event("other", pages, icon)));
+        let mut image = icon_event("other", images, icon);
+        image["request"]["goog:resourceType"] = json!("Image");
+        assert!(!is_browser_favicon(&image));
+        let mut fetched = icon_event("other", images, icon);
+        fetched["request"]["initiatorType"] = json!("fetch");
+        assert!(!is_browser_favicon(&fetched));
     }
 }

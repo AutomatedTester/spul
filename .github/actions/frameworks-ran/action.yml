@@ -1,5 +1,7 @@
 # For a job that has just tested a shop, or the server samples: keeps which
 # framework that was, in which versions and where. frameworks-table reads it.
+# For a pull request it compares that with the table here and now: a job after
+# all the others would wait for a machine once more, for a check of seconds.
 name: Record which frameworks were tested
 description: Keeps what docs/frameworks.md may claim after this job
 
@@ -37,3 +39,6 @@ runs:
         path: frameworks-ran
         retention-days: 7
         if-no-files-found: ignore
+    - if: github.event_name == 'pull_request'
+      shell: bash
+      run: node examples/shop/scripts/frameworks.ts check --results frameworks-ran --when change --partial

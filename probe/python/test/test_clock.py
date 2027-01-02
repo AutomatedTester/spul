@@ -14,6 +14,7 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from spul_probe import _clock  # noqa: E402
 from spul_probe._clock import VirtualClock, _RealTimers  # noqa: E402
 
 START = 946684800000
@@ -193,6 +194,54 @@ class TestVirtualClock:
         assert self.clock.next_due() == START + 1000
         self.clock.advance(START + 1000)
         assert future.result(5) == START + 1000
+
+    def test_what_waits_for_a_task_that_slept_runs_at_that_time_too(self):
+        loop = self.lt.loop
+        sleeps = threading.Event()
+        ran = []
+
+        async def later(tasks):
+            if tasks:
+                await asyncio.create_task(later(tasks - 1))
+                # At work for longer than advance takes to go on.
+                until = time.monotonic() + 0.02
+                while time.monotonic() < until:
+                    pass
+            else:
+                slept = loop.create_future()
+                self.clock.call_at(loop, UP + 1, slept.set_result, (None,), contextvars.copy_context())
+                sleeps.set()
+                await slept
+
+        async def work():
+            await later(3)
+            ran.append(self.clock.now)
+
+        future = asyncio.run_coroutine_threadsafe(work(), loop)
+        assert sleeps.wait(5)
+        self.clock.advance(START + 2000)
+        assert ran == [START + 1000]
+        future.result(5)
+
+    def test_a_loop_that_never_rests_does_not_hold_the_clock_up(self):
+        loop = self.lt.loop
+        ran = []
+
+        def again():
+            until = time.monotonic() + 0.01
+            while time.monotonic() < until:
+                pass
+            loop.call_soon(again)
+
+        for ms in range(1000, 1020):
+            self.at(ms, lambda: ran.append(self.clock.now))
+        self.lt.call(again)
+        began = time.monotonic()
+        self.clock.advance(START + 2000)
+        assert ran == [START + ms for ms in range(1000, 1020)]
+        # A second for each of them, were the loop not known by then. Windows,
+        # whose clock ticks each 16 ms, takes about 6 in all.
+        assert time.monotonic() - began < 15
 
     def test_released_the_clock_runs_on_and_waiting_timers_go_back_to_their_loop(self):
         self.lt.loop.time = self.clock.monotonic  # what install does for every loop
@@ -385,3 +434,60 @@ def test_a_real_timer_that_is_cancelled_is_let_go():
         assert ran == [True]
     finally:
         loop.close()
+
+
+@pytest.mark.skipif(sys.platform not in ("linux", "win32"), reason="this system does not say which threads can run")
+def test_a_thread_that_gets_no_processor_does_not_count_as_waiting(monkeypatch):
+    # Its time stands still, as on a busy machine, though it could run on.
+    monkeypatch.setattr(_clock._system, "processor_time", lambda native_id: 1.0)
+    over = []
+
+    def run():
+        while not over:
+            pass
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    watch = _clock._Watch(thread.ident, thread.native_id)
+    until = time.monotonic() + 0.3
+    while time.monotonic() < until:
+        assert not watch.waits(sys._current_frames())
+        time.sleep(0.001)
+    over.append(True)
+    thread.join()
+
+
+def test_a_thread_that_moved_while_the_system_was_asked_does_not_count_as_waiting(monkeypatch):
+    done = threading.Event()
+    thread = threading.Thread(target=done.wait, daemon=True)
+    thread.start()
+    used = [1.0]
+    asked = []
+
+    def runnable(native_ids):
+        asked.append(native_ids)
+        used[0] += 0.00001
+        return set()
+
+    monkeypatch.setattr(_clock._system, "processor_time", lambda native_id: used[0])
+    monkeypatch.setattr(_clock._system, "runnable", runnable)
+    watch = _clock._Watch(thread.ident, thread.native_id)
+    until = time.monotonic() + 0.1
+    while time.monotonic() < until or not asked:
+        assert not watch.waits(sys._current_frames())
+        time.sleep(0.001)
+    done.set()
+    thread.join()
+
+
+def test_a_thread_that_waits_counts_as_waiting():
+    done = threading.Event()
+    thread = threading.Thread(target=done.wait, daemon=True)
+    thread.start()
+    watch = _clock._Watch(thread.ident, thread.native_id)
+    until = time.monotonic() + 5
+    while not watch.waits(sys._current_frames()):
+        assert time.monotonic() < until
+        time.sleep(0.001)
+    done.set()
+    thread.join()

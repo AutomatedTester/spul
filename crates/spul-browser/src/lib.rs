@@ -17,6 +17,7 @@ pub mod finder;
 mod history;
 mod input;
 mod leaving;
+mod offline;
 mod on_demand;
 mod prompts;
 pub mod record;
@@ -29,11 +30,23 @@ pub use prompts::{Prompt, Prompted};
 use std::{path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{json, Value};
 use spul_protocol::{
-    protocol::{Answer, ProbeMessage},
+    protocol::{Answer, ProbeCommand, ProbeMessage},
     tool::{ToolError, ToolResult},
 };
+
+/// What a document's probe says of its tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapshot {
+    /// The document, named as [`BrowserSession::document`] does.
+    pub document: Option<String>,
+    /// The probe's reply (`ProbeSnapshot`).
+    pub reply: Value,
+    /// The browsing contexts of the reply's `frames`, in the same order;
+    /// `None` for one that has gone.
+    pub frames: Vec<Option<String>>,
+}
 
 /// One browsing context in a daemon-owned browser.
 #[async_trait]
@@ -52,6 +65,33 @@ pub trait BrowserSession: Send + Sync {
     async fn probe_call_from(&self, command: Value) -> ToolResult<(Option<String>, Value)> {
         let document = self.document().await?;
         Ok((document, self.probe_call(command).await?))
+    }
+    /// Asks the probe of a frame, named by its browsing context, or of the
+    /// page for its tree, with the frames that are in it. `None` if no probe
+    /// is there: the frame is gone, or shows what has none. By default a page
+    /// has no frame that it can name.
+    async fn probe_snapshot(&self, frame: Option<&str>) -> ToolResult<Option<Snapshot>> {
+        if frame.is_some() {
+            return Err(ToolError::NotImplemented("a frame's tree"));
+        }
+        let command = json!(ProbeCommand::Snapshot);
+        let (document, reply) = self.probe_call_from(command).await?;
+        Ok(Some(Snapshot {
+            document,
+            reply,
+            frames: Vec::new(),
+        }))
+    }
+    /// Sends a probe command to a frame, named by its browsing context.
+    /// `None` if no probe is there, as in
+    /// [`probe_snapshot`](Self::probe_snapshot).
+    async fn probe_call_frame(&self, _frame: &str, _command: Value) -> ToolResult<Option<Value>> {
+        Err(ToolError::NotImplemented("a frame's probe"))
+    }
+    /// Names the document a frame shows, as [`document`](Self::document) does
+    /// the page's. `None` if the frame is gone.
+    async fn frame_document(&self, _frame: &str) -> ToolResult<Option<String>> {
+        Err(ToolError::NotImplemented("a frame's document"))
     }
     /// Unregisters a script [`add_preload_script`](Self::add_preload_script)
     /// returned the id of. Pages already loaded keep it; new ones do not
@@ -92,6 +132,16 @@ pub trait BrowserSession: Send + Sync {
     /// before aiming at it. Chrome holds each pointer move to a hidden page
     /// for 5 seconds.
     async fn show(&self) -> ToolResult<bool>;
+    /// Whether a person presses here with a finger and not with a mouse.
+    fn touch(&self) -> bool {
+        false
+    }
+    /// The language the browser draws its own controls in, such as `en-GB`,
+    /// whatever the page is told. Empty if it does not say, and `None` if this
+    /// is no browser.
+    async fn language(&self) -> ToolResult<Option<String>> {
+        Ok(None)
+    }
     /// Goes one step back or forward in the tab's history, as the browser's
     /// own buttons do. The page that is there afterwards is marked with a
     /// `lifecycle` busy, or marks itself with `load` if it is another one,
@@ -105,6 +155,11 @@ pub trait BrowserSession: Send + Sync {
     /// released it.
     fn button_down(&self) -> bool {
         false
+    }
+    /// Whether the mouse, pressed in the frame that it is in, can be moved out
+    /// of it to this point of the viewport. The page in the frame hears that.
+    fn drags_out_to(&self, _to: (f64, f64)) -> bool {
+        true
     }
     /// The next dialog for picking files that the page opened, one it opened
     /// before this was asked too, or `None` if none does `within` that time.

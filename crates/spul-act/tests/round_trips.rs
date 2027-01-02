@@ -35,8 +35,12 @@ const IDLE_PROBE: &str = include_str!("../../../probe/web/generated/idle.js");
 /// it left.
 const ONE_TAP: u64 = 6;
 
-/// The same with the pointer's frame looked up, once the page has had one.
-const ONE_TAP_WITH_FRAMES: u64 = ONE_TAP + 1;
+/// The same with a frame in the page: its own tree for each of the three, and
+/// the pointer's frame looked up.
+const ONE_TAP_WITH_A_FRAME: u64 = ONE_TAP + 3 + 1;
+
+/// A tap that adds a frame, which only the last tree has.
+const ONE_TAP_ADDING_A_FRAME: u64 = ONE_TAP + 1;
 
 /// A timeline that keeps nothing.
 struct Discard;
@@ -111,7 +115,7 @@ async fn a_tap_makes_no_more_round_trips_than_it_needs() {
             return;
         }
     };
-    let browser = Arc::new(within(Browser::launch(&options)).await.unwrap());
+    let browser = Arc::new(Browser::launch(&options).await.unwrap());
     let tree = within(WebTree::install(browser.clone())).await.unwrap();
     within(browser.add_preload_script(&format!(
         "(send) => {{\n{IDLE_PROBE}\n\
@@ -150,8 +154,8 @@ async fn a_tap_makes_no_more_round_trips_than_it_needs() {
         }
     };
     assert_eq!(tap("Add").await, ONE_TAP);
-    assert_eq!(tap("Frame").await, ONE_TAP);
-    assert_eq!(tap("Add").await, ONE_TAP_WITH_FRAMES);
+    assert_eq!(tap("Frame").await, ONE_TAP_ADDING_A_FRAME);
+    assert_eq!(tap("Add").await, ONE_TAP_WITH_A_FRAME);
 
     drop(tree);
     let browser = Arc::try_unwrap(browser).unwrap_or_else(|_| panic!("browser still shared"));

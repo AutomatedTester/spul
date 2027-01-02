@@ -326,3 +326,12 @@ test("a span whose parent never arrived, or that is its own, still shows", () =>
   assert.deepEqual(shape(traceAt([span(0, "a", "b"), span(1, "b", "a"), span(2, "c", "c")], 0)), [0, 1, 2]);
   assert.equal(traceAt([{ ...sent(0, "/"), origin: { process: "browser" } }], 0), undefined);
 });
+
+test("a step on a part of a name, and a count, read as they were asked", () => {
+  const step = (body: Record<string, unknown>): string => summary({ seq: 0, t: 0, stream: "action", run: "r", body });
+  const row = { role: "row", contains: "ada@example.com" };
+  assert.equal(step({ intent: "tap", locator: { role: "button", name: "Delete", within: row } }), 'tap button "Delete" in row containing "ada@example.com"');
+  assert.equal(step({ intent: "assert", locator: row, expect: { count: 3 } }), 'assert row containing "ada@example.com" count 3');
+  assert.equal(step({ intent: "assert", locator: row, expect: { selected: true, current: false } }), 'assert row containing "ada@example.com" selected, not current');
+  assert.equal(step({ intent: "assert", expect: { url: "/cart?*" } }), 'assert url "/cart?*"');
+});

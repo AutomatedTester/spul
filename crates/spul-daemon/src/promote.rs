@@ -9,8 +9,8 @@ use spul_protocol::protocol::{Error, ErrorKind, Locator, Method, SessionClient};
 
 /// One call the session made that a fork or a promoted test repeats: a
 /// call that changes the app or its world, or an assertion, that passed;
-/// or a `component.mount` or `app.lifecycle` that failed as the app's failure,
-/// which only a fork replays.
+/// or a `component.mount`, an `app.lifecycle` or an action begun that failed as
+/// the app's failure, which only a fork replays.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     pub method: Method,
@@ -20,8 +20,8 @@ pub struct Step {
     /// before its point.
     pub end: Option<u64>,
     /// The call failed (`not_actionable`), and a fork replays it whichever
-    /// way it goes now. A `component.mount` still changed the page, so a
-    /// session holding one cannot be promoted: its test could not repeat it.
+    /// way it goes now. A `component.mount` or an action still changed the
+    /// page, so a session holding one cannot be promoted: its test could not repeat it.
     /// An `app.lifecycle` changed nothing, and its test leaves it out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub failed: bool,
@@ -131,9 +131,12 @@ fn element(locator: &Locator) -> Result<String, Error> {
             "the session found an element with no role; a promoted test finds elements by role and name only",
         ));
     };
-    Ok(match &locator.name {
-        Some(name) => format!("{scope}.role({}, {})", lit(role), lit(name)),
-        None => format!("{scope}.role({})", lit(role)),
+    Ok(match (&locator.name, &locator.contains) {
+        (Some(name), _) => format!("{scope}.role({}, {})", lit(role), lit(name)),
+        (None, Some(part)) => {
+            format!("{scope}.role({}, {{ contains: {} }})", lit(role), lit(part))
+        }
+        (None, None) => format!("{scope}.role({})", lit(role)),
     })
 }
 
@@ -219,6 +222,11 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
             };
             vec![format!("await {el}.{call};")]
         }
+        Method::AssertState if p.get("locator").is_none() => {
+            let url = p.pointer("/expect/url").and_then(Value::as_str);
+            let url = url.unwrap_or_default();
+            vec![format!("await expect(session).toHaveURL({});", lit(url))]
+        }
         Method::AssertState => {
             let el = element(&locator(p, "locator")?)?;
             let expect = p.get("expect").cloned().unwrap_or_default();
@@ -250,6 +258,20 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
             if let Some(name) = expect.get("name").and_then(Value::as_str) {
                 lines.push(check(format!("toHaveName({})", lit(name))));
             }
+            for (state, matcher) in [
+                ("checked", "toBeChecked"),
+                ("selected", "toBeSelected"),
+                ("current", "toBeCurrent"),
+            ] {
+                match expect.get(state).and_then(Value::as_bool) {
+                    Some(true) => lines.push(check(format!("{matcher}()"))),
+                    Some(false) => lines.push(check(format!("{matcher}(false)"))),
+                    None => {}
+                }
+            }
+            if let Some(count) = expect.get("count").and_then(Value::as_u64) {
+                lines.push(check(format!("toHaveCount({count})")));
+            }
             lines
         }
         Method::AssertHistory => {
@@ -271,6 +293,9 @@ fn line(step: &Step) -> Result<Vec<String>, Error> {
             )],
             None => vec![format!("await session.mount({});", lit(text("component")))],
         },
+        Method::AppLifecycle if text("event") == "reload" => {
+            vec!["await session.reload();".to_owned()]
+        }
         Method::AppLifecycle => {
             vec![format!(
                 "await session.lifecycle({});",

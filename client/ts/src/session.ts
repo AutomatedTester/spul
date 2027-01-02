@@ -6,6 +6,7 @@ import type {
   AppLifecycleParams,
   AssertResult,
   Capability,
+  Download,
   EventMatcher,
   HttpSendParams,
   Locator,
@@ -16,10 +17,13 @@ import type {
   SessionClient,
   SessionForkParams,
   SessionPromoteResult,
+  SentRequest,
   SessionSnapshot,
   SnapshotInfo,
+  StateExpectation,
   Stream,
 } from "./protocol.ts";
+import { readAll } from "./handles.ts";
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
@@ -70,7 +74,38 @@ function assertion(result: AssertResult): AssertResult {
   return result;
 }
 
-type ActResult = Methods["act.perform"]["result"];
+/** What an action did. downloads are the files the browser saved because of it. */
+type ActResult = Omit<Methods["act.perform"]["result"], "downloads"> & { downloads: SavedFile[] };
+
+/** A file the app let the person download. Spul keeps it with the run. */
+export class SavedFile {
+  readonly #caller: Caller;
+  readonly #handle: string;
+  /** The name the browser suggested. */
+  readonly name: string;
+  /** How many bytes it has. */
+  readonly bytes: number;
+
+  constructor(caller: Caller, { name, bytes, handle }: Download) {
+    this.#caller = caller;
+    this.#handle = handle;
+    this.name = name;
+    this.bytes = bytes;
+  }
+
+  async content(): Promise<Uint8Array> {
+    // In base64, with room for the rest of the reply.
+    const max_bytes = Math.ceil(this.bytes / 3) * 4 + 1024;
+    const { value } = await this.#caller.call("handle.read", { handle: this.#handle, max_bytes });
+    return Uint8Array.from(atob(value as string), (c) => c.charCodeAt(0));
+  }
+
+  /** What is in it, as UTF-8 text. */
+  async text(): Promise<string> { return new TextDecoder().decode(await this.content()); }
+}
+
+/** An accessible name in full, or a part of one. Upper and lower case differ. */
+export type Name = string | { contains: string };
 
 /** A place to look for elements: the whole app, or inside another element. */
 export class Scope {
@@ -82,10 +117,11 @@ export class Scope {
     this.#within = within;
   }
 
-  /** Any element by its role and, optionally, its accessible name. */
-  role(role: string, name?: string): Element {
-    const locator: Locator = { role };
-    if (name !== undefined) locator.name = name;
+  /** Any element by its role and, optionally, its accessible name or a part
+   * of it: role("row", { contains: "ada@example.com" }). */
+  role(role: string, name?: Name): Element {
+    const locator: Locator =
+      name === undefined ? { role } : typeof name === "string" ? { role, name } : { role, contains: name.contains };
     if (this.#within) locator.within = this.#within;
     return new Element(this.session, locator);
   }
@@ -97,23 +133,23 @@ export class Scope {
     return new Element(this.session, locator);
   }
 
-  alert(name?: string): Element { return this.role("alert", name); }
-  button(name?: string): Element { return this.role("button", name); }
-  checkbox(name?: string): Element { return this.role("checkbox", name); }
-  dialog(name?: string): Element { return this.role("dialog", name); }
-  heading(name?: string): Element { return this.role("heading", name); }
-  img(name?: string): Element { return this.role("img", name); }
-  link(name?: string): Element { return this.role("link", name); }
-  list(name?: string): Element { return this.role("list", name); }
-  navigation(name?: string): Element { return this.role("navigation", name); }
-  region(name?: string): Element { return this.role("region", name); }
-  row(name?: string): Element { return this.role("row", name); }
-  searchbox(name?: string): Element { return this.role("searchbox", name); }
-  status(name?: string): Element { return this.role("status", name); }
-  table(name?: string): Element { return this.role("table", name); }
-  textbox(name?: string): Element { return this.role("textbox", name); }
-  tree(name?: string): Element { return this.role("tree", name); }
-  treeitem(name?: string): Element { return this.role("treeitem", name); }
+  alert(name?: Name): Element { return this.role("alert", name); }
+  button(name?: Name): Element { return this.role("button", name); }
+  checkbox(name?: Name): Element { return this.role("checkbox", name); }
+  dialog(name?: Name): Element { return this.role("dialog", name); }
+  heading(name?: Name): Element { return this.role("heading", name); }
+  img(name?: Name): Element { return this.role("img", name); }
+  link(name?: Name): Element { return this.role("link", name); }
+  list(name?: Name): Element { return this.role("list", name); }
+  navigation(name?: Name): Element { return this.role("navigation", name); }
+  region(name?: Name): Element { return this.role("region", name); }
+  row(name?: Name): Element { return this.role("row", name); }
+  searchbox(name?: Name): Element { return this.role("searchbox", name); }
+  status(name?: Name): Element { return this.role("status", name); }
+  table(name?: Name): Element { return this.role("table", name); }
+  textbox(name?: Name): Element { return this.role("textbox", name); }
+  tree(name?: Name): Element { return this.role("tree", name); }
+  treeitem(name?: Name): Element { return this.role("treeitem", name); }
 }
 
 /** One element, found by meaning. Look inside it with the Scope methods. */
@@ -141,6 +177,11 @@ export class Element extends Scope {
   }
   type(text: string): Promise<ActResult> { return this.#act("type", text); }
   choose(option: string): Promise<ActResult> { return this.#act("choose", option); }
+  /** Presses it if it is not checked, and fails if it still is not. */
+  check(): Promise<ActResult> { return this.#act("check"); }
+  /** Presses it if it is checked, and fails if it still is. One that is partly
+   * checked fails: a press would check it. */
+  uncheck(): Promise<ActResult> { return this.#act("uncheck"); }
   scroll(): Promise<ActResult> { return this.#act("scroll"); }
   hover(): Promise<ActResult> { return this.#act("hover"); }
   /** Presses a key, such as "Enter", "a" or "Shift+Tab", on this element: one
@@ -161,6 +202,12 @@ export class Element extends Scope {
   }
 }
 
+function named(locator: Locator): string {
+  if ("handle" in locator) return "";
+  if (locator.contains !== undefined) return ` containing "${locator.contains}"`;
+  return locator.name === undefined ? "" : ` "${locator.name}"`;
+}
+
 type ActParams = Methods["act.perform"]["params"];
 type Intent = ActParams["intent"];
 type Answers = NonNullable<ActParams["answers"]>;
@@ -171,15 +218,14 @@ async function act(session: Session, params: Omit<ActParams, "session">): Promis
   const result = await session.caller.call("act.perform", { session: session.id, ...params });
   const on = params.locator ? ` on ${describe(params.locator)}${params.to ? ` to ${describe(params.to)}` : ""}` : "";
   verdict(result.outcome, `${params.intent}${on}: ${result.outcome}`);
-  return result;
+  const { caller } = session;
+  return { ...result, downloads: (result.downloads ?? []).map((file) => new SavedFile(caller, file)) };
 }
 
 function describe(locator: Locator): string {
-  const self = "handle" in locator ? `handle "${locator.handle}"` : `${locator.role}${locator.name === undefined ? "" : ` "${locator.name}"`}`;
+  const self = "handle" in locator ? `handle "${locator.handle}"` : `${locator.role}${named(locator)}`;
   return locator.within ? `${self} in ${describe(locator.within)}` : self;
 }
-
-type Expected = Methods["assert.state"]["params"]["expect"];
 
 /** State assertions on one element, each read once from the settled tree. */
 export class Expectation {
@@ -191,18 +237,44 @@ export class Expectation {
   toBeHidden(): Promise<AssertResult> { return this.#check({ visible: false }); }
   toBeEnabled(): Promise<AssertResult> { return this.#check({ enabled: true }); }
   toBeDisabled(): Promise<AssertResult> { return this.#check({ enabled: false }); }
+  /** Checked, or with false, not. A box that is partly checked is neither. */
+  toBeChecked(checked = true): Promise<AssertResult> { return this.#check({ checked }); }
+  toBeSelected(selected = true): Promise<AssertResult> { return this.#check({ selected }); }
+  /** Whether it says it is the current one, such as the link to the open page. */
+  toBeCurrent(current = true): Promise<AssertResult> { return this.#check({ current }); }
   toHaveValue(value: string): Promise<AssertResult> { return this.#check({ value }); }
   toHaveName(name: string): Promise<AssertResult> { return this.#check({ name }); }
+  /** How many elements match, of those a person can see. */
+  async toHaveCount(count: number): Promise<AssertResult> {
+    const { session, locator } = this.#element;
+    return assertion(await session.caller.call("assert.state", { session: session.id, locator, expect: { count } }));
+  }
 
-  async #check(expected: Expected): Promise<AssertResult> {
+  async #check(expected: StateExpectation): Promise<AssertResult> {
     const { session, locator } = this.#element;
     return assertion(await session.caller.call("assert.state", { session: session.id, locator, expect: expected }));
   }
 }
 
-/** Assert on the element's settled state. */
-export function expect(element: Element): Expectation {
-  return new Expectation(element);
+/** Assertions on the page there is, each read once when the app is settled. */
+export class SessionExpectation {
+  readonly #session: Session;
+  constructor(session: Session) {
+    this.#session = session;
+  }
+  /** The page's address, where * matches any run of characters. One that
+   * starts with / is compared with what comes after the origin. */
+  async toHaveURL(url: string): Promise<AssertResult> {
+    const { caller, id } = this.#session;
+    return assertion(await caller.call("assert.state", { session: id, expect: { url } }));
+  }
+}
+
+/** Assert on the element's settled state, or on the session's page. */
+export function expect(element: Element): Expectation;
+export function expect(session: Session): SessionExpectation;
+export function expect(subject: Element | Session): Expectation | SessionExpectation {
+  return subject instanceof Session ? new SessionExpectation(subject) : new Expectation(subject);
 }
 
 /** An event to look for: an element means "an action on it". */
@@ -339,6 +411,12 @@ export class Session {
     return this.caller.call("component.mount", props === undefined ? { session: this.id, component } : { session: this.id, component, props });
   }
 
+  /** Loads the page again, as the browser's own button does, and resolves
+   * once it has settled. */
+  reload(): Promise<Methods["app.lifecycle"]["result"]> {
+    return this.lifecycle({ event: "reload" });
+  }
+
   /** Sends the app a lifecycle event (backgrounding, a deep link, a push,
    * the browser's back button) and resolves once it has settled. See
    * spec/platforms.md. */
@@ -359,6 +437,15 @@ export class Session {
   > {
     if (this.run === undefined) return Promise.reject(new Error("this session has no run to query"));
     return this.caller.call("timeline.query", { run: this.run, ...options });
+  }
+
+  /** What the app's page and services sent so far, such as the email a service
+   * handed to its mail provider: each request once, in order, with its body
+   * in json or text. url may have * in it. See spec/agents.md. */
+  async requests(which: { url?: string; method?: string } = {}): Promise<SentRequest[]> {
+    if (this.run === undefined) throw new Error("this session has no run to read");
+    const { requests, handles } = await this.caller.call("request.list", { run: this.run, ...which });
+    return [...requests, ...(await readAll<SentRequest>(this.caller, handles))];
   }
 
   async end(): Promise<void> {

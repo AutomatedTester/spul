@@ -76,6 +76,31 @@ Stored bytes are read by handle too: a divergence's frames
 base64, with its `media_type` (`image/png`). Bytes are never cut; ones
 over `max_bytes` fail with `invalid_params` as above.
 
+## What the app sent
+
+`request.list` (`RequestListParams`, `RequestListResult`) gives the HTTP
+requests of a run, with what each one sent: the order a page posted, or the
+link in the email a service handed to its mail provider. It reads the run, so
+it works on a session's run so far as on a finished one, and it waits for
+nothing: an action has already settled when it answers, and its requests and
+what they sent are known by then. A page's request can still say `request` for
+a moment after the page has its answer, until the browser has said so too.
+
+While the session lasts, each body is as it was sent. Once it has ended, they
+are as the run has them: without passwords, and without what `redact` names
+([world.md](world.md), "Redaction").
+
+A request is listed once, however many steps the run has of it. A `handle`
+reads a body that is not text, or is too long to be in the list. One whose body
+the run does not have says so with `unread`, so that a test never takes it for
+one that sent none. That is so for a page whose network no world gates, for a
+body the browser would not hand over, and for runs of a Spul older than this
+method. A body that a page sends as a stream is the exception: Chrome does not
+tell it from none, so it is listed as none.
+
+A service's requests to ask whether another is ready are not in the run, and
+not in the list. Nor are those a service with no probe sends past the world.
+
 ## Actionable errors
 
 Every error (`Error`) says what kind of failure it is and lists the valid
@@ -163,8 +188,9 @@ run's world and against the code as it is now, then hands the session
 over. Forking a live run fails with `invalid_params`.
 A `component.mount` that failed with `not_actionable` had already opened
 its harness page, so it is replayed too, and the replay goes on whether
-it fails again or mounts against the fixed code. So is an `app.lifecycle`
-`back` or `forward` that had no step to go to.
+it fails again or mounts against the fixed code. So is an `act.perform` that
+failed after its press, such as a `check` that did not check the box, and an
+`app.lifecycle` `back`, `forward` or `reload` that had no page to go to.
 If the replay cannot find an element it acted on, the fork fails with
 `not_found`, whose next call is `timeline.diverge` on the forked run. A
 forked session never has more capabilities than the session that made
@@ -184,7 +210,8 @@ before `session.end`, which forgets the session. A session that used
 pass-through network cannot be promoted, since its test could not
 replay: it fails with `invalid_params`, as does a session on a daemon
 that records tapes. So does a session with a `component.mount` that
-failed, since its test could not repeat the session; the error's next
+failed, or an `act.perform` that failed after its press, since its test
+could not repeat the session; the error's next
 call is `session.fork`, to replay it against the fixed code and promote
 the fork. A session that sent a request its tape did not record
 ("Requests that differ from the tape" in [world.md](world.md)) cannot be
