@@ -25,8 +25,8 @@ scenario("spul-refresh-tapes", "a new test gets the tape it lacks", {
     "Find what no tape answers": async (agent) => {
       const failed = (await agent.call("test.run", all)).items.find((i) => i.outcome === "fail");
       assert.equal(failed?.name, TEST);
-      const run = /\brun (r-\S+?)\b[ :]/.exec(failed.reason ?? "")?.[1];
-      assert.ok(run, `no run in: ${failed.reason}`);
+      const run = failed.details?.run;
+      assert.ok(run, `no run of the test that failed: ${failed.reason}`);
       const { events } = await agent.call("timeline.query", { run, streams: ["network"] });
       const network = events.map((e) => e.body as { phase: string; method: string; url: string });
       agent.keep("refused requests", network.filter((e) => e.phase === "refused").map((e) => `${e.method} ${e.url}`));

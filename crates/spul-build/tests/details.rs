@@ -167,14 +167,17 @@ fn what_a_file_printed_is_with_the_first_of_its_tests_that_failed() {
     let output = |n: usize| details(&items[n]).output;
     let many = output(0).unwrap();
     assert!(
-        many.starts_with("(from all the tests in many.test.js)\n"),
+        many.starts_with("(all that many.test.js printed)\n"),
         "{many:?}"
     );
     assert!(many.contains("the cart { things: 2 }\n"), "{many:?}");
     assert!(many.contains("careful\n"), "{many:?}");
     assert_eq!(output(1), None);
     let one = output(2).unwrap();
-    assert!(!one.contains("from all"), "{one:?}");
+    assert!(
+        one.starts_with("(all that one.test.js printed)\n"),
+        "{one:?}"
+    );
     assert!(one.contains("the cart"), "{one:?}");
 }
 
@@ -190,6 +193,8 @@ fn a_long_output_keeps_its_end() {
     );
     let said = details(&failed(t.path())[0]).output.unwrap();
     assert!(said.len() < 20_000, "{}", said.len());
+    let (head, said) = said.split_once('\n').unwrap();
+    assert_eq!(head, "(all that a.test.js printed)");
     assert!(said.starts_with("…\nline "), "{:?}", &said[..40]);
     assert!(said.ends_with("line 8999\n"));
 }
@@ -309,8 +314,95 @@ ValueError: x</error></testcase></testsuite>"#,
     );
     let rust = reported(
         r#"<testsuite><testcase name="a"><failure message="thread 'a' (12) panicked at crates/a/src/lib.rs:2:5">thread 'a' (12) panicked at crates/a/src/lib.rs:2:5:
-explicit panic</failure></testcase></testsuite>"#,
+explicit
+panic
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure></testcase></testsuite>"#,
         junit::Innermost::First,
     );
     assert_eq!(rust.at, at("crates/a/src/lib.rs", 2, "panic!();"));
+    assert_eq!(rust.message.as_deref(), Some("explicit\npanic"));
+}
+
+/// Pytest puts each part under a heading of its own in one element, and
+/// writes what XML cannot hold as `#x1B`.
+#[test]
+fn pytest_s_headings_and_colours_are_not_what_a_test_printed() {
+    let report = |out: &str| {
+        reported(
+            &format!(
+                r#"<testsuite><testcase name="test_a"><failure message="no">tests/test_cart.py:2: no</failure><system-out>--------------------------------- Captured Log ---------------------------------
+
+--------------------------------- Captured Out ---------------------------------
+{out}</system-out></testcase></testsuite>"#
+            ),
+            junit::Innermost::Last,
+        )
+        .output
+    };
+    assert_eq!(report("\n"), None);
+    let said = report("#x1B[31mthe cart#x1B[0m\n").unwrap();
+    assert_eq!(said.trim(), "the cart");
+}
+
+#[test]
+fn a_pytest_file_that_does_not_load_has_the_reason_as_its_message() {
+    let found = reported(
+        r#"<testsuite><testcase name="test_a"><error message="collection failure">tests/test_cart.py:1: in &lt;module&gt;
+    import nope
+E   ModuleNotFoundError: No module named 'nope'</error></testcase></testsuite>"#,
+        junit::Innermost::Last,
+    );
+    let said = "ModuleNotFoundError: No module named 'nope' (tests/test_cart.py:1)";
+    assert_eq!(found.message.as_deref(), Some(said));
+}
+
+#[test]
+fn a_long_message_and_a_long_output_are_cut() {
+    let found = reported(
+        &format!(
+            "<testsuite><testcase name=\"a\"><failure message=\"start {m}\">x</failure>\
+             <system-out>--- Captured Out ---\n{m} end\n</system-out></testcase></testsuite>",
+            m = "é ".repeat(100_000)
+        ),
+        junit::Innermost::Last,
+    );
+    let (message, output) = (found.message.unwrap(), found.output.unwrap());
+    assert!(message.starts_with("start é") && message.ends_with('…'));
+    assert!(output.starts_with('…') && output.ends_with(" end\n"));
+    assert!(message.len() + output.len() < 40_000);
+}
+
+#[test]
+fn what_xml_cannot_hold_is_no_reason_to_lose_the_report() {
+    let t = repo(
+        "node --test",
+        &[(
+            "web/a.test.js",
+            "import { test } from 'node:test';\n\
+             test('a', () => { console.log('odd \\uffff \\ud800 é'); throw new Error('\\u001b[31mred\\u001b[0m \\uffff\\u0001!'); });\n",
+        )],
+    );
+    let item = &failed(t.path())[0];
+    assert_eq!(item.name, "app::a");
+    let found = details(item);
+    assert_eq!(found.at.unwrap().line, 2);
+    assert!(found.message.unwrap().starts_with("red "));
+    assert!(found.output.unwrap().contains("odd "));
+}
+
+/// An error's message can name a file too, and that is not where it is from.
+#[test]
+fn a_file_that_the_message_names_is_not_the_place() {
+    let t = repo(
+        "node --test",
+        &[(
+            "web/a.test.js",
+            "import { test } from 'node:test';\n\
+             test('a', () => { throw new Error('bad at package.json:1:1\\npackage.json:1: no'); });\n",
+        )],
+    );
+    assert_eq!(
+        details(&failed(t.path())[0]).at.unwrap().file,
+        "web/a.test.js"
+    );
 }

@@ -52,8 +52,8 @@ async function closeGap(): Promise<void> {
 const [does] = process.argv.slice(2);
 if (does === "fix") {
   const { items } = spul("test", "run", "--selection", "affected", ...CHECKOUT);
-  const reason = items.find((i: { outcome: string }) => i.outcome === "fail").reason as string;
-  spul("timeline", "diverge", "--run", /\brun (r-[\w-]+)/.exec(reason.replace(/^.*first divergence from \S+ in /, ""))![1]!);
+  const failed = items.find((i: { outcome: string }) => i.outcome === "fail");
+  spul("timeline", "diverge", "--run", failed.details.run as string);
   edit(PAGE, GUARD, "");
   // A test of its own is welcome, beside those there were.
   edit(TEST, /$/, `

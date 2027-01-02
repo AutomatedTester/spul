@@ -16,7 +16,10 @@ use spul_protocol::{
     tool::{ToolError, ToolResult},
 };
 
-use crate::junit::{self, Code};
+use crate::{
+    junit::{self, Code},
+    place::is_frame,
+};
 
 /// Adds the flags, each run's report being a file of its own in `DIR`.
 ///
@@ -229,10 +232,7 @@ pub(crate) fn parse(report: &str, package: &str, code: &Code) -> ToolResult<Vec<
 /// An error's whole message and the line it is from.
 fn details(message: &str, code: &Code) -> Option<Box<ItemDetails>> {
     let plain = uncoloured(message);
-    let said: Vec<&str> = plain
-        .lines()
-        .take_while(|l| !l.trim_start().starts_with("at "))
-        .collect();
+    let said: Vec<&str> = plain.lines().take_while(|l| !is_frame(l.trim())).collect();
     junit::some(ItemDetails {
         message: Some(said.join("\n").trim().to_owned()).filter(|m| !m.is_empty()),
         at: code.place(&plain),
@@ -246,7 +246,7 @@ fn reason(message: &str) -> String {
     let lines = plain.lines().map(str::trim);
     let said: Vec<&str> = lines
         .filter(|l| !l.is_empty() && !l.starts_with('●'))
-        .take_while(|l| !l.starts_with("at "))
+        .take_while(|l| !is_frame(l))
         .collect();
     let said = said.join(" ");
     match said.char_indices().nth(400) {
@@ -298,6 +298,15 @@ mod tests {
         let dir = package.canonicalize().unwrap();
         let items = parse(&report.to_string(), "app", &code(&dir)).unwrap();
         assert_eq!(items[0].name, "app::src/app.test.ts > adds");
+    }
+
+    #[test]
+    fn a_message_ends_at_its_stack_and_not_at_a_line_that_starts_with_at() {
+        let said = "no button\n  at home\n  at 10:30\n    at pay (/shop/pay.js:3:9)\n  more";
+        let dir = Path::new("/nowhere");
+        let found = details(said, &code(dir)).unwrap().message.unwrap();
+        assert_eq!(found, "no button\n  at home\n  at 10:30");
+        assert_eq!(reason(said), "no button at home at 10:30");
     }
 
     /// A test file that is itself a link keeps its own name.

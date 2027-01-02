@@ -42,7 +42,7 @@ async function passes(project: Project, selection: "affected" | "all" = "affecte
   if (item.outcome !== "pass") throw new Error(`the test does not pass before the scenario: ${item.outcome} ${item.reason}`);
 }
 
-/** The run an item's reason names. */
+/** The run that the reason of an item that passed names. */
 function runIn(reason: string | undefined): string | undefined {
   return /\brun (r-[\w-]+)/.exec(reason?.replace(/^.*first divergence from \S+ in /, "") ?? "")?.[1];
 }
@@ -78,15 +78,15 @@ scenario("spul-read-divergence", "a wrong total on the screen is a row in pricin
     "Find the run": async (agent) => {
       const item = only(await agent.call("test.run", RUN));
       assert.equal(item.outcome, "fail");
-      agent.keep("reason", item.reason);
-      agent.keep("run", runIn(item.reason));
+      agent.keep("details", item.details);
+      agent.keep("run", item.details?.run);
     },
     "Find what to compare it with": async (agent) => {
-      if (!agent.kept<string>("reason").includes("has no accepted baseline")) return;
+      if (agent.kept<RunResult["items"][number]["details"]>("details")?.changed) return;
       project.git("stash");
       assert.equal(only(await agent.call("test.run", { ...RUN, selection: "all" })).outcome, "pass");
       project.git("stash", "pop");
-      agent.keep("run", runIn(only(await agent.call("test.run", RUN)).reason));
+      agent.keep("run", only(await agent.call("test.run", RUN)).details?.run);
     },
     "Ask where they part": compare,
     "Go to the deepest cause": deepest,
@@ -182,7 +182,7 @@ scenario("spul-read-divergence", "a code that does nothing is a request the page
       const { items } = await agent.call("test.run", RUN);
       const failed = items.filter((i) => i.outcome === "fail");
       assert.deepEqual(failed.map((i) => i.name), ["@spul/checkout::client: a discount code takes its percentage off before VAT"]);
-      agent.keep("run", runIn(failed[0]!.reason));
+      agent.keep("run", failed[0]!.details?.run);
     },
     "Find what to compare it with": "the change was committed, and the suite passed before it",
     "Ask where they part": compare,

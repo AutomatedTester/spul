@@ -1,23 +1,21 @@
 //! Which line of the project's own code a failure's stack names.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use spul_protocol::protocol::Place;
 
 /// Directories whose code the project did not write.
-const NOT_OWN: [&str; 7] = [
-    "node_modules",
-    "site-packages",
-    ".venv",
-    "venv",
-    "vendor",
-    "target",
-    ".git",
-];
+const NOT_OWN: [&str; 5] = ["node_modules", "site-packages", ".venv", "venv", ".git"];
+
+/// The same, of a directory at the top of the repository or of a project in
+/// it: further down these are names like any other.
+const NOT_OWN_AT_TOP: [&str; 2] = ["vendor", "target"];
 
 /// Spul's own client, which Spul's tests import by its path: what a test
 /// calls, and not the line that failed.
 const CLIENT: &str = "client/ts/src/";
+/// What only Spul's repository has.
+const CLIENT_S_OWN: &str = "crates/spul-build/Cargo.toml";
 
 /// Which end of a stack the innermost call is at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +45,7 @@ impl Code<'_> {
     }
 
     fn in_line(&self, line: &str) -> Option<Place> {
+        let indented = line.starts_with(char::is_whitespace);
         let line = line.trim();
         // Python's own tracebacks.
         if let Some((file, rest)) = line
@@ -57,18 +56,19 @@ impl Code<'_> {
             return self.own(file, rest[..digits.unwrap_or(rest.len())].parse().ok()?);
         }
         // `at pay (/shop/pay.js:3:9)`, `at async /shop/pay.js:3:9`, `thread 'a'
-        // panicked at src/pay.rs:3:9:` and `src/pay.py:3: ValueError`.
+        // panicked at src/pay.rs:3:9:` and `src/pay.py:3: ValueError`. Other
+        // lines can be of the error's message, and name any file.
         let after = |mark: &str| line.rfind(mark).map(|at| &line[at + mark.len()..]);
-        [
-            after(" ("),
-            after("panicked at "),
-            after("at async "),
-            after("at "),
-            Some(line),
-        ]
-        .into_iter()
-        .flatten()
-        .find_map(|text| {
+        let places = if is_frame(line) {
+            [after(" ("), after("at async "), after("at ")]
+        } else if line.contains("panicked at ") {
+            [after("panicked at "), None, None]
+        } else if !indented && (self.innermost == Innermost::Last || names_only_a_place(line)) {
+            [Some(line), None, None]
+        } else {
+            return None;
+        };
+        places.into_iter().flatten().find_map(|text| {
             text.match_indices(':').find_map(|(colon, _)| {
                 let rest = &text[colon + 1..];
                 let end = rest.find(|c: char| !c.is_ascii_digit());
@@ -96,12 +96,24 @@ impl Code<'_> {
                 .ok()?
                 .to_path_buf(),
         };
-        let mut parts = within.components();
-        if line == 0 || parts.any(|p| NOT_OWN.iter().any(|n| p.as_os_str() == *n)) {
+        let is_one = |p: Option<Component>, of: &[&str]| {
+            p.is_some_and(|p| of.iter().any(|n| p.as_os_str() == *n))
+        };
+        let in_project = self.dir.strip_prefix(self.root).ok();
+        let in_project = in_project.and_then(|dir| within.strip_prefix(dir).ok());
+        let others = within.components().any(|p| is_one(Some(p), &NOT_OWN))
+            || is_one(within.components().next(), &NOT_OWN_AT_TOP)
+            || is_one(
+                in_project.and_then(|p| p.components().next()),
+                &NOT_OWN_AT_TOP,
+            );
+        // What a file such as `.env` holds can be a secret.
+        let dotfile = within.file_name()?.to_string_lossy().starts_with('.');
+        if line == 0 || others || dotfile {
             return None;
         }
         let file = within.to_string_lossy().replace('\\', "/");
-        if file.starts_with(CLIENT) {
+        if file.starts_with(CLIENT) && self.root.join(CLIENT_S_OWN).is_file() {
             return None;
         }
         let text = std::fs::read(&path).ok()?;
@@ -115,6 +127,31 @@ impl Code<'_> {
                 .filter(|s| !s.is_empty()),
         })
     }
+}
+
+/// Whether `line`, trimmed, is one of a JavaScript stack.
+pub(crate) fn is_frame(line: &str) -> bool {
+    let Some(at) = line.strip_prefix("at ") else {
+        return false;
+    };
+    let at = at.strip_suffix(" {").unwrap_or(at);
+    let at = at.strip_suffix(')').unwrap_or(at);
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut ends = at.rsplitn(3, ':');
+    let place = (0..2).all(|_| ends.next().is_some_and(digits)) && ends.next().is_some();
+    place || at.ends_with("(<anonymous>") || at.ends_with("(native")
+}
+
+/// Whether `line` is `/shop/pay.js:3`, as Node writes above the code it cannot
+/// read, or starts a line of a Ruby backtrace, `/shop/pay.rb:3:in 'pay'`.
+fn names_only_a_place(line: &str) -> bool {
+    let place = line.split_once(":in ").map_or(line, |(place, _)| place);
+    let absolute = place.starts_with("file://") || Path::new(place).is_absolute();
+    let ruby = place.len() < line.len();
+    (absolute || ruby)
+        && place
+            .rsplit_once(':')
+            .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The longest line that is shown: one of a bundle can be all of it.
@@ -159,6 +196,10 @@ mod tests {
             "src/pay.ts",
             "node_modules/x/i.js",
             "client/ts/src/session.ts",
+            "crates/spul-build/Cargo.toml",
+            "target/out.js",
+            "src/x/target/own.ts",
+            ".env",
         ] {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -192,7 +233,22 @@ mod tests {
             place("    at async pay (URL/src/pay.ts:3:1) {"),
             pay(3, None)
         );
-        assert_eq!(place("pay.ts:2: ValueError"), pay(2, Some("two")));
+        // What a message says is no place, unless it is Python's.
+        assert_eq!(place("pay.ts:2: ValueError"), None);
+        let python = Code {
+            innermost: Innermost::Last,
+            ..code
+        };
+        let found = python
+            .place("pay.ts:2: ValueError\nE   a b.ts:1: no\n")
+            .unwrap();
+        assert_eq!((found.file.as_str(), found.line), ("src/pay.ts", 2));
+        assert_eq!(python.place(".env:1: x"), None);
+        assert_eq!(place("URL/src/pay.ts:2"), pay(2, Some("two")));
+        assert_eq!(
+            place("at URL/src/x/target/own.ts:1:1").map(|p| p.0),
+            Some("src/x/target/own.ts".into())
+        );
         assert_eq!(place("src/pay.ts:2:in 'pay'"), pay(2, Some("two")));
         assert_eq!(
             place("at URL/a%20b.ts:1:1"),
@@ -204,6 +260,8 @@ mod tests {
             "at node:internal/process:1:1",
             "at /nowhere/else.js:1:1",
             "at pay (DIR/src/pay.ts:0:0)",
+            "at x (DIR/target/out.js:1:1)",
+            "no such thing at src/pay.ts:2",
             "error: 12:30",
             "",
         ] {

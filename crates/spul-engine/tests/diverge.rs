@@ -460,6 +460,18 @@ async fn a_failing_test_names_its_first_divergence_from_its_baseline() {
         u[0].reason.as_deref(),
         Some("it broke; run r3 has no accepted baseline: no passing run of \"u\" at its commit or an ancestor, nor on files changed from one")
     );
+    // Nor is there anything for one whose own check failed, and so not its run.
+    record(
+        &r.store,
+        "r5",
+        Some("w"),
+        Some(c1),
+        "passed",
+        RunOutcome::Pass,
+    );
+    let w = vec![item("w", ItemOutcome::Fail)];
+    let w = r.engine.first_divergences(w, &["r5".into()]).await;
+    assert_eq!(w[0].reason.as_deref(), Some("it broke"));
     // A passing item is left as it was.
     assert_eq!(items[2].reason.as_deref(), Some("it broke"));
 }

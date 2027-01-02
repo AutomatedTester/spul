@@ -8,8 +8,8 @@ use spul_daemon::engine::Engine;
 use spul_engine::Wired;
 use spul_protocol::{
     protocol::{
-        BuildRunParams, ErrorKind, ItemOutcome, RunItem, Selection, TestRunParams,
-        TimelineQueryParams,
+        BuildRunParams, ErrorKind, ItemDetails, ItemOutcome, Place, RunItem, Selection,
+        TestRunParams, TimelineQueryParams,
     },
     timeline::{RunOutcome, Stream},
     tool::{ToolError, ToolResult},
@@ -20,6 +20,8 @@ use spul_protocol::{
 struct Fake {
     test_outcome: Arc<Mutex<Option<ItemOutcome>>>,
     broken: bool,
+    /// What its tests report, in place of an item for each target.
+    said: Option<RunItem>,
     /// How many test calls were running at once, at most.
     max_overlap: Arc<std::sync::atomic::AtomicUsize>,
     running: Arc<std::sync::atomic::AtomicUsize>,
@@ -70,6 +72,9 @@ impl BuildAdapter for Fake {
         self.max_overlap.fetch_max(now, SeqCst);
         std::thread::sleep(std::time::Duration::from_millis(20));
         self.running.fetch_sub(1, SeqCst);
+        if let Some(said) = &self.said {
+            return Ok(vec![said.clone()]);
+        }
         let outcome = self
             .test_outcome
             .lock()
@@ -138,6 +143,45 @@ async fn a_test_run_is_recorded_item_by_item_with_its_outcome() {
         assert_eq!(event.body["outcome"], "fail");
     }
     assert_eq!(e.run_info("r-1").unwrap().outcome, RunOutcome::Fail);
+}
+
+#[tokio::test]
+async fn what_a_failed_test_said_and_printed_is_redacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let redact = "[world.redact]\nquery = [\"token\"]\n";
+    std::fs::write(dir.path().join("spul.toml"), redact).unwrap();
+    let text = |of: &str| format!("{of} http://shop.test/a?token=SECRET&b=1");
+    let fake = Fake {
+        said: Some(RunItem {
+            name: "t".into(),
+            outcome: ItemOutcome::Fail,
+            reason: Some(text("reason")),
+            error_code: None,
+            details: Some(Box::new(ItemDetails {
+                message: Some(text("message")),
+                output: Some(text("output")),
+                at: Some(Place {
+                    file: "a.js".into(),
+                    line: 1,
+                    source: Some(text("source")),
+                }),
+                ..ItemDetails::default()
+            })),
+        }),
+        ..Fake::default()
+    };
+    let params = TestRunParams {
+        selection: Selection::All,
+        filter: None,
+        max_bytes: None,
+    };
+    let items = engine(&dir, fake).test("r-1", params).await.unwrap();
+    let said = serde_json::to_string(&items).unwrap();
+    assert!(!said.contains("SECRET"), "{said}");
+    for of in ["reason", "message", "output", "source"] {
+        let clean = format!("{of} http://shop.test/a?token=spul:redacted&b=1");
+        assert!(said.contains(&clean), "{said}");
+    }
 }
 
 #[tokio::test]

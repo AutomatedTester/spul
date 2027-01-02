@@ -449,6 +449,7 @@ impl Wired {
             self.store.create_run(run, self.run_options().await)?,
             Redactor::of(world.as_ref()),
         );
+        let redactor = Redactor::of(world.as_ref());
         let (store, root) = (self.store.clone(), self.root.clone());
         let misses = self.misses.clone();
         let report = tokio::task::spawn_blocking(move || {
@@ -469,6 +470,9 @@ impl Wired {
                     .collect();
                 report.items =
                     first_divergences(&store, &root, &misses, report.items, &made, Some(&all));
+            }
+            for item in &mut report.items {
+                redact(&redactor, item);
             }
             drop(turn);
             Ok(report)
@@ -1227,7 +1231,9 @@ fn first_divergences(
                 max_bytes: None,
             };
             let earlier = all.map(|all| before(all, &infos, run));
-            let has_passed = |r: &Run| r.test == run.test && r.outcome == RunOutcome::Pass;
+            // A test that fails on a check of its own has a run that did not.
+            let has_passed =
+                |r: &Run| r.id != run.id && r.test == run.test && r.outcome == RunOutcome::Pass;
             let compared = diverge_among(store, root, &params, earlier.as_deref());
             let note = match compared {
                 Ok(result) => match result.first {
@@ -1282,6 +1288,21 @@ fn first_divergences(
             item
         })
         .collect()
+}
+
+/// Takes what `redact` names out of the URLs that a test said or printed, as
+/// out of every URL in its run.
+fn redact(redactor: &Redactor, item: &mut RunItem) {
+    let mut texts: Vec<&mut String> = item.reason.iter_mut().collect();
+    if let Some(details) = &mut item.details {
+        texts.extend(&mut details.message);
+        texts.extend(&mut details.output);
+        texts.extend(details.at.as_mut().and_then(|at| at.source.as_mut()));
+    }
+    for text in texts {
+        let clean = redactor.urls(text).into_owned();
+        *text = clean;
+    }
 }
 
 /// The runs of `all` that `run` may be compared with: the baseline is an
