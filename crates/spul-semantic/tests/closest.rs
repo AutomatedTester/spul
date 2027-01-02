@@ -51,9 +51,15 @@ fn ids(tree: &Node, locator: &Locator) -> Vec<String> {
 }
 
 #[test]
-fn a_misspelt_name_has_each_that_is_nearly_called_it_then_the_rest_of_its_role() {
+fn a_misspelt_name_has_each_that_is_nearly_called_it_and_no_others() {
     let found = ids(&shop(), &by("button", "Add to baskett"));
-    assert_eq!(found, ["b1", "b2", "b3", "o"]);
+    assert_eq!(found, ["b1", "b2", "b3"]);
+}
+
+#[test]
+fn a_name_like_none_on_the_page_has_what_else_there_is_of_its_role() {
+    let found = ids(&shop(), &by("button", "Buy"));
+    assert_eq!(found.len(), 4, "{found:?}");
 }
 
 #[test]
