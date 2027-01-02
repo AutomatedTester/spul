@@ -339,9 +339,12 @@ impl Driver {
     /// failure. A tool error blocks nothing, as it says nothing of the code.
     /// `all`, the check before a merge, runs everything whatever fails.
     ///
-    /// Tests in the world can open what another package builds, so that is
-    /// built first, unless it is as its last build left it. Tests of an app
-    /// that does not build fail, with that as the reason.
+    /// Tests can run on what another package builds, so that is built first,
+    /// unless it is as its last build left it. Tests in the world of an app
+    /// that does not build fail, with that as the reason. Other tests run all
+    /// the same, as they may read the sources of a library that does not
+    /// build. It is then reported as failed beside them, and their pass is
+    /// not remembered: it may be of the last build.
     pub fn test(&self, params: &TestRunParams) -> ToolResult<Report> {
         let filter = Filter::new(params.filter.as_deref().unwrap_or_default());
         let (graph, owner) = self.plan()?;
@@ -401,6 +404,10 @@ impl Driver {
         let mut tested = Vec::new();
         // The nodes whose tests failed in this run, with the first that did.
         let mut failed: BTreeMap<String, String> = BTreeMap::new();
+        // The nodes tested without a library that did not build, and what each
+        // such library said.
+        let mut unsure: BTreeSet<String> = BTreeSet::new();
+        let mut libraries: BTreeMap<String, RunItem> = BTreeMap::new();
         for mut runs in waves {
             if params.selection == Selection::Affected {
                 let blocked = below(&graph, &failed);
@@ -416,10 +423,10 @@ impl Driver {
                 runs.retain(|_, nodes| !nodes.is_empty());
             }
             let nodes = runs.values().flatten().map(|(_, node)| *node);
-            let unbuilt = self.build_opened(&graph, &owner, nodes)?;
+            let unbuilt = self.build_needed(&graph, &owner, nodes)?;
             for nodes in runs.values_mut() {
                 nodes.retain(|(slot, node)| {
-                    let Some(item) = unbuilt.get(&node.id) else {
+                    let Some(item) = unbuilt.stopped.get(&node.id) else {
                         return true;
                     };
                     results.nodes.remove(&node.id);
@@ -429,6 +436,10 @@ impl Driver {
                 });
             }
             runs.retain(|_, nodes| !nodes.is_empty());
+            unsure.extend(unbuilt.unsure);
+            for item in unbuilt.libraries {
+                libraries.entry(item.name.clone()).or_insert(item);
+            }
             // Each adapter gets all its nodes at once, so a tool that can
             // share one build and one pool of workers across them does, and
             // the adapters run side by side: Rust tests and npm tests do not
@@ -530,6 +541,10 @@ impl Driver {
                 }
             }
         }
+        results.nodes.retain(|id, _| !unsure.contains(id));
+        // One that has tests too has said so already.
+        libraries.retain(|name, _| items.iter().all(|i| i.name != *name));
+        items.extend(libraries.into_values());
         self.save(&results)?;
         // Testing all of a target checks it too.
         if params.selection == Selection::All && filter.keeps_checks() {
@@ -615,22 +630,29 @@ impl Driver {
         Ok(opened)
     }
 
-    /// Builds what the tests of those of `nodes` in the world run on that
-    /// testing them does not build: what they can open and what they depend
-    /// on, where the adapter [leaves output](BuildAdapter::leaves_output).
-    /// Gives what to report of each node that cannot be tested, as one of
-    /// those did not build.
-    fn build_opened<'n>(
+    /// Builds what the tests of `nodes` run on that testing them does not
+    /// build: what they depend on, and can open in the world, where the
+    /// adapter [leaves output](BuildAdapter::leaves_output).
+    fn build_needed<'n>(
         &self,
         graph: &Graph,
         owner: &BTreeMap<String, usize>,
         nodes: impl Iterator<Item = &'n crate::graph::Node>,
-    ) -> ToolResult<BTreeMap<String, RunItem>> {
-        let in_world = |n: &&crate::graph::Node| n.deps.iter().any(|d| d == world::TABLE);
-        let nodes: Vec<_> = nodes.filter(in_world).collect();
+    ) -> ToolResult<Unbuilt> {
+        let mut nodes: Vec<_> = nodes.collect();
         if nodes.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok(Unbuilt::default());
         }
+        let mut tested: BTreeSet<String> = BTreeSet::new();
+        for (index, adapter) in self.adapters.iter().enumerate() {
+            let members = nodes.iter().flat_map(|n| &n.members);
+            let mine = members.filter(|m| owner.get(*m) == Some(&index));
+            let mine: Vec<String> = mine.cloned().collect();
+            if !mine.is_empty() {
+                tested.extend(adapter.with_tests(&mine)?);
+            }
+        }
+        nodes.retain(|n| n.members.iter().any(|m| tested.contains(m)));
         let opened = self.opened(graph, owner)?;
         // Each node, and all that its tests run on.
         let needs: Vec<(&crate::graph::Node, BTreeSet<&str>)> = nodes
@@ -650,7 +672,7 @@ impl Driver {
                         needs.extend(below.deps.iter().map(String::as_str));
                     }
                 }
-                // What builds last is the node's own package, by testing it.
+                // Testing a node builds its own package.
                 needs.remove(node.id.as_str());
                 (node, needs)
             })
@@ -679,19 +701,39 @@ impl Driver {
                 }
             }
         }
-        let report = |(node, needs): &(&crate::graph::Node, BTreeSet<&str>)| {
+        let mut out = Unbuilt::default();
+        let mut libraries: BTreeSet<&str> = BTreeSet::new();
+        for (node, needs) in &needs {
             // In dependency order: what failed first is the cause.
-            let mut failed = graph.nodes().filter(|n| needs.contains(n.id.as_str()));
-            let item = failed.find_map(|n| unbuilt.get(n.id.as_str()))?;
+            let failed = graph.nodes().map(|n| n.id.as_str());
+            let failed = failed.filter(|id| needs.contains(id) && unbuilt.contains_key(id));
+            let failed: Vec<&str> = failed.collect();
+            let Some(item) = failed.first().map(|id| &unbuilt[id]) else {
+                continue;
+            };
+            if !node.deps.iter().any(|d| d == world::TABLE) {
+                out.unsure.insert(node.id.clone());
+                libraries.extend(failed);
+                continue;
+            }
             let why = item.reason.as_deref().unwrap_or("its build failed");
             let item = RunItem {
                 name: node.id.clone(),
                 reason: Some(format!("{} did not build: {why}", item.name)),
                 ..item.clone()
             };
-            Some((node.id.clone(), item))
-        };
-        Ok(needs.iter().filter_map(report).collect())
+            out.stopped.insert(node.id.clone(), item);
+        }
+        let said = libraries.into_iter().map(|id| {
+            let item = &unbuilt[id];
+            let why = item.reason.as_deref().unwrap_or("it gave no reason");
+            RunItem {
+                reason: Some(format!("build failed: {why}")),
+                ..item.clone()
+            }
+        });
+        out.libraries = said.collect();
+        Ok(out)
     }
 
     /// The graph, and which adapter owns each target.
@@ -780,6 +822,18 @@ impl Driver {
         std::fs::write(&tmp, json).map_err(io)?;
         std::fs::rename(&tmp, self.results_path()).map_err(io)
     }
+}
+
+/// What came of the builds that tests needed and did not get.
+#[derive(Default)]
+struct Unbuilt {
+    /// What to report of each node that is not to be tested: one in the world,
+    /// whose app did not build.
+    stopped: BTreeMap<String, RunItem>,
+    /// The nodes to test all the same, whose pass says nothing for certain.
+    unsure: BTreeSet<String>,
+    /// What each library that those need said, if it did not build.
+    libraries: Vec<RunItem>,
 }
 
 /// By node in the world, the nodes of the packages whose build its tests can

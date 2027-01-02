@@ -126,6 +126,10 @@ pub trait BuildAdapter: Send + Sync {
     fn leaves_output(&self) -> bool {
         false
     }
+    /// Those of `targets` that have tests to run. By default any may have.
+    fn with_tests(&self, targets: &[String]) -> ToolResult<Vec<String>> {
+        Ok(targets.to_vec())
+    }
     /// Has the next build of these targets run, whatever is known of their
     /// last one.
     fn build_again(&self, targets: &[String]) {

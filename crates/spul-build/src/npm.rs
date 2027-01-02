@@ -158,6 +158,12 @@ impl BuildAdapter for Npm {
         true
     }
 
+    fn with_tests(&self, targets: &[String]) -> ToolResult<Vec<String>> {
+        let packages = self.packages()?;
+        let has = |t: &&String| find(&packages, t).is_ok_and(|p| p.manifest.script(TEST).is_some());
+        Ok(targets.iter().filter(has).cloned().collect())
+    }
+
     fn build_again(&self, targets: &[String]) {
         targets.iter().for_each(|t| self.built.forget(t));
     }
