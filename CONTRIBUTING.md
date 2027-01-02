@@ -162,11 +162,12 @@ SPUL_BIN=$PWD/target/debug/spul node .github/plan/src/main.ts --base "$(git merg
 
 Windows takes nearly half of the machine time, so there a change to shared code
 runs a small check: the Rust tests of builds, services and the CLI for a change
-to Spul, the part named `spul ci` for one to a probe or another package, and
-that part and the CLI's tests for one to a skill. A file with code for Windows
-runs all that it can affect, and one for Unix alone runs nothing. CI goes by the
-file's name, such as `system_windows.rs` or `system_unix.rs`, and else by what
-is in it, such as `cfg(windows)` or `win32`.
+to Spul, the part named `spul ci` for one to another package, with the part
+named `probes` too for one to a probe, and `spul ci` and the CLI's tests for one
+to a skill. A file with code for Windows runs all that it can affect, and one for
+Unix alone runs nothing. CI goes by the file's name, such as `system_windows.rs`
+or `system_unix.rs`, and else by what is in it, such as `cfg(windows)` or
+`win32`.
 So keep code for one platform in a file of its own.
 
 What a pull request left out runs on `trunk`. When that fails, CI opens an issue
@@ -182,7 +183,7 @@ CI runs `spul ci` once on Chrome and once on Firefox, both on Linux, each
 split with `--filter` into jobs that run side by side: the Rust tests, the
 skills' scenarios, the checkout's tests, and everything else. The own tests of
 the Node.js, Python and Ruby probes use no browser, so they run on Chrome's side
-only.
+only. On Windows they are a job of their own.
 `.github/plan/src/parts.ts` lists the parts. A job should take no more than ten
 minutes, so split one that gets close. On Linux one job builds `spul` for the
 others. Those that measure its speed take both sides of the comparison from

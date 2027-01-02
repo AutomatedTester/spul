@@ -32,6 +32,7 @@ mod promote;
 mod quiet;
 pub mod record;
 mod redact;
+mod requests;
 mod shared;
 mod slice;
 mod snapshots;
@@ -55,7 +56,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use spul_browser::finder::Finder;
 use spul_build::driver::{Driver, Report};
-use spul_daemon::engine::{Engine, EngineResult, KeptRun, PromoteTarget, Session, Written};
+use spul_daemon::engine::{Engine, EngineResult, KeptRun, PromoteTarget, Sent, Session, Written};
 use spul_daemon::promote::Step;
 use spul_diverge::baseline::CheckedOut;
 use spul_protocol::protocol::{GraphGapsParams, GraphGapsResult};
@@ -67,9 +68,9 @@ use spul_protocol::{
         Capability, ClockAdvanceParams, ClockAdvanceResult, ClockState, ComponentMountParams,
         ComponentMountResult, ContractCheckParams, ContractCheckResult, DivergeParams,
         DivergeResult, Error, ErrorKind, HttpSendParams, HttpSendResult, ItemOutcome, Method,
-        NextCall, Node, Outcome, ProbeAccess, RunItem, SessionClient, SessionPromoteParams,
-        SessionSnapshot, SnapshotInfo, SnapshotKey, SnapshotRestoreParams, SnapshotSaveParams,
-        TestRunParams, TimelineQueryParams,
+        NextCall, Node, Outcome, ProbeAccess, RequestListParams, RunItem, SessionClient,
+        SessionPromoteParams, SessionSnapshot, SnapshotInfo, SnapshotKey, SnapshotRestoreParams,
+        SnapshotSaveParams, TestRunParams, TimelineQueryParams,
     },
     timeline::{Event, Run, RunOutcome, Stream},
     tool::{ToolError, ToolResult},
@@ -827,6 +828,24 @@ impl Engine for Wired {
         self.browsers
             .snapshot_restore(&self.store, session, params)
             .await
+    }
+
+    async fn requests(&self, params: &RequestListParams) -> EngineResult<Vec<Sent>> {
+        let query = TimelineQueryParams {
+            run: params.run.clone(),
+            streams: Some(vec![Stream::Network]),
+            from_seq: None,
+            to_seq: None,
+            max_bytes: None,
+        };
+        let events = self.events(&query).await?;
+        let (blobs, params) = (self.store.blobs().clone(), params.clone());
+        tokio::task::spawn_blocking(move || {
+            let read = |hash: &str| blobs.get(&Hash(hash.to_owned()));
+            Ok(requests::list(events, &params, read)?)
+        })
+        .await
+        .unwrap_or_else(|e| Err(ToolError::Internal(format!("listing requests: {e}")).into()))
     }
 
     async fn blob(&self, hash: &str) -> EngineResult<Vec<u8>> {
