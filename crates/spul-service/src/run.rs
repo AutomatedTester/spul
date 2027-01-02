@@ -255,11 +255,13 @@ pub async fn start(
             return Err(failed(&running.process, &wrong));
         }
         if Instant::now() >= deadline {
+            let elsewhere = wrong.at_last(&running.output()).await;
             let _ = running.process.halt().await;
             running.process.drain().await;
+            let late = format!("was not ready within {} s", limit.as_secs_f32());
             return Err(failed(
                 &running.process,
-                &format!("was not ready within {} s", limit.as_secs_f32()),
+                &elsewhere.map_or(late.clone(), |e| format!("{late}: it {e}")),
             ));
         }
         sleep(READY_EVERY).await;

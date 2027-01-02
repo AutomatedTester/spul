@@ -33,6 +33,15 @@ impl Addresses {
         all.insert(port, service.to_owned());
     }
 
+    /// `body` with names in place of addresses, where it is text. What is not
+    /// can count its own bytes, as a PDF does, and stays as it is.
+    pub fn named_body<'a>(&self, body: &'a [u8]) -> Cow<'a, [u8]> {
+        match std::str::from_utf8(body) {
+            Ok(_) => self.named(body),
+            Err(_) => Cow::Borrowed(body),
+        }
+    }
+
     /// `text` with the name of its service in place of each address.
     pub fn named<'a>(&self, text: &'a [u8]) -> Cow<'a, [u8]> {
         let all = self.0.read().unwrap_or_else(|e| e.into_inner());
@@ -106,6 +115,16 @@ fn starts_a_host(before: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_that_is_not_text_stays_as_it_is() {
+        let addresses = Addresses::default();
+        addresses.insert(20_001, "shop");
+        let text = b"<a href=\"http://localhost:20001/\">";
+        assert_eq!(&*addresses.named_body(text), b"<a href=\"http://shop/\">");
+        let pdf = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n/URI (http://localhost:20001/1)";
+        assert_eq!(&*addresses.named_body(pdf), pdf);
+    }
 
     #[test]
     fn an_address_of_a_service_has_its_name_however_it_is_written() {
