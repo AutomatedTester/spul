@@ -26,6 +26,7 @@ use spul_protocol::tool::{ToolError, ToolResult};
 use tokio::sync::{watch, RwLock};
 
 use crate::engine::{self, Clock, Engine, Server, Template};
+use crate::refs::{self, DatabaseUrl};
 use crate::run::{is_withheld, Process};
 
 /// How long a project's command has to build its databases.
@@ -131,13 +132,26 @@ impl Recipe {
     /// The variables that carry the URLs of this database, called `name`, and
     /// of those beside it, on `server`.
     pub fn urls(&self, name: &str, server: &dyn Server) -> BTreeMap<String, String> {
-        let url = |database: &str| match &self.url {
-            Some(form) => server.url_in(form, database),
-            None => server.url(database),
-        };
+        let url = |database: &str| self.url(database, server);
         let also = self.also.iter();
         let also = also.map(|(var, other)| (var.clone(), url(&beside(name, other))));
         also.chain([(self.variable.clone(), url(name))]).collect()
+    }
+
+    /// What carries the URL of `database`, this one or one beside it.
+    fn url(&self, database: &str, server: &dyn Server) -> String {
+        match &self.url {
+            Some(form) => server.url_in(form, database),
+            None => server.url(database),
+        }
+    }
+
+    /// The URL of this database, called `name`, for a reference to it.
+    fn referred(&self, name: &str, server: &dyn Server) -> DatabaseUrl {
+        DatabaseUrl {
+            given: self.url(name, server),
+            usual: server.url(name),
+        }
     }
 
     /// The databases it makes on the server: `name`, and those beside it.
@@ -167,7 +181,10 @@ impl Recipe {
         server.create_empty(name).await?;
         let mut vars = led.clone();
         vars.retain(|var, _| !is_withheld(var));
-        vars.extend(env.clone());
+        let own = self.referred(name, server);
+        // Checked to be its own before anything started.
+        let give = |_, _: &str, part: &str| own.part(part);
+        vars.extend(refs::expand_all(&format!("database {name}"), env, give)?);
         let shut = match &shuts.0 {
             Some(shut) => Some(shut().await?),
             None => None,
@@ -414,6 +431,16 @@ impl Servers {
         let of = |serving: &Serving| {
             let recipes = serving.recipes.iter();
             let urls = recipes.map(|(name, r)| (name.clone(), r.urls(name, &*serving.server)));
+            urls.collect::<Vec<_>>()
+        };
+        self.0.iter().flat_map(of).collect()
+    }
+
+    /// The URL of each database, by its name, for what refers to it.
+    pub fn referred(&self) -> BTreeMap<String, DatabaseUrl> {
+        let of = |serving: &Serving| {
+            let recipes = serving.recipes.iter();
+            let urls = recipes.map(|(name, r)| (name.clone(), r.referred(name, &*serving.server)));
             urls.collect::<Vec<_>>()
         };
         self.0.iter().flat_map(of).collect()
