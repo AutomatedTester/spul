@@ -128,7 +128,7 @@ try {
   const pull = await play(app, "merged", "pull_request");
   check("a pull request that breaks the app fails", pull.failed);
   check("it says what changed since the run on main", explains(pull.output, was, was.replace(chosen.words, "Something else")));
-  const baseline = /first divergence from (r-[\w-]+)/.exec(pull.output)?.[1];
+  const baseline = /First divergence from (r-[\w-]+)/.exec(pull.output)?.[1];
   check("it was compared with that run", baseline !== undefined && existsSync(join(cache, RUNS, baseline)) && !existsSync(join(app, RUNS, baseline)));
 
   // The page's own commands, with the download done here.

@@ -20,6 +20,6 @@ export function looksFor(test: string): string {
 
 /** Whether the answer to a broken app names what changed, from what to what. */
 export function explains(output: string, was: string, now: string): boolean {
-  const said = output.split("first divergence")[1] ?? "";
+  const said = output.split("First divergence")[1] ?? "";
   return said.includes(JSON.stringify(was)) && said.includes(JSON.stringify(now));
 }

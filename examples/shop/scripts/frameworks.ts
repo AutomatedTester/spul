@@ -143,7 +143,7 @@ export function suiteRan(log: string, project: string): void {
   const suite = kindOf(project) === "sample" ? "@spul/samples" : `@spul/${project}`;
   // The samples share a package, and each test's name starts with its sample's.
   const mine = kindOf(project) === "sample" ? `${project.slice("sample-".length)}: ` : "";
-  const outcomes = [...log.matchAll(/^(pass|skipped|tool_error) +(\S+?)::(.*)$/gm)].filter((m) => m[2] === suite && m[3]!.startsWith(mine));
+  const outcomes = [...log.matchAll(/^(?:\? )?(pass|skipped|tool_error) +(\S+?)::(.*)$/gm)].filter((m) => m[2] === suite && m[3]!.startsWith(mine));
   const undecided = outcomes.filter((m) => m[1] !== "pass").map((m) => m[3]);
   if (undecided.length) throw new Error(`not every test of ${suite} was decided, so ${project} is not shown to work: ${undecided.join("; ")}`);
   if (!outcomes.length) throw new Error(`no test of ${suite} ran, so nothing shows that ${project} works`);

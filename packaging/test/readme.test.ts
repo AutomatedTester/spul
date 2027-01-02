@@ -20,7 +20,7 @@ test("the name a first test looks for is read from it", () => {
 });
 
 test("a failure is explained when it names what was there and what is now", () => {
-  const said = 'fail app::a: nothing matches {"name":"Old"}; first divergence from r-1: tree.name is "New"; the baseline r-1 had "Old" at event 17';
+  const said = '✗ fail app::a\n  No button is called "Old".\n\n  First divergence from r-1 in run r-2:\n    event 17 (tree): tree.name\n    - was "Old"\n    + now "New"\n';
   assert.ok(explains(said, "Old", "New"));
   assert.ok(!explains(said, "Older", "New"));
   assert.ok(!explains('nothing matches "Old", "New"', "Old", "New"));

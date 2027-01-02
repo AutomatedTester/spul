@@ -94,8 +94,8 @@ scenario("spul-set-up-ci", "tests that need files git ignores pass in CI too", {
     assert.ok(project.git("ls-files", TAPES) !== "", "the tapes are in git");
     const { code, stdout } = agent.kept<Ran>("broken");
     assert.equal(code, 1, stdout);
-    const line = stdout.split("\n").find((l) => l.includes(REFUSED));
-    assert.match(line ?? "", /^fail .*first divergence/, stdout);
+    const [, block] = stdout.split(`✗ fail ${REFUSED}\n`);
+    assert.match(block?.split("\n✗ ")[0] ?? "", /^ {2}First divergence from /m, stdout);
   },
   needed: ["Write the workflow", "Try it in a new clone"],
 });
